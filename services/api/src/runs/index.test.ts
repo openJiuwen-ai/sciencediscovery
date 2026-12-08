@@ -35,6 +35,7 @@ import {
   firstUserAuthoredMessage,
   resolveSpecialistCapabilities,
   hasConversation,
+  createRunChipBuffer,
   resolveArtifactCitations,
   skillAuthoringCommandPrompt,
   splitArtifactVersionSuffix,
@@ -766,3 +767,33 @@ test("a request with no run to own it is skipped rather than failing the decisio
   await publishResolvedPermissions(store, "session-f", [permissionRequest("request-6", "nothing")]);
   assert.deepEqual(published, []);
 });
+
+test("a run's chip buffer drains only its own context and keeps the rest", () => {
+  const buffer = createRunChipBuffer();
+  const chip = (label: string) => ({ id: `art-${label}`, kind: "artifact" as const, label });
+  buffer.pushChipReference("run-a", chip("a1"));
+  buffer.pushChipReference("run-a", chip("a1"));
+  buffer.pushChipReference("child-b", chip("b1"));
+  buffer.pushClaimId("run-a", "claim-a");
+  buffer.pushClaimId("child-b", "claim-b");
+
+  const drainedA = buffer.drain("run-a");
+  assert.deepEqual(drainedA.references.map(reference => reference.label), ["a1"], "duplicates land once");
+  assert.deepEqual(drainedA.claimIds, ["claim-a"]);
+
+  const drainedB = buffer.drain("child-b");
+  assert.deepEqual(drainedB.references.map(reference => reference.label), ["b1"]);
+  assert.deepEqual(drainedB.claimIds, ["claim-b"], "a subagent's claim id is not absorbed by the leader's drain");
+
+  assert.deepEqual(buffer.drain("run-a"), { references: [], claimIds: [] }, "a second drain finds nothing");
+});
+
+test("two runs get separate chip buffers", () => {
+  const first = createRunChipBuffer();
+  const second = createRunChipBuffer();
+  first.pushChipReference("run-1", { id: "art-1", kind: "artifact", label: "one" });
+  first.pushClaimId("run-1", "claim-1");
+  assert.deepEqual(second.drain(), { references: [], claimIds: [] }, "another run never sees this run's buffer");
+  assert.equal(first.drain().references.length, 1);
+});
+

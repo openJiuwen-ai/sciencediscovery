@@ -46,6 +46,8 @@ needs_neo4j = pytest.mark.science_tags(status="external")
 
 def _wipe_session(session_id: str) -> None:
     from sciencediscovery_memory_graph.backend import handle
+    if handle().kind == "local":
+        return  # each test owns a disposable store
     if not handle().is_reachable():
         return
     with handle().session() as s:
@@ -95,6 +97,7 @@ def live_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     return TestClient(server.app)
 
 
+
 # --- three-way source routing (degraded — only auth/no-source paths run) ---
 
 _BASE = {
@@ -128,12 +131,11 @@ def test_webpage_source_degrades_without_neo4j(client: TestClient) -> None:
 
 # --- live tests: three-way source routing + WebPage gates -------------------
 
-@needs_neo4j
-def test_persist_evidence_three_way_source_routing_no_source(live_client: TestClient) -> None:
+def test_persist_evidence_three_way_source_routing_no_source(local_client: TestClient) -> None:
     """All three sources empty → 422 no_source. The new field must appear in
     the instruction so the LLM learns about source_webpage_link."""
     headers = {"authorization": "Bearer test-token"}
-    r = live_client.post("/persist/evidence", json={**_BASE, "session_id": "sess-wev-nosrc"},
+    r = local_client.post("/persist/evidence", json={**_BASE, "session_id": "sess-wev-nosrc"},
                          headers=headers)
     assert r.status_code == 422
     detail = r.json()["detail"]
@@ -141,9 +143,8 @@ def test_persist_evidence_three_way_source_routing_no_source(live_client: TestCl
     assert "source_webpage_link" in detail["instruction"]
 
 
-@needs_neo4j
 def test_persist_evidence_three_way_source_routing_ambiguous_paper_webpage(
-    live_client: TestClient,
+    local_client: TestClient,
 ) -> None:
     """paper + webpage → 422 ambiguous_source (the dual case the prompt calls
     out). The instruction MUST name all three sources so the LLM picks one."""
@@ -158,7 +159,7 @@ def test_persist_evidence_three_way_source_routing_ambiguous_paper_webpage(
         "title: 'p1', identifier: 'p1', source: 'manual' })",
         sid=sid,
     )
-    r = live_client.post(
+    r = local_client.post(
         "/persist/evidence",
         json={
             **_BASE,
@@ -176,16 +177,15 @@ def test_persist_evidence_three_way_source_routing_ambiguous_paper_webpage(
         assert key in detail["instruction"], f"{key} missing from ambiguous_source instruction"
 
 
-@needs_neo4j
 def test_persist_evidence_three_way_source_routing_ambiguous_file_webpage(
-    live_client: TestClient,
+    local_client: TestClient,
 ) -> None:
     """file + webpage → 422 ambiguous_source. Same wording as paper+webpage."""
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-wev-amb-fw"
     _wipe_session(sid)
     fid = f"source_file:session:{sid}:paper.pdf"
-    live_client.post(
+    local_client.post(
         "/observe/upload-file",
         json={
             "session_id": sid,
@@ -199,7 +199,7 @@ def test_persist_evidence_three_way_source_routing_ambiguous_file_webpage(
         },
         headers=headers,
     )
-    r = live_client.post(
+    r = local_client.post(
         "/persist/evidence",
         json={
             **_BASE,
@@ -214,16 +214,15 @@ def test_persist_evidence_three_way_source_routing_ambiguous_file_webpage(
     assert detail["code"] == "ambiguous_source"
 
 
-@needs_neo4j
 def test_persist_evidence_three_way_source_routing_ambiguous_all_three(
-    live_client: TestClient,
+    local_client: TestClient,
 ) -> None:
     """paper + file + webpage → 422 ambiguous_source."""
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-wev-amb-all"
     _wipe_session(sid)
     fid = f"source_file:session:{sid}:paper.pdf"
-    live_client.post(
+    local_client.post(
         "/observe/upload-file",
         json={
             "session_id": sid,
@@ -237,7 +236,7 @@ def test_persist_evidence_three_way_source_routing_ambiguous_all_three(
         },
         headers=headers,
     )
-    r = live_client.post(
+    r = local_client.post(
         "/persist/evidence",
         json={
             **_BASE,
@@ -255,15 +254,14 @@ def test_persist_evidence_three_way_source_routing_ambiguous_all_three(
 
 # --- WebPage branches: not-found, dormancy gate, content-present, id form --
 
-@needs_neo4j
-def test_persist_evidence_webpage_not_found(live_client: TestClient) -> None:
+def test_persist_evidence_webpage_not_found(local_client: TestClient) -> None:
     """A page that doesn't exist in the graph → 422 source_webpage_not_found,
     with an actionable instruction (use query_graph to find the page, or fall
     back to Paper/PDF)."""
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-wev-nf"
     _wipe_session(sid)
-    r = live_client.post(
+    r = local_client.post(
         "/persist/evidence",
         json={**_BASE, "session_id": sid,
               "source_webpage_link": "https://example.com/missing"},
@@ -275,9 +273,8 @@ def test_persist_evidence_webpage_not_found(live_client: TestClient) -> None:
     assert "query_graph" in detail["instruction"]
 
 
-@needs_neo4j
 def test_persist_evidence_webpage_dormancy_gate_blocks_snippet_only(
-    live_client: TestClient,
+    local_client: TestClient,
 ) -> None:
     """The dormancy gate: a WebPage whose ``content_hash`` is missing (the
     current norm — search returns snippets, no body landed in the CAS data
@@ -291,7 +288,7 @@ def test_persist_evidence_webpage_dormancy_gate_blocks_snippet_only(
     # Seed a url-only WebPage (web_search style). content_hash is absent (the
     # search mirror only writes snippet; the broker never populates content_
     # hash on a search hit).
-    live_client.post(
+    local_client.post(
         "/observe/tool-call",
         json={
             "task_id": "subtask:mcp:wev-snippet-1",
@@ -317,7 +314,7 @@ def test_persist_evidence_webpage_dormancy_gate_blocks_snippet_only(
     assert len(rows) == 1
     assert rows[0]["content_hash"] is None
 
-    r = live_client.post(
+    r = local_client.post(
         "/persist/evidence",
         json={**_BASE, "session_id": sid,
               "source_webpage_link": "https://example.com/article"},
@@ -340,9 +337,8 @@ def test_persist_evidence_webpage_dormancy_gate_blocks_snippet_only(
     assert rows_after[0]["c"] == 0, "dormancy gate must NOT create any Evidence"
 
 
-@needs_neo4j
 def test_persist_evidence_webpage_content_present_lets_through(
-    live_client: TestClient,
+    local_client: TestClient,
 ) -> None:
     """When the page's ``content_hash`` is populated (simulating get_page /
     web_fetch landing the body in the CAS data pool), the gate passes and
@@ -352,7 +348,7 @@ def test_persist_evidence_webpage_content_present_lets_through(
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-wev-content"
     _wipe_session(sid)
-    live_client.post(
+    local_client.post(
         "/observe/tool-call",
         json={
             "task_id": "subtask:mcp:wev-content-1",
@@ -377,7 +373,7 @@ def test_persist_evidence_webpage_content_present_lets_through(
         h="a" * 64,
     )
 
-    r = live_client.post(
+    r = local_client.post(
         "/persist/evidence",
         json={**_BASE, "session_id": sid,
               "source_webpage_link": "https://example.com/article"},
@@ -403,9 +399,8 @@ def test_persist_evidence_webpage_content_present_lets_through(
     assert row["swl"] == row["url"]
 
 
-@needs_neo4j
 def test_persist_evidence_webpage_identifier_form_matches(
-    live_client: TestClient,
+    local_client: TestClient,
 ) -> None:
     """An llm-wiki page has ``identifier`` (= the wiki path) but the LLM
     may pass that identifier as ``source_webpage_link``. The server's MATCH
@@ -413,7 +408,7 @@ def test_persist_evidence_webpage_identifier_form_matches(
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-wev-idform"
     _wipe_session(sid)
-    live_client.post(
+    local_client.post(
         "/observe/tool-call",
         json={
             "task_id": "subtask:mcp:wev-idform-1",
@@ -442,7 +437,7 @@ def test_persist_evidence_webpage_identifier_form_matches(
     # matching raw while the persistence Cypher matched only the normalised
     # value, silently creating nothing (Cypher CREATE is a no-op when the
     # preceding MATCH has no rows) while the endpoint still returned ok.
-    r = live_client.post(
+    r = local_client.post(
         "/persist/evidence",
         json={**_BASE, "session_id": sid,
               "source_webpage_link": "wiki/BRCA1"},
@@ -469,9 +464,8 @@ def test_persist_evidence_webpage_identifier_form_matches(
 
 # --- chain hops for WebPage -----------------------------------------------
 
-@needs_neo4j
 def test_webpage_chain_dormant_extracts_and_live_searching_task(
-    live_client: TestClient,
+    local_client: TestClient,
 ) -> None:
     """The four WebPage chain kinds: extracts / citing-claim / citing-artifact
     are empty for THIS fixture (its page never fetched a body, so no extracts
@@ -486,7 +480,7 @@ def test_webpage_chain_dormant_extracts_and_live_searching_task(
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-wev-chains"
     _wipe_session(sid)
-    live_client.post(
+    local_client.post(
         "/observe/tool-call",
         json={
             "task_id": "subtask:mcp:wev-chains-1",
@@ -507,7 +501,7 @@ def test_webpage_chain_dormant_extracts_and_live_searching_task(
     # _resolve_source_node MATCH is on n.identifier = $id, not n.url).
     candidate = "wiki/X"
     # Search-tool chain: live today (the ToolCall produces<-).
-    r = live_client.post(
+    r = local_client.post(
         "/query/chain-exists",
         json={"node_id": candidate, "session_id": sid,
               "kinds": ["viewSearchingTaskForWebPage"]},
@@ -519,7 +513,7 @@ def test_webpage_chain_dormant_extracts_and_live_searching_task(
     for kind in ("viewExtractedEvidenceForWebPage",
                  "viewCitingClaimForWebPage",
                  "viewCitingArtifactForWebPage"):
-        r = live_client.post(
+        r = local_client.post(
             "/query/chain-exists",
             json={"node_id": candidate, "session_id": sid, "kinds": [kind]},
             headers=headers,
@@ -529,9 +523,8 @@ def test_webpage_chain_dormant_extracts_and_live_searching_task(
             f"{kind} should be dormant for a page with no extracts edge")
 
 
-@needs_neo4j
 def test_webpage_url_keyed_source_resolves_its_chain_buttons(
-    live_client: TestClient,
+    local_client: TestClient,
 ) -> None:
     """A url-only WebPage (a web_search / web_fetch hit: no ``identifier``)
     must resolve as a chain source from the id the canvas actually sends —
@@ -553,7 +546,7 @@ def test_webpage_url_keyed_source_resolves_its_chain_buttons(
     sid = "sess-wev-urlsource"
     _wipe_session(sid)
     page_url = "https://example.com/url-keyed-page"
-    live_client.post(
+    local_client.post(
         "/observe/tool-call",
         json={
             "task_id": "subtask:mcp:wev-urlsource-1",
@@ -582,7 +575,7 @@ def test_webpage_url_keyed_source_resolves_its_chain_buttons(
         "MATCH (w:WebPage {session_id: $sid}) SET w.content_hash = $h",
         sid=sid, h="c" * 64,
     )
-    ev = live_client.post(
+    ev = local_client.post(
         "/persist/evidence",
         json={**_BASE, "session_id": sid, "source_webpage_link": page_url},
         headers=headers,
@@ -590,14 +583,14 @@ def test_webpage_url_keyed_source_resolves_its_chain_buttons(
     assert ev.status_code == 200, ev.text
     assert ev.json()["status"] == "ok", ev.text
     # The canvas sends the subgraph node id — the "url:" form.
-    sub = live_client.get("/subgraph", params={"session_id": sid},
+    sub = local_client.get("/subgraph", params={"session_id": sid},
                           headers=headers).json()
     page_node = next(n for n in sub["nodes"] if n["label"] == "WebPage")
     assert page_node["id"] == f"url:{page_url}", page_node["id"]
 
     kinds = ["viewExtractedEvidenceForWebPage", "viewCitingClaimForWebPage",
              "viewCitingArtifactForWebPage", "viewSearchingTaskForWebPage"]
-    exists = live_client.post(
+    exists = local_client.post(
         "/query/chain-exists",
         json={"node_id": page_node["id"], "session_id": sid, "kinds": kinds},
         headers=headers,
@@ -613,7 +606,7 @@ def test_webpage_url_keyed_source_resolves_its_chain_buttons(
 
     # get_chain must resolve the same id (it shares _resolve_source_node) and
     # return the source WebPage plus the evidence it extracted.
-    chain = live_client.post(
+    chain = local_client.post(
         "/query/chain",
         json={"node_id": page_node["id"], "session_id": sid,
               "kind": "viewExtractedEvidenceForWebPage"},
@@ -626,7 +619,7 @@ def test_webpage_url_keyed_source_resolves_its_chain_buttons(
     # Negative control: an id in the "url:" form that matches no page still
     # degrades to all-False rather than 404-ing the batch (a 404 here would
     # take down every button on the node — see chain_exists's contract).
-    missing = live_client.post(
+    missing = local_client.post(
         "/query/chain-exists",
         json={"node_id": "url:https://example.com/absent", "session_id": sid,
               "kinds": kinds},
@@ -637,9 +630,8 @@ def test_webpage_url_keyed_source_resolves_its_chain_buttons(
     _wipe_session(sid)
 
 
-@needs_neo4j
 def test_evidence_source_chain_returns_the_backing_webpage(
-    live_client: TestClient,
+    local_client: TestClient,
 ) -> None:
     """The ``viewSourcePaper`` hop from an Evidence reaches a WebPage.
 
@@ -661,7 +653,7 @@ def test_evidence_source_chain_returns_the_backing_webpage(
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-wev-srcpaper"
     _wipe_session(sid)
-    live_client.post(
+    local_client.post(
         "/observe/tool-call",
         json={
             "task_id": "subtask:mcp:wev-srcpaper-1",
@@ -684,7 +676,7 @@ def test_evidence_source_chain_returns_the_backing_webpage(
         sid=sid,
         h=page_hash,
     )
-    r = live_client.post(
+    r = local_client.post(
         "/persist/evidence",
         json={**_BASE, "session_id": sid,
               "source_webpage_link": "https://example.com/target-page"},
@@ -694,7 +686,7 @@ def test_evidence_source_chain_returns_the_backing_webpage(
     evidence_id = r.json()["evidence_id"]
 
     # chain_exists and get_chain must agree — same walk, same non-empty verdict.
-    r = live_client.post(
+    r = local_client.post(
         "/query/chain-exists",
         json={"node_id": evidence_id, "session_id": sid,
               "kinds": ["viewSourcePaper"]},
@@ -704,7 +696,7 @@ def test_evidence_source_chain_returns_the_backing_webpage(
     assert r.json()["viewSourcePaper"] is True, (
         "a WebPage-backed Evidence has a source, so the button must be live")
 
-    r = live_client.post(
+    r = local_client.post(
         "/query/chain",
         json={"node_id": evidence_id, "session_id": sid, "kind": "viewSourcePaper"},
         headers=headers,
@@ -723,15 +715,14 @@ def test_evidence_source_chain_returns_the_backing_webpage(
         "modal's source card cannot fetch the page text")
 
 
-@needs_neo4j
-def test_webpage_chain_get_chain_matches_chain_exists(live_client: TestClient) -> None:
+def test_webpage_chain_get_chain_matches_chain_exists(local_client: TestClient) -> None:
     """``chain_exists`` and ``get_chain`` MUST share the same walk (the
     existing per-button rule). For the live searching-task chain, get_chain
     returns at least one node; the dormant chains return an empty list."""
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-wev-getchain"
     _wipe_session(sid)
-    live_client.post(
+    local_client.post(
         "/observe/tool-call",
         json={
             "task_id": "subtask:mcp:wev-getchain-1",
@@ -750,7 +741,7 @@ def test_webpage_chain_get_chain_matches_chain_exists(live_client: TestClient) -
     )
     candidate = "wiki/Y"
     # Live chain.
-    r = live_client.post(
+    r = local_client.post(
         "/query/chain",
         json={"node_id": candidate, "session_id": sid,
               "kind": "viewSearchingTaskForWebPage"},
@@ -764,7 +755,7 @@ def test_webpage_chain_get_chain_matches_chain_exists(live_client: TestClient) -
     for kind in ("viewExtractedEvidenceForWebPage",
                  "viewCitingClaimForWebPage",
                  "viewCitingArtifactForWebPage"):
-        r = live_client.post(
+        r = local_client.post(
             "/query/chain",
             json={"node_id": candidate, "session_id": sid, "kind": kind},
             headers=headers,
@@ -775,8 +766,7 @@ def test_webpage_chain_get_chain_matches_chain_exists(live_client: TestClient) -
 
 # --- unified url key + O(1) content-hash lookup -----------------------------
 
-@needs_neo4j
-def test_webpage_single_url_key_no_cross_collision(live_client: TestClient) -> None:
+def test_webpage_single_url_key_no_cross_collision(local_client: TestClient) -> None:
     """WebPage now keys on url alone: a url-only web_search result followed by
     an identifier+url get_page result for the SAME url must MERGE onto one node
     instead of colliding, and the ON MATCH COALESCE must backfill the
@@ -790,7 +780,7 @@ def test_webpage_single_url_key_no_cross_collision(live_client: TestClient) -> N
     _wipe_session(sid)
     url = "https://example.com/brca1"
     # 1. url-only (web_search).
-    r1 = live_client.post("/observe/tool-call", json={
+    r1 = local_client.post("/observe/tool-call", json={
         "task_id": "subtask:mcp:wk-1", "session_id": sid, "turn_id": "t1",
         "tool_name": "web_search", "tool_type": "web_search",
         "products": [{"product_type": "web_page", "url": url, "title": "BRCA1"}],
@@ -798,7 +788,7 @@ def test_webpage_single_url_key_no_cross_collision(live_client: TestClient) -> N
     assert r1.status_code == 200
     # 2. identifier + same url (get_page) — must NOT 500 on a constraint clash,
     #    and must backfill the identifier onto the merged node.
-    r2 = live_client.post("/observe/tool-call", json={
+    r2 = local_client.post("/observe/tool-call", json={
         "task_id": "subtask:mcp:wk-2", "session_id": sid, "turn_id": "t2",
         "tool_name": "get_page", "tool_type": "web_search",
         "products": [{"product_type": "web_page", "url": url,
@@ -814,9 +804,8 @@ def test_webpage_single_url_key_no_cross_collision(live_client: TestClient) -> N
     _wipe_session(sid)
 
 
-@needs_neo4j
 def test_webpage_content_hash_endpoint_resolves_both_id_forms(
-    live_client: TestClient,
+    local_client: TestClient,
 ) -> None:
     """GET /web-pages/content-hash resolves a WebPage's CAS hash for both id
     forms the subgraph emits — ``url:<url>`` (web_search) and the bare
@@ -827,14 +816,14 @@ def test_webpage_content_hash_endpoint_resolves_both_id_forms(
     sid = "sess-wp-hash"
     _wipe_session(sid)
     # url-only node with a body hash.
-    live_client.post("/observe/tool-call", json={
+    local_client.post("/observe/tool-call", json={
         "task_id": "subtask:mcp:wh-1", "session_id": sid, "turn_id": "t1",
         "tool_name": "web_search", "tool_type": "web_search",
         "products": [{"product_type": "web_page", "url": "https://example.com/a",
                       "content_hash": "a" * 64}],
     }, headers=headers)
     # identifier node with a body hash (llm-wiki shape).
-    live_client.post("/observe/tool-call", json={
+    local_client.post("/observe/tool-call", json={
         "task_id": "subtask:mcp:wh-2", "session_id": sid, "turn_id": "t2",
         "tool_name": "get_page", "tool_type": "web_search",
         "products": [{"product_type": "web_page", "url": "https://wiki.local/b",
@@ -842,7 +831,7 @@ def test_webpage_content_hash_endpoint_resolves_both_id_forms(
     }, headers=headers)
 
     def lookup(web_page_id: str) -> str | None:
-        r = live_client.get("/web-pages/content-hash",
+        r = local_client.get("/web-pages/content-hash",
                             params={"session_id": sid, "web_page_id": web_page_id},
                             headers=headers)
         assert r.status_code == 200, r.text

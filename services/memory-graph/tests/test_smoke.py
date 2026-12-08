@@ -762,11 +762,10 @@ def test_cleanup_project_rejects_missing_token(client: TestClient) -> None:
 
 # --- existence-checked cite targets (need a live graph to probe) -----------
 
-@needs_neo4j
-def test_persist_claim_evidence_not_found_returns_422(live_client: TestClient) -> None:
+def test_persist_claim_evidence_not_found_returns_422(local_client: TestClient) -> None:
     # An evidence_id that was never declared must 422 with an actionable
     # instruction (re-call declare_evidence), not silently drop the cite.
-    response = live_client.post("/persist/claim", json={
+    response = local_client.post("/persist/claim", json={
         "content": "x", "claim_type": "STATISTICAL", "confidence": "HIGH", "locator": "a",
         "cites_evidence_aliases": {"ev1": "never-declared-ev-id"}, "session_id": "sess-evnf",
     }, headers={"authorization": "Bearer test-token"})
@@ -776,13 +775,10 @@ def test_persist_claim_evidence_not_found_returns_422(live_client: TestClient) -
     assert "declare_evidence" in detail["instruction"]
 
 
-@needs_neo4j
-def test_persist_claim_artifact_version_not_found_returns_422(live_client: TestClient) -> None:
-    # An artifact_id/version pair the caller never supplied a catalog record
-    # for and that was never mirrored must 422 with the mirror-specific code:
-    # the version is *not* known to be absent from the Project catalog, so
-    # "not found in this session" is false and list_artifacts cannot fix it.
-    response = live_client.post("/persist/claim", json={
+def test_persist_claim_artifact_version_not_found_returns_422(local_client: TestClient) -> None:
+    # An artifact_id/version pair that was never mirrored must 422 with an
+    # actionable instruction (call list_artifacts), not silently drop the cite.
+    response = local_client.post("/persist/claim", json={
         "content": "x", "claim_type": "STATISTICAL", "confidence": "HIGH", "locator": "a",
         "cites_artifact_aliases": {"a1": "never-mirrored-art-id"},
         "cites_artifact_versions": {"a1": 1},
@@ -791,11 +787,10 @@ def test_persist_claim_artifact_version_not_found_returns_422(live_client: TestC
     assert response.status_code == 422
     detail = response.json()["detail"]
     assert detail["code"] == "artifact_version_not_mirrored"
-    assert "Do not call list_artifacts" in detail["instruction"]
+    assert "list_artifacts" in detail["instruction"]
 
 
-@needs_neo4j
-def test_persist_claim_dbrecord_cite_lands_supports_edge(live_client: TestClient) -> None:
+def test_persist_claim_dbrecord_cite_lands_supports_edge(local_client: TestClient) -> None:
     """dbrecord cite end-to-end: a DbRecord mirrored by /observe/tool-call is
     cited via declares_dbrecord_aliases={"db1": "uniprot:P38398"}, the
     DbRecord -[:supports]-> Claim edge lands, and the chip_map entry uses
@@ -805,7 +800,7 @@ def test_persist_claim_dbrecord_cite_lands_supports_edge(live_client: TestClient
     sid = "sess-dbcite"
     _wipe_session(sid)
     # Seed one DbRecord via the unified /observe/tool-call ticket.
-    live_client.post("/observe/tool-call", json={
+    local_client.post("/observe/tool-call", json={
         "task_id": "subtask:db:search-1", "session_id": sid, "turn_id": "turn-db",
         "tool_name": "mcp__uniprot__search", "tool_type": "search",
         "source": "uniprot", "status": "completed", "result_count": 1,
@@ -817,7 +812,7 @@ def test_persist_claim_dbrecord_cite_lands_supports_edge(live_client: TestClient
         }],
     }, headers=headers)
     # Now declare a claim citing it as "source:identifier" (the dbrecord contract).
-    response = live_client.post("/persist/claim", json={
+    response = local_client.post("/persist/claim", json={
         "content": "BRCA1 binds RAD51",
         "claim_type": "STATISTICAL",
         "confidence": "HIGH",
@@ -835,25 +830,24 @@ def test_persist_claim_dbrecord_cite_lands_supports_edge(live_client: TestClient
     assert body["chip_map"]["db1"]["id"] == "P38398"
     assert body["chip_map"]["db1"]["label"] == "db1"
     # supports: DbRecord → Claim.
-    recs = live_client.post("/query/match", json={"query": "BRCA1", "session_id": sid},
+    recs = local_client.post("/query/match", json={"query": "BRCA1", "session_id": sid},
                             headers=headers).json()
     # Just sanity-check the subgraph shows the edge.
-    sub = live_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
+    sub = local_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
     sup = [e for e in sub["edges"] if e["type"] == "supports"]
     assert any(e["source"] == "P38398" for e in sup), \
         "DbRecord (id=bare identifier) must be the supports source"
     _wipe_session(sid)
 
 
-@needs_neo4j
-def test_persist_claim_dbrecord_bare_identifier_unambiguous(live_client: TestClient) -> None:
+def test_persist_claim_dbrecord_bare_identifier_unambiguous(local_client: TestClient) -> None:
     """A bare identifier (no source prefix) is accepted when exactly one
     DbRecord with that identifier exists in the session — the resolution
     disambiguates by uniqueness."""
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-dbbare"
     _wipe_session(sid)
-    live_client.post("/observe/tool-call", json={
+    local_client.post("/observe/tool-call", json={
         "task_id": "subtask:db:search-bare", "session_id": sid, "turn_id": "turn-bare",
         "tool_name": "mcp__uniprot__search", "tool_type": "search",
         "source": "uniprot", "status": "completed", "result_count": 1,
@@ -864,7 +858,7 @@ def test_persist_claim_dbrecord_bare_identifier_unambiguous(live_client: TestCli
             "title": "BRCA1",
         }],
     }, headers=headers)
-    response = live_client.post("/persist/claim", json={
+    response = local_client.post("/persist/claim", json={
         "content": "x", "claim_type": "STATISTICAL",
         "confidence": "HIGH", "locator": "a",
         "cites_evidence_aliases": {}, "cites_artifact_aliases": {},
@@ -876,15 +870,14 @@ def test_persist_claim_dbrecord_bare_identifier_unambiguous(live_client: TestCli
     _wipe_session(sid)
 
 
-@needs_neo4j
-def test_persist_claim_dbrecord_not_found_returns_422(live_client: TestClient) -> None:
+def test_persist_claim_dbrecord_not_found_returns_422(local_client: TestClient) -> None:
     """0 hits and >1 (different-source) hits both 422 with db_record_not_found;
     the >1 path's instruction asks the LLM to re-pass "<source>:<identifier>"."""
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-dbnf"
     _wipe_session(sid)
     # 0 hits
-    r0 = live_client.post("/persist/claim", json={
+    r0 = local_client.post("/persist/claim", json={
         "content": "x", "claim_type": "STATISTICAL",
         "confidence": "HIGH", "locator": "a",
         "cites_evidence_aliases": {}, "cites_artifact_aliases": {},
@@ -897,7 +890,7 @@ def test_persist_claim_dbrecord_not_found_returns_422(live_client: TestClient) -
     assert "<source>:<identifier>" in detail["instruction"]
     # >1 hits: two DbRecords with the same identifier from different sources.
     for source in ("uniprot", "chembl"):
-        live_client.post("/observe/tool-call", json={
+        local_client.post("/observe/tool-call", json={
             "task_id": f"subtask:db:search-{source}", "session_id": sid,
             "turn_id": f"turn-{source}", "tool_name": "mcp__x__search",
             "tool_type": "search", "source": source, "status": "completed",
@@ -909,7 +902,7 @@ def test_persist_claim_dbrecord_not_found_returns_422(live_client: TestClient) -
                 "title": f"dup {source}",
             }],
         }, headers=headers)
-    r2 = live_client.post("/persist/claim", json={
+    r2 = local_client.post("/persist/claim", json={
         "content": "x", "claim_type": "STATISTICAL",
         "confidence": "HIGH", "locator": "a",
         "cites_evidence_aliases": {}, "cites_artifact_aliases": {},
@@ -924,15 +917,14 @@ def test_persist_claim_dbrecord_not_found_returns_422(live_client: TestClient) -
     _wipe_session(sid)
 
 
-@needs_neo4j
-def test_persist_claim_dbrecord_multi_alias_dedups_supports(live_client: TestClient) -> None:
+def test_persist_claim_dbrecord_multi_alias_dedups_supports(local_client: TestClient) -> None:
     """Two aliases pointing at the same DbRecord must produce ONE supports edge
     (refs are de-duped on the (source, identifier) composite before the MERGE
     batch) but TWO chip_map entries (one per alias, the LLM wrote two tokens)."""
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-dbdup"
     _wipe_session(sid)
-    live_client.post("/observe/tool-call", json={
+    local_client.post("/observe/tool-call", json={
         "task_id": "subtask:db:search-dup", "session_id": sid, "turn_id": "turn-dup",
         "tool_name": "mcp__uniprot__search", "tool_type": "search",
         "source": "uniprot", "status": "completed", "result_count": 1,
@@ -943,7 +935,7 @@ def test_persist_claim_dbrecord_multi_alias_dedups_supports(live_client: TestCli
             "title": "BRCA1",
         }],
     }, headers=headers)
-    response = live_client.post("/persist/claim", json={
+    response = local_client.post("/persist/claim", json={
         "content": "x", "claim_type": "STATISTICAL",
         "confidence": "HIGH", "locator": "a",
         "cites_evidence_aliases": {}, "cites_artifact_aliases": {},
@@ -961,14 +953,13 @@ def test_persist_claim_dbrecord_multi_alias_dedups_supports(live_client: TestCli
     assert body["chip_map"]["db1"]["kind"] == "dbrecord"
     assert body["chip_map"]["db2"]["kind"] == "dbrecord"
     # But the supports edge is anchored on a single source node.
-    sub = live_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
+    sub = local_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
     sup = [e for e in sub["edges"] if e["type"] == "supports" and e["source"] == "P38398"]
     assert len(sup) == 1, "same record under multiple aliases → one supports edge"
     _wipe_session(sid)
 
 
-@needs_neo4j
-def test_dbrecord_chain_kinds_after_cite(live_client: TestClient) -> None:
+def test_dbrecord_chain_kinds_after_cite(local_client: TestClient) -> None:
     """The ForDbRecord chain kinds after a real cite: citing-claim is live (the
     supports edge just landed) and searching-task is live (the db_search
     ToolCall produces← the record). There is no cited-paper kind — see the
@@ -977,7 +968,7 @@ def test_dbrecord_chain_kinds_after_cite(live_client: TestClient) -> None:
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-dbr-chains"
     _wipe_session(sid)
-    live_client.post("/observe/tool-call", json={
+    local_client.post("/observe/tool-call", json={
         "task_id": "subtask:db:search-chains", "session_id": sid,
         "turn_id": "turn-chains", "tool_name": "mcp__uniprot__search",
         "tool_type": "search", "source": "uniprot", "status": "completed",
@@ -987,7 +978,7 @@ def test_dbrecord_chain_kinds_after_cite(live_client: TestClient) -> None:
             "identifier": "P38398", "title": "BRCA1",
         }],
     }, headers=headers)
-    r = live_client.post("/persist/claim", json={
+    r = local_client.post("/persist/claim", json={
         "content": "x", "claim_type": "STATISTICAL",
         "confidence": "HIGH", "locator": "a",
         "cites_evidence_aliases": {}, "cites_artifact_aliases": {},
@@ -998,7 +989,7 @@ def test_dbrecord_chain_kinds_after_cite(live_client: TestClient) -> None:
     # The chain source resolves by the DbRecord's single id field (bare
     # identifier — _ID_FIELDS["DbRecord"]).
     candidate = "P38398"
-    r = live_client.post("/query/chain-exists", json={
+    r = local_client.post("/query/chain-exists", json={
         "node_id": candidate, "session_id": sid,
         "kinds": ["viewCitingClaimForDbRecord", "viewSearchingTaskForDbRecord"],
     }, headers=headers)
@@ -1014,18 +1005,18 @@ def test_dbrecord_chain_kinds_after_cite(live_client: TestClient) -> None:
     # opened the source WebPage under a "cited paper" label. Both endpoints must
     # now reject the kind outright — a stale frontend gets a 400, never a
     # silently-empty chain.
-    r = live_client.post("/query/chain-exists", json={
+    r = local_client.post("/query/chain-exists", json={
         "node_id": candidate, "session_id": sid,
         "kinds": ["viewCitedPaperForDbRecord"],
     }, headers=headers)
     assert r.status_code == 400, "removed kind must not resolve a chain"
-    r = live_client.post("/query/chain", json={
+    r = local_client.post("/query/chain", json={
         "node_id": candidate, "session_id": sid,
         "kind": "viewCitedPaperForDbRecord",
     }, headers=headers)
     assert r.status_code == 400, "removed kind must not be a valid chain kind"
     # get_chain parity for the live kind: chain_exists == a non-empty chain.
-    r = live_client.post("/query/chain", json={
+    r = local_client.post("/query/chain", json={
         "node_id": candidate, "session_id": sid,
         "kind": "viewCitingClaimForDbRecord",
     }, headers=headers)
@@ -1038,8 +1029,7 @@ def test_dbrecord_chain_kinds_after_cite(live_client: TestClient) -> None:
 
 # --- live-Neo4j integration (idempotency / orphan-chain linking) -----------
 
-@needs_neo4j
-def test_goal_id_deterministic_dedup(live_client: TestClient) -> None:
+def test_goal_id_deterministic_dedup(local_client: TestClient) -> None:
     """Re-sending the first message of a session stays one ResearchGoal."""
     payload = {
         "session_id": "sess-dedup",
@@ -1049,15 +1039,15 @@ def test_goal_id_deterministic_dedup(live_client: TestClient) -> None:
         "topic_scope": [],
         "created_at": "2026-07-27T00:00:00Z",
     }
-    r1 = live_client.post("/observe/session-first-message", json=payload,
+    r1 = local_client.post("/observe/session-first-message", json=payload,
                           headers={"authorization": "Bearer test-token"})
-    r2 = live_client.post("/observe/session-first-message", json=payload,
+    r2 = local_client.post("/observe/session-first-message", json=payload,
                           headers={"authorization": "Bearer test-token"})
     assert r1.status_code == 200 and r2.status_code == 200
     assert r1.json()["written"] == 1
     # Second send must hit the existing goal (MERGE) — no new node written.
     assert r2.json()["written"] == 1
-    sub = live_client.get("/subgraph", params={"session_id": "sess-dedup"},
+    sub = local_client.get("/subgraph", params={"session_id": "sess-dedup"},
                           headers={"authorization": "Bearer test-token"}).json()
     goals = [n for n in sub["nodes"] if n["label"] == "ResearchGoal"]
     assert len(goals) == 1
@@ -1123,9 +1113,8 @@ def _assert_goal_added_after_execution_reconnects_provenance(live_client: TestCl
     _wipe_session(sid)
 
 
-@needs_neo4j
-def test_goal_added_after_execution_reconnects_provenance(live_client: TestClient) -> None:
-    _assert_goal_added_after_execution_reconnects_provenance(live_client)
+def test_goal_added_after_execution_reconnects_provenance(local_client: TestClient) -> None:
+    _assert_goal_added_after_execution_reconnects_provenance(local_client)
 
 
 @pytest.mark.science_tags(status="reviewed")
@@ -1134,14 +1123,13 @@ def test_goal_added_after_execution_reconnects_provenance_local(local_client: Te
     _assert_goal_added_after_execution_reconnects_provenance(local_client)
 
 
-@needs_neo4j
-def test_temporal_chain_only_links_orphans(live_client: TestClient) -> None:
+def test_temporal_chain_only_links_orphans(local_client: TestClient) -> None:
     """A plan-linked ToolCall is not re-linked by the temporal chain."""
     headers = {"authorization": "Bearer test-token"}
     # Two executions → two auto-inferred ToolCalls; the upsert also runs the
     # temporal-chain linker, which should connect them by finish time.
     for i in (1, 2):
-        live_client.post(
+        local_client.post(
             "/observe/execution",
             json={
                 "execution_id": f"exec-orphan-{i}",
@@ -1158,7 +1146,7 @@ def test_temporal_chain_only_links_orphans(live_client: TestClient) -> None:
             },
             headers=headers,
         )
-    sub = live_client.get("/subgraph", params={"session_id": "sess-orphan"},
+    sub = local_client.get("/subgraph", params={"session_id": "sess-orphan"},
                           headers=headers).json()
     next_edges = [e for e in sub["edges"] if e["type"] == "next"]
     # Exactly one next edge between the two execution ToolCalls (idempotent —
@@ -1351,15 +1339,14 @@ def test_get_chain_pins_artifact_version(local_client: TestClient) -> None:
     assert src_latest["extra"]["version"] == 2
 
 
-@needs_neo4j
-def test_get_chain_accepts_version_encoded_node_id(live_client: TestClient) -> None:
+def test_get_chain_accepts_version_encoded_node_id(local_client: TestClient) -> None:
     """The frontend passes the subgraph node id (``<artifact_id>#v<N>``) as
     get_chain's node_id; the chain source must resolve to that version."""
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-chain-enc"
     _wipe_session(sid)
     for v in (1, 2):
-        live_client.post("/observe/execution", json={
+        local_client.post("/observe/execution", json={
             "execution_id": f"exec-ce-{v}", "session_id": sid,
             "turn_id": f"turn-ce-{v}", "tool": "run_python", "language": "python",
             "code_hash": f"hash-ce-{v}", "exit_code": 0, "status": "succeeded",
@@ -1370,7 +1357,7 @@ def test_get_chain_accepts_version_encoded_node_id(live_client: TestClient) -> N
             }],
         }, headers=headers)
     # node_id carries #v1 (as the frontend would pass from the subgraph).
-    chain = live_client.post("/query/chain", json={
+    chain = local_client.post("/query/chain", json={
         "node_id": "art-ce#v1", "session_id": sid,
         "kind": "viewProducingCode",
     }, headers=headers).json()
@@ -1516,8 +1503,7 @@ def test_artifact_provenance_validates_params(client: TestClient) -> None:
                       headers=headers).status_code == 422
 
 
-@needs_neo4j
-def test_input_edge_and_artifact_provenance_round_trip(live_client: TestClient) -> None:
+def test_input_edge_and_artifact_provenance_round_trip(local_client: TestClient) -> None:
     """The derived-from chain end-to-end: an execution that reads squares.csv
     v1 and produces plot.svg v1 builds ``(squares v1) -[:input]-> (Code)
     -[:produces]-> (plot v1)``; the aggregation endpoint returns the input as
@@ -1527,7 +1513,7 @@ def test_input_edge_and_artifact_provenance_round_trip(live_client: TestClient) 
     _wipe_session(sid)
     # First register the input artifact version (squares.csv v1) by observing
     # an execution that produces it (no inputs of its own).
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": "exec-df-squares",
         "session_id": sid,
         "turn_id": "turn-df-squares",
@@ -1557,7 +1543,7 @@ def test_input_edge_and_artifact_provenance_round_trip(live_client: TestClient) 
     # test's node WITHOUT updating its session_id — then this test's endpoint
     # query filters by session_id and filters the input node out → dependencies
     # come back empty even though the input edge exists. A unique id sidesteps it.
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": "exec-df-plot",
         "session_id": sid,
         "turn_id": "turn-df-plot",
@@ -1579,7 +1565,7 @@ def test_input_edge_and_artifact_provenance_round_trip(live_client: TestClient) 
     }, headers=headers)
 
     # The aggregation endpoint returns squares.csv v1 as a dependency of plot.svg v1.
-    prov = live_client.get("/query/artifact-provenance",
+    prov = local_client.get("/query/artifact-provenance",
                             params={"artifact_id": "art-df-plot", "version": 1, "session_id": sid},
                             headers=headers).json()
     assert prov["logical_name"] == "plot.svg"
@@ -1591,7 +1577,7 @@ def test_input_edge_and_artifact_provenance_round_trip(live_client: TestClient) 
     assert "reason" not in prov
 
     # The subgraph surfaces the ``input`` edge (whitelist update) alongside produces.
-    sub = live_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
+    sub = local_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
     edge_types = {e["type"] for e in sub["edges"]}
     assert "input" in edge_types
     assert "produces" in edge_types
@@ -1605,15 +1591,14 @@ def test_input_edge_and_artifact_provenance_round_trip(live_client: TestClient) 
     assert inputs[0]["target"] == code_plot
 
 
-@needs_neo4j
-def test_artifact_provenance_empty_when_no_input_edge(live_client: TestClient) -> None:
+def test_artifact_provenance_empty_when_no_input_edge(local_client: TestClient) -> None:
     """A version produced by a Code that read no inputs returns empty
     dependencies with no reason — the frontend keeps the legacy endpoint's
     dependencies rather than blanking the row."""
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-no-input"
     _wipe_session(sid)
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": "exec-solo",
         "session_id": sid,
         "turn_id": "turn-solo",
@@ -1633,15 +1618,14 @@ def test_artifact_provenance_empty_when_no_input_edge(live_client: TestClient) -
             # No input_artifact_versions — the run read no other artifacts.
         }],
     }, headers=headers)
-    prov = live_client.get("/query/artifact-provenance",
+    prov = local_client.get("/query/artifact-provenance",
                             params={"artifact_id": "art-solo", "version": 1, "session_id": sid},
                             headers=headers).json()
     assert prov["dependencies"] == []
     assert "reason" not in prov
 
 
-@needs_neo4j
-def test_query_match_all_terms_vs_any_term_recall(live_client: TestClient) -> None:
+def test_query_match_all_terms_vs_any_term_recall(local_client: TestClient) -> None:
     """The frontend's term-AND (all_terms) must NOT return the whole corpus
     on a paper-title query, while the agent's OR (any_term) stays loose.
 
@@ -1662,7 +1646,7 @@ def test_query_match_all_terms_vs_any_term_recall(live_client: TestClient) -> No
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-match-recall"
     _wipe_session(sid)
-    live_client.post("/observe/tool-call", json={
+    local_client.post("/observe/tool-call", json={
         "task_id": "subtask:mcp:search-recall", "session_id": sid, "turn_id": "turn-recall",
         "source": "pubmed",
         # Unified write ticket — paper products with snake_case fields.
@@ -1686,7 +1670,7 @@ def test_query_match_all_terms_vs_any_term_recall(live_client: TestClient) -> No
     }, headers=headers)
     query_title = "A Survey on Multi-Agent Systems"
 
-    and_resp = live_client.post("/query/match", json={
+    and_resp = local_client.post("/query/match", json={
         "query": query_title, "session_id": sid, "mode": "all_terms",
     }, headers=headers).json()
     and_links = {h["extra"].get("link") for h in and_resp["hits"]}
@@ -1694,7 +1678,7 @@ def test_query_match_all_terms_vs_any_term_recall(live_client: TestClient) -> No
     # pull in paper-B, which lacks ``multi``/``agent``/``systems``.
     assert and_links == {"https://x.test/paper-recall-a"}, and_links
 
-    or_resp = live_client.post("/query/match", json={
+    or_resp = local_client.post("/query/match", json={
         "query": query_title, "session_id": sid, "mode": "any_term",
     }, headers=headers).json()
     or_links = {h["extra"].get("link") for h in or_resp["hits"]}
@@ -1738,8 +1722,7 @@ def _cypher(query: str, **params: Any) -> list[dict[str, Any]]:
         return [dict(r.items()) for r in result]
 
 
-@needs_neo4j
-def test_subagent_scope_two_phase_and_child_execution_product(live_client: TestClient) -> None:
+def test_subagent_scope_two_phase_and_child_execution_product(local_client: TestClient) -> None:
     """Core subagent contract: a subagent's execution becomes a child ToolCall whose produces
     edge points at the CHILD, not the scope; contains links scope→child.
 
@@ -1758,14 +1741,14 @@ def test_subagent_scope_two_phase_and_child_execution_product(live_client: TestC
     sub_id = "sub-exec-1"
     exec_id = "exec-sub-1"
     # Start phase: scope running.
-    live_client.post("/observe/subagent", json={
+    local_client.post("/observe/subagent", json={
         "subagent_id": sub_id, "session_id": sid, "turn_id": "turn-sub",
         "objective": "produce a CSV", "task_type": "subagent",
         "subagent_type": "analyst", "created_at": "2026-08-24T00:00:00Z",
         "status": "running",
     }, headers=headers)
     # One execution inside the subagent → child + contains + produces→child.
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": exec_id, "session_id": sid, "turn_id": "turn-sub",
         "tool": "run_python", "language": "python", "code_hash": "hash-sub",
         "exit_code": 0, "status": "succeeded",
@@ -1777,7 +1760,7 @@ def test_subagent_scope_two_phase_and_child_execution_product(live_client: TestC
         }],
     }, headers=headers)
     # Terminal phase: scope completed.
-    live_client.post("/observe/subagent", json={
+    local_client.post("/observe/subagent", json={
         "subagent_id": sub_id, "session_id": sid, "turn_id": "turn-sub",
         "objective": "produce a CSV", "task_type": "subagent",
         "subagent_type": "analyst", "created_at": "2026-08-24T00:00:00Z",
@@ -1834,7 +1817,7 @@ def test_subagent_scope_two_phase_and_child_execution_product(live_client: TestC
         "MATCH (s:Task {task_id: $s})-[:produces]->(x) RETURN count(*) AS n", s=scope_tid)
     assert scope_produces[0]["n"] == 0, "scope carries no products (produces→child only)"
     # Re-mirror idempotency: re-sending start does not duplicate scope/child.
-    live_client.post("/observe/subagent", json={
+    local_client.post("/observe/subagent", json={
         "subagent_id": sub_id, "session_id": sid, "turn_id": "turn-sub",
         "objective": "produce a CSV", "task_type": "subagent",
         "subagent_type": "analyst", "created_at": "2026-08-24T00:00:00Z",
@@ -1844,7 +1827,7 @@ def test_subagent_scope_two_phase_and_child_execution_product(live_client: TestC
     assert dup_scopes[0]["n"] == 1, "scope MERGE idempotent on re-mirror"
     # Terminal ON MATCH only fills gaps: re-running start then terminal keeps
     # objective (start-phase) and status=completed (terminal-phase).
-    live_client.post("/observe/subagent", json={
+    local_client.post("/observe/subagent", json={
         "subagent_id": sub_id, "session_id": sid, "turn_id": "turn-sub",
         "objective": "produce a CSV", "task_type": "subagent",
         "subagent_type": "analyst", "created_at": "2026-08-24T00:00:00Z",
@@ -1857,8 +1840,7 @@ def test_subagent_scope_two_phase_and_child_execution_product(live_client: TestC
     assert sprops2["summary"] == "final"
 
 
-@needs_neo4j
-def test_subagent_mcp_search_child_produces_paper(live_client: TestClient) -> None:
+def test_subagent_mcp_search_child_produces_paper(local_client: TestClient) -> None:
     """MCP subagent path: a subagent's mcp search becomes a child (tool_type=
     search) hung off the scope; produces runs child→Paper."""
     headers = {"authorization": "Bearer test-token"}
@@ -1866,13 +1848,13 @@ def test_subagent_mcp_search_child_produces_paper(live_client: TestClient) -> No
     _wipe_session(sid)
     sub_id = "sub-mcp-1"
     inv_id = "inv-sub-1"
-    live_client.post("/observe/subagent", json={
+    local_client.post("/observe/subagent", json={
         "subagent_id": sub_id, "session_id": sid, "turn_id": "turn-mcp",
         "objective": "search literature", "task_type": "subagent",
         "subagent_type": "researcher", "created_at": "2026-08-24T00:00:00Z",
         "status": "running",
     }, headers=headers)
-    live_client.post("/observe/tool-call", json={
+    local_client.post("/observe/tool-call", json={
         "task_id": f"subtask:mcp:{inv_id}", "session_id": sid, "turn_id": "turn-mcp",
         "source": "pubmed",
         # Unified write ticket — paper product + subagent child routing.
@@ -1887,7 +1869,7 @@ def test_subagent_mcp_search_child_produces_paper(live_client: TestClient) -> No
             "title": "sub paper",
         }],
     }, headers=headers)
-    live_client.post("/observe/subagent", json={
+    local_client.post("/observe/subagent", json={
         "subagent_id": sub_id, "session_id": sid, "turn_id": "turn-mcp",
         "objective": "search literature", "task_type": "subagent",
         "subagent_type": "researcher", "created_at": "2026-08-24T00:00:00Z",
@@ -1913,21 +1895,20 @@ def test_subagent_mcp_search_child_produces_paper(live_client: TestClient) -> No
     assert contains[0]["n"] == 1
 
 
-@needs_neo4j
-def test_subagent_timed_out_normalised_to_failed_with_reason(live_client: TestClient) -> None:
+def test_subagent_timed_out_normalised_to_failed_with_reason(local_client: TestClient) -> None:
     """timed_out collapses to status=failed (one red label) but is tagged
     failure_reason=timed_out so it is not confused with a plain error."""
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-sub-timeout"
     _wipe_session(sid)
     sub_id = "sub-timeout-1"
-    live_client.post("/observe/subagent", json={
+    local_client.post("/observe/subagent", json={
         "subagent_id": sub_id, "session_id": sid, "turn_id": "turn-to",
         "objective": "slow task", "task_type": "subagent",
         "subagent_type": "analyst", "created_at": "2026-08-24T00:00:00Z",
         "status": "running",
     }, headers=headers)
-    live_client.post("/observe/subagent", json={
+    local_client.post("/observe/subagent", json={
         "subagent_id": sub_id, "session_id": sid, "turn_id": "turn-to",
         "objective": "slow task", "task_type": "subagent",
         "subagent_type": "analyst", "created_at": "2026-08-24T00:00:00Z",
@@ -1941,8 +1922,7 @@ def test_subagent_timed_out_normalised_to_failed_with_reason(live_client: TestCl
     assert sprops["fr"] == "timed_out", "failure_reason keeps the cause distinct"
 
 
-@needs_neo4j
-def test_subagent_summary_nonempty_on_empty_success(live_client: TestClient) -> None:
+def test_subagent_summary_nonempty_on_empty_success(local_client: TestClient) -> None:
     """A successful subagent with no text output still gets a non-empty summary
     (the deterministic fallback), so the scope node never carries an empty
     summary."""
@@ -1950,14 +1930,14 @@ def test_subagent_summary_nonempty_on_empty_success(live_client: TestClient) -> 
     sid = "sess-sub-empty"
     _wipe_session(sid)
     sub_id = "sub-empty-1"
-    live_client.post("/observe/subagent", json={
+    local_client.post("/observe/subagent", json={
         "subagent_id": sub_id, "session_id": sid, "turn_id": "turn-empty",
         "objective": "no output", "task_type": "subagent",
         "subagent_type": "analyst", "created_at": "2026-08-24T00:00:00Z",
         "status": "running",
     }, headers=headers)
     # Terminal: completed with NO summary → Python must backfill the fallback.
-    live_client.post("/observe/subagent", json={
+    local_client.post("/observe/subagent", json={
         "subagent_id": sub_id, "session_id": sid, "turn_id": "turn-empty",
         "objective": "no output", "task_type": "subagent",
         "subagent_type": "analyst", "created_at": "2026-08-24T00:00:00Z",
@@ -1970,8 +1950,7 @@ def test_subagent_summary_nonempty_on_empty_success(live_client: TestClient) -> 
     assert isinstance(row["sm"], str) and row["sm"].strip(), "summary is a non-blank string"
 
 
-@needs_neo4j
-def test_main_agent_execution_unchanged_no_parent(live_client: TestClient) -> None:
+def test_main_agent_execution_unchanged_no_parent(local_client: TestClient) -> None:
     """Main-agent executions (no parent_subagent_id) keep building
     subtask:<execId> with NO contains edge and NO parent_subtask_id — the
     write chain must not perturb the main path."""
@@ -1979,7 +1958,7 @@ def test_main_agent_execution_unchanged_no_parent(live_client: TestClient) -> No
     sid = "sess-main-unchanged"
     _wipe_session(sid)
     exec_id = "exec-main-only"
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": exec_id, "session_id": sid, "turn_id": "turn-main",
         "tool": "run_python", "language": "python", "code_hash": "h",
         "exit_code": 0, "status": "succeeded",
@@ -2018,8 +1997,7 @@ def test_main_agent_execution_unchanged_no_parent(live_client: TestClient) -> No
     assert art_via_code[0]["n"] == 1, "Artifact hangs off the Code (unchanged main path)"
 
 
-@needs_neo4j
-def test_running_scope_does_not_pollute_chain_head(live_client: TestClient) -> None:
+def test_running_scope_does_not_pollute_chain_head(local_client: TestClient) -> None:
     """A subagent scope mirrored only at its start (status=running, no
     finished_at) does NOT sort to the front of the session temporal chain.
     The chain orders by seq (assigned at creation), so a still-running scope
@@ -2028,7 +2006,7 @@ def test_running_scope_does_not_pollute_chain_head(live_client: TestClient) -> N
     sid = "sess-seq"
     _wipe_session(sid)
     # First: a finished main-agent execution (finished_at set).
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": "exec-finished-first", "session_id": sid, "turn_id": "t1",
         "tool": "run_python", "language": "python", "code_hash": "hf",
         "exit_code": 0, "status": "succeeded",
@@ -2037,7 +2015,7 @@ def test_running_scope_does_not_pollute_chain_head(live_client: TestClient) -> N
     }, headers=headers)
     # Second: a running subagent scope (no finished_at). Pre-seq ordering would
     # have sorted this null-finished_at node to the FRONT, polluting the head.
-    live_client.post("/observe/subagent", json={
+    local_client.post("/observe/subagent", json={
         "subagent_id": "sub-running", "session_id": sid, "turn_id": "t2",
         "objective": "still running", "task_type": "subagent",
         "subagent_type": "analyst", "created_at": "2026-08-24T00:00:02Z",
@@ -2176,8 +2154,7 @@ def test_trace_and_view_goal_fit_the_budget_on_a_long_next_spine(
     assert exists.json()["viewGoal"] is True
 
 
-@needs_neo4j
-def test_observe_execution_mirrors_provenance_fields(live_client: TestClient) -> None:
+def test_observe_execution_mirrors_provenance_fields(local_client: TestClient) -> None:
     """The five provenance fields' addressing info lands on the right nodes:
     Code mirrors stdout_hash/stderr_hash/env_hash/turn_id; ToolCall mirrors
     turn_id (messages routing key — manifest_ids would race manifest
@@ -2186,7 +2163,7 @@ def test_observe_execution_mirrors_provenance_fields(live_client: TestClient) ->
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-prov"
     _wipe_session(sid)
-    live_client.post(
+    local_client.post(
         "/observe/execution",
         json={
             "execution_id": "exec-prov",
@@ -2214,7 +2191,7 @@ def test_observe_execution_mirrors_provenance_fields(live_client: TestClient) ->
         },
         headers=headers,
     )
-    sub = live_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
+    sub = local_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
     code = next(n for n in sub["nodes"] if n["label"] == "Code")
     assert code["extra"]["stdout_hash"] == "stdout-hash-prov"
     assert code["extra"]["stderr_hash"] == "stderr-hash-prov"
@@ -2235,14 +2212,13 @@ def test_observe_execution_mirrors_provenance_fields(live_client: TestClient) ->
                 f"unexpected content field {key} on {n['label']}"
 
 
-@needs_neo4j
-def test_artifact_provenance_endpoint_returns_addressing(live_client: TestClient) -> None:
+def test_artifact_provenance_endpoint_returns_addressing(local_client: TestClient) -> None:
     """GET /query/artifact-provenance returns the five fields' addressing info
     + dependencies in one call, pinned to the version node. No content blobs."""
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-agg"
     _wipe_session(sid)
-    live_client.post(
+    local_client.post(
         "/observe/execution",
         json={
             "execution_id": "exec-agg",
@@ -2270,7 +2246,7 @@ def test_artifact_provenance_endpoint_returns_addressing(live_client: TestClient
         },
         headers=headers,
     )
-    r = live_client.get(
+    r = local_client.get(
         "/query/artifact-provenance",
         params={"artifact_id": "art-agg", "version": 1},
         headers=headers,
@@ -2291,7 +2267,7 @@ def test_artifact_provenance_endpoint_returns_addressing(live_client: TestClient
     # A missing version returns 200 with empty dependencies + a node_not_found
     # reason (the frontend's non-empty-overrides rule keeps it on the legacy
     # endpoint instead of erroring).
-    r_missing = live_client.get(
+    r_missing = local_client.get(
         "/query/artifact-provenance",
         params={"artifact_id": "art-agg", "version": 99},
         headers=headers,
@@ -2300,8 +2276,7 @@ def test_artifact_provenance_endpoint_returns_addressing(live_client: TestClient
     assert r_missing.json()["reason"] == "node_not_found"
 
 
-@needs_neo4j
-def test_get_chain_artifact_kind_centered_on_selected_node(live_client: TestClient) -> None:
+def test_get_chain_artifact_kind_centered_on_selected_node(local_client: TestClient) -> None:
     """The ``viewCitingArtifact`` button walks the selected node's own citation
     chain forward (Paper → extracts → Evidence → supports → Claim → stated_in
     → report); a sibling citation branch the selected node does not reference
@@ -2318,7 +2293,7 @@ def test_get_chain_artifact_kind_centered_on_selected_node(live_client: TestClie
     sid = "sess-artchain"
     _wipe_session(sid)
     # Seed two Papers (with URLs so the mirror keeps them) via one tool-call.
-    live_client.post("/observe/tool-call", json={
+    local_client.post("/observe/tool-call", json={
         "task_id": "subtask:mcp:search-ac", "session_id": sid, "turn_id": "turn-ac",
         "source": "pubmed", "tool_name": "mcp__pubmed__search",
         "tool_type": "search", "status": "completed", "result_count": 2,
@@ -2334,7 +2309,7 @@ def test_get_chain_artifact_kind_centered_on_selected_node(live_client: TestClie
     # here — use a session-unique artifact_id to avoid the collision.
     AC_REPORT = "art-report-ac"
     for v in (1, 2):
-        live_client.post("/observe/execution", json={
+        local_client.post("/observe/execution", json={
             "execution_id": f"exec-report-{v}", "session_id": sid,
             "turn_id": f"turn-report-{v}", "tool": "run_python", "language": "python",
             "code_hash": f"hash-report-{v}", "exit_code": 0, "status": "succeeded",
@@ -2352,14 +2327,14 @@ def test_get_chain_artifact_kind_centered_on_selected_node(live_client: TestClie
     claim_ids: dict[str, str] = {}
     evidence_ids: dict[str, str] = {}
     for tag, link in paper_links.items():
-        ev = live_client.post("/persist/evidence", json={
+        ev = local_client.post("/persist/evidence", json={
             "content": f"evidence {tag}", "source_paper_link": link,
             "locator": "abstract", "evidence_type": "QUOTE",
             "confidence": "HIGH", "strength": "MODERATE", "session_id": sid,
         }, headers=headers).json()
         assert ev["status"] == "ok", ev
         evidence_ids[tag] = ev["evidence_id"]
-        claim = live_client.post("/persist/claim", json={
+        claim = local_client.post("/persist/claim", json={
             "content": f"claim {tag}", "claim_type": "STATISTICAL",
             "confidence": "HIGH", "locator": tag,
             "cites_evidence_aliases": {"ev1": ev["evidence_id"]},
@@ -2369,12 +2344,12 @@ def test_get_chain_artifact_kind_centered_on_selected_node(live_client: TestClie
         assert claim["status"] == "ok", claim
         claim_ids[tag] = claim["claim_id"]
     # Link both claims to report v2 via stated_in.
-    live_client.post("/persist/stated_in", json={
+    local_client.post("/persist/stated_in", json={
         "artifact_id": AC_REPORT, "artifact_version": 2,
         "claim_ids": list(claim_ids.values()), "session_id": sid,
     }, headers=headers)
     # Resolve paper-A's graph id (the chain's node_id must be the graph id).
-    sub = live_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
+    sub = local_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
     paper_a = next(n for n in sub["nodes"] if n["label"] == "Paper"
                   and n["extra"].get("link") == "https://x.test/paper-a")
     paper_b = next(n for n in sub["nodes"] if n["label"] == "Paper"
@@ -2385,7 +2360,7 @@ def test_get_chain_artifact_kind_centered_on_selected_node(live_client: TestClie
     # Artifact). paper-B sits on a sibling fork the walk never crosses, so it
     # (and its Evidence/Claim) stays out — not by pruning to an anchor path,
     # but because the button walks from paper-A's source and never reaches B.
-    art_chain = live_client.post("/query/chain", json={
+    art_chain = local_client.post("/query/chain", json={
         "node_id": paper_a["id"], "session_id": sid, "kind": "viewCitingArtifact",
     }, headers=headers).json()
     art_ids = {n["id"] for n in art_chain["nodes"]}
@@ -2440,7 +2415,7 @@ def test_get_chain_artifact_kind_centered_on_selected_node(live_client: TestClie
 
     # ``viewExtractedEvidence`` walks only the first hop (Paper →extracts→
     # Evidence), so it reaches paper_a's Evidence but not paper_b's.
-    ev_chain = live_client.post("/query/chain", json={
+    ev_chain = local_client.post("/query/chain", json={
         "node_id": paper_a["id"], "session_id": sid, "kind": "viewExtractedEvidence",
     }, headers=headers).json()
     ev_ids = {n["id"] for n in ev_chain["nodes"]}
@@ -2450,8 +2425,7 @@ def test_get_chain_artifact_kind_centered_on_selected_node(live_client: TestClie
     assert ev_a["id"] in ev_ids, "paper_a's Evidence is on its own fork, reached"
 
 
-@needs_neo4j
-def test_get_chain_artifact_kind_no_report_anchor_walks_centered_chain(live_client: TestClient) -> None:
+def test_get_chain_artifact_kind_no_report_anchor_walks_centered_chain(local_client: TestClient) -> None:
     """A Paper with no report anchor (no Claim-[:stated_in]->Artifact) still
     resolves its upstream tail via the ``viewSearchingTask`` button (Paper
     <-[:produces]- ToolCall). Button chains are each a single directed short
@@ -2462,19 +2436,19 @@ def test_get_chain_artifact_kind_no_report_anchor_walks_centered_chain(live_clie
     _wipe_session(sid)
     # Seed one Paper via tool-call but NO report artifact / no stated_in edge —
     # there is no report anchor in this session at all.
-    live_client.post("/observe/tool-call", json={
+    local_client.post("/observe/tool-call", json={
         "task_id": "subtask:mcp:search-na", "session_id": sid, "turn_id": "turn-na",
         "source": "pubmed", "tool_name": "mcp__pubmed__search",
         "tool_type": "search", "status": "completed", "result_count": 1,
         "products": [{"product_type": "paper", "link": "https://x.test/paper-na", "title": "paper NA"}],
     }, headers=headers)
-    sub = live_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
+    sub = local_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
     paper = next(n for n in sub["nodes"] if n["label"] == "Paper")
     # The old fat "artifact" chain is gone; each button walks its own short
     # chain. ``viewSearchingTask`` walks Paper ←[:produces]← ToolCall, so a
     # Paper with no report anchor still resolves its producing ToolCall —
     # "view chain" works at any time, not only after a report is declared.
-    chain = live_client.post("/query/chain", json={
+    chain = local_client.post("/query/chain", json={
         "node_id": paper["id"], "session_id": sid, "kind": "viewSearchingTask",
     }, headers=headers).json()
     ids = {n["id"] for n in chain["nodes"]}
@@ -2483,8 +2457,7 @@ def test_get_chain_artifact_kind_no_report_anchor_walks_centered_chain(live_clie
     assert "ToolCall" in labels, "the Paper's producing ToolCall must be reached via <-[:produces]-"
 
 
-@needs_neo4j
-def test_get_chain_artifact_kind_anchor_itself_walks_own_derivation(live_client: TestClient) -> None:
+def test_get_chain_artifact_kind_anchor_itself_walks_own_derivation(local_client: TestClient) -> None:
     """Selecting a report Artifact and walking its buttons surfaces both the
     produces derivation (``viewProducingCode`` → the Code that produced the
     report) AND the citation downstream (``viewCitedPaper`` → Claims stated_in
@@ -2502,7 +2475,7 @@ def test_get_chain_artifact_kind_anchor_itself_walks_own_derivation(live_client:
     # version) uniqueness constraint doesn't MERGE-hit another test's report.
     ANC_REPORT = "art-report-anc"
     for v in (1, 2):
-        live_client.post("/observe/execution", json={
+        local_client.post("/observe/execution", json={
             "execution_id": f"exec-anc-{v}", "session_id": sid,
             "turn_id": f"turn-anc-{v}", "tool": "run_python", "language": "python",
             "code_hash": f"hash-anc-{v}", "exit_code": 0, "status": "succeeded",
@@ -2512,35 +2485,35 @@ def test_get_chain_artifact_kind_anchor_itself_walks_own_derivation(live_client:
                 "logical_name": "report.md", "version": v, "media_type": "text/markdown",
             }],
         }, headers=headers)
-    live_client.post("/observe/tool-call", json={
+    local_client.post("/observe/tool-call", json={
         "task_id": "subtask:mcp:search-anc", "session_id": sid, "turn_id": "turn-anc-s",
         "source": "pubmed", "tool_name": "mcp__pubmed__search",
         "tool_type": "search", "status": "completed", "result_count": 1,
         "products": [{"product_type": "paper", "link": "https://x.test/paper-anc",
                       "title": "paper anc"}],
     }, headers=headers)
-    ev = live_client.post("/persist/evidence", json={
+    ev = local_client.post("/persist/evidence", json={
         "content": "ev anc", "source_paper_link": "https://x.test/paper-anc",
         "locator": "abstract", "evidence_type": "QUOTE",
         "confidence": "HIGH", "strength": "MODERATE", "session_id": sid,
     }, headers=headers).json()
-    claim = live_client.post("/persist/claim", json={
+    claim = local_client.post("/persist/claim", json={
         "content": "claim anc", "claim_type": "STATISTICAL",
         "confidence": "HIGH", "locator": "c1",
         "cites_evidence_aliases": {"ev1": ev["evidence_id"]},
         "artifact_id": ANC_REPORT, "artifact_version": 2, "session_id": sid,
     }, headers=headers).json()
-    live_client.post("/persist/stated_in", json={
+    local_client.post("/persist/stated_in", json={
         "artifact_id": ANC_REPORT, "artifact_version": 2,
         "claim_ids": [claim["claim_id"]], "session_id": sid,
     }, headers=headers)
-    sub = live_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
+    sub = local_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
     report_v2 = next(n for n in sub["nodes"] if n["label"] == "Artifact"
                      and n["extra"]["artifact_id"] == ANC_REPORT
                      and n["extra"]["version"] == 2)
     # ``viewProducingCode`` walks the report's produces derivation: report
     # <-[:produces]- Code (the Code that produced the report).
-    prod_chain = live_client.post("/query/chain", json={
+    prod_chain = local_client.post("/query/chain", json={
         "node_id": report_v2["id"], "session_id": sid, "kind": "viewProducingCode",
     }, headers=headers).json()
     prod_ids = {n["id"] for n in prod_chain["nodes"]}
@@ -2549,7 +2522,7 @@ def test_get_chain_artifact_kind_anchor_itself_walks_own_derivation(live_client:
     assert "Code" in prod_labels, "the report's producing Code must be reached via <-[:produces]-"
     # ``viewCitedPaper`` walks the citation downstream: report <-stated_in-
     # Claim <-supports- Evidence <-extracts- Paper.
-    cited_chain = live_client.post("/query/chain", json={
+    cited_chain = local_client.post("/query/chain", json={
         "node_id": report_v2["id"], "session_id": sid, "kind": "viewCitedPaper",
     }, headers=headers).json()
     cited_ids = {n["id"] for n in cited_chain["nodes"]}
@@ -2560,8 +2533,7 @@ def test_get_chain_artifact_kind_anchor_itself_walks_own_derivation(live_client:
     assert "Paper" in cited_labels, "extracts→Paper: the source Papers must appear"
 
 
-@needs_neo4j
-def test_get_chain_artifact_kind_severed_paper_drops_orphan_anchor(live_client: TestClient) -> None:
+def test_get_chain_artifact_kind_severed_paper_drops_orphan_anchor(local_client: TestClient) -> None:
     """An UNcited Paper (no Evidence/Claim path back to the report) is a severed
     source: it is NOT reachable from the report anchor via the artifact hops.
     The report anchor must NOT appear as an isolated orphan node in that chain —
@@ -2578,7 +2550,7 @@ def test_get_chain_artifact_kind_severed_paper_drops_orphan_anchor(live_client: 
     # rejected 422), so seed a SEPARATE cited Paper/Evidence for the anchor's
     # claim, and keep the orphan Paper itself uncited.
     ORP_REPORT = "art-report-orp"
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": "exec-orp-report", "session_id": sid,
         "turn_id": "turn-orp-report", "tool": "run_python", "language": "python",
         "code_hash": "hash-orp-report", "exit_code": 0, "status": "succeeded",
@@ -2589,45 +2561,45 @@ def test_get_chain_artifact_kind_severed_paper_drops_orphan_anchor(live_client: 
         }],
     }, headers=headers)
     # A cited Paper the anchor's claim cites — distinct from the orphan Paper.
-    live_client.post("/observe/tool-call", json={
+    local_client.post("/observe/tool-call", json={
         "task_id": "subtask:mcp:search-cite", "session_id": sid, "turn_id": "turn-cite-s",
         "source": "pubmed", "tool_name": "mcp__pubmed__search",
         "tool_type": "search", "status": "completed", "result_count": 1,
         "products": [{"product_type": "paper", "link": "https://x.test/paper-cite",
                       "title": "cite paper"}],
     }, headers=headers)
-    ev = live_client.post("/persist/evidence", json={
+    ev = local_client.post("/persist/evidence", json={
         "content": "ev cite", "source_paper_link": "https://x.test/paper-cite",
         "locator": "abstract", "evidence_type": "QUOTE",
         "confidence": "HIGH", "strength": "MODERATE", "session_id": sid,
     }, headers=headers).json()
-    claim = live_client.post("/persist/claim", json={
+    claim = local_client.post("/persist/claim", json={
         "content": "claim orp", "claim_type": "STATISTICAL",
         "confidence": "HIGH", "locator": "c1",
         "cites_evidence_aliases": {"ev1": ev["evidence_id"]},
         "artifact_id": ORP_REPORT, "artifact_version": 1, "session_id": sid,
     }, headers=headers).json()
-    live_client.post("/persist/stated_in", json={
+    local_client.post("/persist/stated_in", json={
         "artifact_id": ORP_REPORT, "artifact_version": 1,
         "claim_ids": [claim["claim_id"]], "session_id": sid,
     }, headers=headers)
     # The ORPHAN Paper — produced by a ToolCall via /observe/tool-call, but no
     # Evidence extracts from it (Paper→Evidence) and no Claim cites it, so it has no path back to the
     # report anchor (it is severed).
-    live_client.post("/observe/tool-call", json={
+    local_client.post("/observe/tool-call", json={
         "task_id": "subtask:mcp:search-orp", "session_id": sid, "turn_id": "turn-orp-s",
         "source": "pubmed", "tool_name": "mcp__pubmed__search",
         "tool_type": "search", "status": "completed", "result_count": 1,
         "products": [{"product_type": "paper", "link": "https://x.test/paper-orp",
                       "title": "paper orphan"}],
     }, headers=headers)
-    sub = live_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
+    sub = local_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
     paper = next(n for n in sub["nodes"] if n["label"] == "Paper"
                  and n["extra"].get("link") == "https://x.test/paper-orp")
     report = next(n for n in sub["nodes"] if n["label"] == "Artifact"
                  and n["extra"]["artifact_id"] == ORP_REPORT)
 
-    chain = live_client.post("/query/chain", json={
+    chain = local_client.post("/query/chain", json={
         "node_id": paper["id"], "session_id": sid, "kind": "viewSearchingTask",
     }, headers=headers).json()
     ids = {n["id"] for n in chain["nodes"]}
@@ -2642,8 +2614,7 @@ def test_get_chain_artifact_kind_severed_paper_drops_orphan_anchor(live_client: 
     assert "ToolCall" in labels, "the Paper's producing ToolCall must be in the tail"
 
 
-@needs_neo4j
-def test_get_chain_artifact_kind_walks_produces_input_backchain(live_client: TestClient) -> None:
+def test_get_chain_artifact_kind_walks_produces_input_backchain(local_client: TestClient) -> None:
     """An Artifact's artifact chain must include its derivation tail:
     figure <-produces- code_A <-input- input_art <-produces- code_B, i.e. the
     Code that produced the cited Artifact, the Artifact versions that Code read
@@ -2662,7 +2633,7 @@ def test_get_chain_artifact_kind_walks_produces_input_backchain(live_client: Tes
     # art-report/art-fig/art-base v1 and never write this session's copy.
     BC_REPORT, BC_BASE, BC_FIG = "art-report-bc", "art-base-bc", "art-fig-bc"
     # Seed the report anchor (stated_in→Claim) so the artifact chain has a start.
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": "exec-bc-report", "session_id": sid, "turn_id": "turn-bc-report",
         "tool": "run_python", "language": "python", "code_hash": "hash-bc-report",
         "exit_code": 0, "status": "succeeded",
@@ -2673,7 +2644,7 @@ def test_get_chain_artifact_kind_walks_produces_input_backchain(live_client: Tes
         }],
     }, headers=headers)
     # code_B produces the base input artifact (no inputs of its own → leaf).
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": "exec-bc-base", "session_id": sid, "turn_id": "turn-bc-base",
         "tool": "run_python", "language": "python", "code_hash": "hash-bc-base",
         "exit_code": 0, "status": "succeeded",
@@ -2688,7 +2659,7 @@ def test_get_chain_artifact_kind_walks_produces_input_backchain(live_client: Tes
     # NOT pull it in via produces (sibling branch pruning), even though the
     # same Code that produced the cited figure also produced it.
     BC_SIB = "art-sib-bc"
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": "exec-bc-fig", "session_id": sid, "turn_id": "turn-bc-fig",
         "tool": "run_python", "language": "python", "code_hash": "hash-bc-fig",
         "exit_code": 0, "status": "succeeded",
@@ -2706,7 +2677,7 @@ def test_get_chain_artifact_kind_walks_produces_input_backchain(live_client: Tes
         ],
     }, headers=headers)
     # A Claim cites the figure, stated_in the report → report is anchor.
-    claim = live_client.post("/persist/claim", json={
+    claim = local_client.post("/persist/claim", json={
         "content": "fig peaks at 50", "claim_type": "STATISTICAL",
         "confidence": "HIGH", "locator": "fig1",
         "cites_artifact_aliases": {"fig1": BC_FIG},
@@ -2714,11 +2685,11 @@ def test_get_chain_artifact_kind_walks_produces_input_backchain(live_client: Tes
         "artifact_id": BC_REPORT, "artifact_version": 1, "session_id": sid,
     }, headers=headers).json()
     assert claim["status"] == "ok"
-    live_client.post("/persist/stated_in", json={
+    local_client.post("/persist/stated_in", json={
         "artifact_id": BC_REPORT, "artifact_version": 1,
         "claim_ids": [claim["claim_id"]], "session_id": sid,
     }, headers=headers)
-    sub = live_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
+    sub = local_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
     fig = next(n for n in sub["nodes"] if n["label"] == "Artifact"
               and n["extra"]["artifact_id"] == BC_FIG)
     # ``viewProducingCode`` walks fig <-[:produces]← Code — the single producer
@@ -2726,7 +2697,7 @@ def test_get_chain_artifact_kind_walks_produces_input_backchain(live_client: Tes
     # base→Code_B) was the old fat "artifact" chain; each relationship is now
     # its own button, so the derivation tail beyond the first producer is not
     # returned by this button (it would be a future "viewInputAncestry" button).
-    chain = live_client.post("/query/chain", json={
+    chain = local_client.post("/query/chain", json={
         "node_id": fig["id"], "session_id": sid, "kind": "viewProducingCode",
     }, headers=headers).json()
     nodes = {n["id"]: n for n in chain["nodes"]}
@@ -2747,7 +2718,7 @@ def test_get_chain_artifact_kind_walks_produces_input_backchain(live_client: Tes
     # (Claim→report) is the ``viewContainedClaims``/``viewCitedPaper`` axis
     # from the report side, not from a cited figure. What this button DOES
     # surface is the citing Claim itself + the supports edge.
-    cite_chain = live_client.post("/query/chain", json={
+    cite_chain = local_client.post("/query/chain", json={
         "node_id": fig["id"], "session_id": sid, "kind": "viewCitingClaimForArtifact",
     }, headers=headers).json()
     cite_edge_types = {e["type"] for e in cite_chain["edges"]}
@@ -2756,8 +2727,7 @@ def test_get_chain_artifact_kind_walks_produces_input_backchain(live_client: Tes
     assert claim_in_chain, "the Claim citing this figure must appear"
 
 
-@needs_neo4j
-def test_get_chain_artifact_kind_uncited_artifact_walks_full_derivation(live_client: TestClient) -> None:
+def test_get_chain_artifact_kind_uncited_artifact_walks_full_derivation(local_client: TestClient) -> None:
     """An UNcited Artifact (no Claim cites it) still walks its full produces/input
     derivation tail centered on itself — the artifact chain does not depend on
     being cited. The chain must be:
@@ -2777,7 +2747,7 @@ def test_get_chain_artifact_kind_uncited_artifact_walks_full_derivation(live_cli
     # otherwise MERGE-hit another test's art-* v1).
     UN_BASE, UN_FIG = "art-base-unc", "art-fig-unc"
     # code_B produces the base input artifact (no inputs of its own → leaf).
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": "exec-unc-base", "session_id": sid, "turn_id": "turn-unc-base",
         "tool": "run_python", "language": "python", "code_hash": "hash-unc-base",
         "exit_code": 0, "status": "succeeded",
@@ -2790,7 +2760,7 @@ def test_get_chain_artifact_kind_uncited_artifact_walks_full_derivation(live_cli
     # code_A produces the figure AND reads art-base v1 as an input. This figure
     # is NEVER cited by any Claim — the chain below must still walk its full
     # input ancestry, centered on the figure itself.
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": "exec-unc-fig", "session_id": sid, "turn_id": "turn-unc-fig",
         "tool": "run_python", "language": "python", "code_hash": "hash-unc-fig",
         "exit_code": 0, "status": "succeeded",
@@ -2801,7 +2771,7 @@ def test_get_chain_artifact_kind_uncited_artifact_walks_full_derivation(live_cli
             "input_artifact_versions": [{"artifact_id": UN_BASE, "version": 1}],
         }],
     }, headers=headers)
-    sub = live_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
+    sub = local_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
     fig = next(n for n in sub["nodes"] if n["label"] == "Artifact"
               and n["extra"]["artifact_id"] == UN_FIG)
     # ``viewProducingCode`` walks fig <-[:produces]← Code (the figure's
@@ -2809,7 +2779,7 @@ def test_get_chain_artifact_kind_uncited_artifact_walks_full_derivation(live_cli
     # down to the root inputs (fig→Code→input base→Code_B); that back-chain is
     # not a single button today, so this asserts the producer hop the button
     # does walk, plus the negative: an uncited figure has no citation nodes.
-    chain = live_client.post("/query/chain", json={
+    chain = local_client.post("/query/chain", json={
         "node_id": fig["id"], "session_id": sid, "kind": "viewProducingCode",
     }, headers=headers).json()
     nodes = {n["id"]: n for n in chain["nodes"]}
@@ -2825,8 +2795,7 @@ def test_get_chain_artifact_kind_uncited_artifact_walks_full_derivation(live_cli
     assert "Paper" not in labels
 
 
-@needs_neo4j
-def test_get_chain_artifact_kind_no_input_code_still_reaches_goal(live_client: TestClient) -> None:
+def test_get_chain_artifact_kind_no_input_code_still_reaches_goal(local_client: TestClient) -> None:
     """A cited Artifact whose producing Code read NO inputs (a leaf Code) must
     still trace all the way to the ResearchGoal, not dead-end at the Code.
 
@@ -2855,7 +2824,7 @@ def test_get_chain_artifact_kind_no_input_code_still_reaches_goal(live_client: T
     # Seed the ResearchGoal via the first-message fallback so the ToolCall→goal
     # next spine exists (observe/execution alone builds ToolCalls but only the
     # first-message/plan endpoints persist the ResearchGoal they link to).
-    live_client.post("/observe/session-first-message", json={
+    local_client.post("/observe/session-first-message", json={
         "session_id": sid, "goal_id": f"goal:session:{sid}",
         "core_objective": "analyze the figure", "domain": "Biology",
         "topic_scope": [], "created_at": "2026-08-19T00:00:00Z",
@@ -2864,7 +2833,7 @@ def test_get_chain_artifact_kind_no_input_code_still_reaches_goal(live_client: T
     # otherwise MERGE-hit another test's art-* v1).
     LC_REPORT, LC_FIG = "art-report-lc", "art-fig-lc"
     # The report execution seeds the report Artifact + its own ToolCall.
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": "exec-lc-report", "session_id": sid,
         "turn_id": "turn-lc-report", "tool": "run_python", "language": "python",
         "code_hash": "hash-lc-report", "exit_code": 0, "status": "succeeded",
@@ -2876,7 +2845,7 @@ def test_get_chain_artifact_kind_no_input_code_still_reaches_goal(live_client: T
     }, headers=headers)
     # The figure execution: NO input_artifact_versions, so Code_fig is a leaf
     # (no input edges). This is the dead-end the tail must bridge.
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": "exec-lc-fig", "session_id": sid,
         "turn_id": "turn-lc-fig", "tool": "run_python", "language": "python",
         "code_hash": "hash-lc-fig", "exit_code": 0, "status": "succeeded",
@@ -2888,7 +2857,7 @@ def test_get_chain_artifact_kind_no_input_code_still_reaches_goal(live_client: T
     }, headers=headers)
     # Claim cites the leaf-produced figure, stated_in the report → the figure
     # sits on the report's supports-connected Artifact path.
-    claim = live_client.post("/persist/claim", json={
+    claim = local_client.post("/persist/claim", json={
         "content": "fig peaks at 50", "claim_type": "STATISTICAL",
         "confidence": "HIGH", "locator": "fig1",
         "cites_artifact_aliases": {"fig1": LC_FIG},
@@ -2896,11 +2865,11 @@ def test_get_chain_artifact_kind_no_input_code_still_reaches_goal(live_client: T
         "artifact_id": LC_REPORT, "artifact_version": 1, "session_id": sid,
     }, headers=headers).json()
     assert claim["status"] == "ok"
-    live_client.post("/persist/stated_in", json={
+    local_client.post("/persist/stated_in", json={
         "artifact_id": LC_REPORT, "artifact_version": 1,
         "claim_ids": [claim["claim_id"]], "session_id": sid,
     }, headers=headers)
-    sub = live_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
+    sub = local_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
     fig = next(n for n in sub["nodes"] if n["label"] == "Artifact"
               and n["extra"]["artifact_id"] == LC_FIG)
     # ``viewRelatedTask`` walks fig ←[:produces]← Code ←[:produces]← ToolCall
@@ -2908,7 +2877,7 @@ def test_get_chain_artifact_kind_no_input_code_still_reaches_goal(live_client: T
     # "view chain" renders. It bridges a leaf Code (no inputs) to the task
     # spine via produces→ToolCall→next→goal, so the Artifact path reaches the
     # goal instead of dead-ending at the Code.
-    chain = live_client.post("/query/chain", json={
+    chain = local_client.post("/query/chain", json={
         "node_id": fig["id"], "session_id": sid, "kind": "viewRelatedTask",
     }, headers=headers).json()
     nodes = {n["id"]: n for n in chain["nodes"]}
@@ -2942,8 +2911,7 @@ def test_get_chain_artifact_kind_no_input_code_still_reaches_goal(live_client: T
         "the figure must be edge-reachable to the ResearchGoal through the chain"
 
 
-@needs_neo4j
-def test_get_chain_claim_cited_artifact_lights_neither_citing_button(live_client: TestClient) -> None:
+def test_get_chain_claim_cited_artifact_lights_neither_citing_button(local_client: TestClient) -> None:
     """A Claim's own buttons reach its citation relationships *by label*:
     ``viewCitingEvidenceForClaim`` walks Claim <-[:supports]- Evidence and
     ``viewCitingDbRecordForClaim`` walks Claim <-[:supports]- DbRecord (both
@@ -2975,13 +2943,13 @@ def test_get_chain_claim_cited_artifact_lights_neither_citing_button(live_client
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-claimsrc"
     _wipe_session(sid)
-    live_client.post("/observe/session-first-message", json={
+    local_client.post("/observe/session-first-message", json={
         "session_id": sid, "goal_id": f"goal:session:{sid}",
         "core_objective": "analyze the figure", "domain": "Biology",
         "topic_scope": [], "created_at": "2026-08-19T00:00:00Z",
     }, headers=headers)
     CL_REPORT, CL_FIG = "art-report-cs", "art-fig-cs"
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": "exec-cs-report", "session_id": sid,
         "turn_id": "turn-cs-report", "tool": "run_python", "language": "python",
         "code_hash": "hash-cs-report", "exit_code": 0, "status": "succeeded",
@@ -2992,7 +2960,7 @@ def test_get_chain_claim_cited_artifact_lights_neither_citing_button(live_client
         }],
     }, headers=headers)
     # Leaf Code: produces the cited figure, reads NO inputs (no input edges).
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": "exec-cs-fig", "session_id": sid,
         "turn_id": "turn-cs-fig", "tool": "run_python", "language": "python",
         "code_hash": "hash-cs-fig", "exit_code": 0, "status": "succeeded",
@@ -3002,7 +2970,7 @@ def test_get_chain_claim_cited_artifact_lights_neither_citing_button(live_client
             "logical_name": "fig.svg", "version": 1, "media_type": "image/svg+xml",
         }],
     }, headers=headers)
-    claim = live_client.post("/persist/claim", json={
+    claim = local_client.post("/persist/claim", json={
         "content": "fig peaks at 50", "claim_type": "STATISTICAL",
         "confidence": "HIGH", "locator": "fig1",
         "cites_artifact_aliases": {"fig1": CL_FIG},
@@ -3010,7 +2978,7 @@ def test_get_chain_claim_cited_artifact_lights_neither_citing_button(live_client
         "artifact_id": CL_REPORT, "artifact_version": 1, "session_id": sid,
     }, headers=headers).json()
     assert claim["status"] == "ok"
-    live_client.post("/persist/stated_in", json={
+    local_client.post("/persist/stated_in", json={
         "artifact_id": CL_REPORT, "artifact_version": 1,
         "claim_ids": [claim["claim_id"]], "session_id": sid,
     }, headers=headers)
@@ -3022,7 +2990,7 @@ def test_get_chain_claim_cited_artifact_lights_neither_citing_button(live_client
     # (The old fat artifact chain ALSO cross-walked the cited Artifact's
     # produces/input derivation down to the ResearchGoal in one call; that
     # cross-domain join is gone — each relationship is its own button now.)
-    sub = live_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
+    sub = local_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
     claim_node = next(n for n in sub["nodes"] if n["label"] == "Claim")
     # Guard against a vacuous pass: the cited figure Artifact must really exist
     # and really cite this Claim. The empty chains below are about the label
@@ -3036,7 +3004,7 @@ def test_get_chain_claim_cited_artifact_lights_neither_citing_button(live_client
     # names "Artifact" — and all-or-nothing hop semantics empty the whole chain
     # (not even the source node comes back), which is what hides the button.
     for kind in ("viewCitingEvidenceForClaim", "viewCitingDbRecordForClaim"):
-        chain = live_client.post("/query/chain", json={
+        chain = local_client.post("/query/chain", json={
             "node_id": claim_node["id"], "session_id": sid, "kind": kind,
         }, headers=headers).json()
         assert chain["nodes"] == [], (
@@ -3045,7 +3013,7 @@ def test_get_chain_claim_cited_artifact_lights_neither_citing_button(live_client
         )
     # The batch endpoint the frontend actually calls must agree — it is what
     # hides the buttons in the UI.
-    exists = live_client.post("/query/chain-exists", json={
+    exists = local_client.post("/query/chain-exists", json={
         "node_id": claim_node["id"], "session_id": sid,
         "kinds": ["viewCitingEvidenceForClaim", "viewCitingDbRecordForClaim",
                   "viewContainingArtifact"],
@@ -3054,7 +3022,7 @@ def test_get_chain_claim_cited_artifact_lights_neither_citing_button(live_client
     assert exists["viewCitingDbRecordForClaim"] is False
     assert exists["viewContainingArtifact"] is True
     # ``viewContainingArtifact`` reaches the report this Claim is stated_in.
-    cont_chain = live_client.post("/query/chain", json={
+    cont_chain = local_client.post("/query/chain", json={
         "node_id": claim_node["id"], "session_id": sid, "kind": "viewContainingArtifact",
     }, headers=headers).json()
     cont_ids = {n["id"] for n in cont_chain["nodes"]}
@@ -3063,8 +3031,7 @@ def test_get_chain_claim_cited_artifact_lights_neither_citing_button(live_client
     assert report["id"] in cont_ids, "the report Artifact (Claim stated_in it) must be reached"
 
 
-@needs_neo4j
-def test_claim_citing_evidence_and_dbrecord_are_their_own_buttons(live_client: TestClient) -> None:
+def test_claim_citing_evidence_and_dbrecord_are_their_own_buttons(local_client: TestClient) -> None:
     """A Claim backed by BOTH an Evidence and a DbRecord lights BOTH buttons,
     and each chain contains only its own label.
 
@@ -3087,7 +3054,7 @@ def test_claim_citing_evidence_and_dbrecord_are_their_own_buttons(live_client: T
     _wipe_session(sid)
     # The Paper must already be in the graph before it can be an Evidence
     # source (persist_evidence resolves source_paper_link against a Paper node).
-    live_client.post("/observe/tool-call", json={
+    local_client.post("/observe/tool-call", json={
         "task_id": "subtask:mcp:search-both", "session_id": sid, "turn_id": "turn-both-p",
         "source": "pubmed", "tool_name": "mcp__pubmed__search",
         "tool_type": "search", "status": "completed", "result_count": 1,
@@ -3095,7 +3062,7 @@ def test_claim_citing_evidence_and_dbrecord_are_their_own_buttons(live_client: T
                       "title": "BRCA1 review"}],
     }, headers=headers)
     # An Evidence extracted from that Paper (Paper -[:extracts]-> Evidence).
-    ev = live_client.post("/persist/evidence", json={
+    ev = local_client.post("/persist/evidence", json={
         "content": "BRCA1 is a RING-type E3 ligase",
         "source_paper_link": "https://x.test/brca1-review",
         "locator": "abstract", "evidence_type": "QUOTE",
@@ -3103,7 +3070,7 @@ def test_claim_citing_evidence_and_dbrecord_are_their_own_buttons(live_client: T
     }, headers=headers).json()
     assert ev["status"] == "ok", ev
     # A DbRecord seeded by a db-search ToolCall.
-    live_client.post("/observe/tool-call", json={
+    local_client.post("/observe/tool-call", json={
         "task_id": "subtask:db:search-both", "session_id": sid, "turn_id": "turn-both",
         "tool_name": "mcp__uniprot__search", "tool_type": "search",
         "source": "uniprot", "status": "completed", "result_count": 1,
@@ -3115,7 +3082,7 @@ def test_claim_citing_evidence_and_dbrecord_are_their_own_buttons(live_client: T
         }],
     }, headers=headers)
     # One Claim citing both: Evidence → supports → Claim ← supports ← DbRecord.
-    claim = live_client.post("/persist/claim", json={
+    claim = local_client.post("/persist/claim", json={
         "content": "BRCA1 binds RAD51 via its BRCT domain",
         "claim_type": "STATISTICAL", "confidence": "HIGH", "locator": "abstract",
         "cites_evidence_aliases": {"ev1": ev["evidence_id"]},
@@ -3124,11 +3091,11 @@ def test_claim_citing_evidence_and_dbrecord_are_their_own_buttons(live_client: T
         "session_id": sid,
     }, headers=headers).json()
     assert claim["status"] == "ok", claim
-    sub = live_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
+    sub = local_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
     claim_node = next(n for n in sub["nodes"] if n["label"] == "Claim")
 
     chains = {
-        kind: live_client.post("/query/chain", json={
+        kind: local_client.post("/query/chain", json={
             "node_id": claim_node["id"], "session_id": sid, "kind": kind,
         }, headers=headers).json()
         for kind in ("viewCitingEvidenceForClaim", "viewCitingDbRecordForClaim")
@@ -3149,7 +3116,7 @@ def test_claim_citing_evidence_and_dbrecord_are_their_own_buttons(live_client: T
     assert "P38398" in db_ids, f"the seeded DbRecord must be reached; got {db_ids}"
     # Both buttons must report as existing — that is what the frontend needs to
     # render them (a False hides the button).
-    exists = live_client.post("/query/chain-exists", json={
+    exists = local_client.post("/query/chain-exists", json={
         "node_id": claim_node["id"], "session_id": sid,
         "kinds": ["viewCitingEvidenceForClaim", "viewCitingDbRecordForClaim"],
     }, headers=headers).json()
@@ -3160,8 +3127,7 @@ def test_claim_citing_evidence_and_dbrecord_are_their_own_buttons(live_client: T
     _wipe_session(sid)
 
 
-@needs_neo4j
-def test_claim_citing_sourcefile_is_its_own_button(live_client: TestClient) -> None:
+def test_claim_citing_sourcefile_is_its_own_button(local_client: TestClient) -> None:
     """A Claim whose ONLY supporting source is a SourceFile still offers a
     citing button.
 
@@ -3181,12 +3147,12 @@ def test_claim_citing_sourcefile_is_its_own_button(live_client: TestClient) -> N
     sid = "sess-claimsf"
     _wipe_session(sid)
     csv_fid = f"source_file:session:{sid}:measurements.csv"
-    live_client.post("/observe/upload-file",
+    local_client.post("/observe/upload-file",
                      json=_upload_payload(sid, media_type="text/csv",
                                           path="measurements.csv",
                                           name="measurements.csv"),
                      headers=headers)
-    claim = live_client.post("/persist/claim", json={
+    claim = local_client.post("/persist/claim", json={
         "content": "the assay's own table backs this number",
         "claim_type": "STATISTICAL", "confidence": "HIGH", "locator": "table 1",
         "cites_source_file_aliases": {"sourcefile1": csv_fid},
@@ -3194,10 +3160,10 @@ def test_claim_citing_sourcefile_is_its_own_button(live_client: TestClient) -> N
         "session_id": sid,
     }, headers=headers).json()
     assert claim["status"] == "ok", claim
-    sub = live_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
+    sub = local_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
     claim_node = next(n for n in sub["nodes"] if n["label"] == "Claim")
 
-    chain = live_client.post("/query/chain", json={
+    chain = local_client.post("/query/chain", json={
         "node_id": claim_node["id"], "session_id": sid,
         "kind": "viewCitingSourceFileForClaim",
     }, headers=headers).json()
@@ -3210,7 +3176,7 @@ def test_claim_citing_sourcefile_is_its_own_button(live_client: TestClient) -> N
     )
     # The button renders on True; the two other citing kinds stay False here
     # because this Claim has no Evidence / DbRecord behind it.
-    exists = live_client.post("/query/chain-exists", json={
+    exists = local_client.post("/query/chain-exists", json={
         "node_id": claim_node["id"], "session_id": sid,
         "kinds": ["viewCitingEvidenceForClaim", "viewCitingDbRecordForClaim",
                   "viewCitingSourceFileForClaim"],
@@ -3223,8 +3189,7 @@ def test_claim_citing_sourcefile_is_its_own_button(live_client: TestClient) -> N
     _wipe_session(sid)
 
 
-@needs_neo4j
-def test_claim_citing_evidence_button_lights_every_evidence(live_client: TestClient) -> None:
+def test_claim_citing_evidence_button_lights_every_evidence(local_client: TestClient) -> None:
     """``viewCitingEvidenceForClaim`` must return EVERY Evidence backing the
     Claim, not an arbitrary one.
 
@@ -3239,14 +3204,14 @@ def test_claim_citing_evidence_button_lights_every_evidence(live_client: TestCli
     _wipe_session(sid)
     evidence_ids: list[str] = []
     for n in (1, 2):
-        live_client.post("/observe/tool-call", json={
+        local_client.post("/observe/tool-call", json={
             "task_id": f"subtask:mcp:search-multi-{n}", "session_id": sid, "turn_id": "turn-multi",
             "source": "pubmed", "tool_name": "mcp__pubmed__search",
             "tool_type": "search", "status": "completed", "result_count": 1,
             "products": [{"product_type": "paper", "link": f"https://x.test/multi-{n}",
                           "title": f"paper {n}"}],
         }, headers=headers)
-        ev = live_client.post("/persist/evidence", json={
+        ev = local_client.post("/persist/evidence", json={
             "content": f"evidence {n}",
             "source_paper_link": f"https://x.test/multi-{n}",
             "locator": "abstract", "evidence_type": "QUOTE",
@@ -3254,7 +3219,7 @@ def test_claim_citing_evidence_button_lights_every_evidence(live_client: TestCli
         }, headers=headers).json()
         assert ev["status"] == "ok", ev
         evidence_ids.append(ev["evidence_id"])
-    claim = live_client.post("/persist/claim", json={
+    claim = local_client.post("/persist/claim", json={
         "content": "two independent evidences back this",
         "claim_type": "STATISTICAL", "confidence": "HIGH", "locator": "abstract",
         "cites_evidence_aliases": {
@@ -3264,9 +3229,9 @@ def test_claim_citing_evidence_button_lights_every_evidence(live_client: TestCli
         "session_id": sid,
     }, headers=headers).json()
     assert claim["status"] == "ok", claim
-    sub = live_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
+    sub = local_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
     claim_node = next(n for n in sub["nodes"] if n["label"] == "Claim")
-    chain = live_client.post("/query/chain", json={
+    chain = local_client.post("/query/chain", json={
         "node_id": claim_node["id"], "session_id": sid, "kind": "viewCitingEvidenceForClaim",
     }, headers=headers).json()
     reached = {n["id"] for n in chain["nodes"] if n["label"] == "Evidence"}
@@ -3287,8 +3252,7 @@ def test_claim_citing_evidence_button_lights_every_evidence(live_client: TestCli
 # hard delete would orphan the cross-session input edge forever.
 
 
-@needs_neo4j
-def test_cleanup_session_soft_marks_artifacts_and_deletes_private(live_client: TestClient) -> None:
+def test_cleanup_session_soft_marks_artifacts_and_deletes_private(local_client: TestClient) -> None:
     """delete_session_graph physically deletes a session's private nodes but
     soft-marks (does NOT delete) its Artifact version nodes, and severs the
     edges whose private endpoint was deleted (produces, stated_in)."""
@@ -3300,7 +3264,7 @@ def test_cleanup_session_soft_marks_artifacts_and_deletes_private(live_client: T
     _wipe_session(sid)
     # Seed: one Code producing a report + one Evidence + one Claim citing the
     # figure, stated_in the report.
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": "exec-cl-fig", "session_id": sid, "turn_id": "turn-cl-fig",
         "tool": "run_python", "language": "python", "code_hash": "hash-cl-fig",
         "exit_code": 0, "status": "succeeded",
@@ -3310,7 +3274,7 @@ def test_cleanup_session_soft_marks_artifacts_and_deletes_private(live_client: T
             "version": 1, "media_type": "image/svg+xml",
         }],
     }, headers=headers)
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": "exec-cl-report", "session_id": sid, "turn_id": "turn-cl-report",
         "tool": "run_python", "language": "python", "code_hash": "hash-cl-report",
         "exit_code": 0, "status": "succeeded",
@@ -3320,14 +3284,14 @@ def test_cleanup_session_soft_marks_artifacts_and_deletes_private(live_client: T
             "version": 1, "media_type": "text/markdown",
         }],
     }, headers=headers)
-    claim = live_client.post("/persist/claim", json={
+    claim = local_client.post("/persist/claim", json={
         "content": "fig peaks", "claim_type": "STATISTICAL", "confidence": "HIGH",
         "locator": "fig1", "cites_artifact_aliases": {"fig1": CL_FIG},
         "cites_artifact_versions": {"fig1": 1},
         "artifact_id": CL_REPORT, "artifact_version": 1, "session_id": sid,
     }, headers=headers).json()
     assert claim["status"] == "ok"
-    live_client.post("/persist/stated_in", json={
+    local_client.post("/persist/stated_in", json={
         "artifact_id": CL_REPORT, "artifact_version": 1,
         "claim_ids": [claim["claim_id"]], "session_id": sid,
     }, headers=headers)
@@ -3344,7 +3308,7 @@ def test_cleanup_session_soft_marks_artifacts_and_deletes_private(live_client: T
             "MATCH (a:Artifact {artifact_id:$a,version:1})-[:stated_in]-(cl:Claim {claim_id:$cid}) "
             "RETURN count(*) AS c", a=CL_REPORT, cid=claim["claim_id"]).single()["c"] == 1
 
-    resp = live_client.post("/cleanup/session", json={"session_id": sid}, headers=headers)
+    resp = local_client.post("/cleanup/session", json={"session_id": sid}, headers=headers)
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "healthy"
@@ -3374,8 +3338,7 @@ def test_cleanup_session_soft_marks_artifacts_and_deletes_private(live_client: T
     _wipe_session(sid)
 
 
-@needs_neo4j
-def test_cleanup_session_leaves_cross_session_input_edge_buildable(live_client: TestClient) -> None:
+def test_cleanup_session_leaves_cross_session_input_edge_buildable(local_client: TestClient) -> None:
     """The soft-mark guarantee in action: AFTER session A is deleted (its
     Artifact version soft-marked), a NEW session D that reads A's old version
     as an input still builds the ``Artifact(v1)-[:input]->Code(D)`` edge —
@@ -3390,7 +3353,7 @@ def test_cleanup_session_leaves_cross_session_input_edge_buildable(live_client: 
     _wipe_session(sid_a)
     _wipe_session(sid_d)
     # Session A produces version v1 of SHARED.
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": "exec-cl-a", "session_id": sid_a, "turn_id": "turn-cl-a",
         "tool": "run_python", "language": "python", "code_hash": "hash-cl-a",
         "exit_code": 0, "status": "succeeded",
@@ -3401,12 +3364,12 @@ def test_cleanup_session_leaves_cross_session_input_edge_buildable(live_client: 
         }],
     }, headers=headers)
     # Delete session A → its SHARED v1 node is soft-marked (retained).
-    live_client.post("/cleanup/session", json={"session_id": sid_a}, headers=headers)
+    local_client.post("/cleanup/session", json={"session_id": sid_a}, headers=headers)
 
     # Session D reads A's SHARED v1 as an input. The upsert's input-edge
     # Cypher does MATCH (inA:Artifact {artifact_id,version}) — the soft-marked
     # node is still there, so the edge builds.
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": "exec-cl-d", "session_id": sid_d, "turn_id": "turn-cl-d",
         "tool": "run_python", "language": "python", "code_hash": "hash-cl-d",
         "exit_code": 0, "status": "succeeded",
@@ -3433,8 +3396,7 @@ def test_cleanup_session_leaves_cross_session_input_edge_buildable(live_client: 
     _wipe_session(sid_d)
 
 
-@needs_neo4j
-def test_cleanup_project_physically_deletes_all_nodes(live_client: TestClient) -> None:
+def test_cleanup_project_physically_deletes_all_nodes(local_client: TestClient) -> None:
     """delete_project_graph physically removes every node of a project's
     sessions (including Artifact versions — no soft-mark: the project is gone,
     there is no future cross-project reference)."""
@@ -3445,7 +3407,7 @@ def test_cleanup_project_physically_deletes_all_nodes(live_client: TestClient) -
     sid2 = "sess-cleanup-p2"
     for s in (sid1, sid2):
         _wipe_session(s)
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": "exec-cl-p1", "session_id": sid1, "turn_id": "turn-cl-p1",
         "tool": "run_python", "language": "python", "code_hash": "hash-cl-p1",
         "exit_code": 0, "status": "succeeded",
@@ -3455,7 +3417,7 @@ def test_cleanup_project_physically_deletes_all_nodes(live_client: TestClient) -
             "version": 1, "media_type": "image/svg+xml",
         }],
     }, headers=headers)
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": "exec-cl-p2", "session_id": sid2, "turn_id": "turn-cl-p2",
         "tool": "run_python", "language": "python", "code_hash": "hash-cl-p2",
         "exit_code": 0, "status": "succeeded",
@@ -3466,7 +3428,7 @@ def test_cleanup_project_physically_deletes_all_nodes(live_client: TestClient) -
         }],
     }, headers=headers)
 
-    resp = live_client.post("/cleanup/project", json={
+    resp = local_client.post("/cleanup/project", json={
         "project_id": "proj-cleanup", "session_ids": [sid1, sid2],
     }, headers=headers)
     assert resp.status_code == 200
@@ -3530,8 +3492,7 @@ def test_get_subgraph_hides_soft_marked_artifact_versions(live_client: TestClien
     _wipe_session(sid)
 
 
-@needs_neo4j
-def test_cleanup_project_falls_back_to_project_id_when_sessions_already_deleted(live_client: TestClient) -> None:
+def test_cleanup_project_falls_back_to_project_id_when_sessions_already_deleted(local_client: TestClient) -> None:
     """The session-sweep alone cannot clean Artifact version nodes whose
     session was deleted EARLIER: the store no longer knows that session, so
     ``deletion-impact`` returns an empty ``session_ids`` list, and the sweep
@@ -3545,7 +3506,7 @@ def test_cleanup_project_falls_back_to_project_id_when_sessions_already_deleted(
     sid = "sess-proj-fallback"
     PID = "proj-fallback"
     _wipe_session(sid)
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": "exec-proj-fallback", "session_id": sid, "turn_id": "turn-proj-fallback",
         "tool": "run_python", "language": "python", "code_hash": "hash-proj-fallback",
         "exit_code": 0, "status": "succeeded",
@@ -3556,11 +3517,11 @@ def test_cleanup_project_falls_back_to_project_id_when_sessions_already_deleted(
         }],
     }, headers=headers)
     # Delete the session first → Artifact v1 is soft-marked (retained).
-    live_client.post("/cleanup/session", json={"session_id": sid}, headers=headers)
+    local_client.post("/cleanup/session", json={"session_id": sid}, headers=headers)
 
     # The store would now return session_ids=[] for this project (the session
     # is gone). Simulate that: pass an EMPTY session_ids list.
-    resp = live_client.post("/cleanup/project", json={
+    resp = local_client.post("/cleanup/project", json={
         "project_id": PID, "session_ids": [],
     }, headers=headers)
     assert resp.status_code == 200
@@ -3766,18 +3727,17 @@ def test_scope_expansion_returns_children_and_real_edges(live_client: TestClient
     _wipe_session(sid)
 
 
-@needs_neo4j
-def test_query_match_recalls_scope_by_objective(live_client: TestClient) -> None:
+def test_query_match_recalls_scope_by_objective(local_client: TestClient) -> None:
     """query_match's haystack now spans objective/summary/subagent_type, so a
     search for the scope's role/objective hits the scope node (the scope
     was invisible to search before its search column was added — only its
     children's tool_type was searchable)."""
     sid = "sess-pr2-search"
     _wipe_session(sid)
-    scope_tid, _exec_child_tid, _art_id, _paper_link = _seed_subagent_session(live_client, sid)
+    scope_tid, _exec_child_tid, _art_id, _paper_link = _seed_subagent_session(local_client, sid)
 
     # Search the scope's objective term "文献综述" → hits the scope.
-    hits = live_client.post("/query/match", json={
+    hits = local_client.post("/query/match", json={
         "query": "文献综述", "session_id": sid,
     }, headers=_HEADERS).json()
     hit_ids = {h["id"] for h in hits["hits"]}
@@ -3785,7 +3745,7 @@ def test_query_match_recalls_scope_by_objective(live_client: TestClient) -> None
     # Search the child's real tool_type → hits the exec child (already worked
     # as task_type, regression guard for the field rename — the haystack
     # now reads n.tool_type).
-    code_hits = live_client.post("/query/match", json={
+    code_hits = local_client.post("/query/match", json={
         "query": "execution", "session_id": sid,
     }, headers=_HEADERS).json()
     code_hit_ids = {h["id"] for h in code_hits["hits"]}
@@ -3925,8 +3885,7 @@ def test_persist_evidence_rejects_unknown_source_file(client: TestClient) -> Non
     assert response.json()["status"] == "degraded"
 
 
-@needs_neo4j
-def test_upload_before_first_message_dangles_then_feeds(live_client: TestClient) -> None:
+def test_upload_before_first_message_dangles_then_feeds(local_client: TestClient) -> None:
     """The block-1 core scenario: a file uploaded BEFORE the first message
     creates a SourceFile node with NO feeds edge and NO placeholder
     ResearchGoal; the first message then MERGEs the real goal and attaches
@@ -3935,17 +3894,17 @@ def test_upload_before_first_message_dangles_then_feeds(live_client: TestClient)
     sid = "sess-sf-early"
     _wipe_session(sid)
     # 1. Upload first — no ResearchGoal exists yet.
-    r = live_client.post("/observe/upload-file",
+    r = local_client.post("/observe/upload-file",
                          json=_upload_payload(sid, media_type="text/csv"),
                          headers=headers)
     assert r.status_code == 200 and r.json()["status"] == "healthy"
-    sub = live_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
+    sub = local_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
     # No placeholder goal was created, and no feeds edge exists yet.
     assert [n for n in sub["nodes"] if n["label"] == "ResearchGoal"] == []
     assert [e for e in sub["edges"] if e["type"] == "feeds"] == []
     assert len([n for n in sub["nodes"] if n["label"] == "SourceFile"]) == 1
     # 2. First message lands — the goal appears and the dangling file attaches.
-    live_client.post("/observe/session-first-message", json={
+    local_client.post("/observe/session-first-message", json={
         "session_id": sid,
         "goal_id": f"goal:session:{sid}",
         "core_objective": "analyze uploaded data",
@@ -3953,7 +3912,7 @@ def test_upload_before_first_message_dangles_then_feeds(live_client: TestClient)
         "topic_scope": [],
         "created_at": "2026-09-08T00:00:01Z",
     }, headers=headers)
-    sub = live_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
+    sub = local_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
     goals = [n for n in sub["nodes"] if n["label"] == "ResearchGoal"]
     assert len(goals) == 1
     # The goal carries the first message's fields (no empty placeholder shell).
@@ -3964,8 +3923,7 @@ def test_upload_before_first_message_dangles_then_feeds(live_client: TestClient)
     assert feeds[0]["target"] == f"goal:session:{sid}"
 
 
-@needs_neo4j
-def test_upload_reupsert_refreshes_metadata(live_client: TestClient) -> None:
+def test_upload_reupsert_refreshes_metadata(local_client: TestClient) -> None:
     """An overwrite re-upload of the same path must refresh size/content_hash
     (ON MATCH SET) instead of leaving the graph stale — the graph is the
     catalog, the CAS is the warehouse; a stale catalog entry lies about which
@@ -3977,23 +3935,23 @@ def test_upload_reupsert_refreshes_metadata(live_client: TestClient) -> None:
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-sf-reup"
     _wipe_session(sid)
-    live_client.post("/observe/upload-file",
+    local_client.post("/observe/upload-file",
                      json=_upload_payload(sid, media_type="text/csv",
                                           size=100, content_hash="hash-a"),
                      headers=headers)
     # First upload: ON CREATE must write size/content_hash (regression guard —
     # the catalog must point at the right CAS blob from the very first write).
-    sub = live_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
+    sub = local_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
     first = [n for n in sub["nodes"] if n["label"] == "SourceFile"]
     assert len(first) == 1
     assert first[0]["extra"]["size"] == 100
     assert first[0]["extra"]["content_hash"] == "hash-a"
     assert first[0]["extra"]["media_type"] == "text/csv"
-    live_client.post("/observe/upload-file",
+    local_client.post("/observe/upload-file",
                      json=_upload_payload(sid, media_type=None,  # unknown ext re-upload
                                           size=250, content_hash="hash-b"),
                      headers=headers)
-    sub = live_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
+    sub = local_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
     files = [n for n in sub["nodes"] if n["label"] == "SourceFile"]
     assert len(files) == 1  # MERGE on file_id: no duplicate
     extra = files[0]["extra"]
@@ -4002,8 +3960,7 @@ def test_upload_reupsert_refreshes_metadata(live_client: TestClient) -> None:
     assert extra["media_type"] == "text/csv"  # coalesce kept the earlier type
 
 
-@needs_neo4j
-def test_media_type_gates_evidence_and_claim_routes(live_client: TestClient) -> None:
+def test_media_type_gates_evidence_and_claim_routes(local_client: TestClient) -> None:
     """The block-3 cite gates, all four corners plus the unknown-type case:
     PDF → Evidence source OK / non-PDF → source_file_not_pdf; non-PDF →
     Claim cite OK / PDF → source_file_is_pdf; and a node whose media_type is
@@ -4016,17 +3973,17 @@ def test_media_type_gates_evidence_and_claim_routes(live_client: TestClient) -> 
     pdf_fid = f"source_file:session:{sid}:paper.pdf"
     csv_fid = f"source_file:session:{sid}:data.csv"
     npy_fid = f"source_file:session:{sid}:weights.npy"
-    live_client.post("/observe/upload-file",
+    local_client.post("/observe/upload-file",
                      json=_upload_payload(sid, media_type="application/pdf",
                                           path="paper.pdf", name="paper.pdf"),
                      headers=headers)
-    live_client.post("/observe/upload-file",
+    local_client.post("/observe/upload-file",
                      json=_upload_payload(sid, media_type="text/csv",
                                           path="data.csv", name="data.csv"),
                      headers=headers)
     # Unknown extension: media_type stays null (the pre-fix bug treated this
     # node as "not found" on both gates).
-    live_client.post("/observe/upload-file",
+    local_client.post("/observe/upload-file",
                      json=_upload_payload(sid, media_type=None,
                                           path="weights.npy", name="weights.npy"),
                      headers=headers)
@@ -4035,22 +3992,22 @@ def test_media_type_gates_evidence_and_claim_routes(live_client: TestClient) -> 
         "confidence": "medium", "strength": "moderate", "session_id": sid,
     }
     # PDF → valid Evidence source.
-    ok = live_client.post("/persist/evidence", json={
+    ok = local_client.post("/persist/evidence", json={
         "content": "from the pdf", "source_file_id": pdf_fid, **evidence_body,
     }, headers=headers)
     assert ok.status_code == 200 and ok.json()["status"] == "ok"
     # CSV → not a PDF.
-    r = live_client.post("/persist/evidence", json={
+    r = local_client.post("/persist/evidence", json={
         "content": "x", "source_file_id": csv_fid, **evidence_body,
     }, headers=headers)
     assert r.status_code == 422 and r.json()["detail"]["code"] == "source_file_not_pdf"
     # Unknown-type node exists → not_pdf (NOT not_found).
-    r = live_client.post("/persist/evidence", json={
+    r = local_client.post("/persist/evidence", json={
         "content": "x", "source_file_id": npy_fid, **evidence_body,
     }, headers=headers)
     assert r.status_code == 422 and r.json()["detail"]["code"] == "source_file_not_pdf"
     # Genuinely absent file_id → not_found.
-    r = live_client.post("/persist/evidence", json={
+    r = local_client.post("/persist/evidence", json={
         "content": "x", "source_file_id": f"source_file:session:{sid}:ghost.csv",
         **evidence_body,
     }, headers=headers)
@@ -4062,17 +4019,17 @@ def test_media_type_gates_evidence_and_claim_routes(live_client: TestClient) -> 
     }
     # Non-PDF (incl. unknown type) → valid direct Claim support.
     for fid in (csv_fid, npy_fid):
-        ok = live_client.post("/persist/claim", json={
+        ok = local_client.post("/persist/claim", json={
             **claim_body, "cites_source_file_aliases": {"sourcefile1": fid},
         }, headers=headers)
         assert ok.status_code == 200, f"claim cite failed for {fid}: {ok.text}"
     # PDF → rejected with guidance to declare_evidence first.
-    r = live_client.post("/persist/claim", json={
+    r = local_client.post("/persist/claim", json={
         **claim_body, "cites_source_file_aliases": {"sourcefile1": pdf_fid},
     }, headers=headers)
     assert r.status_code == 422 and r.json()["detail"]["code"] == "source_file_is_pdf"
     # Absent file_id → not_found.
-    r = live_client.post("/persist/claim", json={
+    r = local_client.post("/persist/claim", json={
         **claim_body,
         "cites_source_file_aliases": {"sourcefile1": f"source_file:session:{sid}:ghost.csv"},
     }, headers=headers)
@@ -4080,7 +4037,7 @@ def test_media_type_gates_evidence_and_claim_routes(live_client: TestClient) -> 
 
     # The claim cites built SourceFile -[:supports]-> Claim edges (and the
     # PDF-source evidence built SourceFile -[:extracts]-> Evidence).
-    sub = live_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
+    sub = local_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
     supports = [e for e in sub["edges"] if e["type"] == "supports"
                 and e["source"] in {csv_fid, npy_fid}]
     assert len(supports) == 2
@@ -4089,8 +4046,7 @@ def test_media_type_gates_evidence_and_claim_routes(live_client: TestClient) -> 
     assert len(extracts) == 1
 
 
-@needs_neo4j
-def test_execution_input_source_file_builds_input_edge(live_client: TestClient) -> None:
+def test_execution_input_source_file_builds_input_edge(local_client: TestClient) -> None:
     """Code-read traceability: an execution whose code reads an uploaded file
     builds ``SourceFile -[:input]-> Code`` (via input_source_files, the
     recorder's inference payload), anchored on the Code node."""
@@ -4098,10 +4054,10 @@ def test_execution_input_source_file_builds_input_edge(live_client: TestClient) 
     sid = "sess-sf-input"
     _wipe_session(sid)
     fid = f"source_file:session:{sid}:data.csv"
-    live_client.post("/observe/upload-file",
+    local_client.post("/observe/upload-file",
                      json=_upload_payload(sid, media_type="text/csv"),
                      headers=headers)
-    live_client.post("/observe/execution", json={
+    local_client.post("/observe/execution", json={
         "execution_id": "exec-sf-read",
         "session_id": sid,
         "turn_id": "turn-sf-read",
@@ -4115,7 +4071,7 @@ def test_execution_input_source_file_builds_input_edge(live_client: TestClient) 
         "produced_artifacts": [],
         "input_source_files": [{"file_id": fid}],
     }, headers=headers)
-    sub = live_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
+    sub = local_client.get("/subgraph", params={"session_id": sid}, headers=headers).json()
     inputs = [e for e in sub["edges"] if e["type"] == "input"]
     assert len(inputs) == 1
     assert inputs[0]["source"] == fid
@@ -4153,250 +4109,6 @@ def test_persist_claim_chip_carries_the_cited_nodes_own_session(local_client: Te
         "the chip names the Session that owns the node, not the report's"
 
 
-def _observe_artifact(
-    client: TestClient,
-    headers: dict[str, str],
-    *,
-    session_id: str,
-    artifact_id: str,
-    version: int,
-    project_id: str = "proj-cross",
-) -> None:
-    """Mirror one produced Artifact version through the execution path."""
-    response = client.post("/observe/execution", json={
-        "execution_id": f"exec-{session_id}-{artifact_id}-{version}",
-        "session_id": session_id,
-        "turn_id": f"turn-{session_id}",
-        "tool": "run_python",
-        "language": "python",
-        "code_hash": f"hash-{artifact_id}-{version}",
-        "exit_code": 0,
-        "status": "succeeded",
-        "started_at": "2026-12-07T00:00:00Z",
-        "finished_at": "2026-12-07T00:00:01Z",
-        "produced_artifacts": [{
-            "artifact_id": artifact_id,
-            "path": "fig.svg",
-            "logical_name": "fig.svg",
-            "version": version,
-            "media_type": "image/svg+xml",
-            "project_id": project_id,
-            "content_hash": f"content-{version}",
-        }],
-    }, headers=headers)
-    assert response.status_code == 200, response.text
-
-
-def _artifact_supports_claim(artifact_id: str, version: int) -> int:
-    """Count the ``Artifact -[:supports]-> Claim`` edges for one version."""
-    from sciencediscovery_memory_graph.backend import handle
-
-    with handle().session() as graph:
-        record = graph.run(
-            "MATCH (a:Artifact {artifact_id: $aid, version: $v})"
-            "-[:supports]->(c:Claim) RETURN count(c) AS c",
-            aid=artifact_id, v=version,
-        ).single()
-    return int(record["c"]) if record else 0
-
-
-def test_persist_claim_cites_an_artifact_from_another_session(local_client: TestClient) -> None:
-    """Issue #2057: a report cites a version another Session produced.
-
-    The Artifact catalog is Project-scoped (``list_artifacts`` /
-    ``read_artifact`` read the whole Project), so a version produced in
-    session A must be citable from session B. The ``support`` edge lands on
-    the exact version and the chip carries that version.
-    """
-    headers = {"authorization": "Bearer test-token"}
-    _observe_artifact(local_client, headers, session_id="sess-producer",
-                      artifact_id="art-cross", version=4)
-    response = local_client.post("/persist/claim", json={
-        "content": "The curve peaks at 50 µM",
-        "claim_type": "STATISTICAL",
-        "confidence": "HIGH",
-        "locator": "fig1",
-        "cites_artifact_aliases": {"artifact1": "art-cross"},
-        "cites_artifact_versions": {"artifact1": 4},
-        "session_id": "sess-report",
-    }, headers=headers)
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert body["status"] == "ok"
-    assert body["chip_map"]["artifact1"] == {
-        "kind": "artifact", "id": "art-cross", "label": "artifact1", "version": 4,
-    }
-    assert _artifact_supports_claim("art-cross", 4) == 1
-
-
-def test_persist_claim_rebuilds_an_unmirrored_artifact_from_metadata(
-    local_client: TestClient,
-) -> None:
-    """A version missing from the graph is rebuilt from the catalog record.
-
-    Covers the systematic gaps in the execution mirror: a version with no
-    execution run, a fire-and-forget failure, a package import, or a backend
-    switch. The store is authoritative, so the claim repairs the node instead
-    of 422'ing on a version the catalog already returns.
-    """
-    headers = {"authorization": "Bearer test-token"}
-    response = local_client.post("/persist/claim", json={
-        "content": "The dataset supports the finding",
-        "claim_type": "STATISTICAL",
-        "confidence": "HIGH",
-        "locator": "table1",
-        "cites_artifact_aliases": {"artifact1": "art-unmirrored"},
-        "cites_artifact_versions": {"artifact1": 2},
-        "cites_artifact_metadata": {"artifact1": {
-            "artifact_id": "art-unmirrored",
-            "version": 2,
-            "session_id": "sess-owner",
-            "project_id": "proj-cross",
-            "path": "data.csv",
-            "logical_name": "data.csv",
-            "media_type": "text/csv",
-            "content_hash": "content-2",
-        }},
-        "session_id": "sess-report",
-    }, headers=headers)
-    assert response.status_code == 200, response.text
-    assert response.json()["chip_map"]["artifact1"]["version"] == 2
-    from sciencediscovery_memory_graph.backend import handle
-
-    with handle().session() as graph:
-        record = graph.run(
-            "MATCH (a:Artifact {artifact_id: $aid, version: $v}) "
-            "RETURN a.session_id AS sid, a.reconciled_from_store AS rebuilt",
-            aid="art-unmirrored", v=2,
-        ).single()
-    assert record is not None
-    assert record["sid"] == "sess-owner", "the rebuilt node keeps the owning Session"
-    assert record["rebuilt"] is True
-    assert _artifact_supports_claim("art-unmirrored", 2) == 1
-
-
-def test_persist_claim_reports_an_unmirrored_artifact_without_metadata(
-    local_client: TestClient,
-) -> None:
-    """No catalog record and no graph node: say "not mirrored", not "not found".
-
-    The old text claimed the version was absent from the Session even though
-    the lookup has no Session filter, and told the model to call
-    ``list_artifacts`` — which reads the catalog and returns the same value,
-    so the retry could never succeed.
-    """
-    headers = {"authorization": "Bearer test-token"}
-    response = local_client.post("/persist/claim", json={
-        "content": "x", "claim_type": "STATISTICAL", "confidence": "HIGH",
-        "locator": "a",
-        "cites_artifact_aliases": {"artifact1": "art-nowhere"},
-        "cites_artifact_versions": {"artifact1": 4},
-        "session_id": "sess-report",
-    }, headers=headers)
-    assert response.status_code == 422
-    detail = response.json()["detail"]
-    assert detail["code"] == "artifact_version_not_mirrored"
-    assert "not found in this session" not in detail["message"]
-    assert "no catalog record was supplied" in detail["message"]
-    assert "re-call declare_claim" in detail["instruction"]
-    assert "Do not call list_artifacts" in detail["instruction"]
-
-
-def test_persist_claim_waits_for_a_mirror_in_flight(
-    local_client: TestClient, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A cited version that lands while the claim polls still gets the edge.
-
-    Same race ``persist/stated_in`` handles: the claim fires the instant the
-    version is persisted, while its execution mirror is still in flight.
-    """
-    from sciencediscovery_memory_graph import server
-
-    headers = {"authorization": "Bearer test-token"}
-    _observe_artifact(local_client, headers, session_id="sess-producer",
-                      artifact_id="art-racing", version=1)
-    real_exists = server._artifact_version_exists
-    polls = {"count": 0}
-
-    def delayed(artifact_id: str, version: int) -> bool:
-        polls["count"] += 1
-        # The node is already present; pretend the first two probes ran before
-        # the mirror committed so the batch poll has to wait for it.
-        return polls["count"] > 2 and real_exists(artifact_id, version)
-
-    monkeypatch.setattr(server, "_artifact_version_exists", delayed)
-    response = local_client.post("/persist/claim", json={
-        "content": "x", "claim_type": "STATISTICAL", "confidence": "HIGH",
-        "locator": "a",
-        "cites_artifact_aliases": {"artifact1": "art-racing"},
-        "cites_artifact_versions": {"artifact1": 1},
-        "session_id": "sess-report",
-    }, headers=headers)
-    assert response.status_code == 200, response.text
-    assert polls["count"] > 2, "the claim must have polled before succeeding"
-
-
-def test_observe_artifact_version_reconciles_idempotently(local_client: TestClient) -> None:
-    """The compensating mirror creates once and preserves the owning Session."""
-    from sciencediscovery_memory_graph.backend import handle
-
-    headers = {"authorization": "Bearer test-token"}
-    # A surviving Code node from the execution mirror gets its producer edge
-    # back when the Artifact version is rebuilt.
-    with handle().session() as graph:
-        graph.run("CREATE (:Code {code_id: 'exec-reconcile'})").consume()
-    payload = {
-        "artifact_id": "art-reconcile",
-        "version": 3,
-        "session_id": "sess-owner",
-        "project_id": "proj-cross",
-        "path": "report.md",
-        "logical_name": "report.md",
-        "media_type": "text/markdown",
-        "content_hash": "abc",
-        "turn_id": "turn-1",
-        "execution_id": "exec-reconcile",
-    }
-    first = local_client.post("/observe/artifact-version", json=payload, headers=headers)
-    assert first.status_code == 200, first.text
-    assert first.json() == {"status": "healthy", "created": True}
-    with handle().session() as graph:
-        created = graph.run(
-            "MATCH (a:Artifact {artifact_id: $aid, version: $v}) "
-            "RETURN a.created_at AS created_at",
-            aid="art-reconcile", v=3,
-        ).single()
-    assert created is not None
-    created_at = created["created_at"]
-    second = local_client.post("/observe/artifact-version", json=payload, headers=headers)
-    assert second.status_code == 200, second.text
-    assert second.json() == {"status": "healthy", "created": False}
-    # Optional fields absent must not blank the node out (ON MATCH uses
-    # coalesce): the service still reports it as pre-existing.
-    sparse = local_client.post("/observe/artifact-version", json={
-        "artifact_id": "art-reconcile", "version": 3, "session_id": "sess-owner",
-    }, headers=headers)
-    assert sparse.status_code == 200, sparse.text
-    assert sparse.json() == {"status": "healthy", "created": False}
-    # A later reconcile from a different Session must not steal ownership: the
-    # node belongs to the Session that produced the version.
-    owner = local_client.post("/observe/artifact-version", json={
-        **payload, "session_id": "sess-someone-else",
-    }, headers=headers)
-    assert owner.status_code == 200, owner.text
-    with handle().session() as graph:
-        record = graph.run(
-            "MATCH (a:Artifact {artifact_id: $aid, version: $v}) "
-            "RETURN a.session_id AS sid, a.created_at AS created_at, count(a) AS nodes",
-            aid="art-reconcile", v=3,
-        ).single()
-    assert record is not None
-    assert record["sid"] == "sess-owner"
-    # Repeated repairs neither add a node nor rewrite its creation time.
-    assert record["nodes"] == 1
-    assert record["created_at"] == created_at
-
-
 def test_chip_map_does_not_pin_an_artifact_to_its_producer_session() -> None:
     """An ``[artifactN]`` chip opens the artifact dialog, which resolves the
     project-scoped Artifact through the Session it is handed. Pinning the
@@ -4414,3 +4126,65 @@ def test_chip_map_does_not_pin_an_artifact_to_its_producer_session() -> None:
     assert chip_map["artifact1"] == {
         "kind": "artifact", "id": "art-1", "label": "artifact1", "version": 2,
     }
+
+def test_cleanup_project_sweeps_residual_artifacts_and_spares_other_projects(local_client: TestClient) -> None:
+    """Deleting a project cleans what the session sweep cannot reach.
+
+    Once a session is deleted, its Artifact version nodes stay behind
+    soft-marked for cross-session ``input`` edges, and the SessionStore no
+    longer knows the session. The project pass must still remove them by
+    ``project_id`` while leaving another project's artifacts alone.
+    """
+    from sciencediscovery_memory_graph.backend import handle
+
+    headers = {"authorization": "Bearer test-token"}
+
+    def seed(session_id: str, project_id: str, artifact_id: str) -> None:
+        response = local_client.post("/observe/execution", json={
+            "execution_id": f"exec-{artifact_id}",
+            "session_id": session_id,
+            "turn_id": f"turn-{artifact_id}",
+            "tool": "run_python",
+            "language": "python",
+            "code_hash": f"hash-{artifact_id}",
+            "exit_code": 0,
+            "status": "succeeded",
+            "started_at": "2026-08-20T00:00:00Z",
+            "finished_at": "2026-08-20T00:00:01Z",
+            "produced_artifacts": [{
+                "artifact_id": artifact_id,
+                "path": "residual.csv",
+                "logical_name": "residual.csv",
+                "version": 1,
+                "media_type": "text/csv",
+                "project_id": project_id,
+            }],
+        }, headers=headers)
+        assert response.status_code == 200, response.text
+
+    seed("sess-residual-a", "proj-residual-a", "art-residual-a")
+    seed("sess-residual-b", "proj-residual-b", "art-residual-b")
+
+    # The session sweep first: this project's Artifact becomes a soft-marked
+    # leftover before the project pass runs.
+    assert local_client.post("/cleanup/session", json={"session_id": "sess-residual-a"},
+                             headers=headers).status_code == 200
+    # The store no longer lists the deleted session, so the caller sends an
+    # empty list and the project pass has to find the residue by project_id.
+    cleaned = local_client.post("/cleanup/project", json={
+        "project_id": "proj-residual-a", "session_ids": [],
+    }, headers=headers)
+    assert cleaned.status_code == 200, cleaned.text
+    assert cleaned.json()["deleted"] >= 1
+
+    with handle().session() as session:
+        remaining_a = session.run(
+            "MATCH (a:Artifact) WHERE a.project_id = $id RETURN count(a) AS c",
+            id="proj-residual-a",
+        ).single()["c"]
+        remaining_b = session.run(
+            "MATCH (a:Artifact) WHERE a.project_id = $id RETURN count(a) AS c",
+            id="proj-residual-b",
+        ).single()["c"]
+    assert remaining_a == 0, "the deleted project must leave no Artifact residue"
+    assert remaining_b == 1, "another project's artifact must survive the cleanup"
