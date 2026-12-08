@@ -172,6 +172,27 @@ test("Hyperbot host catalog drops SD read_skill so native Skills own the name", 
   }
 });
 
+test("run_contract is a systemPromptTail, not part of the stable systemPrompt", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-cache-prefix-"));
+  const unused = async () => { throw new Error("this test only assembles tools"); };
+  try {
+    const tools = await prepareHyperbotTools({
+      config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
+      enabledConnectorIds: [], sessionId: "cache-prefix", workspaceRoot: dataDir,
+      executeShell: unused, executePython: unused,
+      runContract: "Measure cache hits for this turn only.",
+    }, new AbortController().signal, () => {});
+    try {
+      assert.doesNotMatch(tools.systemPrompt, /<run_contract>|Measure cache hits/);
+      assert.match(tools.systemPromptTail ?? "", /<run_contract>[\s\S]*Measure cache hits for this turn only/);
+    } finally {
+      await tools.dispose();
+    }
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("a mounted connector stays first-turn visible while an unauthorized one is a discoverable placeholder", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-connector-visibility-"));
   const unused = async () => { throw new Error("this test only assembles tools"); };
@@ -497,7 +518,10 @@ test("projects native tool activity into ScienceDiscovery across stream rotation
     assert.equal(submitted?.modelRoute, "science-text");
     const context = submitted?.context as { history: unknown; protectedInstructions: string; revision: string };
     assert.match(context.revision, /^[a-f0-9]{64}$/);
-    assert.match(context.protectedInstructions, /Use the supplied sample name/);
+    // Per-turn run_contract stays out of protectedInstructions so the system/tools prefix can cache.
+    assert.doesNotMatch(context.protectedInstructions ?? "", /Use the supplied sample name|<run_contract>/);
+    assert.match(String(submitted?.input), /Report the sample/);
+    assert.match(String(submitted?.input), /<run_contract>[\s\S]*Use the supplied sample name/);
     assert.deepEqual(context.history, [{ id: "turn-1", input: history[0]!.content, output: history[1]!.content }]);
     assert.deepEqual(result.finalMessages, [...history,
       { role: "user", content: "Report the sample." }, { role: "assistant", content: "The experiment was recorded." }]);

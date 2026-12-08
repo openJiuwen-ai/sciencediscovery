@@ -400,16 +400,20 @@ class HyperbotAgent implements NativeAgentHandle {
       modelPolicy.maxTokens = Math.min(modelPolicy.maxTokens, Math.max(1, Math.floor(contextWindow / 4)));
     }
     const windowTokens = this.config.mode === "gateway" ? Math.max(1, contextWindow - modelPolicy.maxTokens) : undefined;
-    const protectedInstructions = tools?.systemPrompt ?? [this.options.workflowInstructions,
-      this.options.runContract ? formatRunContract(this.options.runContract) : undefined].filter(Boolean).join("\n\n");
-    if (!text.trim() || text.length > 64_000 || protectedInstructions.length > 96_000
+    // Keep protectedInstructions free of the per-turn run contract so the system/tools
+    // prefix stays cacheable across user messages (same idea as JiuwenSwarm systemPromptTail).
+    const protectedInstructions = tools?.systemPrompt ?? (this.options.workflowInstructions ?? "");
+    const systemPromptTail = tools?.systemPromptTail
+      ?? (this.options.runContract ? formatRunContract(this.options.runContract) : undefined);
+    const submittedInput = systemPromptTail ? `${text}\n\n${systemPromptTail}` : text;
+    if (!text.trim() || submittedInput.length > 64_000 || protectedInstructions.length > 96_000
       || history.some(({ input, output }) => input.length > 64_000 || output.length > 64_000)) {
       throw new Error("This run exceeds Hyperbot's text or history limits");
     }
     const externalId = `sd-${sha256([this.options.sessionId, identities.trajectoryId, identities.requestExecutionId])}`;
     const revision = sha256([history, protectedInstructions, windowTokens]);
     const input = {
-      version: 1, externalId, input: text, modelRoute: this.config.modelRoute,
+      version: 1, externalId, input: submittedInput, modelRoute: this.config.modelRoute,
       ...(this.config.mode === "gateway" && { model: { id: this.options.config.model, acceptsImages: false } }),
       ...(tools && { toolCatalog: this.config.toolCatalog }),
       context: { revision, history, ...(protectedInstructions && { protectedInstructions }), ...(windowTokens && { windowTokens }) },

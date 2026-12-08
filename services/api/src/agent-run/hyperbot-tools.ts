@@ -218,8 +218,10 @@ export async function prepareHyperbotTools(
         ? "Use the platform task tool to delegate and collect results."
         : "Delegation is unavailable in this run.",
       names.has("read_tool_output") && "For a ScienceDiscovery tool-output ref, use read_tool_output.",
-      options.runContract && formatRunContract(options.runContract),
     ].filter(Boolean).join("\n\n");
+    // Mirror JiuwenSwarm's systemPromptTail: keep protectedInstructions / tools[] stable
+    // across turns; the per-turn run contract is a trailing segment (appended to input).
+    const systemPromptTail = options.runContract ? formatRunContract(options.runContract) : undefined;
     const transcript: AgentHistoryMessage[] = [];
     // Seed from the Session's ledger: a disclosure an earlier run already paid
     // for must not be paid again, even though this run builds a fresh registry.
@@ -227,7 +229,7 @@ export async function prepareHyperbotTools(
     /** Deferred tools whose schema this Session already handed to the model. */
     const disclosed = new Set(options.toolDisclosure?.disclosed(agentId) ?? []);
     return {
-      catalog: submitted, transcript, systemPrompt,
+      catalog: submitted, transcript, systemPrompt, ...(systemPromptTail ? { systemPromptTail } : {}),
       /** The deferred catalog this run submitted, for the run's model-input
        *  measurements. Native skill tools are left out: Hyperbot owns them. */
       deferredNames: () => new Set(deferredNames),

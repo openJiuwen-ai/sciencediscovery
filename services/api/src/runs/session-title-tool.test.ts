@@ -28,9 +28,12 @@ function fixture(title = UNTITLED_SESSION_TITLE) {
   return { session, events, tool, race: () => { conflict = true; } };
 }
 
-test("rename is deferred and discovery supplies the current title for an explicit request", async () => {
-  const f = fixture("Manual topic");
-  const registry = new ToolRegistry([f.tool], {
+test("rename schema stays free of the live title so tools[] can cache across renames", async () => {
+  const first = fixture("Manual topic");
+  const second = fixture("Other topic");
+  assert.equal(first.tool.description, second.tool.description);
+  assert.doesNotMatch(first.tool.description, /Manual topic|Other topic|Current title/);
+  const registry = new ToolRegistry([first.tool], {
     createResultMessage: (call, content) => ({ role: "tool", tool_call_id: call.id, name: call.name, content }),
   });
   const signal = new AbortController().signal;
@@ -40,15 +43,15 @@ test("rename is deferred and discovery supplies the current title for an explici
   const args = { title: "Requested topic", expected_title: "Manual topic", reason: "user_request" };
   const blocked = await registry.execute({ id: "hidden", name: "rename_session", args }, signal);
   assert.equal(blocked.isError, true);
-  assert.equal(f.events.length, 0);
+  assert.equal(first.events.length, 0);
   const discovered = await registry.execute({ id: "discover", name: "tool_search", args: { query: "select:rename_session" } }, signal);
   assert.match(discovered.content, /only when the user explicitly requests/);
-  assert.match(discovered.content, /Manual topic/);
+  assert.doesNotMatch(discovered.content, /Manual topic|Other topic|Current title/);
   assert.equal(registry.visibleSpecs().some(tool => tool.name === "rename_session"), true);
   const renamed = await registry.execute({ id: "requested", name: "rename_session", args }, signal);
   assert.equal(renamed.isError, false);
-  assert.equal(f.session.title, "Requested topic");
-  assert.equal(f.events.length, 1);
+  assert.equal(first.session.title, "Requested topic");
+  assert.equal(first.events.length, 1);
 });
 
 test("automatic and topic-change calls cannot rename the session", async () => {
