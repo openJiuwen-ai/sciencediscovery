@@ -352,6 +352,18 @@ function serverOrigin(server: McpServerEntry): string | undefined {
   } catch { return undefined; }
 }
 
+/** Replace any embedded URL of the configured server with its origin, so a
+ * diagnostic that quotes the request URL cannot leak userinfo, path or query
+ * into the attempt or the model-visible sentence (#2114 security review).
+ * Other origins are diagnostic facts and stay untouched. */
+function originOnlyText(text: string, origin: string | undefined): string {
+  if (!origin) return text;
+  return text.replace(/https?:\/\/[^\s"'<>)]+/g, (candidate) => {
+    try { return new URL(candidate).origin === origin ? origin : candidate; }
+    catch { return candidate; }
+  });
+}
+
 /** Only the bundled provider envelope supplies endpoint attribution. Legacy text
  * remains classifiable as 429, but cannot trip endpoint-wide 406 suppression. */
 export function sourceHttpFailure(message: string): (NonNullable<McpAttempt["upstream"]> & { retryAfterMs?: number }) | undefined {
@@ -977,6 +989,7 @@ export class McpNodeClient {
         } catch (error) {
           signal?.throwIfAborted();
           const message = error instanceof Error ? error.message : String(error);
+          const targetOrigin = server.transport === "stdio" ? undefined : serverOrigin(server);
           const reported = error instanceof ToolReportedError ? error : undefined;
           const envelope = reported?.envelope;
           // Only consult legacy markers when no structured contract arrived.
@@ -1008,11 +1021,10 @@ export class McpNodeClient {
           // from the error chain so the ledger keeps the class, the safe origin
           // and the method instead of collapsing to `SEMANTIC_ERROR` (#2114).
           if (!failure && !http && (classified?.status === "transport-error" || classified?.status === "timeout")) {
-            const origin = server.transport === "stdio" ? undefined : serverOrigin(server);
             failure = failureEnvelope("transport", {
               failureKind: classified.failureKind ?? (classified.status === "timeout" ? "timeout" : "transport"),
               ...(classified.exception ? { exception: classified.exception } : {}),
-              ...(origin ? { endpoint: origin, method: "POST" } : {}),
+              ...(targetOrigin ? { endpoint: targetOrigin, method: "POST" } : {}),
               failureScope: "unknown",
               ...(classified.status === "timeout" && attemptTimeoutMs !== undefined
                 ? { budgetS: attemptTimeoutMs / 1_000 }
@@ -1023,8 +1035,8 @@ export class McpNodeClient {
           finalError = http
             ? `HTTP ${http.statusCode} from ${http.endpoint}`
             : reported && reported.text
-              ? shortErrorMessage(reported.text, 1_000)
-              : shortErrorMessage(message, 1_000);
+              ? shortErrorMessage(originOnlyText(reported.text, targetOrigin), 1_000)
+              : shortErrorMessage(originOnlyText(message, targetOrigin), 1_000);
           finalBlocks = reported ? reported.blocks : undefined;
           finalStructured = reported?.structured;
           onProgress?.(`Error: ${finalError}\n`);
