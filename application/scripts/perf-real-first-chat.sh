@@ -151,11 +151,17 @@ probe_base="${probe_base%/responses}"
 probe_base="${probe_base%/messages}"
 probe_url="$probe_base/chat/completions"
 probe_body="$(printf '{"model":"%s","messages":[{"role":"user","content":"ping"}],"max_tokens":8,"stream":false}' "$SD_MODEL_NAME")"
-probe_out="$(curl -sS --max-time 45 -w '\n__STATUS__%{http_code}\n__TIME__%{time_total}\n' \
-  -X POST "$probe_url" \
-  -H "Authorization: Bearer $SD_MODEL_KEY" \
-  -H 'content-type: application/json' \
-  -d "$probe_body" 2>&1)" || die "probe request failed to reach $probe_url (network/DNS)
+# The key never appears on a command line. 'ps' and /proc expose argv to every
+# local user for as long as the call runs, which is longer-lived than the shell
+# variable — and this script otherwise takes care that the key touches no disk
+# file, so putting it in argv would undo that. curl reads the header from stdin
+# (-H @-) and the body the same way (--data-binary @-).
+probe_out="$(printf 'Authorization: Bearer %s\n' "$SD_MODEL_KEY" \
+  | curl -sS --max-time 45 -w '\n__STATUS__%{http_code}\n__TIME__%{time_total}\n' \
+    -X POST "$probe_url" \
+    -H @- \
+    -H 'content-type: application/json' \
+    --data-binary "$probe_body" 2>&1)" || die "probe request failed to reach $probe_url (network/DNS)
        Is the host reachable from THIS machine? For a LAN-only endpoint,
        check that you are on that network and that the server is up, e.g.
        curl -sS -m 5 $probe_base/models"
@@ -235,6 +241,28 @@ restore_touched() {
 
 cleanup() {
   local rc=$?
+  # Terminate the packaged app FIRST, before anything is restored or deleted.
+  #
+  # Restoring the user's wizard-state and data-dir underneath a still-running
+  # app is worse than not restoring: the app keeps its single-instance lock and
+  # its API port, so the NEXT run of this script cannot launch, and meanwhile
+  # its dataDir has been deleted out from under it. Every die() between the
+  # launch (step 3) and the normal-path kill (step 8) used to exit through this
+  # trap with the app still up — exactly the failures this trap exists for.
+  #
+  # Two signals with a grace period: Electron flushes its logs on SIGTERM, so
+  # -9 first would lose the evidence a failed run is being diagnosed from.
+  if [ -n "${APP_PID:-}" ] && kill -0 "$APP_PID" 2>/dev/null; then
+    kill "$APP_PID" 2>/dev/null || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      kill -0 "$APP_PID" 2>/dev/null || break
+      sleep 0.5
+    done
+    kill -9 "$APP_PID" 2>/dev/null || true
+    # Reap it so the next step's `kill -0` and any pid reuse cannot see it.
+    wait "$APP_PID" 2>/dev/null || true
+    say "app $APP_PID terminated by the cleanup trap"
+  fi
   restore_touched
   hdiutil detach "$MOUNT" -quiet -force >/dev/null 2>&1 || true
   if [ "${SD_KEEP:-0}" = "1" ]; then
@@ -415,9 +443,14 @@ TOKEN="$(tr -d '[:space:]' < "$TOKEN_FILE")"
 
 # --- step 5: register the REAL model ------------------------------------------------
 step "4. registering the real model"
-model_json="$(python3 - "$SD_MODEL_NAME" "$SD_MODEL_BASE_URL" "$SD_MODEL_PROTOCOL" "$SD_MODEL_KEY" <<'PY'
-import json,sys
-name, base, proto, key = sys.argv[1:5]
+# The key is passed through the ENVIRONMENT (visible to this user's own process
+# table only as an env var of a short-lived child), never as an argv element:
+# argv is world-readable via ps and /proc for the life of the call, and the JSON
+# would otherwise carry the key onto `curl`'s command line a second time.
+model_json="$(SD_MODEL_KEY="$SD_MODEL_KEY" python3 - "$SD_MODEL_NAME" "$SD_MODEL_BASE_URL" "$SD_MODEL_PROTOCOL" <<'PY'
+import json,os,sys
+name, base, proto = sys.argv[1:4]
+key = os.environ["SD_MODEL_KEY"]
 print(json.dumps({
   "name": f"real-{name}",
   "baseUrl": base,
@@ -427,9 +460,10 @@ print(json.dumps({
 }))
 PY
 )"
-model_id="$(curl -sS --max-time 20 -X POST "$API_ORIGIN/api/models" \
-  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-  -d "$model_json" \
+model_id="$(printf '%s' "$model_json" \
+  | curl -sS --max-time 20 -X POST "$API_ORIGIN/api/models" \
+    -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+    --data-binary @- \
   | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
 [ -n "$model_id" ] || die "model registration failed"
 
@@ -508,9 +542,13 @@ else
   say "                 node scripts/first-chat-timeline.mjs $JUDGE_LOG"
 fi
 
+# The app is terminated by the cleanup trap (it owns the kill so that a die()
+# in the middle of the run cannot leave it behind); this line only makes the
+# intent explicit at the point in the happy path where the measurement ends.
 kill "$APP_PID" 2>/dev/null || true
 sleep 2
 kill -9 "$APP_PID" 2>/dev/null || true
+wait "$APP_PID" 2>/dev/null || true
 # userData restoration happens in cleanup's trap (restore_touched), which runs
 # on every exit path including a die() mid-run — an explicit restore here
 # would be skipped on those paths, which is exactly when it matters most.
@@ -551,9 +589,42 @@ print(text)
 open(outp,"w").write(text+"\n")
 PY
 
-# --- step 9: the two numbers side by side -------------------------------------------
-step "8. reconciliation"
-node "$SCRIPT_DIR/reconcile-report.mjs" "$JUDGE_LOG" "$JUDGE_LOG" 2>/dev/null | grep -E "window|residual|VERDICT|tail:|first-byte|agent-build" | head -12 || true
+# --- step 9: the ledger of THIS run ------------------------------------------------
+step "8. this run's ledger"
+# This step used to run `reconcile-report.mjs "$JUDGE_LOG" "$JUDGE_LOG"` — the
+# same file in both slots — so its "VERDICT agree" was a tautology: comparing a
+# log with itself can never disagree, and printing it as a verdict invited the
+# reader to believe two independent measurements had been checked. Reconciliation
+# against a REFERENCE run is a different tool with a different input (a reference
+# log the user may not have); what this script can honestly report is the ledger
+# it just measured. When a reference exists, reconcile-report.mjs is the tool to
+# point at it, and the line below says so.
+node "$SCRIPT_DIR/perf-gate.mjs" "$JUDGE_LOG" --json > "$OUT_DIR/ledger.json" 2>/dev/null || true
+python3 - "$OUT_DIR/ledger.json" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    print("  (no JSON ledger — see gate.log)")
+    raise SystemExit
+for i, s in enumerate(d.get("sessions", [])):
+    a = s.get("firstChat")
+    if not a:
+        print("  session %d: no first-chat window (no chat in this log)" % i)
+        continue
+    if not a.get("complete"):
+        print("  session %d: window INCOMPLETE — %s" % (i, "; ".join(a.get("missing") or [])))
+        continue
+    print("  session %d: window %dms = parts %dms (residual %dms)"
+          % (i, a["windowMs"], a["sumMs"], a["residualMs"]))
+    for p in a.get("parts") or []:
+        kind = "gap" if p["kind"] == "gap" else "seg"
+        print("    %s %-28s %8dms" % (kind, p["key"], p["ms"]))
+for f in (d.get("accounting") or {}).get("failed") or []:
+    print("  FAIL session %d: %s" % (f["session"], f["reason"]))
+PY
+say "to compare against a reference run, pass ITS log:"
+say "  node $SCRIPT_DIR/reconcile-report.mjs <reference.log> $JUDGE_LOG"
 
 # extract the window and the model time for the headline
 win="$(python3 - "$OUT_DIR/sessions.json" <<'PY'

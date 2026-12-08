@@ -35,6 +35,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> application/
+
+// ①'s judgement, imported rather than re-implemented: the card and the exit code
+// run this same function, and a copy here could agree with itself while the
+// script it is supposed to pin drifted away.
+const { sizeVerdict } = await import(join(here, "scripts", "real-install-report.mjs"));
 const SCRIPT = join(here, "scripts", "real-install-report.mjs");
 
 /**
@@ -65,7 +70,14 @@ function fixture({ api = "", shell = "", appName = "ScienceDiscovery", logsName 
   return { root, dataDir, logsDir, appName, logsName };
 }
 
-const cleanup = (t) => rmSync(t.root, { recursive: true, force: true });
+// Takes the FIXTURE, not the `node:test` TestContext. `t.after(() => cleanup(t))`
+// reads as "clean up after this test" and silently does not: the context has no
+// `root`, so the hook threw ERR_INVALID_ARG_TYPE and failed the test even when
+// its body passed. The assert makes that mistake loud instead of green-then-red.
+const cleanup = (f) => {
+  assert.equal(typeof f?.root, "string", "cleanup takes the fixture object, not the TestContext");
+  rmSync(f.root, { recursive: true, force: true });
+};
 
 // --- log builders ----------------------------------------------------------
 
@@ -238,7 +250,7 @@ test("finds the logs under both userData names, biggest tree wins", (t) => {
 
 test("no api.log at all is exit 2 with a question, not a stack trace", (t) => {
   const f = fixture({ shell: launchLog() });
-  t.after(() => cleanup(t));
+  t.after(() => cleanup(f));
   const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--no-html"]);
   assert.equal(r.status, 2);
   assert.match(r.stderr, /no api\.log found/);
@@ -252,7 +264,7 @@ test("launch sessions are labelled from evidence: unpacked=first, short-circuit=
     api: chatLog(),
     shell: launchLog({ unpackMs: null }) + "\n" + launchLog({ unpackMs: 720 }),
   });
-  t.after(() => cleanup(t));
+  t.after(() => cleanup(f));
   const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]);
   assert.equal(r.status, 0, r.stderr);
   const data = JSON.parse(r.stdout);
@@ -275,7 +287,7 @@ test("each launch is judged against its own kind's table, not the chat scenario"
   // ledger was clean, which is exactly the hole the report had when it only
   // rendered chats.
   const f = fixture({ api: chatLog(), shell: launchLog({ unpackMs: 720, agentReadyMs: 30000 }) });
-  t.after(() => cleanup(t));
+  t.after(() => cleanup(f));
   const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]);
   const data = JSON.parse(r.stdout);
   const row = data.launches[0].rows.find((x) => x.component === "agent-ready");
@@ -286,7 +298,7 @@ test("each launch is judged against its own kind's table, not the chat scenario"
 
 test("a launch's api-domain rows are left to the chat sections, not printed as skipped", (t) => {
   const f = fixture({ api: chatLog(), shell: launchLog({ unpackMs: 720 }) });
-  t.after(() => cleanup(t));
+  t.after(() => cleanup(f));
   const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]);
   const data = JSON.parse(r.stdout);
   const names = data.launches[0].rows.map((x) => x.component);
@@ -318,7 +330,7 @@ test("a second window load in one module-load session is cut off and named", (t)
     ``,
   ].join("\n");
   const f = fixture({ api: chatLog(), shell });
-  t.after(() => cleanup(t));
+  t.after(() => cleanup(f));
   const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]);
   const data = JSON.parse(r.stdout);
 
@@ -338,7 +350,7 @@ test("a second window load in one module-load session is cut off and named", (t)
 
 test("the chat window balances against its parts (residual 0)", (t) => {
   const f = fixture({ api: chatLog({ firstByteMs: 3000, skillsImportMs: 1400, tailMs: 2000 }), shell: launchLog() });
-  t.after(() => cleanup(t));
+  t.after(() => cleanup(f));
   const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]);
   assert.equal(r.status, 0, r.stderr);
   const data = JSON.parse(r.stdout);
@@ -350,7 +362,7 @@ test("the chat window balances against its parts (residual 0)", (t) => {
 
 test("two chats in one api.log become two ledgers, split at run-enqueue-enter", (t) => {
   const f = fixture({ api: chatLog() + chatLog({ firstByteMs: 1000 }), shell: launchLog() });
-  t.after(() => cleanup(t));
+  t.after(() => cleanup(f));
   const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]);
   assert.equal(r.status, 0, r.stderr);
   const data = JSON.parse(r.stdout);
@@ -363,7 +375,7 @@ test("two chats in one api.log become two ledgers, split at run-enqueue-enter", 
 
 test("a ledger with no terminal mark reports the missing event and exits non-zero", (t) => {
   const f = fixture({ api: chatLog({ includeEnd: false }), shell: launchLog() });
-  t.after(() => cleanup(t));
+  t.after(() => cleanup(f));
   const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--no-html"]);
   assert.notEqual(r.status, 0, "an incomplete ledger must not exit 0");
   assert.match(r.stdout, /LEDGER INCOMPLETE/);
@@ -380,7 +392,7 @@ test("over the real line is a regression; the same value passes under the mock l
   // reason the real table exists — a genuine first-install cost must not be
   // reported as a regression forever.
   const f = fixture({ api: chatLog({ skillsImportMs: 1500 }), shell: launchLog() });
-  t.after(() => cleanup(t));
+  t.after(() => cleanup(f));
 
   const real = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json", "--budget", "real"]);
   const realData = JSON.parse(real.stdout);
@@ -397,7 +409,7 @@ test("over the real line is a regression; the same value passes under the mock l
 
 test("a hang over the hard ceiling fails even on the real table", (t) => {
   const f = fixture({ api: chatLog({ firstByteMs: 130_000, tailMs: 10 }), shell: launchLog() });
-  t.after(() => cleanup(t));
+  t.after(() => cleanup(f));
   const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]);
   const data = JSON.parse(r.stdout);
   const row = data.chats[0].rows.find((c) => c.component === "first-byte");
@@ -409,7 +421,7 @@ test("a hang over the hard ceiling fails even on the real table", (t) => {
 
 test("--json writes no file and prints one parseable document", (t) => {
   const f = fixture({ api: chatLog(), shell: launchLog() });
-  t.after(() => cleanup(t));
+  t.after(() => cleanup(f));
   const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]);
   assert.equal(r.status, 0, r.stderr);
   const data = JSON.parse(r.stdout); // throws if not one document
@@ -421,7 +433,7 @@ test("--json writes no file and prints one parseable document", (t) => {
 
 test("--out writes the HTML where asked, and it names the scenario", (t) => {
   const f = fixture({ api: chatLog(), shell: launchLog() });
-  t.after(() => cleanup(t));
+  t.after(() => cleanup(f));
   const out = join(f.root, "out", "report.html");
   const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--out", out]);
   assert.equal(r.status, 0, r.stderr);
@@ -443,7 +455,7 @@ test("--out writes the HTML where asked, and it names the scenario", (t) => {
 /** Render into a throwaway history root and return the HTML. */
 function renderHtmlFor(t, { api = chatLog(), shell = launchLog(), historyRoot } = {}) {
   const f = fixture({ api, shell });
-  t.after(() => cleanup(t));
+  t.after(() => cleanup(f));
   const hist = historyRoot ?? mkdtempSync(join(tmpdir(), "sd-real-hist-"));
   const out = join(f.root, "real_report.html");
   const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--out", out], hist);
@@ -512,7 +524,7 @@ test("the run writes its own snapshot, and the next run reads it back", (t) => {
   t.after(() => rmSync(hist, { recursive: true, force: true }));
 
   const f = fixture({ api: chatLog(), shell: launchLog() });
-  t.after(() => cleanup(t));
+  t.after(() => cleanup(f));
 
   const r1 = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--out", join(f.root, "a.html")], hist);
   assert.equal(r1.status, 0, r1.stderr);
@@ -543,7 +555,7 @@ test("two runs in the same second do not overwrite each other's snapshot", (t) =
   const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
   t.after(() => rmSync(hist, { recursive: true, force: true }));
   const f = fixture({ api: chatLog(), shell: launchLog() });
-  t.after(() => cleanup(t));
+  t.after(() => cleanup(f));
 
   for (const name of ["a.html", "b.html", "c.html"]) {
     const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--out", join(f.root, name)], hist);
@@ -567,7 +579,7 @@ test("--no-html writes no file, not even a snapshot", (t) => {
   const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
   t.after(() => rmSync(hist, { recursive: true, force: true }));
   const f = fixture({ api: chatLog(), shell: launchLog() });
-  t.after(() => cleanup(t));
+  t.after(() => cleanup(f));
 
   const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--no-html"], hist);
   assert.equal(r.status, 0, r.stderr);
@@ -580,7 +592,7 @@ test("the default output is real_report.html, the automation's is perf_report.ht
   const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
   t.after(() => rmSync(hist, { recursive: true, force: true }));
   const f = fixture({ api: chatLog(), shell: launchLog() });
-  t.after(() => cleanup(t));
+  t.after(() => cleanup(f));
   const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir], hist);
   assert.equal(r.status, 0, r.stderr);
   const dirs = readdirSync(join(hist, "real-install"));
@@ -632,3 +644,56 @@ test("⑥ reads the platform's own verdict, never a fabricated clean sweep", (t)
 function escRe(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
+
+// --- F5/F6: ① reads the size gate's own lines, and its verdict counts ------
+//
+// The mac installer row is baseline 554 / regression 776 / hang 830. The old
+// code RECOVERED the regression line from `budget` as round(budget/1.4/1.4*1.4),
+// which yielded 593 — so a 700MB DMG read 通过 here while the gate called it a
+// regression, and ① never reached the exit code at all. Driven through the
+// exported helper: the judgement is pure, and a real DMG on disk is not needed
+// to pin which line it compares against.
+
+const SIZE_ROW = {
+  component: "installer", durationMs: 555.4, verdict: "ok", budget: 830,
+  baselineMB: 554, regressionMB: 776, hangMB: 830, sessionKind: "size",
+};
+const sizeHistory = (row) => [{ size: { rows: [row] } }];
+const judgeAt = (mb, row = SIZE_ROW) =>
+  sizeVerdict({ install: { dmgSizeBytes: Math.round(mb * 1024 ** 2) } }, sizeHistory(row));
+
+test("① uses the row's regression line, not a budget/1.4 inversion", () => {
+  // 700MB sits ABOVE the old formula's 593 and BELOW the gate's 776. It is ok.
+  assert.equal(judgeAt(700).verdict, "ok", "700MB is under the gate's 776MB line");
+  assert.equal(judgeAt(700).regressionLine, 776, "and the line is the row's own, not 593");
+  assert.equal(judgeAt(700).baseline, 554);
+  assert.equal(judgeAt(700).budget, 830, "budget keeps meaning the HANG line");
+});
+
+test("① flags above the regression line and hangs above the hang line", () => {
+  assert.equal(judgeAt(800).verdict, "regression", "800MB is over 776, under 830");
+  assert.equal(judgeAt(900).verdict, "hang", "900MB is over the 830 hang line");
+  assert.equal(judgeAt(500).verdict, "ok");
+});
+
+test("① does not trust a row whose budget holds the REGRESSION line", () => {
+  // A history row that was itself a regression carries budget = 776. The old
+  // inversion would read that as budget/1.4 = 554... and then divide again,
+  // inventing a line the gate never had. The named fields remove the question.
+  const regressed = { ...SIZE_ROW, verdict: "regression", budget: 776 };
+  assert.equal(judgeAt(800, regressed).verdict, "regression");
+  assert.equal(judgeAt(700, regressed).verdict, "ok", "700MB is still under 776");
+});
+
+test("① says not-judged when the chain carries no size row", () => {
+  const v = sizeVerdict({ install: { dmgSizeBytes: 700 * 1024 ** 2 } }, []);
+  assert.equal(v.verdict, "not-judged", "no table means no verdict, never a silent ok");
+  assert.equal(v.budget, null);
+});
+
+test("① falls back to `budget` for a row recorded before the named fields existed", () => {
+  // The eight-segment rows written by the previous release carry only `budget`.
+  const legacy = { component: "installer", durationMs: 555.4, verdict: "ok", budget: 830, sessionKind: "size" };
+  assert.equal(judgeAt(900, legacy).verdict, "hang", "budget still reads as the hang line");
+  assert.equal(judgeAt(700, legacy).verdict, "ok", "and with no regression line, under hang is ok");
+});

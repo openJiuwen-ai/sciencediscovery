@@ -2611,3 +2611,48 @@ test("⑥ has a trend card too: six metrics means six cards", () => {
     rmSync(parent, { recursive: true, force: true });
   }
 });
+
+test("⑤'s curve draws no point for a run with no window row (never a segment as the window)", () => {
+  // A pre-upgrade sessions.json has the eight segments and no first-chat-e2e
+  // row. The curve used to fall back to the LONGEST segment while still
+  // calling it 端到端, so a 3.0s first-byte was plotted on a window axis and
+  // read as a measured total — the same "two quantities, one axis" error this
+  // PR fixes for ③. The honest rendering is a gap.
+  const parent = mkdtempSync(join(tmpdir(), "report-f2-"));
+  const older = join(parent, "perf-local", "20260101-000000");
+  const dir = join(parent, "perf-local", "20260102-000000");
+  mkdirSync(older, { recursive: true });
+  mkdirSync(dir, { recursive: true });
+  try {
+    // The older run: segments only, no window row at all.
+    const legacy = JSON.parse(JSON.stringify(SESSIONS_E2E));
+    legacy.generatedAt = "2026-01-01T00:00:00.000Z";
+    legacy.sessions[0].rows = legacy.sessions[0].rows.filter(
+      (r) => r.component !== "first-chat-e2e");
+    delete legacy.sessions[0].firstChat;
+    writeFileSync(join(older, "sessions.json"), JSON.stringify(legacy));
+    // The current run: carries the window.
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(SESSIONS_E2E));
+
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+
+    // Isolate the ⑤ card's METRIC CURVE — the first svg after the label —
+    // and stop at its closing tag. Slicing further would run into the card's
+    // component-detail rows, where a 3.0s first-byte is CORRECT and expected.
+    const curveIdx = html.indexOf("端到端窗口（run-enqueue → run 终态）");
+    assert.ok(curveIdx > 0, "the ⑤ metric curve must be rendered at all");
+    const svgStart = html.indexOf("<svg", curveIdx);
+    const svgEnd = html.indexOf("</svg>", svgStart);
+    assert.ok(svgStart > 0 && svgEnd > svgStart, "the ⑤ metric curve carries a chart");
+    const curve = html.slice(svgStart, svgEnd);
+    // The window is 12.0s; the legacy run's longest segment was 3.0s. If the
+    // fallback came back, a 3.0s point would be drawn on this very axis and
+    // read as a window measurement.
+    assert.ok(!/>3\.0s?</.test(curve), "no segment-length point is drawn on the window axis");
+    assert.ok(/>12\.0s?</.test(curve), "the real window point is still drawn");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});

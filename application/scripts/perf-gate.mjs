@@ -53,7 +53,7 @@ import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parsePerfTimeline, splitSessions, firstChatAccounting } from "./lib/parse-perf-timeline.mjs";
-import { judgeSession, exitCode, BUDGETS, TOLERANCE_RATIO } from "./lib/perf-verdict.mjs";
+import { judgeSession, exitCode, accountingVerdict, BUDGETS, TOLERANCE_RATIO } from "./lib/perf-verdict.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -99,8 +99,22 @@ const judged = sessions.map((s, i) => ({
     : {}),
 }));
 const code = exitCode(judged);
-const escalated =
-  failOnRegression && judged.some((j) => j.summary.regression > 0) ? 1 : code;
+// The accounting is a judgement, not a printout. `perf-budget.json` and
+// README-perf-budget both state that a non-zero residual is a failure; until
+// now the residual was computed and printed here and never reached the exit
+// code, so the gate would pass a ledger whose parts do not add up and the only
+// enforcement left was the standalone first-chat-timeline.mjs. Two shapes fail:
+// a COMPLETE ledger whose residual is not 0 (the partition table no longer
+// describes the chain), and an INCOMPLETE ledger (a chat started and the window
+// never closed -- that is the hang the partition exists to catch, and it cannot
+// be called "not judged" when the run did happen).
+const accountingFailures = accountingVerdict(judged);
+const accountingCode = accountingFailures.length === 0 ? 0 : 1;
+const escalated = Math.max(
+  code,
+  failOnRegression && judged.some((j) => j.summary.regression > 0) ? 1 : 0,
+  accountingCode,
+);
 
 // --- report ------------------------------------------------------------------
 // The D3 JSON document is built once; --json prints it, SD_PERF_JSON_DIR
@@ -116,6 +130,11 @@ const doc = {
     ...j,
     rows: j.rows.map((r) => ({ ...r, sessionKind: j.kind })),
   })),
+  accounting: {
+    // Named so a reader of the JSON sees WHY the run is red without re-deriving
+    // it from the ledger: session index plus the two failing shapes spelled out.
+    failed: accountingFailures,
+  },
   exitCode: escalated,
 };
 if (jsonOut) {
@@ -163,7 +182,18 @@ if (jsonOut) {
       }
     }
   }
-  if (escalated === 1 && code === 0) {
+  if (accountingFailures.length > 0) {
+    // Spelled out, because the exit code alone does not say which session or
+    // which of the two shapes reddened the run.
+    for (const f of accountingFailures) {
+      console.log(
+        f.reason === "residual"
+          ? `  FAIL session ${f.session}: the first-chat parts do not reconcile (residual ${f.residualMs}ms, must be 0)`
+          : `  FAIL session ${f.session}: the first-chat window never closed — ${f.missing.join("; ")}`,
+      );
+    }
+  }
+  if (escalated === 1 && code === 0 && accountingCode === 0) {
     console.log("  (escalated: --fail-on-regression and regressions present)");
   }
 }

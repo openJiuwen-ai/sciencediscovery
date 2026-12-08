@@ -153,22 +153,35 @@ const rows = [];
 const missingComponents = [];
 
 function judgeSize(component, measuredMB, budgetLine) {
+  // Both lines travel on EVERY row, whatever the verdict.
+  //
+  // `budget` alone was ambiguous: it held the hang line on an ok/hang row and
+  // the REGRESSION line on a regression row, so a consumer that tried to
+  // recover the pair from `budget` had to guess which one it was holding —
+  // real-install-report guessed wrong and produced a ① verdict the gate never
+  // gave. `baselineMB`/`regressionMB`/`hangMB` name each quantity once, so no
+  // reader has to invert a formula to find them.
+  const regressionLine = Math.round(budgetLine.baselineMB * table.toleranceRatio);
+  const lines = {
+    baselineMB: budgetLine.baselineMB,
+    regressionMB: regressionLine,
+    hangMB: budgetLine.hangMB,
+  };
   if (measuredMB === null || measuredMB === undefined) {
     // F1 shape: a component the manifest did not measure is NOT a size
     // overage — reporting it "hang" would dress a payload-manifest gap as
     // the hard-fail layer. Record it as not-judged and let the exit code
     // below speak (nothing judged for the payload -> exit 3, never green).
     missingComponents.push(component);
-    return { component, durationMs: null, verdict: "not-judged", budget: budgetLine.hangMB, sessionKind: "size", missing: `${component} not in manifest piecesMB` };
+    return { component, durationMs: null, verdict: "not-judged", budget: budgetLine.hangMB, ...lines, sessionKind: "size", missing: `${component} not in manifest piecesMB` };
   }
   if (measuredMB > budgetLine.hangMB) {
-    return { component, durationMs: measuredMB, verdict: "hang", budget: budgetLine.hangMB, sessionKind: "size" };
+    return { component, durationMs: measuredMB, verdict: "hang", budget: budgetLine.hangMB, ...lines, sessionKind: "size" };
   }
-  const regressionLine = Math.round(budgetLine.baselineMB * table.toleranceRatio);
   if (measuredMB > regressionLine) {
-    return { component, durationMs: measuredMB, verdict: "regression", budget: regressionLine, sessionKind: "size" };
+    return { component, durationMs: measuredMB, verdict: "regression", budget: regressionLine, ...lines, sessionKind: "size" };
   }
-  return { component, durationMs: measuredMB, verdict: "ok", budget: budgetLine.hangMB, sessionKind: "size" };
+  return { component, durationMs: measuredMB, verdict: "ok", budget: budgetLine.hangMB, ...lines, sessionKind: "size" };
 }
 
 rows.push(judgeSize("installer", installerMB, table.components.installer));
