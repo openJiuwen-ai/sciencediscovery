@@ -213,8 +213,11 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
   /** One live read at a time; a slow answer must not stack another on top. */
   const polling = useRef(false);
   const selectedRef = useRef<LedgerRow | undefined>(undefined);
-  /** The read issued when the run reports finished, aborted on unmount. */
-  const finalRead = useRef<AbortController | undefined>(undefined);
+  /** The read issued when the run reports finished; consumed by the next free tick. */
+  const finalPending = useRef<AbortController | undefined>(undefined);
+  /** The detail read one live tick issued, so a newer tick can supersede it. */
+  const liveDetail = useRef<AbortController | undefined>(undefined);
+  const detailTick = useRef(0);
   const wasRunning = useRef(running);
   const [liveTick, setLiveTick] = useState(0);
 
@@ -398,37 +401,33 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
       const wanted = initialRequestWindow(requestIds, LIVE_REQUEST_PAGE).filter((id) => !loaded.has(id));
       const rows = wanted.length === 0 ? undefined : await fetchTrajectoryInputRows(client, sessionId, wanted, signal);
       if (signal.aborted) return;
-      const merged = rows === undefined ? base : {
-        ...base,
-        requests: [
-          ...rows.requests.filter((request) => !base.requests.some((existing) => existing.id === request.id)),
-          ...base.requests,
-        ],
-      };
       setIndex(next);
-      if (rows !== undefined) { setInputs(merged); setInputsError(undefined); }
+      if (rows !== undefined) {
+        // Merge into whatever is loaded now, not into the snapshot this tick
+        // started with: a page loaded while the read was in flight must stay.
+        setInputs((current) => {
+          const base = current ?? { schemaVersion: 1 as const, sessionId, requests: [] };
+          return {
+            ...base,
+            requests: [
+              ...rows.requests.filter((request) => !base.requests.some((existing) => existing.id === request.id)),
+              ...base.requests,
+            ],
+          };
+        });
+        setInputsError(undefined);
+      }
       setLiveTick((tick) => tick + 1);
-      // The panel renders the row object it was given. Replace it with the one
-      // the new ledger built, or its status and duration freeze at click time.
-      const current = selectedRef.current;
-      let fresh = current;
-      if (current !== undefined) {
-        const ledgerNow = buildLedger(next, merged);
-        fresh = [...ledgerNow.headerRows, ...ledgerNow.turns.flatMap((turn) => turn.rows)]
-          .find((row) => row.key === current.key) ?? current;
-        const changed = fresh.endTime !== current.endTime || fresh.status !== current.status
-          || fresh.time !== current.time || fresh.preview !== current.preview || fresh.text !== current.text
-          || JSON.stringify(fresh.usage) !== JSON.stringify(current.usage);
-        if (changed) { selectedRef.current = fresh; setSelected(fresh); }
-      }
-      if (fresh?.entryId !== undefined && fresh.endTime === undefined) {
-        const refreshed = await fetchTrajectoryDetail(client, sessionId, fresh.entryId, signal).catch(() => undefined);
-        if (refreshed !== undefined && !signal.aborted && selectedRef.current?.entryId === fresh.entryId) setDetail(refreshed);
-      }
     } catch {
       // A failed read says nothing about the run; the next tick asks again.
     } finally {
       polling.current = false;
+      const pending = finalPending.current;
+      if (pending !== undefined && !pending.signal.aborted) {
+        finalPending.current = undefined;
+        // Let this call leave the single-flight guard before the next read.
+        setTimeout(() => { void pollRef.current(pending.signal); }, 0);
+      }
     }
   }, [client, inputs, sessionId]);
 
@@ -451,20 +450,50 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
   }, [pollMs, running]);
 
   // The run's last records can land between the final tick and the moment it
-  // reports finished. One deferred read catches them; the delay lets an
-  // in-flight tick settle so the single-flight guard does not eat it.
+  // reports finished. The stop leaves a pending read that the in-flight tick
+  // starts as soon as its single-flight guard is free.
   useEffect(() => {
     const was = wasRunning.current;
     wasRunning.current = running;
     if (!was || running) return;
     const controller = new AbortController();
-    finalRead.current?.abort();
-    finalRead.current = controller;
-    const timer = setTimeout(() => { void pollRef.current(controller.signal); }, 100);
-    return () => clearTimeout(timer);
+    finalPending.current?.abort();
+    finalPending.current = controller;
+    if (!polling.current) {
+      finalPending.current = undefined;
+      void pollRef.current(controller.signal);
+    }
   }, [running]);
 
-  useEffect(() => () => { finalRead.current?.abort(); }, []);
+  useEffect(() => () => { finalPending.current?.abort(); liveDetail.current?.abort(); }, []);
+
+  // A live tick leaves the list with new row objects. Resolve the selected row
+  // in the rebuilt ledger so the panel's status and duration do not freeze, and
+  // re-read its detail while it is unfinished or the tick just ended it. The
+  // selected key does not change, so the panel keeps its tab and scroll state.
+  useEffect(() => {
+    if (ledger === undefined || liveTick === detailTick.current) return;
+    detailTick.current = liveTick;
+    const current = selectedRef.current;
+    if (current === undefined) return;
+    const fresh = [...ledger.headerRows, ...ledger.turns.flatMap((turn) => turn.rows)]
+      .find((row) => row.key === current.key);
+    if (fresh === undefined) return;
+    const changed = fresh.endTime !== current.endTime || fresh.status !== current.status
+      || fresh.time !== current.time || fresh.preview !== current.preview || fresh.text !== current.text
+      || JSON.stringify(fresh.usage) !== JSON.stringify(current.usage);
+    if (changed) { selectedRef.current = fresh; setSelected(fresh); }
+    if (fresh.entryId === undefined || (!changed && fresh.endTime !== undefined)) return;
+    const entryId = fresh.entryId;
+    liveDetail.current?.abort();
+    const controller = new AbortController();
+    liveDetail.current = controller;
+    void fetchTrajectoryDetail(client, sessionId, entryId, controller.signal)
+      .then((value) => {
+        if (value !== undefined && !controller.signal.aborted && selectedRef.current?.entryId === entryId) setDetail(value);
+      })
+      .catch(() => undefined);
+  }, [client, ledger, liveTick, sessionId]);
 
   useEffect(() => { selectedRef.current = selected; }, [selected]);
   // A live read lands its records at the end; only a reader already there is
@@ -529,26 +558,30 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
     for (const id of autoOpened) void loadSubagent(id);
   }, [autoOpened, loadSubagent]);
 
+  const selectedKey = selected?.key;
   useEffect(() => {
     setDetail(undefined);
     setDetailError(undefined);
     setTaskDetail(undefined);
     setShowAllRaw(false);
     setTab("overview");
-    if (selected === undefined) return;
+    // The row object is replaced by a live tick on the same key; only a new
+    // pick resets the panel and starts this first read.
+    const current = selectedRef.current;
+    if (current === undefined) return;
     const controller = new AbortController();
-    if (selected.entryId !== undefined) {
-      void fetchTrajectoryDetail(client, sessionId, selected.entryId, controller.signal)
+    if (current.entryId !== undefined) {
+      void fetchTrajectoryDetail(client, sessionId, current.entryId, controller.signal)
         .then((value) => { if (!controller.signal.aborted) setDetail(value); })
         .catch((reason) => { if (!controller.signal.aborted) setDetailError(messageOf(reason)); });
     }
-    if (selected.taskResultEntryId !== undefined) {
-      void fetchTrajectoryDetail(client, sessionId, selected.taskResultEntryId, controller.signal)
+    if (current.taskResultEntryId !== undefined) {
+      void fetchTrajectoryDetail(client, sessionId, current.taskResultEntryId, controller.signal)
         .then((value) => { if (!controller.signal.aborted) setTaskDetail(value); })
         .catch(() => undefined);
     }
     return () => controller.abort();
-  }, [client, selected, sessionId]);
+  }, [client, selectedKey, sessionId]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
