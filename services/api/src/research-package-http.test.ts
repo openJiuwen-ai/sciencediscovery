@@ -52,12 +52,16 @@ async function fixture(context: TestContext, graphAvailable = false, sampleSessi
   const snapshots: ReturnType<typeof researchHistoryFixture>["records"]["memoryGraph"][] = [];
   let graphExports = 0;
   const graphEvents = new EventEmitter();
+  // Toggleable so one test can import while the service is healthy, break it and
+  // import again, then repair it — the sequence that produces a newer incomplete
+  // copy beside an older complete one (#1626 review F3).
+  const graphState = { available: graphAvailable };
   const graph = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
     response.setHeader("content-type", "application/json");
-    if (!graphAvailable) { response.writeHead(503); response.end('{}'); return; }
+    if (!graphState.available) { response.writeHead(503); response.end('{}'); return; }
     if (request.url === "/internal/research-package/import") snapshots.push(body);
     if (request.url === "/internal/research-package/export") {
       graphExports++;
@@ -122,7 +126,8 @@ async function fixture(context: TestContext, graphAvailable = false, sampleSessi
     const signal = AbortSignal.timeout(30_000);
     while (graphExports < count) await once(graphEvents, "export", { signal });
   };
-  return { rawRequest, request, project, snapshots, restart, root, graphExports: () => graphExports, waitForGraphExports };
+  return { rawRequest, request, project, snapshots, restart, root, graphExports: () => graphExports, waitForGraphExports,
+    setGraphAvailable: (available: boolean) => { graphState.available = available; } };
 }
 
 const date = "2026-10-20T10:00:00.000Z";
@@ -653,6 +658,136 @@ test("complete package restores conversations, files, versions and reviews acros
   const secondPrompt = detail.messages.find((message) => message.content === "第二轮科研问题")!;
   const markdown = await (await request(`/api/sessions/${targetId}/conversation-export?format=markdown&scope=custom&messageId=${encodeURIComponent(secondPrompt.id)}`)).text();
   assert.ok(markdown.includes("第二轮结论")); assert.ok(!markdown.includes("第一轮结论"));
+});
+
+test("re-importing the same package into a project opens the existing import instead of adding a copy", async (context) => {
+  // #1626: the desktop import dialog posts without a sessionId, so the same
+  // .sdresearch chosen twice used to produce a second silent copy. The package
+  // checksum is the fingerprint, and it lives on every restored imported
+  // snapshot; a project-level import must compare it before writing anything.
+  const { request, project } = await fixture(context);
+  const target = await project();
+  const bytes = Buffer.from(evidencePackage());
+  const receipt = async (path: string) => {
+    const response = await request(path, { method: "POST", body: Buffer.from(bytes) });
+    return await response.json() as { importedSessionIds: string[]; alreadyImported?: boolean; duplicateInProject?: boolean };
+  };
+  const snapshotOf = async (sessionId: string) => {
+    const response = await request(`/api/sessions/${sessionId}`);
+    const detail = await response.json() as { researchSnapshot?: { operationId: string; packageChecksum: string; state: string } };
+    return detail.researchSnapshot;
+  };
+  const first = await receipt(`/api/projects/${target.id}/research-package/import`);
+  assert.equal(first.alreadyImported, undefined, "a first import is not a duplicate");
+  assert.equal(first.duplicateInProject, undefined);
+  assert.equal(first.importedSessionIds.length, 2);
+  const sessionsBefore = await (await request(`/api/projects/${target.id}/sessions`)).json() as { id: string }[];
+  const snapshotBefore = await snapshotOf(first.importedSessionIds[0]!);
+  assert.equal(snapshotBefore?.packageChecksum, importResearchPackage(bytes).receipt.packageChecksum);
+
+  const second = await receipt(`/api/projects/${target.id}/research-package/import`);
+  assert.equal(second.alreadyImported, true, "the same package is reported as already imported");
+  assert.equal(second.duplicateInProject, undefined);
+  assert.deepEqual(second.importedSessionIds, first.importedSessionIds, "the original sessions are returned");
+  const sessionsAfter = await (await request(`/api/projects/${target.id}/sessions`)).json() as { id: string }[];
+  assert.deepEqual(sessionsAfter.map((session) => session.id), sessionsBefore.map((session) => session.id),
+    "a deduplicated import writes no session");
+  assert.deepEqual(await snapshotOf(first.importedSessionIds[0]!), snapshotBefore,
+    "a deduplicated import leaves the original snapshot untouched");
+
+  // The same bytes in another project are a first import there.
+  const other = await project();
+  const elsewhere = await receipt(`/api/projects/${other.id}/research-package/import`);
+  assert.equal(elsewhere.alreadyImported, undefined);
+  assert.equal(elsewhere.importedSessionIds.length, 2);
+});
+
+test("an incomplete import is restored again instead of being reported as already imported", async (context) => {
+  // #1626 review F1: a memory-graph failure publishes a ready snapshot with
+  // continuationAvailable:false, whose documented recovery is to fix the
+  // missing service and import the same package again. Dedupe must not refuse
+  // that recovery as "already imported".
+  const { request, project } = await fixture(context);
+  const target = await project();
+  const bytes = Buffer.from(researchHistoryFixture().bytes);
+  const importPackage = async () => {
+    const response = await request(`/api/projects/${target.id}/research-package/import`, { method: "POST", body: Buffer.from(bytes) });
+    return await response.json() as { importedSessionIds: string[]; alreadyImported?: boolean; continuationAvailable?: boolean };
+  };
+  const sessions = async () => await (await request(`/api/projects/${target.id}/sessions`)).json() as { id: string }[];
+  const first = await importPackage();
+  assert.equal(first.continuationAvailable, false, "the memory graph is down, so the first restore is incomplete");
+  assert.equal(first.alreadyImported, undefined);
+  const sessionsBefore = await sessions();
+
+  const second = await importPackage();
+  assert.equal(second.alreadyImported, undefined, "an incomplete import must be restorable again");
+  assert.equal(second.continuationAvailable, false);
+  assert.notDeepEqual(second.importedSessionIds, first.importedSessionIds, "the retry restores a new copy");
+  const restored = second.importedSessionIds[0]!;
+  assert.ok(!first.importedSessionIds.includes(restored));
+  const sessionsAfter = await sessions();
+  assert.equal(sessionsAfter.length, sessionsBefore.length + 1, "the retry writes a new session");
+  const detail = await (await request(`/api/sessions/${restored}`)).json() as { messages: { content: string }[]; researchSnapshot?: { state: string; continuationAvailable?: boolean } };
+  assert.equal(detail.messages.length, 2, "the new copy carries the restored records");
+  assert.equal(detail.researchSnapshot?.continuationAvailable, false);
+});
+
+test("dedupe keeps the complete import when a newer incomplete copy exists", async (context) => {
+  // #1626 review F3: completeness used to be checked after find(), so the newest
+  // matching snapshot decided the answer. A copy made while the memory graph was
+  // down is newer but incomplete; a project-level re-import must still dedupe
+  // onto the older complete copy instead of writing a third one.
+  const f = await fixture(context);
+  const target = await f.project();
+  const bytes = Buffer.from(researchHistoryFixture().bytes);
+  const importPackage = async (query = "") => {
+    const response = await f.request(`/api/projects/${target.id}/research-package/import${query}`, { method: "POST", body: Buffer.from(bytes) });
+    return await response.json() as { importedSessionIds: string[]; alreadyImported?: boolean; duplicateInProject?: boolean; continuationAvailable?: boolean };
+  };
+  f.setGraphAvailable(true);
+  const complete = await importPackage();
+  assert.equal(complete.continuationAvailable, true);
+  assert.equal(complete.alreadyImported, undefined);
+  assert.equal(complete.importedSessionIds.length, 1);
+
+  f.setGraphAvailable(false);
+  const empty = await (await f.request(`/api/projects/${target.id}/sessions`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ title: "新副本目标" }) })).json() as { id: string };
+  const incomplete = await importPackage(`?sessionId=${empty.id}`);
+  assert.equal(incomplete.importedSessionIds[0], empty.id);
+  assert.equal(incomplete.duplicateInProject, true, "the explicit copy is still reported as a duplicate");
+  assert.equal(incomplete.continuationAvailable, false, "the newer copy is ready but incomplete");
+  const sessionsBefore = await (await f.request(`/api/projects/${target.id}/sessions`)).json() as { id: string }[];
+
+  f.setGraphAvailable(true);
+  const again = await importPackage();
+  assert.equal(again.alreadyImported, true, "the older complete copy is the dedupe target, not the newer incomplete one");
+  assert.deepEqual(again.importedSessionIds, complete.importedSessionIds);
+  assert.equal(again.continuationAvailable, true);
+  const sessionsAfter = await (await f.request(`/api/projects/${target.id}/sessions`)).json() as { id: string }[];
+  assert.equal(sessionsAfter.length, sessionsBefore.length, "no third copy was written");
+});
+
+test("an explicit session import still restores a copy and says the package is already in the project", async (context) => {
+  // The explicit target contract is older than the fix: it always restores into
+  // that empty session. #1626 only asks it to report the duplicate so the client
+  // can say that another copy was created on purpose.
+  const { request, project } = await fixture(context);
+  const target = await project();
+  const bytes = Buffer.from(evidencePackage());
+  const first = await (await request(`/api/projects/${target.id}/research-package/import`, { method: "POST", body: bytes })).json() as { importedSessionIds: string[] };
+  const empty = await (await request(`/api/projects/${target.id}/sessions`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ title: "第二个导入目标" }) })).json() as { id: string };
+  const copy = await (await request(`/api/projects/${target.id}/research-package/import?sessionId=${empty.id}`, { method: "POST", body: bytes })).json() as { importedSessionIds: string[]; alreadyImported?: boolean; duplicateInProject?: boolean };
+  assert.equal(copy.alreadyImported, undefined, "an explicit session target is never deduplicated");
+  assert.equal(copy.duplicateInProject, true, "the client is told the package was already in the project");
+  assert.equal(copy.importedSessionIds[0], empty.id, "the copy is restored into the requested session");
+  assert.equal(copy.importedSessionIds.length, 2);
+  assert.notDeepEqual(copy.importedSessionIds, first.importedSessionIds);
+  const restored = await (await request(`/api/sessions/${empty.id}`)).json() as { title: string; messages: unknown[] };
+  assert.equal(restored.title, "原始研究");
+  assert.equal(restored.messages.length, 4, "the targeted copy really carries the restored records");
 });
 
 test("a package carrying an evolve result reports that the searches themselves were not carried", async (context) => {
