@@ -34,6 +34,7 @@ import { modelTestFailure, modelTestFailureLine } from "../model-test-failure.js
 import {
   modelTestDestinationChanged,
   modelTestDiagnostics,
+  modelTestProtocolLine,
   modelTestRecordLine,
 } from "../model-test-record.js";
 import { providerName } from "../provider-name.js";
@@ -527,6 +528,13 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
                           {`${stored.destination.baseUrl} · ${stored.destination.apiProtocol}`}
                           {stored.destination.apiVariant === undefined ? "" : ` / ${stored.destination.apiVariant}`}
                         </small>
+                        {stored.protocols?.length ? (
+                          <ul className="model-test-record-matrix">
+                            {stored.protocols.map((protocol) => (
+                              <li key={protocol.apiProtocol}>{modelTestProtocolLine(protocol)}</li>
+                            ))}
+                          </ul>
+                        ) : null}
                         {modelTestDestinationChanged(stored, profile) ? (
                           <small className="row-note is-error">{TEXT.settings.model.lastTestDestinationChanged}</small>
                         ) : null}

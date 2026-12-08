@@ -177,6 +177,10 @@ export interface ModelConnectivityTestRecord extends ModelConnectivityTestResult
     apiVariant?: ModelApiVariant;
     baseUrl: string;
   };
+  /** Fixed copy: the probe only ever writes its own sentences here. The record
+   *  is stored in plaintext and copied to the clipboard, so never splice
+   *  provider text, a response body or a token into this field. */
+  message: string;
   /** The limit the probe ran under, so a timeout can be explained. */
   timeoutMs: number;
 }

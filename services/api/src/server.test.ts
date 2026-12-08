@@ -8537,6 +8537,58 @@ test("model connectivity test takes its limit from the profile and stores the la
   assert.equal(afterClear.body.find((profile) => profile.id === created.body.id)?.lastConnectivityTest, undefined);
 });
 
+test("overlapping tests of one revision keep the limit each run measured", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `model-connectivity-key-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const provider = createHttpServer(async (request, response) => {
+    for await (const _chunk of request) {
+      // Drain the probe body; the delay is the only variable.
+    }
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 1_200));
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ choices: [{ message: { content: "OK" }, finish_reason: "stop" }] }));
+  });
+  await new Promise<void>((resolveListen) => provider.listen(0, "127.0.0.1", resolveListen));
+  context.after(() => new Promise<void>((resolveClose) => provider.close(() => resolveClose())));
+  const providerOrigin = `http://127.0.0.1:${(provider.address() as AddressInfo).port}`;
+  const { origin } = await startTestApi(context, tempRoot);
+  const created = await jsonRequest<ModelProfile>(`${origin}/api/models`, {
+    body: JSON.stringify({
+      apiToken: "overlap-token",
+      baseUrl: `${providerOrigin}/v1`,
+      model: "overlap-model",
+      name: "Overlap model",
+      proxyPolicy: "none",
+    }),
+    headers: authorization,
+    method: "POST",
+  });
+  assert.equal(created.response.status, 201);
+  const endpoint = `${origin}/api/models/${created.body.id}/test`;
+  // The short run is in flight when the long one starts. A coordinator key
+  // that leaves the limit out would hand the long run the short run's timeout
+  // and then store its own 5 s deadline beside that result.
+  const shortRun = jsonRequest<ModelConnectivityTestResult>(endpoint, {
+    headers: authorization,
+    body: JSON.stringify({ connectivityTimeoutMs: 300, consent: true }),
+    method: "POST",
+  });
+  await new Promise((resolveDelay) => setTimeout(resolveDelay, 100));
+  const longRun = jsonRequest<ModelConnectivityTestResult>(endpoint, {
+    headers: authorization,
+    body: JSON.stringify({ connectivityTimeoutMs: 5_000, consent: true }),
+    method: "POST",
+  });
+  const [shortResult, longResult] = await Promise.all([shortRun, longRun]);
+  assert.equal(shortResult.body.category, "timeout");
+  assert.equal(longResult.body.ok, true, "the long run was served the short run's result");
+  const listed = await jsonRequest<ModelProfile[]>(`${origin}/api/models`, { headers: authorization });
+  const record = listed.body.find((profile) => profile.id === created.body.id)?.lastConnectivityTest;
+  assert.equal(record?.category, "ok");
+  assert.equal(record?.timeoutMs, 5_000, "the stored limit does not belong to the run that produced the result");
+});
+
 test("provider REST discovers models, reports upstream failure, and keeps manual fallback honest", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `provider-api-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });

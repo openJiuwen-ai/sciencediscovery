@@ -3461,7 +3461,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const destinationMatches = matchesManualModelDestination(profile, consent.expectedDestination);
         if (consent.expectedDestination !== undefined && !destinationMatches) return sendError(response, 409, "The model destination or revision changed. Reopen the model settings before testing again.");
         const timeoutMs = resolveModelConnectivityTimeoutMs({ requestMs: consent.connectivityTimeoutMs, profileMs: profile.connectivityTimeoutMs });
-        const tested = await modelConnectivityTests.run(`${modelId}:${profile.updatedAt}:${consent.compatibility === true}`, () => testModelConnectivity({
+        // The limit is part of the identity of the run: the result names the
+        // limit it was measured under, so two overlapping tests with different
+        // limits must not share one probe and then store their own deadline
+        // beside it. Requests with the same limit still coalesce.
+        const tested = await modelConnectivityTests.run(`${modelId}:${profile.updatedAt}:${consent.compatibility === true}:${timeoutMs}`, () => testModelConnectivity({
           compatibility: consent.compatibility === true,
           allowMissingToken: store.modelAllowsMissingToken(profile),
           timeoutMs,
