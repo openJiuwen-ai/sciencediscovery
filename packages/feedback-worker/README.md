@@ -213,7 +213,7 @@ http://127.0.0.1:5174   http://localhost:5174
 ```text
 GET /api/feedback/status?receipt=FB-XXXX-XXXX&installId=<本机 id>
 200 { receipt, status, result?, updatedAt }
-400 invalid_receipt / 404 no_record / 429 rate_limited / 502 upstream_failed
+400 invalid (fields.receipt / fields.installId) / 404 no_record / 429 rate_limited / 502 upstream_failed / 503 misconfigured
 ```
 
 `status` 取值与工单标签的对应关系：

@@ -75,6 +75,8 @@ test("status lookup keeps no-record apart from a failed request", async () => {
   assert.deepEqual(missing, { ok: false, failure: "no_record" });
   const limited = await fetchFeedbackStatus("FB-AAAA-2345", "inst-1", { fetchImpl: respond(429) });
   assert.deepEqual(limited, { ok: false, failure: "rate_limited" });
+  const bad = await fetchFeedbackStatus("FB-AAAA-2345", "inst-1", { fetchImpl: respond(400) });
+  assert.deepEqual(bad, { ok: false, failure: "invalid" });
   const broken = await fetchFeedbackStatus("FB-AAAA-2345", "inst-1", { fetchImpl: respond(502) });
   assert.deepEqual(broken, { ok: false, failure: "http" });
   const offline = await fetchFeedbackStatus("FB-AAAA-2345", "inst-1", {
