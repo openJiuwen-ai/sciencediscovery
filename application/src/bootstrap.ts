@@ -117,18 +117,6 @@ export function frozenVerifyStampPath(dataDir: string, location?: FrozenVerifySt
   return join(dataDir, "envs", ".frozen-verified");
 }
 
-/**
- * [PR #1806 review] The file name a PyInstaller onedir gives its launcher on
- * the target platform: `name.exe` on win32, the bare `name` (Mach-O) on
- * darwin — the shape build-mac.sh's 3d gate asserts. Every env value that
- * points at a frozen exe must go through here; spelling `.exe` unconditionally
- * made the packaged macOS paper dispatch hand PaperService a path the build
- * itself says does not exist.
- */
-export function frozenExeName(name: string, platform: ShellPlatform = CURRENT_SHELL_PLATFORM): string {
-  return platform === "win32" ? `${name}.exe` : name;
-}
-
 /** Env vars the packaged shell injects into every stack spawn. */
 export function packagedEnv(paths: PackagedPaths, dataDir: string, platform: ShellPlatform = CURRENT_SHELL_PLATFORM): NodeJS.ProcessEnv {
   const layout = venvLayoutFor(platform);
@@ -159,14 +147,12 @@ export function packagedEnv(paths: PackagedPaths, dataDir: string, platform: She
     // deployment modes put the dot-dirs under the same subdirectory.
     JIUWENSWARM_HOME: join(dataDir, "jiuwenswarm-home"),
     JIUWENSWARM_SRC: paths.jwSrc,
-    // [PR #1806 review] The frozen exe name is platform-sensitive: PyInstaller
-    // onedirs carry an .exe on win32 and a bare Mach-O name on darwin (the
-    // mac freeze asserts the extensionless shape — build-mac.sh 3d), so the
-    // env values are spelled per platform. A wrong suffix here reaches the
-    // API as an explicit override that config.ts would trust without an
-    // existence check, and the first paper/report dispatch would spawn a
-    // path the build itself says does not exist.
-    SD_JW_FROZEN_EXE: join(paths.jwSrc, "frozen", "sd-jw", "sd-jw", frozenExeName("sd-jw", platform)),
+    // [D3 P3-4 early retirement, W12 twin] The jw onedir ships inside the
+    // payload's jw src tree (backend\jw\frozen\sd-jw\sd-jw\sd-jw.exe — the
+    // PyInstaller 2-level onedir shape). Hand it to the stack explicitly so
+    // jiuwenswarm.mjs's candidate scan does not have to guess between the
+    // dataDir and payload layouts on a clean install.
+    SD_JW_FROZEN_EXE: join(paths.jwSrc, "frozen", "sd-jw", "sd-jw", "sd-jw.exe"),
     // [D3 P3-4 early retirement] The frozen onedirs are the only Python
     // runtime shipped: hand the stack and the API the services dispatcher
     // exe straight from the payload (resources\envs-template\frozen\...,
@@ -176,12 +162,12 @@ export function packagedEnv(paths: PackagedPaths, dataDir: string, platform: She
     // runtime. Field incident (rc3 first install): start-stack resolved
     // <dataDir>\frozen\... only and hard-failed "packaged mode requires the
     // frozen sd-services onedir" on a healthy install.
-    SCIENCE_AGENT_SD_SERVICES_EXE: join(paths.envsTemplate, "frozen", "sd-services", "sd-services", frozenExeName("sd-services", platform)),
+    SCIENCE_AGENT_SD_SERVICES_EXE: join(paths.envsTemplate, "frozen", "sd-services", "sd-services", "sd-services.exe"),
     // The api defaults paper's interpreter to a POSIX-style venv path that
     // never exists on Windows; the frozen dispatcher carries paper as the
     // loose-file entry (`<exe> paper <worker.py> ...`, the -I contract is
     // satisfied by the dispatcher's cwd isolation) since the venv retired.
-    SCIENCE_AGENT_PAPER_PYTHON_PATH: join(paths.envsTemplate, "frozen", "sd-services", "sd-services", frozenExeName("sd-services", platform)),
+    SCIENCE_AGENT_PAPER_PYTHON_PATH: join(paths.envsTemplate, "frozen", "sd-services", "sd-services", "sd-services.exe"),
     // Tell the stack where to find the sidecar venvs (in-place or copied).
     SCIENCE_AGENT_ENVS_DIR: envsRoot,
     // Ship the new desktop UI as the renderer payload.

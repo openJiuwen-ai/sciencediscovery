@@ -210,22 +210,11 @@ export function resolveMcpPython(env: NodeJS.ProcessEnv = process.env, dataDir?:
       ...(dataDir?.trim() ? [resolve(process.cwd(), dataDir.trim())] : []),
       ...(env.SCIENCE_AGENT_DATA_DIR?.trim() ? [resolve(process.cwd(), env.SCIENCE_AGENT_DATA_DIR.trim())] : []),
     ];
-    // [PR #1806 review] the onedir launcher is platform-spelled: `.exe` on
-    // win32, bare Mach-O name on darwin. Probe both spellings so a value
-    // shaped for the other platform degrades through the candidates instead
-    // of silently skipping the frozen rail (a darwin `.exe` never exists,
-    // and runnableFile would just reject it). An explicit env value that is
-    // not runnable falls through to the layout probe too — the same degrade
-    // config.ts applies to its explicit override, so a stale shell env
-    // cannot take the frozen rail down with it.
-    const launcherSpellings = ["sd-services.exe", "sd-services"];
     for (const root of roots) {
-      const candidates = frozen
-        ? [resolve(process.cwd(), frozen), ...launcherSpellings.map((name) => join(root, "frozen", "sd-services", "sd-services", name))]
-        : launcherSpellings.map((name) => join(root, "frozen", "sd-services", "sd-services", name));
-      for (const cand of candidates) {
-        if (runnableFile(cand)) return cand;
-      }
+      const cand = frozen
+        ? resolve(process.cwd(), frozen)
+        : join(root, "frozen", "sd-services", "sd-services", "sd-services.exe");
+      if (runnableFile(cand)) return cand;
     }
   }
   // Explicit roots first: the data dir the API resolved, then an env-var data

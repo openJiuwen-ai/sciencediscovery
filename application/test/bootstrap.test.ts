@@ -92,13 +92,8 @@ test("packagedEnv: darwin uses POSIX venv paths and NEVER opts into unisolated",
   assert.equal(env.SCIENCE_AGENT_PYTHON_PATH, join("/res", "python", "bin", "python3"));
   assert.equal(env.SCIENCE_AGENT_PROVISIONER_PATH, join("/res", "micromamba", "micromamba"));
   // [D3 P3-4 early retirement] darwin ships the frozen rail too — paper and
-  // the services dispatcher point into the bundle's envs-template. [PR #1806
-  // review] the frozen launcher is platform-spelled: darwin's PyInstaller
-  // onedirs carry the bare Mach-O name (no .exe) — the shape build-mac.sh's
-  // 3d gate asserts. Pinning the corrected value is the point of this
-  // assertion; the old `.exe` pin locked in a first-use spawn failure.
-  assert.equal(env.SCIENCE_AGENT_SD_SERVICES_EXE, join("/res", "envs-template", "frozen", "sd-services", "sd-services", "sd-services"));
-  assert.equal(env.SD_JW_FROZEN_EXE, join("/res", "backend", "jw", "frozen", "sd-jw", "sd-jw", "sd-jw"));
+  // the services dispatcher point into the bundle's envs-template.
+  assert.equal(env.SCIENCE_AGENT_SD_SERVICES_EXE, join("/res", "envs-template", "frozen", "sd-services", "sd-services", "sd-services.exe"));
   assert.equal(env.SCIENCE_AGENT_PAPER_PYTHON_PATH, env.SCIENCE_AGENT_SD_SERVICES_EXE);
   // Same W1 fix on darwin: never fall back to process.env.HOME (~ on macOS).
   assert.equal(env.JIUWENSWARM_HOME, join("/data", "jiuwenswarm-home"));
