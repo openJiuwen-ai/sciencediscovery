@@ -643,3 +643,29 @@
     box-shadow: -12px 0 30px rgba(0, 0, 0, 0.12);
   }
 }
+.trajectory-tools {
+  margin: 0;
+  padding: 8px 12px;
+  list-style: none;
+}
+
+.trajectory-tools li {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.trajectory-tools li:last-child {
+  border-bottom: none;
+}
+
+.trajectory-tools strong {
+  color: var(--text);
+  font-size: 12px;
+}
+
+.trajectory-tools p {
+  margin: 2px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}

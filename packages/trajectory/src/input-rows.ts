@@ -11,6 +11,8 @@
  * three cases instead of guessing, and never returns the whole history as
  * "new".
  */
+import { previewText } from "./index-meta.js";
+
 export interface ModelInputLike {
   history?: unknown;
   systemPrompt?: unknown;
@@ -166,6 +168,30 @@ function historyMessages(input: ModelInputLike | undefined): HistoryMessage[] {
   });
 }
 
+const USER_WRAPPER = /^你收到一条消息：\s*([\s\S]*)$/u;
+
+/**
+ * A user message's own words. The native backend wraps the prompt in an
+ * envelope whose payload names the text under `content`; without unwrapping,
+ * every user row would show the envelope's first line instead.
+ */
+function userText(message: Record<string, unknown>): string {
+  const raw = messageText(message).trim();
+  const wrapped = USER_WRAPPER.exec(raw);
+  if (wrapped === null) return raw;
+  const body = (wrapped[1] ?? "").trim();
+  try {
+    const parsed = record(JSON.parse(body) as unknown);
+    if (typeof parsed.content === "string" && parsed.content.trim() !== "") return parsed.content;
+  } catch { /* not an envelope payload: keep the body */ }
+  return body;
+}
+
+/** An injected reminder is session context, not something the user wrote. */
+function isSystemReminder(message: Record<string, unknown>): boolean {
+  return messageText(message).trimStart().startsWith("<system-reminder>");
+}
+
 /** First content line, skipping the wrapper lines of an injected context message. */
 function preview(message: Record<string, unknown>, skipWrapper: boolean): string {
   const lines = messageText(message).split(/\r?\n/u).map((line) => line.trim()).filter((line) => line.length > 0);
@@ -263,7 +289,11 @@ export function alignModelInput(
   for (const source of added) {
     if (source.message.role !== "user") continue;
     if (isSummaryCheckpoint(source.message)) continue;
-    bodyRows.push({ kind: "user", text: preview(source.message, false), position: source.position });
+    if (isSystemReminder(source.message)) {
+      bodyRows.push({ kind: "context", source: "system-reminder", text: preview(source.message, true), position: source.position });
+      continue;
+    }
+    bodyRows.push({ kind: "user", text: previewText(userText(source.message), PREVIEW_CHARACTERS), position: source.position });
   }
 
   // Invocation-local messages are appended per request; show a context row

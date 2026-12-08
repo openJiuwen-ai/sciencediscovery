@@ -309,3 +309,17 @@ describe("trajectory request windows", () => {
     assert.equal(new Set(pages.flat()).size, pages.flat().length, "no page repeats a request");
   });
 });
+describe("trajectory updates", () => {
+  it("marks a request whose system prompt or tool definitions changed", () => {
+    const ledger = buildLedger(index([
+      entry("e1", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 1, timestamp: at(1) }),
+    ]), {
+      requests: [request("context:one", 1, { systemChanged: true, toolsChanged: true, rows: [] })],
+    });
+    const rows = ledger.turns[0]!.rows;
+    const update = rows.find((row) => row.kind === "update");
+    assert.equal(update?.systemChanged, true);
+    assert.equal(update?.toolsChanged, true);
+    assert.ok(rows.indexOf(update!) < rows.indexOf(rows.find((row) => row.kind === "request")!));
+  });
+});

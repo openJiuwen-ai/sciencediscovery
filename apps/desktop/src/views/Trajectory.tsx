@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type { ApiClient } from "../api/client.js";
 import {
@@ -42,13 +42,16 @@ interface Props {
   sessionId: string;
   title?: string;
   onClose: () => void;
+  /** The Session's model, when the board can name it. */
+  model?: string;
   /** The Session is running; the board refreshes itself while it is. */
   running?: boolean;
   /** How often a running Session is re-read. Tests pass a shorter one. */
   pollMs?: number;
 }
 
-type DetailTab = "overview" | "raw";
+type DetailTab = "overview" | "raw" | "system" | "tools" | "content" | "preview"
+  | "args" | "result" | "schema" | "timing" | "options" | "usage";
 
 interface FlatItem {
   key: string;
@@ -97,6 +100,7 @@ function kindLabel(row: LedgerRow, requestNumber: number | undefined): string {
     case "compacted": return labels.compacted;
     case "trimmed": return labels.trimmed;
     case "uncompared": return labels.uncompared;
+    case "update": return labels.update;
     case "subagent-group": return TEXT.trajectoryView.inspector.subagent;
     default: return row.kind;
   }
@@ -106,6 +110,7 @@ function rowText(row: LedgerRow): string {
   if (row.kind === "compacted") return TEXT.trajectoryView.compactedRow(row.messages, row.pruned);
   if (row.kind === "trimmed") return TEXT.trajectoryView.trimmedRow(row.messages, row.pruned);
   if (row.kind === "uncompared") return TEXT.trajectoryView.uncomparedRow;
+  if (row.kind === "update") return TEXT.trajectoryView.updateRow(row.systemChanged === true, row.toolsChanged === true);
   if (row.kind === "subagent-group") return TEXT.trajectoryView.subagentTitle(row.text);
   if (row.kind === "context" && row.source === undefined && row.toolCount !== undefined) return TEXT.trajectoryView.toolsRow(row.toolCount);
   if (row.kind === "context" && row.source !== undefined) return sourceLabel(row.source);
@@ -125,6 +130,7 @@ function sourceLabel(source: string): string {
   if (source.startsWith("durable:")) return labels.durable(source.slice("durable:".length));
   if (source.startsWith("attachment:")) return labels.attachment(source.slice("attachment:".length));
   if (source === "runtime") return labels.runtime;
+  if (source === "system-reminder") return labels.systemReminder;
   return labels.other(source);
 }
 
@@ -177,6 +183,100 @@ function rawValue(row: LedgerRow, detail: TrajectoryDetail | undefined): unknown
   return undefined;
 }
 
+/** The request snapshot's input, when the detail carries one. */
+function snapshotInput(detail: TrajectoryDetail | undefined): Record<string, unknown> {
+  return recordOf(recordOf(detail?.context).input);
+}
+
+/** An assistant message's text: `content`, then the recorded anthropic blocks. */
+function assistantBody(value: unknown): string {
+  const message = recordOf(recordOf(value).assistantMessage ?? recordOf(value).message);
+  const plain = messageText(message.content);
+  if (plain !== "") return plain;
+  const blocks = Array.isArray(message.anthropic_content) ? message.anthropic_content.map(recordOf) : [];
+  const texts = blocks.map((block) => typeof block.text === "string" ? block.text : "").filter((part) => part !== "");
+  if (texts.length > 0) return texts.join("\n");
+  const thinking = blocks.map((block) => block.type === "thinking" && typeof block.thinking === "string" ? block.thinking : "")
+    .filter((part) => part !== "");
+  if (thinking.length > 0) return thinking.join("\n");
+  return "";
+}
+
+/** A content value that may be a string or a list of blocks. */
+function messageText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((part) => typeof part === "string" ? part
+    : typeof recordOf(part).text === "string" ? String(recordOf(part).text) : "").join("\n");
+}
+
+/** A user message's own words, unwrapping the native backend's envelope. */
+function userBody(value: unknown): string {
+  const content = messageText(recordOf(value).content);
+  const wrapped = /^你收到一条消息：\s*([\s\S]*)$/u.exec(content.trim());
+  if (wrapped === null) return content;
+  const body = (wrapped[1] ?? "").trim();
+  try {
+    const parsed = recordOf(JSON.parse(body) as unknown);
+    if (typeof parsed.content === "string" && parsed.content.trim() !== "") return parsed.content;
+  } catch { /* not an envelope payload */ }
+  return body;
+}
+
+/** A tool call's recorded arguments. */
+function toolArgs(detail: TrajectoryDetail | undefined): unknown {
+  const value = recordOf(detail?.value);
+  const call = recordOf(value.call ?? value.trace ?? value.step);
+  return call.args ?? call.arguments ?? value.arguments;
+}
+
+/** A tool result's recorded output. */
+function toolResult(detail: TrajectoryDetail | undefined): string {
+  const value = recordOf(detail?.value);
+  const trace = recordOf(value.call ?? value.trace);
+  const details = recordOf(trace.details);
+  return messageText(value.output) || messageText(trace.output) || messageText(details.stdout)
+    || messageText(value.chunk) || messageText(value.content)
+    || messageText(recordOf(value.result).content) || messageText(value.result);
+}
+
+/** The tool definitions of one request snapshot. */
+function toolDefinitions(detail: TrajectoryDetail | undefined): Record<string, unknown>[] {
+  const tools = snapshotInput(detail).tools;
+  return Array.isArray(tools) ? tools.map(recordOf) : [];
+}
+
+/** One tool's definition, by the name the row shows. */
+function toolDefinition(detail: TrajectoryDetail | undefined, name: string): Record<string, unknown> | undefined {
+  return toolDefinitions(detail).find((tool) => String(tool.name ?? tool.id ?? "") === name);
+}
+
+function pretty(value: unknown): string {
+  return typeof value === "string" ? value : JSON.stringify(value, null, 2) ?? String(value);
+}
+
+/** The tabs a record type offers, in the order the panel shows them. */
+function detailTabs(row: LedgerRow | undefined): { id: DetailTab; label: string }[] {
+  const labels = TEXT.trajectoryView.inspector;
+  const overview = { id: "overview" as const, label: labels.overview };
+  const raw = { id: "raw" as const, label: labels.raw };
+  if (row === undefined) return [overview, raw];
+  switch (row.kind) {
+    case "system": return [overview, { id: "system", label: labels.systemPrompt }, { id: "tools", label: labels.toolList }, raw];
+    case "context":
+      return row.toolCount !== undefined && row.source === undefined
+        ? [overview, { id: "tools", label: labels.toolList }, raw]
+        : [overview, raw];
+    case "request": return [overview, { id: "options", label: labels.options }, { id: "usage", label: labels.usage }, { id: "timing", label: labels.timing }, raw];
+    case "user": return [overview, { id: "content", label: labels.content }, raw];
+    case "assistant": return [overview, { id: "preview", label: labels.preview }, raw];
+    case "tool":
+    case "tool-result": return [overview, { id: "args", label: labels.args }, { id: "result", label: labels.result }, { id: "schema", label: labels.schema }, { id: "timing", label: labels.timing }, raw];
+    default: return [overview, raw];
+  }
+}
+
+
 /**
  * The Session's trajectory board: the recorded requests and their entries in
  * one ledger, with a details panel for whichever row is selected.
@@ -185,7 +285,7 @@ function rawValue(row: LedgerRow, detail: TrajectoryDetail | undefined): unknown
  * snapshots itself. The first request is loaded with the tail window so the
  * system prompt is on screen, and earlier pages load on demand.
  */
-export function Trajectory({ client, sessionId, title, onClose, running = false, pollMs = LIVE_POLL_MS }: Props) {
+export function Trajectory({ client, sessionId, title, onClose, model, running = false, pollMs = LIVE_POLL_MS }: Props) {
   const [index, setIndex] = useState<TrajectoryIndex>();
   const [inputs, setInputs] = useState<TrajectoryInputRows>();
   const [loading, setLoading] = useState(true);
@@ -196,6 +296,10 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
   const [selected, setSelected] = useState<LedgerRow>();
   const [detail, setDetail] = useState<TrajectoryDetail>();
   const [detailError, setDetailError] = useState<string>();
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [resultDetail, setResultDetail] = useState<TrajectoryDetail>();
+  const [resultError, setResultError] = useState<string>();
+  const [resultLoading, setResultLoading] = useState(false);
   const [tab, setTab] = useState<DetailTab>("overview");
   const [showAllRaw, setShowAllRaw] = useState(false);
   const [scrollTop, setScrollTop] = useState(0);
@@ -308,7 +412,7 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
   const matchRow = useCallback((row: LedgerRow, agentLabel?: string): boolean =>
     matchesQuery(searchableText([
       kindLabel(row, requestNumbers.get(row.requestId ?? "")),
-      rowText(row), row.status, row.subagentLabel, agentLabel,
+      rowText(row), row.status, row.resultPreview, row.subagentLabel, agentLabel,
     ]), query), [query, requestNumbers]);
   const entriesByAgent = useMemo(() => {
     const map = new Map<string, LedgerEntry[]>();
@@ -561,6 +665,7 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
   }, [autoOpened, loadSubagent]);
 
   const selectedKey = selected?.key;
+  const selectedResultEntryId = selected?.resultEntryId;
   useEffect(() => {
     setDetail(undefined);
     setDetailError(undefined);
@@ -572,10 +677,13 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
     const current = selectedRef.current;
     if (current === undefined) return;
     const controller = new AbortController();
+    setDetailLoading(current.entryId !== undefined);
     if (current.entryId !== undefined) {
       void fetchTrajectoryDetail(client, sessionId, current.entryId, controller.signal)
-        .then((value) => { if (!controller.signal.aborted) setDetail(value); })
-        .catch((reason) => { if (!controller.signal.aborted) setDetailError(messageOf(reason)); });
+        .then((value) => { if (!controller.signal.aborted) { setDetail(value); setDetailLoading(false); } })
+        .catch((reason) => {
+          if (!controller.signal.aborted) { setDetailError(messageOf(reason)); setDetailLoading(false); }
+        });
     }
     if (current.taskResultEntryId !== undefined) {
       void fetchTrajectoryDetail(client, sessionId, current.taskResultEntryId, controller.signal)
@@ -584,6 +692,22 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
     }
     return () => controller.abort();
   }, [client, selectedKey, sessionId]);
+
+  // A tool row's result lives in a second record; read it when the row first
+  // gets one, including when a live tick pairs it.
+  useEffect(() => {
+    setResultDetail(undefined);
+    setResultError(undefined);
+    if (selectedResultEntryId === undefined) { setResultLoading(false); return; }
+    const controller = new AbortController();
+    setResultLoading(true);
+    void fetchTrajectoryDetail(client, sessionId, selectedResultEntryId, controller.signal)
+      .then((value) => { if (!controller.signal.aborted) { setResultDetail(value); setResultLoading(false); } })
+      .catch((reason) => {
+        if (!controller.signal.aborted) { setResultError(messageOf(reason)); setResultLoading(false); }
+      });
+    return () => controller.abort();
+  }, [client, selectedResultEntryId, sessionId]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
@@ -699,6 +823,159 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
       if (next.has(turn)) next.delete(turn); else next.add(turn);
       return next;
     });
+  };
+
+  const tabs = detailTabs(selected);
+  const renderTab = (): ReactNode => {
+    if (selected === undefined) return null;
+    const labels = TEXT.trajectoryView.inspector;
+    const loadingDetail = detailLoading && detail === undefined;
+    const notice = (text: string): ReactNode => <p className="trajectory-notice">{text}</p>;
+    if (tab === "system") {
+      if (loadingDetail) return notice(labels.loading);
+      const prompt = snapshotInput(detail).systemPrompt;
+      return typeof prompt === "string" && prompt !== "" ? <pre className="trajectory-raw">{prompt}</pre> : notice(labels.noContent);
+    }
+    if (tab === "tools") {
+      if (loadingDetail) return notice(labels.loading);
+      const tools = toolDefinitions(detail);
+      if (tools.length === 0) return notice(labels.noTools);
+      return (
+        <ul className="trajectory-tools">
+          {tools.map((tool, index) => (
+            <li key={String(tool.name ?? index)}>
+              <strong>{String(tool.name ?? `#${index + 1}`)}</strong>
+              {typeof tool.description === "string" && tool.description !== ""
+                ? <p>{tool.description}</p> : null}
+            </li>
+          ))}
+        </ul>
+      );
+    }
+    if (tab === "content") {
+      if (loadingDetail) return notice(labels.loading);
+      const text = userBody(rawValue(selected, detail)) || selected.text;
+      return text === "" ? notice(labels.noContent) : <pre className="trajectory-raw">{text}</pre>;
+    }
+    if (tab === "preview") {
+      if (loadingDetail) return notice(labels.loading);
+      const text = assistantBody(detail?.value) || selected.preview || "";
+      return text === "" ? notice(labels.noContent) : <pre className="trajectory-raw">{text}</pre>;
+    }
+    if (tab === "args") {
+      if (loadingDetail) return notice(labels.loading);
+      const args = toolArgs(detail);
+      return args === undefined ? notice(labels.noArgs) : <pre className="trajectory-raw">{pretty(args)}</pre>;
+    }
+    if (tab === "result") {
+      const source = selected.kind === "tool-result" ? detail : resultDetail ?? detail;
+      if (resultLoading && source === undefined) return notice(labels.loading);
+      if (resultError !== undefined) return notice(`${TEXT.trajectoryView.errors.detail}：${resultError}`);
+      const text = toolResult(source);
+      return text === "" ? notice(labels.noResult) : <pre className="trajectory-raw">{text}</pre>;
+    }
+    if (tab === "schema") {
+      if (loadingDetail) return notice(labels.loading);
+      const name = selected.text;
+      const definition = toolDefinition(detail, name) ?? toolDefinition(resultDetail, name);
+      return definition === undefined ? notice(labels.noSchema) : <pre className="trajectory-raw">{pretty(definition)}</pre>;
+    }
+    if (tab === "timing") {
+      return (
+        <dl className="trajectory-overview">
+          {selected.time !== null ? <div><dt>{labels.started}</dt><dd>{clock(selected.time)}</dd></div> : null}
+          {selected.endTime !== undefined ? <div><dt>{labels.ended}</dt><dd>{clock(selected.endTime)}</dd></div> : null}
+          <div><dt>{labels.duration}</dt><dd>{span(selected) ?? TEXT.trajectoryView.timeUnknown}</dd></div>
+        </dl>
+      );
+    }
+    if (tab === "options") {
+      const toolCalls = (ledger?.turns ?? []).flatMap((turn) => turn.rows)
+        .filter((row) => row.requestId === selected.requestId && row.kind === "tool").length;
+      return (
+        <dl className="trajectory-overview">
+          <div><dt>{labels.model}</dt><dd>{model ?? "—"}</dd></div>
+          <div><dt>{labels.turn}</dt><dd>{selected.turn ?? "—"}</dd></div>
+          <div><dt>{labels.messages}</dt><dd>{selected.messageCount ?? "—"}</dd></div>
+          <div><dt>{labels.tools}</dt><dd>{selected.toolCount ?? "—"}</dd></div>
+          <div><dt>{labels.toolCalls}</dt><dd>{toolCalls}</dd></div>
+          <div><dt>{labels.status}</dt><dd>{selected.status ?? "—"}</dd></div>
+          <div><dt>{TEXT.trajectoryView.firstBadge}</dt><dd>{selected.first === true ? TEXT.trajectoryView.firstBadge : TEXT.trajectoryView.timeUnknown}</dd></div>
+          <div><dt>{TEXT.trajectoryView.retryBadge}</dt><dd>{selected.retry === true ? TEXT.trajectoryView.retryBadge : TEXT.trajectoryView.timeUnknown}</dd></div>
+        </dl>
+      );
+    }
+    if (tab === "usage") {
+      const usage = selected.usage;
+      return usage === undefined ? notice(TEXT.trajectoryView.timeUnknown) : (
+        <dl className="trajectory-overview">
+          <div><dt>{labels.input}</dt><dd>{tokens(usage.input)}</dd></div>
+          <div><dt>{labels.output}</dt><dd>{tokens(usage.output)}</dd></div>
+          <div><dt>{labels.thinking}</dt><dd>{tokens(usage.reasoning)}</dd></div>
+          <div><dt>Cache read</dt><dd>{tokens(usage.cacheRead)}</dd></div>
+          <div><dt>Cache write</dt><dd>{tokens(usage.cacheWrite)}</dd></div>
+        </dl>
+      );
+    }
+    if (tab === "overview") {
+      return (
+        <dl className="trajectory-overview">
+          <div><dt>{labels.type}</dt><dd>{kindLabel(selected, requestNumbers.get(selected.requestId ?? ""))}</dd></div>
+          {selected.turn !== null ? <div><dt>{labels.turn}</dt><dd>{selected.turn}</dd></div> : null}
+          {selected.requestId !== undefined ? (
+            <div><dt>{labels.request}</dt><dd>{requestNumbers.get(selected.requestId) ?? "—"}</dd></div>
+          ) : null}
+          {selected.messageCount !== undefined ? <div><dt>{labels.messages}</dt><dd>{selected.messageCount}</dd></div> : null}
+          {selected.toolCount !== undefined ? <div><dt>{labels.tools}</dt><dd>{selected.toolCount}</dd></div> : null}
+          {selected.inputRows !== undefined ? <div><dt>{labels.rows}</dt><dd>{labels.requestRows(selected.inputRows)}</dd></div> : null}
+          {selected.status !== undefined ? <div><dt>{labels.status}</dt><dd>{selected.status}</dd></div> : null}
+          {selected.time !== null ? <div><dt>{labels.started}</dt><dd>{clock(selected.time)}</dd></div> : null}
+          {selected.endTime !== undefined ? <div><dt>{labels.ended}</dt><dd>{clock(selected.endTime)}</dd></div> : null}
+          {span(selected) !== null ? <div><dt>{labels.duration}</dt><dd>{span(selected)}</dd></div> : null}
+          {selected.subagentId !== undefined ? (
+            <>
+              <div><dt>{labels.subagent}</dt><dd>{selected.subagentLabel ?? selected.subagentId}</dd></div>
+              <div><dt>{labels.records}</dt><dd>{selected.subagentCount ?? 0}</dd></div>
+              {selected.subagentUsage !== undefined ? (
+                <>
+                  <div><dt>{labels.input}</dt><dd>{tokens(selected.subagentUsage.input)}</dd></div>
+                  <div><dt>{labels.output}</dt><dd>{tokens(selected.subagentUsage.output)}</dd></div>
+                  <div><dt>{labels.thinking}</dt><dd>{tokens(selected.subagentUsage.reasoning)}</dd></div>
+                </>
+              ) : null}
+              {taskDetail !== undefined ? (
+                <>
+                  <div><dt>{labels.task}</dt><dd>{String(taskArgs(detail).description ?? "—")}</dd></div>
+                  <div><dt>{labels.subagentType}</dt><dd>{String(taskArgs(detail).subagent_type ?? taskArgs(detail).specialistId ?? "—")}</dd></div>
+                  <div><dt>{labels.status}</dt><dd>{String(taskSummary(taskDetail).status ?? taskSummary(taskDetail).subagent_status ?? "—")}</dd></div>
+                  <div><dt>{labels.result}</dt><dd>{String(taskSummary(taskDetail).finalText ?? taskSummary(taskDetail).error ?? taskSummary(taskDetail).subagent_error ?? "—")}</dd></div>
+                </>
+              ) : null}
+            </>
+          ) : null}
+        </dl>
+      );
+    }
+    // raw
+    return (
+      <>
+        {detailError !== undefined ? <p className="trajectory-notice" role="alert">{TEXT.trajectoryView.errors.detail}：{detailError}</p> : null}
+        {detailLoading && detail === undefined ? <p className="trajectory-notice">{labels.loading}</p>
+          : rawText === "" && detailError === undefined ? (
+            <p className="trajectory-notice">{labels.unavailable}</p>
+          ) : (
+            <pre className="trajectory-raw">{rawShown}</pre>
+          )}
+        {rawText.length > RAW_PREVIEW_CHARACTERS ? (
+          <button className="trajectory-button" onClick={() => setShowAllRaw((current) => !current)} type="button">
+            {showAllRaw ? labels.showLess : labels.showAll}
+          </button>
+        ) : null}
+        {selected.kind === "request" || selected.kind === "system" ? (
+          <p className="trajectory-hint">{labels.snapshot}</p>
+        ) : null}
+      </>
+    );
   };
 
   return (
@@ -986,69 +1263,20 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
               </button>
             </header>
             <div className="trajectory-tabs" role="tablist">
-              <button aria-selected={tab === "overview"} className={tab === "overview" ? "trajectory-tab active" : "trajectory-tab"} onClick={() => setTab("overview")} role="tab" type="button">
-                {TEXT.trajectoryView.inspector.overview}
-              </button>
-              <button aria-selected={tab === "raw"} className={tab === "raw" ? "trajectory-tab active" : "trajectory-tab"} onClick={() => setTab("raw")} role="tab" type="button">
-                {TEXT.trajectoryView.inspector.raw}
-              </button>
+              {tabs.map((entry) => (
+                <button
+                  aria-selected={tab === entry.id}
+                  className={tab === entry.id ? "trajectory-tab active" : "trajectory-tab"}
+                  key={entry.id}
+                  onClick={() => setTab(entry.id)}
+                  role="tab"
+                  type="button"
+                >
+                  {entry.label}
+                </button>
+              ))}
             </div>
-            <div className="trajectory-inspector-body">
-              {tab === "overview" ? (
-                <dl className="trajectory-overview">
-                  <div><dt>{TEXT.trajectoryView.inspector.type}</dt><dd>{kindLabel(selected, requestNumbers.get(selected.requestId ?? ""))}</dd></div>
-                  {selected.turn !== null ? <div><dt>{TEXT.trajectoryView.inspector.turn}</dt><dd>{selected.turn}</dd></div> : null}
-                  {selected.requestId !== undefined ? (
-                    <div><dt>{TEXT.trajectoryView.inspector.request}</dt><dd>{requestNumbers.get(selected.requestId) ?? "—"}</dd></div>
-                  ) : null}
-                  {selected.messageCount !== undefined ? <div><dt>{TEXT.trajectoryView.inspector.messages}</dt><dd>{selected.messageCount}</dd></div> : null}
-                  {selected.toolCount !== undefined ? <div><dt>{TEXT.trajectoryView.inspector.tools}</dt><dd>{selected.toolCount}</dd></div> : null}
-                  {selected.inputRows !== undefined ? <div><dt>{TEXT.trajectoryView.inspector.rows}</dt><dd>{TEXT.trajectoryView.inspector.requestRows(selected.inputRows)}</dd></div> : null}
-                  {selected.status !== undefined ? <div><dt>{TEXT.trajectoryView.inspector.status}</dt><dd>{selected.status}</dd></div> : null}
-                  {selected.time !== null ? <div><dt>{TEXT.trajectoryView.inspector.started}</dt><dd>{clock(selected.time)}</dd></div> : null}
-                  {selected.endTime !== undefined ? <div><dt>{TEXT.trajectoryView.inspector.ended}</dt><dd>{clock(selected.endTime)}</dd></div> : null}
-                  {span(selected) !== null ? <div><dt>{TEXT.trajectoryView.inspector.duration}</dt><dd>{span(selected)}</dd></div> : null}
-                  {selected.subagentId !== undefined ? (
-                    <>
-                      <div><dt>{TEXT.trajectoryView.inspector.subagent}</dt><dd>{selected.subagentLabel ?? selected.subagentId}</dd></div>
-                      <div><dt>{TEXT.trajectoryView.inspector.records}</dt><dd>{selected.subagentCount ?? 0}</dd></div>
-                      {selected.subagentUsage !== undefined ? (
-                        <>
-                          <div><dt>{TEXT.trajectoryView.inspector.input}</dt><dd>{tokens(selected.subagentUsage.input)}</dd></div>
-                          <div><dt>{TEXT.trajectoryView.inspector.output}</dt><dd>{tokens(selected.subagentUsage.output)}</dd></div>
-                          <div><dt>{TEXT.trajectoryView.inspector.thinking}</dt><dd>{tokens(selected.subagentUsage.reasoning)}</dd></div>
-                        </>
-                      ) : null}
-                      {taskDetail !== undefined ? (
-                        <>
-                          <div><dt>{TEXT.trajectoryView.inspector.task}</dt><dd>{String(taskArgs(detail).description ?? "—")}</dd></div>
-                          <div><dt>{TEXT.trajectoryView.inspector.subagentType}</dt><dd>{String(taskArgs(detail).subagent_type ?? taskArgs(detail).specialistId ?? "—")}</dd></div>
-                          <div><dt>{TEXT.trajectoryView.inspector.status}</dt><dd>{String(taskSummary(taskDetail).status ?? taskSummary(taskDetail).subagent_status ?? "—")}</dd></div>
-                          <div><dt>{TEXT.trajectoryView.inspector.result}</dt><dd>{String(taskSummary(taskDetail).finalText ?? taskSummary(taskDetail).error ?? taskSummary(taskDetail).subagent_error ?? "—")}</dd></div>
-                        </>
-                      ) : null}
-                    </>
-                  ) : null}
-                </dl>
-              ) : (
-                <>
-                  {detailError !== undefined ? <p className="trajectory-notice" role="alert">{TEXT.trajectoryView.errors.detail}：{detailError}</p> : null}
-                  {rawText === "" && detailError === undefined ? (
-                    <p className="trajectory-notice">{TEXT.trajectoryView.inspector.unavailable}</p>
-                  ) : (
-                    <pre className="trajectory-raw">{rawShown}</pre>
-                  )}
-                  {rawText.length > RAW_PREVIEW_CHARACTERS ? (
-                    <button className="trajectory-button" onClick={() => setShowAllRaw((current) => !current)} type="button">
-                      {showAllRaw ? TEXT.trajectoryView.inspector.showLess : TEXT.trajectoryView.inspector.showAll}
-                    </button>
-                  ) : null}
-                  {selected.kind === "request" || selected.kind === "system" ? (
-                    <p className="trajectory-hint">{TEXT.trajectoryView.inspector.snapshot}</p>
-                  ) : null}
-                </>
-              )}
-            </div>
+            <div className="trajectory-inspector-body">{renderTab()}</div>
           </aside>
         ) : null}
       </div>

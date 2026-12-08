@@ -59,6 +59,34 @@ export function contentText(content: unknown): string {
   }).join("\n");
 }
 
+/**
+ * The text of an assistant message. One backend stores it in `content`; the
+ * other stores text, thinking and tool-use blocks in `anthropic_content`.
+ * Prefer the reply text, then its thinking, then the tools it asked for.
+ */
+export function assistantText(message: unknown): string {
+  const value = record(message);
+  const plain = contentText(value.content);
+  if (plain !== "") return plain;
+  const blocks = Array.isArray(value.anthropic_content) ? value.anthropic_content.map(record) : [];
+  const texts = blocks.map((block) => typeof block.text === "string" ? block.text : "").filter((part) => part !== "");
+  if (texts.length > 0) return texts.join("\n");
+  const thinking = blocks.map((block) => block.type === "thinking" && typeof block.thinking === "string" ? block.thinking : "")
+    .filter((part) => part !== "");
+  if (thinking.length > 0) return thinking.join("\n");
+  return blocks.map((block) => block.type === "tool_use" ? String(block.name ?? "") : "").filter((part) => part !== "").join(", ");
+}
+
+/** A tool result's text, from the completion record or its captured output. */
+export function toolOutputText(value: unknown): string {
+  const source = record(value);
+  const trace = record(source.call ?? source.trace);
+  const details = record(trace.details);
+  return contentText(source.output) || contentText(trace.output) || contentText(details.stdout)
+    || contentText(source.chunk) || contentText(source.content)
+    || contentText(record(source.result).content) || contentText(source.result);
+}
+
 /** A sub-agent's recorded usage, in the index's field names. */
 export function subagentUsageOf(agent: unknown): TrajectoryUsage | undefined {
   return usageOf({ usage: record(agent).usage });
@@ -76,8 +104,8 @@ export function previewOf(kind: string, eventType: string | undefined, detail: u
     // The final response of a request; stream packets are not promoted to it.
     if (eventType !== "model.completed") return undefined;
     // The value is the recorded model turn; its reply is the assistant message.
-    // `contentText` takes a string or a list of content blocks as recorded.
-    const text = contentText(record(value.assistantMessage ?? value.message).content) || contentText(value.content);
+    // One backend keeps the reply in `content`, the other in `anthropic_content`.
+    const text = assistantText(record(value.assistantMessage ?? value.message)) || contentText(value.content);
     return text === "" ? undefined : previewText(text);
   }
   if (kind === "thinking") {
@@ -93,4 +121,11 @@ export function previewOf(kind: string, eventType: string | undefined, detail: u
     return [String(name ?? ""), summary].filter((part) => part.length > 0).join(" ");
   }
   return undefined;
+}
+
+/** The result text of a completed tool call, or undefined before it finished. */
+export function resultPreviewOf(eventType: string | undefined, value: unknown): string | undefined {
+  if (eventType !== "tool.completed" && eventType !== "tool_execution_end") return undefined;
+  const text = toolOutputText(value);
+  return text === "" ? undefined : previewText(text);
 }

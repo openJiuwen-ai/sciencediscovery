@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 import { CasStore, RefStore, VersionStore, type AgentStateRef, type TrajectoryStep } from "@sciencediscovery/cas";
 import { isDeepStrictEqual } from "node:util";
-import { contextBlocks, eventKind, object, previewOf, redact, usageOf, type TrajectoryAgent, type TrajectoryDetail, type TrajectoryEntry, type TrajectoryIndex } from "./index.js";
+import { contextBlocks, eventKind, object, previewOf, redact, resultPreviewOf, usageOf, type TrajectoryAgent, type TrajectoryDetail, type TrajectoryEntry, type TrajectoryIndex } from "./index.js";
 import { readAgentJournal, type JournalEvent } from "./journal.js";
 
 export interface RecordedEvent { id: string; agentId: string; createdAt: string; runId: string; event: unknown; streamId?: string; sequence?: number }
@@ -226,8 +226,14 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
           && object(item.event).responseId === event.responseId);
         if (candidates.length && candidates.map(item => String(object(item.event).delta ?? "")).join("") === object(value).delta) continue;
       }
+      const segCall = object(event.call ?? event.trace ?? event.step);
+      const segCallId = typeof segCall.id === "string" ? segCall.id
+        : typeof event.toolCallId === "string" ? event.toolCallId : undefined;
+      const segResult = resultPreviewOf(String(event.type), value);
       add({ id: `segment:${ref.digest}:${first}`, agentId, streamId: `segment:${ref.digest}`, sequence: first, kind: eventKind(event), label: String(event.type),
         eventType: String(event.type), ...(typeof event.state === "string" ? { status: event.state } : {}),
+        ...(segCallId === undefined ? {} : { callId: segCallId }),
+        ...(segResult === undefined ? {} : { preview: segResult, resultPreview: segResult }),
         timestamp: timestamp(event.recordedAt), ...(endTime ? { endTime } : {}), ...(contextRef ? { contextId: `context:${contextRef.digest}` } : {}) }, async () => value);
     }
   };
@@ -270,7 +276,12 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
             // call keeps its name and arguments beside the result, under `call`.
             rememberMeta(action, kind, eventType, i === 0 ? payload.result : payload);
             entryPayloads.set(`action:${ref.digest}:${i}`, action.digest);
-            add({ id: `action:${ref.digest}:${i}`, agentId: agent.id, runId: step.trajectoryId, kind, ...(i === 0 ? { eventType } : {}), label: `${i === 0 ? "Model result" : String(call.name ?? "Tool result")} · turn ${step.turn}`, timestamp: null, turn: step.turn, contextId }, async () => payload);
+            const callId = typeof call.id === "string" ? call.id : undefined;
+            const resultPreview = kind === "tool" || kind === "mcp" ? resultPreviewOf("tool.completed", payload) : undefined;
+            add({ id: `action:${ref.digest}:${i}`, agentId: agent.id, runId: step.trajectoryId, kind, ...(i === 0 ? { eventType } : {}),
+              ...(callId === undefined ? {} : { callId }),
+              ...(resultPreview === undefined ? {} : { resultPreview }),
+              label: `${i === 0 ? "Model result" : String(call.name ?? "Tool result")} · turn ${step.turn}`, timestamp: null, turn: step.turn, contextId }, async () => payload);
           }
           add({ id: `after:${ref.digest}`, agentId: agent.id, runId: step.trajectoryId, kind: "state", label: `State after · turn ${step.turn}`, timestamp: null, turn: step.turn, contextId }, () => record(step.after, "AgentStateSnapshot"));
         } catch (error) {
@@ -402,9 +413,19 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
         } catch { signal.throwIfAborted(); cacheEntryMeta(dataDir, payloadRef.digest, {}); }
       }
     }
-    add({ id, agentId: item.agentId, kind: eventKind({ ...event, type: eventType }),
+    const eventCall = object(event.trace ?? event.call ?? event.step);
+    const eventCallId = typeof eventCall.id === "string" ? eventCall.id
+      : typeof event.toolCallId === "string" ? event.toolCallId
+        : typeof step.toolCallId === "string" ? step.toolCallId : undefined;
+    const toolKind = eventKind({ ...event, type: eventType });
+    const directPreview = toolKind === "tool" || toolKind === "mcp" ? previewOf(toolKind, eventType, payload) : undefined;
+    const resultPreview = resultPreviewOf(eventType, payload);
+    add({ id, agentId: item.agentId, kind: toolKind,
       eventType, ...(typeof event.state === "string" ? { status: event.state } : {}),
       ...(contextId ? { contextId } : {}),
+      ...(eventCallId === undefined || (toolKind !== "tool" && toolKind !== "mcp") ? {} : { callId: eventCallId }),
+      ...((resultPreview ?? directPreview) === undefined ? {} : { preview: (resultPreview ?? directPreview)! }),
+      ...(resultPreview === undefined ? {} : { resultPreview }),
       label: String(event.toolId ?? trace.name ?? trace.tool ?? step.toolName ?? step.kind ?? eventType), timestamp: timestamp(evidence.recordedAt ?? item.createdAt),
       ...(typeof evidence.turn === "number" ? { turn: evidence.turn } : {}),
       ...(typeof evidence.requestExecutionId === "string" ? { requestExecutionId: evidence.requestExecutionId } : {}),
