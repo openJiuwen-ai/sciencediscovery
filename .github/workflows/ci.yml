@@ -1278,6 +1278,21 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-install-gate-win.ps1 -Installer $installer
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Publication sits BEFORE the residue sweep on purpose: build, verify,
+      # D4 and D5 are the checks that decide whether the installer is
+      # trustworthy, so once they passed the artifact is uploaded and a D7
+      # failure still reds the job without discarding a verified installer
+      # (#2234). Deliberately no `if: always()`: that would also upload when
+      # the build or the verification failed, publishing an unverified exe
+      # under the release-facing artifact name.
+      - name: Upload the Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ needs.policy.outputs.profile == 'package' && format('package-windows-x64-{0}', github.sha) || 'windows-desktop-installer' }}
+          path: application/release/ScienceDiscovery-*-win-x64-setup.exe
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Uninstall residue check (D7) — processes, ports, footprint
         env:
           SD_PERF_MACHINE: windows-latest-x64
@@ -1298,10 +1313,26 @@ jobs:
           $uninst = Get-ChildItem -Path $target -Recurse -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($uninst) {
             Start-Process -FilePath $uninst.FullName -ArgumentList '/S' -Wait
-            # NSIS child still deleting after the parent exits: wait for
-            # the dir to actually disappear (bounded — a stuck uninstaller
-            # falls through and the sweep reports the leftovers).
-            for ($i = 0; $i -lt 60 -and (Test-Path -LiteralPath $target); $i++) { Start-Sleep -Seconds 2 }
+            # NSIS relaunches: the parent exits while the child still
+            # deletes. Poll (bounded, 60 x 2 s) until the tree is actually
+            # clean - the dir is gone, OR it holds no entry at all and no
+            # live process still references it. Polling on Test-Path alone
+            # always burned the whole 120 s, because the uninstaller cannot
+            # delete the directory that contains its own exe (#2234); the
+            # live-process half keeps a still-deleting uninstaller from
+            # being read as residue (F16 race half). A stuck uninstaller
+            # falls through the bound and the sweep reports the leftovers.
+            for ($i = 0; $i -lt 60; $i++) {
+              $gone = -not (Test-Path -LiteralPath $target)
+              $entries = 0
+              if (-not $gone) {
+                $entries = @(Get-ChildItem -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue).Count
+              }
+              $live = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+                Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($target) }).Count
+              if ($gone -or ($entries -eq 0 -and $live -eq 0)) { break }
+              Start-Sleep -Seconds 2
+            }
           } else {
             Remove-Item -Recurse -Force $target -ErrorAction SilentlyContinue
           }
@@ -1377,14 +1408,6 @@ jobs:
           path: perf-metrics/
           if-no-files-found: warn
           retention-days: 14
-
-      - name: Upload the Windows installer
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ needs.policy.outputs.profile == 'package' && format('package-windows-x64-{0}', github.sha) || 'windows-desktop-installer' }}
-          path: application/release/ScienceDiscovery-*-win-x64-setup.exe
-          if-no-files-found: error
-          retention-days: 7
 
       - name: Upload Windows packaging diagnostics
         if: failure() || cancelled()
