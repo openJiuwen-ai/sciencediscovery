@@ -120,6 +120,27 @@ function creditsModel() {
   };
 }
 
+const CUSTOM_PROVIDER_ID = "custom-provider";
+const CUSTOM_MODEL_ID = "custom-model";
+
+function customProvider() {
+  return { ...creditsProvider(), id: CUSTOM_PROVIDER_ID, name: "自定义网关" };
+}
+
+function customModel() {
+  return { ...creditsModel(), id: CUSTOM_MODEL_ID, providerId: CUSTOM_PROVIDER_ID, name: `自定义网关 · ${PREFERRED_MODEL}` };
+}
+
+/** Startup payloads where session-1 uses a custom provider instead of credits. */
+function nonCreditsStartupBody(path: string, customSession: typeof session): unknown {
+  if (path === "/api/providers") return { presets: [], providers: [creditsProvider(), customProvider()] };
+  if (path === "/api/model-catalog") return { models: [creditsModel(), customModel()] };
+  if (path === "/api/models") return [creditsModel(), customModel()];
+  if (path === "/api/projects/project-1/sessions") return [customSession];
+  if (path === "/api/sessions/session-1") return customSession;
+  return startupBody(path);
+}
+
 function installBrowser(session: UserSession) {
   const store = new Map<string, string>();
   const notices = new Map<string, string>();
@@ -418,6 +439,113 @@ test("a denied refresh during a credits run clears the session and offers sign-i
     assert.match(treeText(view.toJSON()), /Your sign-in has expired\. Sign in again to continue\./,
       "the sign-in page explains why the user is there");
     assert.equal(browser.notices.size, 0, "the notice is consumed after the login page reads it");
+  } finally {
+    await act(async () => { view?.unmount(); });
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("a credits run whose refresh is unavailable still shows the run failure", async () => {
+  installBrowser(storedSession());
+  const previousFetch = globalThis.fetch;
+  const providerTokens: string[] = [];
+  let refreshes = 0;
+  let messagePosts = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input).split("?")[0] ?? "";
+    if (path === "/v1/models") return jsonResponse({ data: [{ id: PREFERRED_MODEL }] });
+    if (path === "/v1/auth/refresh") {
+      refreshes += 1;
+      // A server-side failure is not `denied`: the session is still alive, so
+      // signing in again is not the answer and the original failure must stay.
+      return jsonResponse({ error: { code: "server_error", message: "account service unavailable" } }, 500);
+    }
+    if (path === `/api/providers/${CREDITS_PROVIDER_ID}` && init?.method === "PUT") {
+      providerTokens.push(String((JSON.parse(String(init.body)) as { apiToken?: string }).apiToken));
+      return jsonResponse(creditsProvider());
+    }
+    if (path === "/api/sessions/session-1/messages" && init?.method === "POST") {
+      messagePosts += 1;
+      return new Response(
+        'data: {"type":"run.failed","error":"The model service returned 401 invalid_token","errorCode":"unauthorized"}\n\n',
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      );
+    }
+    return jsonResponse(startupBody(path));
+  }) as typeof fetch;
+
+  let view: ReactTestRenderer | undefined;
+  try {
+    view = renderApp();
+    await settle(14);
+    assert.deepEqual(providerTokens, ["stale-token"], "startup stores the token the gateway later rejects");
+
+    await act(async () => { view!.root.findByType("textarea").props.onChange({ target: { value: "hello after a wake" } }); });
+    await act(async () => { view!.root.findByType("form").props.onSubmit({ preventDefault() {} }); });
+    await settle(14);
+
+    assert.equal(messagePosts, 1, "the failed run is never replayed");
+    assert.equal(refreshes, 1, "the rejected token gets its one forced refresh attempt");
+    assert.deepEqual(providerTokens, ["stale-token"], "a refresh that never succeeded rewrites nothing");
+    assert.match(
+      treeText(view!.toJSON()),
+      /The model service rejected the credentials\. Check the API key in the model registry and retry\./,
+      "an unavailable recovery must still surface the original run failure",
+    );
+    assert.doesNotMatch(treeText(view!.toJSON()), /Signed in again/,
+      "the recovery did not refresh, so it must not claim it did");
+  } finally {
+    await act(async () => { view?.unmount(); });
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("an unauthorized run on a non-credits model never refreshes the account", async () => {
+  installBrowser(storedSession());
+  const previousFetch = globalThis.fetch;
+  const customSession = { ...session, modelId: CUSTOM_MODEL_ID };
+  const providerTokens: string[] = [];
+  let refreshes = 0;
+  let messagePosts = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input).split("?")[0] ?? "";
+    if (path === "/v1/models") return jsonResponse({ data: [{ id: PREFERRED_MODEL }] });
+    if (path === "/v1/auth/refresh") {
+      refreshes += 1;
+      return jsonResponse(refreshedAccount("renewed-token"));
+    }
+    if (path === `/api/providers/${CREDITS_PROVIDER_ID}` && init?.method === "PUT") {
+      providerTokens.push(String((JSON.parse(String(init.body)) as { apiToken?: string }).apiToken));
+      return jsonResponse(creditsProvider());
+    }
+    if (path === "/api/sessions/session-1/messages" && init?.method === "POST") {
+      messagePosts += 1;
+      return new Response(
+        'data: {"type":"run.failed","error":"The model service returned 401 invalid_token","errorCode":"unauthorized"}\n\n',
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      );
+    }
+    return jsonResponse(nonCreditsStartupBody(path, customSession));
+  }) as typeof fetch;
+
+  let view: ReactTestRenderer | undefined;
+  try {
+    view = renderApp();
+    await settle(14);
+    assert.deepEqual(providerTokens, ["stale-token"], "the startup credits sync still stores the account token");
+
+    await act(async () => { view!.root.findByType("textarea").props.onChange({ target: { value: "hello on my own gateway" } }); });
+    await act(async () => { view!.root.findByType("form").props.onSubmit({ preventDefault() {} }); });
+    await settle(14);
+
+    assert.equal(messagePosts, 1, "the failed run is never replayed");
+    assert.equal(refreshes, 0, "a custom provider's bad key must never rotate the account session");
+    assert.deepEqual(providerTokens, ["stale-token"], "a custom provider's failure rewrites no credits token");
+    assert.match(
+      treeText(view!.toJSON()),
+      /The model service rejected the credentials\. Check the API key in the model registry and retry\./,
+      "the non-credits run failure keeps its ordinary message",
+    );
   } finally {
     await act(async () => { view?.unmount(); });
     globalThis.fetch = previousFetch;

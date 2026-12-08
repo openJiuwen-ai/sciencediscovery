@@ -4017,18 +4017,26 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
 
   /** One forced refresh per rejected run token; the run itself is never replayed. */
   const recoveredRunFailures = useRef<ReadonlySet<string>>(new Set());
-  function recoverRejectedRunFailure(sessionId: string, runId: string | undefined): void {
-    if (!creditsModelForSession(sessionId)) return;
+  /** Resolves the recovery outcome, or undefined when no recovery was attempted
+   *  (no session, no token, or this run token already spent its one attempt). */
+  function recoverRejectedRunFailure(
+    sessionId: string,
+    runId: string | undefined,
+  ): Promise<CredentialRecoveryOutcome | undefined> {
+    if (!creditsModelForSession(sessionId)) return Promise.resolve(undefined);
     const rejectedAccessToken = accountSessionRef.current?.accessToken;
-    if (!rejectedAccessToken) return;
+    if (!rejectedAccessToken) return Promise.resolve(undefined);
     const key = `${sessionId}:${runId ?? ""}:${rejectedAccessToken}`;
-    if (recoveredRunFailures.current.has(key)) return;
+    if (recoveredRunFailures.current.has(key)) return Promise.resolve(undefined);
     recoveredRunFailures.current = new Set([...recoveredRunFailures.current, key]);
     // The provider write inside the recovery is the retry: the run is not
     // replayed, because that would spend another paid turn the reader has not
     // asked for. They are told to send again instead.
-    void recoverRejectedCredential(rejectedAccessToken)
-      .then((outcome) => reportCredentialRecovery(outcome))
+    return recoverRejectedCredential(rejectedAccessToken)
+      .then((outcome) => {
+        reportCredentialRecovery(outcome);
+        return outcome;
+      })
       .catch(() => undefined);
   }
 
@@ -4079,10 +4087,26 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
       isDisplayed: shouldApplySessionScopedUpdate(sessionId, activeSessionIdRef.current),
       sessionTitle,
     });
-    // A credits run rejected by the account gateway gets the credential
-    // recovery's message below, not the generic "check the API key" advice,
-    // which is wrong for a token the account service can rotate.
+    // A credits run rejected by the account gateway recovers its token. Only a
+    // recovery that actually refreshed may hide the original failure: an
+    // `unavailable` outcome (network/5xx refresh, failed provider write, no
+    // session) would otherwise end in silence, and a `denied` one still keeps
+    // the session-expired message below. Surface the same notification the
+    // untouched path uses: the routing toast for a background Session, the
+    // localized run-failure toast for the displayed one.
     if (routing.toast && !creditsRunRejected) pushToast(routing.toast.tone, routing.toast.title, routing.toast.detail, routing.toast.technicalDetail, { runId, sessionId });
+    if (creditsRunRejected) {
+      void recoverRejectedRunFailure(sessionId, runId).then((outcome) => {
+        if (outcome === "refreshed") return;
+        if (routing.toast) {
+          pushToast(routing.toast.tone, routing.toast.title, routing.toast.detail, routing.toast.technicalDetail, { runId, sessionId });
+          return;
+        }
+        if (routing.updatesSessionView && streamEvent.type === "run.failed") {
+          pushToast("error", t("error.request"), formatRunFailure(streamEvent.errorCode), streamEvent.error, { runId, sessionId });
+        }
+      }).catch(() => undefined);
+    }
     if (shouldRefreshUsageForEvent(workspaceViewRef.current, streamEvent)) {
       void refreshUsageData().catch((reason: Error) => setError(reason));
     }
@@ -4185,8 +4209,7 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
       // Keep the original diagnostic in the connection chip's tooltip while
       // the notification leads with localized recovery guidance.
       setErrorState(streamEvent.error || message);
-      if (creditsRunRejected) recoverRejectedRunFailure(sessionId, runId);
-      else pushToast("error", t("error.request"), message, streamEvent.error, { runId, sessionId });
+      if (!creditsRunRejected) pushToast("error", t("error.request"), message, streamEvent.error, { runId, sessionId });
     }
   }
 
