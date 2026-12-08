@@ -24,10 +24,11 @@
  * in place of the form.
  */
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 import type { EvolveStatus } from "../../api/evolve.js";
 import { TEXT } from "../../text.js";
+import { useDialogFocusTrap } from "../use-dialog-focus-trap.js";
 import { claimsEscape } from "../dialog-escape.js";
 
 export interface EvolveRuntimeDialogProps {
@@ -64,6 +65,9 @@ export function EvolveRuntimeDialog({
       : TEXT.evolve.setup.introMissing;
   // Two sources answer different questions — the server's status read and the
   // last failed call — and a person diagnosing this needs both verbatim.
+  // Tab stays inside the dialog while it is open (#1745).
+  const panel = useRef<HTMLDivElement>(null);
+  useDialogFocusTrap(panel);
   const reports = [status.error, status.state === "error" ? error : undefined]
     .filter((report): report is string => report !== undefined && report !== "");
 
@@ -73,7 +77,9 @@ export function EvolveRuntimeDialog({
       aria-modal="true"
       className="modal-panel evolve-runtime-dialog"
       onPointerDown={(event) => event.stopPropagation()}
+      ref={panel}
       role="dialog"
+      tabIndex={-1}
     >
       <header className="modal-header">
         {/* No chip: 程序演进 is the feature's own name and the title already
