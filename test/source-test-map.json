@@ -204,6 +204,11 @@
           "source": "services/api/src/mcp/recovery-ledger-st.test.ts",
           "layer": "st",
           "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/mcp/model-view-retention-st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
         }]
     },
     {
