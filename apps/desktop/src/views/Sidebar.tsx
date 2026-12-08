@@ -553,9 +553,19 @@ export function Sidebar({
                   <button
                     aria-label={TEXT.sidebar.projectMenu}
                     className="side-mini-button"
-                    onClick={(event) =>
+                    onClick={async (event) => {
+                      const anchored = anchor(event);
+                      // Moving a healthy folder is not an everyday action: the
+                      // item is offered when the folder is unusable, which is
+                      // the case it recovers from. The server additionally
+                      // refuses while a run is bound to the old folder.
+                      const status = project.workspaceKind === "external"
+                        ? await actions.projectWorkspaceStatus(project)
+                        : undefined;
+                      const canReassign = project.workspaceKind === "external"
+                        && (status === undefined || !status.exists || !status.writable);
                       setMenu({
-                        ...anchor(event),
+                        ...anchored,
                         items: [
                           ...(project.workspaceKind === "external" ? [
                             {
@@ -563,11 +573,11 @@ export function Sidebar({
                               label: TEXT.projectFolders.open,
                               onSelect: () => void actions.openProjectFolder(project),
                             },
-                            {
+                            ...(canReassign ? [{
                               icon: "🔁",
                               label: TEXT.projectFolders.reassign,
                               onSelect: () => void actions.reassignProjectFolder(project),
-                            },
+                            }] : []),
                           ] : []),
                           {
                             icon: "✎",
@@ -580,8 +590,8 @@ export function Sidebar({
                             onSelect: () => actions.deleteProject(project),
                           },
                         ],
-                      })
-                    }
+                      });
+                    }}
                     title={TEXT.sidebar.projectMenu}
                     type="button"
                   >

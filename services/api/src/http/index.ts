@@ -3822,8 +3822,26 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return;
       }
       if (projectWorkspaceMatch && request.method === "PUT") {
+        const projectId = projectWorkspaceMatch[1]!;
         const body = await readJson<{ externalRoot?: unknown }>(request);
-        sendJson(response, 200, await store.updateProjectExternalRoot(projectWorkspaceMatch[1]!, body.externalRoot));
+        // A run or a live kernel is bound to the old folder. Refuse while a run
+        // is active, and stop the Project's persistent kernels/shells before
+        // the catalog starts naming another folder.
+        await store.assertProjectWorkspaceChangeAllowed(projectId);
+        const recordedFolder = await store.projectWorkspaceStatus(projectId);
+        for (const session of store.listSessions(projectId, "all")) {
+          try {
+            await runnerClient.teardownKernels(session.id, "The external workspace folder changed; persistent kernels and shell sessions were stopped");
+          } catch (error) {
+            // A missing folder can be replaced even when the Runner is
+            // unreachable; a healthy folder changes only after its kernels and
+            // shells were actually stopped.
+            if (recordedFolder.exists && recordedFolder.writable) {
+              throw new SessionStoreHttpError(`Could not stop the Project's persistent kernels and shell sessions; retry when the Runner is reachable (${error instanceof Error ? error.message : String(error)})`, 409, "PROJECT_WORKSPACE_BUSY");
+            }
+          }
+        }
+        sendJson(response, 200, await store.updateProjectExternalRoot(projectId, body.externalRoot));
         return;
       }
 

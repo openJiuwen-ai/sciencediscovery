@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import { createHash, randomUUID } from "node:crypto";
-import { hostname, userInfo } from "node:os";
+import { homedir, hostname, userInfo } from "node:os";
 import { constants } from "node:fs/promises";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { execFile } from "node:child_process";
@@ -21,7 +21,7 @@ import { promisify } from "node:util";
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { access, lstat, mkdir, mkdtemp, open, readdir, readlink, realpath, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
-import { dirname, delimiter, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, delimiter, isAbsolute, parse, relative, resolve, sep } from "node:path";
 
 import {
   detectSandboxCapability,
@@ -93,6 +93,13 @@ export async function sandboxLaunchProfile(
 
 /** Default workspace total quota: 10 GiB. 0 disables the quota. */
 export const DEFAULT_MAX_WORKSPACE_BYTES = 10_737_418_240;
+/**
+ * Backstop for an external Project folder. The user's repository is not the
+ * application's managed workspace, so the 10 GiB workspace quota does not
+ * describe it; the runner still refuses to keep writing past a very large
+ * finite ceiling instead of running with the quota switched off.
+ */
+export const EXTERNAL_WORKSPACE_QUOTA_BYTES = 107_374_182_400; // 100 GiB
 /** Default retained stdout+stderr budget. 0 disables truncation. */
 export const DEFAULT_MAX_OUTPUT_BYTES = 1_073_741_824;
 /** @deprecated Per-file execution quota was removed. Kept as 0 for /health. */
@@ -185,7 +192,33 @@ export function authorizedWorkspaceRoots(
  * its own file listing and provenance.
  */
 export function effectiveWorkspaceQuota(maxWorkspaceBytes: number, request: { workspaceExternalRoot?: string }): number {
-  return request.workspaceExternalRoot ? 0 : maxWorkspaceBytes;
+  return request.workspaceExternalRoot ? Math.max(maxWorkspaceBytes, EXTERNAL_WORKSPACE_QUOTA_BYTES) : maxWorkspaceBytes;
+}
+
+/** Roots an external grant must never name, checked again on the Runner side. */
+const RUNNER_SENSITIVE_ROOTS = ["/etc", "/proc", "/sys", "/dev", "/boot", "/private", "/System", "/Library", "/usr", "/bin", "/sbin"];
+
+/**
+ * Defence in depth for `workspaceExternalRoot`: the API validated the folder,
+ * but the Runner re-checks the path it is about to mount and make writable.
+ * Throws with a readable reason instead of trusting the request.
+ */
+export async function assertExternalWorkspaceGrant(dataDir: string, root: string): Promise<void> {
+  if (!isAbsolute(root)) throw new Error("External workspace must be an absolute path");
+  const canonical = await realpath(root);
+  if (canonical !== resolve(root)) throw new Error("External workspace must be a real path without symbolic-link rewriting");
+  if (!(await stat(canonical)).isDirectory()) throw new Error("External workspace must be a directory");
+  const dataRoot = await realpath(dataDir).catch(() => resolve(dataDir));
+  const inside = (child: string, parent: string) => child === parent || child.startsWith(`${parent}${sep}`);
+  if (inside(canonical, dataRoot) || inside(dataRoot, canonical)) {
+    throw new Error("External workspace must not overlap the Runner data directory");
+  }
+  if (parse(root).root === canonical) throw new Error("External workspace must not be a filesystem root");
+  if (canonical === homedir()) throw new Error("External workspace must not be the home directory itself");
+  for (const sensitive of RUNNER_SENSITIVE_ROOTS) {
+    if (inside(canonical, sensitive)) throw new Error(`External workspace must not be inside ${sensitive}`);
+  }
+  await access(canonical, constants.W_OK);
 }
 
 export function executorSandboxKind(config: SandboxRuntimeConfig): SandboxKind {
@@ -1660,6 +1693,7 @@ export async function executePython(
 ): Promise<PythonExecutionResult> {
   const language: ScientificLanguage = request.language ?? "python";
   const kernelMode = request.kernelMode ?? "ephemeral";
+  if (request.workspaceExternalRoot) await assertExternalWorkspaceGrant(config.dataDir, request.workspaceExternalRoot);
   if (!request.code.trim()) throw new Error(`${language === "python" ? "Python" : "R"} code is required`);
   if (!request.executionId?.trim()) throw new Error("Execution ID is required");
   if (kernelMode !== "ephemeral") throw new Error("Persistent execution requires the kernel manager");
@@ -1848,6 +1882,7 @@ export async function executeShell(
   environmentStore?: Pick<EnvironmentStore, "capability" | "resolveRuntime">,
   expectedEnvironmentRevisionId?: string,
 ): Promise<ShellExecutionResult> {
+  if (request.workspaceExternalRoot) await assertExternalWorkspaceGrant(config.dataDir, request.workspaceExternalRoot);
   if (!request.code.trim()) throw new Error("Shell code is required");
   if (!request.executionId?.trim()) throw new Error("Execution ID is required");
   const baseNetworkAccess = epochSandboxNetworkAccess(request.permissionEpoch);
@@ -2197,6 +2232,7 @@ async function runDirectShell(
   onOutput: ((stream: "stdout" | "stderr", chunk: Buffer) => void) | undefined,
   source: DirectShellSource,
 ): Promise<ShellExecutionResult> {
+  if (request.workspaceExternalRoot) await assertExternalWorkspaceGrant(config.dataDir, request.workspaceExternalRoot);
   const maxWorkspaceBytes = effectiveWorkspaceQuota(resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes"), request);
   const maxOutputBytes = resolveQuotaBytes(request.maxOutputBytes, config.maxOutputBytes, "maxOutputBytes");
   const workspaceRoot = await validatedWorkspace(config.dataDir, request.workspaceRoot, authorizedWorkspaceRoots(config, request));

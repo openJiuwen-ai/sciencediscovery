@@ -16,7 +16,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { AddressInfo } from "node:net";
 import type { TestContext } from "node:test";
@@ -25,7 +25,7 @@ import { SYSTEM_SHELL_ENVIRONMENT_REVISION_ID, type PermissionEpoch, type Runner
 
 import { EgressGatewayRegistry } from "./egress-gateway.js";
 import type { EnvironmentRuntime, EnvironmentStore } from "./environment-store.js";
-import { executeShell } from "./executor.js";
+import { assertExternalWorkspaceGrant, effectiveWorkspaceQuota, EXTERNAL_WORKSPACE_QUOTA_BYTES, executeShell } from "./executor.js";
 import { condaActivationPaths } from "./platform/index.js";
 import { RunnerReadiness, hostShellCapability } from "./readiness.js";
 import { loadRunnerConfig, startRunnerServer } from "./server.js";
@@ -234,4 +234,17 @@ test("a none-provider Runner advertises the host Shell it will run", async (cont
   assert.equal(capability.shell?.name, "bash");
   assert.equal(capability.shell?.available, true);
   assert.deepEqual(capability.readyFor, { python: true, shell: true });
+});
+
+test("the Runner re-validates a granted external root instead of trusting the request", async (context) => {
+  const { dataDir } = await workspace(context);
+  const external = await mkdtemp(resolve(tmpdir(), "sd-granted-external-"));
+  context.after(() => rm(external, { force: true, recursive: true }));
+  await assertExternalWorkspaceGrant(dataDir, external);
+  for (const rejected of ["/", "/etc", homedir(), dataDir]) {
+    await assert.rejects(assertExternalWorkspaceGrant(dataDir, rejected), /External workspace/i, rejected);
+  }
+  // The grant is a finite backstop, not an unlimited quota.
+  assert.equal(effectiveWorkspaceQuota(1024, { workspaceExternalRoot: external }), EXTERNAL_WORKSPACE_QUOTA_BYTES);
+  assert.equal(effectiveWorkspaceQuota(1024, {}), 1024);
 });

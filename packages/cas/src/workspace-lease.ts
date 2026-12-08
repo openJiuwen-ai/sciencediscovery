@@ -10,20 +10,34 @@ import { setTimeout as delay } from "node:timers/promises";
 // [windows-desktop] Shortened lock basename (win32) keeps the SQLite journal
 // path under Windows MAX_PATH (260).
 import { lockFileName } from "./platform/index.js";
+import { isExternalWorkspaceRoot } from "./external-workspaces.js";
 import { RefStore, snapshotWorkspace, type AgentStateRef, type VersionStore } from "./versioning.js";
 import { withWorkspaceAdmission } from "./workspace-lifecycle.js";
 
 const owned = new AsyncLocalStorage<Map<string, { active: boolean }>>();
 export const workspaceHeadName = (root: string) => `workspaces/${createHash("sha256").update(root).digest("hex")}/head`;
-async function coordinationPath(root: string) {
+/**
+ * Coordination files live under the application data directory, keyed by the
+ * canonical root, never beside a user-chosen external folder. The old layout
+ * (`dirname(root)/.workspace-coordination`) wrote application state into a
+ * folder the user did not choose, failed for a writable folder under a
+ * read-only parent, and could not be cleaned up with the Project.
+ */
+async function coordinationPath(root: string, dataDir?: string) {
   const canonical = await realpath(root);
-  const locks = join(dirname(canonical), ".workspace-coordination");
+  const locks = dataDir
+    ? join(dataDir, ".workspace-coordination", createHash("sha256").update(canonical).digest("hex"))
+    : join(dirname(canonical), ".workspace-coordination");
   await mkdir(locks, { recursive: true, mode: 0o700 });
   return { canonical, path: join(locks, lockFileName(canonical)) };
 }
 const poisoned = new Set<string>();
-export async function poisonWorkspace(root: string): Promise<void> {
-  const { canonical, path } = await coordinationPath(root);
+export async function poisonWorkspace(root: string, dataDir?: string): Promise<void> {
+  // An external root is the user's own folder: a versioning failure must not
+  // leave a durable marker that makes every later write fail. External roots
+  // are not versioned as a whole tree, so there is no commit to repair.
+  if (dataDir && await isExternalWorkspaceRoot(dataDir, root).catch(() => false)) return;
+  const { canonical, path } = await coordinationPath(root, dataDir);
   poisoned.add(canonical);
   await writeFile(`${path}.failed`, "Workspace version commit failed; repair storage before resuming writes", { mode: 0o600 });
 }
@@ -31,8 +45,8 @@ export async function poisonWorkspace(root: string): Promise<void> {
 /** Shared by API and Runner processes. SQLite releases the OS lock on process exit;
  * no mtime expiry can steal a live writer's lease. The file is outside the sandbox. */
 export async function withWorkspaceLease<T>(root: string, operation: () => Promise<T>, signal?: AbortSignal,
-  onBusy?: () => Promise<T>): Promise<T> {
-  const { canonical, path } = await coordinationPath(root);
+  onBusy?: () => Promise<T>, dataDir?: string): Promise<T> {
+  const { canonical, path } = await coordinationPath(root, dataDir);
   if (owned.getStore()?.get(canonical)?.active) return operation();
   const db = new DatabaseSync(toNamespacedPath(`${path}.sqlite`));
   let acquired = false;
@@ -73,6 +87,10 @@ export async function withWorkspaceLease<T>(root: string, operation: () => Promi
 /** Must be called under admission, before changing any file. Observers can then
  * use this rooted tree while the writer runs without taking its write lease. */
 export async function ensureWorkspaceBaseline(versions: VersionStore, root: string): Promise<void> {
+  // External Projects are the user's own folder. They are never baseline-scanned
+  // into the version store: that copied repositories (including `.git`/`dist`)
+  // into the data directory and let a scan failure poison the folder.
+  if (await isExternalWorkspaceRoot(versions.dataDir, root).catch(() => false)) return;
   const refs = await RefStore.open(versions);
   try {
     const name = workspaceHeadName(await realpath(root));
@@ -80,7 +98,7 @@ export async function ensureWorkspaceBaseline(versions: VersionStore, root: stri
     const workspace = await snapshotWorkspace(versions, root);
     const version = await versions.putRecord("WorkspaceMutation", { kind: "baseline", workspace, status: "completed" });
     await refs.commit(versions, name, null, version);
-  } catch (error) { await poisonWorkspace(root).catch(() => undefined); throw error; }
+  } catch (error) { await poisonWorkspace(root, versions.dataDir).catch(() => undefined); throw error; }
   finally { refs.close(); }
 }
 
@@ -88,6 +106,12 @@ export async function ensureWorkspaceBaseline(versions: VersionStore, root: stri
  * workspaces can ingest user edits under admission; busy ones never get hashed. */
 export async function committedWorkspaceSnapshot(versions: VersionStore, root: string): Promise<AgentStateRef> {
   const canonical = await realpath(root);
+  if (await isExternalWorkspaceRoot(versions.dataDir, canonical).catch(() => false)) {
+    // No committed whole-tree snapshot exists (and must not be created) for an
+    // external folder. Consumers receive an empty, immutable tree reference so
+    // they keep a valid AgentStateRef without scanning the user's files.
+    return await versions.putRecord("WorkspaceTree", { entries: [] });
+  }
   const previous = async () => {
     const refs = await RefStore.open(versions);
     try {
@@ -115,7 +139,7 @@ export async function committedWorkspaceSnapshot(versions: VersionStore, root: s
       await refs.commit(versions, name, head, version);
     } finally { refs.close(); }
     return workspace;
-  }, undefined, previous), undefined, previous);
+  }, undefined, previous, versions.dataDir), undefined, previous);
 }
 
 /** Record a tree that is already fenced off from every writer, without taking
@@ -127,6 +151,7 @@ export async function committedWorkspaceSnapshot(versions: VersionStore, root: s
  *  commit; what is dropped is a lock nobody is waiting on, because no writer
  *  was admitted after the retirement took the roots. */
 export async function checkpointRetiredWorkspace(versions: VersionStore, root: string, kind: string): Promise<void> {
+  if (await isExternalWorkspaceRoot(versions.dataDir, root).catch(() => false)) return;
   await ensureWorkspaceBaseline(versions, root);
   const workspace = await snapshotWorkspace(versions, root);
   const version = await versions.putRecord("WorkspaceMutation", { kind, workspace, status: "completed" });
@@ -144,10 +169,11 @@ export async function checkpointRetiredWorkspace(versions: VersionStore, root: s
 
 /** Acquire both sides of a local copy in canonical order; opposite-direction
  * copies must never each hold one root while waiting for the other. */
-export async function withWorkspaceLeases<T>(roots: string[], operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+export async function withWorkspaceLeases<T>(roots: string[], operation: () => Promise<T>, signal?: AbortSignal,
+  dataDir?: string): Promise<T> {
   const ordered = [...new Set(await Promise.all(roots.map((root) => realpath(root))))].sort();
   const enter = (index: number): Promise<T> => index === ordered.length ? operation()
-    : withWorkspaceLease(ordered[index]!, () => enter(index + 1), signal);
+    : withWorkspaceLease(ordered[index]!, () => enter(index + 1), signal, undefined, dataDir);
   return enter(0);
 }
 
@@ -155,13 +181,17 @@ export async function withWorkspaceLeases<T>(roots: string[], operation: () => P
  * before admitting the next writer, without masking the original operation error. */
 export async function withWorkspaceMutation<T>(versions: VersionStore, root: string, operation: () => Promise<T>,
   metadata: { kind: string; id?: string; trackFiles?: boolean; onCommitted?: (workspace: AgentStateRef) => void }, signal?: AbortSignal): Promise<T> {
+  const external = await isExternalWorkspaceRoot(versions.dataDir, root).catch(() => false);
   return withWorkspaceAdmission(versions, root, () => withWorkspaceLease(root, async () => {
-    if (metadata.trackFiles !== false) await ensureWorkspaceBaseline(versions, root);
+    if (metadata.trackFiles !== false && !external) await ensureWorkspaceBaseline(versions, root);
     let value: T | undefined;
     let failure: unknown;
     let failed = false;
     try { value = await operation(); } catch (error) { failed = true; failure = error; }
-    if (metadata.trackFiles === false) {
+    // An external root keeps its files out of the version store: the executor
+    // reports the created/modified paths it observed, and per-file provenance
+    // records those, without copying the user's whole repository into dataDir.
+    if (metadata.trackFiles === false || external) {
       if (failed) throw failure;
       return value as T;
     }
@@ -176,8 +206,8 @@ export async function withWorkspaceMutation<T>(versions: VersionStore, root: str
         await refs.commit(versions, name, refs.head(name), version);
       } finally { refs.close(); }
       metadata.onCommitted?.(workspace);
-    } catch (error) { await poisonWorkspace(root).catch(() => undefined); throw error; }
+    } catch (error) { await poisonWorkspace(root, versions.dataDir).catch(() => undefined); throw error; }
     if (failed) throw failure;
     return value as T;
-  }, signal), signal);
+  }, signal, undefined, versions.dataDir), signal);
 }
