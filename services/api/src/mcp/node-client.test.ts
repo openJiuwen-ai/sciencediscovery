@@ -1016,10 +1016,33 @@ test("#2114: a genuine semantic refusal stays semantic and carries no failure", 
   }
 });
 
-test("#2114: a credential-bearing configured URL leaves only its origin in the attempt", async () => {
+test("#2114: a credential-bearing configured URL leaves only its origin in the record", async () => {
+  // Driven for real: the configured URL itself carries userinfo, a private path
+  // and a query token, and the Request constructor quotes that URL in its error.
+  const fixture = await faultClient({
+    url: (origin) => `${origin.replace("http://", "http://user:secret@")}/private/path?token=supersecret`,
+  });
+  try {
+    const response = await fixture.client.invoke(faultRequest());
+    const attempt = response.attempts.at(-1)!;
+    const sentence = response.content
+      .map((block) => block.type === "text" ? block.text : "")
+      .join("\n");
+    const recorded = JSON.stringify({ attempt, sentence });
+    for (const leak of ["user", "secret", "supersecret", "private", "path", "token"]) {
+      assert.ok(!recorded.includes(leak), `the record must not leak '${leak}': ${recorded}`);
+    }
+    assert.ok(attempt.errorMessage?.includes(fixture.origin), "the diagnostic still names the configured origin");
+    assert.ok(sentence.includes(fixture.origin), "the readable sentence names the origin");
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("#2114: a transport failure for a credential-bearing URL keeps no credentials in its envelope", async () => {
   // The Request constructor rejects userinfo before a socket exists, so the
   // authorized fetch is the only way to reach the transport-classification path
-  // with such a URL; the synthesized endpoint must still come from server.url.
+  // with such a URL; the synthesized envelope must still come from server.url.
   const refused = () => {
     throw Object.assign(new TypeError("fetch failed"), {
       cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:9"), { code: "ECONNREFUSED" }),
@@ -1035,10 +1058,62 @@ test("#2114: a credential-bearing configured URL leaves only its origin in the a
     assert.equal(attempt.status, "transport-error");
     assert.equal(attempt.failure?.endpoint, fixture.origin, "scheme://host[:port] only");
     assert.equal(attempt.failure?.method, "POST");
-    const recorded = JSON.stringify(attempt);
+    const envelope = JSON.stringify(attempt.failure);
     for (const leak of ["user", "secret", "supersecret", "private", "path", "token"]) {
-      assert.ok(!recorded.includes(leak), `the attempt must not leak '${leak}': ${recorded}`);
+      assert.ok(!envelope.includes(leak), `the envelope must not leak '${leak}': ${envelope}`);
     }
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("#2114: an unresolvable MCP host is a dns transport failure", async () => {
+  // DNS is not hermetic, so the real undici shape is injected: `fetch failed`
+  // with the getaddrinfo code on the cause chain.
+  const resolveFault = () => {
+    throw Object.assign(new TypeError("fetch failed"), {
+      cause: Object.assign(new Error("getaddrinfo ENOTFOUND mcp-fault.invalid"), { code: "ENOTFOUND" }),
+    });
+  };
+  const fixture = await faultClient({
+    oauth: { fetchFor: () => resolveFault, prepare: async () => undefined },
+    url: () => "http://mcp-fault.invalid/mcp",
+  });
+  try {
+    const response = await fixture.client.invoke(faultRequest());
+    const attempt = response.attempts.at(-1)!;
+    assert.equal(attempt.status, "transport-error");
+    assert.equal(attempt.errorCode, "TRANSPORT_ERROR");
+    assert.equal(attempt.failure?.kind, "transport");
+    assert.equal(attempt.failure?.failureKind, "dns");
+    assert.equal(attempt.failure?.exception, "ENOTFOUND");
+    assert.equal(attempt.failure?.endpoint, "http://mcp-fault.invalid");
+    assert.equal(attempt.failure?.method, "POST");
+    assert.equal(attempt.failure?.failureScope, "unknown");
+    assert.equal(attempt.failure?.budgetS, undefined);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("#2114: an aborted MCP transport is a transport failure, not semantic", async () => {
+  const abort = () => {
+    const error = new Error("This operation was aborted");
+    error.name = "AbortError";
+    throw error;
+  };
+  const fixture = await faultClient({
+    oauth: { fetchFor: () => abort, prepare: async () => undefined },
+  });
+  try {
+    const response = await fixture.client.invoke(faultRequest());
+    const attempt = response.attempts.at(-1)!;
+    assert.equal(attempt.status, "transport-error");
+    assert.equal(attempt.errorCode, "TRANSPORT_ERROR");
+    assert.equal(attempt.failure?.failureKind, "transport");
+    assert.equal(attempt.failure?.exception, "AbortError");
+    assert.equal(attempt.failure?.endpoint, fixture.origin);
+    assert.equal(attempt.failure?.method, "POST");
   } finally {
     await fixture.cleanup();
   }
