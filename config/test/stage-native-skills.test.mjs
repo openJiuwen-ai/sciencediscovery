@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { createTest } from "../../test/support/tagged/compat.mjs";
 import {
   NATIVE_SKILL_LIMIT, NATIVE_SKILL_MAX_BYTES, NATIVE_SKILL_OMIT, stageNativeSkills,
-} from "./stage-native-skills.mjs";
+} from "../hyperbot/stage-native-skills.mjs";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");

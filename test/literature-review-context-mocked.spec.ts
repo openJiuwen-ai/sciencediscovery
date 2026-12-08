@@ -29,7 +29,7 @@ test(`${id} ${id === "LR-08" ? "actual Swarm compression retains recoverable evi
   // LR-08 exercises JiuwenSwarm context-engine compaction. Hyperbot research
   // fixture does not rewrite that config; skip rather than hard-block the shard.
   if (id === "LR-08" && process.env.CI_E2E_BACKEND === "hyperbot") {
-    test.skip(true, "LR-08 requires JiuwenSwarm context-engine compaction fixture");
+    info.skip(true, "LR-08 requires JiuwenSwarm context-engine compaction fixture");
   }
   expect(id === "LR-08" && process.env.E2E_SWARM_COMPACTION !== "1", "BLOCKED: requires isolated Swarm context-engine configuration; do not alter a live research instance").toBe(false);
   test.setTimeout(id === "LR-08" ? 600_000 : 180_000);
