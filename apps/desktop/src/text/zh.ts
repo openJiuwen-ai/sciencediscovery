@@ -588,7 +588,7 @@ export const ZH = {
     permissionMode: "权限模式",
     permissionAskDesc: "编辑外部文件和使用互联网时始终询问",
     permissionFull: "完全访问",
-    permissionFullDesc: "可不受限制地访问互联网和您电脑上的任何文件",
+    permissionFullDesc: "可不受限制地访问互联网和您电脑上的任何文件；在您电脑上直接执行（无沙箱）的命令仍会每次询问",
     /** The pill stays usable during a run (#1330): the switch applies to the
      *  tool calls that have not run yet. It settles a waiting approval only
      *  when the new policy covers it: `direct_code` keeps asking, even under

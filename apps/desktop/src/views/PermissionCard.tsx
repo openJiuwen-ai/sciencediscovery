@@ -56,6 +56,13 @@ export function PermissionCard({
   // the run that asked is gone, and the server refuses a late decision. The card
   // stays as the record that the question was asked (#1765).
   const expired = request.state === "expired";
+  // A direct host command is authorized one command at a time: its matching
+  // grant is hashed over the exact command, so "allow similar" can only ever
+  // re-match that same string and reads as a promise it cannot keep (#2136).
+  // The card offers the two answers that mean what they say.
+  const decisions = request.action === "direct_code"
+    ? DECISIONS.filter((entry) => entry.decision !== "allow_matching")
+    : DECISIONS;
   return (
     <article className={expired ? "permission-card permission-card-expired" : "permission-card"}>
       <div className="permission-body">
@@ -108,7 +115,7 @@ export function PermissionCard({
         </details>
       </div>
       <div className="permission-actions">
-        {DECISIONS.map((entry) => (
+        {decisions.map((entry) => (
           <button
             className={`${entry.tone}-button`}
             disabled={expired || busy || !interactive}

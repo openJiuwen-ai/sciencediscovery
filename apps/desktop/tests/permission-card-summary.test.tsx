@@ -26,6 +26,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { PermissionRequest } from "../src/api/types.js";
 import { formatPermissionRequest } from "../src/permission-summary.js";
 import { setLanguage } from "../src/text.js";
+import { EN } from "../src/text/en.js";
+import { ZH } from "../src/text/zh.js";
 import { PermissionCard } from "../src/views/PermissionCard.js";
 
 // The language store is module state: leave it in the default for the next test
@@ -167,4 +169,31 @@ test("a direct-host card says the sandbox network policy and its allowlist do no
   const english = card(value);
   assert.match(english, /sandbox network mode and domain allowlist do not apply/);
   assert.match(english, /a host just denied in the sandbox may still be reached/);
+});
+
+test("a direct-host card offers only the two answers that mean what they say (#2136)", () => {
+  const direct = card(request({
+    account: "user:1000:1000",
+    command: "gh issue edit 2136",
+    cwd: "",
+    kind: "direct-host",
+    runnerId: "local",
+    target: "machine:instance",
+    workspaceRoot: "/data/projects/session-1/workspace",
+  }, "DIRECT HOST EXECUTION: Runner local, machine:instance, account user:1000:1000"));
+  assert.match(direct, new RegExp(ZH.permission.allowOnce));
+  assert.match(direct, new RegExp(ZH.permission.deny));
+  assert.doesNotMatch(direct, new RegExp(ZH.permission.allowMatching),
+    "the matching grant can only re-match the same command, so it is not offered");
+
+  // Every other action keeps all three answers.
+  const sandboxed = card(request({ kind: "shell" }, "Run a shell script"));
+  assert.match(sandboxed, new RegExp(ZH.permission.allowMatching));
+});
+
+test("the Full access description states the direct-host exception in both languages (#2136)", () => {
+  assert.match(ZH.composer.permissionFullDesc, /直接执行/u,
+    "the Chinese copy says the exception out loud");
+  assert.match(EN.composer.permissionFullDesc, /directly on your machine/u,
+    "and so does the English one");
 });
