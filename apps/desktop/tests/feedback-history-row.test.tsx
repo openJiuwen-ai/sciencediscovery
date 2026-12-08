@@ -58,16 +58,30 @@ describe("the feedback history row", () => {
   });
 
   it("falls back to the receipt when an old record has no title or excerpt", () => {
-    const legacy = {
+    const legacy: FeedbackRecord = {
       kind: "bug",
       receipt: "FB-BBBB-2222",
       status: "submitted",
       submittedAt: "2026-12-02T03:34:53.398Z",
-    } as FeedbackRecord;
+    };
     const html = render(legacy);
 
     assert.match(html, /FB-BBBB-2222/);
     assert.doesNotMatch(html, /undefined/);
     assert.equal(html.split("FB-BBBB-2222").length - 1, 1, "the fallback must not print the receipt twice");
+  });
+
+  it("does not repeat a one-line description as both title and excerpt", () => {
+    const html = render({
+      excerpt: "导出流程卡住",
+      kind: "bug",
+      receipt: "FB-CCCC-3333",
+      status: "submitted",
+      submittedAt: "2026-12-02T03:34:53.398Z",
+      title: "导出流程卡住",
+    });
+
+    assert.equal((html.match(/导出流程卡住/g) ?? []).length, 1);
+    assert.doesNotMatch(html, /feedback-history-excerpt/);
   });
 });

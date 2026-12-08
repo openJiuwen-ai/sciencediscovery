@@ -47,7 +47,7 @@ export interface FeedbackDraft {
 export interface FeedbackRecord {
   receipt: string;
   kind: FeedbackKind;
-  title: string;
+  title?: string;
   /** Truncated copy of the redacted description, added after records already
    *  existed in users' `localStorage`; older records simply do not carry it. */
   excerpt?: string;

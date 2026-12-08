@@ -37,11 +37,15 @@ export function FeedbackHistoryRow({
   onDelete,
 }: FeedbackHistoryRowProps) {
   const title = record.title?.trim() || record.receipt;
+  const excerpt = record.excerpt?.trim();
+  // A one-line description becomes both the title and the excerpt; showing the
+  // same sentence twice adds no information.
+  const showExcerpt = excerpt !== undefined && excerpt.length > 0 && excerpt !== title;
   return (
     <div className="feedback-history-item">
       <div className="feedback-history-copy">
         <strong className="feedback-history-title">{title}</strong>
-        {record.excerpt ? <p className="feedback-history-excerpt">{record.excerpt}</p> : null}
+        {showExcerpt ? <p className="feedback-history-excerpt">{excerpt}</p> : null}
         <small>
           {title === record.receipt ? null : `${record.receipt} · `}
           {kindLabel} · {statusLabel} · {record.submittedAt}
