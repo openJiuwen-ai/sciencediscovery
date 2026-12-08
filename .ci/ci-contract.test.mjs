@@ -772,8 +772,14 @@ function yamlStepRunBlock(source, stepName) {
   const block = lines.slice(header + 1, end);
   const offset = block.findIndex(line => /^\s*run:\s*\|\s*$/.test(line));
   if (offset === -1) return null;
-  const blockIndent = block[offset].search(/\S/);
-  return block.slice(offset + 1).map(line => line.search(/\S/) === -1 ? "" : line.slice(blockIndent)).join("\n");
+  // A block scalar's lines are indented relative to its key, and the content is
+  // what a shell sees after YAML strips that indentation. Strip the content
+  // indentation, not the key's, so the extracted text keeps its own columns: a
+  // PowerShell here-string terminates only in column 0.
+  const content = block.slice(offset + 1);
+  const indents = content.filter(line => line.search(/\S/) !== -1).map(line => line.search(/\S/));
+  const blockIndent = indents.length === 0 ? 0 : Math.min(...indents);
+  return content.map(line => line.search(/\S/) === -1 ? "" : line.slice(blockIndent)).join("\n");
 }
 
 // A here-string opener is `@` plus a quote that OPENS a string at the end of the
@@ -803,13 +809,15 @@ function hereStringOpener(code) {
 // blocks and `#` to end of line outside a quote. Stripping them before matching
 // keeps a commented-out step body from satisfying the contract. A here-string
 // (`@" … "@`, `@' … '@`) is data for the command that consumes it, so its body
-// is dropped as a whole: an install written inside one runs nothing.
+// is dropped as a whole: an install written inside one runs nothing. Its
+// terminator counts only in column 0, exactly like PowerShell, so an indented
+// `"@` inside the body does not end the string early.
 function withoutPowerShellComment(source) {
   const code = [];
   let hereString = null;
   for (const line of source.replace(/<#[\s\S]*?#>/g, "").split(/\r?\n/)) {
     if (hereString !== null) {
-      if (line.trim() === `${hereString}@`) hereString = null;
+      if (line === `${hereString}@`) hereString = null;
       continue;
     }
     let kept = "";
@@ -920,6 +928,35 @@ test("the ci.yml freeze step holds a real pinned install, not a comment or a str
     "a here-string beside the real install leaves exactly the two pinned specs");
   assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), '$probe = "a @"', body.at(-1)].join("\n")), [...freezeToolPins],
     "a @\" inside a finished quoted string does not swallow the real install");
+  // PowerShell ends a here-string only on a terminator in column 0, so an
+  // indented one inside the body keeps the following install inside the string.
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), '  @"', '  "@', body.at(-1)].join("\n")), [],
+    "an indented here-string terminator must not end the string early");
+  assert.deepEqual(ciWindowsFreezeInstallSpecs(step([...body.slice(0, 2), '  @"', '  "@', body.at(-1)])), [],
+    "an indented terminator in the ci.yml step is not a provisioning path");
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), '@"', 'swallowed', '"@', body.at(-1)].join("\n")), [...freezeToolPins],
+    "a here-string closed in column 0 leaves the real install after it readable");
+  // The extracted run block keeps its own columns after YAML indentation is
+  // stripped, so a deeper content indent still reads as column 0 code, and a
+  // terminator at that indent is what closes a here-string.
+  const deep = lines => [
+    "jobs:",
+    "  package:",
+    "    steps:",
+    `      - name: ${ciFreezeStepName}`,
+    "        shell: pwsh",
+    "        run: |",
+    ...lines.map(line => line === "" ? "" : `              ${line}`),
+    "      - name: After the freeze step",
+    "        run: |",
+    "          echo done",
+  ].join("\n");
+  assert.deepEqual(ciWindowsFreezeInstallSpecs(deep(body)), [...freezeToolPins],
+    "a deeper YAML content indent is still read");
+  assert.deepEqual(ciWindowsFreezeInstallSpecs(deep([...body.slice(0, 2), '@"', "swallowed", '"@', body.at(-1)])),
+    [...freezeToolPins], "a terminator at the content indent is column 0 once YAML strips it");
+  assert.deepEqual(ciWindowsFreezeInstallSpecs(deep([...body.slice(0, 2), '@"', '  "@', body.at(-1)])), [],
+    "a terminator indented inside the content is not column 0 and keeps the install inside the string");
   assert.deepEqual(powerShellInstallSpecs('uv pip install --python $python "pyinstaller==$want"'),
     ["pyinstaller==$want"], "a pin that no literal assignment defines must not resolve to a version");
 });
