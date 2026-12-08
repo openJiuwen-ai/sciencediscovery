@@ -620,6 +620,155 @@ test("projects native tool replies when the model gateway and tool status arrive
   }
 });
 
+test("a deferred tool the model calls unoffered is disclosed once, then runs on the retry", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-gateway-disclosure-"));
+  const workspaceRoot = join(dataDir, "workspace");
+  await mkdir(workspaceRoot);
+  const gatewayToken = "science-hyperbot-model-fixture-token";
+  const observed: AgentEvent[] = [];
+  let base: URL;
+  let externalId: string;
+  let state = "queued";
+  const execution = () => ({ externalId, run: { id: "host-run", state, output: state === "succeeded" ? "Done." : null } });
+  const userMessage = { role: "user", content: "Use the deferred probe." };
+  const toolCall = { id: "model-probe", type: "function", function: { name: "probe_deferred", arguments: "{}" } };
+  // Hyperbot owns the first screen, so the probe is simply not in it.
+  const modelTools = [{ type: "function", function: { name: "list_files", description: "List files.",
+    parameters: { type: "object", properties: {} } } }];
+  const probe = {
+    deferred: true,
+    description: "Probe a deferred capability.",
+    execute: async () => ({ content: [{ type: "text" as const, text: "probe ran" }] }),
+    label: "Deferred probe",
+    name: "probe_deferred",
+    parameters: { type: "object", properties: {} },
+  };
+  // The host claims each paused call, then reports what ScienceDiscovery resolved.
+  const claimed: string[] = [];
+  const resolutions: Array<{ content: string; ok: boolean }> = [];
+  const resolved = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const requestModel = async (messages: unknown[]) => {
+    const result = await fetch(new URL(`/internal/hyperbot-model/${externalId}/v1/chat/completions`, base), {
+      method: "POST", headers: { authorization: `Bearer ${gatewayToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: "fixture", messages: [{ role: "system", content: "Fixture system prompt." }, ...messages],
+        tools: modelTools, stream: true }), signal: AbortSignal.timeout(6000),
+    });
+    assert.equal(result.status, 200);
+    assert.match(await result.text(), /data: \[DONE\]/);
+  };
+  const server = createServer((request, response) => {
+    void (async () => {
+      const url = new URL(request.url ?? "/", base);
+      if (await handleHyperbotModelGateway(request, response, url)) return;
+      if (url.pathname === "/provider/chat/completions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const { messages } = JSON.parse(Buffer.concat(chunks).toString());
+        // The model keeps asking for the same call until the tool answers; the
+        // only thing that changes between attempts is what the host told it.
+        const answered = messages.some((message: { content?: string; role: string }) =>
+          message.role === "tool" && message.content === "probe ran");
+        const delta = answered ? { content: "Done." } : { tool_calls: [{ index: 0, ...toolCall }] };
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        for (const payload of [
+          { choices: [{ delta }] },
+          { choices: [{ delta: {}, finish_reason: answered ? "stop" : "tool_calls" }] },
+        ]) response.write(`data: ${JSON.stringify(payload)}\n\n`);
+        response.end("data: [DONE]\n\n");
+      } else if (url.pathname === "/v1/host-executions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        ({ externalId } = JSON.parse(Buffer.concat(chunks).toString()) as { externalId: string });
+        await requestModel([userMessage]);
+        response.writeHead(202).end(JSON.stringify(execution()));
+      } else if (url.pathname.endsWith("/events")) {
+        const event = (id: number, entry: Record<string, unknown>) =>
+          `id: ${id}\ndata: ${JSON.stringify({ id, runId: "host-run", attempt: 0, ...entry })}\n\n`;
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        for (const [index, callId] of ["host-call-1", "host-call-2"].entries()) {
+          response.write(event(index + 1, { type: "tool.waiting", wait: { callId, requiresClaim: true } }));
+          await resolved[index]!.promise;
+          await requestModel([userMessage,
+            { role: "assistant", content: "", tool_calls: [toolCall] },
+            { role: "tool", tool_call_id: toolCall.id, content: resolutions[index]!.content }]);
+        }
+        state = "succeeded";
+        response.end(event(3, { type: "run.state_changed", state }));
+      } else if (/\/tools\/[^/]+\/(claim|resolve)$/.test(url.pathname)) {
+        const [, callId, action] = /\/tools\/([^/]+)\/(claim|resolve)$/.exec(url.pathname)!;
+        if (action === "claim") {
+          claimed.push(callId!);
+          response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+            callId, modelToolCallId: toolCall.id, name: "probe_deferred", parameters: {},
+          }));
+        } else {
+          const chunks: Buffer[] = [];
+          for await (const chunk of request) chunks.push(chunk);
+          const resolution = JSON.parse(Buffer.concat(chunks).toString()) as { content: string; ok: boolean };
+          const index = claimed.indexOf(callId!);
+          resolutions[index] = { content: resolution.content, ok: resolution.ok };
+          resolved[index]!.resolve();
+          response.writeHead(204).end();
+        }
+      } else {
+        response.end(JSON.stringify(execution()));
+      }
+    })().catch((error: unknown) => {
+      if (!response.headersSent) response.writeHead(500);
+      response.end(String(error));
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  base = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+  try {
+    const unused = async () => { throw new Error("local tools were invoked"); };
+    const handle = createHyperbotAgentFactory({ url: base, token, modelRoute: "science-gateway", mode: "gateway", gatewayToken,
+      toolCatalog: { id: "science-tools", version: "1" } })({
+      config: { baseUrl: new URL("provider", base).href, model: "fixture", dataDir, contextWindow: 32_768 },
+      enabledConnectorIds: [], sessionId: "session", workspaceRoot, runTimeoutMs: 8000,
+      versioning: { agentId: "main", trajectoryId: "trajectory", requestExecutionId: "execution" },
+      executePython: unused, executeShell: unused, extraTools: [probe],
+    });
+    handle.subscribe(event => observed.push(event));
+    const result = await handle.execute(userMessage.content);
+
+    // The first call was refused, and the refusal carried the schema.
+    assert.deepEqual(claimed, ["host-call-1", "host-call-2"], "the host paused twice and both were claimed");
+    assert.equal(resolutions[0]!.ok, false);
+    assert.match(resolutions[0]!.content, /deferred and had not been promoted/);
+    assert.match(resolutions[0]!.content, /"parameters":\{/);
+
+    // The retry ran the tool for real.
+    assert.equal(resolutions[1]!.ok, true);
+    assert.equal(resolutions[1]!.content, "probe ran");
+
+    // One disclosure event, and it names the tool the model guessed.
+    const disclosures = observed.filter(event => event.type === "tool_schema_disclosed");
+    assert.equal(disclosures.length, 1);
+    assert.equal(disclosures[0]!.toolName, "probe_deferred");
+    assert.ok(disclosures[0]!.schemaBytes > 0);
+
+    // The counts partition the catalog before and after the disclosure.
+    const inputs = observed.flatMap(event => event.type === "model_input" ? [event.metrics] : []);
+    assert.equal(inputs.length, 3, "one gateway model call per attempt");
+    assert.equal(inputs[0]!.visibleToolCount, 1);
+    assert.equal(inputs[0]!.deferredToolCount, 1);
+    assert.equal(inputs[0]!.disclosedToolCount, 0);
+    assert.equal(inputs[1]!.deferredToolCount, 0, "a disclosed tool leaves the hidden count");
+    assert.equal(inputs[1]!.disclosedToolCount, 1);
+    assert.equal(inputs[2]!.disclosedToolCount, 1, "the disclosure survives the run");
+
+    // The last request the host sent carries the executed result.
+    const replies = result.finalMessages.filter(message => message.role === "tool").map(message => String(message.content));
+    assert.deepEqual(replies, ["probe ran"]);
+  } finally {
+    for (const resolver of resolved) resolver.resolve();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("Hyperbot reports the final model output limit even when the worker only returns execution_failed", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-output-limit-"));
   const workspaceRoot = join(dataDir, "workspace");
