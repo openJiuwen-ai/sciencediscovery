@@ -397,14 +397,16 @@ export function buildLedger(
           ...(row.position === undefined ? {} : { position: row.position }),
         });
       }
+      const calls = new Map<string, LedgerRow>();
       for (const entry of value.entries.filter((candidate) => candidate.contextId === request.id)) {
         const kind = entryRowKind(entry);
         if (kind === undefined) continue;
-        rows.push({
+        const row: LedgerRow = {
           key: `entry:${entry.id}`,
           kind,
           text: entry.label,
           ...(entry.preview === undefined ? {} : { preview: entry.preview }),
+          ...(entry.resultPreview === undefined ? {} : { resultPreview: entry.resultPreview }),
           ...(entry.usage === undefined ? {} : { usage: entry.usage }),
           entryId: entry.id,
           requestId: request.id,
@@ -414,18 +416,31 @@ export function buildLedger(
           time: entry.timestamp,
           ...(entry.endTime === undefined ? {} : { endTime: entry.endTime }),
           ...(entry.status === undefined ? {} : { status: entry.status }),
-
-        });
+        };
+        // A completion carries the output for the call with the same id; the
+        // call row keeps the result record so its inspector can open it.
+        if (kind === "tool-result" && entry.callId !== undefined) {
+          const call = calls.get(entry.callId);
+          if (call !== undefined) {
+            call.resultPreview = entry.resultPreview ?? entry.preview;
+            call.resultEntryId = entry.id;
+            call.endTime = entry.endTime ?? entry.timestamp ?? call.endTime;
+          }
+        }
+        if (kind === "tool" && entry.callId !== undefined) calls.set(entry.callId, row);
+        rows.push(row);
       }
     }
+    const orphanCalls = new Map<string, LedgerRow>();
     for (const entry of value.orphans) {
       const kind = entryRowKind(entry);
       if (kind === undefined) continue;
-      rows.push({
+      const row: LedgerRow = {
         key: `entry:${entry.id}`,
         kind,
         text: entry.label,
         ...(entry.preview === undefined ? {} : { preview: entry.preview }),
+        ...(entry.resultPreview === undefined ? {} : { resultPreview: entry.resultPreview }),
         ...(entry.usage === undefined ? {} : { usage: entry.usage }),
         entryId: entry.id,
         ...(entry.runId === undefined ? {} : { runId: entry.runId }),
@@ -434,8 +449,17 @@ export function buildLedger(
         time: entry.timestamp,
         ...(entry.endTime === undefined ? {} : { endTime: entry.endTime }),
         ...(entry.status === undefined ? {} : { status: entry.status }),
-
-      });
+      };
+      if (kind === "tool-result" && entry.callId !== undefined) {
+        const call = orphanCalls.get(entry.callId);
+        if (call !== undefined) {
+          call.resultPreview = entry.resultPreview ?? entry.preview;
+          call.resultEntryId = entry.id;
+          call.endTime = entry.endTime ?? entry.timestamp ?? call.endTime;
+        }
+      }
+      if (kind === "tool" && entry.callId !== undefined) orphanCalls.set(entry.callId, row);
+      rows.push(row);
     }
     if (rows.length === 0) continue;
     const times = rows.flatMap((row) => [timestampNumber(row.time), timestampNumber(row.endTime) ?? timestampNumber(row.time)])

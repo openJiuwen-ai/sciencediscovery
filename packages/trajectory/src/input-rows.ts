@@ -182,10 +182,17 @@ function userText(message: Record<string, unknown>): string {
   if (start >= 0) {
     try {
       const parsed = record(JSON.parse(raw.slice(start)) as unknown);
-      if (typeof parsed.content === "string" && parsed.content.trim() !== "") return parsed.content;
+      if (isEnvelope(parsed)) return String(parsed.content);
     } catch { /* not an envelope payload */ }
   }
   return raw;
+}
+
+/** The wrapper's shape, not its sentence: a user-input payload names its text. */
+function isEnvelope(value: Record<string, unknown>): boolean {
+  if (typeof value.content !== "string" || value.content.trim() === "") return false;
+  // A quoted JSON object is not an envelope; the wrapper carries its origin.
+  return value.type === "user input" || (typeof value.source === "string" && typeof value.timestamp === "string");
 }
 
 /** An injected reminder is session context, not something the user wrote. */
