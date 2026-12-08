@@ -39,7 +39,7 @@ const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> appli
 // ①'s judgement, imported rather than re-implemented: the card and the exit code
 // run this same function, and a copy here could agree with itself while the
 // script it is supposed to pin drifted away.
-const { sizeVerdict } = await import(join(here, "scripts", "real-install-report.mjs"));
+const { sizeVerdict, sizeRows } = await import(join(here, "scripts", "real-install-report.mjs"));
 const SCRIPT = join(here, "scripts", "real-install-report.mjs");
 
 /**
@@ -720,6 +720,15 @@ function homeWithDmg(mb) {
   return home;
 }
 
+/** The ① card's installer table row — the one with the judgement, not the trend badge. */
+function installerRow(html) {
+  const at = html.indexOf('<td class="mono">installer</td>');
+  assert.ok(at > 0, "the ① card must render an installer row");
+  const open = html.lastIndexOf("<tr", at);
+  const close = html.indexOf("</tr>", at);
+  return html.slice(open, close);
+}
+
 /** An automation chain whose newest size row is the mac installer's real one. */
 function sizeChain(hist) {
   const dir = join(hist, "perf-local", "20261201-110000");
@@ -755,12 +764,16 @@ test("F6: a DMG over the hang line fails the run, with no launch or chat overrun
 });
 
 test("F6: the card and the exit code cannot disagree about ①", (t) => {
-  // The defect was exactly this disagreement: the HTML banner said 超出判定线
-  // while the process exited 0. Rendering is where the banner is decided, so
-  // the two are asserted ON THE SAME RUN rather than trusting that one implies
-  // the other.
+  // The defect was exactly this disagreement, and it survived the first fix:
+  // the card built its row from budgetFor() + the raw `budget` field (the HANG
+  // line) while main() counted sizeVerdict(), which reads the named lines. In
+  // the band between the regression and hang lines the two answered
+  // differently — exit 1 with a green 通过 badge.
+  //
+  // 800MB is that band, so the test runs there rather than at 900MB where both
+  // helpers happen to agree.
   const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
-  const home = homeWithDmg(900);
+  const home = homeWithDmg(800); // over 776, under 830
   t.after(() => { rmSync(hist, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); });
   sizeChain(hist);
   const f = fixture({ api: chatLog(), shell: launchLog() });
@@ -773,7 +786,58 @@ test("F6: the card and the exit code cannot disagree about ①", (t) => {
 
   assert.equal(r.status, 1, "the run that renders a red ① must exit non-zero");
   const html = readFileSync(out, "utf8");
-  assert.match(html, /超标/, "and the card says so in the same run");
+  // The ① card's own table row, isolated: the badge in it must not say 通过.
+  // The installer TABLE ROW, taken from the table rather than from the card
+  // header: `① 安装包大小` also titles the trend section, whose badge is a
+  // different element that would satisfy the wrong assertion.
+  const row = installerRow(html);
+  assert.doesNotMatch(row, /通过/, "an 800MB DMG is over the 776MB regression line, so 通过 is the bug");
+  assert.match(row, /回归预警|超标/, "and the row says which line it exceeded");
+  assert.match(row, /回归线/, "the note names the line the badge came from");
+});
+
+test("F6: the text breakdown accounts for every failure it totals", (t) => {
+  // `verdict: fail` followed by "1 row(s) over their line (启动 0, 对话 0)" was
+  // a total its own parts did not add up to: the size failure was counted but
+  // not named, so the reader went looking for a launch or chat that overran.
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  const home = homeWithDmg(900);
+  t.after(() => { rmSync(hist, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); });
+  sizeChain(hist);
+  const f = fixture({ api: chatLog(), shell: launchLog() });
+  t.after(() => cleanup(f));
+
+  const r = spawnSync(process.execPath, [
+    SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--no-html",
+  ], { encoding: "utf8", env: { ...process.env, HOME: home } });
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stdout, /安装包 1/, "the size failure must be named in the breakdown, not only counted");
+});
+
+test("F6: the pieces rows take the newest budget, not the oldest", (t) => {
+  // The chain is ascending and `budgetFor()` used to take the FIRST match — the
+  // oldest run. A chain whose budget was re-baselined then judged a piece
+  // against a table nobody uses any more.
+  //
+  // Driven through sizeRows() rather than the whole CLI because the installer
+  // row now comes from sizeVerdict(); the pieces' rows are the only consumers
+  // of budgetFor() left, so this is the lookup the fix is about.
+  const old = { component: "backend", budget: 2000, sessionKind: "size" };
+  const now = { component: "backend", budget: 1430, sessionKind: "size" };
+  const chain = [
+    { size: { rows: [old] } },
+    { size: { rows: [now] } },
+  ];
+  const rows = sizeRows({ install: { piecesMB: { backend: 1500 } } }, chain);
+  const backend = rows.find((r) => r.component === "backend");
+  assert.equal(backend.budget, 1430, "the newest row is the table of record");
+  assert.equal(backend.verdict, "hang", "1500MB is over the NEW 1430 line, under the OLD 2000 one");
+
+  // The assertion above only has force if the two rows actually differ: judged
+  // against the OLD row this DMG would be ok, which is what the bug reported.
+  const againstOld = sizeRows({ install: { piecesMB: { backend: 1500 } } }, [chain[0]]);
+  assert.equal(againstOld.find((r) => r.component === "backend").verdict, "ok",
+    "1500MB is under the old 2000 line — the two answers differ, so the case is real");
 });
 
 test("F6: a regression-sized DMG also fails, and a DMG under the line still passes", (t) => {
@@ -801,4 +865,14 @@ test("F6: a regression-sized DMG also fails, and a DMG under the line still pass
   const okData = JSON.parse(ok.stdout);
   assert.equal(okData.failures.size, 0);
   assert.equal(okData.verdict, "pass");
+
+  // And the card must agree with that pass. Asserting only the failing
+  // direction would be satisfied by a card that always renders red.
+  const okOut = join(f.root, "ok.html");
+  const rendered = spawnSync(process.execPath, [
+    SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--out", okOut,
+  ], { encoding: "utf8", env: { ...process.env, HOME: under } });
+  assert.equal(rendered.status, 0, rendered.stderr);
+  assert.match(installerRow(readFileSync(okOut, "utf8")), /通过/,
+    "700MB is under the regression line, so the card must say 通过");
 });
