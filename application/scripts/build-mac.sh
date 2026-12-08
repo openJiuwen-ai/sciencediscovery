@@ -157,10 +157,19 @@ echo "3b. patch manifest present"
 
 # 3c. jw deep file + venv python symlink targets rewritten to the RELATIVE
 # bundled hop (W10: shipped venv symlinks must not point at build paths).
+# [D3 P3-4] The venv rails are RETIRED from the payload (assemble 6b deletes
+# backend/jw/.venv and envs-template/sd-services after the freeze builds):
+# the frozen onedirs are the only Python runtime shipped, and 3d below gates
+# exactly those. A venv here means a dual-rail build (SD_JW_FREEZE=0, the
+# rollback window) — check its W10 symlink shape only when it ships.
 JW_DEEP="$OUT_DIR/backend/jw/jiuwenswarm/common/config.py"
 [ -f "$JW_DEEP" ] || die "3c: missing deep jw file: $JW_DEEP"
+VENV_CHECKS=0
 for venv in "$OUT_DIR/backend/jw/.venv" "$OUT_DIR/envs-template/sd-services"; do
-  [ -e "$venv/bin/python" ] || die "3c: missing $venv/bin/python"
+  if [ ! -e "$venv/bin/python" ]; then
+    continue   # retired rail (the P3-4 default) — 3d owns the frozen gate
+  fi
+  VENV_CHECKS=$((VENV_CHECKS + 1))
   target="$(readlink "$venv/bin/python" 2>/dev/null || true)"
   [ -n "$target" ] || die "3c: $venv/bin/python is not a symlink — venv shape changed"
   case "$target" in
@@ -168,31 +177,57 @@ for venv in "$OUT_DIR/backend/jw/.venv" "$OUT_DIR/envs-template/sd-services"; do
     *) die "3c: $venv/bin/python -> $target (not a relative bundled hop — W10 regression?)";;
   esac
 done
-echo "3c. jw deep file + venv python symlinks OK (relative bundled hops)"
+if [ "$VENV_CHECKS" -gt 0 ]; then
+  echo "3c. jw deep file + $VENV_CHECKS venv python symlinks OK (relative bundled hops)"
+else
+  echo "3c. jw deep file OK (venv rails retired — frozen onedirs are the runtime, 3d gates them)"
+fi
+
+# 3c/3d rail coverage [D3 P3-4]: every rail ships exactly ONE Python runtime —
+# a venv (pre-D3, or the SD_JW_FREEZE=0 rollback window) or a frozen onedir
+# (the P3-4 default). 3c and 3d each check the SHAPE of whichever one is
+# present, so a rail carrying NEITHER leaves both of them silent and ships a
+# payload that cannot start: the freeze never ran, or its output was lost.
+#
+# Coverage is asserted PER RAIL, not in aggregate. A half-frozen payload (jw
+# frozen, services venv deleted) is exactly as dead as a fully emptied one,
+# and a single "any venv? any manifest?" test passes it — the manifest does
+# not have to mention a rail, and 3d reads an absent key as "venv rail only"
+# without confirming that a venv exists for it.
+FROZEN_MANIFEST="$OUT_DIR/frozen-manifest.json"
+for rail in jw services; do
+  case "$rail" in
+    jw)       RAIL_VENV="$OUT_DIR/backend/jw/.venv/bin/python"
+              RAIL_FROZEN="$OUT_DIR/backend/jw/frozen/sd-jw/sd-jw/sd-jw" ;;
+    services) RAIL_VENV="$OUT_DIR/envs-template/sd-services/bin/python"
+              RAIL_FROZEN="$OUT_DIR/envs-template/frozen/sd-services/sd-services/sd-services" ;;
+  esac
+  [ -e "$RAIL_VENV" ] || [ -f "$RAIL_FROZEN" ] \
+    || die "3c/3d: rail '$rail' ships no Python runtime — venv retired ($RAIL_VENV absent) and frozen onedir not built ($RAIL_FROZEN absent)"
+done
 
 # 3d. [D3 P3-5] frozen onedir shape: when the frozen rails ship, their
 # exes must exist and the integrity manifest must cover them. The mac
 # freeze produces Mach-O sd-jw / sd-services (NOT .exe); both rails are
 # probed so a half-frozen payload (only jw built) fails LOUD here, on
-# the build machine, instead of falling back to the venv rail silently
+# the build machine, instead of silently falling back to the venv rail
 # — the frozen rail being the default spawn path is the whole point.
-FROZEN_MANIFEST="$OUT_DIR/frozen-manifest.json"
 if [ -f "$FROZEN_MANIFEST" ]; then
   for key in jw services; do
     if grep -q "\"$key\":" "$FROZEN_MANIFEST"; then
       case "$key" in
-        jw)      exe="$OUT_DIR/backend/jw/frozen/sd-jw/sd-jw" ;;
-        services) exe="$OUT_DIR/envs-template/frozen/sd-services/sd-services" ;;
+        jw)      exe="$OUT_DIR/backend/jw/frozen/sd-jw/sd-jw/sd-jw" ;;
+        services) exe="$OUT_DIR/envs-template/frozen/sd-services/sd-services/sd-services" ;;
       esac
       [ -x "$exe" ] || die "3d: frozen rail '$key' in manifest but exe missing: $exe"
       file "$exe" | grep -q "Mach-O" || die "3d: frozen '$key' exe is not Mach-O: $exe"
     else
-      echo "3d. frozen rail '$key' absent from manifest (venv rail only) — OK for dual-rail builds"
+      echo "3d. frozen rail '$key' absent from manifest (venv rail ships it — asserted above) — OK"
     fi
   done
   echo "3d. frozen onedir shape OK (manifest-covered rails carry Mach-O exes)"
 else
-  echo "3d. no frozen manifest — venv-only payload (pre-D3 or dual-rail skip); OK"
+  echo "3d. no frozen manifest — rails carry no frozen onedir (pre-D3 or dual-rail); OK"
 fi
 
 # [D3 P3-5] codesign --deep timing note (mac full-chain day, see design D3):
@@ -211,17 +246,26 @@ fi
 # --- 4. swarm-patches verify (f25 lesson: apply/verify double exit 0) --------
 step "4. swarm-patches verify (payload patch chain)"
 # Direct swarm-patches.py invocation (same as scripts/jiuwenswarm.mjs does):
-# verify <target> <tag> over the PAYLOAD's jw tree with the payload's own
-# venv python — proves the shipped tree matches the patch manifest.
+# verify <target> <tag> over the PAYLOAD's jw tree, proving the shipped tree
+# matches the patch manifest. [D3 P3-4] The venv rails are retired from the
+# payload (assemble 6b), so this runs on the BUNDLED base interpreter — the
+# same choice assemble's A2b gate made for the identical verify (swarm-patches
+# .py is pure stdlib: argparse/hashlib/json/re). A venv here means a dual-rail
+# build (SD_JW_FREEZE=0); its python is preferred then, byte-identical to the
+# pre-retirement behaviour.
 JW_VENV_PY="$OUT_DIR/backend/jw/.venv/bin/python"
+BASE_PY="$OUT_DIR/python/bin/python3"
 JW_TAG="${JIUWENSWARM_TAG:-workswarm0.2.6}"
 if [ -e "$JW_VENV_PY" ]; then
-  "$JW_VENV_PY" "$REPO_ROOT/scripts/swarm-patches.py" verify "$OUT_DIR/backend/jw" "$JW_TAG" \
-    || die "swarm-patches verify failed on the payload jw tree"
-  echo "patch chain verify OK (tag=$JW_TAG)"
+  VERIFY_PY="$JW_VENV_PY"
+elif [ -e "$BASE_PY" ]; then
+  VERIFY_PY="$BASE_PY"
 else
-  die "payload jw venv python missing at $JW_VENV_PY (assemble step should have failed first)"
+  die "no python for the patch verify: neither $JW_VENV_PY (retired rail) nor $BASE_PY (bundled base) exists"
 fi
+"$VERIFY_PY" "$REPO_ROOT/scripts/swarm-patches.py" verify "$OUT_DIR/backend/jw" "$JW_TAG" \
+  || die "swarm-patches verify failed on the payload jw tree"
+echo "patch chain verify OK (tag=$JW_TAG, python=$(basename "$VERIFY_PY"))"
 
 # --- 5. electron-builder packaging (B3-3 smoke / B4-1 sign+notarize) --------
 step "5. electron-builder --mac"
