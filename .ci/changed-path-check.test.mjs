@@ -14,7 +14,7 @@ function run(paths, enforce, extraEnv = {}, cwd = process.cwd()) {
 }
 
 test("changed-path policy accepts a mapped source and warns during the migration window", () => {
-  const mapped = run(["apps/web/src/MemoryGraphCanvas.tsx"], true);
+  const mapped = run(["apps/web/src/IdeaTreeCanvas.tsx"], true);
   assert.equal(mapped.status, 0, mapped.stderr);
   const warning = run(["apps/web/src/NewRiskyPanel.tsx"], false);
   assert.equal(warning.status, 0, warning.stderr);
