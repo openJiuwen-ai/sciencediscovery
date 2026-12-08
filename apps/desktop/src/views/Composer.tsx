@@ -32,7 +32,7 @@ import { commitsOnEnter } from "../app/ime-enter.js";
 import type { LandingCategory, LandingSeed } from "../app/landing.js";
 import { skillChoices, skillDraft, skillMark, slashQuery } from "../app/slash.js";
 import { useLoaded } from "../app/use-loaded.js";
-import { isIdeaTreeCommand } from "../idea/command.js";
+import { ideaTaskMissing, isIdeaTreeCommand } from "../idea/command.js";
 import { TEXT } from "../text.js";
 import type { EvolveDirectionInput } from "@sciencediscovery/schema";
 import { AttachmentTray } from "./AttachmentTray.js";
@@ -1230,7 +1230,16 @@ export function Composer({
   // account-session refresh is a different wait: nothing was handed to the
   // server yet, so the same draft keeps its turn and a second press must
   // not start a second send.
-  const canSend = text.trim() !== "" && !sending && jwBlocked === undefined
+  /** This draft is an Idea Tree command with no task under it — typed bare, or
+   *  seeded as a token with an empty box. Such a draft cannot start a research,
+   *  so the send is disabled and a hint asks for the task instead of letting the
+   *  press look available and do nothing (#1631). A seeded token keeps its
+   *  command apart from the sentence, so the task is the box's own text. */
+  const missingIdeaTask = command === undefined
+    ? ideaTaskMissing(text)
+    : isIdeaTreeCommand(command) && text.trim() === "";
+  const ideaTaskHint = missingIdeaTask && readOnlyReason === undefined && jwBlocked === undefined;
+  const canSend = text.trim() !== "" && !missingIdeaTask && !sending && jwBlocked === undefined
     && readOnlyReason === undefined && selected !== undefined;
   /** Why the send button cannot be pressed, in the order the reader can act on
    *  it: a read-only session first, then a connection that is not ready, then a
@@ -1483,6 +1492,7 @@ export function Composer({
           </button>
         </span>}
         <textarea
+          aria-describedby={ideaTaskHint ? "composer-idea-task-hint" : undefined}
           disabled={sending || jwBlocked !== undefined || readOnlyReason !== undefined}
           id="composer-textarea"
           onChange={(event) => setText(event.target.value)}
@@ -1552,6 +1562,15 @@ export function Composer({
           value={text}
         />
       </div>
+      {/* Why the send is disabled: a bare Idea Tree command cannot start a
+          research, and the disabled button alone would say nothing. A line of
+          its own rather than a toast, because it has to stay while the draft
+          does (#1631). */}
+      {ideaTaskHint ? (
+        <p className="composer-hint" id="composer-idea-task-hint" role="status">
+          {TEXT.composer.ideaTreeTaskMissing}
+        </p>
+      ) : null}
       <div className="composer-footer">
         <button
           aria-label={TEXT.composer.uploadFile}
