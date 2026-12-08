@@ -393,6 +393,7 @@
 }
 
 .trajectory-tabs {
+  flex-wrap: wrap;
   display: flex;
   gap: 4px;
   padding: 8px 14px 0;

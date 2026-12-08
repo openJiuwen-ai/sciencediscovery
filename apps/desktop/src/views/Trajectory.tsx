@@ -237,6 +237,15 @@ function toolArgs(detail: TrajectoryDetail | undefined): unknown {
   return call.args ?? call.arguments ?? value.arguments;
 }
 
+/** The tool a row names: the record's own name, else its label without a turn suffix. */
+function toolName(row: LedgerRow, detail: TrajectoryDetail | undefined): string {
+  const value = recordOf(detail?.value);
+  const call = recordOf(value.call ?? value.trace ?? value.step);
+  const recorded = call.name ?? call.tool;
+  if (typeof recorded === "string" && recorded !== "") return recorded;
+  return row.text.replace(/ · turn \d+$/u, "");
+}
+
 /** A tool result's recorded output. */
 function toolResult(detail: TrajectoryDetail | undefined): string {
   const value = recordOf(detail?.value);
@@ -876,14 +885,18 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
     }
     if (tab === "result") {
       const source = selected.kind === "tool-result" ? detail : resultDetail ?? detail;
-      if (resultLoading && source === undefined) return notice(labels.loading);
-      if (resultError !== undefined) return notice(`${TEXT.trajectoryView.errors.detail}：${resultError}`);
       const text = toolResult(source);
-      return text === "" ? notice(labels.noResult) : <pre className="trajectory-raw">{text}</pre>;
+      if (text !== "") return <pre className="trajectory-raw">{text}</pre>;
+      // The call's own record is already here while its completion is still
+      // being read; say so instead of claiming nothing was recorded.
+      if (detailLoading || resultLoading) return notice(labels.loading);
+      if (resultError !== undefined) return notice(`${TEXT.trajectoryView.errors.detail}：${resultError}`);
+      if (selected.resultPreview !== undefined) return <pre className="trajectory-raw">{selected.resultPreview}</pre>;
+      return notice(labels.noResult);
     }
     if (tab === "schema") {
       if (loadingDetail) return notice(labels.loading);
-      const name = selected.text;
+      const name = toolName(selected, detail);
       const definition = toolDefinition(detail, name) ?? toolDefinition(resultDetail, name);
       return definition === undefined ? notice(labels.noSchema) : <pre className="trajectory-raw">{pretty(definition)}</pre>;
     }

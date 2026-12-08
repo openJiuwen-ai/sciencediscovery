@@ -321,3 +321,19 @@ describe("trajectory updates", () => {
     assert.ok(rows.indexOf(update!) < rows.indexOf(rows.find((row) => row.kind === "request")!));
   });
 });
+
+describe("trajectory request replies", () => {
+  it("gives each request in one turn its own reply usage and end time", () => {
+    const ledger = buildLedger(index([
+      entry("e1", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 1, timestamp: at(1), usage: { input: 100, output: 10 } }),
+      entry("e2", { kind: "output", eventType: "model.completed", contextId: "context:two", turn: 1, timestamp: at(5), usage: { input: 900, output: 90 } }),
+    ]), { requests: [request("context:one", 1), request("context:two", 1)] });
+    const rows = ledger.turns[0]!.rows.filter((row) => row.kind === "request");
+    const one = rows.find((row) => row.requestId === "context:one");
+    const two = rows.find((row) => row.requestId === "context:two");
+    assert.deepEqual(one?.usage, { input: 100, output: 10 });
+    assert.equal(one?.endTime, at(1));
+    assert.deepEqual(two?.usage, { input: 900, output: 90 });
+    assert.equal(two?.endTime, at(5), "the second request keeps its own reply, not the turn's first");
+  });
+});
