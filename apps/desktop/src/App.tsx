@@ -1028,6 +1028,11 @@ export function App({ initialToken }: Props) {
       // Session-only credential; the app still works until the tab closes.
     }
     setRejected(false);
+    // A token pasted from the callback-failure page ends that callback. Without
+    // this, the settling branch keeps rendering the sign-in page after boot is
+    // ready, and the token form disappears because `requiresLocalToken` is now
+    // false — a page with no spinner and no way forward until a reload.
+    setSettlingAuth(false);
     setToken(next);
     actions.retryBoot();
   };
@@ -1363,7 +1368,15 @@ export function App({ initialToken }: Props) {
   if (settlingAuth && !accountSession && !returnToAccount.current) {
     return (
       <>
-        <LoginPage onAuthenticated={(session, localToken) => void authenticate(session, localToken)} />
+        <LoginPage
+          onAuthenticated={(session, localToken) => void authenticate(session, localToken)}
+          // The browser-served Linux build has no shell bridge: a callback that
+          // fails lands on a fresh page load, and this is the page it lands on.
+          // Keep the documented token path reachable from it.
+          offerLocalToken={requiresLocalToken(token)}
+          onLocalToken={acceptToken}
+          tokenRejected={rejected}
+        />
         <Toasts onDismiss={actions.dismissToast} toasts={state.toasts} />
       </>
     );
@@ -1376,7 +1389,10 @@ export function App({ initialToken }: Props) {
     return (
       <>
         <LoginPage
+          offerLocalToken
           onAuthenticated={(session, localToken) => void authenticate(session, localToken)}
+          onLocalToken={acceptToken}
+          tokenRejected={rejected}
         />
         <Toasts onDismiss={actions.dismissToast} toasts={state.toasts} />
       </>

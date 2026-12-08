@@ -226,6 +226,20 @@ describe("serve topology", () => {
     assert.equal(api?.env.SCIENCE_AGENT_AUTH_TOKEN, "generated-access-token");
   });
 
+  test("points the API at the public account service unless the operator disables it", () => {
+    const [, api] = planServices(contextFor());
+    assert.equal(api?.env.SCIENCE_AGENT_ACCOUNTS_URL, "https://sciencediscovery.openjiuwen.com/accounts");
+
+    const [, configured] = planServices(contextFor({
+      baseEnv: { SCIENCE_AGENT_ACCOUNTS_URL: "https://accounts.example.test/accounts" },
+    }));
+    assert.equal(configured?.env.SCIENCE_AGENT_ACCOUNTS_URL, "https://accounts.example.test/accounts");
+
+    // The documented opt-out: an explicit empty value disables sign-in.
+    const [, disabled] = planServices(contextFor({ baseEnv: { SCIENCE_AGENT_ACCOUNTS_URL: "" } }));
+    assert.equal(disabled?.env.SCIENCE_AGENT_ACCOUNTS_URL, "");
+  });
+
   test("passes an operator-configured token through unchanged", () => {
     const [, api] = planServices(contextFor({
       credentials: { authToken: { source: "environment", token: "chosen-access" } },

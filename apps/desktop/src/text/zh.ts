@@ -211,6 +211,11 @@ export const ZH = {
     subtitle: "使用华为账号登录成功后即可获得积分，并通过积分免费使用模型。点击下方登录按钮，将在系统默认浏览器中打开华为账号页面完成登录（本应用不会读取或保存华为账号的手机号）",
     huaweiButton: "使用华为账号登录",
     skipToModel: "暂不登录，配置自定义模型",
+    localTokenLink: "使用本地访问令牌",
+    localTokenTitle: "连接本地服务",
+    localTokenBody:
+      "本机还没有访问凭据。在运行 ScienceDiscovery 的机器上读取数据目录下 secrets/auth-token 的内容（默认 .sciencediscovery-data/secrets/auth-token），粘贴到下方；如果设置了 SCIENCE_AGENT_AUTH_TOKEN，则使用该配置值。",
+    localTokenRejected: "本地服务拒绝了这份凭据。请从运行机器上的 secrets/auth-token 重新复制后再试。",
     entering: "正在进入工作台…",
     redirecting: "正在等待华为账号…",
     verifying: "正在确认登录状态…",

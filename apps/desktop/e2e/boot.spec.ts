@@ -139,12 +139,15 @@ test.describe("when boot cannot finish", () => {
     await expect(page.locator(".app-shell")).toHaveCount(0);
   });
 
-  test("a refused credential is forgotten and the sign-in page returns", async ({ page }) => {
+  test("a refused credential is forgotten and the token form says why", async ({ page }) => {
     await installMockApi(page, { modelsStatus: 401 });
 
     await page.goto("/");
 
-    await expect(page.getByRole("heading", { name: "账号登录" })).toBeVisible();
+    // The page the reader lands on is the one the refusal came from: the local
+    // token form, with the refusal shown in place rather than behind a link.
+    await expect(page.getByRole("heading", { name: "连接本地服务" })).toBeVisible();
+    await expect(page.locator(".login-token-rejected")).toHaveText(/本地服务拒绝了这份凭据/);
     // The rejected token must not be retried on the next reload.
     await expect
       .poll(() => page.evaluate((key) => localStorage.getItem(key), TOKEN_STORAGE_KEY))

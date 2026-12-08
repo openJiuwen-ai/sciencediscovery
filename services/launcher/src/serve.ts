@@ -115,6 +115,11 @@ const FORWARDED_RUNNER_SETTINGS = [
   "SCIENCE_AGENT_SCIENTIFIC_CHANNELS",
 ] as const;
 
+/** The account service the packaged API verifies sign-in tokens with when the
+ *  operator did not name one. The Electron shell and Docker default to the same
+ *  URL; an explicitly empty value keeps sign-in disabled. */
+const DEFAULT_ACCOUNTS_URL = "https://sciencediscovery.openjiuwen.com/accounts";
+
 function forwarded(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const result: NodeJS.ProcessEnv = {};
   for (const name of FORWARDED_RUNNER_SETTINGS) {
@@ -190,6 +195,11 @@ export function planServices(context: ServicePlanContext): ServiceDefinition[] {
     ...baseEnv,
     SCIENCE_AGENT_AUTH_TOKEN: credentials.authToken.token,
     SCIENCE_AGENT_DATA_DIR: settings.dataDir,
+    // The Linux binary is the one launch path that does not go through the
+    // Electron shell, which injects this default itself. Without it the
+    // loopback bootstrap route cannot verify an account token and sign-in ends
+    // in 503. An explicit empty value still means "sign-in disabled".
+    SCIENCE_AGENT_ACCOUNTS_URL: (baseEnv.SCIENCE_AGENT_ACCOUNTS_URL ?? DEFAULT_ACCOUNTS_URL).trim(),
     // Name the interpreter explicitly instead of leaving the API to search:
     // `resolveMcpPython()` probes repository-shaped paths relative to the
     // process cwd, which here is inside the payload cache. A format-version-1
