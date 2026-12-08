@@ -116,8 +116,31 @@ function runVersion(): ScientificArtifactVersion {
   };
 }
 
+/** A second, not-open Session with one upload of its own. */
+function secondUploadArtifact(): ScientificArtifact {
+  return {
+    ...uploadArtifact(),
+    createdInSessionId: "b",
+    createdInSessionTitle: "Second",
+    id: "upload-b",
+    logicalName: "guess.csv",
+    name: "guess.csv",
+    sessionId: "b",
+  };
+}
+
+function secondUploadVersion(): ScientificArtifactVersion {
+  return {
+    ...uploadVersion(1),
+    artifactId: "upload-b",
+    id: "upload-b-v1",
+    sessionId: "b",
+    sourcePath: "guess.csv",
+  };
+}
+
 interface Backend {
-  /** What `artifact-outputs` answered: only the version with a turn id. */
+  /** What Session a's `artifact-outputs` answered: only the turn version. */
   artifactOutputs: SessionArtifactOutput[];
   calls: Array<{ method?: string | undefined; path: string }>;
   client: ApiClient;
@@ -125,22 +148,27 @@ interface Backend {
   faults: { failArtifacts: boolean; failVersionsFor: Set<string>; emptyVersionsFor: Set<string> };
 }
 
-function backend(options: { attributed?: boolean; failUploadVersions?: boolean } = {}): Backend {
+function backend(
+  options: { attributed?: boolean; failUploadVersions?: boolean; secondSession?: boolean } = {},
+): Backend {
   const calls: Backend["calls"] = [];
-  const artifacts = [uploadArtifact(), runArtifact()];
-  const versions = new Map([
+  const artifactsBySession: Record<string, ScientificArtifact[]> = {
+    a: [uploadArtifact(), runArtifact()],
+  };
+  const versions = new Map<string, ScientificArtifactVersion[]>([
     ["upload-1", [uploadVersion(1), uploadVersion(2)]],
     ["report-1", [runVersion()]],
   ]);
+  const outputsBySession: Record<string, SessionArtifactOutput[]> = {
+    a: options.attributed === false ? [] : [{ artifact: runArtifact(), version: runVersion() }],
+    b: [],
+  };
   const faults: Backend["faults"] = {
     emptyVersionsFor: new Set<string>(),
     failArtifacts: false,
     failVersionsFor: new Set<string>(),
   };
   if (options.failUploadVersions === true) faults.failVersionsFor.add("upload-1");
-  const artifactOutputs = options.attributed === false
-    ? []
-    : [{ artifact: runArtifact(), version: runVersion() }];
   const session = {
     archivedAt: undefined,
     createdAt: CREATED_AT,
@@ -151,6 +179,12 @@ function backend(options: { attributed?: boolean; failUploadVersions?: boolean }
     title: "Uploads",
     updatedAt: CREATED_AT,
   };
+  const second = { ...session, id: "b", title: "Second" };
+  const sessions = options.secondSession === true ? [session, second] : [session];
+  if (options.secondSession === true) {
+    artifactsBySession.b = [secondUploadArtifact()];
+    versions.set("upload-b", [secondUploadVersion()]);
+  }
   const client = {
     token: "",
     fetchStream: async (path: string) => {
@@ -165,7 +199,8 @@ function backend(options: { attributed?: boolean; failUploadVersions?: boolean }
     request: async (path: string, init?: RequestInit) => {
       calls.push({ method: init?.method, path });
       const url = new URL(path, "http://test.invalid");
-      if (url.pathname.endsWith("/artifact-outputs")) return artifactOutputs;
+      const sessionId = url.pathname.split("/")[3] ?? "";
+      if (url.pathname.endsWith("/artifact-outputs")) return outputsBySession[sessionId] ?? [];
       if (url.pathname.endsWith("/artifact-reviews")) return [];
       if (url.pathname.endsWith("/reviewer-audit-tasks")) return [];
       if (url.pathname.endsWith("/reviewer-specialist/settings")) return { enabled: false };
@@ -177,21 +212,21 @@ function backend(options: { attributed?: boolean; failUploadVersions?: boolean }
       }
       if (url.pathname.endsWith("/artifacts")) {
         if (faults.failArtifacts) throw new Error("directory unavailable");
-        return artifacts;
+        return artifactsBySession[sessionId] ?? [];
       }
-      if (/^\/api\/sessions\/[^/]+$/.test(url.pathname)) return session;
+      if (/^\/api\/sessions\/[^/]+$/.test(url.pathname)) return sessionId === "b" ? second : session;
       if (url.pathname.endsWith("/runs")) return [];
       if (url.pathname === "/api/models") return [];
       if (url.pathname === "/api/providers") return { presets: [], providers: [] };
       if (url.pathname.endsWith("/settings")) return { effective: {}, overrides: {} };
       if (url.pathname === "/api/inbox") return { id: "inbox", name: "Inbox" };
-      if (url.pathname === "/api/projects/p/sessions") return [session];
+      if (url.pathname === "/api/projects/p/sessions") return sessions;
       if (url.pathname.startsWith("/api/projects/") && url.pathname.endsWith("/sessions")) return [];
       if (url.pathname === "/api/projects") return [{ id: "p", name: "P" }];
       return [];
     },
   } as unknown as ApiClient;
-  return { artifactOutputs, calls, client, faults };
+  return { artifactOutputs: outputsBySession.a!, calls, client, faults };
 }
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -397,5 +432,50 @@ test("the dialog still opens a turn output when the directory read fails", async
     assert.ok(!markup.includes(TEXT.memory.openArtifactFailed), "the directory failure is tolerated, not shown");
   } finally {
     await dialog.close();
+  }
+});
+
+test("a partial first read of a not-open Session is retried by the next listing", async () => {
+  // F2 on dceb0b5c5: a background Session is read once, and a fulfilled-but-
+  // partial first read was cached as its complete list, so the cache guard
+  // never retried it — that Session's upload stayed out of the global 产物
+  // list until the user opened it. Only a complete read may settle the cache.
+  const api = backend({ secondSession: true });
+  api.faults.failVersionsFor.add("upload-b");
+  const view = await mountWorkspace(api.client);
+  try {
+    await act(async () => { await view.handle.actions.refreshSessions(); });
+    await flush();
+
+    assert.ok(api.calls.some((call) => call.path === "/api/sessions/b/artifacts"),
+      "the sidebar listing read Session b, which is not open");
+    assert.deepEqual(view.handle.state.outputs.filter((output) => output.artifact.id === "upload-b"), [],
+      "the failed versions read has nothing to show for b on this pass");
+
+    // The transient failure clears; the next listing has to read b again
+    // instead of trusting the partial cache.
+    api.faults.failVersionsFor.delete("upload-b");
+    api.calls.length = 0;
+    await act(async () => { await view.handle.actions.refreshSessions(); });
+    await flush();
+
+    assert.ok(api.calls.some((call) => call.path === "/api/sessions/b/artifacts"),
+      "the next listing retried the incomplete Session");
+    assert.deepEqual(
+      view.handle.state.outputs
+        .filter((output) => output.artifact.id === "upload-b")
+        .map((output) => output.version.id),
+      ["upload-b-v1"],
+      "the retried read publishes b's upload into the global 产物 list",
+    );
+
+    // A complete read settles it: further listings do not read b again.
+    api.calls.length = 0;
+    await act(async () => { await view.handle.actions.refreshSessions(); });
+    await flush();
+    assert.equal(api.calls.some((call) => call.path === "/api/sessions/b/artifacts"), false,
+      "a complete list is not re-read by every listing");
+  } finally {
+    await view.close();
   }
 });
