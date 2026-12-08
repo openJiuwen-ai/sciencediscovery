@@ -310,13 +310,14 @@ changes the command and requires matching direct-execution consent.
 
 Always Allow authorizes host execution like any other action, and switching to it
 settles a host request that is already waiting. Allow matching keeps a
-Session-scoped grant on the command's class: for a tool whose second token is a
-documented subcommand, the program and its subcommand, so `gh issue edit …` and
-`gh issue close …` share `gh issue`; every other line is its own class, so
-`rm -rf build` does not cover `rm -rf build /etc`, and a flagged line such as
-`git push --force …` does not ride on `git push …`. A line that chains commands,
-redirects, substitutes or quotes, or runs under a wrapper (`sudo`, `env`,
-`sh -c`), is matched only as itself. The grant is bound to the Runner, target,
+Session-scoped grant on the command's class: the program plus the subcommands
+its CLI declares — `gh issue edit …` shares `gh issue edit`, `git commit …`
+shares `git commit`, while `gh issue close …` is its own class. A program with
+no declared subcommand is matched by its exact line, so `rm -rf build` does not
+cover `rm -rf build /etc`. A flag before the subcommand is complete
+(`gh --repo x issue edit …`), a line that chains commands, redirects,
+substitutes or quotes, or runs under a wrapper (`sudo`, `env`, `sh -c`), is
+matched only as itself. The grant is bound to the Runner, target,
 account, workspace and cwd the command was approved on — the same words on
 another Builder or workspace ask again — and covers later runs and child Agents
 of that Session until it is revoked through the existing permission controls,
