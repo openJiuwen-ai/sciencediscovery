@@ -115,6 +115,7 @@ test("a mark is one line with phase=mark, never an enter/done half", () => {
     const logged = lines(dir);
     assert.equal(logged.length, 1, "a mark writes exactly one line");
     const [line] = logged;
+    assert.ok(line, "the mark left no sd-perf line in api.log");
     assert.match(line, /event=sd-perf/);
     assert.match(line, /component=first-chat-run-end/);
     assert.match(line, /phase=mark/, "a mark never wears enter or done");
