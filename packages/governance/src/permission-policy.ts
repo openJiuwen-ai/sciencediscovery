@@ -70,27 +70,50 @@ const WRAPPER_PROGRAMS = new Set([
 const COMPOUND_LINE = /[;&|<>`$()'"\n]/;
 
 /**
+ * How many tokens after the program name its subcommand path is: `gh issue
+ * edit` is `gh` plus two, `git commit` is `git` plus one. A program that does
+ * not declare one here is not generalized: only its exact line may match it.
+ */
+const SUBCOMMAND_DEPTH: Record<string, number> = {
+  cargo: 1,
+  docker: 1,
+  gh: 2,
+  git: 1,
+  kubectl: 2,
+  npm: 1,
+  pnpm: 1,
+  uv: 1,
+};
+
+/**
  * The class a host command belongs to, for an "allow similar" consent.
  *
  * A direct-host consent used to be keyed on the exact command string, so the
  * answer could not even re-match itself in a later run and the button promised
- * something it could not do (#2136). One shape is worth generalizing: a tool
- * whose second token is a documented subcommand, where the subcommand names the
- * operation — `gh issue edit 1` and `gh issue close 2` share `gh issue`.
+ * something it could not do (#2136). A grant now names a declared operation of
+ * the tool: `gh issue edit 1` and `gh issue edit 2` share `gh issue edit`,
+ * `git commit -m x` and `git commit --amend` share `git commit`, while
+ * `gh issue close 2` is its own class.
  *
- * Every other line is its own class. For a single-purpose command an operand
- * decides the target (`rm -rf build` must not cover `rm -rf build /etc`, nor
- * `chmod 777 notes.txt` cover `chmod 777 /etc/shadow`), and a flag changes what
- * the same verb does (`git push --force` must not ride on `git push`). Lines
- * that chain, redirect, substitute or quote are one line of several commands,
- * and wrapped lines (`sudo …`, `env …`, `sh -c …`) hide the program that runs,
- * so those are kept whole as well.
+ * The depth is the tool's own, not "the first two words": `gh` and `kubectl`
+ * declare two tokens (`issue edit`, `get pods`), the other listed programs one.
+ * A flag before that depth is complete hides which operation the line is
+ * (`gh --repo x issue edit 1`), so the line stays whole; flags after it and the
+ * operands behind it never enter the key.
  *
- * A class therefore covers exactly what its name says: the operation, or the
- * line. It still reaches later runs and child Agents of the same Session, which
- * is what makes the answer worth more than 「仅允许一次」; it is revoked through
- * the same grant table as every other matcher, so it keeps the same scope,
- * revocation and "clear everything" path.
+ * A program without a declared subcommand is not generalized at all: `rm`,
+ * `chmod`, `dd` and `curl` are matched by their exact line, because their first
+ * operand decides the target (`rm -rf build` must not cover `rm -rf build
+ * /etc`, nor `chmod 777 notes.txt` cover `chmod 777 /etc/shadow`). Lines that
+ * chain, redirect, substitute or quote are one line of several commands, and
+ * wrapped lines (`sudo …`, `env …`, `sh -c …`) hide the program that runs, so
+ * those are kept whole as well.
+ *
+ * A class therefore covers exactly what its name says: the declared operation,
+ * or the line. It still reaches later runs and child Agents of the same
+ * Session, which is what makes the answer worth more than 「仅允许一次」; it is
+ * revoked through the same grant table as every other matcher, so it keeps the
+ * same scope, revocation and "clear everything" path.
  *
  * The class is never the whole grant key: the host the command runs on decides
  * what it can touch, so the key carries a digest of the Runner, target, account,
@@ -119,24 +142,22 @@ export function directCommandClass(command: string, scope?: DirectHostScope): st
   const tokens = line ? line.split(" ") : [];
   const program = tokens[0] ?? "";
   const name = program.split(/[\\/]/).pop() ?? "";
+  const depth = SUBCOMMAND_DEPTH[name] ?? 0;
   const base = ((): string => {
     if (!program || program.includes("=")) return exact;
     if (COMPOUND_LINE.test(line) || WRAPPER_PROGRAMS.has(name)) return exact;
-    // The subcommand path: the two leading words, stopping at the first flag.
-    // `gh issue edit 1` and `gh issue edit 2` share `gh issue edit`, while
-    // `gh issue close 2` is its own class. `git commit -m x` and
-    // `git commit --amend` stop at the flag and share `git commit`.
+    // A program without a declared subcommand only matches its own line.
+    if (depth === 0) return exact;
     const words: string[] = [];
     for (const token of tokens.slice(1)) {
-      if (token.startsWith("-")) break;
+      // A flag before the subcommand is complete hides the operation
+      // (`gh --repo x issue edit 1`), so the line stays whole.
+      if (token.startsWith("-")) return exact;
       words.push(token);
-      if (words.length === 2) break;
+      if (words.length === depth) return `direct-class:${program} ${words.join(" ")}`;
     }
-    if (words.length === 2) return `direct-class:${program} ${words[0]} ${words[1]}`;
-    if (words.length === 1) return `direct-class:${program} ${words[0]}`;
-    // No subcommand: the program and the first operand it is given.
-    const operand = tokens.slice(1).find((token) => !token.startsWith("-"));
-    return operand === undefined ? exact : `direct-class:${program} ${operand}`;
+    // Fewer tokens than the program declares: no complete subcommand is named.
+    return exact;
   })();
   return scope ? `${base}@${directHostScopeKey(scope)}` : base;
 }

@@ -6365,10 +6365,12 @@ test("Always Allow covers host commands, and a matching grant covers the command
   assert.match(decision.grant?.resource ?? "", /^direct-class:gh issue edit@[0-9a-f]{16}$/,
     "the grant covers the command class on the host it was made for, not the exact string #2136 rejected");
 
-  // The same subcommand runs without a second card; a sibling subcommand, a
-  // different program, or the same words on another Runner or workspace asks.
+  // The same subcommand runs without a second card, and a flag after it does
+  // not cancel the class; a sibling subcommand, another program, or the same
+  // words on another Runner or workspace asks.
   assert.equal((await ask("gh issue edit 2", "direct:edit-2")).allowed, true);
-  const sibling = await ask("gh issue close 99", "direct:close");
+  assert.equal((await ask("gh issue edit 3 --title y", "direct:edit-flag")).allowed, true);
+  const sibling = await ask("gh issue close 1", "direct:close");
   assert.equal(sibling.allowed, false, "gh issue close is its own class, not gh issue edit");
   if (sibling.allowed) throw new Error("Expected consent");
   const moved = await ask("gh issue edit 2136", "direct:moved", {
@@ -6376,32 +6378,38 @@ test("Always Allow covers host commands, and a matching grant covers the command
   });
   assert.equal(moved.allowed, false, "a class grant does not travel to another host");
   if (moved.allowed) throw new Error("Expected consent");
+
+  // A program with no declared subcommand is matched by its exact line: a
+  // grant for `rm -rf build` does not answer `rm -rf build /etc`.
   const other = await ask("rm -rf build", "direct:rm");
   assert.equal(other.allowed, false);
   if (other.allowed) throw new Error("Expected consent");
-
-  // The class keeps the operands that decide the target, and an appended
-  // command never inherits it: both of these still ask.
+  const rmDecision = await store.decidePermissionRequest(other.request.id, "allow_matching");
+  assert.match(rmDecision.grant?.resource ?? "", /^direct-class:rm -rf build@[0-9a-f]{16}$/,
+    "an undeclared program keeps the whole line as its class");
+  assert.equal((await ask("rm -rf build", "direct:rm-same")).allowed, true);
   const wider = await ask("rm -rf build /etc", "direct:rm-wider");
-  assert.equal(wider.allowed, false);
+  assert.equal(wider.allowed, false, "an appended operand is another exact line");
+  if (wider.allowed) throw new Error("Expected consent");
+
+  // A chained line never inherits the class of its first command.
   const chained = await ask("gh issue edit 1; rm -rf /", "direct:chained");
   assert.equal(chained.allowed, false);
-  if (wider.allowed || chained.allowed) throw new Error("Expected consent");
+  if (chained.allowed) throw new Error("Expected consent");
 
   // Revoking the grant puts the class back behind a card.
   await store.revokePermissionGrant(decision.grant!.id);
-  const revoked = await ask("gh issue view 7", "direct:view");
+  const revoked = await ask("gh issue edit 3", "direct:revoked");
   assert.equal(revoked.allowed, false);
   if (revoked.allowed) throw new Error("Expected consent");
 
-  // Switching to Always Allow settles every pending host command — the revoked
-  // one and the different-class one — and the next host command is authorized
-  // by the mode itself: no card, no exception.
+  // Switching to Always Allow settles every still-pending host command — the
+  // revoked one and the different-class ones — and the next host command is
+  // authorized by the mode itself: no card, no exception.
   const settled = await store.setApprovalMode(session.id, "always_allow");
-  if (other.allowed) throw new Error("Expected consent");
   assert.deepEqual(
     settled.resolvedPendingRequests.map((request) => request.id).sort(),
-    [other.request.id, revoked.request.id, sibling.request.id, wider.request.id, chained.request.id, moved.request.id].sort(),
+    [revoked.request.id, sibling.request.id, wider.request.id, chained.request.id, moved.request.id].sort(),
   );
   const always = await ask("curl https://example.org", "direct:curl");
   assert.equal(always.allowed, true);

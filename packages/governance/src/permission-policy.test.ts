@@ -71,24 +71,39 @@ test("cleanLabel supplies a fallback and bounds oversized reasons", () => {
   assert.equal(cleanLabel("x".repeat(200), "fallback").length, 120);
 });
 
-test("a host command's class is the program and its subcommand (#2136)", () => {
-  // The subcommand names the operation; its operands do not.
+test("a host command's class is the program and its declared subcommands (#2136)", () => {
+  // gh declares two tokens: the command group and the verb. The operand after
+  // them does not enter the key; the sibling verb is a different class.
   assert.equal(directCommandClass("gh issue edit 2136"), "direct-class:gh issue edit");
   assert.equal(directCommandClass("gh issue edit 999"), "direct-class:gh issue edit");
+  assert.equal(directCommandClass("gh issue edit 1 --title x"), "direct-class:gh issue edit",
+    "a flag after the subcommand is complete does not cancel the class");
+  assert.equal(directCommandClass("gh issue close 99"), "direct-class:gh issue close");
   assert.notEqual(directCommandClass("gh issue close 99"), directCommandClass("gh issue edit 2136"),
     "a sibling subcommand is a different class and asks on its own");
   assert.notEqual(directCommandClass("gh issue view 1"), directCommandClass("gh pr view 1"));
-  // A flag ends the subcommand path; flags themselves are not part of the key.
+  assert.equal(directCommandClass("gh --repo x issue edit 1"), "direct-class:gh --repo x issue edit 1",
+    "a flag before the subcommand is complete keeps the line whole");
+  // git declares one token, so the verb is the class and its operands and
+  // flags stay out; a flag before the verb keeps the line whole.
   assert.equal(directCommandClass("git commit -m x"), "direct-class:git commit");
   assert.equal(directCommandClass("git commit --amend"), "direct-class:git commit");
-  // No subcommand: the program and its first operand, and later operands are
-  // not part of the key.
-  assert.equal(directCommandClass("rm -rf build"), "direct-class:rm build");
-  assert.equal(directCommandClass("rm -rf build /etc"), "direct-class:rm build");
+  assert.equal(directCommandClass("git push origin feat"), "direct-class:git push");
+  assert.equal(directCommandClass("git -C repo commit -m x"), "direct-class:git -C repo commit -m x");
+  // docker and kubectl use their own declared depth.
+  assert.equal(directCommandClass("docker run ubuntu"), "direct-class:docker run");
+  assert.equal(directCommandClass("docker run alpine"), "direct-class:docker run");
+  assert.equal(directCommandClass("kubectl get pods"), "direct-class:kubectl get pods");
+  assert.equal(directCommandClass("kubectl get pods -n prod"), "direct-class:kubectl get pods");
+  assert.equal(directCommandClass("kubectl delete pods api-0"), "direct-class:kubectl delete pods");
+  // A program with no declared subcommand is not generalized at all.
+  assert.equal(directCommandClass("rm -rf build"), "direct-class:rm -rf build");
+  assert.notEqual(directCommandClass("rm -rf build /etc"), directCommandClass("rm -rf build"));
   assert.notEqual(directCommandClass("chmod 777 /etc/shadow"), directCommandClass("chmod 777 notes.txt"));
   assert.notEqual(directCommandClass("dd if=/dev/zero of=/dev/sda"), directCommandClass("dd if=/dev/zero of=/dev/sdb"));
+  assert.equal(directCommandClass("curl https://example.org"), "direct-class:curl https://example.org");
   // Whitespace is not identity: the same line in a later run is the same class.
-  assert.equal(directCommandClass("  rm   -rf  build "), directCommandClass("rm -rf build"));
+  assert.equal(directCommandClass("  gh   issue   edit 1  "), "direct-class:gh issue edit");
 });
 
 test("a host command's class carries the host it runs on (#2136)", () => {
