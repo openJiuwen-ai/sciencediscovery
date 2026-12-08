@@ -105,6 +105,39 @@ test("Hyperbot reads the mounted skill revision and its referenced document thro
   }
 });
 
+test("Hyperbot runs a deferred tool only after a model request offered it", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-model-visible-"));
+  const visible = new Set<string>();
+  const unused = async () => { throw new Error("this test only reads a skill"); };
+  try {
+    const tools = await prepareHyperbotTools({
+      config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
+      enabledConnectorIds: [], sessionId: "visible", workspaceRoot: dataDir,
+      executeShell: unused, executePython: unused,
+      skills: [{
+        id: "labels", version: "1", revision: 1, description: "Convert labels", content: "Use the label format.",
+        hash: "a".repeat(64), resources: [], readResource: () => { throw new Error("no resources"); },
+      }],
+    }, new AbortController().signal, () => {}, undefined, undefined, (name) => visible.has(name));
+    try {
+      assert.ok(tools.catalog.some(tool => tool.name === "read_skill" && tool.discover === true));
+      assert.ok(tools.catalog.some(tool => tool.name === "list_files" && tool.discover === undefined));
+      const eager = await tools.execute({ callId: "e1", modelToolCallId: "e1", name: "list_files", parameters: {} });
+      assert.equal(eager.ok, true);
+      const blocked = await tools.execute({ callId: "b1", modelToolCallId: "b1", name: "read_skill", parameters: { skillId: "labels" } });
+      assert.equal(blocked.ok, false);
+      assert.match(blocked.content, /tool_search/);
+      visible.add("read_skill");
+      const allowed = await tools.execute({ callId: "a1", modelToolCallId: "a1", name: "read_skill", parameters: { skillId: "labels" } });
+      assert.equal(allowed.ok, true);
+    } finally {
+      await tools.dispose();
+    }
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("projects native tool activity into ScienceDiscovery across stream rotation", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-agent-test-"));
   const cursors: string[] = [];

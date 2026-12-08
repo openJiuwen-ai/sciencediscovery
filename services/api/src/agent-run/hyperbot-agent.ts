@@ -240,6 +240,8 @@ class HyperbotAgent implements NativeAgentHandle {
   private submitted?: { externalId: string; attempt?: number };
   private readonly claimant = randomUUID();
   private readonly receipts = new Map<string, { ok: boolean; content: string }>();
+  /** Every tool name a model request offered this run (gateway mode only). */
+  private readonly modelVisibleTools = new Set<string>();
 
   constructor(private readonly config: HyperbotAgentConfig, private readonly options: NativeAgentOptions) {
     // Main runs omit maxModelTurns; do not invent a 128 default. Honor an
@@ -299,6 +301,8 @@ class HyperbotAgent implements NativeAgentHandle {
       : undefined;
     const tools = this.config.toolCatalog ? await prepareHyperbotTools(
       this.options, signal, (event) => this.emit(event), this.trajectory, nativeWebTools,
+      // Only the gateway sees each model request. A fixed route trusts Hyperbot's own rail.
+      this.config.mode === "gateway" ? (name: string) => this.modelVisibleTools.has(name) : undefined,
     ) : undefined;
     try { return await this.executeRun(text, identities, tools); }
     finally {
@@ -420,6 +424,8 @@ class HyperbotAgent implements NativeAgentHandle {
             onUsage: (usage) => this.emit(usage ? { type: "model_usage", usage, usageReported: true } : { type: "model_usage", usageReported: false }),
           }, {
             request: async (request) => {
+              // Remember what the model was offered: a deferred tool may run only after that.
+              for (const tool of request.tools) this.modelVisibleTools.add(tool.name);
               for (const message of request.history) {
                 if (message.role !== "tool" || typeof message.tool_call_id !== "string" || typeof message.content !== "string") continue;
                 const call = nativeCalls.get(message.tool_call_id);

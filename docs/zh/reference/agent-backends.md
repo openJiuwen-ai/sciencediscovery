@@ -114,6 +114,8 @@ Linux 包可先用 `./ScienceDiscovery-…-hyperbot-linux-aarch64 extract --to .
 
 表中简写变量均带 `SCIENCE_AGENT_JIUWENSWARM_` 前缀。工具发现不授予权限，提升后的工具继续经过原有执行注册表、范围检查、审批和审计。
 
+Hyperbot 路径使用执行器自己的 `tool_search`：ScienceDiscovery 提交完整允许目录，由 Hyperbot 决定首屏可见工具，发现的工具按原名调用。gateway 模式下 ScienceDiscovery 只执行本次运行中曾提供给模型的工具；fixed 模式不经产品模型网关，无法核对模型输入，按信任处理。
+
 保留 SDK `progressive_tool_enabled: false`：当前由产品网关维护唯一的发现／提升状态，SDK 注册表保留固定的执行目录。`scripts/jiuwenswarm.sh` 在 setup/start 时有意重写此值，手改实例配置不会持久生效。这是集成选择，不能解释为 SDK 缺少渐进发现能力。代价是 SDK 到产品网关的请求仍包含完整的已绑定 schema；网关到模型的输入才按需筛选。未来启用 SDK 开关前，需要统一搜索映射、来源集合和提升状态，并验证权限／审计链，不能同时独立开启两套机制。
 
 ## 技能目录与描述

@@ -13,6 +13,9 @@ export async function prepareHyperbotTools(
   options: NativeAgentOptions, signal: AbortSignal, emit: (event: AgentEvent) => void,
   trajectory?: ExternalAgentTrajectory,
   nativeWebTools?: ReadonlySet<string>,
+  /** Whether the model was offered this tool in any model request of the run.
+   *  Absent in fixed mode, which cannot see the model requests. */
+  isModelVisible?: (name: string) => boolean,
 ) {
   const durable = new DurableContextStore({ history: options.gatewayHistory,
     ...(options.runContract ? { runContract: options.runContract } : {}) });
@@ -27,6 +30,9 @@ export async function prepareHyperbotTools(
       onProgress: (call, chunk) => emit({ type: "tool_execution_progress", toolCallId: call.id, toolName: call.name, chunk }),
     });
     const catalog = registry.catalogSpecs();
+    // A tool the model was never offered must not run. Keeping it unpromoted lets
+    // the registry answer with its standard discovery guidance instead.
+    const deferredNames = new Set(catalog.filter((spec) => spec.discover).map((spec) => spec.name));
     const promptSections = registry.promptSections("executor");
     trajectory?.useStateProviders({
       providers: [
@@ -59,7 +65,7 @@ export async function prepareHyperbotTools(
       async execute(call: { callId: string; modelToolCallId: string; name: string; parameters: Record<string, unknown> }) {
         signal.throwIfAborted();
         if (!names.has(call.name)) throw new Error("Hyperbot requested a tool outside the execution catalog");
-        registry.promoteTools([call.name]);
+        if (!deferredNames.has(call.name) || !isModelVisible || isModelVisible(call.name)) registry.promoteTools([call.name]);
         emit({ type: "tool_execution_start", toolCallId: call.callId, toolName: call.name, args: call.parameters });
         const result = await registry.execute({ id: call.callId, name: call.name, args: call.parameters }, signal);
         if (trajectory) {
