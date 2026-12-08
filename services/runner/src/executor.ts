@@ -1695,6 +1695,10 @@ export async function executePython(
 
   return {
     ...processResult,
+    // `run_python` and `run_r` go through the Xcode shim on macOS just as
+    // `run_shell` does, so they emit the same cache warnings (#2058). Stripping
+    // only the shell path left the noise in the stderr the model reads.
+    stderr: stripShimCacheWarnings(processResult.stderr),
     cgroupMode: RESOURCE_LIMIT_MODE,
     createdFiles,
     environmentRevisionId,
@@ -2127,6 +2131,9 @@ async function runDirectShell(
   return {
     ...processResult,
     ...(diagnostic ? { diagnostic } : {}),
+    // The direct host shell hits the same shims; it was the third path left
+    // unstripped (#2058).
+    stderr: stripShimCacheWarnings(processResult.stderr),
     cgroupMode: RESOURCE_LIMIT_MODE,
     createdFiles,
     environmentRevisionId: source.environmentRevisionId,

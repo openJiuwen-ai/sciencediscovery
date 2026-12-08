@@ -95,7 +95,9 @@ test("a completed legacy execution carrying a caught network denial is still a t
   });
   const result = await tools.find(t => t.name === "run_shell")!.execute("legacy", { command: "printf partial" });
   assert.equal(result.isError, true); assert.deepEqual(result.details, {
-    executionId: "legacy", state: "completed", exitCode: 0, networkDeniedHosts: ["pypi.org:443"], id: "legacy",
+    executionId: "legacy", state: "completed", outcome: "network-denied", exitCode: 0,
+    networkDeniedHosts: ["pypi.org:443"], id: "legacy",
+    instruction: "The command exited 0, but the sandbox refused at least one outbound host, so its output may be incomplete. Inspect networkDeniedHosts and networkPermission before trusting the result.",
   });
   assert.match(JSON.stringify(result.content), /pypi.org:443/);
 });
@@ -107,7 +109,7 @@ test("an ordinary offline shell result needs no network permission and remains s
   const tools = createWorkspaceTools(process.cwd(), { enabledConnectorIds: [], executePython: async () => { throw Error("unused"); }, executeShell: async () => terminal });
   const result = await tools.find(t => t.name === "run_shell")!.execute("offline", { command: "printf local" });
   assert.equal(result.isError, false); assert.deepEqual(result.details, {
-    executionId: "offline", state: "completed", exitCode: 0, stdout: "local result", stderr: "",
+    executionId: "offline", state: "completed", outcome: "succeeded", exitCode: 0, stdout: "local result", stderr: "",
     createdFiles: [], modifiedFiles: [],
   });
   assert.match(JSON.stringify(result.content), /local result/);
