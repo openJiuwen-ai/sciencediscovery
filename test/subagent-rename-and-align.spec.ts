@@ -18,7 +18,6 @@ import type { AddressInfo } from "node:net";
 import { expect, type Page } from "@playwright/test";
 
 import { test } from "./helpers/e2e.ts";
-import { isHyperbotBackend } from "./helpers/task-delegation.ts";
 import { chunkToolNames, replyWithDiscovery, scenarioMessages } from "./helpers/tool-discovery.mjs";
 import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 
@@ -350,10 +349,7 @@ test.describe("Subagent rename and align user scenario E2E", () => {
       await completedCard.getByRole("button", { name: "Open SubAgent: Inspect workspace" }).click();
       await expect(subagentPage).toBeVisible();
       await expect(subagentPage.locator(".subagent-messages")).toContainText("Subagent inspected the workspace");
-      // Hyperbot does not report per-subagent token usage to the host, so the
-      // product renders its explicit "Usage unavailable" state rather than a count.
-      await expect(subagentPage.locator(".subagent-page-meta"))
-        .toContainText(isHyperbotBackend() ? "Usage unavailable" : /tokens/);
+      await expect(subagentPage.locator(".subagent-page-meta")).toContainText(/tokens/);
       await screenshot(page, "07-subagent-steps-and-usage");
       await subagentPage.getByRole("button", { name: "Back to main Agent" }).click();
       await expect(page.locator("h1")).toContainText(session.title);

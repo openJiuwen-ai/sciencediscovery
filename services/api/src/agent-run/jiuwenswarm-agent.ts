@@ -34,6 +34,7 @@ import { seedHistoryText } from "./history-seed.js";
 import { ExternalAgentTrajectory, stateProvider } from "./external-agent-trajectory.js";
 import { waitForRecording } from "./recording-wait.js";
 import { RunDeadlines } from "./run-deadlines.js";
+import { UsageReporter } from "./usage-reporter.js";
 import { jiuwenSwarmWebResult } from "./jiuwenswarm-web-settings.js";
 
 import { resolveModelClientPolicy, type ModelUsage, type streamModelTurn } from "@sciencediscovery/model";
@@ -1334,44 +1335,6 @@ class EventTranslator {
         break;
     }
   }
-}
-
-/** Each platform agent (main or task child) owns its provider-reported usage. */
-class UsageReporter {
-  private total: { cacheReadTokens: number | null; cacheWriteTokens: number | null; inputTokens: number; outputTokens: number; reasoningTokens: number | null; totalTokens: number } | undefined;
-
-  constructor(private readonly emit: Listener) {}
-
-  record(reported: ModelUsage | undefined): void {
-    if (!reported) {
-      this.emit({ type: "model_usage", usageReported: false });
-      return;
-    }
-    const usage = { ...reported, reasoningTokens: reported.reasoningTokens ?? null };
-    this.emit({ type: "model_usage", usage, usageReported: true });
-    this.add(usage);
-  }
-
-  /** Sum of the model calls of the run; null stays null unless some call reported a number. */
-  private add(usage: ModelUsage): void {
-    const plus = (a: number | null, b: number | null | undefined) => (b === null || b === undefined ? a : (a ?? 0) + b);
-    const total = this.total ?? { cacheReadTokens: null, cacheWriteTokens: null, inputTokens: 0, outputTokens: 0, reasoningTokens: null, totalTokens: 0 };
-    // Key order matters: subagent summaries serialise this object into a tool result string.
-    this.total = {
-      inputTokens: total.inputTokens + usage.inputTokens,
-      outputTokens: total.outputTokens + usage.outputTokens,
-      reasoningTokens: plus(total.reasoningTokens, usage.reasoningTokens),
-      totalTokens: total.totalTokens + usage.totalTokens,
-      cacheReadTokens: plus(total.cacheReadTokens, usage.cacheReadTokens),
-      cacheWriteTokens: plus(total.cacheWriteTokens, usage.cacheWriteTokens),
-    };
-  }
-
-  /** The `usage` event the native agent emits once, after the last model call. */
-  finish(): void {
-    if (this.total) this.emit({ type: "usage", usage: this.total });
-  }
-
 }
 
 async function* ndjson(body: ReadableStream<Uint8Array>): AsyncGenerator<RunLine> {

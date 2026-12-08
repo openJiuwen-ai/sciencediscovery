@@ -526,12 +526,15 @@ test("projects native tool activity into ScienceDiscovery across stream rotation
     assert.deepEqual(result.finalMessages, [...history,
       { role: "user", content: "Report the sample." }, { role: "assistant", content: "The experiment was recorded." }]);
     assert.deepEqual(observed.map(({ type }) => type),
-      ["turn_start", "response_start", "tool_execution_start", "tool_execution_end", "model_usage", "message_update", "response_settled"]);
+      ["turn_start", "response_start", "tool_execution_start", "tool_execution_end", "model_usage", "message_update", "usage", "response_settled"]);
     assert.deepEqual(observed[2], { type: "tool_execution_start", toolCallId: "native-tool", toolName: "web_search", args: {} });
     assert.deepEqual(observed[3], { type: "tool_execution_end", toolCallId: "native-tool", toolName: "web_search",
       isError: false, result: { content: [], details: { hyperbotStatus: "complete" } } });
     assert.deepEqual(observed[4], { type: "model_usage", usageReported: true,
-      usage: { inputTokens: 7, outputTokens: 4, totalTokens: 11 } });
+      usage: { inputTokens: 7, outputTokens: 4, totalTokens: 11, reasoningTokens: null } });
+    assert.deepEqual(observed[6], { type: "usage", usage: {
+      inputTokens: 7, outputTokens: 4, reasoningTokens: null, totalTokens: 11, cacheReadTokens: null, cacheWriteTokens: null,
+    } });
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     await rm(dataDir, { recursive: true, force: true });

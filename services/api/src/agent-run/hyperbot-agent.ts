@@ -26,6 +26,7 @@ import { trackHyperbotRun } from "./hyperbot-run-recovery.js";
 import { prepareHyperbotTools } from "./hyperbot-tools.js";
 import { waitForRecording } from "./recording-wait.js";
 import { RunDeadlines } from "./run-deadlines.js";
+import { UsageReporter } from "./usage-reporter.js";
 
 type JsonObject = Record<string, unknown>;
 type HistoryTurn = { id: string; input: string; output: string };
@@ -280,6 +281,7 @@ class HyperbotAgent implements NativeAgentHandle {
   private readonly receipts = new Map<string, { ok: boolean; content: string }>();
   /** Every tool name a model request offered this run (gateway mode only). */
   private readonly modelVisibleTools = new Set<string>();
+  private readonly usage = new UsageReporter((event) => this.emit(event));
 
   constructor(private readonly config: HyperbotAgentConfig, private readonly options: NativeAgentOptions) {
     // Main runs omit maxModelTurns; do not invent a 128 default. Honor an
@@ -477,7 +479,7 @@ class HyperbotAgent implements NativeAgentHandle {
               metrics: measureModelInput(systemPrompt, visible, tools?.deferredNames() ?? new Set<string>(),
                 tools?.skillCount ?? 0, responseId, tools?.disclosedNames() ?? new Set<string>()),
             }),
-            onUsage: (usage) => this.emit(usage ? { type: "model_usage", usage, usageReported: true } : { type: "model_usage", usageReported: false }),
+            onUsage: (usage) => this.usage.record(usage),
           }, {
             request: async (request) => {
               // Remember what the model was offered: a deferred tool may run only after that.
@@ -633,6 +635,8 @@ class HyperbotAgent implements NativeAgentHandle {
       for (const { completion, output } of nativeCalls.values()) {
         if (completion) finishNativeTool(completion, output);
       }
+      // Host stores subagent.usage / card tokens from the whole-loop `usage` event.
+      this.usage.finish();
       this.settleResponse();
       await releaseOwnership?.(terminal).catch(() => console.warn("[hyperbot-agent] could not retire execution recovery marker"));
     }
@@ -697,11 +701,11 @@ class HyperbotAgent implements NativeAgentHandle {
         && Number.isSafeInteger(usage.outputTokens) && usage.outputTokens >= 0) {
         const cacheRead = usage.cacheReadTokens ?? usage.cache_read_tokens ?? usage.cached_tokens;
         const cacheWrite = usage.cacheWriteTokens ?? usage.cache_write_tokens;
-        this.emit({ type: "model_usage", usageReported: true, usage: {
+        this.usage.record({
           inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, totalTokens: usage.inputTokens + usage.outputTokens,
           ...(typeof cacheRead === "number" && Number.isSafeInteger(cacheRead) && cacheRead >= 0 ? { cacheReadTokens: cacheRead } : {}),
           ...(typeof cacheWrite === "number" && Number.isSafeInteger(cacheWrite) && cacheWrite >= 0 ? { cacheWriteTokens: cacheWrite } : {}),
-        } });
+        });
       }
     }
   }
