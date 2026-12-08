@@ -7,7 +7,7 @@ import { existsSync } from "node:fs";
 import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 
-const HYPERBOT_REVISION = "ba34d59801ce5c474f0e6cbb667858730c948768";
+const HYPERBOT_REVISION = "b38e35c3f3d40b7429d0f55f1030ef937444dd0e";
 const NODE_VERSION = "24.22.0";
 const NODE_ARM64_SHA256 = "75ddfb875bbd868ebe57536f4442225f54dd10f6d2178dd439de869a5c648dc3";
 
