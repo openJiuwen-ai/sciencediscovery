@@ -22,6 +22,7 @@ import {
   SESSION_STORAGE_KEY,
   accountSessionToUserSession,
   clearSession,
+  ensureFreshAccountSession,
   parseSession,
   readSession,
   saveSession,
@@ -46,6 +47,16 @@ function session(overrides: Partial<UserSession> = {}): UserSession {
     isNewUser: false,
     ...overrides,
   };
+}
+
+/** A session the local clock still considers valid right now. The suite runs
+ *  long after NOW, so the absolute fixture above would already be expired and
+ *  a forced-refresh test could pass without bypassing the clock at all. */
+function futureSession(overrides: Partial<UserSession> = {}): UserSession {
+  return session({
+    accessExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    ...overrides,
+  });
 }
 
 function accountSession(overrides: Partial<AccountSession> = {}): AccountSession {
@@ -135,4 +146,107 @@ test("the desktop shell's storage keeps the refresh token out of localStorage", 
     delete globals.sdShell;
     delete globals.localStorage;
   }
+});
+
+/** A storage stand-in so the refresh functions can read what they wrote. */
+function memoryStorage(): Map<string, string> {
+  const store = new Map<string, string>();
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (key: string) => store.get(key) ?? null,
+    removeItem: (key: string) => void store.delete(key),
+    setItem: (key: string, value: string) => void store.set(key, value),
+  };
+  return store;
+}
+
+function accountFetch(
+  onRefresh: (refreshToken: string) => void,
+  next: AccountSession = accountSession(),
+): typeof fetch {
+  return (async (_input: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { refreshToken?: string };
+    onRefresh(String(body.refreshToken));
+    return new Response(JSON.stringify(next), {
+      headers: { "content-type": "application/json" },
+      status: 200,
+    });
+  }) as typeof fetch;
+}
+
+test("a rejected access token is refreshed even while the local clock still calls it valid", async () => {
+  memoryStorage();
+  const rejected = futureSession({ accessToken: "rejected-access", refreshToken: "refresh-1" });
+  assert.equal(sessionNeedsRefresh(rejected), false, "the fixture must still look valid to the clock");
+  saveSession(rejected);
+  let refreshes = 0;
+  const fetchImpl = accountFetch((refreshToken) => {
+    refreshes += 1;
+    assert.equal(refreshToken, "refresh-1");
+  });
+
+  // Control: the same valid clock with no rejection refreshes nothing.
+  const unforced = await ensureFreshAccountSession(rejected, {
+    baseUrl: "https://accounts.example.test",
+    fetchImpl,
+  });
+  assert.equal(refreshes, 0, "a valid local clock must not refresh on its own");
+  assert.equal(unforced?.accessToken, "rejected-access");
+
+  const forced = await ensureFreshAccountSession(rejected, {
+    baseUrl: "https://accounts.example.test",
+    fetchImpl,
+    force: { rejectedAccessToken: "rejected-access" },
+  });
+
+  assert.equal(refreshes, 1, "the rejected token must be refreshed despite the clock");
+  assert.equal(forced?.accessToken, "access-2");
+  assert.equal(forced?.refreshToken, "refresh-2");
+  assert.equal(readSession()?.accessToken, "access-2", "the rotated session is stored");
+});
+
+test("concurrent forced refreshes spend the refresh token once", async () => {
+  memoryStorage();
+  const rejected = futureSession({ accessToken: "rejected-access", refreshToken: "refresh-1" });
+  saveSession(rejected);
+  let refreshes = 0;
+  const fetchImpl = accountFetch(() => {
+    refreshes += 1;
+  });
+
+  const [first, second] = await Promise.all([
+    ensureFreshAccountSession(rejected, {
+      baseUrl: "https://accounts.example.test",
+      fetchImpl,
+      force: { rejectedAccessToken: "rejected-access" },
+    }),
+    ensureFreshAccountSession(rejected, {
+      baseUrl: "https://accounts.example.test",
+      fetchImpl,
+      force: { rejectedAccessToken: "rejected-access" },
+    }),
+  ]);
+
+  assert.equal(refreshes, 1, "a replayed refresh token would end the session server-side");
+  assert.equal(first?.accessToken, "access-2");
+  assert.equal(second?.accessToken, "access-2");
+});
+
+test("a forced refresh whose token was already rotated adopts the newer session instead of replaying", async () => {
+  memoryStorage();
+  const rotated = futureSession({ accessToken: "fresh-access", refreshToken: "refresh-2" });
+  saveSession(rotated);
+  const rejected = futureSession({ accessToken: "rejected-access", refreshToken: "refresh-1" });
+  let refreshes = 0;
+
+  const next = await ensureFreshAccountSession(rejected, {
+    baseUrl: "https://accounts.example.test",
+    fetchImpl: accountFetch(() => {
+      refreshes += 1;
+    }),
+    force: { rejectedAccessToken: "rejected-access" },
+  });
+
+  assert.equal(refreshes, 0, "another rotation must not be replayed");
+  assert.equal(next?.accessToken, "fresh-access");
+  assert.equal(next?.refreshToken, "refresh-2");
 });

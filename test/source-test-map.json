@@ -4883,6 +4883,18 @@
       ]
     },
     {
+      "source": "packages/account-session/src/index.ts",
+      "risk": "P1",
+      "owner": "account-session",
+      "tests": [
+        {
+          "source": "packages/account-session/src/index.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/App.tsx",
       "risk": "P1",
       "owner": "desktop",
@@ -4925,6 +4937,23 @@
           "source": "apps/desktop/tests/archived-session-banner.test.tsx",
           "layer": "ut",
           "complexity": "C1"
+        }
+      ]
+    },
+    {
+      "source": "apps/web/src/auth/rejected-credential.ts",
+      "risk": "P1",
+      "owner": "web",
+      "tests": [
+        {
+          "source": "apps/web/tests/CreditsCredentialRecovery.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/web/tests/CreditsSessionRecovery.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
         }
       ]
     },
