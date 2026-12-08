@@ -259,7 +259,42 @@ export function resolveMcpPython(env: NodeJS.ProcessEnv = process.env, dataDir?:
   );
 }
 
-function classifyError(message: string): { retryAfterMs?: number; status: McpAttemptStatus } {
+/** Transport facts carried by the thrown error's `cause` chain. undici reports a
+ * refused connection, a dropped socket or a DNS failure on a nested cause, so
+ * the sentence alone (`fetch failed`) cannot classify it (#2114). */
+const TRANSPORT_FAILURE_KINDS: Record<string, string> = {
+  ECONNREFUSED: "refused",
+  ENOTFOUND: "dns",
+  EAI_AGAIN: "dns",
+  ECONNRESET: "connection",
+  EPIPE: "connection",
+  ETIMEDOUT: "timeout",
+  UND_ERR_BODY_TIMEOUT: "timeout",
+  UND_ERR_CLOSED: "connection",
+  UND_ERR_CONNECT_TIMEOUT: "timeout",
+  UND_ERR_HEADERS_TIMEOUT: "timeout",
+  UND_ERR_SOCKET: "connection",
+};
+
+interface ErrorClassification {
+  retryAfterMs?: number;
+  status: McpAttemptStatus;
+  /** Set for transport/timeout classes so the catch can synthesize an envelope. */
+  failureKind?: string;
+  /** Matched transport code or the error name, for the typed envelope. */
+  exception?: string;
+}
+
+/** Walk `cause` (undici nests one level) and `errors` (AggregateError). */
+function errorChain(error: unknown, depth = 0): Array<Record<string, unknown>> {
+  if (depth > 8 || error === null || typeof error !== "object") return [];
+  const node = error as Record<string, unknown>;
+  const nested = Array.isArray(node.errors) ? node.errors : [];
+  return [node, ...nested.flatMap((item) => errorChain(item, depth + 1)), ...errorChain(node.cause, depth + 1)];
+}
+
+function classifyError(error: unknown): ErrorClassification {
+  const message = error instanceof Error ? error.message : String(error);
   const lowered = message.toLowerCase();
   let retryAfterMs: number | undefined;
   const tokens = lowered.replaceAll("=", " ").replaceAll(":", " ").split(/\s+/);
@@ -274,17 +309,47 @@ function classifyError(message: string): { retryAfterMs?: number; status: McpAtt
     }
     if (retryAfterMs !== undefined) break;
   }
-  if (lowered.includes("timed out") || lowered.includes("timeout")) return { status: "timeout", ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) };
+  const withRetry = <T extends Omit<ErrorClassification, "retryAfterMs">>(classification: T): ErrorClassification =>
+    ({ ...classification, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) });
+  for (const node of errorChain(error)) {
+    const code = typeof node.code === "string" ? node.code : undefined;
+    const kind = code ? TRANSPORT_FAILURE_KINDS[code] : undefined;
+    if (code && kind) {
+      return withRetry({
+        status: kind === "timeout" ? "timeout" : "transport-error",
+        failureKind: kind,
+        exception: code,
+      });
+    }
+    // AbortError is a cancelled request/transport, never a provider answer.
+    if (node.name === "AbortError") {
+      return withRetry({ status: "transport-error", failureKind: "transport", exception: "AbortError" });
+    }
+  }
+  const exception = error instanceof Error ? error.name : undefined;
+  if (lowered.includes("timed out") || lowered.includes("timeout")) {
+    return withRetry({ status: "timeout", failureKind: "timeout", ...(exception ? { exception } : {}) });
+  }
   if (lowered.includes("429") || lowered.includes("rate limit") || lowered.includes("too many requests")) {
-    return { status: "rate-limited", ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) };
+    return withRetry({ status: "rate-limited" });
   }
   if (["connection", "transport", "network", "broken pipe", "reset by peer", "closed", "spawn"].some((marker) => lowered.includes(marker))) {
-    return { status: "transport-error", ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) };
+    return withRetry({ status: "transport-error", failureKind: "transport", ...(exception ? { exception } : {}) });
   }
   if ([" 500", " 502", " 503", " 504", "server error", "service unavailable"].some((marker) => lowered.includes(marker))) {
-    return { status: "server-error", ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) };
+    return withRetry({ status: "server-error" });
   }
-  return { status: "semantic-error", ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) };
+  return withRetry({ status: "semantic-error" });
+}
+
+/** The configured server's safe origin: scheme://host[:port] only, so neither
+ * userinfo nor the path/query ever reaches an attempt (#2114 security note). */
+function serverOrigin(server: McpServerEntry): string | undefined {
+  if (!server.url) return undefined;
+  try {
+    const url = new URL(server.url);
+    return ["http:", "https:"].includes(url.protocol) ? url.origin : undefined;
+  } catch { return undefined; }
 }
 
 /** Only the bundled provider envelope supplies endpoint attribution. Legacy text
@@ -306,8 +371,8 @@ export function sourceHttpFailure(message: string): (NonNullable<McpAttempt["ups
 }
 
 /** The raised-transport marker the bundled gateway emits (#1747). Only the
- * endpoint and the timeout budget are trusted from it; classification still
- * comes from `failureKind`/`exception`, never from key-name substring luck. */
+ * endpoint, the method and the timeout budget are trusted from it; classification
+ * still comes from `failureKind`/`exception`, never from key-name substring luck. */
 export function sourceTransportFailure(message: string): (NonNullable<McpFailureEnvelope> & { endpoint: string }) | undefined {
   const raw = message.match(/SOURCE_TRANSPORT_ERROR:(\{[^\n]*?\})/);
   if (!raw) return undefined;
@@ -320,11 +385,13 @@ export function sourceTransportFailure(message: string): (NonNullable<McpFailure
   if (!["https:", "http:"].includes(endpoint.protocol)) return undefined;
   const budget = typeof value.budgetS === "number" && Number.isFinite(value.budgetS) ? value.budgetS : undefined;
   const timedOut = /timeout/i.test(exception);
+  const method = failureMethod(value.method);
   return {
     ...failureEnvelope("transport", {
       exception,
       failureKind: timedOut ? "timeout" : "unreachable",
       ...(timedOut && budget !== undefined ? { budgetS: budget } : {}),
+      ...(method ? { method } : {}),
       ...(typeof value.phase === "string" ? { phase: value.phase } : {}),
     }),
     endpoint: endpoint.origin,
@@ -342,6 +409,7 @@ export function readFailureEnvelope(value: unknown): McpFailureEnvelope | undefi
   const string = (key: string) => typeof record[key] === "string" ? record[key] as string : undefined;
   const integer = (key: string) => Number.isInteger(record[key]) ? record[key] as number : undefined;
   const scope = string("failureScope");
+  const method = failureMethod(record.method);
   return {
     ok: false,
     ...(integer("version") !== undefined ? { version: integer("version") } : {}),
@@ -352,6 +420,7 @@ export function readFailureEnvelope(value: unknown): McpFailureEnvelope | undefi
     ...(scope === "endpoint" || scope === "request" || scope === "unknown" ? { failureScope: scope } : {}),
     ...(integer("retryAfterMs") !== undefined ? { retryAfterMs: integer("retryAfterMs") } : {}),
     ...(string("exception") !== undefined ? { exception: string("exception") } : {}),
+    ...(method ? { method } : {}),
     ...(string("phase") !== undefined ? { phase: string("phase") } : {}),
     ...(typeof record.budgetS === "number" && Number.isFinite(record.budgetS) ? { budgetS: record.budgetS as number } : {}),
     ...(string("toolId") !== undefined ? { toolId: string("toolId") } : {}),
@@ -367,6 +436,11 @@ function failureOrigin(value: unknown): string | undefined {
     const url = new URL(value);
     return ["http:", "https:"].includes(url.protocol) ? url.origin : undefined;
   } catch { return undefined; }
+}
+
+/** An HTTP method token only; an untrusted producer cannot store arbitrary text. */
+function failureMethod(value: unknown): string | undefined {
+  return typeof value === "string" && /^[A-Za-z]{1,16}$/.test(value) ? value.toUpperCase() : undefined;
 }
 
 /** Keep error blocks useful without reintroducing the credentials stripped
@@ -847,6 +921,9 @@ export class McpNodeClient {
       const remaining = deadline - attemptStarted;
       let retryAfterMs: number | undefined;
       let upstream: McpAttempt["upstream"];
+      // Kept in attempt scope: the catch needs the deadline it actually gave
+      // the call to put `budgetS` on a timeout envelope (#2114).
+      let attemptTimeoutMs: number | undefined;
       failure = undefined;
       finalBlocks = undefined;
       finalStructured = undefined;
@@ -859,6 +936,7 @@ export class McpNodeClient {
           const timeout = server.toolCallTimeoutSeconds !== undefined
             ? Math.min(remaining, server.toolCallTimeoutSeconds * 1_000)
             : remaining;
+          attemptTimeoutMs = timeout;
           const result = await client.callTool(
             { arguments: request.arguments as Record<string, unknown>, name: request.toolName },
             undefined,
@@ -919,13 +997,28 @@ export class McpNodeClient {
               }
               : undefined;
           const envelopeFailure = envelope ?? transport;
-          const classified = envelopeFailure || http ? undefined : classifyError(message);
+          const classified = envelopeFailure || http ? undefined : classifyError(error);
           finalStatus = http
             ? http.statusCode === 429 ? "rate-limited" : http.statusCode >= 500 ? "server-error" : "semantic-error"
             : envelopeFailure
               ? statusForEnvelope(envelopeFailure)
               : classified?.status ?? "semantic-error";
           failure = envelopeFailure;
+          // A raised transport fault has no producer envelope. Synthesize one
+          // from the error chain so the ledger keeps the class, the safe origin
+          // and the method instead of collapsing to `SEMANTIC_ERROR` (#2114).
+          if (!failure && !http && (classified?.status === "transport-error" || classified?.status === "timeout")) {
+            const origin = server.transport === "stdio" ? undefined : serverOrigin(server);
+            failure = failureEnvelope("transport", {
+              failureKind: classified.failureKind ?? (classified.status === "timeout" ? "timeout" : "transport"),
+              ...(classified.exception ? { exception: classified.exception } : {}),
+              ...(origin ? { endpoint: origin, method: "POST" } : {}),
+              failureScope: "unknown",
+              ...(classified.status === "timeout" && attemptTimeoutMs !== undefined
+                ? { budgetS: attemptTimeoutMs / 1_000 }
+                : {}),
+            });
+          }
           retryAfterMs = envelopeFailure ? envelopeFailure.retryAfterMs : http ? http.retryAfterMs : classified?.retryAfterMs;
           finalError = http
             ? `HTTP ${http.statusCode} from ${http.endpoint}`

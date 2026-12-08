@@ -44,6 +44,8 @@ export interface McpFailureEnvelope {
   retryAfterMs?: number;
   exception?: string;
   phase?: string;
+  /** HTTP method the failed request used, when the producer knows it. */
+  method?: string;
   /** Present only for a timeout; other failures must not carry it. */
   budgetS?: number;
   toolId?: string;
