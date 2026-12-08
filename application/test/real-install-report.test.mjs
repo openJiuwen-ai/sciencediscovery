@@ -29,7 +29,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,7 +39,7 @@ const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> appli
 // ①'s judgement, imported rather than re-implemented: the card and the exit code
 // run this same function, and a copy here could agree with itself while the
 // script it is supposed to pin drifted away.
-const { sizeVerdict, sizeRows } = await import(join(here, "scripts", "real-install-report.mjs"));
+const { sizeVerdict, sizeRows, sizeFailureCount, worstOf } = await import(join(here, "scripts", "real-install-report.mjs"));
 const SCRIPT = join(here, "scripts", "real-install-report.mjs");
 
 /**
@@ -696,6 +696,79 @@ test("① falls back to `budget` for a row recorded before the named fields exis
   const legacy = { component: "installer", durationMs: 555.4, verdict: "ok", budget: 830, sessionKind: "size" };
   assert.equal(judgeAt(900, legacy).verdict, "hang", "budget still reads as the hang line");
   assert.equal(judgeAt(700, legacy).verdict, "ok", "and with no regression line, under hang is ok");
+});
+
+test("F11: the installer note names only the line the judgement actually used", () => {
+  // The note exists to reconcile the 预算 column (the hang line) with a green
+  // badge, so naming a line the judgement did not have is worse than saying
+  // nothing: it invites exactly the trust it cannot support.
+  const legacy = { component: "installer", durationMs: 555.4, verdict: "ok", budget: 830, sessionKind: "size" };
+  const rows = sizeRows({ install: { dmgSizeBytes: 600 * 1024 ** 2, dmgPath: "/x/a.dmg" } }, sizeHistory(legacy));
+  const installer = rows.find((r) => r.component === "installer");
+  assert.equal(installer.verdict, "ok");
+  assert.equal(installer.regressionLine, null, "a legacy row has no regression line");
+  assert.doesNotMatch(installer.note, /判定依据 回归线/, "so the note must not claim it compared against one");
+  assert.match(installer.note, /超标线/, "it says which line it did use");
+
+  // And on a row that DOES carry the named fields the note still says 回归线 —
+  // otherwise "never name a regression line" would satisfy the assertion above.
+  const modern = sizeRows({ install: { dmgSizeBytes: 700 * 1024 ** 2, dmgPath: "/x/a.dmg" } }, sizeHistory(SIZE_ROW));
+  assert.match(modern.find((r) => r.component === "installer").note, /判定依据 回归线/);
+});
+
+test("F9: reaching the script through a symlink still runs it", (t) => {
+  // argv[1] keeps the spelling the caller used while import.meta.url is the
+  // module's real path, so comparing them raw made `invokedDirectly` false and
+  // the process printed nothing and exited 0 — a successful-looking run that
+  // did no work. macOS makes this the normal path: /tmp and /var are symlinks
+  // to /private/..., which this PR's own shell script already had to handle.
+  const dir = mkdtempSync(join(tmpdir(), "sd-real-link-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const link = join(dir, "rr-link.mjs");
+  symlinkSync(SCRIPT, link);
+
+  const viaLink = spawnSync(process.execPath, [link, "--help"], { encoding: "utf8" });
+  // --help exits 2 (usage is the "you asked for nothing" path here), so the
+  // assertion is on the TEXT — the bug was that no output appeared at all.
+  assert.match(viaLink.stdout + viaLink.stderr, /Usage:/, "the usage text must not be swallowed by the guard");
+
+  // The direct path keeps working, and a genuine import still fires nothing —
+  // otherwise a guard that always returns true would satisfy the case above.
+  const direct = spawnSync(process.execPath, [SCRIPT, "--help"], { encoding: "utf8" });
+  assert.match(direct.stdout + direct.stderr, /Usage:/);
+  const imported = spawnSync(process.execPath, ["--input-type=module", "-e",
+    `const m = await import(${JSON.stringify(link)}); console.log("exports:" + Object.keys(m).join(","));`], { encoding: "utf8" });
+  assert.equal(imported.status, 0, imported.stderr);
+  for (const name of ["sizeVerdict", "sizeRows", "worstOf"]) {
+    assert.ok(imported.stdout.includes(name), `importing must still expose ${name}`);
+  }
+  assert.doesNotMatch(imported.stdout, /Usage:/, "and it must not have run main()");
+});
+
+test("F10: ① counts the rows the card renders, including the payload pieces", () => {
+  // worstOf(rows) ranks the installer row TOGETHER with the pieces, so a piece
+  // over its budget paints ① and the banner red. Counting sizeVerdict() alone
+  // (the installer row) left that red card paired with `failures.size: 0` and
+  // exit 0 — the same disagreement, in the rows the first fix added.
+  const installer = { component: "installer", budget: 830, baselineMB: 554, regressionMB: 776, hangMB: 830, verdict: "ok" };
+  const backend = { component: "backend", budget: 500, verdict: "ok" };
+  const automation = [{ size: { rows: [installer, backend] } }];
+
+  const overData = { install: { dmgSizeBytes: 554 * 1024 ** 2, piecesMB: { backend: 600 } } };
+  assert.equal(sizeVerdict(overData, automation).verdict, "ok",
+    "the installer row alone is ok — that is why a verdict-only count missed this");
+  assert.equal(sizeFailureCount(overData, automation), 1,
+    "but the number the exit code uses must see the piece");
+  assert.equal(worstOf(sizeRows(overData, automation)), "hang", "and that is what paints ① red");
+  // The count and the card are the same question, so they must answer together.
+  assert.equal(
+    sizeFailureCount(overData, automation),
+    sizeRows(overData, automation).filter((r) => r.verdict === "hang" || r.verdict === "regression").length,
+  );
+
+  const underData = { install: { dmgSizeBytes: 554 * 1024 ** 2, piecesMB: { backend: 400 } } };
+  assert.equal(sizeFailureCount(underData, automation), 0,
+    "under budget counts nothing — the assertion above must not be satisfied by always counting one");
 });
 
 // --- F6's other half: ① reaches the EXIT CODE, not only the card -----------
