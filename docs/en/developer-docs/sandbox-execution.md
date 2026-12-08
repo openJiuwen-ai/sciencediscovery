@@ -311,10 +311,11 @@ changes the command and requires matching direct-execution consent.
 Always Allow authorizes host execution like any other action, and switching to it
 settles a host request that is already waiting. Allow matching keeps a
 Session-scoped grant on the command's class: the program plus the subcommands
-its CLI declares — `gh issue edit …` shares `gh issue edit`, `git commit …`
-shares `git commit`, while `gh issue close …` is its own class. A program with
-no declared subcommand is matched by its exact line, so `rm -rf build` does not
-cover `rm -rf build /etc`. A flag before the subcommand is complete
+its CLI declares — `gh issue edit …` shares `gh issue edit`, `kubectl get pods …`
+shares `kubectl get pods`, while `gh issue close …` is its own class. A program
+with no declared subcommand is matched by its exact line, so `rm -rf build` does
+not cover `rm -rf build /etc`, and every `git` line is its own class (git declares
+none, because its destructive power sits in flags and later operands). A flag before the subcommand is complete
 (`gh --repo x issue edit …`), a line that chains commands, redirects,
 substitutes or quotes, or runs under a wrapper (`sudo`, `env`, `sh -c`), is
 matched only as itself. The grant is bound to the Runner, target,

@@ -303,9 +303,10 @@ Runner 实例、OS 账号、工作区、命令及失去隔离的影响。拒绝�
 
 沙箱的 Always Allow 会把主机执行当作普通动作授权，切换到该模式也会结算已在等待的
 主机请求。“允许同类操作”按命令类别保留本会话级授权：取程序加上该 CLI 声明的子命令
-（`gh issue edit …` 同属 `gh issue edit`，`git commit …` 同属 `git commit`，
+（`gh issue edit …` 同属 `gh issue edit`，`kubectl get pods …` 同属 `kubectl get pods`，
 `gh issue close …` 则是另一类）；未声明子命令的程序只按整条命令匹配，因此
-`rm -rf build` 不覆盖 `rm -rf build /etc`。子命令尚未取全就遇到 flag
+`rm -rf build` 不覆盖 `rm -rf build /etc`，而每条 `git` 命令各自成类
+（git 未声明子命令，它的破坏力在 flag 与后续操作数上）。子命令尚未取全就遇到 flag
 （如 `gh --repo x issue edit …`）、串联、重定向、命令替换、带引号或经
 `sudo`/`env`/`sh -c` 包装的行只按原样匹配。
 该授权绑定批准时的 Runner、目标、账号、工作区与目录（同样的命令换到另一台 Runner 或
