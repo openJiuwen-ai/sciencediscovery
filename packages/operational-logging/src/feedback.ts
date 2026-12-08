@@ -274,6 +274,23 @@ export function deriveFeedbackExcerpt(body: string, max: number = FEEDBACK_MAX_E
   return `${flattened.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
 }
 
+/**
+ * The excerpt with a derived title removed from its front. The title is the
+ * first non-empty line, so the flattened description normally begins with it;
+ * showing both would repeat the same sentence on the history row (#1752).
+ */
+export function deriveFeedbackExcerptAfterTitle(
+  body: string,
+  title: string,
+  max: number = FEEDBACK_MAX_EXCERPT,
+): string {
+  const flattened = redactFeedbackText(body).replace(/\s+/g, " ").trim();
+  const rest = title && flattened.startsWith(title) ? flattened.slice(title.length) : flattened;
+  const cleaned = rest.replace(/^[\s:：·,，.。;；\-]+/u, "").trim();
+  if (cleaned.length <= max) return cleaned;
+  return `${cleaned.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
+}
+
 export interface BuildFeedbackOptions {
   kind: FeedbackKind;
   title: string;

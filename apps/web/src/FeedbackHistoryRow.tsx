@@ -37,7 +37,12 @@ export function FeedbackHistoryRow({
   onDelete,
 }: FeedbackHistoryRowProps) {
   const title = record.title?.trim() || record.receipt;
-  const excerpt = record.excerpt?.trim();
+  // Records written before the submit path stripped the title still carry it
+  // in front of the excerpt; remove that prefix before rendering.
+  const rawExcerpt = record.excerpt?.trim();
+  const excerpt = rawExcerpt && rawExcerpt.startsWith(title)
+    ? rawExcerpt.slice(title.length).replace(/^[\s:：·,，.。;；\-]+/u, "").trim()
+    : rawExcerpt;
   // A one-line description becomes both the title and the excerpt; showing the
   // same sentence twice adds no information.
   const showExcerpt = excerpt !== undefined && excerpt.length > 0 && excerpt !== title;

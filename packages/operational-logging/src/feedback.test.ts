@@ -30,6 +30,7 @@ import {
   detectFeedbackPii,
   classifyContact,
   deriveFeedbackExcerpt,
+  deriveFeedbackExcerptAfterTitle,
   deriveFeedbackTitle,
   parseFeedbackStatus,
   buildFeedbackPayload,
@@ -124,6 +125,13 @@ test("derived excerpt flattens the description, redacts it and never exceeds the
   const long = deriveFeedbackExcerpt("x".repeat(500));
   assert.equal(long.length, 200);
   assert.ok(long.endsWith("…"));
+});
+
+test("the after-title excerpt does not repeat the derived title", () => {
+  const body = "导出流程卡住\n\n运行到第三步时卡住";
+  const title = deriveFeedbackTitle(body);
+  assert.equal(deriveFeedbackExcerptAfterTitle(body, title), "运行到第三步时卡住");
+  assert.equal(deriveFeedbackExcerptAfterTitle("只有一行", "只有一行"), "");
 });
 
 test("payload builder redacts, trims, caps and drops omitted diagnostics", () => {
