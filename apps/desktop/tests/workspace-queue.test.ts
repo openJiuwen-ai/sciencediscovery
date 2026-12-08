@@ -665,9 +665,10 @@ test("a settle from a view the user left does not follow into the returned one",
       // never consume it: nothing follows, the stream count stays at 2.
       () => liveSse([{ run: queuedRun("next", "second", 2), type: "run.queued" }]).response,
       // While the other Session is open, the sidebar follows s's own active run
-      // in the background (the row must keep its indicator). An empty body ends
-      // that watch immediately; the re-open is the wire after it.
-      () => new Response(""),
+      // in the background (the row must keep its indicator). Keep that watch
+      // open: an ended-without-terminal wire now reconciles (and would add a
+      // wire of its own), which is not what this case is arranging.
+      () => liveSse([]).response,
       // The re-open's own follow of the taken slot: it is the view's own
       // wire, and the case ends the run down it like the server would.
       runWire((wire) => { reopenWire = wire; }, "next", "second", 2),

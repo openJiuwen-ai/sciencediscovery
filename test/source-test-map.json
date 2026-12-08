@@ -4716,6 +4716,11 @@
           "source": "apps/desktop/tests/workspace-queue.test.ts",
           "layer": "ut",
           "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/tests/workspace-session-runs.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
@@ -5595,6 +5600,11 @@
           "source": "services/api/src/runs/index.test.ts",
           "layer": "ut",
           "complexity": "C3"
+        },
+        {
+          "source": "services/api/src/session-list-active-run.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },

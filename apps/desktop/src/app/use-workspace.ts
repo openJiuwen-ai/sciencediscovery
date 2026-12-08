@@ -776,6 +776,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    *  Session the reader switched away from still has to lose its sidebar
    *  indicator when its turn ends, without a page refresh. */
   const backgroundRunWires = useRef(new Map<string, AbortController>());
+  /** Keys whose list reconciliation is already in flight after a broken
+   *  background stream, so one failure does not fan out duplicate reads. */
+  const backgroundRunReconciles = useRef(new Set<string>());
   /** Every Session's own unfinished run, for the sidebar rows. */
   const [sessionRuns, setSessionRuns] = useState<Record<string, SessionActiveRun | undefined>>({});
   /** Run ids a terminal event has already settled. A list read that raced that
@@ -1257,10 +1260,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       if (backgroundRunWires.current.has(key)) continue;
       const controller = new AbortController();
       backgroundRunWires.current.set(key, controller);
+      let sawTerminal = false;
       void subscribeRunEvents(client, target, run.id, 0, (event) => {
         if ((event?.type !== "run.status" && event?.type !== "run.queued") || event.run === undefined) return;
         noteSessionRun(target, event.run);
         if (isTerminalRunStatus(event.run.status)) {
+          sawTerminal = true;
           // The Session may already have handed its slot to a queued message,
           // and a deleted/archived Session must leave the list: one shared read
           // reconciles every row after a background run ends.
@@ -1270,12 +1275,24 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         .catch(() => {})
         .finally(() => {
           if (backgroundRunWires.current.get(key) === controller) backgroundRunWires.current.delete(key);
+          // The effect's own abort (the Session was opened, the run left the
+          // list, the window closed) needs no reconciliation. A stream that
+          // ended or failed without a terminal frame does: otherwise the row
+          // keeps a spinner and its archive entry stays inert until some
+          // unrelated refresh happens. One read re-checks the server; if the
+          // run is gone it clears the row, and if it is still active the effect
+          // opens a fresh wire.
+          if (controller.signal.aborted || sawTerminal) return;
+          if (backgroundRunReconciles.current.has(key)) return;
+          backgroundRunReconciles.current.add(key);
+          void refreshSessionLists().finally(() => backgroundRunReconciles.current.delete(key));
         });
     }
     for (const [key, controller] of backgroundRunWires.current) {
       if (desired.has(key)) continue;
       controller.abort();
       backgroundRunWires.current.delete(key);
+      backgroundRunReconciles.current.delete(key);
     }
   }, [client, noteSessionRun, refreshSessionLists, sessionId, sessionRuns]);
 
@@ -1284,6 +1301,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   useEffect(() => () => {
     for (const controller of backgroundRunWires.current.values()) controller.abort();
     backgroundRunWires.current.clear();
+    backgroundRunReconciles.current.clear();
   }, []);
 
   /** Ask the route for a query, once it settles.

@@ -57,9 +57,11 @@ export function mergeRunSnapshot(
  * `eventsSinceRead` says a run event landed while the read was in flight. The
  * read then predates that event, so a Session with no `activeRun` in the answer
  * must keep the indicator the event just wrote: otherwise a message sent during
- * a refresh disappears from the sidebar until the next read. A run a terminal
- * event already settled never comes back from an older answer, even when the
- * answer was not overtaken by an event.
+ * a refresh disappears from the sidebar until the next read. The same applies to
+ * the same run id: an older answer must not replace a newer status (a just-
+ * approved run going blocked → running). Cross-run priority still picks the most
+ * actionable run. A run a terminal event already settled never comes back from
+ * an older answer, even when the answer was not overtaken by an event.
  */
 export function mergeListedRuns(
   current: Record<string, SessionActiveRun | undefined>,
@@ -84,7 +86,14 @@ export function mergeListedRuns(
       continue;
     }
     const existing = next[session.id] ?? current[session.id];
-    next[session.id] = existing?.id === incoming.id
+    if (existing !== undefined && existing.id === incoming.id) {
+      // The same run: only a read taken after the event may replace the event's
+      // status. With `eventsSinceRead`, this answer predates the event, so a
+      // stale "blocked" must not downgrade the newer "running" (or vice versa).
+      next[session.id] = options.eventsSinceRead ? existing : incoming;
+      continue;
+    }
+    next[session.id] = existing !== undefined
       && activeRunRank(existing.status) > activeRunRank(incoming.status)
       ? existing
       : incoming;
