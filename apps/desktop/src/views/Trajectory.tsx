@@ -213,6 +213,9 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
   /** One live read at a time; a slow answer must not stack another on top. */
   const polling = useRef(false);
   const selectedRef = useRef<LedgerRow | undefined>(undefined);
+  /** The read issued when the run reports finished, aborted on unmount. */
+  const finalRead = useRef<AbortController | undefined>(undefined);
+  const wasRunning = useRef(running);
   const [liveTick, setLiveTick] = useState(0);
 
   const reload = useCallback(async (signal: AbortSignal) => {
@@ -375,40 +378,59 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
    * search state is left alone. A failed read is retried on the next tick.
    */
   const poll = useCallback(async (signal: AbortSignal) => {
-    if (index === undefined || inputs === undefined || polling.current) return;
+    // The request rows may have failed on mount; the index still arrives, so
+    // the tick starts from an empty batch instead of returning forever.
+    if (polling.current) return;
     polling.current = true;
     try {
+      // Decide whether to follow from the geometry as it stands before this
+      // tick appends rows. A board opened at the top has never scrolled, so
+      // the flag it was created with cannot answer this.
+      const element = scroller.current;
+      if (element !== null) following.current = atBottom(element.scrollTop, element.scrollHeight, element.clientHeight);
       const next = await fetchTrajectoryIndex(client, sessionId, signal);
       if (signal.aborted) return;
       const requestIds = buildLedger(next, undefined).requestIds;
-      const loaded = new Set((inputs.requests ?? [])
+      const base = inputs ?? { schemaVersion: 1 as const, sessionId, requests: [] };
+      const loaded = new Set((base.requests ?? [])
         .filter((request) => request.missing !== true)
         .map((request) => request.id));
       const wanted = initialRequestWindow(requestIds, LIVE_REQUEST_PAGE).filter((id) => !loaded.has(id));
       const rows = wanted.length === 0 ? undefined : await fetchTrajectoryInputRows(client, sessionId, wanted, signal);
       if (signal.aborted) return;
+      const merged = rows === undefined ? base : {
+        ...base,
+        requests: [
+          ...rows.requests.filter((request) => !base.requests.some((existing) => existing.id === request.id)),
+          ...base.requests,
+        ],
+      };
       setIndex(next);
-      if (rows !== undefined) {
-        setInputs((current) => current === undefined ? rows : {
-          ...current,
-          requests: [
-            ...rows.requests.filter((request) => !current.requests.some((existing) => existing.id === request.id)),
-            ...current.requests,
-          ],
-        });
-      }
+      if (rows !== undefined) { setInputs(merged); setInputsError(undefined); }
       setLiveTick((tick) => tick + 1);
+      // The panel renders the row object it was given. Replace it with the one
+      // the new ledger built, or its status and duration freeze at click time.
       const current = selectedRef.current;
-      if (current?.entryId !== undefined && current.endTime === undefined) {
-        const refreshed = await fetchTrajectoryDetail(client, sessionId, current.entryId, signal).catch(() => undefined);
-        if (refreshed !== undefined && !signal.aborted && selectedRef.current?.entryId === current.entryId) setDetail(refreshed);
+      let fresh = current;
+      if (current !== undefined) {
+        const ledgerNow = buildLedger(next, merged);
+        fresh = [...ledgerNow.headerRows, ...ledgerNow.turns.flatMap((turn) => turn.rows)]
+          .find((row) => row.key === current.key) ?? current;
+        const changed = fresh.endTime !== current.endTime || fresh.status !== current.status
+          || fresh.time !== current.time || fresh.preview !== current.preview || fresh.text !== current.text
+          || JSON.stringify(fresh.usage) !== JSON.stringify(current.usage);
+        if (changed) { selectedRef.current = fresh; setSelected(fresh); }
+      }
+      if (fresh?.entryId !== undefined && fresh.endTime === undefined) {
+        const refreshed = await fetchTrajectoryDetail(client, sessionId, fresh.entryId, signal).catch(() => undefined);
+        if (refreshed !== undefined && !signal.aborted && selectedRef.current?.entryId === fresh.entryId) setDetail(refreshed);
       }
     } catch {
       // A failed read says nothing about the run; the next tick asks again.
     } finally {
       polling.current = false;
     }
-  }, [client, index, inputs, sessionId]);
+  }, [client, inputs, sessionId]);
 
   // The interval owns one controller for the life of the run. `poll` changes
   // identity whenever a tick lands new state, so depending on it here would
@@ -427,6 +449,22 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
     }, pollMs);
     return () => { controller.abort(); clearInterval(timer); };
   }, [pollMs, running]);
+
+  // The run's last records can land between the final tick and the moment it
+  // reports finished. One deferred read catches them; the delay lets an
+  // in-flight tick settle so the single-flight guard does not eat it.
+  useEffect(() => {
+    const was = wasRunning.current;
+    wasRunning.current = running;
+    if (!was || running) return;
+    const controller = new AbortController();
+    finalRead.current?.abort();
+    finalRead.current = controller;
+    const timer = setTimeout(() => { void pollRef.current(controller.signal); }, 100);
+    return () => clearTimeout(timer);
+  }, [running]);
+
+  useEffect(() => () => { finalRead.current?.abort(); }, []);
 
   useEffect(() => { selectedRef.current = selected; }, [selected]);
   // A live read lands its records at the end; only a reader already there is
