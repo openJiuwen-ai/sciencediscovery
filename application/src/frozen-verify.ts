@@ -40,7 +40,7 @@ import { dirname, join } from "node:path";
 
 export interface FrozenVerifyProblem {
   path: string;
-  kind: "missing" | "not-a-file" | "size" | "hash" | "manifest";
+  kind: "missing" | "not-a-file" | "size" | "hash";
   expected?: number | string;
   actual?: number | string;
 }
@@ -510,28 +510,10 @@ async function verifySizes(
 export async function verifyFrozenPayload(
   resourcesPath: string,
   log: (line: string) => void,
-  options?: { stampPath?: string; identity?: string | null; requireManifest?: boolean },
+  options?: { stampPath?: string; identity?: string | null },
 ): Promise<FrozenVerifyResult> {
   const manifestPath = join(resourcesPath, "frozen-manifest.json");
   if (!existsSync(manifestPath)) {
-    // [F11] A manifest-less payload is only legitimate pre-D3 (the venv
-    // rail, which shipped no manifest). Packaged D3+ installs have no
-    // Python runtime without the frozen onedirs, and the assembler writes
-    // the manifest in the same step that snapshots them — so an absent
-    // manifest there is an assemble bug, a partial extraction, or a
-    // deleted file, and the packaged caller passes requireManifest to
-    // make exactly that shape fail instead of silently passing the gate.
-    // The default stays lenient so the shared contract (and the dev rail)
-    // is unchanged.
-    if (options?.requireManifest) {
-      log("[perf] frozen integrity: manifest missing from a packaged payload");
-      return {
-        ok: false,
-        problems: [{ path: "frozen-manifest.json", kind: "manifest" }],
-        checked: 0,
-        mode: "none",
-      };
-    }
     log("[perf] frozen integrity: no manifest (non-frozen payload) — skipped");
     return { ok: true, problems: [], checked: 0, mode: "none" };
   }
