@@ -340,6 +340,7 @@ export function composeSystemPrompt(
 ): { parts: WorkspacePromptPart[]; systemPrompt: string } {
   const governance = {
     ...(visibleToolNames ? { visibleToolNames } : {}),
+    ...(options.disclosedToolNames ? { disclosedToolNames: options.disclosedToolNames } : {}),
     localRunnerAllowed: options.localRunnerAllowed,
     ...(options.approvalMode ? { approvalMode: options.approvalMode } : {}),
     ...(options.memoryGraphEnabled ? { memoryGraphEnabled: options.memoryGraphEnabled } : {}),

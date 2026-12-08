@@ -68,6 +68,15 @@ const WORKSPACE_RULES = [
 ];
 export const BASE_WORKSPACE_SYSTEM_PROMPT = WORKSPACE_RULES.map((rule) => rule.text).join(" ");
 
+/** Rules that belong to one tool, for executors that carry them in its description.
+ *  With `disclosedToolNames`, rules already in the fixed prompt are left out. */
+export function workspaceRulesForTool(name: string, disclosedToolNames?: ReadonlySet<string>): string[] {
+  return WORKSPACE_RULES
+    .filter((rule) => rule.tools.includes(name))
+    .filter((rule) => !disclosedToolNames || rule.tools.every((tool) => !disclosedToolNames.has(tool)))
+    .map((rule) => rule.text);
+}
+
 /** Default role and workflow, used when no Specialist is selected. */
 export const WORKSPACE_SYSTEM_PROMPT = [
   "You are a local science analysis agent.",
@@ -224,6 +233,12 @@ ${skillItems}
 export interface WorkspacePromptGovernance {
   /** Undefined retains the complete legacy prompt; otherwise disclose capability rules with their tools. */
   visibleToolNames?: ReadonlySet<string>;
+  /**
+   * Fixed-prompt executors (Hyperbot) filter only the tool-scoped rules by this
+   * set; other prompt parts stay as they are, unlike `visibleToolNames`. A rule
+   * of a tool outside this set travels with that tool's description instead.
+   */
+  disclosedToolNames?: ReadonlySet<string>;
   workflowInstructions?: string;
   approvalMode?: "always_allow" | "ask_for_dangerous";
   memoryGraphEnabled?: boolean;
@@ -256,14 +271,27 @@ function capabilityVisible(governance: WorkspacePromptGovernance | undefined, na
 }
 
 function basePrompt(governance?: WorkspacePromptGovernance): string {
-  if (!governance?.visibleToolNames) return governance?.specialist ? BASE_WORKSPACE_SYSTEM_PROMPT : WORKSPACE_SYSTEM_PROMPT;
-  return [
-    ...(governance.specialist ? [] : ["You are a local science analysis agent. Inspect data before analyzing it."]),
-    ...WORKSPACE_RULES.filter((rule) => !rule.tools.length || capabilityVisible(governance, rule.tools))
-      .map((rule) => rule.text),
-    "Tool discovery never grants permission. Respect session scope and approval decisions; do not bypass sandbox, network or filesystem policy. Discover tools before executing unavailable capabilities.",
-    ...(governance.memoryGraphEnabled ? ["For sourced reports, use declare_claim for retrieved database records, or declare_evidence then declare_claim for Paper/PDF/WebPage findings, before publishing the final artifact; discover them only if their schemas are not already visible. Ordinary Markdown links do not replace platform citation references. For webpage findings, retrieve full text and verify that the WebPage exists with content in the graph before declaring evidence. If no supported graph source is available, report the limitation without inventing evidence."] : []),
-  ].join(" ");
+  if (governance?.visibleToolNames) {
+    return [
+      ...(governance.specialist ? [] : ["You are a local science analysis agent. Inspect data before analyzing it."]),
+      ...WORKSPACE_RULES.filter((rule) => !rule.tools.length || capabilityVisible(governance, rule.tools))
+        .map((rule) => rule.text),
+      "Tool discovery never grants permission. Respect session scope and approval decisions; do not bypass sandbox, network or filesystem policy. Discover tools before executing unavailable capabilities.",
+      ...(governance.memoryGraphEnabled ? ["For sourced reports, use declare_claim for retrieved database records, or declare_evidence then declare_claim for Paper/PDF/WebPage findings, before publishing the final artifact; discover them only if their schemas are not already visible. Ordinary Markdown links do not replace platform citation references. For webpage findings, retrieve full text and verify that the WebPage exists with content in the graph before declaring evidence. If no supported graph source is available, report the limitation without inventing evidence."] : []),
+    ].join(" ");
+  }
+  const disclosed = governance?.disclosedToolNames;
+  if (disclosed) {
+    const rules = WORKSPACE_RULES
+      .filter((rule) => !rule.tools.length || rule.tools.some((name) => disclosed.has(name)))
+      .map((rule) => rule.text).join(" ");
+    return governance.specialist
+      ? rules
+      : ["You are a local science analysis agent.",
+        "Inspect data before analyzing it, use a scientific execution tool to save useful tables or figures in the workspace.",
+        rules].join(" ");
+  }
+  return governance?.specialist ? BASE_WORKSPACE_SYSTEM_PROMPT : WORKSPACE_SYSTEM_PROMPT;
 }
 
 function buildWorkspacePromptValues(
@@ -353,6 +381,8 @@ export function buildWorkspaceSystemPrompt(
 export interface WorkspaceAgentOptions {
   /** Ordinary JiuwenSwarm sessions inherit globally enabled SDK skills; specific experts remain scoped. */
   inheritGlobalSdkSkills?: boolean;
+  /** Fixed-prompt executors: see WorkspacePromptGovernance.disclosedToolNames. */
+  disclosedToolNames?: ReadonlySet<string>;
   /**
    * With the JiuwenSwarm backend: ask the user about a call JiuwenSwarm's permission engine stopped, as a
    * ScienceDiscovery approval (session approval mode and standing grants apply). The answer goes back to JiuwenSwarm.

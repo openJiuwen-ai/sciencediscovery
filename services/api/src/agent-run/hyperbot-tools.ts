@@ -4,10 +4,25 @@
 import { DurableContextStore } from "@sciencediscovery/context";
 import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestration";
 import { isDeferredToolName } from "@sciencediscovery/tools";
+import { workspaceRulesForTool } from "@sciencediscovery/workspace";
 
 import { composeSystemPrompt, formatRunContract, createToolRegistry, startPluginScope, type NativeAgentOptions } from "../native-agent/index.js";
 import { stateProvider, type ExternalAgentTrajectory } from "./external-agent-trajectory.js";
 import { waitForRecording } from "./recording-wait.js";
+
+/**
+ * Append a tool's own rules to its description, stopping before Hyperbot's
+ * 5000-character description limit. A rule that would overflow is skipped whole.
+ */
+export function describeWithRules(description: string, rules: readonly string[]): string {
+  let text = description;
+  for (const rule of rules) {
+    const next = `${text}\n\n${rule}`;
+    if (next.length > 5_000) continue;
+    text = next;
+  }
+  return text;
+}
 
 export async function prepareHyperbotTools(
   options: NativeAgentOptions, signal: AbortSignal, emit: (event: AgentEvent) => void,
@@ -33,17 +48,23 @@ export async function prepareHyperbotTools(
     // A tool the model was never offered must not run. Keeping it unpromoted lets
     // the registry answer with its standard discovery guidance instead.
     const deferredNames = new Set(catalog.filter((spec) => spec.discover).map((spec) => spec.name));
+    const eagerNames = new Set(catalog.filter((spec) => !spec.discover).map((spec) => spec.name));
+    // The system prompt is fixed at submission, so a deferred tool's rules are
+    // carried by its own description and reach the model when it is discovered.
+    const submitted = catalog.map((spec) => spec.discover
+      ? { ...spec, description: describeWithRules(spec.description, workspaceRulesForTool(spec.name, eagerNames)) }
+      : spec);
     const promptSections = registry.promptSections("executor");
     trajectory?.useStateProviders({
       providers: [
         stateProvider("context.durable", () => durable.snapshot()),
-        stateProvider("tools", () => ({ snapshot: registry.snapshot(), promptSections, specs: catalog })),
+        stateProvider("tools", () => ({ snapshot: registry.snapshot(), promptSections, specs: submitted })),
         ...plugins.contributions.flatMap((item) => item.stateProviders),
       ], scope: options.sessionId, signal,
     });
     const names = new Set(catalog.map(({ name }) => name));
-    const { systemPrompt: workspacePrompt } = composeSystemPrompt({ ...options, runContract: undefined }, names, names.has("read_skill") ? options.skills ?? [] : [],
-      promptSections);
+    const { systemPrompt: workspacePrompt } = composeSystemPrompt({ ...options, runContract: undefined, disclosedToolNames: eagerNames },
+      names, names.has("read_skill") ? options.skills ?? [] : [], promptSections);
     const systemPrompt = [
       nativePageReader ? workspacePrompt.replace(/\bweb_fetch\b/g, "fetch_webpage") : workspacePrompt,
       "When the request requires file access, code execution, or checking a live source, use the matching tool before reporting the result. If it is absent from the current tool list, use Hyperbot's tool_search with a short English action and object, or select:tool_name for an exact name. Retry an empty or irrelevant search with a narrower query. Call the matching tool by its original name.",
@@ -61,7 +82,7 @@ export async function prepareHyperbotTools(
     ].filter(Boolean).join("\n\n");
     const transcript: AgentHistoryMessage[] = [];
     return {
-      catalog, transcript, systemPrompt,
+      catalog: submitted, transcript, systemPrompt,
       /** The registry's deferred catalog, for the run's model-input measurements. */
       deferredNames: () => registry.deferredNames(),
       skillCount: names.has("read_skill") ? options.skills?.length ?? 0 : 0,

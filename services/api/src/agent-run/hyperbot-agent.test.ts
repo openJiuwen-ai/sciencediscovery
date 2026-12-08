@@ -21,12 +21,13 @@ import { join } from "node:path";
 
 import { createMainAgentProfile, type AgentEvent } from "@sciencediscovery/orchestration";
 import { setModelCatalogSnapshot } from "@sciencediscovery/schema";
+import { workspaceRulesForTool } from "@sciencediscovery/workspace";
 
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { configuredAgentExecutor, createAgentRun } from "./create-agent-run.js";
 import { createHyperbotAgentFactory, hyperbotConfigFromEnv } from "./hyperbot-agent.js";
 import { handleHyperbotModelGateway } from "./hyperbot-model-gateway.js";
-import { prepareHyperbotTools } from "./hyperbot-tools.js";
+import { describeWithRules, prepareHyperbotTools } from "./hyperbot-tools.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 const token = "science-hyperbot-fixture-token";
@@ -55,6 +56,18 @@ test("Hyperbot uses its enabled native webpage reader in place of the host reade
         }
         assert.ok(tools.catalog.some(tool => tool.discover !== true), "everyday tools omit discover");
         assert.equal(tools.catalog.some(tool => tool.name === "tool_search"), false);
+        assert.ok(tools.catalog.every((tool) => tool.description.length <= 5_000), "every description fits Hyperbot's limit");
+        const eager = new Set(tools.catalog.filter((tool) => !tool.discover).map((tool) => tool.name));
+        for (const spec of tools.catalog.filter((tool) => tool.discover)) {
+          for (const rule of workspaceRulesForTool(spec.name, eager)) {
+            assert.ok(spec.description.includes(rule), `${spec.name} carries its rule in the description`);
+            assert.ok(!tools.systemPrompt.includes(rule), `${spec.name} rule stays out of the fixed prompt`);
+          }
+        }
+        // The rules-only filter is in effect: a hidden tool's rule is gone while
+        // the default role sentences survive.
+        assert.doesNotMatch(tools.systemPrompt, /Use timer_create\/list\/cancel for reminders/);
+        assert.match(tools.systemPrompt, /use a scientific execution tool to save useful tables or figures/);
         assert.match(tools.systemPrompt, /Hyperbot's tool_search/);
         assert.equal(tools.catalog.some(tool => tool.name === "web_fetch"), !nativeReader);
         assert.equal(tools.catalog.some(tool => tool.name === "web_search"), false);
@@ -66,6 +79,18 @@ test("Hyperbot uses its enabled native webpage reader in place of the host reade
       } finally { await tools.dispose(); }
     }
   } finally { await rm(dataDir, { recursive: true, force: true }); }
+});
+
+test("deferred tool descriptions carry their rules within Hyperbot's description limit", () => {
+  const rules = workspaceRulesForTool("timer_create");
+  assert.ok(rules.length > 0);
+  const composed = describeWithRules("Schedule a reminder.", rules);
+  assert.ok(composed.startsWith("Schedule a reminder."));
+  for (const rule of rules) assert.ok(composed.includes(rule));
+  assert.ok(composed.length <= 5_000);
+  // Whole rules only: one that would overflow the submission limit is skipped.
+  assert.equal(describeWithRules("x".repeat(4_990), ["y".repeat(20)]), "x".repeat(4_990));
+  assert.equal(describeWithRules("d", []), "d");
 });
 
 test("Hyperbot reads the mounted skill revision and its referenced document through the execution catalog", async () => {

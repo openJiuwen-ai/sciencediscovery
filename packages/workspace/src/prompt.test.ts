@@ -23,6 +23,7 @@ import {
   buildSkillSystemSection,
   buildWorkspacePromptParts,
   buildWorkspaceSystemPrompt,
+  workspaceRulesForTool,
   type RuntimeSkill,
 } from "./prompt.js";
 
@@ -362,4 +363,25 @@ test("download prerequisites remain visible before PDF extraction is discovered"
   assert.doesNotMatch(before, /Multiple independent downloads/);
   const after = buildWorkspaceSystemPrompt([], false, { visibleToolNames: new Set(["paper_extract_pdf"]) });
   assert.match(after, /Do not issue a PDF extraction in the same turn/);
+});
+
+test("disclosedToolNames filters tool rules without dropping other prompt parts", () => {
+  const prompt = buildWorkspaceSystemPrompt([], true, {
+    disclosedToolNames: new Set(["run_shell"]),
+    memoryGraphEnabled: true,
+  });
+  assert.match(prompt, /You are a local science analysis agent\./);
+  assert.match(prompt, /use a scientific execution tool to save useful tables or figures/);
+  assert.match(prompt, /Prefer run_shell in a sandbox/);
+  assert.doesNotMatch(prompt, /Use timer_create\/list\/cancel for reminders/);
+  // Parts are not filtered by this input: the citation section survives.
+  assert.match(prompt, /Citation chain/);
+});
+
+test("workspaceRulesForTool leaves out rules already in the fixed prompt", () => {
+  assert.ok(workspaceRulesForTool("timer_create").some((rule) => rule.includes("not shell sleep")));
+  assert.deepEqual(workspaceRulesForTool("no_such_tool"), []);
+  const leaving = workspaceRulesForTool("timer_create", new Set(["run_shell"]));
+  assert.ok(leaving.some((rule) => rule.includes("not shell sleep")));
+  assert.ok(leaving.every((rule) => !rule.includes("can notify you in a later turn")));
 });
