@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import type {
+  ModelInputMetrics,
   ChatMessage,
   ComposerReference,
   PermissionRequest,
@@ -104,6 +105,12 @@ export interface AutoAuthorizedNetwork {
   purpose: string;
   runnerId: string;
 }
+
+/** One model-client boundary measurement persisted as `model.input`. */
+export type ModelInputObservation = {
+  agentId: string;
+  metrics: ModelInputMetrics;
+};
 
 /**
  * The live half of the transcript, rebuilt from the event stream.
@@ -230,6 +237,8 @@ export interface RunStreamState {
   /** True once a terminal `run.status` arrived, or the stream ended. */
   terminal: boolean;
   turns: AssistantTurn[];
+  /** Model-input measurements (`model.input`), oldest first — drawn in the run fold. */
+  modelInputs: ModelInputObservation[];
   /** Events this version does not render, counted rather than swallowed. */
   unknownEvents: number;
 }
@@ -244,6 +253,7 @@ export function emptyRunStream(): RunStreamState {
     pendingResponses: {},
     permissions: [],
     terminal: false,
+    modelInputs: [],
     turns: [],
     unknownEvents: 0,
   };

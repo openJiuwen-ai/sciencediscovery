@@ -24,6 +24,24 @@ export function describeWithRules(description: string, rules: readonly string[])
   return text;
 }
 
+
+/** Drop host invitations to load Skill bodies via the sandbox tree.
+ *
+ * Hyperbot stages Skills for native `read_skill` / `search_skills`. Leaving
+ * `$SCIENCEDISCOVERY_SKILLS_DIR` / `SKILL.md` read hints in tool prose makes the
+ * model `cat` or `read_file` the package instead of calling `read_skill`.
+ */
+function scrubSkillFilesystemInvites(text: string): string {
+  return text
+    .replace(/\bUse run_shell with scriptPath to execute an existing workspace or Skill package script without rewriting it\./g,
+      "Use run_shell with scriptPath to execute an existing workspace script without rewriting it.")
+    .replace(/\s*Skill scripts may use \$SCIENCEDISCOVERY_SKILLS_DIR\./g, "")
+    .replace(
+      /If a skill matches, read its exact <package_path>\/SKILL\.md with read_file\. read_skill\(skillId\) remains a compatibility fallback for the same frozen instructions\./g,
+      "If a skill matches, call Hyperbot's read_skill with name=<skill name>.",
+    );
+}
+
 export async function prepareHyperbotTools(
   options: NativeAgentOptions, signal: AbortSignal, emit: (event: AgentEvent) => void,
   trajectory?: ExternalAgentTrajectory,
@@ -52,6 +70,10 @@ export async function prepareHyperbotTools(
     // protectedInstructions: Hyperbot stages Skills for native read_skill /
     // search_skills, and task.specialistId is the canonical specialist index.
     const catalog = registry.catalogSpecs().filter((tool) => !hostedSkillTools.has(tool.name)).map((tool) => {
+      if ((tool.name === "run_shell" || tool.name === "read_file") && typeof tool.description === "string") {
+        const description = scrubSkillFilesystemInvites(tool.description);
+        if (description !== tool.description) return { ...tool, description };
+      }
       if (tool.name !== "task" || typeof tool.description !== "string") return tool;
       // Keep specialistId's parameter description as the single specialist list;
       // strip the duplicate "Available specialists: …" block from the tool prose.
@@ -67,9 +89,16 @@ export async function prepareHyperbotTools(
     const eagerNames = new Set(catalog.filter((spec) => !spec.discover).map((spec) => spec.name));
     // The system prompt is fixed at submission, so a deferred tool's rules are
     // carried by its own description and reach the model when it is discovered.
-    const submitted = catalog.map((spec) => spec.discover
-      ? { ...spec, description: describeWithRules(spec.description, workspaceRulesForTool(spec.name, eagerNames)) }
-      : spec);
+    const submitted = catalog.map((spec) => {
+      const withRules = spec.discover
+        ? { ...spec, description: describeWithRules(spec.description, workspaceRulesForTool(spec.name, eagerNames)) }
+        : spec;
+      if ((withRules.name === "run_shell" || withRules.name === "read_file") && typeof withRules.description === "string") {
+        const description = scrubSkillFilesystemInvites(withRules.description);
+        return description === withRules.description ? withRules : { ...withRules, description };
+      }
+      return withRules;
+    });
     const promptSections = registry.promptSections("executor");
     trajectory?.useStateProviders({
       providers: [
@@ -85,15 +114,15 @@ export async function prepareHyperbotTools(
       [],
       promptSections,
     );
-    const skillPrompt = workspacePrompt
+    const skillPrompt = scrubSkillFilesystemInvites(workspacePrompt
       .replace(/\bread_skill\(skillId\)/g, "read_skill with name=<skill name>")
-      .replace(/\bread_skill_resource\b/g, "read_skill again with the same name and a resource path");
+      .replace(/\bread_skill_resource\b/g, "read_skill again with the same name and a resource path"));
     const systemPrompt = [
       nativePageReader ? skillPrompt.replace(/\bweb_fetch\b/g, "fetch_webpage") : skillPrompt,
       "When the request requires file access, code execution, or checking a live source, use the matching tool before reporting the result. If it is absent from the current tool list, use Hyperbot's tool_search with a short English action and object, or select:tool_name for an exact name. Retry an empty or irrelevant search with a narrower query. Call the matching tool by its original name.",
       nativeSearch && "Use Hyperbot's web_search for public web searches. A routine lookup belongs in the main conversation. Delegate only when the request actually needs independent research or parallel work. If results could refer to different people or entities, summarize the ambiguity or ask for a distinguishing detail.",
       nativePageReader && "Use fetch_webpage for public page text. When a page is unavailable, try another public source or report the gap.",
-      "Use Hyperbot's read_skill with the skill `name` to load staged Skill instructions. When the Skill lists attached resources, call read_skill again with the same name and that `path`. Do not call a host read_skill or read_skill_resource tool.",
+      "Load Skill instructions only with Hyperbot's read_skill (name=<skill name>). Use search_skills when you need to discover a name. For attached resources, call read_skill again with the same name and that path. Never load a Skill via read_file, run_shell, cat, or $SCIENCEDISCOVERY_SKILLS_DIR/…/SKILL.md — those paths are not the Skill loader. Do not call a host read_skill or read_skill_resource tool.",
       "Use read_tool_result only when a response explicitly supplies a result_id and a non-null next_offset. Copy the result_id and pass next_offset as offset.",
       "Keep later turns cache-friendly: prefer paged reads (offset/limit, read_tool_result, execution_logs cursor) over dumping whole files or full stdout into chat; write large working data to workspace files and return paths/summaries; do not re-read the same artifact or report for verification when a short excerpt or checksum already confirms it.",
       names.has("task")

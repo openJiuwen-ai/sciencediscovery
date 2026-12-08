@@ -135,11 +135,18 @@ test("Hyperbot host catalog drops SD read_skill so native Skills own the name", 
       assert.equal(tools.catalog.some(tool => tool.name === "read_skill_resource"), false);
       assert.doesNotMatch(tools.systemPrompt, /load each .* before starting/i);
       assert.ok(!tools.systemPrompt.includes(instructions));
-      assert.match(tools.systemPrompt, /Use Hyperbot's read_skill with the skill `name`/);
+      assert.match(tools.systemPrompt, /Load Skill instructions only with Hyperbot's read_skill/);
+      assert.match(tools.systemPrompt, /Never load a Skill via read_file, run_shell, cat/);
+      assert.doesNotMatch(tools.systemPrompt, /SKILL\.md with read_file/);
       // Host executions cannot offer bot-memory tools (no conversationId); do not advertise them.
       assert.doesNotMatch(tools.systemPrompt, /search_bot_memory|propose_bot_memory|revise_bot_memory/);
       // SD skill catalog must not be injected into Hyperbot protectedInstructions.
       assert.doesNotMatch(tools.systemPrompt, /<available_skills>|package_path|package_hash/);
+      const shell = tools.catalog.find(tool => tool.name === "run_shell");
+      if (shell) {
+        assert.doesNotMatch(String(shell.description), /Skill scripts may use \$SCIENCEDISCOVERY_SKILLS_DIR/);
+        assert.doesNotMatch(String(shell.description), /Skill package script/);
+      }
       assert.doesNotMatch(tools.systemPrompt, /Built-in research specialists available for delegation/);
       await assert.rejects(
         () => tools.execute({ callId: "read1", modelToolCallId: "read1", name: "read_skill", parameters: { skillId: "labels" } }),
@@ -209,7 +216,9 @@ test("Hyperbot prompt drops SD skill catalog and specialist prose while keeping 
       assert.doesNotMatch(tools.systemPrompt, /Built-in research specialists available for delegation/);
       assert.ok(!tools.systemPrompt.includes(skillDescription));
       assert.ok(!tools.systemPrompt.includes(specialistDescription));
-      assert.match(tools.systemPrompt, /Use Hyperbot's read_skill with the skill `name`/);
+      assert.match(tools.systemPrompt, /Load Skill instructions only with Hyperbot's read_skill/);
+      assert.match(tools.systemPrompt, /Never load a Skill via read_file, run_shell, cat/);
+      assert.doesNotMatch(tools.systemPrompt, /SKILL\.md with read_file/);
       assert.doesNotMatch(tools.systemPrompt, /search_bot_memory|propose_bot_memory|revise_bot_memory/);
       const task = tools.catalog.find((tool) => tool.name === "task");
       assert.ok(task, "task tool should be present when runSubagent is configured");
