@@ -1152,21 +1152,47 @@ jobs:
       # that stage never runs here. Without this step the build failed at §5.5b
       # with "No module named PyInstaller" whenever the packaging cache was
       # rebuilt (package.yml run 48034708234). Same pinned pair as the script's
-      # `data` stage and as the macOS provisioning (#2156). Probe first so a
-      # restored cache that already has it is left alone.
+      # `data` stage and as the macOS provisioning (#2156).
+      #
+      # The probe compares VERSIONS, not presence. A restored cache can hold a
+      # different PyInstaller, and "the module imports" would accept it: the
+      # job would then freeze with a version no pin names, changing the payload
+      # without any lock or cache-key change. `uv pip install` with `==` also
+      # replaces a mismatched version, so one install branch covers "absent" and
+      # "wrong version" and the cache stays reusable.
       - name: Install the freeze build tool into the shared Python environment
         shell: pwsh
         run: |
           $python = Join-Path $env:GITHUB_WORKSPACE '.sciencediscovery-data\envs\sd-services\Scripts\python.exe'
-          & $python -c 'import PyInstaller' 2>$null
-          if ($LASTEXITCODE -eq 0) {
-            Write-Host 'PyInstaller already present in the sd-services environment'
+          $want = '6.20.0'
+          $hooksWant = '2026.4'
+          # `&` returns an ARRAY when the child prints more than one line, and an
+          # array on the left of -eq filters instead of comparing, so keep the
+          # first line only. An empty value matches no pin, so a failed import
+          # falls through to the install branch on its own.
+          $have = (& $python -c 'import PyInstaller; print(PyInstaller.__version__)' 2>$null | Select-Object -First 1)
+          $hooksHave = (& $python -c 'import sys, importlib.metadata as m; print(m.version(sys.argv[1]))' pyinstaller-hooks-contrib 2>$null | Select-Object -First 1)
+          if ("$have" -eq $want -and "$hooksHave" -eq $hooksWant) {
+            Write-Host "PyInstaller $have + hooks-contrib $hooksHave already match the pins"
           } else {
-            uv pip install --python $python pyinstaller==6.20.0 pyinstaller-hooks-contrib==2026.4
+            Write-Host "found '$have' / '$hooksHave'; installing pyinstaller==$want pyinstaller-hooks-contrib==$hooksWant"
+            uv pip install --python $python "pyinstaller==$want" "pyinstaller-hooks-contrib==$hooksWant"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          & $python -m PyInstaller --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The build itself must see the pinned pair, whatever the probe said.
+          # The two checks below hand Python its package names and pins as plain
+          # arguments after the code, so the Python code carries no quote at all.
+          # That is deliberate: this shell passes a double quote inside a native
+          # argument differently between Windows PowerShell and pwsh, and a quote
+          # lost on the way surfaces as a Python SyntaxError. (No `--` before the
+          # arguments: python keeps it in sys.argv and shifts everything.)
+          $probe = 'import sys, importlib.metadata as m; sys.exit(0 if (m.version(sys.argv[1]), m.version(sys.argv[2])) == (sys.argv[3], sys.argv[4]) else 1)'
+          & $python -c $probe PyInstaller pyinstaller-hooks-contrib $want $hooksWant 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "the sd-services environment does not hold pyinstaller==$want and pyinstaller-hooks-contrib==$hooksWant after this step"
+            exit 1
+          }
+          Write-Host "verified pyinstaller==$want pyinstaller-hooks-contrib==$hooksWant in the sd-services environment"
 
       # The custom-script per-call deadline is a Windows-shaped defect: no
       # SIGALRM, `direct` execution, and a daemon thread whose wait timeout is
