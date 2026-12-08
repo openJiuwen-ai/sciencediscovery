@@ -776,6 +776,29 @@ function yamlStepRunBlock(source, stepName) {
   return block.slice(offset + 1).map(line => line.search(/\S/) === -1 ? "" : line.slice(blockIndent)).join("\n");
 }
 
+// A here-string opener is `@` plus a quote that OPENS a string at the end of the
+// line: `@"`, `$text = @"`, `(@'`, `Write-Host @"`. The quote has to open, so
+// `$probe = "a @"` — where the last quote closes the quoted string it belongs
+// to — is not an opener and must not swallow what follows.
+function hereStringOpener(code) {
+  const text = code.trimEnd();
+  const quote = text.at(-1);
+  if ((quote !== '"' && quote !== "'") || text.at(-2) !== "@") return null;
+  let open = null;
+  for (let index = 0; index < text.length; index += 1) {
+    // The final quote decides: it opens a here-string only when no string is
+    // waiting for it to close.
+    if (index === text.length - 1) return open === null ? quote : null;
+    const char = text[index];
+    if (open !== null) {
+      if (char === open) open = null;
+      continue;
+    }
+    if (char === "'" || char === '"') open = char;
+  }
+  return null;
+}
+
 // PowerShell comments hide an install just as JS comments do: `<# ... #>`
 // blocks and `#` to end of line outside a quote. Stripping them before matching
 // keeps a commented-out step body from satisfying the contract. A here-string
@@ -785,11 +808,6 @@ function withoutPowerShellComment(source) {
   const code = [];
   let hereString = null;
   for (const line of source.replace(/<#[\s\S]*?#>/g, "").split(/\r?\n/)) {
-    const open = /^\s*@(["'])\s*$/.exec(line);
-    if (hereString === null && open !== null) {
-      hereString = open[1];
-      continue;
-    }
     if (hereString !== null) {
       if (line.trim() === `${hereString}@`) hereString = null;
       continue;
@@ -805,6 +823,11 @@ function withoutPowerShellComment(source) {
       if (char === "#") break;
       if (char === "'" || char === '"') quote = char;
       kept += char;
+    }
+    const opener = hereStringOpener(kept);
+    if (opener !== null) {
+      hereString = opener;
+      continue;
     }
     code.push(kept);
   }
@@ -876,7 +899,8 @@ test("the ci.yml freeze step holds a real pinned install, not a comment or a str
     "an install quoted inside another statement must not count");
   // A here-string is a string: the pins are defined above it, so an install
   // wrapped in one would otherwise resolve and hide a step that installs
-  // nothing — the slow path this guard exists for.
+  // nothing — the slow path this guard exists for. The opener takes the usual
+  // shapes (`@"`, `$text = @"`, `(@'`), not only a bare `@"`.
   const hereString = ['@"', body.at(-1), '"@'];
   assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), ...hereString].join("\n")), [],
     "an install wrapped in an expandable here-string must not count");
@@ -884,8 +908,18 @@ test("the ci.yml freeze step holds a real pinned install, not a comment or a str
     "a here-string in the ci.yml step is not a provisioning path");
   assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), "@'", body.at(-1), "'@"].join("\n")), [],
     "an install wrapped in a literal here-string must not count");
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), '$text = @"', body.at(-1), '"@'].join("\n")), [],
+    "an assignment-prefixed expandable here-string must not count");
+  assert.deepEqual(ciWindowsFreezeInstallSpecs(step([...body.slice(0, 2), '$text = @"', body.at(-1), '"@'])), [],
+    "an assignment-prefixed here-string in the ci.yml step is not a provisioning path");
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), "$text = @'", body.at(-1), "'@"].join("\n")), [],
+    "an assignment-prefixed literal here-string must not count");
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), "$text = ( @'", body.at(-1), "'@"].join("\n")), [],
+    "a parenthesised here-string opener must not count");
   assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), ...hereString, body.at(-1)].join("\n")), [...freezeToolPins],
     "a here-string beside the real install leaves exactly the two pinned specs");
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), '$probe = "a @"', body.at(-1)].join("\n")), [...freezeToolPins],
+    "a @\" inside a finished quoted string does not swallow the real install");
   assert.deepEqual(powerShellInstallSpecs('uv pip install --python $python "pyinstaller==$want"'),
     ["pyinstaller==$want"], "a pin that no literal assignment defines must not resolve to a version");
 });
