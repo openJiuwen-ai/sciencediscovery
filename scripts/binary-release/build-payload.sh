@@ -163,20 +163,20 @@ assert_no_build_paths() { # <payload root>
   # Protocol's own `/roots/list_changed` on the right and a fixture path like
   # `/workspace/root script.sh` on the left. Neither discloses anything.
   #
-  # jiuwenswarm/ and adapter/ hold JiuwenSwarm's own huge, unmodified PyPI
-  # dependency closure (transformers, google-adk, lxml, ...). At that scale,
-  # the needles below that are only ever generic words rather than specific
-  # build-machine identifiers turn up constantly in unrelated upstream source
-  # and stop meaning anything: a bare $HOME like this build's /root inside an
-  # XML `</root>` tag or SSH tooling's default `/root/.ssh`; JiuwenSwarm's own
-  # git-worktree-based agent sandboxing feature literally uses a `.worktrees`
+  # jiuwenswarm/, adapter/, and hyperbot/ hold third-party (or upstream-vendor)
+  # trees whose generic-word needles are noise rather than build-machine
+  # disclosure: a bare $HOME like this build's /root inside an XML `</root>`
+  # tag or SSH tooling's default `/root/.ssh`; JiuwenSwarm's and Hyperbot's
+  # openjiuwen git-worktree agent sandboxing literally uses a `.worktrees`
   # directory, coincidentally the same convention this check otherwise polices
-  # for this build agent's own workspace. install_flat_python already strips
-  # the one thing a --target install of a *local* wheel can leak there
-  # (direct_url.json), and $repository_root/$shared_dir/$output — genuinely
-  # specific to this build, never a plausible coincidence — stay fully
-  # scanned everywhere, so excluding those two trees from the generic needles
-  # only drops noise, not coverage.
+  # for this build agent's own workspace; and Hyperbot's worker wheel SBOMs
+  # embed upstream `path+file:///home/runner/...` references the same way
+  # memory-graph's approved pydantic_core/watchfiles SBOMs do. install_flat_python
+  # (and Hyperbot's scrubHyperbotBuildMetadata) already strip the one thing a
+  # --target install of a *local* wheel can leak there (direct_url.json), and
+  # $repository_root/$shared_dir/$output — genuinely specific to this build,
+  # never a plausible coincidence — stay fully scanned everywhere, so excluding
+  # those three trees from the generic needles only drops noise, not coverage.
   for needle in "$repository_root" "$shared_dir" "$output"; do
     if [[ -n "$needle" ]]; then
       pattern="$(printf '%s' "$needle" | sed 's/[][\\.*^$(){}?+|/]/\\&/g')"
@@ -189,11 +189,11 @@ assert_no_build_paths() { # <payload root>
       # Known upstream SBOM references may share GitHub's /home/runner with
       # this builder. Filter only those reference values, never entire files;
       # the exact build-root scan above remains unconditional.
-      leaks+="$( { grep -rIlE --exclude-dir=jiuwenswarm --exclude-dir=adapter -- "(^|[^[:alnum:]])$pattern([^[:alnum:]]|\$)" "$root" || true; } \
+      leaks+="$( { grep -rIlE --exclude-dir=jiuwenswarm --exclude-dir=adapter --exclude-dir=hyperbot -- "(^|[^[:alnum:]])$pattern([^[:alnum:]]|\$)" "$root" || true; } \
         | node "$repository_root/scripts/binary-release/filter-upstream-sbom-paths.mjs" "$root" "$needle")"$'\n'
     fi
   done
-  leaks+="$(grep -rIlE --exclude-dir=jiuwenswarm --exclude-dir=adapter '\.missioncrew|MissionCrew|\.worktrees' "$root" || true)"
+  leaks+="$(grep -rIlE --exclude-dir=jiuwenswarm --exclude-dir=adapter --exclude-dir=hyperbot '\.missioncrew|MissionCrew|\.worktrees' "$root" || true)"
   leaks="$(printf '%s\n' "$leaks" | sed '/^$/d' | sort -u)"
   if [[ -n "$leaks" ]]; then
     echo "Payload files leak build-machine paths:" >&2

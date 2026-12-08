@@ -46,6 +46,74 @@ async function runPnpm(args, cwd, env) {
   if (code !== 0) throw new Error(`Hyperbot pnpm ${args.join(" ")} exited (${signal ?? code})`);
 }
 
+/** Absolute file: dependency specs left by pnpm deploy (Unix or Windows). */
+export function isAbsoluteFileDependency(value) {
+  if (typeof value !== "string") return false;
+  // pnpm inject form: "@scope/pkg@file:///abs" or plain "file:///abs" / "file://C:/abs".
+  return /file:\/\/(?:\/|[A-Za-z]:)/i.test(value);
+}
+
+async function installedPackageVersion(serverRoot, name) {
+  try {
+    const manifest = JSON.parse(await readFile(join(serverRoot, "node_modules", ...name.split("/"), "package.json"), "utf8"));
+    if (typeof manifest.version === "string" && manifest.version) return manifest.version;
+  } catch {
+    // Fall through: the physical package is already under node_modules.
+  }
+  return "0.0.0";
+}
+
+async function deleteDirectUrlJson(root) {
+  const stack = [root];
+  while (stack.length) {
+    const dir = stack.pop();
+    let names;
+    try {
+      names = await readdir(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of names) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(path);
+        continue;
+      }
+      if (entry.isFile() && entry.name === "direct_url.json" && dir.endsWith(".dist-info")) {
+        await rm(path, { force: true });
+      }
+    }
+  }
+}
+
+/**
+ * Drop relocatable-hostile build metadata from a prepared Hyperbot bundle.
+ * pnpm deploy records absolute file: URLs in server/package.json; uv may leave
+ * direct_url.json under the worker tree. Neither is read at runtime.
+ */
+export async function scrubHyperbotBuildMetadata(bundleRoot) {
+  const server = join(bundleRoot, "server");
+  const packageJson = join(server, "package.json");
+  if (existsSync(packageJson)) {
+    const data = JSON.parse(await readFile(packageJson, "utf8"));
+    let changed = false;
+    for (const field of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
+      const deps = data[field];
+      if (!deps || typeof deps !== "object") continue;
+      for (const [name, value] of Object.entries(deps)) {
+        if (!isAbsoluteFileDependency(value)) continue;
+        deps[name] = await installedPackageVersion(server, name);
+        changed = true;
+      }
+    }
+    if (changed) await writeFile(packageJson, `${JSON.stringify(data, null, 2)}\n`);
+  }
+  for (const rel of ["worker/site-packages", "worker/lib"]) {
+    const target = join(bundleRoot, rel);
+    if (existsSync(target)) await deleteDirectUrlJson(target);
+  }
+}
+
 async function prepareRuntime(stage, python, distribution) {
   const bundle = join(stage, "bundle");
   const bin = join(bundle, "bin");
@@ -111,6 +179,10 @@ async function prepareRuntime(stage, python, distribution) {
   run(python, ["-c", `import ${imports}, importlib.util; assert importlib.util.find_spec('jiuwenswarm') is None`], {
     env: { ...process.env, PYTHONPATH: packages, PYTHONDONTWRITEBYTECODE: "1", PYTHONNOUSERSITE: "1" },
   });
+  // Deployed package.json keeps absolute file: URLs into the build cache, and
+  // wheel direct_url.json can name the same machine. Scrub before the bundle
+  // is cached or copied into a payload / installer.
+  await scrubHyperbotBuildMetadata(bundle);
   await writeFile(join(bundle, "revision"), `${HYPERBOT_REVISION}\n`);
   return bundle;
 }

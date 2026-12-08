@@ -121,20 +121,29 @@ assert_no_release_build_paths() { # <release artifact>
   # nothing. A path that really leaked always begins and ends a component.
   #
   # `$HOME` is deliberately not scanned here. The `/home/runner` bytes that can
-  # survive into this assembled artifact are the two upstream SBOM regions that
-  # filter-upstream-sbom-paths.mjs approves — the `path+file:///home/runner/...`
-  # prefixes in pydantic_core and watchfiles — which zstd stores verbatim. They
-  # name the generic CI runner, not the machine that built this release, so a
-  # `$HOME` scan here could only ever re-match approved references.
+  # survive into this assembled artifact are upstream SBOM regions — including
+  # the `path+file:///home/runner/...` prefixes filter-upstream-sbom-paths.mjs
+  # approves for memory-graph, plus the same class of supplier references inside
+  # Hyperbot's worker wheel SBOMs — which zstd stores verbatim. They name the
+  # generic CI runner, not the machine that built this release, so a `$HOME`
+  # scan here could only ever re-match those references.
   #
   # What that gives up, stated plainly: the assembled artifact is not checked
   # for `$HOME` at all, and the payload scan (build-payload.sh's
   # assert_no_build_paths) covers only non-binary text and excludes the
-  # `jiuwenswarm/` and `adapter/` trees from its `$HOME` needle — so a bare
-  # `$HOME` path inside those two shipped trees is caught by neither pass. That
-  # is accepted because the value is the generic runner home; #1006's second
+  # `jiuwenswarm/`, `adapter/`, and `hyperbot/` trees from its `$HOME` needle —
+  # so a bare `$HOME` path inside those shipped trees is caught by neither pass.
+  # That is accepted because the value is the generic runner home; #1006's second
   # option, scanning the decompressed payload where the filters can apply, is
   # the way to get that coverage back.
+  #
+  # `.worktrees` is likewise not scanned here. JiuwenSwarm and Hyperbot's
+  # openjiuwen runtime both implement a git-worktree sandbox whose on-disk name
+  # is literally `.worktrees`; those product bytes survive zstd and would make
+  # every backend package fail this gate. The payload scan still polices
+  # `.worktrees` outside those excluded trees (and still polices `.missioncrew`
+  # / MissionCrew everywhere it can see). Keep the MissionCrew markers here —
+  # they name this build agent's workspace, not a product feature.
   #
   # The repository root and the output directory are unique to this build, so
   # they stay unconditional.
@@ -146,7 +155,7 @@ assert_no_release_build_paths() { # <release artifact>
       exit 1
     fi
   done
-  if grep -aEq '\.missioncrew|MissionCrew|\.worktrees' "$artifact"; then
+  if grep -aEq '\.missioncrew|MissionCrew' "$artifact"; then
     echo "Release artifact leaks private build-workspace metadata." >&2
     exit 1
   fi
