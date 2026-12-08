@@ -17,6 +17,7 @@ const { describe, it } = createTest(import.meta.url, {
   tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"],
 });
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 // The test runner compiles JSX with the classic runtime, so React has to be in
 // scope even though the app itself uses the automatic one.
 import React from "react";
@@ -39,8 +40,8 @@ describe("toasts", () => {
 
   it("keeps the order it was given and marks the tone on each row", () => {
     const toasts: Toast[] = [
-      { id: 1, message: "上传成功", tone: "info" },
-      { id: 2, message: "上传失败", tone: "error" },
+      { id: 1, message: "上传成功", tone: "info", count: 1 },
+      { id: 2, message: "上传失败", tone: "error", count: 1 },
     ];
     const markup = renderToStaticMarkup(<Toasts onDismiss={noop} toasts={toasts} />);
 
@@ -55,8 +56,12 @@ describe("toasts", () => {
     // so it is not in the static markup; the tone class is what this renders.
     assert.ok(markup.includes("toast toast-info"));
     assert.ok(markup.includes("toast toast-error"));
-    // Each row can be dismissed on its own, not just collectively.
-    assert.equal(markup.split(`aria-label="${TEXT.menu.cancel}"`).length - 1, 2);
+    // Each row can be dismissed on its own, not just collectively — and its
+    // control says what it does: it closes this notification, it cancels
+    // nothing (#1790).
+    assert.equal(markup.split(`aria-label="${TEXT.toast.dismiss}"`).length - 1, 2);
+    assert.doesNotMatch(markup, new RegExp(`aria-label="${TEXT.menu.cancel}"`, "u"),
+      "a toast is not an action to cancel");
   });
 });
 
@@ -75,8 +80,10 @@ describe("the confirmation dialog", () => {
     assert.ok(markup.includes("删除会话？"));
     assert.ok(markup.includes("删除后无法恢复"));
     assert.ok(markup.includes(request.accept));
-    // Both the footer and the close button cancel the same way.
-    assert.ok(markup.split(TEXT.menu.cancel).length - 1 >= 2);
+    // One 取消 (the footer), and the top-right × answers to the shared close
+    // name instead: two controls with one name was the defect (#1790).
+    assert.equal(markup.split(TEXT.menu.cancel).length - 1, 1);
+    assert.match(markup, new RegExp(`aria-label="${TEXT.dialog.close}"`, "u"));
     assert.ok(markup.includes(TEXT.menu.confirm));
   });
 
@@ -271,5 +278,54 @@ describe("the typed-name gate in front of a Project", () => {
     );
     assert.doesNotMatch(markup, /field-input/u, "the prompt dialog's field is not borrowed here");
     assert.doesNotMatch(markup, /输入项目名称/u);
+  });
+});
+
+describe("the close control of a dialog", () => {
+  const request: ConfirmRequest = {
+    accept: TEXT.menu.delete,
+    body: "删除后无法恢复。",
+    onAccept: noop,
+    title: "删除会话？",
+  };
+
+  it("is named 关闭, so the footer keeps the only 取消", () => {
+    const markup = renderToStaticMarkup(<ConfirmDialog onDismiss={noop} request={request} />);
+    // The accessible name of a control is its `aria-label`, or its text when it
+    // has none — the footer's 取消 is text, so both have to be read.
+    const names = [...markup.matchAll(/<button([^>]*)>(.*?)<\/button>/gsu)].map(([, attrs, inner]) =>
+      /aria-label="([^"]*)"/u.exec(attrs ?? "")?.[1] ?? (inner ?? "").replace(/<[^>]*>/gu, "").trim());
+    // The × is not a second 取消: that is where this started (#1790).
+    assert.ok(names.includes(TEXT.dialog.close), "the × carries the shared close name");
+    assert.equal(names.filter((name) => name === TEXT.menu.cancel).length, 1, "one 取消, the footer's");
+    // And no two controls in one dialog answer to the same name.
+    assert.equal(new Set(names).size, names.length, "every control has its own name");
+  });
+
+  it("uses that one key in every dialog, and never 取消 for a ×", () => {
+    // A source-level guard, because the point is consistency across twelve
+    // components: one that drifts back to 取消 would still render fine. Split
+    // on `<button` so a multi-line tag is still read as one control.
+    const files: URL[] = [];
+    const walk = (dir: URL): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const child = new URL(entry.name + (entry.isDirectory() ? "/" : ""), dir);
+        if (entry.isDirectory()) walk(child);
+        else if (entry.name.endsWith(".tsx")) files.push(child);
+      }
+    };
+    // `src/` rather than `src/views/`: FeedbackDialog is a modal × that lives
+    // under `src/feedback/`, and the class filter is what narrows the walk to
+    // close controls (F2 on #1792).
+    walk(new URL("../src/", import.meta.url));
+    const offenders: string[] = [];
+    for (const file of files) {
+      const source = readFileSync(file, "utf8");
+      for (const chunk of source.split("<button").slice(1)) {
+        if (!/className="(?:settings-)?modal-close"/u.test(chunk)) continue;
+        if (!chunk.includes("aria-label={TEXT.dialog.close}")) offenders.push(file.pathname);
+      }
+    }
+    assert.deepEqual(offenders, [], "every modal × is named by TEXT.dialog.close");
   });
 });

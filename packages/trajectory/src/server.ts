@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 import { CasStore, RefStore, VersionStore, type AgentStateRef, type TrajectoryStep } from "@sciencediscovery/cas";
 import { isDeepStrictEqual } from "node:util";
-import { contextBlocks, eventKind, object, redact, type TrajectoryAgent, type TrajectoryDetail, type TrajectoryEntry, type TrajectoryIndex } from "./index.js";
+import { contextBlocks, eventKind, object, previewOf, redact, usageOf, type TrajectoryAgent, type TrajectoryDetail, type TrajectoryEntry, type TrajectoryIndex } from "./index.js";
 import { readAgentJournal, type JournalEvent } from "./journal.js";
 
 export interface RecordedEvent { id: string; agentId: string; createdAt: string; runId: string; event: unknown; streamId?: string; sequence?: number }
@@ -16,6 +16,30 @@ export interface TrajectoryRequestRef { id: string; agentId: string; turn?: numb
 /** The exact model input of one request, plus the compaction policy statistics it recorded. */
 export interface TrajectoryModelInput { input: unknown; compaction?: unknown }
 interface Assembly { capturedAt?: string; state: AgentStateRef; modelContext: AgentStateRef; turn: number; trace?: unknown }
+/** What the index shows inline for a payload: its first line and reported usage. */
+type EntryMeta = { preview?: string; usage?: TrajectoryEntry["usage"] };
+/**
+ * A CAS digest addresses its content, so what was computed from a payload never
+ * changes. The cache lives for the process because the index is rebuilt on every
+ * poll while a Session runs: a per-build cache would re-read every reply payload
+ * on every poll. It is bounded because one server serves many Sessions; an
+ * evicted entry costs only a re-read.
+ */
+const entryMetaCache = new Map<string, EntryMeta>();
+const ENTRY_META_CACHE_LIMIT = 4096;
+function entryMetaKey(dataDir: string, digest: string): string {
+  return `${dataDir}\u0000${digest}`;
+}
+function cachedEntryMeta(dataDir: string, digest: string): EntryMeta | undefined {
+  return entryMetaCache.get(entryMetaKey(dataDir, digest));
+}
+function cacheEntryMeta(dataDir: string, digest: string, meta: EntryMeta): void {
+  if (entryMetaCache.size >= ENTRY_META_CACHE_LIMIT) {
+    const oldest = entryMetaCache.keys().next().value;
+    if (oldest !== undefined) entryMetaCache.delete(oldest);
+  }
+  entryMetaCache.set(entryMetaKey(dataDir, digest), meta);
+}
 function timestamp(value: unknown): string | null {
   return typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
 }
@@ -62,6 +86,21 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
     const previous = contextOrder.get(id);
     if (previous === undefined) contextOrder.set(id, { key, insertion: insertion++ });
     else if (compareKey(key, previous.key) < 0) previous.key = key;
+  };
+  // The preview and usage live in record payloads the index does not otherwise
+  // read. Each distinct payload is read once per process (see `entryMetaCache`):
+  // the index is rebuilt on every poll while a Session runs, and a long Session
+  // holds hundreds of model replies.
+  /** Entry id to the digest of the payload its preview and usage come from. */
+  const entryPayloads = new Map<string, string>();
+  const rememberMeta = (ref: AgentStateRef, kind: string, eventType: string | undefined, value: unknown): void => {
+    if (cachedEntryMeta(dataDir, ref.digest) !== undefined) return;
+    const meta: EntryMeta = {};
+    const preview = previewOf(kind, eventType, value);
+    if (preview !== undefined) meta.preview = preview;
+    const usage = usageOf(value);
+    if (usage !== undefined) meta.usage = usage;
+    cacheEntryMeta(dataDir, ref.digest, meta);
   };
   const legacyLinks = new Map<string, { contextId: string; args?: unknown }>();
   const responses = new Map<string, string>(), calls = new Map<string, { contextId: string; agentId: string } | null>();
@@ -223,7 +262,15 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
           for (const [i, action] of step.actions.entries()) {
             const payload = object(await record(action)), call = object(payload.call);
             if (typeof call.id === "string") rememberCall(call.id, contextId, agent.id);
-            add({ id: `action:${ref.digest}:${i}`, agentId: agent.id, runId: step.trajectoryId, kind: i === 0 ? "output" : eventKind({ type: "tool", call }), ...(i === 0 ? { eventType: "model.completed" } : {}), label: `${i === 0 ? "Model result" : String(call.name ?? "Tool result")} · turn ${step.turn}`, timestamp: null, turn: step.turn, contextId }, async () => payload);
+            const kind = i === 0 ? "output" : eventKind({ type: "tool", call });
+            const eventType = i === 0 ? "model.completed" : undefined;
+            // The payload is read here anyway, so its preview and usage cost
+            // nothing extra; remember them by digest for the index pass.
+            // A reply is read from its recorded model turn (`result`); a tool
+            // call keeps its name and arguments beside the result, under `call`.
+            rememberMeta(action, kind, eventType, i === 0 ? payload.result : payload);
+            entryPayloads.set(`action:${ref.digest}:${i}`, action.digest);
+            add({ id: `action:${ref.digest}:${i}`, agentId: agent.id, runId: step.trajectoryId, kind, ...(i === 0 ? { eventType } : {}), label: `${i === 0 ? "Model result" : String(call.name ?? "Tool result")} · turn ${step.turn}`, timestamp: null, turn: step.turn, contextId }, async () => payload);
           }
           add({ id: `after:${ref.digest}`, agentId: agent.id, runId: step.trajectoryId, kind: "state", label: `State after · turn ${step.turn}`, timestamp: null, turn: step.turn, contextId }, () => record(step.after, "AgentStateSnapshot"));
         } catch (error) {
@@ -342,6 +389,19 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
       });
       if (finish) endTime = timestamp(object(object(finish.event).evidence).recordedAt ?? finish.createdAt);
     }
+    const payloadRef = event.type === "agent.record" ? event.payloadRef as AgentStateRef | undefined : undefined;
+    // A model reply's usage is only in its payload. Read it for the index, once
+    // per payload; a reply whose payload cannot be read simply carries none.
+    if (payloadRef !== undefined && eventType === "model.completed") {
+      // The association is per build; only the payload read is per process.
+      entryPayloads.set(`event:${item.id}`, payloadRef.digest);
+      if (cachedEntryMeta(dataDir, payloadRef.digest) === undefined) {
+        try {
+          const saved = await store.readRecord(payloadRef);
+          rememberMeta(payloadRef, "output", "model.completed", saved.kind === "ModelAction" ? object(saved.value).result : saved.value);
+        } catch { signal.throwIfAborted(); cacheEntryMeta(dataDir, payloadRef.digest, {}); }
+      }
+    }
     add({ id, agentId: item.agentId, kind: eventKind({ ...event, type: eventType }),
       eventType, ...(typeof event.state === "string" ? { status: event.state } : {}),
       ...(contextId ? { contextId } : {}),
@@ -392,6 +452,16 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
     inputs.set(id, pending);
     return pending;
   };
+  // Attach what the payloads carried. An entry without a remembered payload
+  // keeps no preview or usage, and the client shows a dash for it. Committed
+  // step actions carry no event timestamp and live with the untimed records.
+  for (const entry of [...entries, ...historicalEntries]) {
+    if (entry.kind !== "output" && entry.kind !== "tool" && entry.kind !== "mcp" && entry.kind !== "thinking") continue;
+    const payloadDigest = entryPayloads.get(entry.id);
+    const meta = payloadDigest === undefined ? undefined : cachedEntryMeta(dataDir, payloadDigest);
+    if (meta?.preview !== undefined) entry.preview = meta.preview;
+    if (meta?.usage !== undefined && entry.eventType === "model.completed") entry.usage = meta.usage;
+  }
   const ordered = orderEvents(entries);
   // Assign element by element: spreading `ordered` into `splice` passes one
   // argument per entry, and V8 refuses that call once a long Session has more

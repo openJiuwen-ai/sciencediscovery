@@ -39,9 +39,13 @@ earlier under a token budget; it is never displayed as billed usage or cost.
 
 ## Bounds and interpretation
 
-Each basic and streaming attempt has a 10-second ceiling. The two tool turns
-share another 10-second ceiling. The entire sequential matrix therefore has a
-90-second ceiling, excluding local scheduling overhead. Basic output is limited
+Each basic and streaming attempt gets one probe limit, and the two tool turns
+share another. The limit is the model's resolved probe limit: its own
+`connectivityTimeoutMs` when it has one, otherwise
+`SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS`, otherwise the 30-second default,
+always between 1 and 60 seconds. The entire sequential matrix can therefore
+take up to nine times that limit (270 seconds at the default), excluding local
+scheduling overhead. Basic output is limited
 to 8 tokens for Chat/Messages and 16 for Responses; stream and tool outputs to 64 tokens per request, and response
 bodies to 64 KiB per request. Providers can ignore output limits; the byte and
 time ceilings still apply. A slow reasoning model may exhaust these small
@@ -155,6 +159,10 @@ remain deterministic 422 failures. IdeaTree gives an empty or truncated stage th
 same single correction a malformed answer gets: the model is asked again, and that
 call's reported usage is accounted like any other. A second empty or truncated
 answer still fails the stage, with the role named in the reason.
+
+The evolve sidecar follows the same one-correction rule for its own stream calls:
+a `model_stream_truncated` 422 is retried once, and if the retry is truncated too
+the call fails with the second response's own body.
 
 ## Basic limits and setup
 

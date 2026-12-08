@@ -80,6 +80,9 @@ test("Store create/update/reload preserves metadata and frozen hash; credentials
     assert.equal(persisted.runtimeInput?.id, "card");
     assert.equal("runtimeInput" in persisted.input, false);
     const reopened = new SessionStore(root); await reopened.load();
+    // [W34-①] The fully-lazy key is not resolved during load(); the sync
+    // credential read below plays the http dispatcher's guard role.
+    await reopened.ensureSecretKey();
     assert.deepEqual(reopened.getSpecialist(profile.id)?.runtime, { kind: "codex" });
     assert.equal(reopened.codexApiKey(session.id), "test-secret-unique");
     // Catalog and raw SQLite never hold the plaintext credential.

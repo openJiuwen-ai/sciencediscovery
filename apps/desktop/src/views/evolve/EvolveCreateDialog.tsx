@@ -76,7 +76,7 @@ export interface EvolveCreateDialogProps {
   /** Re-read the runtime when the form opens. The dialog is handed the state
    *  the app read earlier; a sidecar that died since then would otherwise
    *  still show 就绪, hide the "runtime cannot run the search" banner and let
-   *  开始设计 spend a design turn on a runtime that cannot execute it. One
+   *  填入输入框 spend a design turn on a runtime that cannot execute it. One
    *  cheap read on open; while the form stays open the hook's own slow poll
    *  keeps it current. */
   onRefreshStatus?: () => Promise<void>;
@@ -157,7 +157,7 @@ export function EvolveCreateDialog({
   // Opening the form is the moment readiness decides a purchase: re-read it
   // rather than trust a state the app may have read minutes ago. Cheap and
   // once per open — a dead sidecar turns into the banner below and a disabled
-  // 开始设计 before the user has typed anything.
+  // 填入输入框 before the user has typed anything.
   useEffect(() => {
     void onRefreshStatus?.();
   }, [onRefreshStatus]);
@@ -241,18 +241,27 @@ export function EvolveCreateDialog({
     },
   };
 
+  // A dialog opened from this one (the unisolated gate, or the runtime
+  // details) sits on top while this panel stays mounted. Two 关闭 controls with
+  // different actions in one accessibility tree is the ambiguity #1792 is
+  // about, so the covered panel leaves the tree instead of being reachable
+  // behind: `inert` also stops pointer and keyboard access, which a second
+  // backdrop alone does not.
+  const covered = confirming || details;
   return <>
     <div className="modal-backdrop" onPointerDown={onClose}>
       <div
+        aria-hidden={covered ? true : undefined}
         aria-labelledby="evolve-create-title"
         aria-modal="true"
         className="modal-panel evolve-create"
+        inert={covered ? true : undefined}
         onPointerDown={(event) => event.stopPropagation()}
         role="dialog"
       >
         <header className="modal-header">
           <h2 id="evolve-create-title">{TEXT.evolve.create.title}</h2>
-          <button aria-label={TEXT.evolve.create.cancel} className="modal-close" onClick={onClose} type="button">
+          <button aria-label={TEXT.dialog.close} className="modal-close" onClick={onClose} type="button">
             ×
           </button>
         </header>
@@ -272,7 +281,7 @@ export function EvolveCreateDialog({
           }}
         >
           {/* The fields scroll; the actions do not. A short window would
-              otherwise put 开始设计 at the bottom of a scroll and make the one
+              otherwise put 填入输入框 at the bottom of a scroll and make the one
               thing the form is for the last thing found. */}
           <div
             className={`evolve-create-scroll${overflowing ? " is-overflowing" : ""}`}
@@ -470,7 +479,7 @@ export function EvolveCreateDialog({
         {/* Closing any way but the continue button is "no": the ×, Escape and
             the backdrop all leave the command without `--allow-direct`. */}
         <button
-          aria-label={TEXT.evolve.create.unisolatedConfirmClose}
+          aria-label={TEXT.dialog.close}
           className="modal-close"
           onClick={() => setConfirming(false)}
           type="button"

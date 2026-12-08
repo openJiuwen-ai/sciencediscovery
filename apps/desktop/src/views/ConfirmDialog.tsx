@@ -52,7 +52,9 @@ export function ConfirmDialog({
   // The confirmation is the topmost dialog whenever it is up: it is the one
   // the reader opened last, and the surface behind it — settings on `window`,
   // a card on `document` — stays open until the question is answered.
-  useTopmostEscape(onDismiss);
+  // Capture phase: the settings modal behind this one registered its own
+  // document listener first, so bubble order would give it Escape (#1839).
+  useTopmostEscape(onDismiss, true, true, true);
 
   // A confirmation that names its own context wears an eyebrow chip; one that
   // passes "" is a plain decision and shows no chip at all. A chip that repeats
@@ -76,7 +78,7 @@ export function ConfirmDialog({
         <header className="modal-header">
           {eyebrow === "" ? null : <span className="modal-eyebrow">{eyebrow}</span>}
           <h2 id="confirm-title">{request.title}</h2>
-          <button aria-label={TEXT.menu.cancel} className="modal-close" onClick={onDismiss} type="button">
+          <button aria-label={TEXT.dialog.close} className="modal-close" onClick={onDismiss} type="button">
             ×
           </button>
         </header>
@@ -130,7 +132,7 @@ export function ConfirmDialog({
         </div>
         <footer className="modal-footer confirm-footer">
           <button className="secondary-button" onClick={onDismiss} type="button">
-            {TEXT.menu.cancel}
+            {request.dismiss ?? TEXT.menu.cancel}
           </button>
           <button
             className="primary-button"

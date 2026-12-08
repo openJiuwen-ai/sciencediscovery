@@ -6,7 +6,7 @@
  *   2. Assert a finished turn lists the files it wrote, before/after its artifact cards, without a heading.
  *   3. Assert the failed run's file is named between the failure and the workspace listing.
  *   4. Assert a child agent's file is not listed under the turn that delegated it.
- *   5. Assert a row opens the file in the right panel.
+ *   5. Assert a row opens the run's change to the file in the right panel, and a binary change says so.
  * Environment: Isolated Desktop Vite app with deterministic local API mocks.
  * Type: mocked
  * LLM: none; model behavior is deterministic fixture data.
@@ -31,6 +31,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import assert from "node:assert/strict";
 import { expect, test } from "@playwright/test";
 
 import { CREATED_AT, installMockApi, makeSession, TOKEN, TOKEN_STORAGE_KEY } from "./fixtures.js";
@@ -183,6 +184,22 @@ test("a finished turn names the files it wrote, in the session workspace", async
   await page.route(`**/api/sessions/${SESSION}/file?*`, route => route.fulfill({
     body: SVG, contentType: "image/svg+xml", status: 200,
   }));
+  await page.route(`**/api/sessions/${SESSION}/runs/${DONE}/file-diff?*`, route => route.fulfill({
+    body: JSON.stringify({
+      added: 2, before: true, deleted: 2, kind: "text", path: "gen_pillars.py",
+      hunks: [{
+        lines: [" import x", `-print('${"x".repeat(200)}')`, "-print('old')", "+print('new')", "+print('more')"],
+        newLines: 3, newStart: 1, oldLines: 3, oldStart: 1,
+      }],
+    }),
+    contentType: "application/json",
+    status: 200,
+  }));
+  await page.route(`**/api/sessions/${SESSION}/runs/${FAILED}/file-diff?*`, route => route.fulfill({
+    body: JSON.stringify({ added: 0, before: true, deleted: 0, kind: "binary", path: "figures/pillars-v2.svg" }),
+    contentType: "application/json",
+    status: 200,
+  }));
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
@@ -233,8 +250,42 @@ test("a finished turn names the files it wrote, in the session workspace", async
   });
   expect(order.error).toBeLessThan(order.list);
   expect(order.list).toBeLessThan(order.workspace);
+  // A row opens what the run did to the file: the comparison, not the file.
+  await page.locator(".turn-files button.turn-file-row").filter({ hasText: "gen_pillars.py" }).click();
+  const diff = page.locator(".file-diff");
+  await expect(diff).toBeVisible();
+  await expect(diff).toContainText("@@ -1,3 +1,3 @@");
+  await expect(diff.locator(".file-diff-added")).toHaveText("+2");
+  await expect(diff.locator(".file-diff-deleted")).toHaveText("−2");
+  await expect(diff.locator(".file-diff-cell.is-added")).toHaveCount(2);
+  await expect(diff.locator(".file-diff-cell.is-deleted")).toHaveCount(2);
+  // A long line on the old side wraps inside its half of the surface; both
+  // columns stay visible together and the paired rows stay aligned.
+  const layout = await diff.evaluate((node) => {
+    const panel = node.closest(".workspace-panel");
+    const panelBox = panel === null ? null : panel.getBoundingClientRect();
+    const row = [...node.querySelectorAll(".file-diff-row")].find((node) => node.textContent?.includes("xxxx"));
+    const cells = row === undefined ? [] : [...row.querySelectorAll(".file-diff-cell")];
+    const text = cells[0]?.querySelector(".file-diff-text");
+    return {
+      cells: cells.map((cell) => ({
+        left: cell.getBoundingClientRect().left,
+        height: cell.getBoundingClientRect().height,
+        width: cell.getBoundingClientRect().width,
+      })),
+      panelRight: panelBox?.right ?? 0,
+      whiteSpace: text === null || text === undefined ? "" : getComputedStyle(text).whiteSpace,
+    };
+  });
+  assert.equal(layout.cells.length, 2);
+  assert.ok(layout.cells.every((cell) => cell.width > 50), "each side keeps half the surface");
+  assert.ok(layout.cells.every((cell) => cell.left < layout.panelRight), "the right side is not pushed off the panel");
+  assert.equal(layout.whiteSpace, "pre-wrap", "the long line wraps instead of overflowing");
+  assert.ok(layout.cells.some((cell) => cell.height > 22), "the wrapped line grows its row");
+
+  // A binary change has no lines to compare, and says so.
   await page.locator(".turn-files button.turn-file-head").filter({ hasText: "pillars-v2.svg" }).click();
-  await expect(page.locator(".image-view img").first()).toBeVisible();
+  await expect(page.locator(".doc-placeholder").filter({ hasText: "二进制文件有变动" })).toBeVisible();
 
   // The delegated turn lists its own file only.
   const delegated = page.locator(".turn-files").filter({ hasText: "已编辑 main-notes.md" });

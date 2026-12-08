@@ -15,11 +15,13 @@
 import { setTimeout as delay } from "node:timers/promises";
 
 import { RemoteComputeClient } from "@sciencediscovery/executor";
+import { shortErrorMessage } from "@sciencediscovery/operational-logging";
 import { PermissionWaitExpiredError } from "@sciencediscovery/schema";
 import type { PermissionRequest, RemoteJob, RunStreamEvent } from "@sciencediscovery/schema";
 
 import { GovernedDownloadManager } from "@sciencediscovery/artifact-manager";
 import { ProvenanceRecorder } from "@sciencediscovery/provenance";
+import { runLog } from "../logging.js";
 import { SessionStore } from "../store.js";
 
 type RunEventSink = (event: RunStreamEvent) => void | Promise<void>;
@@ -47,6 +49,19 @@ export async function waitForPermissionDecision(
     });
     if (running) await runWait.emit({ reason, run: running, status: "running", type: "run.status" });
     blocked = false;
+  };
+  /**
+   * The cleanup publishes on the same store that just failed, so its own
+   * failure is a second, less informative error. Reporting it and carrying on
+   * keeps the reason the wait ended: incident B in #2127 was exactly this —
+   * the permission wait's real cause replaced by a `Run not found` raised by
+   * the publication inside its own `catch`.
+   */
+  const reportCleanupFailure = (error: unknown) => {
+    runLog.warn("permission_wait_cleanup_unpublished", {
+      errorMessage: shortErrorMessage(error instanceof Error ? error.message : String(error)),
+      requestId: request.id,
+    });
   };
   const cancelAbandonedWait = async (reason: string) => {
     const cancelled = await store.cancelPendingPermissionRequest(request.id);
@@ -126,15 +141,16 @@ export async function waitForPermissionDecision(
     }
   } catch (error) {
     // A signal-driven abort or a vanished record is not an expired wait: the
-    // request is cancelled, which is what `cancelled` is for.
-    await cancelAbandonedWait("Permission wait ended");
+    // request is cancelled, which is what `cancelled` is for. This cleanup
+    // publishes too, so it is allowed to fail without replacing `error`.
+    await cancelAbandonedWait("Permission wait ended").catch(reportCleanupFailure);
     throw error;
   }
   // Only when the deadline is what expired it. A request already `expired` by
   // another exit is not touched again — re-retiring it would move `decidedAt`
   // forward and make the record read as if this wait had run out later than it
   // did.
-  if (!expiredElsewhere) await expireAbandonedWait();
+  if (!expiredElsewhere) await expireAbandonedWait().catch(reportCleanupFailure);
   throw expiredWait();
 }
 

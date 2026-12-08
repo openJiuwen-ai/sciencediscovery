@@ -105,7 +105,7 @@
    language. */
 .landing-tagline {
   margin-top: 8px;
-  color: #8c8c8c;
+  color: var(--text-hint);
   font-size: 12px;
   letter-spacing: 0.34em;
   line-height: 1.25;
@@ -290,6 +290,12 @@
 .composer.is-landing .composer-model-pill .model-name {
   color: inherit;
   font-weight: 400;
+}
+
+/* The landing card's inner blocks pad by 16px, so the hint lines up with the
+   words in them rather than with the handoff card's 20px. */
+.composer.is-landing .composer-hint {
+  padding: 2px 16px 8px;
 }
 
 .composer.is-landing textarea {

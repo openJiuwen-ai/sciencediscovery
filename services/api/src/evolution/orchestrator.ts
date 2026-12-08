@@ -892,14 +892,36 @@ export class EvolveOrchestrator {
         if (typeof event.attempts === "number") {
           await this.store.patchRun(runId, { candidates: event.attempts });
         }
+        // Expansions the provider failed came back as errors: the slots were paid
+        // for and produced no candidate. Recorded so the card can say how many,
+        // and with the raw reasons for the detail view (#1669).
+        if (typeof event.droppedExpansions === "number" && event.droppedExpansions > 0) {
+          await this.store.patchRun(runId, {
+            droppedExpansions: event.droppedExpansions,
+            ...(Array.isArray(event.droppedReasons) ? { droppedReasons: event.droppedReasons } : {}),
+          });
+        }
         const reported = event.status === "running" || event.status === "pending" ? "failed" : event.status;
         // A budget-tripped run reaches the sidecar as an ordinary stop; the
         // control plane is the only side that knows why it was asked to stop.
         const status = gate && reported === "stopped" ? "budget_exhausted" : reported;
+        // Every expansion lost to the provider is a different failure from a
+        // search that ran and found nothing: the card must be able to say which.
+        // Attempts, not planned: a budget stop leaves planned slots that were
+        // never tried, and counting those as "not dropped" hid a run that lost
+        // every call it made. The PUCT engine now sends the slots it actually
+        // selected (#1669 review F1/F3/F7).
+        const everythingDropped = typeof event.droppedExpansions === "number" && event.droppedExpansions > 0
+          && typeof event.attempts === "number" && event.attempts > 0
+          && event.droppedExpansions >= event.attempts;
+        const providerReason = Array.isArray(event.droppedReasons) && event.droppedReasons.length
+          ? String(event.droppedReasons[0])
+          : undefined;
         const failure = status === "failed"
           ? {
             code: "search_failed" as const,
-            message: entry?.lastError
+            message: (everythingDropped ? providerReason : undefined)
+              ?? entry?.lastError
               ?? gate
               ?? (event.stopReason ? `the search stopped: ${event.stopReason}` : "the search failed before finishing"),
           }

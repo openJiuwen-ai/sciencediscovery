@@ -24,6 +24,8 @@ import { numericColumns, parseDelimited, type Table } from "../app/table-data.js
 import { readWorkbook } from "../app/xlsx.js";
 import { Markdown } from "../Markdown.js";
 import { TEXT } from "../text.js";
+import { FileDiffView } from "./FileDiffView.js";
+import { tabsProps } from "./use-tabs.js";
 
 /** Loaded on the first structure that is opened. Mol* is an order of magnitude
  *  larger than the rest of the app together, and most sessions never show one. */
@@ -161,14 +163,28 @@ function WorkbookView({ dataUrl, name }: { dataUrl: string; name: string }) {
   return (
     <div className="data-view">
       {sheets.length > 1 ? (
-        <div aria-label={`${name} ${TEXT.workspace.worksheets}`} className="sheet-tabs" role="tablist">
+        <div
+          {...tabsProps({
+            idBase: `sheet-${name.replace(/[^A-Za-z0-9_-]+/gu, "-")}`,
+            onChange: (value: string) => setActive(Number(value)),
+            value: String(shown),
+            values: sheets.map((_, index) => String(index)),
+          }).tabListProps}
+          aria-label={`${name} ${TEXT.workspace.worksheets}`}
+          className="sheet-tabs"
+          role="tablist"
+        >
           {sheets.map((item, index) => (
             <button
-              aria-selected={index === shown}
+              {...tabsProps({
+                idBase: `sheet-${name.replace(/[^A-Za-z0-9_-]+/gu, "-")}`,
+                onChange: (value: string) => setActive(Number(value)),
+                value: String(shown),
+                values: sheets.map((_, i) => String(i)),
+              }).tabProps(String(index))}
               className={`sheet-tab${index === shown ? " is-active" : ""}`}
               key={item.name}
               onClick={() => setActive(index)}
-              role="tab"
               type="button"
             >
               {item.name}
@@ -176,7 +192,20 @@ function WorkbookView({ dataUrl, name }: { dataUrl: string; name: string }) {
           ))}
         </div>
       ) : null}
-      <DataTable table={sheet.table} />
+      <div
+        {...(sheets.length > 1
+          ? tabsProps({
+            idBase: `sheet-${name.replace(/[^A-Za-z0-9_-]+/gu, "-")}`,
+            onChange: (value: string) => setActive(Number(value)),
+            value: String(shown),
+            values: sheets.map((_, index) => String(index)),
+          }).panelProps(String(shown))
+          // One sheet draws no tablist, so it must not draw a tabpanel either:
+          // there would be no tab to label it.
+          : {})}
+      >
+        <DataTable table={sheet.table} />
+      </div>
     </div>
   );
 }
@@ -247,6 +276,11 @@ export function DocumentPreview({ expanded, onExpand, onReferenceClick, slot }: 
   if (slot.error !== undefined) return <div className="panel-empty">{slot.error}</div>;
 
   if (slot.tooLarge === true) return <div className="doc-placeholder">{TEXT.workspace.tooLarge}</div>;
+  if (slot.diffMode === true) {
+    return slot.diff === undefined
+      ? <div className="doc-placeholder">{TEXT.workspace.unsupported}</div>
+      : <FileDiffView diff={slot.diff} />;
+  }
   const kind = documentKind(name, slot.mediaType);
   // A container or a legacy office file this build cannot draw is not shown as
   // its bytes: the tab says there is no renderer and leaves the download.

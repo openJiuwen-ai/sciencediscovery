@@ -139,7 +139,7 @@ export const ZH = {
     untitledSession: "科研会话", downloadFailed: "证据包下载失败，请重试。",
     readOnly: "导入证据快照 · 只读。创建独立副本后，可使用已有材料继续研究。", copying: "正在复制研究记录，可切换会话…", failed: "操作失败",
     recalculating: "正在重算…",
-    omissionsSummary: (count: number) => `未包含 ${count} 个工作区文件`, download: "下载", preparing: "正在后台准备证据包…", close: "关闭", copyMissing: "复制任务对应的会话或操作记录已不存在，已停止等待。请重新创建续聊。", copyPollingFailed: "暂时无法读取复制进度，已停止重试。请稍后刷新或重新操作。", legacyUnavailable: "本地服务暂时不可用，正在重试…", exportPollingFailed: "暂时无法读取导出进度，已停止重试。请稍后重新导出。", exportMissing: "导出任务已不存在，请重新导出。",
+    omissionsSummary: (count: number) => `未包含 ${count} 个工作区文件`, download: "下载", preparing: "正在后台准备证据包…", close: "关闭", closeBranch: "关闭分支对话框", copyMissing: "复制任务对应的会话或操作记录已不存在，已停止等待。请重新创建续聊。", copyPollingFailed: "暂时无法读取复制进度，已停止重试。请稍后刷新或重新操作。", legacyUnavailable: "本地服务暂时不可用，正在重试…", exportPollingFailed: "暂时无法读取导出进度，已停止重试。请稍后重新导出。", exportMissing: "导出任务已不存在，请重新导出。",
     exportDownloadStartTimeout: "等待证据包开始下载超时。请检查网络连接后重试。",
     exportDownloadStalled: "证据包下载长时间没有收到数据。请检查网络连接后重试。",
     necessary: "必要导出", recordsBytes: "记录数据", retryPreview: "重新计算大小", previewRetrying: "仍在计算大小…", pendingLong: "大小预览迟迟没有完成，可以重新计算，或先取消稍后再试。", detailsRaw: "技术细节", taskMissing: "导出任务已不存在，请重新导出。", taskExpired: "导出文件已过期，请重新导出。", taskRestarted: "服务重启时导出尚未完成，请重新导出。", taskRevisionChanged: "会话内容已更新，请先重新计算大小预览，再重新导出。", complete: "完整导出", exportTypes: "选择导出类型", badgeConversation: "会话记录", badgeCurrentFiles: "当前文件与产物", badgeDependencies: "依赖证据", badgeFileVersions: "文件与产物版本", badgeHistory: "已有研究历史", selectAll: "全选", filesWithCount: (count: number) => `工作区文件（${count}）`, otherContent: "选择其他内容", readOnlyTitle: "当前为只读快照", readOnlyBadge: "只读", readOnlyArchived: "已归档，只读", contextFrom: "上下文来自", dropHint: "拖拽或选择需导入的研究包", necessaryHint: "保留会话记录、当前文件与必要依赖", completeHint: "包含所有文件、历史版本和研究资料", graph: "包含完整科学记忆", estimate: "预计大小", estimateDownload: "预计下载", downloadNote: "下载的 .sdresearch 为 gzip 压缩包：预计大小为下载后的文件大小，未压缩估算为其解压后的归档大小。", estimateFailed: "预估大小失败", estimateUncompressed: "未压缩估算", calculating: "正在计算范围与大小…", sizeLimit: (size: string) => `未压缩上限：${size}`, overLimit: (size: string, limit: string) => `当前选择未压缩为 ${size}，超过上限 ${limit}。请改用必要导出，或取消勾选最大的工作区文件。`, overLimitNecessaryOnly: "必要导出已经是最小范围：只有「仍要导出」或取消勾选工作区文件才能让它放下。", overLimitRisk: "仍要导出会把整个范围读入内存并压缩：可能耗时很久，也可能耗尽本机内存。", exportAnyway: "仍要导出", overLimitConfirmed: "已确认超限导出。该证据包会超过已标注的上限。", packageTooLarge: "该证据包超过此版本接受的体积上限。若由你导出，请用更小的范围重新导出；若由他人发送，请让对方用小一些的范围重新导出。", packageMetadataTooLarge: "记录数据超过此版本可读取的 64 MiB 上限。若由你导出，最常见的原因是勾选了「包含完整轨迹」：取消勾选后重新导出，或改用必要导出；若是他人发来的包，请让对方用小一些的范围重新导出。", evidenceOnly: "证据包用于检查和继续研究；导入不会执行代码或恢复历史授权。", choose: "选择 .sdresearch 研究包", objects: "个内容对象", importOmissions: (count: number) => `未包含 ${count} 项`, omissionText: {
@@ -371,7 +371,21 @@ export const ZH = {
     searchSessions: "会话",
     searchArtifacts: "产物",
     searchEmpty: (query: string) => `没有匹配「${query}」的会话、项目或产物。搜索会匹配名称、标题和会话中的消息正文。`,
+    /** 按名称命中的产物在正文读不了时为什么没有命中行：理由是 A 块的判定，
+     *  所以用词要和实际拒绝的原因一致，不能笼统写「不可检索」。 */
+    searchUnsearchable: (reason: "binary" | "not_text" | "too_large"): string =>
+      reason === "binary" ? "内容不可检索（二进制文件）"
+        : reason === "too_large" ? "内容不可检索（超过 2 MB）"
+          : "内容不可检索（非文本文件）",
     searchFailed: "搜索失败，请重试。",
+    /** The results footer when the route reported more than one page: how much
+     *  is on screen out of the total it counted. */
+    searchShown: (shown: number, total: number) => `已显示 ${shown} 条，共 ${total} 条`,
+    /** The button that asks the route for the next page. */
+    searchMore: "加载更多",
+    /** Under a kind filter the numbers would describe the whole match set while
+     *  only that kind is listed, so the row says only that more exist. */
+    searchMoreAny: "还有更多结果",
     collapseSidebar: "收起侧栏",
     expandSidebar: "显示侧栏",
     /** Shown as the tooltip on a session name, for the gesture nothing else
@@ -453,9 +467,20 @@ export const ZH = {
     duration: "时长",
     actualDuration: "实际时长",
     equalWidth: "等宽",
+    turns: "轮次",
+    calls: "调用",
+    collapseTurns: "收起所有轮次",
+    expandTurns: "展开所有轮次",
+    collapseCalls: "收起所有工具调用和结果",
+    expandCalls: "展开所有工具调用和结果",
+    search: "搜索轨迹",
+    searchPlaceholder: "搜索标题、工具、Agent、状态或内容",
+    searchEmpty: "没有匹配的记录。",
+    searchEarlier: "命中的记录可能在更早的页面里，请加载更早的记录。",
     timelineAria: "轨迹时间轴",
     laneMain: "主 Agent",
     subCalls: "子调用",
+    subCallsTitle: "展开或收起所有子 Agent",
     expandSubagent: (count: number) => `▸ ${count} 条`,
     collapseSubagent: "▾ 收起",
     subagentTitle: (label: string) => `子 Agent · ${label}`,
@@ -488,6 +513,10 @@ export const ZH = {
       task: "任务",
       result: "结果",
       records: "记录数",
+      event: "事件",
+      input: "输入",
+      output: "输出",
+      thinking: "思考",
     },
     contextSource: {
       durable: (channel: string) => `持久状态 · ${channel}`,
@@ -501,6 +530,20 @@ export const ZH = {
       inputs: "读取新增内容失败",
     },
   },
+  /** 每个弹窗右上角 × 的统一可访问名称。底部的「取消」是另一个动作：同一个
+   *  对话框里出现两个「取消」，读屏和语音输入都无法区分要按的是哪一个
+   *  （#1790）。视觉与行为不变，只改这个名称。 */
+  dialog: {
+    close: "关闭",
+  },
+
+  /** 通知条上的 × 不是「取消」某个动作，而是关掉这条通知（#1790）。 */
+  toast: {
+    dismiss: "关闭通知",
+    /** #1828：超过可见上限的旧通知折叠在这条入口后面。 */
+    more: (count: number) => `还有 ${count} 条通知`,
+    collapse: "收起",
+  },
 
   composer: {
     placeholder: "需要帮你做些什么？输入“/”快速引用技能及指令",
@@ -510,6 +553,9 @@ export const ZH = {
     /** Shown under an Idea Tree token, which asks for a research task rather
      *  than a design goal. */
     ideaTreePlaceholder: "请描述要研究的问题和判断依据",
+    /** Beside the disabled send button while the draft is only an Idea Tree
+     *  command: the command without a task cannot start a research (#1631). */
+    ideaTreeTaskMissing: "请先补充研究任务再发送：只有研究思路树命令无法开始研究。",
     send: "发送",
     sendNoModel: "请先选择一个模型再发送",
     sendBusy: "正在发送，请稍候",
@@ -964,7 +1010,13 @@ export const ZH = {
     } satisfies Record<FileKind, string>,
     expand: (count: number) => `展开其余 ${count} 个`,
     collapse: "收起",
-    open: "在右侧面板打开",
+    open: "查看本轮改动",
+    diffTab: "改动",
+    diffBinary: "二进制文件有变动，无法按行展示。",
+    diffCoarse: "改动过大，无法逐行对照；这里只给出增删行数。",
+    diffEmpty: "没有行变动。",
+    diffOversized: "文件过大，无法在这里对比。",
+    diffUnavailable: "本轮写入前的内容读不到，无法对比。",
   },
   /** The prose's own reading of the workspace: a relative image, a link to a
    *  file, and a fenced block long enough to fold (#1797). */
@@ -1381,7 +1433,8 @@ export const ZH = {
       ok: "连接成功。",
       provider_error: "服务商返回了错误，请稍后重试。",
       rate_limited: "被限流了，密钥本身可用。",
-      timeout: "连接超时。",
+      // 超时只说明时限内没拿到响应：网关或模型首包慢，与地址、密钥是否配错无关 (#1750)。
+      timeout: "在时限内没有拿到响应。这不代表地址或密钥有错：网关或模型的首包可能只是慢，可以调大测试时限后重试。",
     } as Record<string, string>,
     saveFailed: (message: string) => `保存失败：${message}`,
   },
@@ -1447,6 +1500,10 @@ export const ZH = {
     cancel: "取消",
     model: {
       add: "添加模型",
+      discardTitle: "放弃未保存的修改？",
+      discardBody: "这个表单里的内容还没有保存。",
+      discardAccept: "放弃",
+      discardKeep: "继续编辑",
       addHint: "选择服务商，填入地址与密钥，再从服务商返回的列表中选择模型。",
       save: "保存",
       default: "主模型",
@@ -1458,6 +1515,10 @@ export const ZH = {
       testOk: (latency: number) => `✓ 基础检查通过（${latency} ms）`,
       testOkNotice: "仅基础检查：不验证完整会话执行路径、思考或工具调用。",
       testOkShort: "仅基础检查",
+      timeout: "测试时限（秒）",
+      timeoutHint: "一次「测试」最多等这么久，填 1–60 的整数秒。只对这个模型生效；没有单独设置时沿用默认值。",
+      timeoutInvalid: "测试时限必须是 1 到 60 之间的整数秒。",
+      timeoutSaveFailed: "没能保存测试时限，请重试。",
       /** Shown on the credits model while no account is signed in. */
       requiresSignIn: "登录后可用",
       delete: "删除",
@@ -1659,7 +1720,6 @@ export const ZH = {
       toastGitFailed: "GitHub 技能导入失败",
       toastProgress: (done: number, total: number) => `正在导入(${done}/${total})`,
       toastRetry: "点击重试",
-      toastClose: "关闭提示",
       git: {
         title: "从 GitHub 导入",
         description: "先检查仓库里有哪些技能包，再选择要导入的条目；导入会固定在你看到的那次提交上。",
@@ -2725,8 +2785,11 @@ export const ZH = {
    *
    *  The run card in the transcript and the full panel share this block; the
    *  words are written for the panel first and shortened for the card, so a
-   *  search is called the same thing in both places. */
-  evolve: {
+   *  search is called the same thing in both places. */  evolve: {
+    /** A provider failure cost the run expansions; the score came from fewer
+     *  attempts than planned (#1669). */
+    droppedExpansions: (count: number) => `有 ${count} 个扩展因服务端 422 丢弃，本次评分只基于更少的尝试。`,
+    droppedExpansionsFailed: (count: number) => `有 ${count} 个扩展因服务端 422 丢弃。`,
     title: "程序演进",
     open: "程序演进",
     moreRuns: (count: number) => `还有 ${count} 个`,
@@ -2842,16 +2905,16 @@ export const ZH = {
       parametersLabel: "自定义演进参数",
       parametersHint: "为被演进程序设定起始值。勾选的参数会由演进自动尝试不同取值；未勾选的始终使用起始值。这是被演进程序 JSON 的起始值，不是本次运行的预算：预算由助手在检查点 3 确定并展示，下方只列出供参考的运行限制。",
       /* Windows 没有 bwrap/seatbelt。这里不给开关，只给两处告警：标题下的
-         横幅让人一眼看见，点“开始设计”时的弹窗索取逐次同意。同意只随这一次
+         横幅让人一眼看见，点“填入输入框”时的弹窗索取逐次同意。同意只随这一次
          命令发出（`--allow-direct`），不成为会被忘记的设置。 */
       unisolatedBannerTitle: "此实验会在没有沙箱的情况下运行候选代码",
-      unisolatedBannerBody: "这台机器没有可用的沙箱。候选代码会以你的身份直接运行：可以读写你的文件、访问网络，也没有CPU/内存限制。点击“开始设计”时会再确认一次。",
+      unisolatedBannerBody: "这台机器没有可用的沙箱。候选代码会以你的身份直接运行：可以读写你的文件、访问网络，也没有CPU/内存限制。点击“填入输入框”时会再确认一次。",
       unisolatedConfirmTitle: "允许无隔离运行候选代码？",
       unisolatedConfirmBody: "接下来会直接执行候选程序：没有沙箱、没有CPU/内存限制，可以读写你的文件并访问网络。只在你了解这些风险并愿意承担时继续。",
       unisolatedConfirmCancel: "取消",
       unisolatedConfirmClose: "关闭",
       unisolatedConfirmContinue: "仍然继续",
-      send: "开始设计",
+      send: "填入输入框",
       cancel: "取消",
       blockedRunning: "当前会话正在运行，等它结束后再开始新的实验。",
       blockedSearch: "本会话已有正在运行的实验。请在对话中的卡片里打开它，或等它结束后再开始新的实验。",
@@ -2862,12 +2925,12 @@ export const ZH = {
        这台机器上真实存在的路径和真实存在的操作，而不是“请联系支持”。 */
     setup: {
       bannerTitle: "优化进程不可用，可能导致无法得到预期结果",
-      bannerInstalling: "优化进程正在准备，完成后即可开始设计",
+      bannerInstalling: "优化进程正在准备，完成后即可把设计填入输入框",
       bannerAction: "查看详情",
       title: "演化运行时不可用",
-      introMissing: "这台机器还没有安装演化运行时。装好之后，这个提示和“开始设计”会自动恢复。",
+      introMissing: "这台机器还没有安装演化运行时。装好之后，这个提示会自动消失，“填入输入框”也会恢复可用。",
       introError: "演化运行时没能启动，或者本地服务没有通过它的认证。",
-      introInstalling: "演化运行时正在准备中，完成后这个提示和“开始设计”会自动恢复。",
+      introInstalling: "演化运行时正在准备中，完成后这个提示会自动消失，“填入输入框”也会恢复可用。",
       statusLabel: "本地服务返回",
       whereTitle: "先看日志",
       logs: [
@@ -2896,6 +2959,9 @@ export const ZH = {
       installing: "正在准备…",
       install: "准备运行时",
       close: "关闭",
+      /** 页脚的按钮。右上角 × 统一叫「关闭」，页脚若也这么叫，读屏和语音就分不清
+       *  两个按钮（#1790）。 */
+      closeSheet: "关闭运行时设置",
     },
 
     panel: {
@@ -3012,6 +3078,8 @@ export const ZH = {
   },
 
   ideaTree: {
+    fullscreen: "全屏",
+    exitFullscreen: "退出全屏",
     heading: "研究思路树",
     empty: "这个会话还没有研究思路树。",
     unavailable: "研究思路树服务尚未就绪：请先启动 Evolve 服务，再回来查看。",

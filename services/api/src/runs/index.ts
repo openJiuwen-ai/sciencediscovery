@@ -26,6 +26,7 @@ import { createSessionTitleTool } from "./session-title-tool.js";
 import { assertReportCitationContract } from "./report-citations.js";
 import { ReportReferenceBuffer } from "./report-references.js";
 import { WebPageEvidenceGate } from "./webpage-evidence.js";
+import { createRunEventPublisher } from "./run-event-publisher.js";
 import { materializeArtifact } from "../artifacts/materialize.js";
 import { CONFIGURATION_PENDING_STATES, configurationDecisionReady, getConfigurationInteraction, listConfigurationInteractions } from "../configuration/interaction-wait.js";
 import { persistNativeConfigurationWait } from "../configuration/runtime-bridge.js";
@@ -988,6 +989,12 @@ async function executeAgentRun(
   if (!initialPermissionEpoch) {
     throw new ApiStatusError(500, "The session Permission Epoch is not available");
   }
+  // [F5] The synchronous getModelApiToken read below throws "Model credential
+  // storage is not initialized" when the key has not resolved yet (fresh
+  // store after a restart, first run before any secret-surface route touched
+  // the store). POST /api/sessions/:id/messages matches no secret-surface
+  // prefix, so resolve where the read happens.
+  await store.ensureSecretKey();
   const apiToken = store.getModelApiToken(selectedModel.id);
   if (!apiToken && !store.modelAllowsMissingToken(selectedModel)) {
     throw new ApiStatusError(400, "The selected model does not have a saved API token", "model-credential-missing");
@@ -2380,6 +2387,14 @@ async function executeAgentRun(
                 },
                 maxTurns: subagentConfig.maxTurns,
                 credential: async (runtimeSignal, needInput) => {
+                  // [W34-① blind spot] runtimeApiKey is a synchronous
+                  // ciphertext read; under the fully-lazy key design the
+                  // key may still be unresolved when a run starts right
+                  // after boot. An unresolved key reads as "no credential",
+                  // which would falsely trigger the need-input prompt —
+                  // resolve first, then read. The memo makes this free
+                  // after the first call.
+                  await store.ensureSecretKey().catch(() => undefined);
                   let key = store.runtimeApiKey(sessionId, codexRuntime.kind);
                   if (!key) {
                     await needInput();
@@ -4038,13 +4053,23 @@ export function scheduleSessionRuns(
         }
         currentRun = started;
         runLog.info("run_started", { runId: next.id, sessionId });
-        let eventQueue = Promise.resolve();
-        const publish: RunEventSink = (event, delivery) => {
-          eventQueue = eventQueue
-            .then(() => publishRunEvent(store, sessionId, next.id, event, delivery))
-            .then(() => undefined);
-          return eventQueue;
-        };
+        // One event that cannot be stored must not take the rest of the run's
+        // timeline with it, and a discarded publication must not reach the
+        // process as an unhandled rejection (#2127). The publisher keeps the
+        // order and reports what it could not write; the teardown below logs
+        // the count so a shortened trajectory is visible instead of silent.
+        const publisher = createRunEventPublisher(
+          (event, delivery) => publishRunEvent(store, sessionId, next.id, event, delivery),
+          {
+            reportLoss: ({ error, event }) => runLog.warn("run_event_persist_failed", {
+              errorMessage: shortErrorMessage(error instanceof Error ? error.message : String(error)),
+              eventType: event.type,
+              runId: next.id,
+              sessionId,
+            }),
+          },
+        );
+        const publish: RunEventSink = publisher.publish;
         const deltaSink = createDeltaCoalescingSink(publish);
         const emit = deltaSink.emit;
         await emit({ run: started, status: "running", type: "run.status" });
@@ -4135,8 +4160,20 @@ export function scheduleSessionRuns(
             ? { files, reason: "Run cancelled", runId: next.id, type: "run.cancelled" }
             : { error, errorCode: classifyRunFailure(reason), files, type: "run.failed" });
         } finally {
-          await deltaSink.flush();
-          await eventQueue;
+          // The publisher has already reported anything it could not store, so
+          // neither the flush nor the drain may fail the teardown: the run still
+          // owes the transcript a terminal status, and the count below is what
+          // tells a reader the timeline is shorter than the run.
+          await deltaSink.flush().catch(() => undefined);
+          await publisher.drain();
+          if (publisher.lostEvents() > 0) {
+            runLog.warn("run_event_publication_degraded", {
+              lastError: publisher.lastError(),
+              lostEvents: publisher.lostEvents(),
+              runId: next.id,
+              sessionId,
+            });
+          }
           cancelledRuns.delete(next.id);
           // The run parked for a configuration decision is the only non-terminal
           // exit from this loop. Read the checkpoint committed during execution

@@ -54,7 +54,7 @@ export function issueTitle(receipt: string, title: string): string {
 }
 
 export function issueLabels(submission: FeedbackSubmission): string[] {
-  const labels = ["source:in-app", `kind:${submission.kind}`, "needs-triage"];
+  const labels = [`kind:${submission.kind}`, "needs-triage"];
   if (submission.contact) labels.push(`contact:${submission.contact.type}`);
   return labels;
 }

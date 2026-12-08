@@ -144,6 +144,28 @@ describe("line counts of one execution's files", () => {
     assert.equal(await executionLineChanges(store, recorder, execution), undefined);
   });
 
+  it("reports the run's net change across its writes, not the sum of them", async () => {
+    // The file is edited twice and ends where it began: each write changed one
+    // line, but the run as a whole changed nothing.
+    const first = run({ id: "exec-a", modifiedFiles: ["report.md"], finishedAt: "2026-12-04T10:00:00.000Z" });
+    const second = run({ id: "exec-b", modifiedFiles: ["report.md"], finishedAt: "2026-12-04T10:05:00.000Z" });
+    const store = storeOf({
+      "report.md": [
+        revision({ contentHash: "h0", executionRunId: "earlier", size: 3 }),
+        revision({ contentHash: "h1", executionRunId: "exec-a", size: 3 }),
+        revision({ contentHash: "h2", executionRunId: "exec-b", size: 3 }),
+      ],
+    });
+    const listed = await sessionExecutionRuns(store, recorderOf({ h0: "a\nb", h1: "a\nx", h2: "a\nb" }), [first, second]);
+    assert.deepEqual(listed.map((record) => record.runLineChanges), [
+      { "report.md": { added: 0, deleted: 0 } },
+      { "report.md": { added: 0, deleted: 0 } },
+    ]);
+    // Each execution still says what that write touched.
+    assert.deepEqual(listed[0]?.lineChanges, { "report.md": { added: 1, deleted: 1 } });
+    assert.deepEqual(listed[1]?.lineChanges, { "report.md": { added: 1, deleted: 1 } });
+  });
+
   it("attaches the counts to the record it belongs to", async () => {
     const execution = run({ createdFiles: ["report.md"] });
     const store = storeOf({

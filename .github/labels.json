@@ -1,0 +1,712 @@
+{
+  "$schema_version": 1,
+  "rfc": "https://github.com/openJiuwen-ai/sciencediscovery/issues/2059",
+  "triagePolicy": {
+    "policyDoc": ".github/triage-policy.md",
+    "unassignedOnly": true,
+    "neverOverwriteHumanLabels": true,
+    "leaveUnknownEmpty": true,
+    "autoTriageTypes": ["bug", "regression", "performance", "feature"],
+    "rfcTriageDimensions": ["area", "channel"],
+    "botTriageDimensions": ["priority", "area", "source", "channel"],
+    "clearOnTriageComplete": ["needs-triage"],
+    "humanOnlyLabels": [
+      "bot-develop",
+      "bot:ignore",
+      "confirmed",
+      "ready",
+      "duplicate",
+      "invalid",
+      "wontfix",
+      "good first issue",
+      "help wanted",
+      "release/0.3.0",
+      "release/0.4.0-rc1",
+      "release/remain"
+    ]
+  },
+  "dimensions": [
+    "priority",
+    "type",
+    "triage",
+    "source",
+    "channel",
+    "area",
+    "bot",
+    "ci",
+    "release",
+    "intake-compat"
+  ],
+  "labels": [
+    {
+      "name": "priority:P0",
+      "color": "b60205",
+      "dimension": "priority",
+      "description": "Blocks a release gate, core research workflow, or security invariant; fix immediately",
+      "appliedBy": "triage-bot-or-maintainer",
+      "scope": "issue"
+    },
+    {
+      "name": "priority:P1",
+      "color": "d93f0b",
+      "dimension": "priority",
+      "description": "Severe user or product impact (login blocked, major perf regression, core capability broken)",
+      "appliedBy": "triage-bot-or-maintainer",
+      "scope": "issue"
+    },
+    {
+      "name": "priority:P2",
+      "color": "fbca04",
+      "dimension": "priority",
+      "description": "Standard defect, UX friction with workaround, minor polish, or nice-to-have",
+      "appliedBy": "triage-bot-or-maintainer",
+      "scope": "issue"
+    },
+
+    {
+      "name": "bug",
+      "color": "FBCA04",
+      "dimension": "type",
+      "description": "Something isn't working",
+      "appliedBy": "template-or-maintainer",
+      "scope": "issue"
+    },
+    {
+      "name": "feature",
+      "color": "a2eeef",
+      "dimension": "type",
+      "description": "New feature, capability, or enhancement request",
+      "appliedBy": "template-or-maintainer",
+      "scope": "issue"
+    },
+    {
+      "name": "rfc",
+      "color": "5319e7",
+      "dimension": "type",
+      "description": "Request for Comments: architecture, process, or cross-cutting design discussion",
+      "appliedBy": "template-or-maintainer",
+      "scope": "issue"
+    },
+    {
+      "name": "documentation",
+      "color": "0075ca",
+      "dimension": "type",
+      "description": "Improvements or additions to documentation",
+      "appliedBy": "maintainer",
+      "scope": "both"
+    },
+    {
+      "name": "performance",
+      "color": "1d76db",
+      "dimension": "type",
+      "description": "Latency, memory, startup speed, or resource efficiency",
+      "appliedBy": "maintainer",
+      "scope": "both"
+    },
+    {
+      "name": "regression",
+      "color": "b60205",
+      "dimension": "type",
+      "description": "Previously working behavior degraded in a later version",
+      "appliedBy": "maintainer",
+      "scope": "issue"
+    },
+    {
+      "name": "question",
+      "color": "d876e3",
+      "dimension": "type",
+      "description": "Further information is requested",
+      "appliedBy": "maintainer",
+      "scope": "issue"
+    },
+    {
+      "name": "dependencies",
+      "color": "0366d6",
+      "dimension": "type",
+      "description": "Dependency version updates and related changes",
+      "appliedBy": "bot-or-maintainer",
+      "scope": "both"
+    },
+    {
+      "name": "UI",
+      "color": "e2749f",
+      "dimension": "type",
+      "description": "涉及UI修改的PR，需要人工审核",
+      "appliedBy": "bot-or-maintainer",
+      "scope": "pr"
+    },
+
+    {
+      "name": "needs-triage",
+      "color": "fbca04",
+      "dimension": "triage",
+      "description": "Awaiting initial triage and priority assignment",
+      "appliedBy": "workflow-or-worker",
+      "scope": "issue"
+    },
+    {
+      "name": "needs info",
+      "color": "d4c5f9",
+      "dimension": "triage",
+      "description": "Missing required information; waiting for additional details",
+      "appliedBy": "maintainer",
+      "scope": "issue"
+    },
+    {
+      "name": "confirmed",
+      "color": "0e8a16",
+      "dimension": "triage",
+      "description": "Verified bug; no commitment to a fix timeline",
+      "appliedBy": "maintainer",
+      "scope": "issue"
+    },
+    {
+      "name": "ready",
+      "color": "0E8A16",
+      "dimension": "triage",
+      "description": "Ready for ordinary pull request CI",
+      "appliedBy": "maintainer",
+      "scope": "pr"
+    },
+    {
+      "name": "duplicate",
+      "color": "cfd3d7",
+      "dimension": "triage",
+      "description": "This issue or pull request already exists",
+      "appliedBy": "maintainer",
+      "scope": "both"
+    },
+    {
+      "name": "invalid",
+      "color": "e4e669",
+      "dimension": "triage",
+      "description": "This doesn't seem right",
+      "appliedBy": "maintainer",
+      "scope": "both"
+    },
+    {
+      "name": "wontfix",
+      "color": "ffffff",
+      "dimension": "triage",
+      "description": "This will not be worked on",
+      "appliedBy": "maintainer",
+      "scope": "both"
+    },
+    {
+      "name": "good first issue",
+      "color": "7057ff",
+      "dimension": "triage",
+      "description": "Good for newcomers",
+      "appliedBy": "maintainer",
+      "scope": "issue"
+    },
+    {
+      "name": "help wanted",
+      "color": "008672",
+      "dimension": "triage",
+      "description": "Extra attention is needed",
+      "appliedBy": "maintainer",
+      "scope": "issue"
+    },
+
+    {
+      "name": "source:user-feedback",
+      "color": "5319e7",
+      "dimension": "source",
+      "description": "Reported by an external user or researcher in real usage",
+      "appliedBy": "workflow-or-triage-bot-or-maintainer",
+      "scope": "issue"
+    },
+    {
+      "name": "source:manual-test",
+      "color": "5319e7",
+      "dimension": "source",
+      "description": "Found during manual testing or release validation",
+      "appliedBy": "triage-bot-or-maintainer",
+      "scope": "issue"
+    },
+    {
+      "name": "source:ci-gate",
+      "color": "5319e7",
+      "dimension": "source",
+      "description": "Found by PR, merge, or release CI gate",
+      "appliedBy": "bot-or-maintainer",
+      "scope": "issue"
+    },
+    {
+      "name": "source:nightly",
+      "color": "5319e7",
+      "dimension": "source",
+      "description": "Found by scheduled nightly runs",
+      "appliedBy": "bot-or-maintainer",
+      "scope": "issue"
+    },
+    {
+      "name": "source:goal",
+      "color": "5319e7",
+      "dimension": "source",
+      "description": "Derived from a product or release iteration goal",
+      "appliedBy": "triage-bot-or-maintainer",
+      "scope": "issue"
+    },
+
+    {
+      "name": "channel:github",
+      "color": "0075ca",
+      "dimension": "channel",
+      "description": "Filed directly on GitHub by a human reporter",
+      "appliedBy": "workflow-or-triage-bot-or-maintainer",
+      "scope": "issue"
+    },
+    {
+      "name": "channel:in-app",
+      "color": "0075ca",
+      "dimension": "channel",
+      "description": "Submitted through the in-app feedback dialog",
+      "appliedBy": "workflow-or-worker",
+      "scope": "issue"
+    },
+    {
+      "name": "channel:feishu",
+      "color": "0075ca",
+      "dimension": "channel",
+      "description": "Relayed from Feishu group or direct message",
+      "appliedBy": "triage-bot-or-maintainer",
+      "scope": "issue"
+    },
+    {
+      "name": "channel:slack",
+      "color": "0075ca",
+      "dimension": "channel",
+      "description": "Relayed from Slack",
+      "appliedBy": "triage-bot-or-maintainer",
+      "scope": "issue"
+    },
+    {
+      "name": "channel:bot-relay",
+      "color": "0075ca",
+      "dimension": "channel",
+      "description": "Human report relayed through a bot account (not autonomous CI/nightly automation)",
+      "appliedBy": "workflow",
+      "scope": "issue"
+    },
+
+    {
+      "name": "area:desktop",
+      "color": "1d76db",
+      "dimension": "area",
+      "description": "Desktop workbench UI and Electron shell (apps/desktop, application)",
+      "appliedBy": "triage-bot-or-maintainer",
+      "scope": "both"
+    },
+    {
+      "name": "area:web",
+      "color": "1d76db",
+      "dimension": "area",
+      "description": "Legacy web UI (apps/web)",
+      "appliedBy": "triage-bot-or-maintainer",
+      "scope": "both"
+    },
+    {
+      "name": "area:api",
+      "color": "1d76db",
+      "dimension": "area",
+      "description": "Control API, gateway, and launcher (services/api, services/gateway, services/launcher)",
+      "appliedBy": "triage-bot-or-maintainer",
+      "scope": "both"
+    },
+    {
+      "name": "area:runner",
+      "color": "1d76db",
+      "dimension": "area",
+      "description": "Execution runner, runtime, and scheduler (services/runner, packages/runtime-core)",
+      "appliedBy": "triage-bot-or-maintainer",
+      "scope": "both"
+    },
+    {
+      "name": "area:adapter-jw",
+      "color": "1d76db",
+      "dimension": "area",
+      "description": "Adapter and JiuwenSwarm / multi-backend integration (services/adapter, jiuwen_swarm)",
+      "appliedBy": "triage-bot-or-maintainer",
+      "scope": "both"
+    },
+    {
+      "name": "area:mcp",
+      "color": "1d76db",
+      "dimension": "area",
+      "description": "MCP servers, sources, and tool integrations (packages/mcp, packages/mcp-sources)",
+      "appliedBy": "triage-bot-or-maintainer",
+      "scope": "both"
+    },
+    {
+      "name": "area:evolve",
+      "color": "1d76db",
+      "dimension": "area",
+      "description": "Evolve service and self-improvement loop (services/evolve, packages/evolve)",
+      "appliedBy": "triage-bot-or-maintainer",
+      "scope": "both"
+    },
+    {
+      "name": "area:provenance",
+      "color": "1d76db",
+      "dimension": "area",
+      "description": "Provenance tracking, trajectories, and research packages (packages/provenance)",
+      "appliedBy": "triage-bot-or-maintainer",
+      "scope": "both"
+    },
+    {
+      "name": "area:memory",
+      "color": "1d76db",
+      "dimension": "area",
+      "description": "Memory graph and memory packages (services/memory-graph, packages/memory)",
+      "appliedBy": "triage-bot-or-maintainer",
+      "scope": "both"
+    },
+    {
+      "name": "area:packaging",
+      "color": "1d76db",
+      "dimension": "area",
+      "description": "Binary release, installers, and desktop packaging (scripts/binary-release, application)",
+      "appliedBy": "triage-bot-or-maintainer",
+      "scope": "both"
+    },
+    {
+      "name": "area:ci",
+      "color": "1d76db",
+      "dimension": "area",
+      "description": "CI/CD workflows, test infra, and repository automation (.github, .ci)",
+      "appliedBy": "triage-bot-or-maintainer",
+      "scope": "both"
+    },
+
+    {
+      "name": "bot",
+      "color": "BFD4F2",
+      "dimension": "bot",
+      "description": "Filed autonomously by a CI, nightly, or automation bot (not bot-relayed human reports)",
+      "appliedBy": "workflow",
+      "scope": "issue"
+    },
+    {
+      "name": "bot-develop",
+      "color": "0E8A16",
+      "dimension": "bot",
+      "description": "Maintainer-approved for bot automatic development (人工批准 Bot 开始自动开发)",
+      "appliedBy": "maintainer",
+      "scope": "issue"
+    },
+    {
+      "name": "bot-developing",
+      "color": "fbca04",
+      "dimension": "bot",
+      "description": "The bot is developing this Issue; removed when its pull request is opened or it stops",
+      "appliedBy": "bot",
+      "scope": "issue"
+    },
+    {
+      "name": "bot-developed",
+      "color": "0e8a16",
+      "dimension": "bot",
+      "description": "The bot opened a pull request for this Issue",
+      "appliedBy": "bot",
+      "scope": "issue"
+    },
+    {
+      "name": "bot-reviewed",
+      "color": "ededed",
+      "dimension": "bot",
+      "description": "Reviewed by automation bot",
+      "appliedBy": "bot",
+      "scope": "both"
+    },
+    {
+      "name": "bot-needs-human",
+      "color": "d93f0b",
+      "dimension": "bot",
+      "description": "Issue blocked on a human product or architecture decision",
+      "appliedBy": "bot-or-maintainer",
+      "scope": "issue"
+    },
+    {
+      "name": "bot:ignore",
+      "color": "5319e7",
+      "dimension": "bot",
+      "description": "Pause bot processing for this item; controlled manually",
+      "appliedBy": "maintainer",
+      "scope": "both"
+    },
+
+    {
+      "name": "needs-human",
+      "color": "d93f0b",
+      "dimension": "ci",
+      "description": "PR-only: bot could not enable merge when ready; a maintainer needs to handle this PR",
+      "appliedBy": "bot",
+      "scope": "pr"
+    },
+    {
+      "name": "merge-conflict",
+      "color": "FF4500",
+      "dimension": "ci",
+      "description": "Pull request conflicts with the default branch and needs conflicts resolved before merge",
+      "appliedBy": "bot",
+      "scope": "pr"
+    },
+    {
+      "name": "ci-running",
+      "color": "1d76db",
+      "dimension": "ci",
+      "description": "CI pipeline is currently running",
+      "appliedBy": "bot",
+      "scope": "pr"
+    },
+    {
+      "name": "ci-successful",
+      "color": "1d76db",
+      "dimension": "ci",
+      "description": "CI pipeline passed",
+      "appliedBy": "bot",
+      "scope": "pr"
+    },
+    {
+      "name": "ci-failed",
+      "color": "d93f0b",
+      "dimension": "ci",
+      "description": "CI pipeline failed",
+      "appliedBy": "bot",
+      "scope": "pr"
+    },
+    {
+      "name": "check-successful",
+      "color": "fbca04",
+      "dimension": "ci",
+      "description": "Automated checks passed",
+      "appliedBy": "bot",
+      "scope": "pr"
+    },
+    {
+      "name": "merged",
+      "color": "0052cc",
+      "dimension": "ci",
+      "description": "Merged pull request marker",
+      "appliedBy": "bot",
+      "scope": "pr"
+    },
+    {
+      "name": "sync-managed",
+      "color": "ededed",
+      "dimension": "ci",
+      "description": "Managed by repository sync automation",
+      "appliedBy": "bot",
+      "scope": "both"
+    },
+
+    {
+      "name": "release:breaking",
+      "color": "d73a4a",
+      "dimension": "release",
+      "description": "Release notes category: breaking changes",
+      "appliedBy": "maintainer-or-pr",
+      "scope": "pr"
+    },
+    {
+      "name": "release:feature",
+      "color": "0e8a16",
+      "dimension": "release",
+      "description": "Release notes category: features",
+      "appliedBy": "maintainer-or-pr",
+      "scope": "pr"
+    },
+    {
+      "name": "release:fix",
+      "color": "fbca04",
+      "dimension": "release",
+      "description": "Release notes category: bug fixes",
+      "appliedBy": "maintainer-or-pr",
+      "scope": "pr"
+    },
+    {
+      "name": "release:performance",
+      "color": "1d76db",
+      "dimension": "release",
+      "description": "Release notes category: performance improvements",
+      "appliedBy": "maintainer-or-pr",
+      "scope": "pr"
+    },
+    {
+      "name": "release:docs",
+      "color": "0075ca",
+      "dimension": "release",
+      "description": "Release notes category: documentation",
+      "appliedBy": "maintainer-or-pr",
+      "scope": "pr"
+    },
+    {
+      "name": "release:dependency",
+      "color": "ededed",
+      "dimension": "release",
+      "description": "Release notes category: dependency updates",
+      "appliedBy": "maintainer-or-pr",
+      "scope": "pr"
+    },
+    {
+      "name": "release:internal",
+      "color": "c5def5",
+      "dimension": "release",
+      "description": "Release notes category: internal maintenance",
+      "appliedBy": "maintainer-or-pr",
+      "scope": "pr"
+    },
+    {
+      "name": "release:skip",
+      "color": "cfd3d7",
+      "dimension": "release",
+      "description": "Exclude pull request from generated release notes",
+      "appliedBy": "maintainer-or-pr",
+      "scope": "pr"
+    },
+    {
+      "name": "release/0.3.0",
+      "color": "21d4f7",
+      "dimension": "release",
+      "description": "Release 0.3.0 tracking",
+      "appliedBy": "maintainer",
+      "scope": "both"
+    },
+    {
+      "name": "release/0.4.0-rc1",
+      "color": "a950a5",
+      "dimension": "release",
+      "description": "Release 0.4.0-rc1 tracking",
+      "appliedBy": "maintainer",
+      "scope": "both"
+    },
+    {
+      "name": "release/remain",
+      "color": "1d76db",
+      "dimension": "release",
+      "description": "Deferred to remaining release backlog",
+      "appliedBy": "maintainer",
+      "scope": "both"
+    },
+
+    {
+      "name": "source:in-app",
+      "color": "0e8a16",
+      "dimension": "intake-compat",
+      "description": "In-app feedback worker contract (Phase 1 frozen; paired with channel:in-app)",
+      "appliedBy": "worker",
+      "scope": "issue"
+    },
+    {
+      "name": "kind:bug",
+      "color": "d73a4a",
+      "dimension": "intake-compat",
+      "description": "In-app feedback worker contract: bug (Phase 1 frozen to prevent 422)",
+      "appliedBy": "worker",
+      "scope": "issue"
+    },
+    {
+      "name": "kind:idea",
+      "color": "1d76db",
+      "dimension": "intake-compat",
+      "description": "In-app feedback worker contract: idea (Phase 1 frozen to prevent 422)",
+      "appliedBy": "worker",
+      "scope": "issue"
+    },
+    {
+      "name": "kind:other",
+      "color": "ededed",
+      "dimension": "intake-compat",
+      "description": "In-app feedback worker contract: other (Phase 1 frozen to prevent 422)",
+      "appliedBy": "worker",
+      "scope": "issue"
+    },
+    {
+      "name": "contact:email",
+      "color": "c5def5",
+      "dimension": "intake-compat",
+      "description": "In-app feedback reporter left an email",
+      "appliedBy": "worker",
+      "scope": "issue"
+    },
+    {
+      "name": "contact:github",
+      "color": "c5def5",
+      "dimension": "intake-compat",
+      "description": "In-app feedback reporter left a GitHub handle",
+      "appliedBy": "worker",
+      "scope": "issue"
+    }
+  ],
+  "migrations": [
+    { "from": "bug/P0", "action": "migrate", "to": ["priority:P0"], "retire": true, "phase": 2, "note": "Unify bug priority into cross-type priority:P0" },
+    { "from": "bug/P1", "action": "migrate", "to": ["priority:P1"], "retire": true, "phase": 2, "note": "Unify bug priority into cross-type priority:P1" },
+    { "from": "priority/major", "action": "migrate", "to": ["priority:P1"], "retire": true, "phase": 2, "note": "Fold non-bug major priority into priority:P1" },
+    { "from": "bug/P2", "action": "migrate", "to": ["priority:P2"], "retire": true, "phase": 2, "note": "Unify bug priority into cross-type priority:P2" },
+    { "from": "bug/P3", "action": "migrate", "to": ["priority:P2"], "retire": true, "phase": 2, "note": "Collapse bug/P3 into lowest priority tier priority:P2" },
+    { "from": "priority:P3", "action": "migrate", "to": ["priority:P2"], "retire": true, "phase": 2, "note": "Collapse P3 into lowest priority tier priority:P2" },
+    { "from": "priority/unspecified", "action": "retire", "to": [], "retire": true, "phase": 2, "note": "Remove; rely on needs-triage for untriaged issues" },
+
+    { "from": "enhancement", "action": "merge", "to": ["feature"], "retire": true, "phase": 2, "note": "Eliminate feature vs enhancement split" },
+    { "from": "needs triage", "action": "merge", "to": ["needs-triage"], "retire": true, "phase": 2, "note": "Unify space and hyphen duplicate" },
+    { "from": "need-human", "action": "merge", "to": ["bot-needs-human"], "retire": true, "phase": 2, "note": "Consolidate issue-level human gate" },
+    { "from": "needs-human", "action": "restrict-pr", "to": [], "retire": false, "phase": 2, "note": "PR-merge-block only; strip from open issues without deleting the label" },
+    { "from": "agent-ready", "action": "merge", "to": ["bot-develop"], "retire": true, "phase": 2, "note": "Collapse parallel agent-* track into bot-develop" },
+    { "from": "agent-working", "action": "merge", "to": ["bot-developing"], "retire": true, "phase": 2, "note": "Collapse parallel agent-* track into bot-developing" },
+    { "from": "conflicted", "action": "merge", "to": ["merge-conflict"], "retire": true, "phase": 2, "note": "Eliminate conflicted vs merge-conflict duplicate" },
+    { "from": "user_feedback", "action": "migrate", "to": ["source:user-feedback"], "retire": true, "phase": 2, "note": "Migrate after issue-source.yml switches to source:user-feedback" },
+
+    { "from": "source:in-app", "action": "freeze-phase1", "to": ["source:user-feedback", "channel:in-app"], "retire": false, "phase": 3, "note": "Keep frozen until the deployed Cloudflare feedback-worker stops sending source:in-app to avoid 422" },
+    { "from": "kind:bug", "action": "freeze-phase1", "to": ["bug"], "retire": false, "phase": 3, "note": "Hardcoded in packages/feedback-worker/src/github.ts; keep label to avoid 422" },
+    { "from": "kind:idea", "action": "freeze-phase1", "to": ["feature"], "retire": false, "phase": 3, "note": "Hardcoded in packages/feedback-worker/src/github.ts; keep label to avoid 422" },
+    { "from": "kind:other", "action": "freeze-phase1", "to": [], "retire": false, "phase": 3, "note": "Hardcoded in packages/feedback-worker/src/github.ts; keep label to avoid 422" },
+    { "from": "contact:email", "action": "freeze-phase1", "to": [], "retire": false, "phase": 3, "note": "Hardcoded in packages/feedback-worker/src/github.ts" },
+    { "from": "contact:github", "action": "freeze-phase1", "to": [], "retire": false, "phase": 3, "note": "Hardcoded in packages/feedback-worker/src/github.ts" }
+  ],
+  "keptLegacyLabels": [
+    "bug",
+    "feature",
+    "documentation",
+    "performance",
+    "regression",
+    "question",
+    "dependencies",
+    "UI",
+    "needs-triage",
+    "needs info",
+    "confirmed",
+    "ready",
+    "duplicate",
+    "invalid",
+    "wontfix",
+    "good first issue",
+    "help wanted",
+    "bot",
+    "bot-develop",
+    "bot-developing",
+    "bot-developed",
+    "bot-reviewed",
+    "bot-needs-human",
+    "bot:ignore",
+    "merge-conflict",
+    "ci-running",
+    "ci-successful",
+    "ci-failed",
+    "check-successful",
+    "merged",
+    "sync-managed",
+    "release:breaking",
+    "release:feature",
+    "release:fix",
+    "release:performance",
+    "release:docs",
+    "release:dependency",
+    "release:internal",
+    "release:skip",
+    "release/0.3.0",
+    "release/0.4.0-rc1",
+    "release/remain"
+  ]
+}

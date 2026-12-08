@@ -670,3 +670,116 @@ test("an expanded description is bounded, so the header cannot hide the way back
   assert.match(block, /max-height:/u, "the expanded block has a ceiling");
   assert.match(block, /overflow-y:\s*auto/u, "and scrolls inside itself past it");
 });
+
+/* ── the full-screen mode (#1645) ─────────────────────────────────────────── */
+test("the panel goes full screen and comes back, staying mounted", async () => {
+  const api = fakeClient();
+  let panel!: ReactTestRenderer;
+  await act(async () => { panel = create(React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" })); });
+  await act(async () => { await flush(); });
+
+  const section = () => panel.root.findAll((node) => typeof node.type === "string" && String(node.props?.className ?? "").startsWith("idea-panel"))[0]!;
+  const control = () => panel.root.findAll((node) => node.type === "button" && node.props["aria-pressed"] !== undefined)[0]!;
+
+  assert.equal(control().props["aria-pressed"], false, "it starts in the column");
+  assert.equal(String(section().props.className).includes("is-fullscreen"), false);
+
+  await act(async () => { control().props.onClick(); });
+  assert.equal(control().props["aria-pressed"], true, "the control reports the mode");
+  assert.match(String(section().props.className), /is-fullscreen/u, "and the column takes the mode");
+
+  await act(async () => { control().props.onClick(); });
+  assert.equal(control().props["aria-pressed"], false, "and it steps back out");
+  assert.equal(String(section().props.className).includes("is-fullscreen"), false);
+  panel.unmount();
+});
+
+test("Escape leaves full screen, and the mode binds nothing while it is off", async () => {
+  // react-test-renderer has no DOM, so the key path gets a stub document: the
+  // panel registers one keydown listener only while the mode is on (#1645 F5).
+  const listeners = new Set<(event: { defaultPrevented: boolean; key: string; preventDefault: () => void }) => void>();
+  const stub = {
+    addEventListener: (_type: string, fn: (event: never) => void) => { listeners.add(fn as never); },
+    removeEventListener: (_type: string, fn: (event: never) => void) => { listeners.delete(fn as never); },
+  };
+  const globals = globalThis as { document?: unknown };
+  globals.document = stub;
+  try {
+    const api = fakeClient();
+    let panel!: ReactTestRenderer;
+    await act(async () => { panel = create(React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" })); });
+    await act(async () => { await flush(); });
+    const control = () => panel.root.findAll((node) => node.type === "button" && node.props["aria-pressed"] !== undefined)[0]!;
+
+    assert.equal(listeners.size, 0, "a column claims no key");
+
+    await act(async () => { control().props.onClick(); });
+    assert.equal(listeners.size, 1, "full screen binds exactly one listener");
+
+    const event = {
+      defaultPrevented: false,
+      key: "Escape",
+      preventDefault() { this.defaultPrevented = true; },
+    };
+    await act(async () => { for (const fn of [...listeners]) fn(event); });
+    assert.equal(event.defaultPrevented, true, "the mode claims Escape");
+    assert.equal(control().props["aria-pressed"], false, "Escape steps back out");
+
+    assert.equal(listeners.size, 0, "the binding goes with the mode");
+    panel.unmount();
+  } finally {
+    delete globals.document;
+  }
+});
+
+test("a sidecar failure while full screen drops the mode instead of stranding the reader in it", async () => {
+  // #1645 F4: the unavailable branch draws no header, so a 503 that arrived
+  // while the mode was on used to leave state and render disagreeing — Escape
+  // still claimed, and a later successful read re-entering full screen unasked.
+  const options: { unavailable?: boolean } = {};
+  const api = fakeClient(options as never);
+  let panel!: ReactTestRenderer;
+  await act(async () => { panel = create(React.createElement(IdeaResearchPanel, { client: api, sessionId: "s1", researchId: "research-1" })); });
+  await act(async () => { await flush(); });
+
+  const section = () => panel.root.findAll((node) => typeof node.type === "string" && String(node.props?.className ?? "").startsWith("idea-panel"))[0]!;
+  const toggle = () => panel.root.findAll((node) => node.type === "button" && node.props["aria-pressed"] !== undefined)[0]!;
+  await act(async () => { toggle().props.onClick(); });
+  assert.match(String(section().props.className), /is-fullscreen/u, "the mode is on");
+
+  options.unavailable = true;
+  const pause = panel.root.findAll((node) => node.type === "button" && String(node.props?.children ?? "") === TEXT.ideaTree.pause)[0]!;
+  await act(async () => { await pause.props.onClick(); });
+  await act(async () => { await flush(); });
+  assert.match(JSON.stringify(panel.toJSON()), /尚未就绪/, "the 503 takes the sheet away");
+  assert.equal(String(section().props.className).includes("is-fullscreen"), false, "and the mode goes with it");
+
+  options.unavailable = false;
+  const retry = panel.root.findAll((node) => node.type === "button" && String(node.props?.children ?? "") === TEXT.ideaTree.retry)[0]!;
+  await act(async () => { await retry.props.onClick(); });
+  await act(async () => { await flush(); });
+  assert.equal(String(section().props.className).includes("is-fullscreen"), false, "a recovering sidecar must not drop the reader back in");
+  panel.unmount();
+});
+
+test("the full-screen sheet lets the drawing take the height the column gained", () => {
+  // #1645 F1: lifting the column to `inset: 0` only widened the sheet while the
+  // drawing kept `.idea-tree`'s inline cap, so the lower half stayed empty.
+  const shell = ruleBody(".idea-panel.is-fullscreen .idea-tree-shell");
+  assert.match(shell, /flex:\s*1\s+1\s+auto/u, "the drawing's row takes the leftover height");
+  assert.match(shell, /min-height:\s*120px/u, "and it keeps the drawing's floor instead of shrinking to nothing");
+
+  const tree = ruleBody(".idea-panel.is-fullscreen .idea-tree");
+  assert.match(tree, /max-height:\s*none/u, "the inline cap is gone in full screen");
+  assert.match(tree, /min-height:\s*120px/u, "the floor stays");
+
+  // F3: the toggle keeps Evolve's pressed look instead of a bare icon.
+  assert.match(ruleBody('.idea-task-fullscreen[aria-pressed="true"]'), /border-color:\s*#1968f0/u);
+
+  // F8: the unpressed label names a token the app actually defines. `--ink-2`
+  // is written elsewhere only with a fallback and is declared nowhere, so the
+  // colour silently became the panel's body ink instead of Evolve's #4d4d4d.
+  assert.match(ruleBody(".idea-task-fullscreen"), /color:\s*var\(--text-secondary\)/u, "the label takes the muted token");
+  const tokens = readFileSync(new URL("../src/styles/tokens.css", import.meta.url), "utf8");
+  assert.match(tokens, /--text-secondary:\s*#4d4d4d/u, "which is the same colour Evolve's button uses");
+});

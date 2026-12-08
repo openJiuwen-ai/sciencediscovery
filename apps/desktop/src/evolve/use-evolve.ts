@@ -51,7 +51,7 @@ const STATUS_POLL_MS = 4_000;
  *  Readiness is neither permanent nor the deployment's: the sidecar is a
  *  process beside the window and can die while the window stays open. Reading
  *  the status once and stopping at `ready` is what let a dead runtime keep
- *  showing 就绪 — the "runtime cannot run the search" banner gone, and 开始设计
+ *  showing 就绪 — the "runtime cannot run the search" banner gone, and 填入输入框
  *  ready to spend a design turn on a sidecar that could not run it. So a ready
  *  runtime is re-read, slowly: one request a minute for an idle window, and at
  *  most that long before an open dialog learns the sidecar fell over. */

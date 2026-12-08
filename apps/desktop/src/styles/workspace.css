@@ -1184,3 +1184,125 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   pointer-events: none;
   text-align: center;
 }
+
+/* One run's change to a file, opened from the turn's file list. The unified
+   view keeps the sign in the text; the side-by-side view says it with the
+   column and the background, and each side's line numbers give the same
+   information without relying on colour. */
+.file-diff {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.65;
+}
+
+.file-diff-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-soft);
+  font-family: var(--font-sans, inherit);
+  font-size: 12px;
+}
+
+.file-diff-path {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-diff-new {
+  padding: 0 6px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-s);
+  color: var(--text-secondary);
+}
+
+.file-diff-added { color: var(--success); }
+.file-diff-deleted { color: var(--danger); }
+
+.file-diff-note {
+  padding: 10px 12px;
+  color: var(--text-secondary);
+  font-family: inherit;
+}
+
+.file-diff-hunk + .file-diff-hunk { border-top: 1px solid var(--border-soft); }
+
+.file-diff-head {
+  padding: 4px 12px;
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+}
+
+.file-diff-columns {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* One row spans both columns, so a wrapped line on one side keeps its place
+   opposite the other side instead of pushing the rows apart. */
+.file-diff-hunk {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.file-diff-head { grid-column: 1 / -1; }
+.file-diff-row { display: contents; }
+
+.file-diff-cell {
+  display: grid;
+  grid-template-columns: 3.5em minmax(0, 1fr);
+  min-width: 0;
+  min-height: 22px;
+  line-height: 22px;
+}
+.file-diff-row .file-diff-cell + .file-diff-cell { border-left: 1px solid var(--border-soft); }
+
+.file-diff-number {
+  padding-right: 8px;
+  color: var(--muted);
+  text-align: right;
+  user-select: none;
+}
+
+.file-diff-text {
+  min-width: 0;
+  padding-right: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.file-diff-cell.is-added { background: var(--success-soft); }
+.file-diff-cell.is-deleted { background: var(--danger-soft); }
+.file-diff-cell.is-empty { background: color-mix(in srgb, var(--surface-subtle) 60%, transparent); }
+
+.file-diff-unified {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.file-diff-unified-line {
+  display: grid;
+  grid-template-columns: 3.5em 3.5em 1.2em max-content;
+  width: max-content;
+  min-width: 100%;
+  min-height: 22px;
+  line-height: 22px;
+  white-space: pre;
+}
+
+.file-diff-unified-line.is-added { background: var(--success-soft); }
+.file-diff-unified-line.is-deleted { background: var(--danger-soft); }
+
+.file-diff-sign {
+  text-align: center;
+  user-select: none;
+}

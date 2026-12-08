@@ -15,6 +15,7 @@
 import { expect } from "@playwright/test";
 import { test } from "./helpers/e2e.ts";
 import { BROWSER_TOKEN_STORAGE_KEY } from "./e2e-auth.js";
+import { cleanupJourney, createProjectAndSession, type JourneyFixture } from "./helpers/journeys.ts";
 
 // No models, tools or third-party services are contacted by this error-reporting journey.
 test.describe("error diagnostics", { tag: ["@isolation:session", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
@@ -22,6 +23,20 @@ test.describe("error diagnostics", { tag: ["@isolation:session", "@category:e2e"
     const zh = locale === "zh-CN";
     test.describe(locale, () => {
       test.use({ viewport: zh ? { width: 390, height: 844 } : { width: 1440, height: 900 }, permissions: ["clipboard-read", "clipboard-write"] });
+      // The journey starts by waiting for the Session view, and a fresh isolated
+      // stack holds no Project at all: the app would render its welcome page
+      // instead. Create the Project this run owns rather than reading whatever a
+      // neighbouring spec may have left behind, and delete it again afterwards.
+      let owned: JourneyFixture | undefined;
+      test.beforeEach(async ({ page }) => {
+        owned = await createProjectAndSession(page, {
+          projectName: `Error diagnostics ${Date.now()}`,
+          sessionTitle: "Error diagnostics",
+        });
+      });
+      test.afterEach(async ({ page }) => {
+        if (owned) await cleanupJourney(page, owned);
+      });
       /**
        * E2E-META
        * Purpose: A user copies bounded sanitized diagnostics from a real request error, opens a prefilled GitHub draft, and recovers from denied clipboard access.
@@ -39,7 +54,7 @@ test.describe("error diagnostics", { tag: ["@isolation:session", "@category:e2e"
        * MCP: none
        * OtherExternal: none; GitHub navigation intercepted locally and never sent.
        * Credentials: E2E_API_TOKEN for the local stack; synthetic secret in the error fixture only.
-       * CostSideEffects: No external cost; invalid project submission creates no records; browser-local token changes only.
+       * CostSideEffects: No external cost; the temporary Project/Session is deleted in teardown; invalid project submission creates no records; browser-local token changes only.
        */
       test(`复制错误诊断并打开 Issue 草稿 ${locale}`, { tag: "@mocked" }, async ({ page, context, journey }) => {
         journey.scenario({ goal: "从错误提示中获得可安全分享的诊断，并带到 GitHub 草稿中自行检查和提交。", preconditions: ["独立 API/Web 与 Runner", `${locale}，${zh ? "390×844" : "1440×900"}，DPR 1`, "不访问外部服务"] });

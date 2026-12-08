@@ -28,9 +28,11 @@ import {
   earlierRequestWindow,
   initialRequestWindow,
   type Ledger,
+  type LedgerEntry,
   type LedgerRow,
   type LedgerTurn,
 } from "../app/trajectory-ledger.js";
+import { entriesMatch, foldsWithCall, matchesQuery, searchableText } from "../app/trajectory-search.js";
 import type { TimeBlock, TimeDomain } from "../app/trajectory-time-scale.js";
 import { TEXT } from "../text.js";
 import { TrajectoryTimeline } from "./TrajectoryTimeline.js";
@@ -53,11 +55,15 @@ interface FlatItem {
   requestNumber?: number;
   loading?: boolean;
   error?: string;
+  /** The earlier-page row says why it is offered while a query is active. */
+  reason?: "search";
 }
 
 const ROW_HEIGHT = 30;
 const OVERSCAN = 10;
 const RAW_PREVIEW_CHARACTERS = 20_000;
+/** How many matched sub-agents a query opens at once; the rest wait for a click. */
+const AUTO_OPEN_SUBAGENTS = 8;
 
 function messageOf(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
@@ -89,8 +95,15 @@ function rowText(row: LedgerRow): string {
   if (row.kind === "subagent-group") return TEXT.trajectoryView.subagentTitle(row.text);
   if (row.kind === "context" && row.source === undefined && row.toolCount !== undefined) return TEXT.trajectoryView.toolsRow(row.toolCount);
   if (row.kind === "context" && row.source !== undefined) return sourceLabel(row.source);
+  // A reply's preview is what the model wrote; a tool row's is its name and arguments.
+  if (row.preview !== undefined && row.preview !== "") return row.preview;
   if (row.kind === "assistant" && (row.text === "model.completed" || row.text === "Model result")) return "";
   return row.text;
+}
+
+/** A token count, or the dash the table uses for an unreported one. */
+function tokens(value: number | undefined): string {
+  return value === undefined ? TEXT.trajectoryView.timeUnknown : value.toLocaleString(TEXT.languageTag);
 }
 
 function sourceLabel(source: string): string {
@@ -178,6 +191,8 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
   const [taskDetail, setTaskDetail] = useState<TrajectoryDetail>();
   const [actualDuration, setActualDuration] = useState(true);
   const [timelineSelection, setTimelineSelection] = useState<TimeDomain>();
+  const [query, setQuery] = useState("");
+  const [callsCollapsed, setCallsCollapsed] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
 
   const reload = useCallback(async (signal: AbortSignal) => {
@@ -263,6 +278,34 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
     (ledger?.requestIds ?? []).forEach((id, position) => numbers.set(id, position + 1));
     return numbers;
   }, [ledger]);
+  const searching = query.trim() !== "";
+  const matchRow = useCallback((row: LedgerRow, agentLabel?: string): boolean =>
+    matchesQuery(searchableText([
+      kindLabel(row, requestNumbers.get(row.requestId ?? "")),
+      rowText(row), row.status, row.subagentLabel, agentLabel,
+    ]), query), [query, requestNumbers]);
+  const entriesByAgent = useMemo(() => {
+    const map = new Map<string, LedgerEntry[]>();
+    for (const entry of [...(index?.entries ?? []), ...(index?.untimedEntries ?? index?.historicalEntries ?? [])]) {
+      const list = map.get(entry.agentId);
+      if (list === undefined) map.set(entry.agentId, [entry]); else list.push(entry);
+    }
+    return map;
+  }, [index]);
+  // A search box hit inside a sub-agent opens it, so the user does not have to
+  // expand every delegation to find the record.
+  const matchedSubagents = useMemo(() => {
+    const ids = new Set<string>();
+    if (!searching) return ids;
+    for (const subagent of ledger?.subagents ?? []) {
+      if (matchesQuery(searchableText([subagent.label]), query)
+        || entriesMatch(entriesByAgent.get(subagent.id) ?? [], query, subagent.label)) ids.add(subagent.id);
+    }
+    return ids;
+  }, [entriesByAgent, ledger, query, searching]);
+  // A one-letter query can match many sub-agents. Opening every one of them
+  // would start a read per match, so only the first few open themselves.
+  const autoOpened = useMemo(() => new Set([...matchedSubagents].slice(0, AUTO_OPEN_SUBAGENTS)), [matchedSubagents]);
   const loadedIds = useMemo(() => new Set((inputs?.requests ?? [])
     .filter((request) => request.missing !== true)
     .map((request) => request.id)), [inputs]);
@@ -348,6 +391,17 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
   };
   const collapseAllSubagents = (): void => { setExpanded(new Set()); };
 
+  const turnKeys = useMemo(() => (ledger?.turns ?? []).map((turn) => turn.turn), [ledger]);
+  const allTurnsCollapsed = turnKeys.length > 0 && turnKeys.every((turn) => collapsed.has(turn));
+  const toggleAllTurns = (): void => { setCollapsed(allTurnsCollapsed ? new Set() : new Set(turnKeys)); };
+  const hasCalls = useMemo(() => (ledger?.turns ?? []).some((turn) => turn.rows.some(foldsWithCall))
+    || [...subLedgers.values()].some((state) => state.ledger?.turns.some((turn) => turn.rows.some(foldsWithCall)) === true),
+  [ledger, subLedgers]);
+  // A hit that is only visible once a sub-agent's rows are loaded opens it.
+  useEffect(() => {
+    for (const id of autoOpened) void loadSubagent(id);
+  }, [autoOpened, loadSubagent]);
+
   useEffect(() => {
     setDetail(undefined);
     setDetailError(undefined);
@@ -399,14 +453,30 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
   const items = useMemo(() => {
     const flat: FlatItem[] = [];
     if (ledger === undefined) return flat;
-    for (const row of ledger.headerRows) flat.push({ key: row.key, type: "header", row });
+    const folded = callsCollapsed && !searching;
+    // A delegation row stays visible when its sub-agent holds the hit.
+    const rowShown = (row: LedgerRow, agentLabel?: string): boolean => {
+      if (folded && foldsWithCall(row)) return false;
+      if (!searching) return true;
+      if (matchRow(row, agentLabel)) return true;
+      return row.subagentId !== undefined && matchedSubagents.has(row.subagentId);
+    };
+    for (const row of ledger.headerRows) {
+      if (rowShown(row)) flat.push({ key: row.key, type: "header", row });
+    }
     for (const turn of ledger.turns) {
+      // A search ignores the folded turn: its hits must be visible.
+      if (!searching && collapsed.has(turn.turn)) {
+        flat.push({ key: `turn:${turn.turn ?? "none"}`, type: "turn", turn });
+        continue;
+      }
+      const rows = turn.rows.filter((row) => rowShown(row));
+      if (rows.length === 0) continue;
       flat.push({ key: `turn:${turn.turn ?? "none"}`, type: "turn", turn });
-      if (collapsed.has(turn.turn)) continue;
-      for (const row of turn.rows) {
+      for (const row of rows) {
         flat.push({ key: row.key, type: "row", row });
         const subagentId = row.subagentId;
-        if (subagentId === undefined || !expanded.has(subagentId)) continue;
+        if (subagentId === undefined || !(expanded.has(subagentId) || autoOpened.has(subagentId))) continue;
         flat.push({ key: `sub-title:${row.key}`, type: "subagent-title", row, subagentId });
         const state = subLedgers.get(subagentId);
         if (state?.ledger === undefined) {
@@ -415,8 +485,13 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
         }
         const numbers = new Map<string, number>();
         state.ledger.requestIds.forEach((id, position) => numbers.set(id, position + 1));
+        const subLabel = ledger.subagents.find((subagent) => subagent.id === subagentId)?.label;
+        let matchedRows = 0;
         for (const subTurn of state.ledger.turns) {
           for (const subRow of subTurn.rows) {
+            if (folded && foldsWithCall(subRow)) continue;
+            if (searching && !matchRow(subRow, subLabel)) continue;
+            matchedRows += 1;
             flat.push({
               key: `sub:${subRow.key}`, type: "sub-row", row: subRow, subagentId,
               requestNumber: numbers.get(subRow.requestId ?? ""),
@@ -426,13 +501,26 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
         const subLoaded = new Set((state.inputs?.requests ?? [])
           .filter((request) => request.missing !== true)
           .map((request) => request.id));
+        // While a query is active the loaded window may not hold the hit; the
+        // earlier page is the only way to reach it, so its control stays.
         if (earlierRequestWindow(state.ledger.requestIds, subLoaded) !== undefined) {
-          flat.push({ key: `sub-earlier:${subagentId}`, type: "sub-earlier", subagentId });
+          flat.push({
+            key: `sub-earlier:${subagentId}`, type: "sub-earlier", subagentId,
+            ...(searching && matchedRows === 0 ? { reason: "search" as const } : {}),
+          });
         }
       }
     }
     return flat;
-  }, [collapsed, expanded, ledger, subLedgers]);
+  }, [autoOpened, callsCollapsed, collapsed, expanded, ledger, matchRow, searching, subLedgers]);
+
+  // Filtering or folding shortens the list; keep the scroll position inside it.
+  useEffect(() => {
+    const element = scroller.current;
+    if (element === null) return;
+    const max = Math.max(0, items.length * ROW_HEIGHT - element.clientHeight);
+    if (element.scrollTop > max) element.scrollTop = max;
+  }, [items.length]);
 
   const start = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
   const end = Math.min(items.length, Math.ceil((scrollTop + viewport) / ROW_HEIGHT) + OVERSCAN);
@@ -470,15 +558,44 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
           >
             {TEXT.trajectoryView.duration}
           </button>
+          <button
+            aria-pressed={allTurnsCollapsed}
+            className="trajectory-button trajectory-fold"
+            disabled={searching || turnKeys.length === 0}
+            onClick={toggleAllTurns}
+            title={allTurnsCollapsed ? TEXT.trajectoryView.expandTurns : TEXT.trajectoryView.collapseTurns}
+            type="button"
+          >
+            {TEXT.trajectoryView.turns}
+          </button>
+          <button
+            aria-pressed={callsCollapsed}
+            className="trajectory-button trajectory-fold"
+            disabled={searching || !hasCalls}
+            onClick={() => setCallsCollapsed((value) => !value)}
+            title={callsCollapsed ? TEXT.trajectoryView.expandCalls : TEXT.trajectoryView.collapseCalls}
+            type="button"
+          >
+            {TEXT.trajectoryView.calls}
+          </button>
           {subagentIds.length > 0 ? (
             <button
               className="trajectory-button"
               onClick={expanded.size > 0 ? collapseAllSubagents : expandAllSubagents}
+              title={TEXT.trajectoryView.subCallsTitle}
               type="button"
             >
               {TEXT.trajectoryView.subCalls}
             </button>
           ) : null}
+          <input
+            aria-label={TEXT.trajectoryView.search}
+            className="trajectory-search"
+            onChange={(event) => setQuery(event.currentTarget.value)}
+            placeholder={TEXT.trajectoryView.searchPlaceholder}
+            type="search"
+            value={query}
+          />
           {earlier !== undefined ? (
             <button className="trajectory-button" disabled={loadingEarlier} onClick={() => void loadEarlier()} type="button">
               {loadingEarlier ? TEXT.trajectoryView.loadingEarlier : TEXT.trajectoryView.loadEarlier}
@@ -522,6 +639,16 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
       ) : null}
 
       <div className="trajectory-split">
+        <div className="trajectory-ledger">
+        {ledger !== undefined && ledger.entryCount > 0 ? (
+          <div className="trajectory-columns" aria-hidden="true">
+            <span>{TEXT.trajectoryView.inspector.event}</span>
+            <span>{TEXT.trajectoryView.inspector.input}</span>
+            <span>{TEXT.trajectoryView.inspector.output}</span>
+            <span>{TEXT.trajectoryView.inspector.thinking}</span>
+            <span />
+          </div>
+        ) : null}
         <div
           className="trajectory-list"
           onScroll={(event) => {
@@ -543,6 +670,8 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
             </div>
           ) : ledger !== undefined && ledger.requestIds.length === 0 && ledger.entryCount === 0 ? (
             <p className="trajectory-state">{TEXT.trajectoryView.empty}</p>
+          ) : searching && items.length === 0 ? (
+            <p className="trajectory-state">{TEXT.trajectoryView.searchEmpty}</p>
           ) : (
             <div className="trajectory-inner">
               <div style={{ height: start * ROW_HEIGHT }} aria-hidden="true" />
@@ -584,8 +713,9 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
                 if (item.type === "sub-earlier") {
                   const sub = subLedgers.get(item.subagentId ?? "");
                   return (
-                    <div className="trajectory-row trajectory-sub-row" data-subagent={item.subagentId} key={item.key}>
+                    <div className="trajectory-row trajectory-sub-row trajectory-status-row" data-subagent={item.subagentId} key={item.key}>
                       <span className="trajectory-event">
+                        {item.reason === "search" ? <span className="trajectory-text">{TEXT.trajectoryView.searchEarlier}</span> : null}
                         <button
                           className="trajectory-button"
                           disabled={sub?.loading === true}
@@ -601,7 +731,7 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
                 }
                 if (item.type === "sub-state") {
                   return (
-                    <div className="trajectory-row trajectory-sub-row" data-subagent={item.subagentId} key={item.key}>
+                    <div className="trajectory-row trajectory-sub-row trajectory-status-row" data-subagent={item.subagentId} key={item.key}>
                       <span className="trajectory-event">
                         <span className="trajectory-kind" data-kind="context">{TEXT.trajectoryView.inspector.subagent}</span>
                         <span className="trajectory-text">
@@ -659,6 +789,17 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
                         </button>
                       ) : null}
                     </span>
+                    {/* Only a model reply carries request usage. Other rows keep
+                        the three cells empty so the reported numbers stand out. */}
+                    {row.kind === "assistant" ? (
+                      <>
+                        <span className="trajectory-tokens">{tokens(row.usage?.input)}</span>
+                        <span className="trajectory-tokens">{tokens(row.usage?.output)}</span>
+                        <span className="trajectory-tokens">{tokens(row.usage?.reasoning)}</span>
+                      </>
+                    ) : (
+                      <span className="trajectory-tokens trajectory-tokens-empty" aria-hidden="true" />
+                    )}
                     <span className="trajectory-time" title={row.time ?? undefined}>{span(row) ?? clock(row.time)}</span>
                   </div>
                 );
@@ -666,6 +807,7 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
               <div style={{ height: Math.max(0, items.length - end) * ROW_HEIGHT }} aria-hidden="true" />
             </div>
           )}
+        </div>
         </div>
 
         {selected !== undefined ? (
@@ -706,6 +848,13 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
                     <>
                       <div><dt>{TEXT.trajectoryView.inspector.subagent}</dt><dd>{selected.subagentLabel ?? selected.subagentId}</dd></div>
                       <div><dt>{TEXT.trajectoryView.inspector.records}</dt><dd>{selected.subagentCount ?? 0}</dd></div>
+                      {selected.subagentUsage !== undefined ? (
+                        <>
+                          <div><dt>{TEXT.trajectoryView.inspector.input}</dt><dd>{tokens(selected.subagentUsage.input)}</dd></div>
+                          <div><dt>{TEXT.trajectoryView.inspector.output}</dt><dd>{tokens(selected.subagentUsage.output)}</dd></div>
+                          <div><dt>{TEXT.trajectoryView.inspector.thinking}</dt><dd>{tokens(selected.subagentUsage.reasoning)}</dd></div>
+                        </>
+                      ) : null}
                       {taskDetail !== undefined ? (
                         <>
                           <div><dt>{TEXT.trajectoryView.inspector.task}</dt><dd>{String(taskArgs(detail).description ?? "—")}</dd></div>

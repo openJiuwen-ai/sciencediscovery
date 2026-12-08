@@ -117,6 +117,24 @@ test("MCP source API exposes only native MCP sources", async (context) => {
   await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
+  // [W37-②] The initial MCP catalog refresh runs from the ready.then hook
+  // (post-listen), so "listening" alone does not mean uniprot has been
+  // promoted to ready yet. Poll for the same milestone the assertions below
+  // observe; only uniprot is servable by this stub, the other registry
+  // sources legitimately stay unavailable.
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    const probe = await fetch(`${origin}/api/mcp/sources`, {
+      headers: { authorization: "Bearer test-token" },
+    }).catch(() => undefined);
+    const listed = probe && probe.status === 200
+      ? await probe.json().catch(() => []) as Array<{ manifest: { id: string }; status: { status: string } }>
+      : [];
+    if (listed.find((source) => source.manifest.id === "uniprot")?.status.status === "ready") break;
+    if (Date.now() >= deadline) assert.fail("fixture API did not bring uniprot to ready within 30s");
+    await new Promise((done) => setTimeout(done, 100));
+  }
+
   const response = await fetch(`${origin}/api/mcp/sources`, {
     headers: { authorization: "Bearer test-token" },
   });

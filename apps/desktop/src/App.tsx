@@ -50,6 +50,7 @@ import { CATALOG_FAILURES_BEFORE_STALE, createCatalogPoll } from "./app/catalog-
 import { resumeGitSkillImport } from "./app/git-skill-import-job.js";
 import type { GuideStep } from "./app/guide.js";
 import { isEmptyTranscript, landingKey } from "./app/landing.js";
+import { isEmptyDraft, readDraft, writeDraft, type ComposerDraft } from "./app/draft-store.js";
 import { canExportSession } from "./app/session-export.js";
 import { sessionTitle } from "./app/session-title.js";
 import { saveTrajectoryExport } from "./app/trajectory-export.js";
@@ -216,6 +217,8 @@ export function App({ initialToken }: Props) {
   const openArtifactInPanelRef = useRef<(output: SessionArtifactOutput) => void>(() => {});
   /** The same for a turn's file list — see `openWorkspaceFile`. */
   const openWorkspaceFileRef = useRef<(path: string) => void>(() => {});
+  /** The same for a turn's file change — see `openWorkspaceFileDiff`. */
+  const openWorkspaceFileDiffRef = useRef<(runId: string, path: string) => void>(() => {});
   const outputsRef = useRef<readonly SessionArtifactOutput[]>([]);
   /** The subagent whose execution the panel is showing, if any. It is a
    *  mode of the panel rather than a fourth tab: the transcript's line opens
@@ -882,6 +885,16 @@ export function App({ initialToken }: Props) {
     openWorkspaceFileRef.current(path);
   }, []);
 
+  /**
+   * A row of a turn's file list opens what the run did to that file, which is
+   * what the card is about; the file itself stays reachable from the panel and
+   * from a link in the answer. Stable for the same reason as
+   * `openWorkspaceFile`.
+   */
+  const openWorkspaceFileDiff = useCallback((runId: string, path: string) => {
+    openWorkspaceFileDiffRef.current(runId, path);
+  }, []);
+
   /** Back from a child's record or a tool's text to the panel's own groups. */
   const closePanelDetail = useCallback(() => {
     setOpenSubagentId(undefined);
@@ -1127,10 +1140,13 @@ export function App({ initialToken }: Props) {
   /** The composer surface drawn now; a dropped draft falls back to it. */
   const surfaceKeyRef = useRef(landingKey(state));
   surfaceKeyRef.current = landingKey(state);
-  /** Whether the composer drawn now already holds text the reader typed. */
+  /** Whether the composer drawn now already holds text the reader typed. The
+   *  sentence itself lives in the draft store, so a surface the reader leaves
+   *  can hand it to the one they come back to. */
   const draftRef = useRef<{ owner: string; hasText: boolean }>({ owner: "", hasText: false });
-  const reportDraft = useCallback((hasText: boolean) => {
-    draftRef.current = { owner: surfaceKeyRef.current, hasText };
+  const reportDraft = useCallback((draft: ComposerDraft) => {
+    writeDraft(surfaceKeyRef.current, draft);
+    draftRef.current = { owner: surfaceKeyRef.current, hasText: draft.text.trim() !== "" };
   }, []);
 
   /** Whether a model belongs to the credits provider. */
@@ -1791,6 +1807,16 @@ export function App({ initialToken }: Props) {
     void actions.openFile({ path });
   };
 
+  // A turn's file row opens the run's change to that file. The panel is where
+  // documents are read, and the comparison is another document there.
+  openWorkspaceFileDiffRef.current = (runId, path) => {
+    setPanelGroup("files");
+    setWorkspaceOpen(true);
+    setOpenSubagentId(undefined);
+    setOpenTool(undefined);
+    void actions.openFileDiff(runId, { path });
+  };
+
   // The dialog only keeps its offset while the panel is still showing the
   // dependency: pointing the panel at another document or another group ends
   // the gesture, and the dialog goes back to the middle of the window.
@@ -1822,6 +1848,11 @@ export function App({ initialToken }: Props) {
   const offeredModels = accountSession ? state.models : state.models.filter((model) => !isCreditsModel(model));
   const creditsModelSignedOut = !accountSession
     && state.models.some((model) => model.id === state.selectedModelId && isCreditsModel(model));
+  /** The page this composer draws, named the way `Landing` and the transcript
+   *  composer are keyed. The draft saved under it is what a mount starts from;
+   *  after that the composer owns the field and reports every edit back. */
+  const surfaceKey = landingKey(state);
+  const savedDraft = readDraft(surfaceKey);
   const composerProps: Omit<ComponentProps<typeof Composer>, "landing" | "seed" | "tag"> = {
     activeProjectId: state.activeProjectId,
     // The session's own mode, else the reader's last choice, else the project/global
@@ -1849,6 +1880,10 @@ export function App({ initialToken }: Props) {
     attachLimit,
     attachments: state.attachments,
     client,
+    // A mount starts from the sentence this page was left holding. An empty
+    // record is passed as no draft at all, so the composer's own initial state
+    // is what it always was for a page nobody has written on.
+    initialDraft: isEmptyDraft(savedDraft) ? undefined : savedDraft,
     jwBlocked: jwReady ? undefined : TEXT.composer.jwBlocked,
     models: offeredModels,
     // Part of the props, not of one call site: the composer is drawn under the
@@ -1918,7 +1953,7 @@ export function App({ initialToken }: Props) {
     selectedModelId: state.selectedModelId,
     // A seed is drawn only by the surface that created it (#1434): the
     // page and the conversation are named the way `Landing` is keyed.
-    surfaceKey: landingKey(state),
+    surfaceKey,
     skillsEpoch,
     specialistsEpoch,
     unavailableModel: creditsModelSignedOut
@@ -2037,6 +2072,8 @@ export function App({ initialToken }: Props) {
             searchQuery={state.searchQuery}
             searchResults={state.searchResults}
             onSearch={(query) => actions.search(query)}
+            onSearchMore={() => actions.searchMore()}
+            searchMoreBusy={actions.searchMoreBusy}
             onSearchOpen={(result) => actions.openSearchResult(result)}
             onSearchPanelChange={setSearchPaletteOpen}
             sessionsByProject={state.sessionsByProject}
@@ -2146,6 +2183,7 @@ export function App({ initialToken }: Props) {
                   onOpenArtifactPanel={openArtifactPanel}
                   onOpenSubagent={openSubagentDetails}
                   onOpenWorkspaceFile={openWorkspaceFile}
+                  onOpenWorkspaceFileDiff={openWorkspaceFileDiff}
                   onPreviewArtifact={previewTurnArtifact}
                   onPublishArtifact={writableAction(state.detail, actions.publishWorkspaceArtifact)}
                   onOpenTool={openToolDetails}

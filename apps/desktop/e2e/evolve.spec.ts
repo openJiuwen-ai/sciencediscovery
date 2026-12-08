@@ -172,7 +172,7 @@ function liveRun(): EvolveFixture {
  *  task, so a test that has one to give fills it there. */
 async function startDesign(page: Page, options: { unisolated?: boolean } = {}): Promise<void> {
   const dialog = page.getByRole("dialog", { name: "新建程序演进实验" });
-  await dialog.getByRole("button", { name: "开始设计" }).click();
+  await dialog.getByRole("button", { name: "填入输入框" }).click();
   // On a host with no sandbox the command leaves only after the consent is
   // answered, and that answer is a second surface over the same dialog.
   if (options.unisolated) {
@@ -491,7 +491,7 @@ test("the settings row starts a new design when the session's search has finishe
   await expect(page.locator(".evolve-create-blocked")).toHaveCount(0);
   // Usable, not merely visible: the task is accepted and the form can send.
   await dialog.getByLabel("任务描述").fill("让压缩比更高");
-  await expect(dialog.getByRole("button", { name: "开始设计" })).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: "填入输入框" })).toBeEnabled();
   await expect(page.locator(".evolve-detail")).toHaveCount(0);
 });
 
@@ -513,7 +513,7 @@ test("the settings row still opens the create dialog while a search runs, and sa
     "本会话已有正在运行的实验。请在对话中的卡片里打开它，或等它结束后再开始新的实验。",
   );
   await dialog.getByLabel("任务描述").fill("让压缩比更高");
-  await expect(dialog.getByRole("button", { name: "开始设计" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "填入输入框" })).toBeDisabled();
 });
 
 test("the create dialog collects the task and hands the whole command to the composer", async ({ page }) => {
@@ -543,7 +543,7 @@ test("the create dialog collects the task and hands the whole command to the com
   await expect(dialog.locator(".evolve-algorithm-detail.is-open")).toHaveCount(0);
   await expect(dialog.getByRole("switch", { name: "自定义演进参数" })).not.toBeChecked();
   // Nothing to design yet: the task is required.
-  await expect(dialog.getByRole("button", { name: "开始设计" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "填入输入框" })).toBeDisabled();
   await dialog.getByLabel("任务描述").fill("让压缩比更高，且完全无损");
 
   const pause = dialog.getByRole("switch", { name: /检查点需要人工确认/ });
@@ -552,7 +552,7 @@ test("the create dialog collects the task and hands the whole command to the com
   await dialog.getByRole("radio", { name: /OpenEvolve/ }).click();
   await expect(dialog.getByLabel("上传 JSON")).toBeHidden();
   await dialog.getByRole("switch", { name: "自定义演进参数" }).check();
-  await expect(dialog.getByRole("button", { name: "开始设计" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "填入输入框" })).toBeDisabled();
   await dialog.getByLabel("上传 JSON").setInputFiles({
     name: "compression.json",
     mimeType: "application/json",
@@ -561,7 +561,7 @@ test("the create dialog collects the task and hands the whole command to the com
   await dialog.getByRole("checkbox", { name: "参与搜索 window" }).check();
   expect(posts(mock)).toHaveLength(0);
 
-  await dialog.getByRole("button", { name: "开始设计" }).click();
+  await dialog.getByRole("button", { name: "填入输入框" }).click();
 
   // The command is placed in the composer as a token with the task after it,
   // and nothing is sent yet: the composer keeps the last word.
@@ -599,7 +599,7 @@ test("a short window scrolls the fields and keeps the start reachable", async ({
   // so the one button the form exists for never sits below the fold.
   const scroll = dialog.locator(".evolve-create-scroll");
   expect(await scroll.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
-  const start = await dialog.getByRole("button", { name: "开始设计" }).boundingBox();
+  const start = await dialog.getByRole("button", { name: "填入输入框" }).boundingBox();
   expect(start).not.toBeNull();
   expect(start!.y + start!.height).toBeLessThanOrEqual(560);
 
@@ -625,7 +625,7 @@ test("the create dialog can send a design that does not pause at checkpoints", a
   await expect(pause).not.toBeChecked();
 
   await dialog.getByLabel("任务描述").fill("让压缩比更高，并且要快");
-  await dialog.getByRole("button", { name: "开始设计" }).click();
+  await dialog.getByRole("button", { name: "填入输入框" }).click();
   await expect(page.locator(".composer-command")).toHaveText("/evolve-design --algorithm puct --no-confirm");
   await expect(page.locator("#composer-textarea")).toHaveValue("让压缩比更高，并且要快");
   // The token survives being completed, and it is joined to the sentence on
@@ -656,7 +656,7 @@ test("a host with no sandbox asks for the no-isolation confirmation before sendi
 
   await dialog.getByLabel("任务描述").fill("让压缩比更高");
   // Starting asks first, and a dismissed alert sends nothing.
-  await dialog.getByRole("button", { name: "开始设计" }).click();
+  await dialog.getByRole("button", { name: "填入输入框" }).click();
   const alert = page.getByRole("alertdialog");
   await expect(alert).toBeVisible();
   await expect(alert).toContainText("没有沙箱、没有CPU/内存限制");
@@ -665,7 +665,7 @@ test("a host with no sandbox asks for the no-isolation confirmation before sendi
   await expect(dialog).toBeVisible();
   expect(posts(mock)).toHaveLength(0);
 
-  await dialog.getByRole("button", { name: "开始设计" }).click();
+  await dialog.getByRole("button", { name: "填入输入框" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "仍然继续" }).click();
   // The answer became the command's flag, and the token carries it into the
   // message the user finally sends.
@@ -696,8 +696,11 @@ test("a typed design command on a host with no sandbox detours through the confi
   // is carried over rather than sent to an agent that would design a run the
   // server then refuses.
   // The landing page is remounted when the boot finishes opening the session,
-  // which clears a draft typed before that; wait for the reads to settle.
+  // which clears a draft typed before that; wait for the read that names the
+  // Session, not only for the network to go quiet — the resume is what changes
+  // the composer's key.
   await page.waitForLoadState("networkidle");
+  await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
   await page.locator("#composer-textarea").fill("/evolve-design --algorithm openevolve 让压缩比更高");
   await page.locator("#composer-textarea").press("Enter");
 
@@ -711,7 +714,7 @@ test("a typed design command on a host with no sandbox detours through the confi
   await expect(dialog.getByRole("note")).toContainText("没有沙箱的情况下运行候选代码");
   expect(posts(mock)).toHaveLength(0);
 
-  await dialog.getByRole("button", { name: "开始设计" }).click();
+  await dialog.getByRole("button", { name: "填入输入框" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "仍然继续" }).click();
   await expect(page.locator(".composer-command")).toHaveText(
     "/evolve-design --algorithm openevolve --allow-direct",
@@ -748,7 +751,7 @@ test("a pasted --allow-direct does not answer the warning in the user's place", 
   await expect(dialog.getByLabel("任务描述")).toHaveValue("让压缩比更高");
   expect(posts(mock)).toHaveLength(0);
 
-  await dialog.getByRole("button", { name: "开始设计" }).click();
+  await dialog.getByRole("button", { name: "填入输入框" }).click();
   await expect(page.getByRole("alertdialog")).toBeVisible();
   expect(posts(mock)).toHaveLength(0);
 
@@ -807,11 +810,11 @@ test("picking the evolve skill from the slash palette opens the setup dialog", a
   // dialog asks for one before it can hand anything back.
   await expect(page.locator("#composer-textarea")).toHaveValue("");
   await expect(dialog.getByLabel("任务描述")).toHaveValue("");
-  await expect(dialog.getByRole("button", { name: "开始设计" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "填入输入框" })).toBeDisabled();
   expect(posts(mock)).toHaveLength(0);
 
   await dialog.getByLabel("任务描述").fill("让压缩比更高");
-  await dialog.getByRole("button", { name: "开始设计" }).click();
+  await dialog.getByRole("button", { name: "填入输入框" }).click();
   await expect(page.locator(".composer-command")).toHaveText("/evolve-design --algorithm puct");
   await expect(page.locator("#composer-textarea")).toHaveValue("让压缩比更高");
   expect(posts(mock)).toHaveLength(0);
@@ -833,7 +836,7 @@ test("a missing runtime greys out the start and is installed from the details", 
   await expect(dialog.getByRole("radiogroup", { name: "选择搜索算法" })).toBeVisible();
   await expect(dialog.getByRole("note").filter({ hasText: "优化进程不可用" })).toBeVisible();
   await dialog.getByLabel("任务描述").fill("让压缩比更高");
-  await expect(dialog.getByRole("button", { name: "开始设计" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "填入输入框" })).toBeDisabled();
 
   // 查看详情 explains where to look on this machine and offers the install.
   await dialog.getByRole("button", { name: "查看详情" }).click();
@@ -850,7 +853,7 @@ test("a missing runtime greys out the start and is installed from the details", 
   // A ready runtime retires the explanation and unblocks the form.
   await expect(details).toBeHidden();
   await expect(dialog.getByRole("note")).toHaveCount(0);
-  await expect(dialog.getByRole("button", { name: "开始设计" })).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: "填入输入框" })).toBeEnabled();
 });
 
 test("opening the create dialog re-reads the runtime, so a sidecar that died after the app started blocks the design", async ({ page }) => {
@@ -869,7 +872,7 @@ test("opening the create dialog re-reads the runtime, so a sidecar that died aft
   // The app read a ready runtime when it started; the sidecar dies before the
   // user opens the form. The dialog's own read is the only thing that can see
   // it: the status used to be read once and trusted, which left 就绪, the
-  // "runtime unavailable" banner hidden and 开始设计 clickable over a runtime
+  // "runtime unavailable" banner hidden and 填入输入框 clickable over a runtime
   // that could not run the design.
   let statusReads = 0;
   await page.route("**/api/evolve/status", (route) => {
@@ -889,7 +892,7 @@ test("opening the create dialog re-reads the runtime, so a sidecar that died aft
   await expect.poll(() => statusReads).toBeGreaterThan(0);
   await expect(dialog.getByRole("note").filter({ hasText: "优化进程不可用" })).toBeVisible();
   await dialog.getByLabel("任务描述").fill("让压缩比更高");
-  await expect(dialog.getByRole("button", { name: "开始设计" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "填入输入框" })).toBeDisabled();
 });
 
 /** The answer the design skill writes at a checkpoint: one line of prose, then
@@ -1161,7 +1164,379 @@ test("the custom-parameter panel states the run limits and never rewrites a prog
   await expect(dialog.locator('[data-param-field="expansions"]')).toHaveAttribute("id", /-budget$/);
   await expect(dialog.locator('[data-param-field="expansions"]')).toContainText("程序字段「expansions」");
   await expect(dialog.locator('[data-param-field="expansions"]')).toContainText("不会改变本次运行的预算");
-  await expect(dialog.getByRole("button", { name: "开始设计" })).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: "填入输入框" })).toBeEnabled();
   await expect(dialog).not.toContainText("实际生效");
   await expect(dialog).not.toContainText("请先改正");
 });
+
+/** A transcript whose assistant turn produced the search card at its foot. */
+function sessionWithSearch(title = "晶体结构分析") {
+  return makeSession({
+    messages: [
+      { content: "让压缩比更高", createdAt: CREATED_AT, id: "message-user", role: "user" },
+      {
+        content: "评分装置能明确区分好坏候选，搜索已在后台启动。",
+        createdAt: CREATED_AT,
+        id: "message-assistant",
+        role: "assistant",
+      },
+    ],
+    title,
+  });
+}
+
+/** The same search after the control plane wrote it down as failed. */
+function failedRun(): EvolveFixture {
+  const fixture = liveRun();
+  return {
+    ...fixture,
+    run: {
+      ...fixture.run,
+      error: "the scorecard could not run",
+      failure: { code: "search_failed", message: "the scorecard could not run" },
+      finishedAt: CREATED_AT,
+      status: "failed",
+    },
+  };
+}
+
+/** A search that spent its budget: terminal, but every candidate it found is
+ *  still a result to read. */
+function budgetExhaustedRun(): EvolveFixture {
+  const fixture = liveRun();
+  return {
+    ...fixture,
+    events: [
+      ...fixture.events,
+      { bestNodeIndex: 1, status: "budget_exhausted", stopReason: "budget", type: "search_finished" },
+    ],
+    run: { ...fixture.run, finishedAt: CREATED_AT, status: "budget_exhausted" },
+  };
+}
+
+/** A search the control plane settled as failed because it restarted while the
+ *  search was in flight: there is no terminal event, only the record. */
+function restartedRun(): EvolveFixture {
+  const fixture = liveRun();
+  return {
+    ...fixture,
+    events: fixture.events.slice(0, 2),
+    run: {
+      ...fixture.run,
+      createdAt: "2026-10-01T08:10:00.000Z",
+      error: "control plane restarted",
+      failure: {
+        code: "service_restart",
+        message: "control plane restarted while the search was in flight",
+      },
+      finishedAt: CREATED_AT,
+      goal: { ...fixture.run.goal, statement: "重启中断的搜索" },
+      id: "evolve-restart",
+      startedAt: "2026-10-01T08:10:00.000Z",
+      status: "failed",
+    },
+  };
+}
+
+/** The design skill's checkpoint, in English, for the locale journey. */
+function englishCheckpointAnswer(): string {
+  return [
+    "The scorecard is set; stopping here first.",
+    "",
+    "```evolve-checkpoint",
+    "pace: confirm",
+    "step: 1",
+    "title: What counts as better",
+    "total: 4",
+    "---",
+    "**Metric:** compression ratio",
+    "",
+    "**Frozen:** no off-the-shelf compression libraries",
+    "```",
+  ].join("\n");
+}
+
+/** A finished search whose goal, like the rest of the journey, is English. */
+function succeededEnglishRun(): EvolveFixture {
+  const fixture = liveRun();
+  return {
+    ...fixture,
+    events: [
+      ...fixture.events,
+      { bestNodeIndex: 1, status: "succeeded", type: "search_finished" },
+    ],
+    run: {
+      ...fixture.run,
+      finishedAt: CREATED_AT,
+      goal: { ...fixture.run.goal, statement: "Raise the compression ratio" },
+      status: "succeeded",
+    },
+  };
+}
+
+/**
+ * E2E-META
+ * Purpose: A dropped evolve event stream resumes from its cursor without losing or repeating a record.
+ * Steps:
+ *   1. Replay three records, close the stream, and reconnect with the folded cursor.
+ *   2. Read the panel's candidates and the subscription's `after` values.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none; model behavior is deterministic fixture data.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: none
+ * OtherExternal: none
+ * Credentials: fixture token only
+ * CostSideEffects: none
+ */
+test("a dropped event stream resumes from its cursor without losing or repeating a record", { tag: "@ui-st" }, async ({ page }) => {
+  const mock = await installMockApi(page, {
+    evolveRunsBySession: { "session-1": [liveRun()] },
+    // The fixture's own first three records arrive, then the connection ends;
+    // the client is what has to open the stream again from sequence 3.
+    evolveStreamSplit: 3,
+    sessions: [sessionWithSearch()],
+  });
+  const subscriptions: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/evolve/runs/evolve-1/events") subscriptions.push(url.search);
+  });
+
+  await page.goto("/");
+  await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+  await page.locator(".evolve-run-open").first().click();
+
+  // Everything the log held is on screen: the reconnect carried the three
+  // records the first segment had not reached yet.
+  await expect(page.locator("#evolve-panel-title")).toHaveText("让压缩比更高");
+  await expect(page.locator(".evolve-node-row")).toHaveCount(2);
+  await expect(page.locator(".evolve-overview-value").first()).toContainText("0.6100");
+  await expect(page.locator(".evolve-overview-value").nth(1)).toHaveText("2/2");
+  // A replay that overlapped the cursor would count the expansion twice; the
+  // budget row is the count the fold kept, and the tree is still two rows.
+  await expect(page.locator(".evolve-budget-row").nth(2)).toContainText("1 / 20");
+  expect(mock.calls.filter(
+    (call) => call.method === "GET" && call.path === "/api/evolve/runs/evolve-1/events",
+  ).length).toBeGreaterThanOrEqual(2);
+  await expect.poll(() => subscriptions.length).toBeGreaterThanOrEqual(2);
+  expect(subscriptions[0]).toContain("after=0");
+  expect(subscriptions.some((search) => search.includes("after=3"))).toBe(true);
+});
+
+/**
+ * E2E-META
+ * Purpose: Retrying a failed search starts it again from the card and the event stream keeps feeding the panel.
+ * Steps:
+ *   1. Read a failed search on its card and press Retry.
+ *   2. Assert the retry POST, the active status and the replayed candidates.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none; model behavior is deterministic fixture data.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: none
+ * OtherExternal: none
+ * Credentials: fixture token only
+ * CostSideEffects: none
+ */
+test("retrying a failed search puts it back in progress and its events keep arriving", { tag: "@ui-st" }, async ({ page }) => {
+  const retried = liveRun();
+  retried.run = {
+    ...retried.run,
+    createdAt: "2026-10-01T08:05:00.000Z",
+    id: "evolve-2",
+    retryOfRunId: "evolve-1",
+    startedAt: "2026-10-01T08:05:00.000Z",
+  };
+  const mock = await installMockApi(page, {
+    evolveRetryRun: retried,
+    evolveRunsBySession: { "session-1": [failedRun()] },
+    sessions: [sessionWithSearch()],
+  });
+  await page.goto("/");
+  await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+
+  const failed = page.locator(".evolve-run-card").filter({ hasText: "失败" });
+  await expect(failed.locator(".evolve-run-retry")).toHaveText("重试");
+  await failed.locator(".evolve-run-retry").click();
+
+  await expect.poll(() => mock.calls.some(
+    (call) => call.method === "POST" && call.path === "/api/evolve/runs/evolve-1/retry",
+  )).toBe(true);
+  // The server's answer is a new run in progress; the failed record stays
+  // beside it, and the card follows the live one.
+  const live = page.locator(".evolve-run-card").filter({ hasText: "正在优化" });
+  await expect(live).toHaveCount(1);
+  await expect(failed.locator(".evolve-run-state")).toHaveText("失败");
+
+  await live.locator(".evolve-run-open").click();
+  await expect(page.locator("#evolve-panel-title")).toHaveText("让压缩比更高");
+  // The re-created run has its own subscription, and the replayed log fills
+  // the panel the same way a first start did.
+  await expect(page.locator(".evolve-node-row")).toHaveCount(2);
+  await expect(page.locator(".evolve-overview-value").first()).toContainText("0.6100");
+});
+
+/**
+ * E2E-META
+ * Purpose: A refused stop puts the button back, states the reason and leaves the search running.
+ * Steps:
+ *   1. Ask to stop a live search whose stop route answers 409.
+ *   2. Assert the failure notice, the restored control and the unchanged status.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none; model behavior is deterministic fixture data.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: none
+ * OtherExternal: none
+ * Credentials: fixture token only
+ * CostSideEffects: none
+ */
+test("a refused stop releases the button and leaves the search running", { tag: "@ui-st" }, async ({ page }) => {
+  const reason = "不能停止：搜索正在结束";
+  await installMockApi(page, {
+    evolveRunsBySession: { "session-1": [liveRun()] },
+    fail: {
+      method: "POST",
+      path: "/api/evolve/runs/evolve-1/stop",
+      status: 409,
+      message: reason,
+    },
+    sessions: [sessionWithSearch()],
+  });
+  await page.goto("/");
+  await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+  await page.locator(".evolve-run-open").first().click();
+
+  const stop = page.locator(".evolve-task-stop");
+  await expect(stop).toHaveText("停止");
+  await stop.click();
+
+  // The reason is the server's refusal, and the control does not stay busy:
+  // nothing is winding down because the request never took.
+  await expect(page.locator(".toast", { hasText: reason })).toBeVisible();
+  await expect(stop).toHaveText("停止");
+  await expect(stop).toBeEnabled();
+  await expect(page.locator(".evolve-stop-bar")).toHaveCount(0);
+  // The record was not written as stopped, so neither the card nor the panel
+  // may claim it was.
+  await expect(page.locator(".evolve-run-state")).toHaveText("正在优化");
+  await expect(page.locator(".evolve-task-stop")).toBeVisible();
+});
+
+/**
+ * E2E-META
+ * Purpose: Budget exhaustion and a service restart are terminal, readable, and only the restart offers retry.
+ * Steps:
+ *   1. Read both terminal cards: their status, reason and actions.
+ *   2. Open each result and assert the candidates the search produced.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none; model behavior is deterministic fixture data.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: none
+ * OtherExternal: none
+ * Credentials: fixture token only
+ * CostSideEffects: none
+ */
+test("budget exhaustion and a service restart are terminal but still readable, and only the restart offers retry", { tag: "@ui-st" }, async ({ page }) => {
+  await installMockApi(page, {
+    evolveRunsBySession: { "session-1": [budgetExhaustedRun(), restartedRun()] },
+    sessions: [sessionWithSearch()],
+  });
+  await page.goto("/");
+  await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+
+  const budget = page.locator(".evolve-run-card").filter({ hasText: "让压缩比更高" });
+  const restart = page.locator(".evolve-run-card").filter({ hasText: "重启中断的搜索" });
+  await expect(budget.locator(".evolve-run-state")).toHaveText("预算用尽");
+  await expect(budget.locator(".evolve-run-retry")).toHaveCount(0);
+  await expect(restart.locator(".evolve-run-state")).toHaveText("失败");
+  await expect(restart.locator(".evolve-run-reason")).toHaveText("服务已重启，搜索被中断");
+  // A run the control plane interrupted can be re-created from the goal its
+  // record holds; a spent budget cannot be retried into more budget.
+  await expect(restart.locator(".evolve-run-retry")).toHaveText("重试");
+
+  // Neither end hides what the search found: the panel opens and draws the
+  // candidates it produced.
+  await budget.locator(".evolve-run-open").click();
+  await expect(page.locator("#evolve-panel-title")).toHaveText("让压缩比更高");
+  await expect(page.locator(".evolve-node-row")).toHaveCount(2);
+  await expect(page.locator(".evolve-overview-value").first()).toContainText("0.6100");
+
+  await restart.locator(".evolve-run-open").click();
+  await expect(page.locator("#evolve-panel-title")).toHaveText("重启中断的搜索");
+  await expect(page.locator(".evolve-notice.is-error")).toContainText("服务已重启，搜索被中断");
+  await expect(page.locator(".evolve-node-row")).toHaveCount(1);
+  await expect(restart.locator(".evolve-run-retry")).toBeVisible();
+});
+
+/**
+ * E2E-META
+ * Purpose: The English interface carries a design from creation through a checkpoint to an opened result.
+ * Steps:
+ *   1. Create a design from the English settings row and send its command.
+ *   2. Confirm the English checkpoint card and open the finished search.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none; model behavior is deterministic fixture data.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: none
+ * OtherExternal: none
+ * Credentials: fixture token only
+ * CostSideEffects: none
+ */
+test("the English interface carries the whole design from creation to the result", { tag: "@ui-st" }, async ({ page }) => {
+  const mock = await installMockApi(page, {
+    assistantAnswer: englishCheckpointAnswer(),
+    evolveRunsBySession: { "session-1": [succeededEnglishRun()] },
+    sessions: [sessionWithSearch("Crystal structure analysis")],
+  });
+  await page.addInitScript(
+    ([key, value]) => localStorage.setItem(key, value),
+    ["sciencediscovery-desktop:locale", "en"] as const,
+  );
+  await page.goto("/");
+  await page.waitForLoadState("networkidle");
+  const session = page.locator(".side-session-name", { hasText: "Crystal structure analysis" });
+  if (await session.count() > 0) await session.click();
+
+  // Create: the settings row and its dialog are English to the last hint.
+  await page.getByRole("button", { name: "Session settings" }).click();
+  await page.getByRole("button", { name: "Program evolution experiment" }).click();
+  const dialog = page.getByRole("dialog", { name: "New evolution run" });
+  await expect(dialog).toBeVisible();
+  expect(await dialog.innerText()).not.toMatch(/[㐀-鿿]/u);
+  await dialog.getByLabel("Task").fill("Raise the compression ratio");
+  await dialog.getByRole("button", { name: "Fill input" }).click();
+  await expect(page.locator(".composer-command")).toHaveText("/evolve-design --algorithm puct");
+  await expect(page.locator("#composer-textarea")).toHaveValue("Raise the compression ratio");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+
+  // Checkpoint: the chrome is translated and the answer names the step in the
+  // same English.
+  const checkpoint = page.locator(".evolve-checkpoint");
+  await expect(checkpoint).toBeVisible();
+  await expect(checkpoint).toContainText("Checkpoint waiting for you");
+  await expect(checkpoint).toContainText("What counts as better");
+  await checkpoint.getByRole("button", { name: "Looks right — continue" }).click();
+  await expect.poll(() => posts(mock).filter(
+    (call) => call.body?.includes("Confirm checkpoint 1/3, continue.") === true,
+  ).length).toBe(1);
+
+  // Complete and open: the finished card and the result panel read English.
+  const run = page.locator(".evolve-run-card");
+  await expect(run.locator(".evolve-run-title")).toHaveText("Raise the compression ratio");
+  await expect(run.locator(".evolve-run-state")).toHaveText("Succeeded");
+  await run.locator(".evolve-run-open").click();
+  await expect(page.locator("#evolve-panel-title")).toHaveText("Raise the compression ratio");
+  await expect(page.locator(".evolve-task-eyebrow")).toHaveText("Program evolution");
+  expect(await page.locator(".evolve-detail").innerText()).not.toMatch(/[㐀-鿿]/u);
+  await expect(page.locator(".evolve-node-row")).toHaveCount(2);
+});
+

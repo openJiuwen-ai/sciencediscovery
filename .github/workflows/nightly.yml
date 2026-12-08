@@ -116,6 +116,14 @@ jobs:
     needs: [guard, stamp]
     if: needs.guard.outputs.run == 'true'
     uses: ./.github/workflows/ci.yml
+    # ci.yml's windows-desktop/macos-desktop jobs declare job-level
+    # `actions: read` (T3.2 two-strike perf trend chain). A reusable
+    # workflow's job permissions cannot exceed what the caller grants;
+    # the workflow-level `contents: read` above lacks it, which failed
+    # every workflow_call into ci.yml at startup. Job-scoped grant.
+    permissions:
+      actions: read
+      contents: read
     secrets: inherit
     with:
       # Includes real-model and judge cases; PR remains credential-free.

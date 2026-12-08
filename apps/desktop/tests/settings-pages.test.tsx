@@ -220,6 +220,122 @@ describe("a configured model row", () => {
     assert.ok(markup.includes("deepseek-chat"), "the model id is gone");
     assert.ok(markup.includes(TEXT.settings.model.default), "the primary tag is gone");
   });
+
+  // #1750: a model without a limit of its own runs under the deployment's. The
+  // row has to show that number rather than the product default, and saving or
+  // testing from the row has to follow the number in its box.
+  const inherited = { ...profile, effectiveConnectivityTimeoutMs: 10_000 } as unknown as ModelProfile;
+  const openInheritedRow = async (stub: StubClient) => {
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(
+        <ModelSettings
+          actions={actions}
+          adding={false}
+          client={stub.asClient()}
+          onAddingChange={noConfirm}
+          signedIn
+          state={{ ...state, models: [inherited] } as unknown as WorkspaceState}
+        />,
+      );
+    });
+    const row = renderer.root.findAll(
+      (node) => String((node.props as { className?: string })?.className ?? "").split(" ").includes("model-row-main"),
+    );
+    assert.equal(row.length, 1, "the row has no expand control");
+    await act(async () => {
+      (row[0]!.props as { onClick: () => void }).onClick();
+    });
+    const limitBox = () => renderer.root.findAll(
+      (node) => node.type === "input" && (node.props as { inputMode?: string })?.inputMode === "numeric",
+    )[0]!;
+    const testControl = () => renderer.root.findAll(
+      (node) => (node.props as { "aria-label"?: string })?.["aria-label"] === TEXT.settings.model.test,
+    )[0]!;
+    const bodies = (method: string) => stub.calls
+      .filter((call) => call.init.method === method)
+      .map((call) => JSON.parse(String(call.init.body)) as Record<string, unknown>);
+    return {
+      renderer,
+      leave: () => act(async () => {
+        (limitBox().props as { onBlur: () => void }).onBlur();
+      }),
+      savedLimits: () => bodies("PUT").map((body) => body.connectivityTimeoutMs),
+      test: () => act(async () => {
+        (testControl().props as { onClick: () => void }).onClick();
+      }),
+      testRequests: () => bodies("POST"),
+      type: (value: string) => act(async () => {
+        (limitBox().props as { onChange: (event: { target: { value: string } }) => void }).onChange({ target: { value } });
+      }),
+      value: () => (limitBox().props as { value?: string }).value,
+    };
+  };
+  const probeAnswer = {
+    category: "ok",
+    latencyMs: 5,
+    message: "Valid basic completion structure",
+    ok: true,
+    providerStatus: 200,
+    testedAt: "2026-01-01T00:00:00.000Z",
+  };
+
+  it("[#1750] shows the limit in effect and saves a typed one for a model that stores none", async () => {
+    const row = await openInheritedRow(new StubClient().reply(inherited));
+    try {
+      assert.equal(row.value(), "10", "the field shows a limit other than the one in effect");
+      await row.type("30");
+      await row.leave();
+      assert.deepEqual(row.savedLimits(), [30_000], "a typed limit was not stored for a model that had none");
+    } finally {
+      await act(async () => row.renderer.unmount());
+    }
+  });
+
+  it("[#1750] leaves an untouched box alone, and makes the inherited limit the model's own once it is typed", async () => {
+    const row = await openInheritedRow(new StubClient().reply(inherited));
+    try {
+      await row.leave();
+      assert.deepEqual(row.savedLimits(), [], "opening a row and leaving its box stored the inherited limit");
+      await row.type("1");
+      await row.type("10");
+      await row.leave();
+      assert.deepEqual(row.savedLimits(), [10_000],
+        "typing the inherited limit did not make it the model's own, so the model keeps following the deployment");
+    } finally {
+      await act(async () => row.renderer.unmount());
+    }
+  });
+
+  it("[#1750] tests an edited row under the number in its box", async () => {
+    const row = await openInheritedRow(new StubClient().reply(probeAnswer));
+    try {
+      // The save that follows an edit may not have reached the service yet, so
+      // the test cannot rely on what the profile stores.
+      await row.type("30");
+      await row.test();
+      assert.deepEqual(row.testRequests(), [{ compatibility: false, connectivityTimeoutMs: 30_000, consent: true }],
+        "the test did not run under the number the box shows");
+    } finally {
+      await act(async () => row.renderer.unmount());
+    }
+  });
+
+  it("[#1750] tests an untouched row without stating a limit, and refuses to test a box that is not one", async () => {
+    const row = await openInheritedRow(new StubClient().reply(probeAnswer));
+    try {
+      await row.test();
+      assert.deepEqual(row.testRequests(), [{ compatibility: false, consent: true }],
+        "an untouched box stated a limit of its own instead of letting the service resolve it");
+      await row.type("abc");
+      await row.test();
+      assert.equal(row.testRequests().length, 1, "a test ran although the box does not hold a valid limit");
+      const shown = row.renderer.root.findAll((node) => node.children.includes(TEXT.settings.model.timeoutInvalid));
+      assert.equal(shown.length, 1, "the refused test does not say why");
+    } finally {
+      await act(async () => row.renderer.unmount());
+    }
+  });
 });
 
 describe("the settings directory", () => {

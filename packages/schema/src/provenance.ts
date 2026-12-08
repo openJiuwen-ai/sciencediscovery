@@ -505,4 +505,43 @@ export interface ExecutionFileLines {
  *  the line counts of the files it wrote, keyed by each file's workspace path. */
 export interface SessionExecutionRun extends ExecutionRun {
   lineChanges?: Record<string, ExecutionFileLines>;
+  /** The run's net change to each file it wrote, over the same span the file
+   *  comparison opens. A run that writes a file twice shows one change here. */
+  runLineChanges?: Record<string, ExecutionFileLines>;
+}
+
+/** One hunk of a file's line comparison, in the shape a unified diff reads. */
+export interface FileDiffHunk {
+  /** The old file's first line shown here; 0 when the hunk only adds lines at the start. */
+  oldStart: number;
+  /** Lines taken from the old file, context included. */
+  oldLines: number;
+  /** The new file's first line shown here; 0 when the hunk only removes lines at the start. */
+  newStart: number;
+  /** Lines taken from the new file, context included. */
+  newLines: number;
+  /** Each line begins with " " (unchanged), "-" (removed) or "+" (added). */
+  lines: string[];
+}
+
+/**
+ * One run's comparison of a workspace file with the content it held before the
+ * run's first write.
+ *
+ * `binary`, `oversized` and `unavailable` carry no hunks: the first two are
+ * files no line comparison describes or that the reader will not hold, and the
+ * last is a file whose earlier content exists but cannot be read. `coarse` means
+ * the texts were too different or too large to line up, so only the counts are
+ * meaningful.
+ */
+export interface SessionFileDiff {
+  added: number;
+  /** Whether the file existed before the run's first write; false when the run
+   *  created it, so every line is added. */
+  before: boolean;
+  coarse?: true;
+  deleted: number;
+  hunks?: FileDiffHunk[];
+  kind: "binary" | "oversized" | "text" | "unavailable";
+  path: string;
 }

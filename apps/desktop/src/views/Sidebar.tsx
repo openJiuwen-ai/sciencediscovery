@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { commitsOnEnter } from "../app/ime-enter.js";
 import { projectWithName } from "../app/project-name.js";
@@ -21,6 +21,7 @@ import { byRecency, untitled } from "../app/session-order.js";
 import { formatStars, REPO_URL, useGithubStars } from "../app/use-github-stars.js";
 import { openFeedback } from "../feedback/open.js";
 import type { Project, Session, WorkbenchSearchResponse, WorkbenchSearchResult } from "../api/types.js";
+import { hasOpenSurface } from "./dialog-escape.js";
 import { SearchDialog, type SearchKindFilter } from "./SearchDialog.js";
 import { TEXT } from "../text.js";
 import { PromptDialog } from "./PromptDialog.js";
@@ -43,6 +44,10 @@ interface Props {
    *  only when this is given: a column rendered without a workspace has nothing
    *  to search. */
   onSearch?: (query: string) => void;
+  /** Ask for the next page of the current query. */
+  onSearchMore?: () => void;
+  /** The next page is in flight. */
+  searchMoreBusy?: boolean;
   /** A result was chosen: a Session opens, a Project switches, an artifact opens. */
   onSearchOpen?: (result: WorkbenchSearchResult) => void;
   /** Whether the palette is open. It floats over the workspace below the
@@ -188,6 +193,8 @@ export function Sidebar({
   searchQuery = "",
   searchResults,
   onSearch,
+  onSearchMore,
+  searchMoreBusy,
   onSearchOpen,
   onSearchPanelChange,
   sessionsByProject,
@@ -216,17 +223,16 @@ export function Sidebar({
   }, [onSearchPanelChange, searchOpen]);
   /** 全部 groups every hit by kind; a kind shows only that kind. */
   const [searchKind, setSearchKind] = useState<SearchKindFilter>("all");
-  /** The magnifier that opened the dialog, so closing it returns the focus. */
-  const magnifier = useRef<HTMLButtonElement>(null);
 
   /** Closing is one gesture wherever it starts — ×, the overlay, Escape: the
-   *  query clears and the focus goes back to what opened the dialog. Picking a
-   *  hit is not closing, because the app is about to move the reader somewhere. */
+   *  query clears. The focus goes back to what opened the dialog, and the dialog
+   *  itself is the only owner of that (it captured the opener when it mounted);
+   *  a second restore here would fight it, and would also pull the focus back
+   *  when a hit is picked and the app is about to move the reader. */
   const closeSearch = () => {
     setSearchOpen(false);
     setSearchKind("all");
     onSearch?.("");
-    magnifier.current?.focus();
   };
 
   useEffect(() => {
@@ -235,10 +241,15 @@ export function Sidebar({
     if (typeof document === "undefined") return;
     // The palette shortcut every editor uses: Cmd+K on macOS, Ctrl+K elsewhere.
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setSearchOpen(true);
-      }
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
+      // A dialog above owns the keyboard: opening the search under it would
+      // put the focus in a field the reader cannot see, and the visible dialog
+      // would lose its clicks. Escape closes that dialog first. The predicate
+      // reads the shared stack *and* the document, because the settings page
+      // and several other dialogs never register in the stack.
+      if (hasOpenSurface()) return;
+      event.preventDefault();
+      setSearchOpen(true);
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
@@ -432,7 +443,6 @@ export function Sidebar({
             aria-label={TEXT.sidebar.searchLabel}
             className="side-head-button"
             onClick={() => setSearchOpen(true)}
-            ref={magnifier}
             title={TEXT.sidebar.searchLabelWithShortcut(searchShortcutLabel())}
             type="button"
           >
@@ -639,6 +649,8 @@ export function Sidebar({
           kind={searchKind}
           onClose={closeSearch}
           onKind={setSearchKind}
+          onMore={() => onSearchMore?.()}
+          moreBusy={searchMoreBusy ?? false}
           onPick={(result) => {
             setSearchOpen(false);
             setSearchKind("all");

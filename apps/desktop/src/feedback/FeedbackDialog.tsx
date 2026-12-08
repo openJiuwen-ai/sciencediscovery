@@ -36,6 +36,7 @@ import { delegateExternalToShell } from "../app/shell-bridge.js";
 import { useBuildIdentity } from "../app/use-build-identity.js";
 import { useLanguage } from "../app/use-language.js";
 import { TEXT } from "../text.js";
+import { useTabs } from "../views/use-tabs.js";
 import { useTopmostEscapeWhileOpen } from "../views/use-dialog-escape.js";
 import { subscribeFeedbackOpen, type FeedbackSeed } from "./open.js";
 import { FEEDBACK_IMAGE_ACCEPT, prepareFeedbackImages, type ImagePrepareError } from "./feedback-images.js";
@@ -109,6 +110,12 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
   const build = useBuildIdentity(client);
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<"compose" | "history">("compose");
+  const tabs = useTabs({
+    idBase: "feedback",
+    onChange: setTab,
+    value: tab,
+    values: ["compose", "history"] as const,
+  });
   const [seed, setSeed] = useState<FeedbackSeed | undefined>(undefined);
   const [kind, setKind] = useState<FeedbackKind>("bug");
   const [body, setBody] = useState("");
@@ -365,18 +372,18 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
         <header className="modal-header">
           {/* No chip: the title already says what this dialog is (#1712). */}
           <h2 id="feedback-title">{fb.dialogTitle}</h2>
-          <button aria-label={fb.close} className="modal-close" onClick={close} title={fb.close} type="button">
+          <button aria-label={TEXT.dialog.close} className="modal-close" onClick={close} title={TEXT.dialog.close} type="button">
             ×
           </button>
         </header>
 
-        <div className="feedback-tabs" role="tablist">
-          <button role="tab" aria-selected={tab === "compose"} className={tab === "compose" ? "active" : undefined} type="button" onClick={() => setTab("compose")}>{fb.tab.compose}</button>
-          <button role="tab" aria-selected={tab === "history"} className={tab === "history" ? "active" : undefined} type="button" onClick={() => setTab("history")}>{fb.tab.history}</button>
+        <div {...tabs.tabListProps} className="feedback-tabs" role="tablist">
+          <button {...tabs.tabProps("compose")} className={tab === "compose" ? "active" : undefined} type="button" onClick={() => setTab("compose")}>{fb.tab.compose}</button>
+          <button {...tabs.tabProps("history")} className={tab === "history" ? "active" : undefined} type="button" onClick={() => setTab("history")}>{fb.tab.history}</button>
         </div>
 
         {tab === "history" ? (
-          <div className="feedback-history modal-body">
+          <div {...tabs.panelProps("history")} className="feedback-history modal-body">
             {history.length === 0 ? <p className="muted">{fb.history.empty}</p> : history.map((record) => (
               <div className="feedback-history-item" key={record.receipt}>
                 <div className="feedback-history-copy">
@@ -388,7 +395,7 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
             ))}
           </div>
         ) : submitState.state === "success" ? (
-          <div className="feedback-result modal-body">
+          <div {...tabs.panelProps("compose")} className="feedback-result modal-body">
             <h3>{fb.success.title}</h3>
             <p>{fb.success.note}</p>
             <div className="feedback-receipt-banner">{submitState.receipt}</div>
@@ -400,7 +407,7 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
             </div>
           </div>
         ) : submitState.state === "failure" ? (
-          <div className="feedback-result feedback-failure modal-body">
+          <div {...tabs.panelProps("compose")} className="feedback-result feedback-failure modal-body">
             <h3>{FAILURE_MESSAGES[submitState.failure.code]}</h3>
             {submitState.failure.code === "duplicate" && submitState.failure.receipt ? (
               <div className="feedback-receipt-banner">{submitState.failure.receipt}</div>
@@ -425,7 +432,7 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
             </div>
           </div>
         ) : (
-          <div className="feedback-form modal-body">
+          <div {...tabs.panelProps("compose")} className="feedback-form modal-body">
             <div className="feedback-kind" role="radiogroup" aria-label={fb.kind.label}>
               {FEEDBACK_KINDS.map((option) => (
                 <button className={kind === option ? "active" : undefined} key={option} role="radio" aria-checked={kind === option} type="button" onClick={() => setKind(option)}>

@@ -5,6 +5,7 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { EventEmitter, once } from "node:events";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -18,6 +19,7 @@ import type { ApiServerDependencies } from "./http/index.js";
 import { ApiStatusError } from "./http/api-status-error.js";
 import { ResearchExportPreviews } from "./research-export-previews.js";
 import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
+import { SAMPLE_SESSION_MARKER } from "./sample-session/index.js";
 import { createServer } from "node:http";
 import { researchHistoryFixture, researchTrajectoryFixture } from "../../../test/support/research-package.fixture.js";
 import type { TrajectoryIndex, TrajectoryDetail } from "@sciencediscovery/trajectory";
@@ -356,6 +358,21 @@ test("preview deletion ends the poll quietly while shutdown and the one-shot rea
 
 test("the first-install sample supports all five preview profiles without unshipped state objects", async (context) => {
   const f = await fixture(context, false, true);
+  // [W37-②] The sample seed runs from the ready.then hook after listen, so
+  // the projects listing is briefly empty. Wait for the seed's completion
+  // marker before reading it: the seed's write order is project → session →
+  // artifact blobs → files → marker LAST (its all-or-nothing signal), and
+  // this test's fixture tears the data dir down while the artifact blobs are
+  // still in flight — anything shallower than the marker races the seed's
+  // tail (run 47013378955: the after hook hit ENOTEMPTY on
+  // versioning/data/blobs/sha256). f.root is the data dir the marker lands in.
+  const marker = resolve(f.root, SAMPLE_SESSION_MARKER);
+  const seedDeadline = Date.now() + 30_000;
+  for (;;) {
+    if (existsSync(marker)) break;
+    if (Date.now() >= seedDeadline) assert.fail("sample session did not finish seeding within 30s");
+    await new Promise((done) => setTimeout(done, 100));
+  }
   const projects = await (await f.request("/api/projects")).json() as { id: string }[];
   const projectId = projects[0]!.id;
   const sessions = await (await f.request(`/api/projects/${projectId}/sessions`)).json() as { id: string }[];

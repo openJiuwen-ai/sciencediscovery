@@ -72,7 +72,13 @@ test("packagedEnv injects the packaged-mode contract (win32)", () => {
   // .jiuwenswarm-instances never lands in the real %USERPROFILE%.
   assert.equal(env.JIUWENSWARM_HOME, join("D:\\data", "jiuwenswarm-home"));
   assert.equal(env.JIUWENSWARM_SRC, join("C:\\res", "backend", "jw"));
-  assert.equal(env.SCIENCE_AGENT_PAPER_PYTHON_PATH, join("D:\\data", "envs", "sd-services", "Scripts", "python.exe"));
+  // [D3 P3-4 early retirement] the frozen dispatcher exe IS the sidecar
+  // runtime; PAPER and the MCP resolver get it straight from the payload.
+  assert.equal(env.SCIENCE_AGENT_SD_SERVICES_EXE, join("C:\\res", "envs-template", "frozen", "sd-services", "sd-services", "sd-services.exe"));
+  // [W12 twin] the jw onedir is handed over explicitly too — the stack's
+  // candidate scan must not guess between dataDir and payload layouts.
+  assert.equal(env.SD_JW_FROZEN_EXE, join("C:\\res", "backend", "jw", "frozen", "sd-jw", "sd-jw", "sd-jw.exe"));
+  assert.equal(env.SCIENCE_AGENT_PAPER_PYTHON_PATH, env.SCIENCE_AGENT_SD_SERVICES_EXE);
   // The Windows-only unisolated opt-in (Seatbelt exists nowhere on win32).
   assert.equal(env.SCIENCE_AGENT_EVOLVE_UNISOLATED, "1");
 });
@@ -93,7 +99,15 @@ test("packagedEnv: darwin uses POSIX venv paths and NEVER opts into unisolated",
   // win32 where python.exe sits at the payload-python root.
   assert.equal(env.SCIENCE_AGENT_PYTHON_PATH, join("/res", "python", "bin", "python3"));
   assert.equal(env.SCIENCE_AGENT_PROVISIONER_PATH, join("/res", "micromamba", "micromamba"));
-  assert.equal(env.SCIENCE_AGENT_PAPER_PYTHON_PATH, join("/data", "envs", "sd-services", "bin", "python3"));
+  // [D3 P3-4 early retirement] darwin ships the frozen rail too — paper and
+  // the services dispatcher point into the bundle's envs-template. [PR #1806
+  // review] the frozen launcher is platform-spelled: darwin's PyInstaller
+  // onedirs carry the bare Mach-O name (no .exe) — the shape build-mac.sh's
+  // 3d gate asserts. Pinning the corrected value is the point of this
+  // assertion; the old `.exe` pin locked in a first-use spawn failure.
+  assert.equal(env.SCIENCE_AGENT_SD_SERVICES_EXE, join("/res", "envs-template", "frozen", "sd-services", "sd-services", "sd-services"));
+  assert.equal(env.SD_JW_FROZEN_EXE, join("/res", "backend", "jw", "frozen", "sd-jw", "sd-jw", "sd-jw"));
+  assert.equal(env.SCIENCE_AGENT_PAPER_PYTHON_PATH, env.SCIENCE_AGENT_SD_SERVICES_EXE);
   // Same W1 fix on darwin: never fall back to process.env.HOME (~ on macOS).
   assert.equal(env.JIUWENSWARM_HOME, join("/data", "jiuwenswarm-home"));
   // Seatbelt answers on darwin without any opt-in; the unisolated escape
@@ -282,6 +296,58 @@ test("copyTreeConcurrent into a partially-populated destination overwrites clean
   assert.equal(await readFile(join(dest, "a", "x.txt"), "utf8"), "new");
 });
 
+// --- [F11] shared packaged-fixture manifest ------------------------------------
+//
+// bootstrapPackaged verifies the frozen payload with requireManifest:true, so
+// every fixture that drives it must ship a frozen-manifest.json the verify can
+// pass. A real payload's manifest lists both onedirs; a fixture that stages
+// only one of them (or none) needs a manifest that matches exactly what it
+// staged, or the full pass reports missing files. The helper walks the two
+// staging roots resolveEntry() maps manifest paths to and records whatever it
+// finds with true size+sha256 — the same fields the assembler writes at 5.5c,
+// so the fixture's manifest is VALID BY CONSTRUCTION for any staged shape.
+// An empty staging tree yields a manifest with zero files: the verify passes
+// (nothing to check) while still satisfying the packaged contract "a manifest
+// exists". (Fixtures that must NOT ship a manifest simply skip the helper.)
+async function writeFrozenFixtureManifest(resources: string): Promise<void> {
+  const { createHash } = await import("node:crypto");
+  const { readdir } = await import("node:fs/promises");
+  type Entry = { path: string; size: number; sha256: string };
+  const roots: Array<[string, string]> = [
+    ["jw", join(resources, "backend", "jw", "frozen", "sd-jw", "sd-jw")],
+    ["sd-services", join(resources, "envs-template", "frozen", "sd-services", "sd-services")],
+  ];
+  const files: Entry[] = [];
+  for (const [rootKey, rootDir] of roots) {
+    if (!existsSync(rootDir)) continue;
+    const walk = async (dir: string, rel: string): Promise<void> => {
+      for (const ent of await readdir(dir, { withFileTypes: true })) {
+        const full = join(dir, ent.name);
+        const childRel = rel === "" ? ent.name : `${rel}/${ent.name}`;
+        if (ent.isDirectory()) await walk(full, childRel);
+        else if (ent.isFile()) {
+          const data = await readFile(full);
+          files.push({ path: `${rootKey}/${childRel}`, size: data.length, sha256: createHash("sha256").update(data).digest("hex") });
+        }
+      }
+    };
+    await walk(rootDir, "");
+  }
+  // onedirs summary the stamp's fingerprint keys on: only roots with entries
+  // (the assembler records exactly the onedirs it snapshots).
+  const onedirs: Record<string, { fileCount: number; totalBytes: number }> = {};
+  for (const [rootKey] of roots) {
+    const own = files.filter((f) => f.path.startsWith(`${rootKey}/`));
+    if (own.length > 0) onedirs[rootKey] = { fileCount: own.length, totalBytes: own.reduce((n, f) => n + f.size, 0) };
+  }
+  await writeFile(join(resources, "frozen-manifest.json"), JSON.stringify({
+    schemaVersion: 1,
+    generatedAt: "2026-12-07T00:00:00.000Z",
+    onedirs,
+    files,
+  }), "utf8");
+}
+
 test("bootstrapPackaged unpacks once, rewrites venv homes, and re-runs after a reinstall elsewhere", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "sd-shell-bootstrap-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -309,6 +375,8 @@ test("bootstrapPackaged unpacks once, rewrites venv homes, and re-runs after a r
   const jwVenv = join(resources, "backend", "jw", ".venv");
   await mkdir(jwVenv, { recursive: true });
   await writeFile(join(jwVenv, "pyvenv.cfg"), "home = /builder/python\nversion_info = 3.12.7\n", "utf8");
+  // [F11] packaged contract: the payload ships frozen-manifest.json.
+  await writeFrozenFixtureManifest(resources);
 
   const dataDir = join(root, "data");
   const paths = packagedPaths(resources);
@@ -352,6 +420,8 @@ test("bootstrapPackaged unpacks once, rewrites venv homes, and re-runs after a r
   const movedResources = join(root, "resources2");
   await mkdir(join(movedResources, "envs-template", "sd-services"), { recursive: true });
   await writeFile(join(movedResources, "envs-template", "sd-services", "pyvenv.cfg"), "home = /builder/python\n", "utf8");
+  // [F11] the moved payload ships its own manifest (nothing frozen staged).
+  await writeFrozenFixtureManifest(movedResources);
   const third = await bootstrapPackaged(packagedPaths(movedResources), dataDir, log, "win32");
   assert.equal(third.unpacked, true);
   const thirdHome = (await readFile(join(dataDir, "envs", "sd-services", "pyvenv.cfg"), "utf8")).match(/^home\s*=.*$/m)?.[0]?.trim();
@@ -392,6 +462,8 @@ test("bootstrapPackaged in-place mode skips copy and fixes bundled venvs directl
   const jwVenv = join(resources, "backend", "jw", ".venv");
   await mkdir(jwVenv, { recursive: true });
   await writeFile(join(jwVenv, "pyvenv.cfg"), "home = /builder/python\nversion_info = 3.12.7\n", "utf8");
+  // [F11] packaged contract: the payload ships frozen-manifest.json.
+  await writeFrozenFixtureManifest(resources);
 
   const dataDir = join(root, "data");
   const paths = packagedPaths(resources);
@@ -496,6 +568,9 @@ test("bootstrapPackaged degrades in-place to copy mode on a read-only payload (W
   const jwVenv = join(resources, "backend", "jw", ".venv");
   await mkdir(jwVenv, { recursive: true });
   await writeFile(join(jwVenv, "pyvenv.cfg"), "home = /builder/python\nversion_info = 3.12.7\n", "utf8");
+  // [F11] packaged contract: written BEFORE the chmod below so the read-only
+  // tree still ships the manifest the packaged verify requires.
+  await writeFrozenFixtureManifest(resources);
   // read-only payload — what a DMG mount looks like to the shell
   await chmod(resources, 0o555);
   // The payload has to actually be unwritable for the degradation to trigger.
@@ -574,6 +649,8 @@ if (IS_DARWIN) {
     for (const name of ["python", "python3", "python3.12"]) {
       await symlink("../../../python/bin/python3", join(tmplVenv, "bin", name));
     }
+    // [F11] packaged contract — written before the chmod/read-only staging.
+    await writeFrozenFixtureManifest(resources);
 
     // A data dir that is NOT a sibling of the app — the W17 scenario: the
     // copied venv's baked 3-hop link must NOT resolve from <dataDir>/envs.
@@ -637,6 +714,8 @@ if (IS_DARWIN) {
     for (const name of ["python", "python3", "python3.12"]) {
       await symlink(bakedTarget, join(tmplVenv, "bin", name));
     }
+    // [F11] packaged contract: the payload ships frozen-manifest.json.
+    await writeFrozenFixtureManifest(resources);
 
     const dataDir = join(root, "data");
     const paths = packagedPaths(resources);
@@ -709,6 +788,8 @@ test("venv relink resolves when dataDir and resources use two spellings of one d
   for (const name of names) {
     await symlink("../../../python/bin/python3", join(tmplVenv, "bin", name));
   }
+  // [F11] packaged contract: the payload ships frozen-manifest.json.
+  await writeFrozenFixtureManifest(resources);
   await symlink(physicalRoot, join(root, "v"));
 
   // The data dir arrives in the ALIAS spelling; resourcesPath is the real one.
@@ -779,12 +860,23 @@ test("packagedEnv uses in-place venv paths when SCIENCE_AGENT_IN_PLACE_ENVS=1", 
 
   const root = await mkdtemp(join(tmpdir(), "sd-shell-bootstrap-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const layout = venvLayoutFor(IS_DARWIN ? "darwin" : "win32");
-  const paths = packagedPaths(join(root, "resources"));
-  const env = packagedEnv(paths, join(root, "data"));
+  // [5d4e827 follow-up] pin the HOST platform explicitly, and assert the
+  // frozen launcher's platform-correct spelling the same way the darwin
+  // packagedEnv test does: bare Mach-O name on darwin, .exe on win32. The
+  // old .exe-only pin passed on win32/Linux CI (CURRENT_SHELL_PLATFORM maps
+  // non-darwin to win32) but failed on the mac runner — the platform blind
+  // spot only the real macOS packaging job could expose.
+  const platform = IS_DARWIN ? "darwin" : "win32";
+  const layout = venvLayoutFor(platform);
+  const paths = packagedPaths(join(root, "resources"), platform);
+  const env = packagedEnv(paths, join(root, "data"), platform);
   assert.equal(env.SCIENCE_AGENT_ENVS_DIR, join(root, "resources", "envs-template"));
-  assert.equal(env.SCIENCE_AGENT_PAPER_PYTHON_PATH,
-    join(root, "resources", "envs-template", "sd-services", layout.venvBin, layout.venvPython));
+  // [D3 P3-4 early retirement] in-place or not, the sidecar runtime is the
+  // frozen dispatcher exe from the payload's envs-template.
+  const sdServicesExe = platform === "win32" ? "sd-services.exe" : "sd-services";
+  assert.equal(env.SCIENCE_AGENT_SD_SERVICES_EXE,
+    join(root, "resources", "envs-template", "frozen", "sd-services", "sd-services", sdServicesExe));
+  assert.equal(env.SCIENCE_AGENT_PAPER_PYTHON_PATH, env.SCIENCE_AGENT_SD_SERVICES_EXE);
 });
 
 // --- countBytecode / readPayloadBytecodeManifest: the first-launch IO --------
@@ -833,8 +925,8 @@ test("readPayloadBytecodeManifest reads the envs-template region and tolerates a
       byRegion: { "envs-template": { py: 6124, pyc: 6119 }, python: { py: 1095, pyc: 1094 } },
     },
   }), "utf8");
-  assert.deepEqual(readPayloadBytecodeManifest(root), { py: 6124, pyc: 6119 },
-    "must return the envs-template region bootstrap unpacks");
+  assert.deepEqual(readPayloadBytecodeManifest(root), { py: 1095, pyc: 1094 },
+    "must return the precompile-face region (python) the A6 gate judges");
 
   // A manifest predating the bytecode field -> null, not a crash.
   await writeFile(join(root, "version.json"), JSON.stringify({ repoCommit: "x", piecesMB: {} }), "utf8");
@@ -862,17 +954,34 @@ test("readPayloadBytecodeManifest reads the envs-template region and tolerates a
  *  with a sibling .pyc, plus the venv scaffolding the fix passes touch. Returns
  *  the resources root. This is the SOURCE both branches run from — in-place uses
  *  it directly, copy mode unpacks it into <dataDir>\envs. No Scripts\python.exe,
- *  so precompileTargets() yields [] and no real compileall is spawned. */
-async function makePayloadFixture(root: string, files: number, caches: number): Promise<string> {
+ *  so precompileTargets() yields [] and no real compileall is spawned.
+ *  [D3 P3-4 early retirement] the precompile face lives under resources/python
+ *  (the bundled stdlib region the A6 gate judges) — the .py/.pyc set is written
+ *  there; envs-template stays as the venv-shape scaffolding the fix passes and
+ *  the copy branch still exercise. */
+async function makePayloadFixture(root: string, files: number, caches: number, options?: { frozen?: boolean }): Promise<string> {
   const resources = join(root, "resources");
   const sp = join(resources, "envs-template", "sd-services", "Lib", "site-packages", "pkg");
   await mkdir(join(sp, "__pycache__"), { recursive: true });
   await writeFile(join(resources, "envs-template", "sd-services", "pyvenv.cfg"), "home = C:\\builder\\python\n", "utf8");
+  const face = join(resources, "python", "Lib");
+  const faceCache = join(face, "__pycache__");
+  await mkdir(faceCache, { recursive: true });
   for (let i = 0; i < files; i += 1) {
-    await writeFile(join(sp, `m${i}.py`), "", "utf8");
+    await writeFile(join(face, `m${i}.py`), "", "utf8");
     if (i < caches) {
-      await writeFile(join(sp, "__pycache__", `m${i}.cpython-312.pyc`), "", "utf8");
+      await writeFile(join(faceCache, `m${i}.cpython-312.pyc`), "", "utf8");
     }
+  }
+  // [F11] fixtures drive bootstrapPackaged, whose packaged verify now REQUIRES
+  // frozen-manifest.json (the reviewer's 03:43 finding: a manifest-less
+  // fixture threw before unpacking). Default: ship a minimal valid manifest
+  // (empty staging roots → zero-file manifest: the verify passes with nothing
+  // to check — the packaged contract is "a manifest exists", not "the fixture
+  // must stage frozen onedirs"). The exception is the one fixture whose POINT
+  // is a manifest-less payload: it passes { frozen: false }.
+  if (options?.frozen !== false) {
+    await writeFrozenFixtureManifest(resources);
   }
   return resources;
 }
@@ -885,9 +994,13 @@ async function writeManifest(
   region: { py: number; pyc: number },
   identity?: { repoCommit: string; builtAt: string },
 ): Promise<void> {
+  // [D3 P3-4 early retirement] the precompile face moved to the "python"
+  // region (the bundled stdlib) — judgeBytecodeCoverage counts
+  // resources/python and readPayloadBytecodeManifest reads the same key, so
+  // the fixture writes both the face and the byRegion audit entry.
   await writeFile(join(resources, "version.json"), JSON.stringify({
     ...(identity ?? {}),
-    bytecode: { py: region.py, pyc: region.pyc, byRegion: { "envs-template": region } },
+    bytecode: { py: region.py, pyc: region.pyc, byRegion: { python: region, "envs-template": { py: 0, pyc: 0 } } },
   }), "utf8");
 }
 
@@ -1069,7 +1182,9 @@ test("in-place mode names a tree that lost sources but kept their caches", async
   // (PEP 3147 resolves a .pyc against a source that is no longer present).
   const resources = await makePayloadFixture(root, 20, 20);
   await writeManifest(resources, { py: 20, pyc: 20 });
-  const sp = join(resources, "envs-template", "sd-services", "Lib", "site-packages", "pkg");
+  // [P3-4 early retirement] the sources live in the precompile face now —
+  // the antivirus scenario deletes stdlib .py files.
+  const sp = join(resources, "python", "Lib");
   for (let i = 0; i < 16; i += 1) await rm(join(sp, `m${i}.py`));
 
   const lines: string[] = [];
@@ -1151,7 +1266,8 @@ test("copy mode names a copy that lost sources but kept their caches", async (t)
   // .py limit is live on both paths rather than only where it was added.
   const resources = await makePayloadFixture(root, 20, 20);
   await writeManifest(resources, { py: 20, pyc: 20 });
-  const sp = join(resources, "envs-template", "sd-services", "Lib", "site-packages", "pkg");
+  // [P3-4 early retirement] sources live in the precompile face (python).
+  const sp = join(resources, "python", "Lib");
   for (let i = 0; i < 16; i += 1) await rm(join(sp, `m${i}.py`));
 
   const dataDir = join(root, "data");
@@ -1163,4 +1279,126 @@ test("copy mode names a copy that lost sources but kept their caches", async (t)
   assert.match(warned[0], /copied/);
   assert.match(warned[0], /4 of the 20 \.py/);
   assert.match(warned[0], /cannot restore files that are gone/);
+});
+
+// --- [W39-L4] install-probe completion gate ----------------------------------
+//
+// The installer's frozen-verify probe (W39-L3) writes the stamp at install
+// time; when the user launches the fresh exe inside the probe's window
+// (runAfterFinish), the shell must PARK on the probe's inflight marker
+// (bounded 10s) instead of double-verifying the same tree. Behavior tests
+// through the real bootstrapPackaged — the gate is runtime behavior, not
+// a shape.
+
+test("W39 gate: no marker, no wait — the ordinary path costs zero", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "sd-gate0-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const resources = await makePayloadFixture(root, 4, 4);
+  await writeManifest(resources, { py: 4, pyc: 4 });
+  const dataDir = join(root, "data");
+  const lines: string[] = [];
+  await bootstrapPackaged(packagedPaths(resources), dataDir, (l) => lines.push(l));
+  // No inflight marker anywhere → the gate must not log a wait at all.
+  assert.ok(!lines.some((l) => l.includes("frozen verify gate")),
+    "the gate must be silent when no probe marker exists: " + JSON.stringify(lines));
+});
+
+test("W39 gate: parks on a live probe marker until the stamp lands", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "sd-gate-live-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const resources = await makePayloadFixture(root, 4, 4);
+  await writeManifest(resources, { py: 4, pyc: 4 });
+  const dataDir = join(root, "data");
+  // The probe's marker: inflight present, stamp absent → gate waits.
+  // On win32 the stamp rides the install tree (W39-L3); spell both the
+  // same way frozenVerifyStampPath does.
+  const { frozenVerifyStampPath } = await import("../src/bootstrap.ts");
+  const stampPath = frozenVerifyStampPath(dataDir, { resourcesPath: resources, platform: process.platform === "win32" ? "win32" : "darwin" });
+  const inflightPath = `${stampPath}.inflight`;
+  await mkdir(dirname(stampPath), { recursive: true });
+  await writeFile(inflightPath, "{}", "utf8");
+  // Simulate the probe finishing 600ms in: write the stamp from a timer.
+  const timer = setTimeout(() => {
+    void writeFile(stampPath, JSON.stringify({ schemaVersion: 1 }), "utf8");
+  }, 600);
+  const lines: string[] = [];
+  try {
+    await bootstrapPackaged(packagedPaths(resources), dataDir, (l) => lines.push(l));
+  } finally {
+    clearTimeout(timer);
+  }
+  const gateLines = lines.filter((l) => l.includes("frozen verify gate"));
+  assert.ok(gateLines.length > 0, "the gate must log its wait: " + JSON.stringify(lines));
+  assert.match(gateLines[0], /passed after/);
+});
+
+test("W39 gate: fail-open after 10s on a stuck marker (probe died mid-pass)", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "sd-gate-stuck-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const resources = await makePayloadFixture(root, 4, 4);
+  await writeManifest(resources, { py: 4, pyc: 4 });
+  const dataDir = join(root, "data");
+  const { frozenVerifyStampPath } = await import("../src/bootstrap.ts");
+  const stampPath = frozenVerifyStampPath(dataDir, { resourcesPath: resources, platform: process.platform === "win32" ? "win32" : "darwin" });
+  await mkdir(dirname(stampPath), { recursive: true });
+  await writeFile(`${stampPath}.inflight`, "{}", "utf8");
+  const lines: string[] = [];
+  const t0 = Date.now();
+  await bootstrapPackaged(packagedPaths(resources), dataDir, (l) => lines.push(l));
+  // The gate must have timed out (fail-open) and the bootstrap completed.
+  assert.ok(Date.now() - t0 >= 10_000, "a stuck marker must park the full 10s budget");
+  assert.ok(lines.some((l) => l.includes("verifying anyway (fail-open)")),
+    "the timeout must log the fail-open line: " + JSON.stringify(lines));
+});
+
+// --- [F11] packaged boots REQUIRE the manifest --------------------------------
+//
+// The frozen-verify root suite covers verifyFrozenPayload(requireManifest)
+// directly. These two drive the REAL packaged entry point instead, pinning the
+// wiring the fixtures above now rely on: bootstrapPackaged passes
+// requireManifest:true, so a payload without frozen-manifest.json must throw
+// before any unpack happens, and a payload WITH one unpacks normally.
+
+test("[F11] a packaged payload without a manifest throws before unpacking", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "sd-f11-no-manifest-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  // frozen:false — the manifest-less shape under test; version.json too, so
+  // the failure cannot be attributed to anything but the missing manifest.
+  const resources = await makePayloadFixture(root, 4, 4, { frozen: false });
+  await writeManifest(resources, { py: 4, pyc: 4 });
+  const dataDir = join(root, "data");
+  const lines: string[] = [];
+
+  await assert.rejects(
+    () => bootstrapPackaged(packagedPaths(resources), dataDir, (l) => lines.push(l)),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      // The hard-error contract from bootstrapPackaged's verdict branch.
+      assert.match(error.message, /frozen payload integrity check FAILED: manifest frozen-manifest\.json/);
+      return true;
+    },
+    "a manifest-less packaged payload must fail the integrity gate, not pass it",
+  );
+  // The failure happened BEFORE the unpack: no envs ever landed in the data dir.
+  assert.equal(existsSync(join(dataDir, "envs")), false,
+    "nothing may be unpacked from a payload that failed the integrity gate");
+  // And the verdict was announced through the perf log the gate owns.
+  assert.ok(lines.some((l) => l.includes("manifest missing from a packaged payload")),
+    "the missing-manifest verdict must be logged; got: " + JSON.stringify(lines));
+});
+
+test("[F11] a packaged payload with a manifest unpacks (the fixture contract is live)", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "sd-f11-with-manifest-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const resources = await makePayloadFixture(root, 4, 4);
+  await writeManifest(resources, { py: 4, pyc: 4 });
+  const dataDir = join(root, "data");
+  const lines: string[] = [];
+
+  const result = await bootstrapPackaged(packagedPaths(resources), dataDir, (l) => lines.push(l));
+  // The unpack ran to completion and the verify passed silently.
+  assert.equal(result.unpacked, true, "a payload WITH a valid manifest must unpack normally");
+  assert.ok(existsSync(join(dataDir, "envs", "sd-services")), "the copy landed in the data dir");
+  assert.ok(!lines.some((l) => l.includes("frozen payload integrity check FAILED")),
+    "no integrity failure may be reported for a valid manifest; got: " + JSON.stringify(lines));
 });

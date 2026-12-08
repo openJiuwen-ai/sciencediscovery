@@ -360,3 +360,49 @@ test("field-level reduction says so instead of advising a smaller query (#1891)"
   assert.match(view.instruction, /_retainedOutput/u);
   assert.match(view.instruction, /read_tool_output/u);
 });
+test("the three loss shapes name different recoveries (#2091 M08)", async () => {
+  // One assertion set per shape: fields shortened, records dropped, and the
+  // provider holding more pages. The instruction has to name the loss that
+  // actually happened and one recovery that would work, so the three must not
+  // collapse into the same sentence.
+  // (a) only fields were shortened — no record left the page.
+  const fieldOnly = await dispatch({ records: Array.from({ length: 8 }, (_, index) => ({
+    abstract: `${index}:${"A".repeat(6_000)}`, contentScope: "abstract", identifier: `W${100 + index}`, title: `Result ${index}`,
+  })) }, false, "openalex", "search");
+  const fields = JSON.parse(fieldOnly.response.content);
+  assert.equal(fields.truncated, true);
+  assert.equal(fields.records.length, 8);
+  assert.equal(fields.recordsOmitted, undefined);
+  assert.match(fields.instruction, /No record was omitted/u);
+  assert.match(fields.instruction, /_retainedOutput/u);
+  assert.match(fields.instruction, /read_tool_output/u);
+
+  // (b) whole records had to go: the count, the remainder and the recovery agree.
+  const total = 400;
+  const dropped = await dispatch({
+    hasMore: false,
+    records: Array.from({ length: total }, (_, index) => ({ identifier: `R${String(index).padStart(4, "0")}`, title: `${"t".repeat(2_000)}-${index}` })),
+  });
+  const records = JSON.parse(dropped.response.content);
+  assert.equal(records.truncated, true);
+  assert.ok(records.recordsOmitted > 0, `records omitted: ${records.recordsOmitted}`);
+  assert.equal(records.records.length + records.recordsOmitted, total);
+  assert.doesNotMatch(records.instruction, /No record was omitted/u);
+  assert.match(records.instruction, /Refine the query|lower the result limit/u);
+  assert.equal(typeof records._retainedOutput.ref, "string");
+  const tail = await dropped.store.search(records._retainedOutput.ref, `-${total - 1}`);
+  assert.ok(tail.matches.length > 0, "a dropped record is still readable from the retained copy");
+
+  // (c) nothing was lost here: the provider has more pages.
+  const more = await dispatch({ data: { hasMore: true, nextOffset: 25, returned: 5, total: 500 },
+    records: Array.from({ length: 5 }, (_, index) => ({ identifier: `P${index}`, title: `Page one ${index}` })) });
+  const paged = JSON.parse(more.response.content);
+  assert.equal(paged.records.length, 5);
+  assert.equal(paged.recordsOmitted, undefined);
+  assert.notEqual(paged.truncated, true);
+  // Nothing was lost, so the recovery is the provider's own cursor, not a
+  // retention notice or a "refine the query" instruction.
+  assert.equal(paged.hasMore, true);
+  assert.equal(paged.nextOffset, 25);
+  assert.equal(paged._retainedOutput, undefined);
+});

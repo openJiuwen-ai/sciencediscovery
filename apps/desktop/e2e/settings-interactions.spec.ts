@@ -1254,7 +1254,7 @@ test.describe("设置对话框", () => {
     // The surface covers the whole window, so there is no corner of backdrop
     // left to click and no close control of its own: the rail's 会话 is the
     // pointer's way out, and Escape the keyboard's.
-    await expect(dialog.getByRole("button", { name: "关闭设置" })).toHaveCount(0);
+    await expect(dialog.getByRole("button", { name: "关闭" })).toHaveCount(0);
     await page.getByRole("button", { name: "会话", exact: true }).click();
     await expect(dialog).toBeHidden();
   });
@@ -1280,7 +1280,7 @@ test.describe("设置对话框", () => {
     // second way out of a dialog that already has two.
     await expect(dialog.getByRole("button", { name: "保存", exact: true })).toHaveCount(0);
     await expect(dialog.getByRole("button", { name: "保存并关闭" })).toHaveCount(0);
-    await expect(dialog.getByRole("button", { name: "关闭设置" })).toHaveCount(0);
+    await expect(dialog.getByRole("button", { name: "关闭" })).toHaveCount(0);
 
     // Every pane has already written what the reader did, so leaving needs no
     // confirmation step of its own.
@@ -1719,7 +1719,21 @@ test.describe("模型", () => {
     // The failed probe still carried the typed values, which is the only
     // reason this journey proves anything: a button that did nothing would
     // also produce no write.
+    //
+    // 取消 is a close, and the form now holds edits, so it asks first (#1837).
+    // 继续编辑 has to hand the draft back exactly as it was typed, and only
+    // 放弃 may throw it away.
     await modal.getByRole("button", { name: "取消", exact: true }).click();
+    const question = page.getByRole("dialog", { name: "放弃未保存的修改？" });
+    await expect(question).toBeVisible();
+    await expect(modal).toBeVisible();
+    await question.locator(".confirm-footer").getByRole("button", { name: "继续编辑", exact: true }).click();
+    await expect(question).toBeHidden();
+    await expect(modal.getByPlaceholder("例如 deepseek-chat")).toHaveValue("probe-cancel");
+    await expect(modal.getByLabel("基础URL")).toHaveValue("http://127.0.0.1:9/v1");
+
+    await modal.getByRole("button", { name: "取消", exact: true }).click();
+    await question.locator(".confirm-footer").getByRole("button", { name: "放弃", exact: true }).click();
     await expect(modal).toBeHidden();
     expect(providerOrModelWrites(mock)).toEqual([]);
     expect(writeCall(mock, "POST", "/api/providers/test-connection")).toMatchObject({
@@ -1746,13 +1760,28 @@ test.describe("模型", () => {
       return modal;
     };
 
+    // The × is the same close, so it asks too, and 放弃 is what closes.
+    const question = page.getByRole("dialog", { name: "放弃未保存的修改？" });
     const withX = await openAndProbe("probe-x");
-    await withX.getByRole("button", { name: "关闭设置", exact: true }).click();
+    await withX.getByRole("button", { name: "关闭", exact: true }).click();
+    await expect(question).toBeVisible();
+    await question.locator(".confirm-footer").getByRole("button", { name: "放弃", exact: true }).click();
     await expect(withX).toBeHidden();
     expect(providerOrModelWrites(mock)).toEqual([]);
 
+    // Escape with the form in front asks the question; a second Escape answers
+    // the question and leaves the form, and its draft, where they were.
     const withEscape = await openAndProbe("probe-escape");
     await page.keyboard.press("Escape");
+    await expect(question).toBeVisible();
+    await expect(withEscape).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(question).toBeHidden();
+    await expect(withEscape).toBeVisible();
+    await expect(withEscape.getByPlaceholder("例如 deepseek-chat")).toHaveValue("probe-escape");
+    await page.keyboard.press("Escape");
+    await expect(question).toBeVisible();
+    await question.locator(".confirm-footer").getByRole("button", { name: "放弃", exact: true }).click();
     await expect(withEscape).toBeHidden();
     expect(providerOrModelWrites(mock)).toEqual([]);
 

@@ -45,6 +45,7 @@ import type {
 import { commitsOnEnter } from "../app/ime-enter.js";
 import { TEXT } from "../text.js";
 import { claimsEscape } from "./dialog-escape.js";
+import { MODEL_TIMEOUT_DEFAULT_SECONDS, parseModelTimeoutSeconds } from "./model-timeout.js";
 import { modelTestFailure } from "./model-test-failure.js";
 import { providerName } from "./provider-name.js";
 import { ListSelect, type ListChoice } from "./settings/ListSelect.js";
@@ -64,6 +65,10 @@ interface Props {
    *  this. */
   onCancel?: () => void;
   onProvidersChanged: () => void;
+  /** Whether the form holds edits that a close would throw away. The form does
+   *  not decide what closing means — 取消, Escape and the backdrop all leave
+   *  through the caller — so the answer is reported and the caller asks. */
+  onDirtyChange?: (dirty: boolean) => void;
   presets: ModelProviderPreset[];
   providers: ModelProvider[];
   /** The save button's own wording: the wizard continues, settings saves. */
@@ -496,6 +501,7 @@ export function ModelForm({
   client,
   onCancel,
   onConfigured,
+  onDirtyChange,
   onProvidersChanged,
   presets,
   providers,
@@ -508,6 +514,16 @@ export function ModelForm({
   const preset = presets.find((candidate) => candidate.id === presetId);
   const custom = preset === undefined;
 
+  /** What the form held when it opened. A close that would throw away a
+   *  difference from this asks first (#1837). */
+  const initial = useRef({
+    apiKey: "",
+    baseUrl: presets[0]?.baseUrl ?? "",
+    modelName: "",
+    presetId: presets[0]?.id ?? CUSTOM,
+    protocol: "openai-chat-completions" as Protocol,
+    timeout: String(MODEL_TIMEOUT_DEFAULT_SECONDS),
+  });
   const [baseUrl, setBaseUrl] = useState(presets[0]?.baseUrl ?? "");
   const [protocol, setProtocol] = useState<Protocol>("openai-chat-completions");
   const [apiKey, setApiKey] = useState("");
@@ -520,6 +536,21 @@ export function ModelForm({
   const [busy, setBusy] = useState<"" | "fetch" | "submit" | "test">("");
   const [verdict, setVerdict] = useState<Verdict>();
   const [testPassed, setTestPassed] = useState(false);
+  /** The probe limit typed here, in seconds; saved with the profile so the row
+   *  keeps asking the same question the dialog did. */
+  const [timeoutDraft, setTimeoutDraft] = useState(String(MODEL_TIMEOUT_DEFAULT_SECONDS));
+  const [timeoutInvalid, setTimeoutInvalid] = useState(false);
+
+  const dirty = presetId !== initial.current.presetId
+    || baseUrl !== initial.current.baseUrl
+    || protocol !== initial.current.protocol
+    || apiKey !== initial.current.apiKey
+    || modelName !== initial.current.modelName
+    || timeoutDraft !== initial.current.timeout;
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
 
   const tokenOptional = preset?.tokenOptional === true;
   const keyMissing = !tokenOptional && apiKey.trim() === "";
@@ -631,6 +662,15 @@ export function ModelForm({
     return true;
   };
 
+  /** The probe limit as milliseconds, or a refusal shown both in the field and
+   *  in the verdict line. */
+  const probeTimeoutMs = (): number | undefined => {
+    const parsed = parseModelTimeoutSeconds(timeoutDraft);
+    setTimeoutInvalid(parsed === undefined);
+    if (parsed === undefined) setVerdict({ kind: "fail", message: TEXT.settings.model.timeoutInvalid });
+    return parsed;
+  };
+
   /**
    * Write the provider and its model, leaving the default selection alone.
    *
@@ -647,7 +687,11 @@ export function ModelForm({
     const provider = existing
       ? await updateProvider(client, existing.id, body)
       : await createProvider(client, body);
-    const profile = await addProviderModel(client, provider.id, { model: modelName.trim() });
+    const timeoutMs = parseModelTimeoutSeconds(timeoutDraft);
+    const profile = await addProviderModel(client, provider.id, {
+      model: modelName.trim(),
+      ...(timeoutMs === undefined ? {} : { connectivityTimeoutMs: timeoutMs }),
+    });
     onProvidersChanged();
     return { profile, providerId: provider.id };
   };
@@ -665,10 +709,12 @@ export function ModelForm({
    */
   const runTest = async () => {
     if (refuseIncomplete()) return;
+    const timeoutMs = probeTimeoutMs();
+    if (timeoutMs === undefined) return;
     setBusy("test");
     setVerdict({ kind: "testing", message: TEXT.wizard.testing });
     try {
-      const test = await testDraftModelConnection(client, requestBody(), modelName.trim());
+      const test = await testDraftModelConnection(client, { ...requestBody(), connectivityTimeoutMs: timeoutMs }, modelName.trim());
       setVerdict(
         test.ok
           ? { kind: "ok", message: TEXT.wizard.testOk(test.latencyMs) }
@@ -700,13 +746,15 @@ export function ModelForm({
    */
   const submit = async () => {
     if (refuseIncomplete()) return;
+    const timeoutMs = probeTimeoutMs();
+    if (timeoutMs === undefined) return;
     const probePassed = testPassed;
     setBusy("submit");
     if (!probePassed) setVerdict({ kind: "testing", message: TEXT.wizard.testing });
     try {
       const saved = await persist();
       if (!probePassed) {
-        const test = await testModel(client, saved.profile.id);
+        const test = await testModel(client, saved.profile.id, false, timeoutMs);
         if (!test.ok) {
           // Saved but unusable. It stays in the list: the fix is correcting this
           // form (which will now find and update that record), not starting over.
@@ -887,6 +935,24 @@ export function ModelForm({
           </button>
         </div>
       </div>
+
+      <label className="field">
+        <span className="field-label">{TEXT.settings.model.timeout}</span>
+        <input
+          className="field-input"
+          disabled={busy !== ""}
+          inputMode="numeric"
+          onChange={(event) => {
+            setTimeoutDraft(event.target.value);
+            setTimeoutInvalid(false);
+          }}
+          spellCheck={false}
+          value={timeoutDraft}
+        />
+      </label>
+      {timeoutInvalid ? (
+        <small className="row-note is-error">{TEXT.settings.model.timeoutInvalid}</small>
+      ) : null}
 
       {verdict ? (
         <div

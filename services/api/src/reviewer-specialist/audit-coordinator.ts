@@ -140,6 +140,15 @@ export class ReviewerAuditCoordinator {
   }
 
   async resume(): Promise<void> {
+    // [F5] No key resolution here. This method is a ready step, so an
+    // unconditional `await this.store.ensureSecretKey()` would put the DPAPI
+    // unwrap (~5s on Windows) back into the boot window that W33/W34/W37 took
+    // it out of — on every launch, whether or not any audit is queued — and an
+    // unreadable key would fail the ready chain itself, turning every route's
+    // answer into 503 over a background feature. The drain resolves the key
+    // instead, immediately before execution, and only for the deep audits
+    // that actually read credentials (see drain); a resolution failure there
+    // fails that one task and leaves the API serving.
     for (const project of this.store.listProjects()) {
       for (const session of this.store.listSessions(project.id, "all")) {
         if (isEvidenceSessionReadOnly(session)) continue;
@@ -455,6 +464,18 @@ export class ReviewerAuditCoordinator {
           }
           controller = new AbortController();
           this.active.set(task.id, controller);
+          // [F5] The deep-audit execution reads getModelApiToken synchronously
+          // (reviewer credentials reuse the session's main-Agent model), and
+          // this drain can be reached with the key unresolved: the resume
+          // entry point is a ready step that deliberately resolves nothing
+          // (boot-window cost, see resume), and no HTTP request has run ahead
+          // of a restart-scheduled drain. Resolve it here, gated on the actual
+          // consumer — the same rule the Neo4j push follows in platform.ts —
+          // so a quick audit (a local CAS check, no credential read) never
+          // pays it. A resolution failure is caught by the task-level catch
+          // below: the task fails with the diagnosis, the checkpoint records
+          // it, and the rest of the API keeps serving.
+          if (task.reviewLevel === "deep") await this.store.ensureSecretKey();
           const outcome = await this.execution.run({ ...running, checkpointPublishedAt: published.checkpointPublishedAt }, controller.signal);
           const settled = await this.store.listReviewerAuditTasks(sessionId);
           const current = settled.find((item) => item.id === task.id);

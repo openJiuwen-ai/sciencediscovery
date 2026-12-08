@@ -141,7 +141,7 @@ export const EN: Text = {
     untitledSession: "Research session", downloadFailed: "The evidence package could not be downloaded. Try again.",
     readOnly: "Imported evidence · Read-only. Create an independent copy to continue with the retained materials.", copying: "Copying research in the background…", failed: "Operation failed",
     recalculating: "Recalculating…",
-    omissionsSummary: (count: number) => `Not included: ${count} workspace file${count === 1 ? "" : "s"}`, download: "Download", preparing: "Preparing the package in the background…", close: "Close", copyMissing: "The conversation or operation record for this copy no longer exists; waiting has stopped. Create a new continuation.", copyPollingFailed: "Unable to read copy progress; retries have stopped. Refresh or try again later.", legacyUnavailable: "The local service is temporarily unavailable, retrying…", exportPollingFailed: "Unable to read export progress; retries have stopped. Export again later.", exportMissing: "The export task no longer exists. Export again.",
+    omissionsSummary: (count: number) => `Not included: ${count} workspace file${count === 1 ? "" : "s"}`, download: "Download", preparing: "Preparing the package in the background…", close: "Close", closeBranch: "Close the branch dialog", copyMissing: "The conversation or operation record for this copy no longer exists; waiting has stopped. Create a new continuation.", copyPollingFailed: "Unable to read copy progress; retries have stopped. Refresh or try again later.", legacyUnavailable: "The local service is temporarily unavailable, retrying…", exportPollingFailed: "Unable to read export progress; retries have stopped. Export again later.", exportMissing: "The export task no longer exists. Export again.",
     exportDownloadStartTimeout: "Timed out waiting for the evidence package download to start. Check your connection and try again.",
     exportDownloadStalled: "The evidence package download stalled. Check your connection and try again.",
     necessary: "Necessary", recordsBytes: "Record data", retryPreview: "Recalculate size", previewRetrying: "Still calculating the size…", pendingLong: "The size preview is taking unusually long. Recalculate it, or cancel and try again later.", detailsRaw: "Technical details", taskMissing: "That export task no longer exists. Export again.", taskExpired: "The exported file has expired. Export again.", taskRestarted: "The export was still running when the service restarted. Export again.", taskRevisionChanged: "The conversation has changed. Recalculate the size preview, then export again.", complete: "Complete", exportTypes: "Export type", badgeConversation: "Conversation", badgeCurrentFiles: "Current files", badgeDependencies: "Dependencies", badgeFileVersions: "File versions", badgeHistory: "Existing history", selectAll: "Select all", filesWithCount: (count: number) => `Workspace files (${count})`, otherContent: "Also include", readOnlyTitle: "Read-only snapshot", readOnlyBadge: "Read only", readOnlyArchived: "Archived — read-only", contextFrom: "Context from", dropHint: "Drop or choose a research package", necessaryHint: "Keeps the conversation, the current files and the required dependencies", completeHint: "Includes every file, historical version and research record", graph: "Include the full scientific memory", estimate: "Estimated size", estimateDownload: "Estimated download", downloadNote: "The downloaded .sdresearch file is gzip-compressed: the estimate is the size of that download, and the uncompressed estimate is the archive it unpacks to.", estimateFailed: "Could not estimate the size", estimateUncompressed: "Uncompressed estimate", calculating: "Calculating scope and size…", sizeLimit: (size: string) => `Uncompressed limit: ${size}`, overLimit: (size: string, limit: string) => `This selection is ${size} uncompressed, over the ${limit} limit. Switch to the necessary export, or deselect the largest workspace files.`, overLimitNecessaryOnly: "The necessary export is already the smallest scope: only exporting anyway, or deselecting workspace files, can make it fit.", overLimitRisk: "Exporting anyway reads the whole scope and compresses it in memory: it can take a long time and may exhaust this machine's memory.", exportAnyway: "Export anyway", overLimitConfirmed: "Over-limit export confirmed. The package will exceed the documented limit.", packageTooLarge: "This research package is over the size limit this build accepts. If you exported it, export again with a smaller scope; if someone sent it to you, ask them for a smaller export.", packageMetadataTooLarge: "The record data is over the 64 MiB limit this build can read. If you exported it, including the full trajectory is what most often pushes it over: uncheck it and export again, or use the necessary export. If someone sent it to you, ask them for a smaller export.", evidenceOnly: "Packages support inspection and continuation. Import does not execute code or restore permission grants.", choose: "Select a .sdresearch package", objects: "content objects", importOmissions: (count: number) => `Not included: ${count} item${count === 1 ? "" : "s"}`, omissionText: {
@@ -372,7 +372,16 @@ export const EN: Text = {
     searchSessions: "Sessions",
     searchArtifacts: "Artifacts",
     searchEmpty: (query: string) => `Nothing matches "${query}". Search matches names, titles and messages inside a session.`,
+    /** Why a name hit has no matching line when its body could not be read: the
+     *  words follow block A's verdict, so they say which gate refused it. */
+    searchUnsearchable: (reason: "binary" | "not_text" | "too_large") =>
+      reason === "binary" ? "Content not searchable (binary file)"
+        : reason === "too_large" ? "Content not searchable (over 2 MB)"
+          : "Content not searchable (not a text file)",
     searchFailed: "Search failed. Try again.",
+    searchShown: (shown: number, total: number) => `Showing ${shown} of ${total}`,
+    searchMore: "Load more",
+    searchMoreAny: "More results",
     collapseSidebar: "Collapse sidebar",
     expandSidebar: "Show sidebar",
     renameHint: "Double-click to rename",
@@ -451,9 +460,20 @@ export const EN: Text = {
     duration: "Duration",
     actualDuration: "Actual duration",
     equalWidth: "Equal width",
+    turns: "Turns",
+    calls: "Calls",
+    collapseTurns: "Collapse every turn",
+    expandTurns: "Expand every turn",
+    collapseCalls: "Collapse every tool call and result",
+    expandCalls: "Expand every tool call and result",
+    search: "Search the trajectory",
+    searchPlaceholder: "Search titles, tools, agents, status or content",
+    searchEmpty: "No matching records.",
+    searchEarlier: "The matching record may be on an earlier page; load earlier records.",
     timelineAria: "Trajectory timeline",
     laneMain: "Main Agent",
     subCalls: "Subcalls",
+    subCallsTitle: "Expand or collapse every sub-agent",
     expandSubagent: (count: number) => `▸ ${count} records`,
     collapseSubagent: "▾ Collapse",
     subagentTitle: (label: string) => `Sub-agent · ${label}`,
@@ -486,6 +506,10 @@ export const EN: Text = {
       task: "Task",
       result: "Result",
       records: "Records",
+      event: "Event",
+      input: "Input",
+      output: "Output",
+      thinking: "Think",
     },
     contextSource: {
       durable: (channel: string) => `Durable state · ${channel}`,
@@ -499,6 +523,20 @@ export const EN: Text = {
       inputs: "Could not read the new input rows",
     },
   },
+  /** The accessible name of every dialog's top-right ×. The footer's Cancel
+   *  is a different action; two of them in one dialog are indistinguishable to
+   *  a screen reader or voice control (#1790). */
+  dialog: {
+    close: "Close",
+  },
+
+  /** The × on a notification dismisses that notification; it cancels nothing. */
+  toast: {
+    dismiss: "Dismiss notification",
+    /** #1828: notifications above the visible cap wait behind one control. */
+    more: (count: number) => `${count} more notification${count === 1 ? "" : "s"}`,
+    collapse: "Show fewer",
+  },
 
   composer: {
     placeholder: "What can I help you with? Type “/” to reference a skill or instruction",
@@ -508,6 +546,9 @@ export const EN: Text = {
     /** Shown under an Idea Tree token, which asks for a research task rather
      *  than a design goal. */
     ideaTreePlaceholder: "Describe the question to research and how to judge it",
+    /** Beside the disabled send button while the draft is only an Idea Tree
+     *  command: the command without a task cannot start a research (#1631). */
+    ideaTreeTaskMissing: "Add the research task to send: a bare Idea Tree command cannot start a research.",
     send: "Send",
     sendNoModel: "Choose a model before sending",
     sendBusy: "Sending, one moment",
@@ -953,7 +994,13 @@ export const EN: Text = {
     },
     expand: (count: number) => `Show ${count} more`,
     collapse: "Show less",
-    open: "Open in the panel",
+    open: "Show the run's change",
+    diffTab: "Change",
+    diffBinary: "A binary file changed; its change cannot be shown as lines.",
+    diffCoarse: "The change is too large to line up line by line; only the added and removed counts are shown.",
+    diffEmpty: "No line changed.",
+    diffOversized: "The file is too large to compare here.",
+    diffUnavailable: "The content from before the run could not be read, so there is nothing to compare.",
   },
   /** The prose's own reading of the workspace: a relative image, a link to a
    *  file, and a fenced block long enough to fold (#1797). */
@@ -1348,7 +1395,9 @@ export const EN: Text = {
       ok: "Connected.",
       provider_error: "The provider returned an error. Try again later.",
       rate_limited: "Rate limited; the key itself works.",
-      timeout: "The connection timed out.",
+      // A timeout says only that no response arrived in time: it does not mean
+      // the address or key is wrong (#1750).
+      timeout: "No response arrived within the test limit. This does not mean the address or key is wrong — the gateway or model may simply be slow to answer; raise the test timeout and retry.",
     },
     saveFailed: (message: string) => `Save failed: ${message}`,
   },
@@ -1409,6 +1458,10 @@ export const EN: Text = {
     cancel: "Cancel",
     model: {
       add: "Add model",
+      discardTitle: "Discard the unsaved changes?",
+      discardBody: "What is filled in here has not been saved.",
+      discardAccept: "Discard",
+      discardKeep: "Keep editing",
       addHint: "Pick a provider, enter its address and key, then choose a model from the list it reports.",
       save: "Save",
       default: "Primary",
@@ -1420,6 +1473,10 @@ export const EN: Text = {
       testOk: (latency: number) => `✓ Basic check passed (${latency} ms)`,
       testOkNotice: "Basic check only: it does not verify the full session run path, thinking, or tool use.",
       testOkShort: "Basic check only",
+      timeout: "Test timeout (seconds)",
+      timeoutHint: "How long one test may wait: a whole number of seconds from 1 to 60. It applies to this model only; without a value of its own, a model uses the default.",
+      timeoutInvalid: "The test timeout must be a whole number of seconds from 1 to 60.",
+      timeoutSaveFailed: "Could not save the test timeout. Try again.",
       requiresSignIn: "Sign-in required",
       delete: "Delete",
       deleteConfirm: (name: string) => `Delete the model "${name}"?`,
@@ -1622,7 +1679,6 @@ export const EN: Text = {
       toastGitFailed: "GitHub import failed.",
       toastProgress: (done: number, total: number) => `Importing (${done}/${total})`,
       toastRetry: "Retry",
-      toastClose: "Dismiss notice",
       git: {
         title: "Import from GitHub",
         description:
@@ -2670,8 +2726,11 @@ export const EN: Text = {
    *
    *  The run card and the full panel share this block; the wording is written
    *  for the panel and shortened for the card, so a run is called the same
-   *  thing in both places. */
-  evolve: {
+   *  thing in both places. */  evolve: {
+    /** A provider failure cost the run expansions; the score came from fewer
+     *  attempts than planned (#1669). */
+    droppedExpansions: (count: number) => `${count} expansion${count === 1 ? "" : "s"} lost to a provider error (HTTP 422) — this score comes from fewer attempts.`,
+    droppedExpansionsFailed: (count: number) => `${count} expansion${count === 1 ? "" : "s"} lost to a provider error (HTTP 422).`,
     title: "Program evolution",
     open: "Program evolution",
     moreRuns: (count: number) => `${count} more`,
@@ -2782,13 +2841,13 @@ export const EN: Text = {
          travels with this one command (`--allow-direct`); it never becomes a
          setting someone sets once and forgets. */
       unisolatedBannerTitle: "This search runs candidate code without a sandbox",
-      unisolatedBannerBody: "This machine has no usable sandbox. Candidates run as you: they can read and write your files, reach the network, and have no CPU or memory limits. You will be asked once more when you click “Start designing”.",
+      unisolatedBannerBody: "This machine has no usable sandbox. Candidates run as you: they can read and write your files, reach the network, and have no CPU or memory limits. You will be asked once more when you click “Fill input”.",
       unisolatedConfirmTitle: "Run candidate code without a sandbox?",
       unisolatedConfirmBody: "The search will execute candidate programs directly: no sandbox, no CPU or memory limits, and access to your files and network. Continue only if you understand those risks and accept them.",
       unisolatedConfirmCancel: "Cancel",
       unisolatedConfirmClose: "Close",
       unisolatedConfirmContinue: "Continue anyway",
-      send: "Start designing",
+      send: "Fill input",
       cancel: "Cancel",
       blockedRunning: "This session is already running; wait for it to finish before starting another.",
       blockedSearch: "This session already has a search running. Open it from its card in the conversation, or wait for it to finish before starting another.",
@@ -2800,12 +2859,12 @@ export const EN: Text = {
        Windows and the actions that actually exist. */
     setup: {
       bannerTitle: "The optimization process is unavailable; results may not be what you expect",
-      bannerInstalling: "The optimization process is being prepared; you can start designing when it finishes",
+      bannerInstalling: "The optimization process is being prepared; you can fill the design into the input when it finishes",
       bannerAction: "View details",
       title: "The evolution runtime is unavailable",
-      introMissing: "This machine has not installed the evolution runtime yet. Once it is installed, this message and “Start designing” recover on their own.",
+      introMissing: "This machine has not installed the evolution runtime yet. This message disappears and “Fill input” becomes available once it is installed.",
       introError: "The evolution runtime did not start, or the local service could not authenticate to it.",
-      introInstalling: "The evolution runtime is being prepared. This message and “Start designing” recover when it finishes.",
+      introInstalling: "The evolution runtime is being prepared. This message disappears and “Fill input” becomes available when it finishes.",
       statusLabel: "Reported by the local service",
       whereTitle: "Start with the logs",
       logs: [
@@ -2834,6 +2893,9 @@ export const EN: Text = {
       installing: "Preparing…",
       install: "Prepare runtime",
       close: "Close",
+      /** The footer button. Every dialog's × is the plain "Close", so this one
+       *  says what it closes instead of repeating it (#1790). */
+      closeSheet: "Close runtime setup",
     },
 
     panel: {
@@ -2954,6 +3016,8 @@ export const EN: Text = {
   },
 
   ideaTree: {
+    fullscreen: "Full screen",
+    exitFullscreen: "Exit full screen",
     heading: "Idea Tree research",
     empty: "This session has no Idea Tree research yet.",
     unavailable: "The Idea Tree service is not ready: start the Evolve service and come back.",

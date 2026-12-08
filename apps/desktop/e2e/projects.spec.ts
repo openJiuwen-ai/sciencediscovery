@@ -35,10 +35,26 @@
  * Both writes are proved against the mock's state and against a reload, so
  * neither can pass on local React state alone.
  */
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import assert from "node:assert/strict";
 
 import { DEFAULT_PROJECT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession } from "./fixtures.js";
+
+const SECOND_PROJECT = { ...DEFAULT_PROJECT, id: "project-2", name: "蛋白质组学" };
+
+/** The composer publishes its draft in an effect, so a navigation a test makes
+ *  in the same tick can outrun the write. Wait for the record before leaving
+ *  the page, the way a reader's next click would. */
+async function expectDraftPersisted(page: Page, sentence: string) {
+  await expect.poll(() => page.evaluate((text) => {
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index);
+      if (key?.startsWith("sciencediscovery-desktop:composer-draft")
+        && (localStorage.getItem(key) ?? "").includes(text)) return true;
+    }
+    return false;
+  }, sentence)).toBe(true);
+}
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(
@@ -215,4 +231,84 @@ test("deleting the Project of the open Session leaves a draft in the inbox", asy
   await expect(page.locator(".task-head-title")).toHaveText("未命名会话");
   await expect(page.getByText("还没有会话", { exact: true })).toBeVisible();
   await expect.poll(() => mock.state.sessions.length).toBe(0);
+});
+
+test("a sentence on the welcome page survives choosing another Project", async ({ page }) => {
+  const mock = await installMockApi(page, { projects: [DEFAULT_PROJECT, SECOND_PROJECT] });
+  await page.goto("/");
+
+  // The reported journey starts from a Session 新建会话 has already written:
+  // the welcome page is drawn over it, so switching Project has to leave that
+  // Session behind without taking the sentence with it.
+  await page.getByRole("button", { name: "新建会话", exact: true }).click();
+  await expect(page.locator(".task-head-title")).toHaveText("未命名会话");
+  const composer = page.locator("#composer-textarea");
+  const sentence = "帮我查一下钙钛矿的带隙";
+  await composer.fill(sentence);
+  await expectDraftPersisted(page, sentence);
+
+  await page.getByRole("button", { name: "选择项目" }).click();
+  await page.getByRole("menuitem", { name: SECOND_PROJECT.name }).click();
+
+  await expect(composer).toHaveValue(sentence);
+
+  // The first send now creates the Session in the Project just chosen, not in
+  // the one the empty Session behind the page was made for.
+  await page.getByRole("button", { name: "发送" }).click();
+  await expect.poll(() => mock.state.sessions.some(
+    (session) => session.projectId === SECOND_PROJECT.id
+      && (session.messages ?? []).some((message) => (message as { content?: string }).content === sentence),
+  )).toBe(true);
+  // The sentence left the composer with the message: the draft was consumed,
+  // not merely copied into the Session that now shows it.
+  await expect(page.locator("#composer-textarea")).toHaveValue("");
+});
+
+test("a new Session's sentence comes back when the reader switches away and returns", async ({ page }) => {
+  const mock = await installMockApi(page, { sessions: [makeSession()] });
+  await page.goto("/");
+  await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
+
+  await page.getByRole("button", { name: "新建会话", exact: true }).click();
+  await expect(page.locator(".task-head-title")).toHaveText("未命名会话");
+  const composer = page.locator("#composer-textarea");
+  await composer.fill("新会话里的草稿");
+  await expectDraftPersisted(page, "新会话里的草稿");
+
+  // Leave for the conversation that was already there. The new Session stays
+  // on the server, unnamed and unlisted, which is why 新建会话 is the way back.
+  await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+  await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
+  await expect(composer).toHaveValue("");
+
+  // The existing conversation keeps a draft of its own, so the two surfaces
+  // cannot overwrite each other on the way back.
+  await composer.fill("已有会话里的草稿");
+  await expectDraftPersisted(page, "已有会话里的草稿");
+
+  await page.getByRole("button", { name: "新建会话", exact: true }).click();
+  await expect(page.locator(".task-head-title")).toHaveText("未命名会话");
+  await expect(composer).toHaveValue("新会话里的草稿");
+
+  await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+  await expect(composer).toHaveValue("已有会话里的草稿");
+
+  // The unnamed Session is still the one the button reuses; nothing was
+  // written into it.
+  assert.equal(mock.state.sessions.filter((session) => session.title === "Untitled session").length, 1);
+});
+
+test("a sentence saved for a conversation survives a reload", async ({ page }) => {
+  await installMockApi(page, { sessions: [makeSession()] });
+  await page.goto("/");
+  await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
+
+  const composer = page.locator("#composer-textarea");
+  await composer.fill("刷新之后还要看到这句话");
+  await expectDraftPersisted(page, "刷新之后还要看到这句话");
+
+  await page.reload();
+
+  await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
+  await expect(composer).toHaveValue("刷新之后还要看到这句话");
 });

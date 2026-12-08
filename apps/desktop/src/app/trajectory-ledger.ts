@@ -25,6 +25,16 @@ export interface LedgerAgent {
   parentId?: string;
   /** The parent Run a sub-agent was delegated from. */
   parentRunId?: string;
+  usage?: LedgerUsage;
+}
+
+/** Token usage a model request reported; a field is absent when it was not. */
+export interface LedgerUsage {
+  input?: number;
+  output?: number;
+  reasoning?: number;
+  cacheRead?: number;
+  cacheWrite?: number;
 }
 
 export interface LedgerEntry {
@@ -41,6 +51,8 @@ export interface LedgerEntry {
   turn?: number;
   eventType?: string;
   status?: string;
+  preview?: string;
+  usage?: LedgerUsage;
 }
 
 export interface LedgerIndex {
@@ -110,6 +122,8 @@ export interface LedgerRow {
   subagentId?: string;
   subagentLabel?: string;
   subagentCount?: number;
+  /** Delegation rows: the token usage the sub-agent reported. */
+  subagentUsage?: LedgerUsage;
   /** Delegation rows: the task result entry that carries the sub-agent summary. */
   taskResultEntryId?: string;
   turn: number | null;
@@ -122,6 +136,10 @@ export interface LedgerRow {
   pruned?: number;
   messageCount?: number;
   toolCount?: number;
+  /** First line of the record's content, when it has one. */
+  preview?: string;
+  /** Token usage the model request reported. */
+  usage?: LedgerUsage;
   /** Request rows: user and context rows this request added. */
   inputRows?: number;
   retry?: boolean;
@@ -144,6 +162,8 @@ export interface LedgerSubagent {
   count: number;
   /** A delegation row in this ledger owns it. */
   matched: boolean;
+  /** Token usage the sub-agent reported, when its record carries it. */
+  usage?: LedgerUsage;
 }
 
 export interface Ledger {
@@ -351,6 +371,8 @@ export function buildLedger(
           key: `entry:${entry.id}`,
           kind,
           text: entry.label,
+          ...(entry.preview === undefined ? {} : { preview: entry.preview }),
+          ...(entry.usage === undefined ? {} : { usage: entry.usage }),
           entryId: entry.id,
           requestId: request.id,
           ...(entry.runId === undefined ? {} : { runId: entry.runId }),
@@ -370,6 +392,8 @@ export function buildLedger(
         key: `entry:${entry.id}`,
         kind,
         text: entry.label,
+        ...(entry.preview === undefined ? {} : { preview: entry.preview }),
+        ...(entry.usage === undefined ? {} : { usage: entry.usage }),
         entryId: entry.id,
         ...(entry.runId === undefined ? {} : { runId: entry.runId }),
         ...(entry.requestExecutionId === undefined ? {} : { requestExecutionId: entry.requestExecutionId }),
@@ -423,6 +447,7 @@ export function buildLedger(
       const count = allEntries.filter((entry) => entry.agentId === child.id && isLedgerEntry(entry)).length;
       const subagent: LedgerSubagent = {
         id: child.id, label: child.label, count, matched: false,
+        ...(child.usage === undefined ? {} : { usage: child.usage }),
         ...(child.parentRunId === undefined ? {} : { parentRunId: child.parentRunId }),
       };
       subagents.push(subagent);
@@ -441,6 +466,7 @@ export function buildLedger(
         call.row.subagentId = subagent.id;
         call.row.subagentLabel = subagent.label;
         call.row.subagentCount = subagent.count;
+        if (subagent.usage !== undefined) call.row.subagentUsage = subagent.usage;
         // The result event that follows the call carries the sub-agent summary.
         const result = allEntries
           .filter((entry) => entry.agentId === rootId && entry.kind === "tool" && taskName(entry.label)

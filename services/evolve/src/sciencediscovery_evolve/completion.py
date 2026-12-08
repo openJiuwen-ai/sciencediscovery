@@ -38,6 +38,21 @@ import threading
 import time
 import urllib.error
 import urllib.request
+
+
+def _is_truncated_stream(detail: str) -> bool:
+    """Whether a 422 is the retriable class: the provider cut the reply off.
+
+    The proxy answers 422 both for this (#1669) and for deterministic rejections
+    — malformed JSON, an invalid envelope, the response byte limit — and only the
+    first may be re-sent. The class is named on the wire so this decision does not
+    have to guess from prose (#1669 review F5, option A).
+    """
+    try:
+        payload = json.loads(detail)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(payload, dict) and payload.get("code") == "model_stream_truncated"
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
@@ -79,6 +94,7 @@ def completion_for(
     timeout: float = 300.0,
     max_retries: int = 2,
     retry_backoff: float = 0.5,
+    broken_stream_backoff: float = 2.0,
     on_usage: Optional[Callable[[CompletionUsage], None]] = None,
     should_stop: Optional[Callable[[], bool]] = None,
 ) -> Callable[[str], str]:
@@ -129,6 +145,13 @@ def completion_for(
     (``HTTP 400 invalid temperature: only 0.6 is allowed for this model``),
     which turned every mutation call into a failed candidate. A caller that
     wants a specific value can still pass one.
+
+    A provider that drops the stream mid-answer answers ``HTTP 422``; that is the
+    provider's failure, not the request's, so such a call is retried **once**
+    after ``broken_stream_backoff`` seconds regardless of ``max_retries``. Losing
+    the expansion instead costs a whole search slot for a transient fault — one
+    real run lost 4 of its 8 expansions that way (#1669) — and the retry either
+    produces a candidate or costs one more call.
 
     ``max_tokens`` defaults high because a reasoning model with thinking left on
     spends the budget on hidden tokens and returns an empty reply — and an empty
@@ -211,8 +234,28 @@ def completion_for(
             headers={"authorization": f"Bearer {token}", "content-type": "application/json"},
             method="POST",
         )
+        def wait(seconds: float) -> bool:
+            """Sleep out a backoff. False when the run was stopped or the deadline
+            passed, in which case there is nothing left to retry."""
+            delay_end = time.monotonic() + max(0.0, seconds)
+            while time.monotonic() < delay_end:
+                if should_stop is not None and should_stop():
+                    return False
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("completion retry deadline exceeded")
+                time.sleep(min(0.05, remaining, max(0.0, delay_end - time.monotonic())))
+            return True
+
         try:
-            for attempt in range(max(0, min(max_retries, 2)) + 1):
+            retry_limit = min(max_retries, 2)
+            attempt = 0
+            retried_broken_stream = False
+            # A 422 body has to be read to classify it, and the error that
+            # finally ends the call may be a later one. Keep the body together
+            # with the status it came with, so a 502 that follows reuses nothing.
+            body_seen = {"code": None, "detail": ""}
+            while True:
                 if should_stop is not None and should_stop():
                     return "", True
                 remaining = deadline - time.monotonic()
@@ -223,23 +266,41 @@ def completion_for(
                         body = json.loads(response.read().decode("utf-8"))
                     break
                 except urllib.error.HTTPError as error:
-                    # Retry only pre-completion transient server failures. A
-                    # valid empty/capped response and a broken stream (422) are
-                    # never sent again with the same token ceiling.
-                    if error.code not in {502, 503, 504, 524} or attempt >= min(max_retries, 2):
+                    # A broken stream (422) is the provider failing mid-answer, not
+                    # a request that was too large: the same goal produced valid
+                    # candidates on the same run just before and after it. It gets
+                    # one retry of its own, whatever `max_retries` says, because the
+                    # alternative is losing the expansion outright (#1669).
+                    if error.code == 422 and not retried_broken_stream:
+                        body_seen["code"] = error.code
+                        body_seen["detail"] = error.read().decode("utf-8", "replace")[:300]
+                        # Only the truncation is re-sent. A structural 422 keeps the
+                        # documented single-shot rule (docs/*/model-api-compatibility.md).
+                        if _is_truncated_stream(body_seen["detail"]):
+                            retried_broken_stream = True
+                            # The next attempt owns its own error body, even if
+                            # it also answers 422 with a different cause.
+                            body_seen = {"code": None, "detail": ""}
+                            error.close()
+                            log.warning("completion broken stream HTTP 422; retrying once after %ss",
+                                        broken_stream_backoff)
+                            if not wait(broken_stream_backoff):
+                                return "", True
+                            continue
                         raise
+                    # Everything else keeps the existing pre-completion rule: a valid
+                    # empty/capped response is never sent again with the same token
+                    # ceiling, and a client error is not transient.
+                    if error.code not in {502, 503, 504, 524} or attempt >= retry_limit:
+                        raise
+                    attempt += 1
                     error.close()
-                    delay_end = time.monotonic() + max(0, retry_backoff) * 2**attempt
-                    log.warning("completion transient HTTP %s; retry %s/2", error.code, attempt + 1)
-                    while time.monotonic() < delay_end:
-                        if should_stop is not None and should_stop():
-                            return "", True
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0:
-                            raise TimeoutError("completion retry deadline exceeded")
-                        time.sleep(min(0.05, remaining, max(0, delay_end - time.monotonic())))
+                    log.warning("completion transient HTTP %s; retry %s/2", error.code, attempt)
+                    if not wait(max(0.0, retry_backoff) * 2 ** (attempt - 1)):
+                        return "", True
         except urllib.error.HTTPError as error:
-            detail = error.read().decode("utf-8", "replace")[:300]
+            detail = body_seen["detail"] if body_seen["code"] == error.code \
+                else error.read().decode("utf-8", "replace")[:300]
             # Returned rather than raised: a failed model call is a failed
             # expansion, and the node is appended either way. Losing the run
             # because one call failed would throw away everything before it.

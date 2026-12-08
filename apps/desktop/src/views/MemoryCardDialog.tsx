@@ -300,7 +300,7 @@ export function MemoryCardContent({
             <span className={`memory-kind-chip is-${kind}`}>{TEXT.memory.chipLabels[kind]}</span>
           </div>
           <h2 className="evidence-title" title={title}>{title}</h2>
-          <button aria-label={TEXT.memory.closeDialog} className="modal-close" onClick={onClose} type="button">
+          <button aria-label={TEXT.dialog.close} className="modal-close" onClick={onClose} type="button">
             ×
           </button>
         </header>

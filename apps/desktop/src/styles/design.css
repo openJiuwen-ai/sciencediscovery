@@ -262,7 +262,7 @@ body.is-resizing {
    also why the colour stays the muted grey. */
 .side-label {
   padding: 24px 12px 8px;
-  color: #777;
+  color: var(--text-hint);
   font-size: 14px;
   font-weight: 400;
   line-height: 1;
@@ -355,7 +355,7 @@ body.is-resizing {
    with the Project's name or its `+`/`⋯` in the row above. */
 .side-project-rule {
   padding: 2px 12px 4px 32px;
-  color: #a6a6a6;
+  color: var(--text-hint);
   font-size: 12px;
   line-height: 1.4;
 }
@@ -508,7 +508,7 @@ body.is-resizing {
 
 .side-session-time {
   flex: 0 0 auto;
-  color: #808080;
+  color: var(--text-hint);
   font-size: 12px;
   white-space: nowrap;
   transition: opacity 0.12s ease;
@@ -577,7 +577,7 @@ body.is-resizing {
 
 .side-empty {
   padding: 8px 12px;
-  color: #a6a6a6;
+  color: var(--text-hint);
   font-size: 13px;
 }
 
@@ -588,7 +588,7 @@ body.is-resizing {
   align-items: center;
   padding: 0 12px 0 32px;
   border-radius: 12px;
-  color: #777;
+  color: var(--text-hint);
   font-size: 13px;
   /* The count is the point of this row: keep it on one line rather than
      wrapping a second line out of a 34px row. */
@@ -1948,6 +1948,12 @@ body.is-resizing {
 
 .composer textarea:focus-visible {
   box-shadow: none;
+}
+
+/* The handoff's card pads its input by 20px, so the hint under it lines up with
+   the words it is about rather than with the older partial's 16px. */
+.composer-hint {
+  padding: 2px 20px 8px;
 }
 
 .composer-footer {
@@ -6276,6 +6282,32 @@ body.is-resizing {
 /* Why a Session is in the list, on its own row: a long Project name above it
    must not be able to hide the matching line. */
 .search-hit-snippet { display: block; color: var(--text); font-size: 11px; line-height: 16px; }
+/* A name hit whose body could not be searched: muted, because it explains an
+   absence rather than showing what matched. */
+.search-hit-note { display: block; color: var(--muted); font-size: 11px; line-height: 16px; }
+/* A truncated list says how much is on screen out of the total the route
+   counted, and offers the page after it. */
+.search-panel-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 2px;
+}
+.search-panel-more-count { color: var(--muted); font-size: 11px; line-height: 16px; }
+.search-panel-more-button {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  cursor: pointer;
+}
+.search-panel-more-button:hover:not(:disabled) { background: rgba(127, 127, 127, 0.10); }
+.search-panel-more-button:disabled { cursor: default; opacity: .45; }
 /* The footer is the dialog's only filter: 全部 groups the hits, a kind shows
    only itself. */
 .search-panel-foot { display: flex; gap: 4px; padding: 8px 10px; border-top: 1px solid var(--border); }
@@ -6297,4 +6329,4 @@ body.is-resizing {
    column of results can be told apart before any of them is read. */
 .search-hit-icon { flex: none; color: var(--muted); }
 .search-hit-text { min-width: 0; }
-.search-hit-label, .search-hit-detail, .search-hit-snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-hit-label, .search-hit-detail, .search-hit-snippet, .search-hit-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

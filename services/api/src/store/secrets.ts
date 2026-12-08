@@ -36,12 +36,29 @@ import {
   constrainCatalogThinking,
   DEFAULT_MODEL_API_VARIANT,
   lookupModelCatalog,
+  MAX_MODEL_CONNECTIVITY_TIMEOUT_MS,
+  MIN_MODEL_CONNECTIVITY_TIMEOUT_MS,
   MODEL_API_VARIANTS,
 } from "@sciencediscovery/schema";
 import { cleanLabel } from "@sciencediscovery/governance";
 
 const MODEL_SECRET_KEY_BYTES = 32;
 const MODEL_SECRET_VERSION = "v1";
+
+/**
+ * [F5] The stored model-secret key cannot be unwrapped (typically copied from
+ * another Windows account or machine). Carves a stable `code` so the http
+ * dispatcher matches the diagnosis structurally instead of by prose — a
+ * wording change must never silently downgrade the forwarded
+ * MODEL_SECRET_KEY_UNREADABLE response to a generic 500.
+ */
+export class ModelSecretKeyError extends Error {
+  readonly code = "MODEL_SECRET_KEY_UNREADABLE";
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "ModelSecretKeyError";
+  }
+}
 
 /** A token count the user typed. Rejected rather than clamped: silently
  *  turning 1.5 or -1 into something else would store a number the user never
@@ -135,6 +152,17 @@ export function normalizeModelFactOverrides(value: unknown): ModelFactOverrides 
   return Object.keys(normalized).length ? normalized : undefined;
 }
 
+/**
+ * Clamp a stated probe limit into the product bounds. A non-number is treated
+ * as "not stated" rather than as an error: the value may come from an older
+ * catalog row, and a malformed diagnostic setting must not stop the catalog
+ * from loading. Clients still refuse out-of-range input before sending it.
+ */
+export function normalizeModelConnectivityTimeoutMs(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  return Math.max(MIN_MODEL_CONNECTIVITY_TIMEOUT_MS, Math.min(MAX_MODEL_CONNECTIVITY_TIMEOUT_MS, Math.trunc(value)));
+}
+
 export function validateLiveModel(
   input: CreateModelProfileRequest | UpdateModelProfileRequest,
 ): Omit<ModelProfile, "createdAt" | "hasApiToken" | "id" | "proxyPolicy" | "updatedAt"> {
@@ -171,6 +199,7 @@ export function validateLiveModel(
   if (!(["low", "medium", "high", "xhigh", "max"] as const).includes(requestedEffort)) {
     throw new Error("The model thinking effort is invalid");
   }
+  const connectivityTimeoutMs = normalizeModelConnectivityTimeoutMs(input.connectivityTimeoutMs);
   const facts = normalizeModelFactOverrides(input.facts);
   const { effort: thinkingEffort, mode: thinkingMode } = constrainCatalogThinking(
     model,
@@ -182,6 +211,7 @@ export function validateLiveModel(
     apiProtocol,
     apiVariant,
     baseUrl: endpoint.toString().replace(/\/$/, ""),
+    ...(connectivityTimeoutMs !== undefined ? { connectivityTimeoutMs } : {}),
     ...(facts ? { facts } : {}),
     model,
     name,
@@ -220,7 +250,7 @@ export async function loadOrCreateModelSecretKey(
       try {
         key = await protector.unwrap(bytes);
       } catch (error) {
-        throw new Error(
+        throw new ModelSecretKeyError(
           "The stored model credential key cannot be decrypted; it may belong to a different Windows account or be corrupted",
           { cause: error },
         );
@@ -283,6 +313,39 @@ export async function loadOrCreateModelSecretKey(
     }
   }
   return existing.key;
+}
+
+// [W31-①] Process-wide memo for the model-secret master key.
+// On Windows the DPAPI unwrap runs through a spawned powershell.exe child
+// (~0.4s bare, 2-5s under the startup CPU-contention window). The key file
+// is one per data dir and every consumer (SessionStore.load, CustomMcpServers.load)
+// resolves the SAME file, so two independent loads paid the child spawn
+// twice inside the health gate. The memo makes the second and later
+// `modelSecretKey` awaits resolve from memory. The promise is also the
+// prefetch handle: `warmModelSecretKey()` lets the server entry start the
+// unwrap before the platform component chain reaches it, overlapping the
+// powershell child's lifetime with module loading instead of serializing it
+// into the health-gate budget. A rejection is NOT cached — a failed unwrap
+// (key from another account) stays a fail-fast error on the next call, same
+// behavior as the pre-memo code.
+const modelSecretKeyMemo = new Map<string, Promise<Buffer>>();
+
+export function modelSecretKey(path: string, protector: SecretProtector = secretProtector): Promise<Buffer> {
+  let entry = modelSecretKeyMemo.get(path);
+  if (!entry) {
+    entry = loadOrCreateModelSecretKey(path, protector).catch((error: unknown) => {
+      modelSecretKeyMemo.delete(path);
+      throw error;
+    });
+    modelSecretKeyMemo.set(path, entry);
+  }
+  return entry;
+}
+
+/** Kick off the key resolution early (server entry); callers still await
+ * `modelSecretKey()` — this only warms the memo. Safe to call repeatedly. */
+export function warmModelSecretKey(path: string, protector: SecretProtector = secretProtector): void {
+  void modelSecretKey(path, protector).catch(() => undefined);
 }
 
 /**

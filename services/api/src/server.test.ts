@@ -102,7 +102,7 @@ import type {
   WorkspaceFileProvenance,
   WorkspaceUploadResult,
 } from "@sciencediscovery/schema";
-import { createLocalSessionTitle, DEFAULT_SYSTEM_TIMEOUT_SETTINGS, fallbackSessionTitle, UNTITLED_SESSION_TITLE } from "@sciencediscovery/schema";
+import { createLocalSessionTitle, DEFAULT_MODEL_CONNECTIVITY_TIMEOUT_MS, DEFAULT_SYSTEM_TIMEOUT_SETTINGS, fallbackSessionTitle, UNTITLED_SESSION_TITLE } from "@sciencediscovery/schema";
 import {
   createWorkspaceTools,
   DEFAULT_MAX_CONCURRENT_SUBAGENTS,
@@ -492,6 +492,60 @@ async function waitForRemoval(path: string, timeoutMs = 10_000): Promise<void> {
     }
     if (Date.now() >= deadline) assert.fail(`${path} was not reclaimed within ${timeoutMs}ms`);
     await new Promise((done) => setTimeout(done, 25));
+  }
+}
+
+/**
+ * [W37-② regression] The MCP catalog refresh and the sample-session seed now
+ * run from a `ready.then` hook (plus a settle delay) instead of inside the
+ * boot window, so an API that just started listening briefly reports fixture
+ * connectors as unavailable and has not seeded the sample Session yet. Tests
+ * that assert on either of those observables wait for the same milestones the
+ * application itself waits for. `connectors` polls `/api/mcp/sources` until
+ * every WANTED source is ready (only the fixture's transport can serve them —
+ * the built-in registry lists many more sources that stay unavailable here);
+ * `sampleSession` waits for the sample Project to appear, and
+ * `sampleSessionTitle` (+ `sampleRoot`) deepens it to the seed's completion
+ * marker: seedSampleSession writes project → session → artifact blobs →
+ * dozens of files → subagents → the .sample-session-seeded marker LAST (its
+ * all-or-nothing completion signal), so any observable the test asserts on
+ * below the project row — runs, workspace files, artifact outputs — can
+ * still be in flight at every earlier milestone. The marker file is the one
+ * gate that covers them all. Both only
+ * apply to the tests that need them, keeping the rest of the suite on the
+ * pre-W37-② "listening is enough" contract.
+ */
+async function awaitBootTestBoot(origin: string, options: { connectors?: readonly string[]; sampleSession?: boolean; sampleSessionTitle?: string; sampleRoot?: string } = {}): Promise<void> {
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    try {
+      const health = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(2_000) });
+      if (health.status === 200) {
+        if (options.sampleSession) {
+          if (options.sampleSessionTitle && options.sampleRoot) {
+            // The seed's write order is project → session → artifact blobs →
+            // dozens of files → subagents → marker LAST (its all-or-nothing
+            // completion signal). Every API-visible milestone — sessions
+            // listed, runs non-empty, files served — appears BEFORE the writes
+            // that follow it, so polling any of them races the tail of the
+            // seed (run 47013378955: the files assertion read the workspace
+            // before work/sensitivity_summary.md landed). The marker file is
+            // the one wait that subsumes them all.
+            if (existsSync(resolve(options.sampleRoot, SAMPLE_SESSION_MARKER))) return;
+          } else {
+            // Shallow tier: the sample Project listing is enough.
+            const projects = await jsonRequest<Project[]>(`${origin}/api/projects`, { headers: authorization, signal: AbortSignal.timeout(2_000) });
+            if (projects.body.some((project) => project.name === "示例项目")) return;
+          }
+        } else if (options.connectors?.length) {
+          const sources = await jsonRequest<Array<{ manifest: { id: string }; status: { status: string } }>>(`${origin}/api/mcp/sources`, { headers: authorization, signal: AbortSignal.timeout(2_000) });
+          const wanted = options.connectors;
+          if (wanted.every((id) => sources.body.some((source) => source.manifest.id === id && source.status.status === "ready"))) return;
+        } else return;
+      }
+    } catch { /* boot still settling; keep polling */ }
+    if (Date.now() >= deadline) assert.fail(`Fixture API did not reach the awaited boot milestone within 30s: ${JSON.stringify(options)}`);
+    await new Promise((done) => setTimeout(done, 100));
   }
 }
 
@@ -1160,6 +1214,7 @@ test("a first start seeds the sample Session, and a later one does not repeat it
   await mkdir(root, { recursive: true });
   context.after(() => removeTestRoot(root));
   const { origin } = await startTestApi(context, root, undefined, { sampleSession: true });
+  await awaitBootTestBoot(origin, { sampleSession: true, sampleSessionTitle: "脓毒症内型评分聚类分析", sampleRoot: root });
 
   const projects = await jsonRequest<Project[]>(`${origin}/api/projects`, { headers: authorization });
   const sample = projects.body.find((project) => project.name === "示例项目");
@@ -3643,6 +3698,7 @@ test("native MCP literature flow produces an audited cited summary", { tags: ["s
     reload: async () => pubmedCatalog,
   };
   const { origin } = await startTestApi(context, tempRoot, mcpTransport);
+  await awaitBootTestBoot(origin, { connectors: ["pubmed"] });
   const model = await createTestModel(origin, {
     baseUrl: modelServer.baseUrl,
     model: "literature-test-model",
@@ -8405,12 +8461,93 @@ test("model connectivity endpoint uses the encrypted saved credential", async (c
   assert.doesNotMatch(JSON.stringify(tested.body), /encrypted-connectivity-token/);
 });
 
+test("model connectivity test takes its limit from the profile and a request override", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `model-connectivity-timeout-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const provider = createHttpServer(async (request, response) => {
+    for await (const _chunk of request) {
+      // Drain the bounded probe body so the reply is the only variable.
+    }
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 1_200));
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ choices: [{ message: { content: "OK" } }] }));
+  });
+  await new Promise<void>((resolveListen) => provider.listen(0, "127.0.0.1", resolveListen));
+  context.after(() => new Promise<void>((resolveClose) => provider.close(() => resolveClose())));
+  const providerOrigin = `http://127.0.0.1:${(provider.address() as AddressInfo).port}`;
+  const { origin } = await startTestApi(context, tempRoot);
+
+  const created = await jsonRequest<ModelProfile>(`${origin}/api/models`, {
+    body: JSON.stringify({
+      apiToken: "slow-gateway-token",
+      baseUrl: `${providerOrigin}/v1`,
+      connectivityTimeoutMs: 300,
+      model: "slow-model",
+      name: "Slow model",
+      proxyPolicy: "none",
+    }),
+    headers: authorization,
+    method: "POST",
+  });
+  assert.equal(created.response.status, 201);
+  assert.equal(created.body.connectivityTimeoutMs, 300);
+  // The list reports the limit a test will wait for: the model's own value,
+  // else the deployment's, else the default. A client that assumed the default
+  // would show 30 s for a model that is tested at 10 s.
+  const inherited = await jsonRequest<ModelProfile>(`${origin}/api/models`, {
+    body: JSON.stringify({
+      apiToken: "slow-gateway-token",
+      baseUrl: `${providerOrigin}/v1`,
+      model: "inherited-model",
+      name: "Inherited model",
+      proxyPolicy: "none",
+    }),
+    headers: authorization,
+    method: "POST",
+  });
+  assert.equal(inherited.response.status, 201);
+  const limitOf = async (id: string) => {
+    const listed = await jsonRequest<ModelProfile[]>(`${origin}/api/models`, { headers: authorization });
+    return listed.body.find((candidate) => candidate.id === id)?.effectiveConnectivityTimeoutMs;
+  };
+  assert.equal(await limitOf(created.body.id), 300);
+  const previousLimit = process.env.SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS;
+  if (previousLimit === undefined) {
+    assert.equal(await limitOf(inherited.body.id), DEFAULT_MODEL_CONNECTIVITY_TIMEOUT_MS);
+  }
+  process.env.SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS = "10000";
+  try {
+    assert.equal(await limitOf(inherited.body.id), 10_000, "a deployment limit was not reported for a model without its own");
+    assert.equal(await limitOf(created.body.id), 300, "the model's own value must outrank the deployment's");
+  } finally {
+    if (previousLimit === undefined) delete process.env.SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS;
+    else process.env.SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS = previousLimit;
+  }
+  const endpoint = `${origin}/api/models/${created.body.id}/test`;
+  const timedOut = await jsonRequest<ModelConnectivityTestResult>(endpoint, {
+    headers: authorization,
+    body: JSON.stringify({ consent: true }),
+    method: "POST",
+  });
+  assert.equal(timedOut.response.status, 200);
+  assert.equal(timedOut.body.category, "timeout");
+  // One retry may raise the limit without editing the saved profile.
+  const retried = await jsonRequest<ModelConnectivityTestResult>(endpoint, {
+    headers: authorization,
+    body: JSON.stringify({ connectivityTimeoutMs: 5_000, consent: true }),
+    method: "POST",
+  });
+  assert.equal(retried.response.status, 200);
+  assert.equal(retried.body.ok, true);
+});
+
 test("provider REST discovers models, reports upstream failure, and keeps manual fallback honest", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `provider-api-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
 
-  let failDiscovery = false;
+  let discoveryFailure: { body: unknown; status: number } | undefined;
   const receivedAuth: Array<string | undefined> = [];
   const upstream = createHttpServer((request, response) => {
     receivedAuth.push(request.headers.authorization);
@@ -8419,9 +8556,9 @@ test("provider REST discovers models, reports upstream failure, and keeps manual
       response.end(JSON.stringify({ error: "not found" }));
       return;
     }
-    if (failDiscovery) {
-      response.writeHead(403, { "content-type": "application/json" });
-      response.end(JSON.stringify({ error: { message: "model-list permission denied" } }));
+    if (discoveryFailure) {
+      response.writeHead(discoveryFailure.status, { "content-type": "application/json" });
+      response.end(JSON.stringify(discoveryFailure.body));
       return;
     }
     response.writeHead(200, { "content-type": "application/json" });
@@ -8509,20 +8646,68 @@ test("provider REST discovers models, reports upstream failure, and keeps manual
   const afterPreview = await jsonRequest<{ providers: ModelProvider[] }>(`${origin}/api/providers`, { headers: authorization });
   assert.equal(afterPreview.body.providers.length, 1, "a preview never saves a provider");
 
-  failDiscovery = true;
-  const failedPreview = await jsonRequest<{ error: string }>(`${origin}/api/providers/preview-models`, {
+  // A permission failure is honest and has no stable code: only a rejected
+  // credential tells the client to rotate the account session.
+  discoveryFailure = { body: { error: { message: "model-list permission denied" } }, status: 403 };
+  const failedPreview = await jsonRequest<{ code?: string; error: string }>(`${origin}/api/providers/preview-models`, {
     body: previewBody,
     headers: { ...authorization, "content-type": "application/json" },
     method: "POST",
   });
   assert.equal(failedPreview.response.status, 502);
   assert.match(failedPreview.body.error, /403.*model-list permission denied/);
-  const failedRefresh = await jsonRequest<{ error: string }>(
+  assert.equal(failedPreview.body.code, undefined);
+  const failedRefresh = await jsonRequest<{ code?: string; error: string }>(
     `${origin}/api/providers/${provider.body.id}/models?refresh=1`,
     { headers: authorization },
   );
   assert.equal(failedRefresh.response.status, 502);
   assert.match(failedRefresh.body.error, /403.*model-list permission denied/);
+  assert.equal(failedRefresh.body.code, undefined);
+
+  // The credits model authenticates with the account session token. A gateway
+  // 401 is the one failure a client can heal: rotate the rejected token, write
+  // it to the provider and retry. The stable code is what says so.
+  discoveryFailure = {
+    body: { error: { code: "invalid_token", message: "access token is not valid" } },
+    status: 401,
+  };
+  const rejectedPreview = await jsonRequest<{ code?: string; error: string }>(`${origin}/api/providers/preview-models`, {
+    body: previewBody,
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(rejectedPreview.response.status, 502);
+  assert.match(rejectedPreview.body.error, /401.*invalid_token/);
+  assert.equal(rejectedPreview.body.code, undefined,
+    "a preview lists an unsaved draft with no stored session to refresh");
+  const rejectedRefresh = await jsonRequest<{ code?: string; error: string }>(
+    `${origin}/api/providers/${provider.body.id}/models?refresh=1`,
+    { headers: authorization },
+  );
+  assert.equal(rejectedRefresh.response.status, 502);
+  assert.match(rejectedRefresh.body.error, /401.*invalid_token/);
+  assert.equal(rejectedRefresh.body.code, "PROVIDER_CREDENTIAL_REJECTED");
+
+  // Every other upstream answer keeps its plain 502.
+  discoveryFailure = { body: { error: { message: "rate limited" } }, status: 429 };
+  const rateLimitedRefresh = await jsonRequest<{ code?: string; error: string }>(
+    `${origin}/api/providers/${provider.body.id}/models?refresh=1`,
+    { headers: authorization },
+  );
+  assert.equal(rateLimitedRefresh.response.status, 502);
+  assert.match(rateLimitedRefresh.body.error, /429.*rate limited/);
+  assert.equal(rateLimitedRefresh.body.code, undefined);
+
+  discoveryFailure = { body: { error: { message: "upstream exploded" } }, status: 500 };
+  const failedUpstreamRefresh = await jsonRequest<{ code?: string; error: string }>(
+    `${origin}/api/providers/${provider.body.id}/models?refresh=1`,
+    { headers: authorization },
+  );
+  assert.equal(failedUpstreamRefresh.response.status, 502);
+  assert.match(failedUpstreamRefresh.body.error, /500.*upstream exploded/);
+  assert.equal(failedUpstreamRefresh.body.code, undefined);
+  discoveryFailure = undefined;
 
   const fallback = await jsonRequest<ModelProfile>(`${origin}/api/providers/${provider.body.id}/models`, {
     body: JSON.stringify({ model: "verified-manual-id", vision: true }),
@@ -10911,6 +11096,11 @@ test("deep checkpoint forwards selected MCP readiness without duplicating main n
       }}]} as unknown as McpInvokeResponse;
   }};
   const {origin} = await startTestApi(context, tempRoot, transport);
+  // Only pubmed's manifest maps to the fixture's "biomed" server; arxiv's
+  // manifest rides a different mcpServerId that this transport never serves,
+  // so waiting for both would never return (same trap the first version of
+  // this helper fell into server-side).
+  await awaitBootTestBoot(origin, { connectors: ["pubmed"] });
   const model = await createTestModel(origin);
   const project = await jsonRequest<CreateProjectResponse>(`${origin}/api/projects`, {headers: authorization, method: "POST", body: JSON.stringify({name: "Review MCP"})});
   const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {headers: authorization, method: "POST",

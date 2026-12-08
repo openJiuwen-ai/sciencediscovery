@@ -93,7 +93,7 @@ export function SkillToasts({ items }: { items: readonly SkillToastItem[] }) {
             </button>
           ) : null}
           <button
-            aria-label={TEXT.settings.skills.toastClose}
+            aria-label={TEXT.toast.dismiss}
             className="skill-toast-close"
             onClick={item.onClose}
             type="button"

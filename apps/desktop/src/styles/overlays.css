@@ -717,6 +717,54 @@
   flex-direction: column;
   gap: 8px;
 }
+/* #1828: a batch failure reports one toast per file, and an uncapped column
+   grew up over the composer. Three rows are shown, the rest fold, and what is
+   left scrolls inside a height the component keeps below the composer. The
+   cap is on the list rather than the viewport, so the fold control stays put
+   above the rows instead of scrolling with them. */
+.toast-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(60vh, 420px);
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.toast-scroll::-webkit-scrollbar { width: 6px; }
+.toast-scroll::-webkit-scrollbar-thumb { border-radius: 3px; background: #d4d4d4; }
+.toast-scroll::-webkit-scrollbar-track { background: transparent; }
+/* The stack belongs to the chat column: with the workspace panel open it stops
+   at the panel's left edge instead of covering the panel's content (#1828). */
+.app-shell.panel-open .toast-viewport { right: calc(var(--panel-width, 360px) + 16px); }
+/* One wrapper per row, so a folded row can be `hidden` without unmounting it:
+   its #1803 countdown belongs to the row, and a remount would restart it. */
+.toast-row-slot {
+  display: flex;
+  flex-direction: column;
+}
+.toast-row-slot[hidden] { display: none; }
+/* The fold's entry point: how many older notifications are behind it, and the
+   way back once they are open. It sticks to the top so "收起" stays reachable
+   when the expanded stack has scrolled to its newest row. */
+.toast-more {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  align-self: stretch;
+  padding: 6px 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-s);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+  cursor: pointer;
+}
+.toast-more:hover { background: var(--primary-soft); color: var(--primary-strong); }
+.toast-more:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 .toast {
   display: flex;
   align-items: center;
@@ -764,6 +812,13 @@
   white-space: nowrap;
 }
 .toast-action:hover { background: var(--surface-hover); }
+/* How many identical messages this row stands for (#1828). */
+.toast-count {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+}
 
 
 /* 3960:3984 */

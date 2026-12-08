@@ -508,3 +508,73 @@
   margin: 0;
   padding-left: 16px;
 }
+
+/* Full screen is this column escaping the shell, the way the Evolve detail and
+ * the structure viewer do. It stays mounted, so the tree, the selected node and
+ * the scroll position are the ones the reader left (#1645). */
+.idea-panel.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 390;
+  background: var(--surface);
+}
+
+/* The column is hidden below the shell's narrow-window breakpoint, and its host
+ * would take the full-screen sheet with it. The mode is the sheet, not the
+ * column, so lay the host over the window while it is open. */
+.workspace-panel:has(.idea-panel.is-fullscreen) {
+  display: flex !important;
+  position: fixed;
+  inset: 0;
+  z-index: 389;
+  flex: none;
+  width: auto;
+  margin: 0;
+}
+
+/* #1645 F1: the sheet owns the window now, so the drawing takes the height the
+ * column gained instead of keeping its inline cap. The floor stays, so a short
+ * tree still gets a usable band and #1643's panel scroll is unaffected. */
+.idea-panel.is-fullscreen .idea-tree-shell {
+  flex: 1 1 auto;
+  /* The floor sits on the wrapper, not on zero: the drawing is 120px tall and
+   * the wrapper clips nothing, so a wrapper allowed to shrink past that would
+   * let the drawing paint over a tall node detail (review F6). The body already
+   * scrolls when the detail needs more than what is left. */
+  min-height: 120px;
+}
+
+.idea-panel.is-fullscreen .idea-tree {
+  min-height: 120px;
+  max-height: none;
+}
+
+.idea-panel-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* #1645 asks for the same control Evolve draws: a labelled button whose pressed
+ * state is a blue frame (evolve.css `.evolve-task-fullscreen`), not a bare icon. */
+.idea-task-fullscreen {
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.idea-task-fullscreen:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-subtle);
+}
+
+.idea-task-fullscreen[aria-pressed="true"] {
+  border-color: #1968f0;
+  background: #eef4ff;
+  color: #1968f0;
+}

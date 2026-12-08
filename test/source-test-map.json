@@ -127,6 +127,18 @@
       ]
     },
     {
+      "source": "services/api/src/run-file-diff.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/run-file-diff.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/http/index.ts",
       "risk": "P0",
       "owner": "api",
@@ -177,6 +189,16 @@
           "identity": "git-skill-review-ref-conflict",
           "layer": "ut",
           "complexity": "C3"
+        },
+        {
+          "source": "services/api/src/idea-tree/idea-tree-st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/mcp/transport-fault-st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
         }
       ]
     },
@@ -189,6 +211,18 @@
           "source": "test/swarm-specialist-mcp-mocked.spec.ts",
           "layer": "e2e",
           "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/workbench/index.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/workbench/index.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
@@ -278,6 +312,11 @@
           "source": "packages/research-package/src/stream-import.test.ts",
           "layer": "ut",
           "complexity": "C3"
+        },
+        {
+          "source": "services/api/src/research-package-st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
         }
       ]
     },
@@ -1486,6 +1525,18 @@
       ]
     },
     {
+      "source": "packages/trajectory/src/index-meta.ts",
+      "risk": "P2",
+      "owner": "trajectory",
+      "tests": [
+        {
+          "source": "packages/trajectory/src/index-meta.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "packages/trajectory/src/input-rows.ts",
       "risk": "P2",
       "owner": "trajectory",
@@ -2024,6 +2075,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/views/FileDiffView.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/file-diff.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/AttachmentTray.tsx",
       "risk": "P1",
       "owner": "desktop",
@@ -2196,6 +2259,11 @@
           "source": "apps/desktop/tests/idea-tree-panel.test.tsx",
           "layer": "ut",
           "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/e2e/idea-tree-fullscreen.spec.ts",
+          "layer": "ui-st",
+          "complexity": "C3"
         }
       ]
     },
@@ -2228,6 +2296,11 @@
       "risk": "P1",
       "owner": "desktop",
       "tests": [
+        {
+          "complexity": "C2",
+          "layer": "ut",
+          "source": "apps/desktop/tests/model-form-dirty.test.tsx"
+        },
         {
           "source": "apps/desktop/tests/model-form-combo.test.tsx",
           "layer": "ut",
@@ -2319,6 +2392,18 @@
       "tests": [
         {
           "source": "apps/desktop/tests/trajectory-ledger.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/app/trajectory-search.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/trajectory-search.test.ts",
           "layer": "ut",
           "complexity": "C2"
         }
@@ -3348,6 +3433,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/app/toast-stack.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/toasts.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/expert-catalog.ts",
       "risk": "P1",
       "owner": "desktop",
@@ -4091,6 +4188,18 @@
       ]
     },
     {
+      "owner": "desktop",
+      "risk": "P1",
+      "source": "apps/desktop/src/views/use-tabs.ts",
+      "tests": [
+        {
+          "complexity": "C2",
+          "layer": "ut",
+          "source": "apps/desktop/tests/tabs-keyboard.test.tsx"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/use-dialog-escape.ts",
       "risk": "P1",
       "owner": "desktop",
@@ -4166,6 +4275,23 @@
           "source": "apps/desktop/tests/workspace-queue.test.ts",
           "layer": "ut",
           "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/app/draft-store.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/draft-store.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/e2e/projects.spec.ts",
+          "layer": "e2e",
+          "complexity": "C3"
         }
       ]
     },
@@ -4679,6 +4805,11 @@
         },
         {
           "complexity": "C3",
+          "layer": "ut",
+          "source": "apps/desktop/tests/search-dialog-keyboard.test.tsx"
+        },
+        {
+          "complexity": "C3",
           "layer": "st",
           "source": "apps/desktop/e2e/search-dialog.spec.ts"
         }
@@ -4721,6 +4852,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/views/model-timeout.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/model-timeout.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/auth/run-session.ts",
       "risk": "P1",
       "owner": "desktop",
@@ -4739,6 +4882,18 @@
       "tests": [
         {
           "source": "services/api/src/agent-run/sd-perf.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "packages/account-session/src/index.ts",
+      "risk": "P1",
+      "owner": "account-session",
+      "tests": [
+        {
+          "source": "packages/account-session/src/index.test.ts",
           "layer": "ut",
           "complexity": "C2"
         }
@@ -4787,6 +4942,23 @@
           "source": "apps/desktop/tests/archived-session-banner.test.tsx",
           "layer": "ut",
           "complexity": "C1"
+        }
+      ]
+    },
+    {
+      "source": "apps/web/src/auth/rejected-credential.ts",
+      "risk": "P1",
+      "owner": "web",
+      "tests": [
+        {
+          "source": "apps/web/tests/CreditsCredentialRecovery.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/web/tests/CreditsSessionRecovery.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
         }
       ]
     },
@@ -4887,6 +5059,71 @@
       ]
     },
     {
+      "source": "apps/web/src/Toasts.tsx",
+      "risk": "P1",
+      "owner": "web",
+      "tests": [
+        {
+          "source": "apps/web/tests/Toasts.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/web/src/run-failure.ts",
+      "risk": "P1",
+      "owner": "web",
+      "tests": [
+        {
+          "source": "apps/web/tests/RunFailure.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/web/tests/Toasts.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/runs/index.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/runs/index.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/runs/run-event-publisher.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/runs/run-event-publisher.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/transient-read.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/transient-read.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/agent-run/external-agent-trajectory.ts",
       "risk": "P1",
       "owner": "api",
@@ -4967,47 +5204,6 @@
           "source": "services/api/src/configuration/native-activation.test.ts",
           "layer": "ut",
           "complexity": "C2"
-        }
-      ]
-    },
-    {
-      "source": "apps/web/src/Toasts.tsx",
-      "risk": "P1",
-      "owner": "web",
-      "tests": [
-        {
-          "source": "apps/web/tests/Toasts.test.tsx",
-          "layer": "ut",
-          "complexity": "C2"
-        }
-      ]
-    },
-    {
-      "source": "apps/web/src/run-failure.ts",
-      "risk": "P1",
-      "owner": "web",
-      "tests": [
-        {
-          "source": "apps/web/tests/RunFailure.test.tsx",
-          "layer": "ut",
-          "complexity": "C2"
-        },
-        {
-          "source": "apps/web/tests/Toasts.test.tsx",
-          "layer": "ut",
-          "complexity": "C2"
-        }
-      ]
-    },
-    {
-      "source": "services/api/src/runs/index.ts",
-      "risk": "P1",
-      "owner": "api",
-      "tests": [
-        {
-          "source": "services/api/src/runs/index.test.ts",
-          "layer": "ut",
-          "complexity": "C3"
         }
       ]
     },

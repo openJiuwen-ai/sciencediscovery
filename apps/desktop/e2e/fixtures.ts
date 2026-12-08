@@ -182,6 +182,17 @@ export interface MockOptions {
   /** Source bodies behind `GET /api/evolve/runs/:id/candidates/:hash`, keyed by
    *  hash. A hash with no entry reads as an empty program. */
   evolveSources?: Record<string, string>;
+  /** The run a retry of a failed search starts. The server creates a new run
+   *  from the failed record's frozen goal; the fixture appends this one to the
+   *  same Session, leaving the failed record beside it. Without it the failed
+   *  record itself is re-listed as running, which is what the card's own status
+   *  reads when only "back in progress" is under test. */
+  evolveRetryRun?: EvolveFixture;
+  /** Replay only through this sequence on the first subscription, then close
+   *  the stream. The client resumes with `?after=` from the last record it
+   *  folded, so the fixture is a connection that dropped mid-log: the panel
+   *  must still end with every record and no duplicates. */
+  evolveStreamSplit?: number;
   /** The bytes behind `GET .../file?path=`, keyed by workspace path. A path
    *  with no entry reads as the fixture's small CSV. A string is served as
    *  `text/plain`; `FileContent` carries bytes of its own type. */
@@ -205,6 +216,13 @@ export interface MockOptions {
    *  with no `sessionSettings` entry reads the product default: automatic
    *  review on, Quick. */
   reviewer?: {
+    /** Keep a manual review outstanding after its `POST`. The real coordinator
+     *  answers 202 and finishes on its own; the default fixture writes the
+     *  finished task and checkpoint at once so a poll settles. A spec that has
+     *  to look at the in-flight card, or stop it, leaves this on: the task stays
+     *  `running`, the checkpoint keeps its progress, and the cancel route
+     *  settles both instead of only answering. */
+    keepRunning?: boolean;
     reviews?: JsonRecord[];
     settings?: JsonRecord;
     sessionSettings?: Record<string, JsonRecord>;
@@ -356,8 +374,11 @@ export const INBOX_PROJECT: ProjectRecord = {
 export function trajectoryFixture(sessionId: string) {
   const agentId = `main:${sessionId}`, childId = "subagent:child";
   const base = { agentId, contextId: "context:one", timestamp: CREATED_AT, turn: 1, runId: "run-1" };
-  const answer = { id: "entry-1", kind: "output", eventType: "model.completed", label: "model.completed", ...base };
-  const call = { id: "entry-2", kind: "tool", eventType: "tool.started", label: "run_shell", ...base };
+  const answer = {
+    id: "entry-1", kind: "output", eventType: "model.completed", label: "model.completed", ...base,
+    preview: "结构已读取，晶格为立方。", usage: { input: 9216, output: 184, reasoning: 180 },
+  };
+  const call = { id: "entry-2", kind: "tool", eventType: "tool.started", label: "run_shell", ...base, preview: 'run_shell {"command":"cat a.cif"}' };
   const result = { id: "entry-3", kind: "tool", eventType: "tool.completed", label: "run_shell", endTime: UPDATED_AT, ...base };
   const taskCall = { id: "entry-4", kind: "tool", eventType: "tool.started", label: "task", ...base, runId: "agent-run-1", requestExecutionId: "run-1" };
   const taskResult = { id: "entry-5", kind: "tool", eventType: "tool.completed", label: "task", endTime: UPDATED_AT, ...base, runId: "agent-run-1", requestExecutionId: "run-1" };
@@ -508,6 +529,11 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
    *  status route answers next — the polling client would otherwise undo it. */
   let evolveRuntime: JsonRecord = structuredClone(
     options.evolveStatus ?? { canInitialize: true, state: "ready" },
+  );
+  /** The runs each Session took, mutable so a retry can answer with the run its
+   *  route wrote rather than only what the spec seeded. */
+  const evolveRuns: Record<string, EvolveFixture[]> = structuredClone(
+    options.evolveRunsBySession ?? {},
   );
 
   // One gate for the route `hold` names, resolved by the spec through
@@ -1149,25 +1175,36 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
       }
       if (path === "/api/evolve/runs" && method === "GET") {
         const sessionId = url.searchParams.get("sessionId") ?? "";
-        return json(route, 200, (options.evolveRunsBySession?.[sessionId] ?? []).map((entry) => entry.run));
+        return json(route, 200, (evolveRuns[sessionId] ?? []).map((entry) => entry.run));
       }
 
       const evolveEvents = /^\/api\/evolve\/runs\/([^/]+)\/events$/.exec(path);
       if (evolveEvents && method === "GET") {
         const runId = evolveEvents[1]!;
-        const entry = Object.values(options.evolveRunsBySession ?? {})
+        const entry = Object.values(evolveRuns)
           .flat()
           .find((candidate) => candidate.run.id === runId);
         // The wire carries whole records — sequence and event — because the
         // client resumes from `sequence`; a bare event body would be read as a
-        // record with no event and counted as a torn frame.
-        return route.fulfill({
-          body: sse((entry?.events ?? []).map((event, index) => ({
+        // record with no event and counted as a torn frame. `after` is the
+        // cursor the client folded, so a resume replays only what it missed.
+        const after = Number(url.searchParams.get("after") ?? 0);
+        const split = options.evolveStreamSplit;
+        const records = (entry?.events ?? [])
+          .map((event, index) => ({
             createdAt: String(entry?.run.createdAt ?? CREATED_AT),
             event,
             runId,
             sequence: index + 1,
-          }))),
+          }))
+          .filter((record) => record.sequence > after)
+          // A connection that drops mid-log: the first subscription stops at
+          // the split, and the next one (`after=split`) carries the rest.
+          .filter((record) => split === undefined || after >= split || record.sequence <= split);
+        return route.fulfill({
+          body: records
+            .map((record) => `id: ${record.sequence}\ndata: ${JSON.stringify(record)}\n\n`)
+            .join(""),
           contentType: "text/event-stream",
           status: 200,
         });
@@ -1178,6 +1215,34 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
         // The run's own record is the fixture's, so the stop answers the
         // transport shape the client reads and leaves the record alone.
         return json(route, 200, { runId: evolveStop[1], stopping: true });
+      }
+
+      const evolveRetry = /^\/api\/evolve\/runs\/([^/]+)\/retry$/.exec(path);
+      if (evolveRetry && method === "POST") {
+        const runId = evolveRetry[1]!;
+        const entry = Object.values(evolveRuns)
+          .flat()
+          .find((candidate) => candidate.run.id === runId);
+        if (entry === undefined) return json(route, 404, { error: "Run not found" });
+        // The server only re-creates a failed search; anything else is a
+        // refusal the card shows as "retry failed".
+        if (entry.run.status !== "failed") {
+          return json(route, 409, { error: "Only a failed search can be retried." });
+        }
+        if (options.evolveRetryRun !== undefined) {
+          const sessionId = String(entry.run.sessionId);
+          const retry = structuredClone(options.evolveRetryRun);
+          evolveRuns[sessionId] = [...(evolveRuns[sessionId] ?? []), retry];
+          return json(route, 201, retry.run);
+        }
+        entry.run = {
+          ...entry.run,
+          error: undefined,
+          failure: undefined,
+          finishedAt: undefined,
+          status: "running",
+        };
+        return json(route, 201, entry.run);
       }
 
       const evolveCandidate = /^\/api\/evolve\/runs\/([^/]+)\/candidates\/(.+)$/.exec(path);
@@ -1414,8 +1479,15 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
         };
         // The queue answers 202 with the task still queued; the review it
         // produces arrives on a later read, so the next listing carries a
-        // finished record and the dialog's poll settles.
-        state.reviewer.tasks = [...state.reviewer.tasks, { ...task, finishedAt: UPDATED_AT, status: "completed" }];
+        // finished record and the dialog's poll settles. A spec that needs the
+        // in-flight state asks for it instead: the task stays running, and the
+        // checkpoint it writes keeps the coordinator's progress so a reopened
+        // session draws the same stage line.
+        const keepRunning = options.reviewer?.keepRunning === true;
+        state.reviewer.tasks = [
+          ...state.reviewer.tasks,
+          keepRunning ? task : { ...task, finishedAt: UPDATED_AT, status: "completed" },
+        ];
         // The coordinator writes the checkpoint message the request named, so
         // the transcript the app reads back carries a card under that id.
         const session = state.sessions.find((entry) => entry.id === requestReview[1]);
@@ -1425,7 +1497,22 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
             createdAt: UPDATED_AT,
             id: messageId,
             kind: "reviewer_checkpoint",
-            reviewerCheckpoint: { status: "completed", toolCallId: task.toolCallId },
+            reviewerCheckpoint: keepRunning
+              ? {
+                progress: {
+                  artifactCompleted: 0,
+                  artifactLogicalName: "report.md",
+                  artifactTotal: 1,
+                  completed: 0,
+                  failed: 0,
+                  phase: "preparing",
+                  queued: 2,
+                  total: 0,
+                },
+                status: "running",
+                toolCallId: task.toolCallId,
+              }
+              : { status: "completed", toolCallId: task.toolCallId },
             role: "assistant",
           }];
         }
@@ -1433,7 +1520,33 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
       }
 
       const cancelReview = /^\/api\/sessions\/([^/]+)\/reviewer-specialist\/cancel$/.exec(path);
-      if (cancelReview && method === "POST") return json(route, 200, { cancelled: true });
+      if (cancelReview && method === "POST") {
+        // The service settles what it stops: the task becomes cancelled and the
+        // checkpoint it was feeding becomes a failed card. Only a spec holding
+        // a review open needs that state, so the default keeps the route inert.
+        if (options.reviewer?.keepRunning === true) {
+          const sessionId = cancelReview[1]!;
+          state.reviewer.tasks = state.reviewer.tasks.map((entry) => (
+            entry.sessionId === sessionId && (entry.status === "queued" || entry.status === "running")
+              ? { ...entry, errorSummary: "Review cancelled by user", finishedAt: UPDATED_AT, status: "cancelled" }
+              : entry
+          ));
+          const session = state.sessions.find((entry) => entry.id === sessionId);
+          if (session !== undefined) {
+            session.messages = (session.messages ?? []).map((message) => {
+              const record = message as JsonRecord;
+              const checkpoint = record.reviewerCheckpoint as JsonRecord | undefined;
+              return record.kind === "reviewer_checkpoint" && checkpoint?.status === "running"
+                ? {
+                  ...record,
+                  reviewerCheckpoint: { ...checkpoint, error: "Review cancelled by user", status: "failed" },
+                }
+                : message;
+            });
+          }
+        }
+        return json(route, 200, { cancelled: true });
+      }
 
       /* -- 远程机器 -------------------------------------------------------- */
 
