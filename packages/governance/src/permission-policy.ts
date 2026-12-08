@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import {
   NO_SANDBOX_NETWORK_ACCESS,
@@ -102,22 +102,46 @@ const COMPOUND_LINE = /[;&|<>`$()'"\n]/;
  * is what makes the answer worth more than 「仅允许一次」; it is revoked through
  * the same grant table as every other matcher, so it keeps the same scope,
  * revocation and "clear everything" path.
+ *
+ * The class is never the whole grant key: the host the command runs on decides
+ * what it can touch, so the key carries a digest of the Runner, target, account,
+ * workspace and cwd next to the class. A grant made on one Builder cannot
+ * authorize the same words on another Runner, account or workspace.
  */
-export function directCommandClass(command: string): string {
+export interface DirectHostScope {
+  account: string;
+  cwd: string;
+  runnerId: string;
+  target: string;
+  workspaceRoot: string;
+}
+
+/** The part of a direct-host grant that must not travel: where it runs. */
+export function directHostScopeKey(scope: DirectHostScope): string {
+  return createHash("sha256")
+    .update(JSON.stringify([scope.runnerId, scope.target, scope.account, scope.workspaceRoot, scope.cwd]))
+    .digest("hex")
+    .slice(0, 16);
+}
+
+export function directCommandClass(command: string, scope?: DirectHostScope): string {
   const line = command.trim().replace(/\s+/g, " ");
   const exact = `direct-class:${line}`;
   const tokens = line ? line.split(" ") : [];
   const program = tokens[0] ?? "";
   const name = program.split(/[\\/]/).pop() ?? "";
-  if (!program || program.includes("=")) return exact;
-  if (COMPOUND_LINE.test(line) || WRAPPER_PROGRAMS.has(name)) return exact;
-  // A flag is part of what the command does, so it pins the line to itself.
-  if (tokens.some((token) => token.startsWith("-"))) return exact;
-  const subcommand = tokens[1];
-  if (SUBCOMMAND_PROGRAMS.has(name) && subcommand !== undefined) {
-    return `direct-class:${program} ${subcommand}`;
-  }
-  return exact;
+  const base = ((): string => {
+    if (!program || program.includes("=")) return exact;
+    if (COMPOUND_LINE.test(line) || WRAPPER_PROGRAMS.has(name)) return exact;
+    // A flag is part of what the command does, so it pins the line to itself.
+    if (tokens.some((token) => token.startsWith("-"))) return exact;
+    const subcommand = tokens[1];
+    if (SUBCOMMAND_PROGRAMS.has(name) && subcommand !== undefined) {
+      return `direct-class:${program} ${subcommand}`;
+    }
+    return exact;
+  })();
+  return scope ? `${base}@${directHostScopeKey(scope)}` : base;
 }
 
 export function permissionMatcherResource(action: PermissionAction, resource: string): string {

@@ -7422,9 +7422,11 @@ export class SessionStore {
     }
     const matcherResource = permissionMatcherResource(action, resource);
     // A direct-host consent names the command's class, so a grant for
-    // `gh issue` answers a different `gh issue …` line without a second card.
+    // `gh issue` answers a different `gh issue …` line without a second card —
+    // but only on the same Runner, account, workspace and cwd the grant was
+    // made for, which the class key carries.
     const directClass = context.description?.kind === "direct-host"
-      ? directCommandClass(context.description.command)
+      ? directCommandClass(context.description.command, context.description)
       : undefined;
     const matchesResource = (candidate: string) => candidate === matcherResource
       || candidate === resource
@@ -7518,7 +7520,7 @@ export class SessionStore {
         createdAt: decidedAt,
         id: randomUUID(),
         resource: request.description?.kind === "direct-host"
-          ? directCommandClass(request.description.command)
+          ? directCommandClass(request.description.command, request.description)
           : permissionMatcherResource(request.action, request.resource),
         scope: "session",
         sessionId: request.sessionId,
@@ -7533,7 +7535,7 @@ export class SessionStore {
           && candidate.action === request.action
           && (permissionMatcherResource(candidate.action, candidate.resource) === grant!.resource
             || (candidate.description?.kind === "direct-host"
-              && directCommandClass(candidate.description.command) === grant!.resource)))
+              && directCommandClass(candidate.description.command, candidate.description) === grant!.resource)))
       : [request];
     const permissionEpoch = createPermissionEpoch(
       session.id,
