@@ -693,18 +693,7 @@ export async function initializePlatformServices(services, config, skillLibraryC
             mgLog.warn("startup: backend push failed (non-fatal): %s", error instanceof Error ? error.message : String(error));
         });
     }
-    // [W34-① blind spot] getMemoryGraphNeo4jPassword is a synchronous
-    // ciphertext read; under the fully-lazy key design the key is not
-    // resolved yet at this point in the boot chain. This is the one
-    // secret-reading call that runs inside initialize_platform_services
-    // (outside the http dispatcher's secretSurfaceRoute guard), so it must
-    // resolve the key itself — non-fatal by design: a failed resolution
-    // degrades to "no stored password", same observable shape as the
-    // pushNeo4jPassword failures below.
-    const storedNeo4jPassword = await store
-        .ensureSecretKey()
-        .then(() => store.getMemoryGraphNeo4jPassword())
-        .catch(() => undefined);
+    const storedNeo4jPassword = store.getMemoryGraphNeo4jPassword();
     if (startupSettings.backend === "neo4j" && storedNeo4jPassword) {
         mgLog.info("startup: pushing stored Neo4j credential to memory-graph");
         const connection = store.getMemoryGraphSettings();
