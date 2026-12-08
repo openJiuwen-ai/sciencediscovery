@@ -55,11 +55,11 @@
  *            1 = at least one row over its line, 2 = usage / no logs found.
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 import {
   parsePerfTimeline,
@@ -746,7 +746,7 @@ const SEVERITY = {
   ok: 1, skipped: 0, "not-applicable": 0,
 };
 
-function worstOf(rows) {
+export function worstOf(rows) {
   let worst = "ok";
   let seen = false;
   for (const r of rows) {
@@ -1181,6 +1181,18 @@ function cardTableHtml(rows) {
 </table>`;
 }
 
+/**
+ * How many ① rows are over their line — the number `failures.size` carries.
+ *
+ * A named function because TWO places depend on it agreeing with the card:
+ * main()'s exit code, and every test that pins the exit code. It is derived
+ * from sizeRows() — the rows the card renders — and not from sizeVerdict(),
+ * which only judges the installer row.
+ */
+export function sizeFailureCount(data, automation) {
+  return sizeRows(data, automation).filter((r) => r.verdict === "hang" || r.verdict === "regression").length;
+}
+
 // ---------------------------------------------------------------------------
 // the six metric cards' rows, from the live reading
 
@@ -1210,7 +1222,16 @@ export function sizeRows(data, automation) {
   // otherwise read as "800MB / 830MB / 通过", which looks like the wrong answer
   // until the reader knows the 830 is not the line being compared against. The
   // note says which line the badge came from.
-  const judgedAgainst = v.verdict === "hang" ? "超标线" : v.verdict === "ok" || v.verdict === "regression" ? "回归线" : "无预算";
+  //
+  // It may only name a line the judgement actually had. A chain recorded before
+  // the named fields existed carries `budget` alone, so sizeVerdict() returns
+  // regressionLine: null and compares against `budget` (the hang line) — saying
+  // 判定依据 回归线 there would assert a comparison that never happened, in the
+  // one sentence added to make the badge trustworthy.
+  const judgedAgainst = v.verdict === "hang"
+    ? "超标线"
+    : v.verdict === "not-judged" || v.verdict === "missing" ? "无预算"
+      : v.regressionLine === null ? "超标线（旧行无回归线）" : "回归线";
   const installerNote = v.verdict === "missing" || v.verdict === "not-judged"
     ? (v.note ?? "无从判定")
     : `DMG：${(data.install?.dmgPath ?? "").split("/").pop() || "—"}`
@@ -1697,22 +1718,29 @@ function main() {
     0,
   );
   // ①'s verdict counts too. The report renders the size card and colours the
-  // banner from all six groups, so a DMG over its line is a failing report —
-  // and the usage text promises `0 = every judged row is ok or within
-  // tolerance`. It used to be excluded from `failures`, so the HTML said
-  // 超出判定线 while the command exited 0 and the text summary said
+  // banner from all six groups, so a size row over its line is a failing report
+  // — and the usage text promises `0 = every judged row is ok or within
+  // tolerance`. It used to be excluded from `failures` altogether, so the HTML
+  // said 超出判定线 while the command exited 0 and the text summary said
   // `verdict: pass`: an operator or a script trusting the exit code read a
-  // failing report as a pass. Computed through the same helper the card uses,
-  // off the same install facts `data.install` will carry, so the two can never
-  // disagree.
-  // Computed ONCE and reused below for data.install: two calls would scan the
-  // filesystem twice and — in the window where a DMG is being written — could
-  // see two different sizes, leaving the exit code and the card disagreeing
-  // about the same run.
+  // failing report as a pass.
+  //
+  // Counted from sizeRows() — the rows the card actually renders — rather than
+  // from sizeVerdict() alone. ① is not one number: the card ranks the installer
+  // row TOGETHER with the payload pieces (backend, envs-template, python,
+  // micromamba) through worstOf(), so a piece over its budget paints ① and the
+  // banner red while a verdict-only count still said 0. That was the same
+  // card-versus-exit-code disagreement this block exists to remove, surviving
+  // in the rows the first fix added.
+  //
+  // install facts are computed ONCE and reused below for data.install: two
+  // calls would scan the filesystem twice and — in the window where a DMG is
+  // being written — could see two different sizes, leaving the exit code and
+  // the card disagreeing about the same run. The pieces come from the same
+  // object, so the count and the rendered rows cannot diverge either.
   const sizeFacts = installFacts();
   const automation = automationHistory(historyRoot);
-  const sizeFailures =
-    ["hang", "regression"].includes(sizeVerdict({ install: sizeFacts }, automation).verdict) ? 1 : 0;
+  const sizeFailures = sizeFailureCount({ install: sizeFacts }, automation);
   const failures = launchFailures + chatFailures + sizeFailures;
 
   const data = {
@@ -1808,8 +1836,26 @@ function main() {
   process.exit(failures === 0 ? 0 : 1);
 }
 
-// Importable for its pure helpers (the tests drive sizeVerdict directly, so the
-// ① judgement is pinned without needing a real DMG on disk). Running the file
-// as a script still does the whole job.
-const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+// Importable for its pure helpers (the tests drive sizeVerdict/sizeRows
+// directly, so the ① judgement is pinned without needing a real DMG on disk).
+// Running the file as a script still does the whole job.
+//
+// Both sides are resolved through realpath. `process.argv[1]` keeps the
+// spelling the caller used while `import.meta.url` is the module's real path,
+// so comparing them raw fails whenever the script is reached through a symlink
+// — and macOS makes that the normal case, since /tmp and /var are links to
+// /private/... . The failure mode was the worst kind: `invokedDirectly` went
+// false, main() never ran, and the process printed nothing and exited 0, which
+// reads as a successful run with nothing to report rather than as a failure to
+// start. `--help` and unknown-option usage were swallowed the same way.
+const argvPath = process.argv[1];
+let invokedDirectly = false;
+if (argvPath) {
+  try {
+    invokedDirectly = realpathSync(resolve(argvPath)) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    // A path that does not resolve cannot be this module.
+    invokedDirectly = false;
+  }
+}
 if (invokedDirectly) main();
