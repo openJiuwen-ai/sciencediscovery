@@ -285,7 +285,11 @@ export function deriveFeedbackExcerptAfterTitle(
   max: number = FEEDBACK_MAX_EXCERPT,
 ): string {
   const flattened = redactFeedbackText(body).replace(/\s+/g, " ").trim();
-  const rest = title && flattened.startsWith(title) ? flattened.slice(title.length) : flattened;
+  const boundary = flattened.charAt(title.length);
+  const startsWithTitle = title.length > 0
+    && flattened.startsWith(title)
+    && (boundary === "" || /^[\s:：·,，.。;；\-]$/u.test(boundary));
+  const rest = startsWithTitle ? flattened.slice(title.length) : flattened;
   const cleaned = rest.replace(/^[\s:：·,，.。;；\-]+/u, "").trim();
   if (cleaned.length <= max) return cleaned;
   return `${cleaned.slice(0, Math.max(0, max - 1)).trimEnd()}…`;

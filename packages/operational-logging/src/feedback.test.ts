@@ -132,6 +132,11 @@ test("the after-title excerpt does not repeat the derived title", () => {
   const title = deriveFeedbackTitle(body);
   assert.equal(deriveFeedbackExcerptAfterTitle(body, title), "运行到第三步时卡住");
   assert.equal(deriveFeedbackExcerptAfterTitle("只有一行", "只有一行"), "");
+  assert.equal(
+    deriveFeedbackExcerptAfterTitle("导出流程卡住后继续运行", "导出流程卡住"),
+    "导出流程卡住后继续运行",
+    "a title that is only a word prefix must not lose the rest of that word",
+  );
 });
 
 test("payload builder redacts, trims, caps and drops omitted diagnostics", () => {
