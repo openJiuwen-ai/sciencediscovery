@@ -92,7 +92,11 @@ export function WebSearchSettings({ client, onConfirm }: {
       {hasKey(provider) ? <button className="danger-button" type="button" disabled={disabled}
         aria-label={`${KEY_LABELS[provider]} · ${common.remove}`} onClick={() => onConfirm({
           title: text.removeTitle, body: text.removeBody, eyebrow: KEY_LABELS[provider], accept: common.remove,
-          onAccept: async () => { await save({ providerApiKeys: { [provider]: null } }); },
+          onAccept: async () => { await save({
+            providerApiKeys: { [provider]: null },
+            // Fetching must not be left on a provider that no longer has a key.
+            ...(provider === "deepseek" && settings.fetchProvider === "deepseek" ? { fetchProvider: "jina" as const } : {}),
+          }); },
         })}>{common.remove}</button> : null}
     </>;
     const swarmProviderRow = (provider: { id: WebKeyProvider; name: string }) => {
@@ -144,7 +148,10 @@ export function WebSearchSettings({ client, onConfirm }: {
         {PAID_SEARCH_ORDER.map(provider => nativeProviderRow(provider))}
         <Row title={text.deepseekEnable} hint={text.deepseekEnableHint}>
           <Switch label={text.deepseekEnable} value={settings.deepseekEnabled} disabled={disabled}
-            onChange={enabled => void save({ deepseekEnabled: enabled })} />
+            onChange={enabled => void save({
+              deepseekEnabled: enabled,
+              ...(!enabled && settings.fetchProvider === "deepseek" ? { fetchProvider: "jina" as const } : {}),
+            })} />
         </Row>
       </Group>
       <Group heading={text.fetchHeading}>

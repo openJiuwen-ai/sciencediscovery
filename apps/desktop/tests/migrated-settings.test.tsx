@@ -303,6 +303,29 @@ test("native web settings changes are written through PUT /api/web/settings", as
   } finally { await close(view); }
 });
 
+test("native DeepSeek opt-out never leaves fetching pointed at an unusable provider", async () => {
+  const text = TEXT.settings.system.migrated.web;
+  const master = { ...nativeWeb(), fetchProvider: "deepseek" as const, deepseekEnabled: true };
+  const masterClient = nativeClient(master);
+  const masterView = await mount(<WebSearchSettings client={masterClient} onConfirm={noConfirm} />);
+  try {
+    await act(async () => { handler(masterView.root.findByProps({ "aria-label": text.deepseekEnable, role: "switch" }), "onClick"); });
+    assert.deepEqual(writes(masterClient)[0]?.body, { deepseekEnabled: false, fetchProvider: "jina" });
+    assert.equal(master.fetchProvider, "jina", "switching the DeepSeek opt-in off resets fetching to Jina");
+  } finally { await close(masterView); }
+
+  const removal = { ...nativeWeb(), fetchProvider: "deepseek" as const, deepseekEnabled: true };
+  const removalClient = nativeClient(removal);
+  let confirmation: ConfirmRequest | undefined;
+  const removalView = await mount(<WebSearchSettings client={removalClient} onConfirm={request => { confirmation = request; }} />);
+  try {
+    await act(async () => { handler(removalView.root.findByProps({ "aria-label": `DeepSeek · ${TEXT.settings.system.migrated.common.remove}` }), "onClick"); });
+    assert.ok(confirmation); await act(async () => { await confirmation?.onAccept(); });
+    assert.deepEqual(writes(removalClient)[0]?.body, { providerApiKeys: { deepseek: null }, fetchProvider: "jina" });
+    assert.equal(removal.fetchProvider, "jina", "removing the key and the fetch fallback are one write");
+  } finally { await close(removalView); }
+});
+
 test("Runner changes discard late local answers and keep source preferences global", async () => {
   let finishLocal: ((value: unknown) => void) | undefined;
   const local = new Promise(resolve => { finishLocal = resolve; });
