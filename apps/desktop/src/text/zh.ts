@@ -452,6 +452,7 @@ export const ZH = {
       update: "更新",
     },
     requestMeta: (messages: number, tools: number) => `${messages} 条消息 · ${tools} 个工具`,
+    requestAria: (number: number) => `请求 ${number}，查看本次调用的完整快照`,
     retryBadge: "重试",
     firstBadge: "首次请求",
     systemPromptRow: "系统提示词",

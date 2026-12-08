@@ -48,8 +48,8 @@ describe("trajectory ledger", () => {
   it("draws one row per recorded reply, call, result and MCP invocation of the main agent", () => {
     const ledger = buildLedger(index([
       entry("e1", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 1, timestamp: at(1) }),
-      entry("e2", { kind: "tool", eventType: "tool.started", contextId: "context:one", turn: 1, label: "bash" }),
-      entry("e3", { kind: "tool", eventType: "tool.completed", contextId: "context:one", turn: 1, label: "bash" }),
+      entry("e2", { kind: "tool", eventType: "tool.started", contextId: "context:one", turn: 1, label: "bash", callId: "c1" }),
+      entry("e3", { kind: "tool", eventType: "tool.completed", contextId: "context:one", turn: 1, label: "bash", callId: "c1", resultPreview: "a.txt" }),
       entry("e4", { kind: "mcp", eventType: "mcp.invocation", contextId: "context:one", turn: 1, label: "search" }),
       entry("sub", { agentId: "subagent:x", kind: "output", eventType: "model.completed", contextId: "context:sub", turn: 1 }),
       entry("delta", { kind: "output", eventType: "model_delta", contextId: "context:one", turn: 1 }),
@@ -63,10 +63,13 @@ describe("trajectory ledger", () => {
 
     assert.deepEqual(ledger.turns.map((turn) => turn.turn), [1]);
     assert.deepEqual(ledger.turns[0]!.rows.map((row) => row.kind), [
-      "request", "user", "assistant", "tool", "tool-result", "mcp",
+      "user", "assistant", "tool", "mcp",
     ]);
-    assert.equal(ledger.turns[0]!.rows[0]!.messageCount, 5);
-    assert.equal(ledger.turns[0]!.rows[0]!.toolCount, 2);
+    assert.equal(ledger.turns[0]!.rows[0]!.requestStart, true, "the boundary sits on the first row");
+    assert.equal(ledger.turns[0]!.rows[2]!.resultEntryId, "e3", "the completion folds into its call");
+    assert.equal(ledger.turns[0]!.rows[2]!.resultPreview, "a.txt");
+    assert.equal(ledger.requests[0]!.messageCount, 5);
+    assert.equal(ledger.requests[0]!.toolCount, 2);
     assert.deepEqual(ledger.headerRows.map((row) => row.kind), ["system"]);
     assert.equal(ledger.headerRows[0]!.text, "rules for the turn");
     assert.equal(ledger.entryCount, 4, "sub-agent, delta and state entries stay out");
@@ -87,7 +90,8 @@ describe("trajectory ledger", () => {
     assert.deepEqual(ledger.requestIds, ["context:one", "context:two", "context:three"]);
     assert.deepEqual(ledger.turns.map((turn) => turn.turn), [2, 3]);
     assert.equal(ledger.turns[0]!.rows[0]!.requestId, "context:two");
-    assert.deepEqual(ledger.turns[0]!.rows.map((row) => row.kind), ["request", "user", "assistant"]);
+    assert.deepEqual(ledger.turns[0]!.rows.map((row) => row.kind), ["user", "assistant"]);
+    assert.equal(ledger.turns[0]!.rows[0]!.requestStart, true);
     assert.equal(
       ledger.turns.flatMap((turn) => turn.rows).some((row) => row.requestId === "context:one"),
       false,
@@ -124,9 +128,8 @@ describe("trajectory ledger", () => {
     });
 
     const rows = ledger.turns[0]!.rows;
-    const first = rows.find((row) => row.requestId === "context:one");
-    assert.equal(first?.retry, true);
-    assert.equal(rows.some((row) => row.kind === "user" && row.requestId === "context:one"), false);
+    assert.equal(ledger.requests.find((row) => row.requestId === "context:one")?.retry, true);
+    assert.equal(rows.some((row) => row.requestId === "context:one"), false, "a retry keeps no rows");
     assert.equal(rows.find((row) => row.kind === "user")?.text, "new");
   });
 
@@ -137,9 +140,10 @@ describe("trajectory ledger", () => {
       requests: [request("context:one", 1, { unknownPrevious: true, rows: [], messageCount: 1, toolCount: 0 })],
     });
     const rows = ledger.turns[0]!.rows;
-    assert.deepEqual(rows.map((row) => row.kind), ["uncompared", "request", "assistant"]);
+    assert.deepEqual(rows.map((row) => row.kind), ["uncompared", "assistant"]);
     assert.equal(rows[0]!.requestId, "context:one");
-    assert.equal(rows[1]!.first, undefined);
+    assert.equal(rows[0]!.requestStart, true);
+    assert.equal(ledger.requests[0]!.first, undefined);
   });
 
   it("puts compaction markers before the request row and keeps their counts", () => {
@@ -156,7 +160,8 @@ describe("trajectory ledger", () => {
     });
 
     const rows = ledger.turns[0]!.rows;
-    assert.deepEqual(rows.map((row) => row.kind), ["compacted", "trimmed", "request", "user", "assistant"]);
+    assert.deepEqual(rows.map((row) => row.kind), ["compacted", "trimmed", "user", "assistant"]);
+    assert.equal(rows[0]!.requestStart, true);
     assert.equal(rows[0]!.messages, 2);
     assert.equal(rows[0]!.pruned, 1);
     assert.equal(rows[1]!.messages, 3);
@@ -183,7 +188,7 @@ describe("trajectory ledger", () => {
 
     assert.equal(ledger.untimed, true);
     assert.deepEqual(ledger.turns.map((turn) => turn.turn), [1]);
-    assert.deepEqual(ledger.turns[0]!.rows.map((row) => row.kind), ["assistant", "tool-result"]);
+    assert.deepEqual(ledger.turns[0]!.rows.map((row) => row.kind), ["assistant", "tool"]);
     assert.equal(ledger.headerRows.length, 0);
   });
 
@@ -271,7 +276,7 @@ describe("trajectory ledger", () => {
   it("reports an empty ledger for an empty index", () => {
     const ledger = buildLedger(index([]), undefined);
     assert.deepEqual(ledger, {
-      headerRows: [], turns: [], requestIds: [], entryCount: 0, agentCount: 1, untimed: false, warnings: [], subagents: [],
+      headerRows: [], turns: [], requests: [], requestIds: [], entryCount: 0, agentCount: 1, untimed: false, warnings: [], subagents: [],
     });
   });
 });
@@ -318,7 +323,8 @@ describe("trajectory updates", () => {
     const update = rows.find((row) => row.kind === "update");
     assert.equal(update?.systemChanged, true);
     assert.equal(update?.toolsChanged, true);
-    assert.ok(rows.indexOf(update!) < rows.indexOf(rows.find((row) => row.kind === "request")!));
+    assert.equal(rows[0], update, "the update row opens the request");
+    assert.equal(update?.requestStart, true, "and carries its boundary dot");
   });
 });
 
@@ -328,9 +334,8 @@ describe("trajectory request replies", () => {
       entry("e1", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 1, timestamp: at(1), usage: { input: 100, output: 10 } }),
       entry("e2", { kind: "output", eventType: "model.completed", contextId: "context:two", turn: 1, timestamp: at(5), usage: { input: 900, output: 90 } }),
     ]), { requests: [request("context:one", 1), request("context:two", 1)] });
-    const rows = ledger.turns[0]!.rows.filter((row) => row.kind === "request");
-    const one = rows.find((row) => row.requestId === "context:one");
-    const two = rows.find((row) => row.requestId === "context:two");
+    const one = ledger.requests.find((row) => row.requestId === "context:one");
+    const two = ledger.requests.find((row) => row.requestId === "context:two");
     assert.deepEqual(one?.usage, { input: 100, output: 10 });
     assert.equal(one?.endTime, at(1));
     assert.deepEqual(two?.usage, { input: 900, output: 90 });

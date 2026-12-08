@@ -445,6 +445,7 @@ export const EN: Text = {
       update: "Update",
     },
     requestMeta: (messages: number, tools: number) => `${messages} messages · ${tools} tools`,
+    requestAria: (number: number) => `Request ${number}: open this call's complete snapshot`,
     retryBadge: "Retry",
     firstBadge: "First request",
     systemPromptRow: "System prompt",

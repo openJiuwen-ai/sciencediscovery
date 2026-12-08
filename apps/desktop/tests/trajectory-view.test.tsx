@@ -84,11 +84,21 @@ function subRows(renderer: ReactTestRenderer) {
 }
 
 function buttonWith(renderer: ReactTestRenderer, label: string) {
-  return renderer.root.findAll((node) => node.type === "button" && JSON.stringify(node.children).includes(label));
+  return renderer.root.findAll((node) => node.type === "button"
+    && node.children.some((child) => typeof child === "string" && child.includes(label)));
 }
 
 function searchInput(renderer: ReactTestRenderer) {
   return renderer.root.findAll((node) => node.type === "input")[0]!;
+}
+
+function requestDots(renderer: ReactTestRenderer) {
+  return renderer.root.findAll((node) => node.props?.className === "trajectory-request-dot");
+}
+
+async function openRequest(renderer: ReactTestRenderer): Promise<void> {
+  await act(async () => { requestDots(renderer)[0]!.props.onClick({ stopPropagation: () => undefined }); });
+  await settle();
 }
 
 async function type(renderer: ReactTestRenderer, value: string): Promise<void> {
@@ -137,7 +147,7 @@ describe("trajectory board", () => {
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
     });
     try {
       await settle();
@@ -145,18 +155,16 @@ describe("trajectory board", () => {
       assert.equal(split(stub.calls[0]!).pathname, "/api/sessions/s/trajectory");
       assert.equal(split(stub.calls[1]!).pathname, "/api/sessions/s/trajectory/input-rows");
       const painted = markup(view);
-      assert.match(painted, /Demo/);
       assert.match(painted, new RegExp(TEXT.trajectoryView.turn(1)));
       assert.match(painted, /question one/);
       assert.match(painted, /skills/);
       assert.match(painted, /bash/);
-      assert.match(painted, new RegExp(TEXT.trajectoryView.requestMeta(4, 2)));
-      assert.match(painted, new RegExp(TEXT.trajectoryView.firstBadge));
       assert.equal(view.root.findAll((node) => node.props?.className === "trajectory-timeline").length, 1);
       assert.ok(view.root.findAll((node) => node.props?.className === "trajectory-timeline-block").length > 0);
-      assert.ok(rows(view, "request").length === 1);
-      assert.ok(rows(view, "tool").length === 1);
-      assert.ok(rows(view, "tool-result").length === 1);
+      assert.equal(rows(view, "request").length, 0, "the request is a dot, not a row");
+      assert.equal(requestDots(view).length, 1);
+      assert.equal(rows(view, "tool").length, 1, "the call and its result share one row");
+      assert.equal(rows(view, "tool-result").length, 0);
       // Every ledger row shows the three token cells; an unreported one is a dash.
       const reply = rows(view, "assistant")[0]!;
       const replyCells = reply.findAll((node) => node.props?.className === "trajectory-tokens");
@@ -165,7 +173,13 @@ describe("trajectory board", () => {
       assert.equal(rows(view, "tool")[0]!.findAll((node) => node.props?.className === "trajectory-tokens").length, 0,
         "a row that carries no request usage leaves the cells empty");
       assert.equal(view.root.findAll((node) => node.props?.className === "trajectory-columns").length, 1, "the column titles are shown");
-      assert.equal(rows(view, "tool-result")[0]!.props["data-indent"], undefined, "tool results align with their call");
+      // The dot opens the request's own inspector, with the metadata the row used to carry.
+      await openRequest(view);
+      assert.equal(stub.calls.length, 3, "the dot reads the request's recorded detail");
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.messages));
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.tools));
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.options)[0]!.props.onClick(); });
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.firstBadge));
     } finally {
       await act(async () => { view.unmount(); });
       host.restore();
@@ -178,12 +192,11 @@ describe("trajectory board", () => {
     let closed = 0;
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => { closed += 1; }} sessionId="s" title="Demo" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => { closed += 1; }} sessionId="s" />);
     });
     try {
       await settle();
-      await act(async () => { rows(view, "request")[0]!.props.onClick(); });
-      await settle();
+      await openRequest(view);
       assert.equal(stub.calls.length, 3, "selecting a request reads its recorded detail");
       assert.equal(split(stub.calls[2]!).pathname, "/api/sessions/s/trajectory/detail");
       assert.equal(split(stub.calls[2]!).query.get("id"), "entry-a1");
@@ -276,7 +289,7 @@ describe("trajectory board", () => {
   const host = keyboardHost();
   let view!: ReactTestRenderer;
   await act(async () => {
-    view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
   });
   try {
     await settle();
@@ -312,7 +325,7 @@ describe("trajectory board", () => {
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
     });
     try {
       await settle();
@@ -323,7 +336,6 @@ describe("trajectory board", () => {
 
       await type(view, "bash");
       assert.equal(rows(view, "tool").length, 1, "the tool call matches by its recorded label");
-      assert.equal(rows(view, "tool-result").length, 1);
       assert.equal(rows(view, "request").length, 0, "rows the query does not name stay out");
       assert.equal(markup(view).includes("careful scientist"), false, "the header filters with the rest");
 
@@ -347,7 +359,7 @@ describe("trajectory board", () => {
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
     });
     try {
       await settle();
@@ -361,12 +373,10 @@ describe("trajectory board", () => {
 
       await act(async () => { buttonWith(view, TEXT.trajectoryView.calls)[0]!.props.onClick(); });
       assert.equal(rows(view, "tool").length, 0, "the call fold hides tool calls");
-      assert.equal(rows(view, "tool-result").length, 0);
       assert.equal(rows(view, "assistant").length, 1, "the reply that made them stays");
 
       await act(async () => { buttonWith(view, TEXT.trajectoryView.calls)[0]!.props.onClick(); });
       assert.equal(rows(view, "tool").length, 1);
-      assert.equal(rows(view, "tool-result").length, 1);
     } finally {
       await act(async () => { view.unmount(); });
       host.restore();
@@ -376,11 +386,11 @@ describe("trajectory board", () => {
   it("opens a sub-agent when the search hit is inside it, and keeps its delegation row under the call fold", async () => {
     const call = {
       id: "task-call", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "task",
-      timestamp: "2026-12-04T10:00:01.000Z", turn: 1, contextId: "context:one", runId: "agent-run-1", requestExecutionId: "run-1",
+      timestamp: "2026-12-04T10:00:01.000Z", turn: 1, contextId: "context:one", runId: "agent-run-1", requestExecutionId: "run-1", callId: "task-1",
     };
     const result = {
       id: "task-result", agentId: "main:s", kind: "tool", eventType: "tool.completed", label: "task",
-      timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one", runId: "agent-run-1", requestExecutionId: "run-1",
+      timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one", runId: "agent-run-1", requestExecutionId: "run-1", callId: "task-1",
     };
     const childTool = {
       id: "child-tool", agentId: "subagent:child", kind: "tool", eventType: "tool.started",
@@ -410,7 +420,7 @@ describe("trajectory board", () => {
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
     });
     try {
       await settle();
@@ -425,7 +435,6 @@ describe("trajectory board", () => {
       await type(view, "");
       await act(async () => { buttonWith(view, TEXT.trajectoryView.calls)[0]!.props.onClick(); });
       assert.equal(rows(view, "tool").length, 1, "the delegation row keeps its own control");
-      assert.equal(rows(view, "tool-result").length, 0, "its result folds with the call");
       assert.equal(view.root.findAll((node) => node.props?.className === "trajectory-expand").length, 1);
     } finally {
       await act(async () => { view.unmount(); });
@@ -471,7 +480,7 @@ describe("trajectory board", () => {
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
     });
     try {
       await settle();
@@ -502,7 +511,7 @@ describe("trajectory board", () => {
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={30} running sessionId="s" title="Demo" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={30} running sessionId="s" />);
     });
     try {
       await settle();
@@ -522,14 +531,14 @@ describe("trajectory board", () => {
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={20} running sessionId="s" title="Demo" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={20} running sessionId="s" />);
     });
     try {
       await settle();
       await wait(50);
       const beforeStop = stub.calls.length;
       await act(async () => {
-        view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={20} running={false} sessionId="s" title="Demo" />);
+        view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={20} running={false} sessionId="s" />);
       });
       await wait(120);
       const afterStop = stub.calls.length;
@@ -558,7 +567,7 @@ describe("trajectory board", () => {
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={120} sessionId="s" title="Demo" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={120} sessionId="s" />);
     });
     try {
       await settle();
@@ -569,7 +578,7 @@ describe("trajectory board", () => {
       // Only now does the run report itself: the board starts reading, and the
       // selected record that has not ended gets its detail again.
       await act(async () => {
-        view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={120} running sessionId="s" title="Demo" />);
+        view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={120} running sessionId="s" />);
       });
       await wait(150);
       await settle();
@@ -601,7 +610,7 @@ describe("trajectory board", () => {
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={120} sessionId="s" title="Demo" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={120} sessionId="s" />);
     });
     try {
       await settle();
@@ -609,7 +618,7 @@ describe("trajectory board", () => {
       await settle();
       await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.raw)[0]!.props.onClick(); });
       await act(async () => {
-        view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={120} running sessionId="s" title="Demo" />);
+        view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={120} running sessionId="s" />);
       });
       await wait(150);
       await settle();
@@ -634,7 +643,7 @@ describe("trajectory board", () => {
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={40} running sessionId="s" title="Demo" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={40} running sessionId="s" />);
     });
     try {
       await settle();
@@ -642,7 +651,7 @@ describe("trajectory board", () => {
       assert.match(markup(view), /tick_record/);
       assert.equal(markup(view).includes("final_record"), false);
       await act(async () => {
-        view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={40} running={false} sessionId="s" title="Demo" />);
+        view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={40} running={false} sessionId="s" />);
       });
       await wait(250);
       assert.match(markup(view), /final_record/);
@@ -662,7 +671,7 @@ describe("trajectory board", () => {
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={30} running sessionId="s" title="Demo" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={30} running sessionId="s" />);
     });
     try {
       await settle();
@@ -688,7 +697,7 @@ describe("trajectory board", () => {
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
     });
     try {
       await settle();
@@ -717,7 +726,7 @@ describe("trajectory board", () => {
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
     });
     try {
       await settle();
@@ -753,7 +762,7 @@ describe("trajectory board", () => {
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
     });
     try {
       await settle();
