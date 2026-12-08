@@ -22,6 +22,7 @@ import {
   buildFeedbackPayload,
   classifyContact,
   deriveFeedbackExcerpt,
+  deriveFeedbackExcerptAfterTitle,
   deriveFeedbackTitle,
   detectFeedbackPii,
   redactFeedbackText,
@@ -273,14 +274,16 @@ export function FeedbackDialog() {
       });
       const outcome = await submitFeedback(payload);
       if (outcome.ok) {
-        // A short one-line description makes the title the whole report; a
-        // second copy of the same sentence would only repeat the row.
-        const excerpt = deriveFeedbackExcerpt(redactedBody);
+        // When the title is the first line of the description, strip it from
+        // the excerpt; otherwise a multi-line report repeats its opening line.
+        const excerpt = seed?.title === undefined
+          ? deriveFeedbackExcerptAfterTitle(redactedBody, payload.title)
+          : deriveFeedbackExcerpt(redactedBody);
         saveFeedbackRecord(storage(), {
           receipt: outcome.receipt,
           kind,
           title: payload.title,
-          excerpt: excerpt === payload.title ? undefined : excerpt,
+          excerpt: excerpt || undefined,
           submittedAt: outcome.createdAt,
           status: "submitted",
         });
