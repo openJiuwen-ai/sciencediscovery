@@ -54,7 +54,15 @@ function client(preview: Record<string, unknown>, written: { value?: number }) {
   return {
     request: async (path: string) => {
       if (path.startsWith("/api/sessions/")) return { id: path.split("/")[3]!, messages: [], title: "会话" };
-      if (path.includes("/preview")) return { estimatedBytes: 2048, files: [], omissions: [], revision: "r1", ...preview };
+      if (path.includes("/preview")) {
+        const body = { estimatedBytes: 2048, files: [], omissions: [], revision: "r1", ...preview };
+        // #1629: the dialog reads both cards and the default size line from one
+        // paired `defaults=1` answer; a custom selection still gets a single profile.
+        return path.includes("defaults=1")
+          ? { revision: body.revision, necessary: body, complete: body, completeWithTrajectory: body,
+              completeWithMemoryGraph: body, completeWithTrajectoryAndMemoryGraph: body }
+          : body;
+      }
       if (path.endsWith("/exports")) return task;
       if (path.includes("/exports/")) return { ...task, status: "running", ...(written.value === undefined ? {} : { bytesWritten: written.value }) };
       return {};

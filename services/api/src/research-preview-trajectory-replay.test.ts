@@ -31,8 +31,10 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 
+import type { TrajectoryEntry } from "@sciencediscovery/trajectory";
+
 import { SessionStore } from "./store.js";
-import { createResearchSnapshots } from "./research-snapshots.js";
+import { createResearchSnapshots, exportedTrajectoryEntries } from "./research-snapshots.js";
 
 /** A value no real trajectory of an empty session can produce. */
 const FABRICATED_BYTES = 1_000_000;
@@ -65,6 +67,7 @@ function sizing(seeded?: Map<string, unknown>) {
     objectSizes: new Map<string, number>(), trajectoryMemberBytes: [] as number[],
     hashes: new Set<string>(), refs: new Map(),
     jsonSizes: new WeakMap<object, number>(), casVisited: new WeakSet<object>(), refsVisited: new WeakSet<object>(),
+    recordSamples: { bytes: 0, text: [] as string[] },
     ...(seeded ? { trajectorySizing: seeded } : {}),
   } as never;
 }
@@ -194,4 +197,16 @@ test("a summary-shaped entry does not feed a full-trajectory walk", async (t) =>
     assert.equal((preview as { trajectoryMemberBytes: number[] }).trajectoryMemberBytes.length, 0,
       "a summarized entry is not replayed into a full-trajectory walk");
   } finally { await rm(f.root, { recursive: true, force: true }).catch(() => undefined); }
+});
+
+test("an index carrying only the historicalEntries alias still walks its entries (#1629 F2)", async () => {
+  // `untimedEntries` is the current field and `historicalEntries` its deprecated
+  // alias. The importer accepts either, and the complete walk used to read only the
+  // current one, so an index with just the alias produced a complete package smaller
+  // than the necessary one. Both profiles now walk the same set.
+  const entry = { id: "historical-entry", agentId: "main:s", kind: "tool", label: "tool", eventType: "tool.completed",
+    timestamp: null, runId: "run-1" } as unknown as TrajectoryEntry;
+  assert.deepEqual(exportedTrajectoryEntries({ entries: [], historicalEntries: [entry] }), [entry]);
+  assert.deepEqual(exportedTrajectoryEntries({ entries: [entry], untimedEntries: [entry], historicalEntries: [] }), [entry, entry],
+    "the current field wins over the alias, so a normalized index is not counted twice");
 });

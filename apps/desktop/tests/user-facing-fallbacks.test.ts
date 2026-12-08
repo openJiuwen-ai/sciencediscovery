@@ -286,7 +286,10 @@ function exportClient(fetchStream: () => Promise<Response>): ApiClient {
     request: async (path: string) => {
       if (path.startsWith("/api/sessions/")) return { id: path.split("/")[3]!, messages: [], title: "session" };
       if (path.includes("/preview")) {
-        return { estimatedBytes: 10, archiveBytes: 10, maxBytes: 1_000_000, files: [], omissions: [], revision: "r1" };
+        const preview = { estimatedBytes: 10, archiveBytes: 10, maxBytes: 1_000_000, files: [], omissions: [], revision: "r1" };
+        return path.includes("defaults=1")
+          ? { revision: "r1", necessary: preview, complete: preview, completeWithTrajectory: preview, completeWithMemoryGraph: preview, completeWithTrajectoryAndMemoryGraph: preview }
+          : preview;
       }
       if (path.endsWith("/exports")) return task;
       if (path.includes("/exports/")) return task;
