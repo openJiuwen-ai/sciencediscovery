@@ -578,15 +578,6 @@ export function buildLedger(
       turn: first.turn ?? requestTurn.get(first.id) ?? null,
       time,
     });
-    headerRows.push({
-      key: `context:${first.id}`,
-      kind: "context",
-      text: "",
-      requestId: first.id,
-      turn: first.turn ?? requestTurn.get(first.id) ?? null,
-      time,
-      ...(first.toolCount === undefined ? {} : { toolCount: first.toolCount }),
-    });
   }
 
   return {
