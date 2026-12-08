@@ -203,11 +203,22 @@ test("the section labels take a row title's size, not its weight, in the muted c
   // muted asides whose contrast hint-contrast.test.ts holds at WCAG AA.
   assert.match(label, /color: var\(--text-hint\);/);
   assert.doesNotMatch(label, /color: #[0-9a-f]{3,6};/i);
-  // The `+` beside 项目 is the label's own size and weight, so it reads as a mark
-  // on the heading rather than as a louder control beside it.
+  // The `+` beside 项目 is the shared 16px / 1.8-stroke glyph, not a text `+`
+  // sized by the heading's own type: it has to match 新建会话 and a Project row's
+  // `+` (#2213). So the rule no longer sizes a glyph, and the control itself is
+  // drawn with the same SVG as the other two add buttons.
   const add = rule(".side-label-row .side-mini-button.is-add");
-  assert.equal(size(add), "14");
-  assert.match(add, /font-weight: 400;/);
+  assert.doesNotMatch(add, /font-size:|font-weight:/, "the rule no longer sizes a glyph");
+  const addMarkup = render({ projects: [project("p1", "Catalyst")] })
+    .split("<button")
+    .map((chunk) => chunk.split("</button>")[0]!)
+    .find((chunk) => chunk.includes("is-add") && chunk.includes(`aria-label="${TEXT.sidebar.newProject}"`));
+  assert.ok(addMarkup, "the heading draws its add control");
+  assert.match(addMarkup!, /<svg[^>]*height="16"[^>]*width="16"/u, "it is the shared 16x16 glyph");
+  assert.match(addMarkup!, /viewBox="0 0 24 24"/u, "with the shared viewBox");
+  assert.match(addMarkup!, /stroke-width="1.8"/u, "and the shared stroke");
+  assert.match(addMarkup!, /<path d="M12 5v14M5 12h14"/u, "with the same path");
+  assert.doesNotMatch(addMarkup!, />\s*\+\s*</u, "not a text plus");
   // 新建项目 waits out of the way until the heading is pointed at, and comes
   // back for the keyboard too: `opacity` keeps it in the tab order, where
   // `display: none` would not.
