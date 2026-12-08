@@ -2336,9 +2336,9 @@ export function App({ initialToken }: Props) {
           // Both paths seed the command token; neither sends. The settings row's
           // confirm is also the write, so it needs a Session open.
           onConfirm={pendingIdeaSend === undefined
-            ? (ideaTreeStart && state.detail?.id !== undefined ? seedIdeaTree : undefined)
+            ? (ideaTreeStart && state.sessionId !== undefined ? seedIdeaTree : undefined)
             : confirmIdeaSend}
-          sessionId={state.detail?.id}
+          sessionId={state.sessionId}
           seedsCommand={pendingIdeaSend === undefined && ideaTreeStart}
         />
       ) : null}

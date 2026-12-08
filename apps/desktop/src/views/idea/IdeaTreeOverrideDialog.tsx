@@ -39,6 +39,8 @@ import { useEffect, useRef, useState } from "react";
 import type { IdeaTreeSettingsDetails, IdeaTreeSettingsOverride, RuntimeSettingsDetails, UpdateIdeaTreeSettingsRequest } from "@sciencediscovery/schema";
 
 import type { ApiClient } from "../../api/client.js";
+import { ApiRequestError } from "../../api/client.js";
+import { getEvolveStatus, type EvolveStatus } from "../../api/evolve.js";
 import { getSessionSettings, updateSession } from "../../api/sessions.js";
 import { getIdeaTreeSettings, updateIdeaTreeSettings } from "../../api/settings.js";
 import { TEXT } from "../../text.js";
@@ -146,6 +148,11 @@ export function IdeaTreeOverrideDialog({
   const [hasOverride, setHasOverride] = useState(false);
   const [status, setStatus] = useState<"loading" | "idle" | "saving" | "session" | "global" | "unchanged" | "failed">("loading");
   const [failure, setFailure] = useState<string>();
+  /** The sidecar is down and the stored settings are only this deployment's
+   *  defaults. The card then says so instead of drawing values the research
+   *  cannot run with: `GET /api/settings/idea-tree` keeps answering 200 from the
+   *  store while Evolve is unavailable, so readiness is its own probe. */
+  const [unavailable, setUnavailable] = useState(false);
   /** Set the moment the card is dismissed. A write that resolves afterwards must
    *  not confirm a command the reader cancelled — that would start a long, costly
    *  research against an explicit cancel. */
@@ -158,17 +165,46 @@ export function IdeaTreeOverrideDialog({
 
   useEffect(() => {
     let cancelled = false;
+    // Only the latest probe decides the state: if this effect runs again after
+    // an unavailable read, a ready answer must clear the alert rather than leave
+    // it beside a freshly loaded form.
+    setUnavailable(false);
+    // A read that cannot fill the form must also drop whatever the previous
+    // read left behind: a stale draft beside the alert would still be writable,
+    // and the next write would target whatever session this card now names.
+    const markUnavailable = () => {
+      setDraft(undefined);
+      setOpened(undefined);
+      setInherited(undefined);
+      setPins({});
+      setHasOverride(false);
+      // A failure from the previous read no longer describes this card; leaving
+      // it would put a second role=alert above the service alert.
+      setFailure(undefined);
+      setUnavailable(true);
+      setStatus("idle");
+    };
     // The global values are what every unpinned field follows; the Session's own
     // record says which fields it pinned. Opening on the global values alone
     // would show 5 for a Session that runs with 3, and re-saving would re-pin.
+    // Evolve readiness is read alongside them: the settings route hands back the
+    // stored defaults even while the sidecar is down, and drawing those as this
+    // conversation's values would promise parameters the research cannot use.
     Promise.all([
       getIdeaTreeSettings(client),
       sessionId === undefined ? Promise.resolve(undefined) : getSessionSettings(client, sessionId),
+      getEvolveStatus(client).catch(() => undefined),
     ])
-      .then(([value, session]: [IdeaTreeSettingsDetails, RuntimeSettingsDetails | undefined]) => {
+      .then(([value, session, evolve]: [IdeaTreeSettingsDetails, RuntimeSettingsDetails | undefined, EvolveStatus | undefined]) => {
         if (cancelled) return;
+        if (evolve?.state !== "ready") {
+          markUnavailable();
+          return;
+        }
         const pinned = session?.overrides?.ideaTreeOverride ?? {};
         const start = { ...value, ...pinned };
+        // A successful read replaces any failure that belonged to an older one.
+        setFailure(undefined);
         setDraft(start);
         setOpened(start);
         setInherited(value);
@@ -178,6 +214,10 @@ export function IdeaTreeOverrideDialog({
       })
       .catch((reason: unknown) => {
         if (cancelled) return;
+        if (reason instanceof ApiRequestError && reason.status === 503) {
+          markUnavailable();
+          return;
+        }
         setFailure(reason instanceof Error ? reason.message : String(reason));
         setStatus("failed");
       });
@@ -207,6 +247,14 @@ export function IdeaTreeOverrideDialog({
   };
 
   const saveSession = async () => {
+    // Structurally no write can leave this card while it says the service is
+    // down, even if a stale draft somehow survived. A waiting command is still
+    // the reader's and may leave; the settings row's seed still may not.
+    if (unavailable) {
+      if (seedsCommand) return;
+      if (!closed.current) onConfirm?.();
+      return;
+    }
     if (!draft || !sessionId) {
       // The settings row's confirm is what makes its token mean anything, so a
       // confirm that could not write must do nothing: the token would otherwise
@@ -250,7 +298,7 @@ export function IdeaTreeOverrideDialog({
   };
 
   const saveGlobal = async () => {
-    if (!draft) return;
+    if (unavailable || !draft) return;
     setStatus("saving");
     setFailure(undefined);
     // Only what this card was used to change. The diff against `inherited`
@@ -312,10 +360,15 @@ export function IdeaTreeOverrideDialog({
         </header>
 
         <div className="evolve-create-body">
-          <p className="evolve-create-confirm-hint">{t.hint}</p>
+          {/* While the service is down nothing is written, so the "confirming
+              applies these values" sentence would be false. The alert below is
+              the only thing this state has to say. */}
+          {unavailable ? null : <p className="evolve-create-confirm-hint">{t.hint}</p>}
           {hasOverride ? <p className="evolve-create-confirm-hint" role="note">{t.pinned}</p> : null}
 
           {status === "loading" ? <p className="status-strip">{t.loading}</p> : null}
+
+          {unavailable ? <p className="idea-panel-unavailable" role="alert">{TEXT.ideaTree.unavailable}</p> : null}
 
           {draft === undefined ? null : (
             <Group heading={fields.scopeHeading}>
@@ -392,17 +445,23 @@ export function IdeaTreeOverrideDialog({
               // token is placed under exactly what this card wrote. A confirm
               // that could not write would run on the deployment values instead,
               // so it is refused rather than downgraded.
-              disabled={busy || (seedsCommand
-                ? sessionId === undefined || draft === undefined
-                : (draft === undefined && (onConfirm === undefined || status !== "failed"))
-                  || (sessionId === undefined && onConfirm === undefined))}
+              disabled={busy || (unavailable
+                // The service is down, so there is nothing to read or write.
+                // A command already waiting on this card still belongs to the
+                // reader and must leave; the settings row's seed cannot, because
+                // its token promises the values this card would have written.
+                ? onConfirm === undefined || seedsCommand
+                : (seedsCommand
+                  ? sessionId === undefined || draft === undefined
+                  : (draft === undefined && (onConfirm === undefined || status !== "failed"))
+                    || (sessionId === undefined && onConfirm === undefined)))}
               onClick={() => void saveSession()}
               type="button"
             >
               {onConfirm === undefined ? t.saveSession : t.confirmSend}
             </button>
             <button className="evolve-create-cancel" onClick={close} type="button">{t.cancel}</button>
-            <button className="evolve-create-cancel" disabled={busy || draft === undefined} onClick={() => void saveGlobal()} type="button">
+            <button className="evolve-create-cancel" disabled={busy || unavailable || draft === undefined} onClick={() => void saveGlobal()} type="button">
               {t.saveGlobal}
             </button>
           </div>
