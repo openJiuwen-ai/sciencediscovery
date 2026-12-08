@@ -118,7 +118,7 @@ const SUBCOMMAND_DEPTH: Record<string, number> = {
  * The class is never the whole grant key: the host the command runs on decides
  * what it can touch, so the key carries a digest of the Runner, target, account,
  * workspace and cwd next to the class. A grant made on one Builder cannot
- * authorize the same words on another Runner, account or workspace.
+ * authorize the same words on another Runner or target, account or workspace.
  */
 export interface DirectHostScope {
   account: string;
@@ -137,7 +137,10 @@ export function directHostScopeKey(scope: DirectHostScope): string {
 }
 
 export function directCommandClass(command: string, scope?: DirectHostScope): string {
-  const line = command.trim().replace(/\s+/g, " ");
+  // Collapse horizontal whitespace only: a newline separates commands and must
+  // stay in the line so COMPOUND_LINE can see it, and so two different lines
+  // never share one exact key.
+  const line = command.trim().replace(/[ \t]+/g, " ");
   const exact = `direct-class:${line}`;
   const tokens = line ? line.split(" ") : [];
   const program = tokens[0] ?? "";

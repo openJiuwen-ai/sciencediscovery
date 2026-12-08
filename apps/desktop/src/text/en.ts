@@ -51,7 +51,7 @@ const PERMISSION_DESCRIPTIONS: PermissionDescriptionRenderers = {
     `DIRECT HOST EXECUTION: Runner ${runnerId}, ${target}, account ${account}, workspace ${workspaceRoot}, cwd ${cwd || "."}`
     + `${subagentId ? `, subagent ${subagentId}` : ""}. No sandbox filesystem, process or network isolation; host credentials may be accessible.`
     + ` The sandbox network mode and domain allowlist do not apply here, so a host just denied in the sandbox may still be reached through this channel.`
-    + ` Host effects cannot all be tracked or rolled back. Allow similar covers this kind of command — the program plus its subcommand for a tool that has one, otherwise this exact line — for the rest of this Session on the same Runner, account, workspace and cwd, until it is revoked in settings; a chained or wrapped line is covered only as itself. There is no fixed TTL.`
+    + ` Host effects cannot all be tracked or rolled back. Allow similar covers this kind of command — the program plus the subcommands its CLI declares (for example gh issue edit, git commit), or this exact line for a program with no declared subcommand — for the rest of this Session on the same Runner, target, account, workspace and cwd, until it is revoked in settings; a flag before the subcommand is complete, a chained line or a wrapped line is covered only as itself. There is no fixed TTL.`
     + ` Approval does not execute. Command:\n${command}`,
   "specialist-runtime": ({ runtime, workspaceRoot }) =>
     `Run ${runtime} directly on the API host in ${workspaceRoot}. This removes the outer sandbox for this task; platform tools retain their own permissions.`,
@@ -584,9 +584,8 @@ export const EN: Text = {
     permissionFull: "Full access",
     permissionFullDesc: "Access the internet and any file on your computer without restriction",
     /** The pill stays usable during a run (#1330): the switch applies to the
-     *  tool calls that have not run yet. It settles a waiting approval only
-     *  when the new policy covers it: `direct_code` keeps asking, even under
-     *  full access. */
+     *  tool calls that have not run yet. It settles every waiting approval the
+     *  new policy covers, including a direct-host command under full access. */
     permissionModeRunning: "Permission mode (this run is going; changes affect later tool calls)",
     /** Says what the server actually does: the switch waits for an executing
      *  tool to finish, then stops the session's kernels and shell sessions and

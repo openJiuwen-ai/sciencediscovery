@@ -7423,7 +7423,7 @@ export class SessionStore {
     const matcherResource = permissionMatcherResource(action, resource);
     // A direct-host consent names the command's class, so a grant for
     // `gh issue` answers a different `gh issue …` line without a second card —
-    // but only on the same Runner, account, workspace and cwd the grant was
+    // but only on the same Runner, target, account, workspace and cwd the grant was
     // made for, which the class key carries.
     const directClass = context.description?.kind === "direct-host"
       ? directCommandClass(context.description.command, context.description)
