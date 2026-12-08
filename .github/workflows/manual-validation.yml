@@ -12,7 +12,7 @@
 # same ref cancels the previous manual run, including any unfinished work.
 name: Manual validation
 
-run-name: "Manual validation · ${{ github.ref_name }} · l5 · parallel=${{ inputs.max-parallel }} · nightly-research"
+run-name: "Manual validation · ${{ github.ref_name }} · l5 · parallel=${{ inputs.max-parallel }} · ${{ inputs['biomni-cases'] != '' && 'filtered' || 'full' }} · nightly-research"
 
 on:
   workflow_dispatch:
@@ -27,6 +27,10 @@ on:
         type: choice
         options: ['1', '2', '4']
         default: '4'
+      biomni-cases:
+        description: "Optional comma-separated Biomni case ids (e.g. da-11-1,da-3-5). When set, Real E2E runs only those Biomni cases (no basic / other research)."
+        type: string
+        default: ""
 
 concurrency:
   group: manual-validation-${{ github.ref }}
@@ -52,6 +56,7 @@ jobs:
     env:
       CI_PROFILE: l5
       CI_E2E_BACKEND: ${{ inputs.backend }}
+      CI_BIOMNI_CASE_FILTER: ${{ inputs.biomni-cases }}
       E2E_LLM_MODEL: ${{ vars.E2E_LLM_MODEL }}
       E2E_JUDGE_MODEL: ${{ vars.E2E_JUDGE_MODEL }}
     steps:

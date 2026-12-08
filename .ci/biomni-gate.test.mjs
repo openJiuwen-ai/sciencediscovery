@@ -12,6 +12,7 @@ import { prepareRealE2EResults } from './prepare-real-e2e-results.mjs';
 import { caseExecutionSummary } from './case-execution.mjs';
 import { profiles } from '../test/support/tagged/profiles.mjs';
 import { biomniCase, realShards } from '../test/support/tagged/execution.mjs';
+import { applyBiomniCaseFilter, buildRealMatrix, parseBiomniCaseFilter } from './real-matrix.mjs';
 import { PROVIDER_FAULT } from '../test/support/tagged/provider-fault.mjs';
 import { dataset, l5Tasks, manifestHash, evaluateSuite, projectMetrics, validateMetrics, renderSuite } from './biomni-gate.mjs';
 import { generationTokens, judgeTokens, teamWorkflowEvidence, toolMetrics, orphanedChildExecutions, settled, selectedProcesses, MEASUREMENT_VERSION } from '../test/benchmarks/biomnibench-da/metrics.mjs';
@@ -380,4 +381,57 @@ test('default release stays AMD64 and explicit ARM64 selects exactly 45 active B
     execution: { backend: 'jiuwenswarm', model: 'generator', judge: 'judge' } });
   assert.equal(arm.entries.length, 45);
   assert.ok(arm.entries.every(e => e.target.arch === 'arm64'));
+});
+
+test('CI_BIOMNI_CASE_FILTER keeps only named Biomni cases and skips the full L5 matrix gate', t => {
+  assert.equal(parseBiomniCaseFilter(''), null);
+  assert.equal(parseBiomniCaseFilter('  '), null);
+  assert.deepEqual(parseBiomniCaseFilter('da-11-1, da-3-5,da-11-1'), ['da-11-1', 'da-3-5']);
+  assert.throws(() => parseBiomniCaseFilter('not-a-case'), /INVALID_BIOMNI_CASE_FILTER/);
+
+  const ids = ['da-11-1', 'da-15-2', 'da-20-3', 'da-3-5', 'da-4-1', 'da-6-2'];
+  const missing = ids.filter(id => !l5Tasks.some(t => t.id === id));
+  assert.deepEqual(missing, [], 'fixture ids must remain in the active L5 set');
+
+  const filtered = applyBiomniCaseFilter(plan, ids);
+  assert.deepEqual(filtered.biomniCaseFilter, ids);
+  assert.deepEqual(filtered.entries.map(biomniCase), ids);
+  assert.equal(realShards(filtered).length, ids.length);
+  assert.ok(realShards(filtered).every(s => s.name.startsWith('research-')));
+  const matrix = buildRealMatrix(filtered);
+  assert.equal(matrix.include.length, ids.length);
+  assert.deepEqual(matrix.include.map(e => e.biomni_case), ids);
+  assert.ok(matrix.include.every(e => e.timeout === 360));
+
+  assert.throws(() => applyBiomniCaseFilter(plan, ['da-99-99']), /BIOMNI_CASE_FILTER_NOT_IN_PLAN/);
+
+  // Script path: filter rewrites the plan artifact and omits BIOMNI_L5_CASE_SET_REQUIRED.
+  const root = mkdtempSync(join(tmpdir(), 'biomni-filter-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const parentPath = join(root, 'plan.json');
+  writeFileSync(parentPath, JSON.stringify(subplan(plan, plan.entries)));
+  const githubOutput = join(root, 'matrix.txt');
+  execFileSync(process.execPath, [fileURLToPath(new URL('./real-matrix.mjs', import.meta.url)), parentPath], {
+    env: { ...process.env, GITHUB_OUTPUT: githubOutput, CI_BIOMNI_CASE_FILTER: ids.join(',') },
+  });
+  const rewritten = JSON.parse(readFileSync(parentPath, 'utf8'));
+  assert.deepEqual(rewritten.biomniCaseFilter, ids);
+  assert.equal(rewritten.entries.length, ids.length);
+  const scriptMatrix = JSON.parse(readFileSync(githubOutput, 'utf8').trim().slice('matrix='.length));
+  assert.equal(scriptMatrix.include.length, ids.length);
+  assert.deepEqual(scriptMatrix.include.map(e => e.biomni_case), ids);
+
+  const docs = documents().filter(d => ids.includes(d.case_id));
+  const report = evaluateSuite(rewritten, docs, { mode: 'temporary', baseline: null,
+    temporary_population: { reference_case_count: 50, active_case_count: 45 },
+    temporary_baseline: { mean_score: 67.7, sum_e2e_ms: 1, p95_peak_rss_gib: 1 },
+    thresholds: { score_drop: { warning: 3, block: 5 }, sum_e2e_ms: { warning: 0.3, block: 0.5 },
+      p95_peak_rss_gib: { warning: 0.2, block: 0.3, warning_min_gib: 1, block_min_gib: 2 } } });
+  assert.ok(!report.problems.includes('BIOMNI_L5_CASE_SET_REQUIRED'));
+  assert.equal(report.expected, ids.length);
+  assert.equal(report.measured, ids.length);
+  assert.ok(report.warnings.includes('FILTERED_BIOMNI_SUITE'));
+  assert.equal(report.scope, `filtered-${ids.length}`);
+  assert.equal(report.summary_complete, false);
+  assert.equal(report.non_regression_certified, false);
 });
