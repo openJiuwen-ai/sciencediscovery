@@ -1,6 +1,6 @@
 // Auto-update (B4-3, D4 §5 — inherits the Windows-side F11 conservative
 // policy, mac carrier differences live inside electron-updater itself):
-// check at startup (delayed past the cold start) + every 6h; PROMPT ONLY —
+// check after startup (10 min past the cold start) + every 6h; PROMPT ONLY —
 // the user confirms the download (cancellable); install goes through the
 // drain gate (running tasks finished, stack stopped); NEVER a silent
 // background upgrade. The update-source URL is frozen by the publish
@@ -15,7 +15,15 @@ import type { App } from "electron";
 
 /** Policy constants (F11: conservative). Pure. */
 export const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000; // every 6h
-export const UPDATE_FIRST_CHECK_DELAY_MS = 30_000; // past the cold start
+/** First check, delayed well past the cold start. The startup window is
+ *  already busy with the backend's first-boot provisioning (frozen-payload
+ *  verify, stack spawn, catalog refresh), and an update check competing for
+ *  bandwidth and sockets there is user-visible. 30s was too early: it landed
+ *  inside that window rather than after it. Ten minutes puts the check after
+ *  a first start has settled, and costs nothing in practice — a user who
+ *  opens the app and leaves it running still gets a prompt within one
+ *  session, and the 6h interval covers everyone else. */
+export const UPDATE_FIRST_CHECK_DELAY_MS = 10 * 60 * 1000; // 10 min, past the cold start
 /** How long the "update available" prompt stays valid before it auto-expires
  * (the user ignored it — the next periodic check re-prompts anyway). */
 export const UPDATE_PROMPT_TTL_MS = 60 * 60 * 1000; // 1h
@@ -451,8 +459,9 @@ export function setupAutoUpdate(opts: SetupOptions): void {
     if (checkTimer !== null) clearTimeoutImpl(checkTimer);
   });
 
-  // Startup check delayed past the cold start (bandwidth contention with
-  // the backend's first-boot provisioning would be user-visible).
+  // Startup check delayed well past the cold start (bandwidth contention with
+  // the backend's first-boot provisioning would be user-visible, and a probe
+  // landing inside that window measured no better than one landing after it).
   scheduleNext();
-  log(`auto-update armed (first check in ${Math.round(policy.firstDelayMs / 1000)}s, then every ${Math.round(policy.intervalMs / 3_600_000)}h; card-driven, nothing downloads or installs on its own)`);
+  log(`auto-update armed (first check in ${Math.round(policy.firstDelayMs / 60_000)}min, then every ${Math.round(policy.intervalMs / 3_600_000)}h; card-driven, nothing downloads or installs on its own)`);
 }

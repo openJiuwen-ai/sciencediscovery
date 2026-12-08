@@ -22,9 +22,9 @@ import {
 
 // --- policy constants ---------------------------------------------------------
 
-test("policy: 6h interval, 30s first delay, 1h prompt ttl", () => {
+test("policy: 6h interval, 10min first delay, 1h prompt ttl", () => {
   assert.equal(UPDATE_CHECK_INTERVAL_MS, 6 * 60 * 60 * 1000);
-  assert.equal(UPDATE_FIRST_CHECK_DELAY_MS, 30_000);
+  assert.equal(UPDATE_FIRST_CHECK_DELAY_MS, 10 * 60 * 1000);
   const p = updatePolicy();
   assert.equal(p.intervalMs, UPDATE_CHECK_INTERVAL_MS);
   assert.equal(p.firstDelayMs, UPDATE_FIRST_CHECK_DELAY_MS);
