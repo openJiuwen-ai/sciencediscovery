@@ -61,9 +61,12 @@ export function hyperbotConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Hyp
   const catalogVersion = env.SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION?.trim() || "1";
   const unlimitedModelTurns = env.SCIENCE_AGENT_HYPERBOT_UNLIMITED_MODEL_TURNS?.trim() || "0";
   if (!["0", "1"].includes(unlimitedModelTurns)) throw new Error("SCIENCE_AGENT_HYPERBOT_UNLIMITED_MODEL_TURNS must be 0 or 1");
-  if (!configuredUrl || !token || !modelRoute || (!model && !gatewayToken)) {
-    throw new Error("Hyperbot needs SCIENCE_AGENT_HYPERBOT_URL, TOKEN, MODEL_ROUTE and either MODEL or GATEWAY_TOKEN");
-  }
+  // Missing connection settings mean "selected but not configured" (Windows and
+  // Linux Hyperbot packages connect to an external headless service the user
+  // still has to point at). That must not stop the API from starting: the
+  // workbench, health and AGENT-READY stay reachable, and only creating a run
+  // fails (see configuredAgentExecutor). Malformed values below still throw.
+  if (!configuredUrl || !token || !modelRoute || (!model && !gatewayToken)) return undefined;
   const url = new URL(configuredUrl);
   const localHttp = url.protocol === "http:" && ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
   if ((!localHttp && url.protocol !== "https:") || url.username || url.password || url.search || url.hash) {

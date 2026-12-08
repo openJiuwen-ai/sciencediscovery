@@ -12,19 +12,25 @@ The adapter bridges runs to JiuwenSwarm and proxies remaining HTTP routes to the
 
 ## Use the Hyperbot backend
 
-### macOS ARM64 installer
+### Windows x64 and macOS ARM64 installers
 
-Install the Hyperbot DMG and open ScienceDiscovery from Applications. It starts the bundled Hyperbot headless service and Python Worker automatically. On first launch, it provisions a dedicated Bot and stores its binding under `hyperbot/` in the selected data directory. Later launches reuse that state. Quitting ScienceDiscovery stops the services it started. Configure your model in **System settings → Model registry**.
+Install the Windows Hyperbot installer or macOS Hyperbot DMG, then open ScienceDiscovery. It starts the bundled Hyperbot headless service and Python Worker automatically. On first launch, it provisions a dedicated Bot and stores its binding under `hyperbot/` in the selected data directory. Later launches reuse that state. Quitting ScienceDiscovery stops the services it started. Configure your model in **System settings → Model registry**.
 
-### Source, Linux, and Windows
+### Source and Linux
 
 These deployments connect to a separately installed Hyperbot headless service. ScienceDiscovery owns sessions, approvals, Runner, research workflows, and artifacts. Hyperbot runs the model and tool loop.
 
 ### 1. Install and provision Hyperbot
 
-Use a headless build that supports execution-scoped model routes, host-submitted tool catalogs, native web reading, and hosted context windows. You can build from [Hyperbot commit `bd3d667`](https://github.com/ThinkFlowLab/hyperbot/tree/bd3d667f5f29cac8ded27a73d50d336aba105217). The deployment must include `@hyperbot/web-search`. Follow the [headless installation guide](https://github.com/ThinkFlowLab/hyperbot/blob/bd3d667f5f29cac8ded27a73d50d336aba105217/docs/operations.md#installed-headless-server) to set up Node 24, Python 3.12, Worker dependencies, `HYPERBOT_HOME`, an administrator token, the database path, and the default model.
+Use a headless build that supports execution-scoped model routes, host-submitted tool catalogs, native web reading, hosted context windows, Bot memory, and Agent Core Skills. You can build from [Hyperbot commit `bd3d667`](https://github.com/ThinkFlowLab/hyperbot/tree/bd3d667f5f29cac8ded27a73d50d336aba105217). The deployment must include `@hyperbot/web-search` and `@hyperbot/skills` (ScienceDiscovery's macOS Hyperbot bundle adds the Skills package to the server deploy). Follow the [headless installation guide](https://github.com/ThinkFlowLab/hyperbot/blob/bd3d667f5f29cac8ded27a73d50d336aba105217/docs/operations.md#installed-headless-server) to set up Node 24, Python 3.12, Worker dependencies, `HYPERBOT_HOME`, an administrator token, the database path, and the default model.
 
-Start Hyperbot with `HYPERBOT_PROFILE=minimal` for initial provisioning. Follow the [trusted-host provisioning example](https://github.com/ThinkFlowLab/hyperbot/tree/bd3d667f5f29cac8ded27a73d50d336aba105217/examples/trusted-host) to create the application, service principal, and Bot. The example writes a `binding.json` containing `appId`, `userId`, and `botId`, plus a `token` file with the application credential. Enable `web_search` and `fetch_webpage` on that Bot for native web search and reading. Stop the provisioning instance and restart it against the same database with the settings below.
+Start Hyperbot with `HYPERBOT_PROFILE=minimal` for initial provisioning. Follow the [trusted-host provisioning example](https://github.com/ThinkFlowLab/hyperbot/tree/bd3d667f5f29cac8ded27a73d50d336aba105217/examples/trusted-host) to create the application, service principal, and Bot. The example writes a `binding.json` containing `appId`, `userId`, and `botId`, plus a `token` file with the application credential. Enable `web_search`, `fetch_webpage`, `propose_bot_memory`, and `revise_bot_memory` on that Bot (ScienceDiscovery's desktop provisioner does this and also turns on memory capture). `search_bot_memory` is a scoped Bot-memory tool and does not need a Bot tool grant. Stop the provisioning instance and restart it against the same database with ScienceDiscovery's `config/hyperbot/profile.json` (`base: personal` so private specialists stay available; schedules/webhooks/desktop/app-connections and handoff/steering stay off). That profile keeps `bot-memory` and `local-tools` on, contributes Skills through `@hyperbot/skills`, and enables Hyperbot native `spawn_agent` / `wait_agent` specialists.
+
+#### Hyperbot native memory and Skills vs product tools
+
+- **Memory.** Hyperbot Bot memory (`propose_bot_memory` / `revise_bot_memory` / `search_bot_memory`, automatic capture/recall) is the memory path on the Hyperbot backend. Writes that use the propose/revise tools still require Hyperbot owner approval; ScienceDiscovery does not yet surface that approval UI, so prefer `remember:` commands, capture, or pre-seeded notes when exercising memory in headless CI.
+- **Skills.** The profile contributes bundled ScienceDiscovery Skills as Hyperbot `skillSources` via `nativeSkillsPlugin`. Platform `skillCatalogPlugin` then exposes `read_skill` (and `search_skills` when the catalog is large) with on-demand loading. Oversized Skill bodies are split into `references/part-NN.md` resources. The Hyperbot host catalog **drops** ScienceDiscovery's `read_skill` / `read_skill_resource` so the names do not collide with the native tool (a duplicate would crash the run). Non-Hyperbot executors keep the product Skill tools unchanged.
+- **Specialists.** Upstream Hyperbot `#95` private specialists (`spawn_agent`, `fork_agent`, `list_agents`, `wait_agent`, `send_message`, `interrupt_agent`) require the `subagents` feature. The product profile uses `personal` (not `minimal`, which disables specialists) and leaves `subagents` enabled. ScienceDiscovery still owns research delegation through its `task` tool; the native specialist tools are available inside Hyperbot private runs for research/review style work.
 
 ### 2. Configure both services
 
@@ -73,9 +79,9 @@ SD_PACKAGE_BACKEND=hyperbot bash application/scripts/build-mac-from-scratch.sh
 SD_PACKAGE_BACKEND=hyperbot bash scripts/package-sd-windows.sh all
 ```
 
-The Hyperbot package defaults to the Hyperbot executor and excludes the JiuwenSwarm runtime, its Python adapter, and its patches. The macOS ARM64 build prepares the Hyperbot runtime and Worker dependencies at build time and ships them with the DMG. Regular packages continue to default to JiuwenSwarm.
+The Windows x64 installer and macOS ARM64 DMG ship Hyperbot Headless, Node.js, the Python Worker, and its dependencies. Use `SD_PACKAGE_BACKEND=jiuwenswarm` or the GitHub Actions input `package-backend: jiuwenswarm` to build a JiuwenSwarm installer.
 
-On Linux, use `./ScienceDiscovery-…-hyperbot-linux-aarch64 extract --to ./sd-payload` and point `HYPERBOT_PROFILE` to `app/config/hyperbot/profile.json` in the extracted payload. Serve the app with `./ScienceDiscovery-…-hyperbot-linux-aarch64 serve --env-file /path/to/sd-hyperbot.env`. The Windows installer puts the profile at `backend/config/hyperbot/profile.json` in the application resources directory. Start the separate Hyperbot service first, then run the installed application from the terminal with the SD environment variables. You can also copy the entire `config/hyperbot/` directory from the matching ScienceDiscovery checkout to the Hyperbot host.
+On Linux, use `./ScienceDiscovery-…-hyperbot-linux-aarch64 extract --to ./sd-payload` and point `HYPERBOT_PROFILE` to `app/config/hyperbot/profile.json` in the extracted payload. Serve the app with `./ScienceDiscovery-…-hyperbot-linux-aarch64 serve --env-file /path/to/sd-hyperbot.env`. You can also copy the entire `config/hyperbot/` directory from the matching ScienceDiscovery checkout to the Hyperbot host.
 
 ### Other configuration and tests
 

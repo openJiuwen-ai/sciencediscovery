@@ -12,19 +12,25 @@ adapter 把运行请求转给 JiuwenSwarm，其余 HTTP 路由代理到 API。Pr
 
 ## 使用 Hyperbot 后端
 
-### macOS ARM64 安装包
+### Windows x64 和 macOS ARM64 安装包
 
-安装 Hyperbot 版 DMG 后，从「应用程序」打开 ScienceDiscovery。应用会自动启动随包提供的 Hyperbot headless 和 Python Worker，首次启动会在所选数据目录的 `hyperbot/` 下创建专用 Bot 及绑定。之后启动会复用该数据。退出 ScienceDiscovery 会关闭本次启动的服务。模型在「系统设置 → 模型注册表」配置，正常使用无需设置 Hyperbot 环境变量。
+使用对应的安装包安装后，打开 ScienceDiscovery。应用会自动启动随包提供的 Hyperbot headless 和 Python Worker，首次启动会在所选数据目录的 `hyperbot/` 下创建专用 Bot 及绑定。之后启动会复用该数据。退出 ScienceDiscovery 会关闭本次启动的服务。模型在「系统设置 → 模型注册表」配置，正常使用无需设置 Hyperbot 环境变量。
 
-### 源码、Linux 和 Windows
+### 源码和 Linux
 
 这些方式连接独立部署的 Hyperbot headless 服务。ScienceDiscovery 提供会话、审批、Runner 和科研工作流，Hyperbot 负责模型和工具调用循环。
 
 ### 1. 安装并初始化 Hyperbot
 
-准备支持执行级模型网关、host-submitted tool catalog 和原生网页读取的 Hyperbot headless 构建。可从 [Hyperbot 提交 `bd3d667`](https://github.com/ThinkFlowLab/hyperbot/tree/bd3d667f5f29cac8ded27a73d50d336aba105217) 构建，部署中须包含 `@hyperbot/web-search`。按照 [headless 安装指南](https://github.com/ThinkFlowLab/hyperbot/blob/bd3d667f5f29cac8ded27a73d50d336aba105217/docs/operations.md#installed-headless-server) 配置 Node 24、Python 3.12、Worker 依赖、`HYPERBOT_HOME`、管理员令牌、数据库路径和默认模型。
+准备支持执行级模型网关、host-submitted tool catalog、原生网页读取、Bot 记忆与 Agent Core Skills 的 Hyperbot headless 构建。可从 [Hyperbot 提交 `bd3d667`](https://github.com/ThinkFlowLab/hyperbot/tree/bd3d667f5f29cac8ded27a73d50d336aba105217) 构建，部署中须包含 `@hyperbot/web-search` 与 `@hyperbot/skills`（ScienceDiscovery 的 macOS Hyperbot 打包会把 Skills 包打进 server deploy）。按照 [headless 安装指南](https://github.com/ThinkFlowLab/hyperbot/blob/bd3d667f5f29cac8ded27a73d50d336aba105217/docs/operations.md#installed-headless-server) 配置 Node 24、Python 3.12、Worker 依赖、`HYPERBOT_HOME`、管理员令牌、数据库路径和默认模型。
 
-首次启动使用 `HYPERBOT_PROFILE=minimal`。按照 [trusted-host provisioning 示例](https://github.com/ThinkFlowLab/hyperbot/tree/bd3d667f5f29cac8ded27a73d50d336aba105217/examples/trusted-host) 创建应用、服务主体及专用 Bot。示例会生成 `binding.json`（含 `appId`、`userId` 和 `botId`）以及应用令牌文件 `token`。需要原生搜索和网页读取时，将 `web_search` 和 `fetch_webpage` 加到这个 Bot 的工具列表。停止临时实例，再用同一数据库和下文配置启动。
+首次启动使用 `HYPERBOT_PROFILE=minimal`。按照 [trusted-host provisioning 示例](https://github.com/ThinkFlowLab/hyperbot/tree/bd3d667f5f29cac8ded27a73d50d336aba105217/examples/trusted-host) 创建应用、服务主体及专用 Bot。示例会生成 `binding.json`（含 `appId`、`userId` 和 `botId`）以及应用令牌文件 `token`。将 `web_search`、`fetch_webpage`、`propose_bot_memory` 与 `revise_bot_memory` 加到这个 Bot 的工具列表（ScienceDiscovery 桌面开通脚本会一并打开 memory capture）。`search_bot_memory` 是 scoped 工具，无需 Bot tool grant。停止临时实例，再用同一数据库和 ScienceDiscovery 的 `config/hyperbot/profile.json` 启动（`base: personal` 以保留私有 specialist；schedules/webhooks/desktop/app-connections 与 handoff/steering 关闭）。该 profile 保持 `bot-memory` 与 `local-tools`，通过 `@hyperbot/skills` 贡献 Skills，并启用 Hyperbot 原生 `spawn_agent` / `wait_agent` specialist。
+
+#### Hyperbot 原生记忆 / Skills 与产品工具
+
+- **记忆。** Hyperbot 后端以 Bot memory（`propose_bot_memory` / `revise_bot_memory` / `search_bot_memory`，以及自动抽取与召回）为准。propose/revise 仍需 Hyperbot owner 审批；ScienceDiscovery 尚未接好该审批 UI，无头/CI 更适合用 `remember:`、capture 或预置笔记验证记忆。
+- **Skills。** profile 通过 `nativeSkillsPlugin` 把捆绑 Skills 贡献为 Hyperbot `skillSources`；平台 `skillCatalogPlugin` 再按需暴露 `read_skill`（目录较大时还有 `search_skills`）。超大 Skill 会拆成 `references/part-NN.md`。Hyperbot 主机目录会**去掉**产品侧 `read_skill` / `read_skill_resource`，避免与原生工具重名导致运行期 Duplicate scoped tool。非 Hyperbot 执行器仍使用产品 Skill 工具。
+- **Specialists。** 上游 Hyperbot `#95` 私有 specialist（`spawn_agent` / `fork_agent` / `list_agents` / `wait_agent` / `send_message` / `interrupt_agent`）需要开启 `subagents`。产品 profile 使用 `personal`（不用会关掉 specialist 的 `minimal`），并继续关闭 schedules/webhooks/desktop/app-connections 与 handoff/steering。ScienceDiscovery 的研究委派仍走产品 `task`；Hyperbot 私有 run 内可使用原生 specialist。
 
 ### 2. 配置两个服务
 
@@ -73,9 +79,9 @@ SD_PACKAGE_BACKEND=hyperbot bash application/scripts/build-mac-from-scratch.sh
 SD_PACKAGE_BACKEND=hyperbot bash scripts/package-sd-windows.sh all
 ```
 
-Hyperbot 版使用 Hyperbot 执行器，移除了 JiuwenSwarm 的运行时、专用 Python adapter 和补丁。macOS ARM64 构建时会准备 Hyperbot 运行时和 Worker 依赖，随 DMG 一起分发。常规打包仍默认选 JiuwenSwarm。
+Hyperbot 版使用 Hyperbot 执行器。Windows x64 安装包和 macOS ARM64 DMG 均内置 Hyperbot Headless、Node.js、Python Worker 及其依赖。也可以通过 `SD_PACKAGE_BACKEND=jiuwenswarm` 或 GitHub Actions 的 `package-backend: jiuwenswarm` 构建 JiuwenSwarm 版。
 
-Linux 包可先用 `./ScienceDiscovery-…-hyperbot-linux-aarch64 extract --to ./sd-payload` 解包，再把 Hyperbot 的 `HYPERBOT_PROFILE` 指向解包目录下 `app/config/hyperbot/profile.json`，并用 `./ScienceDiscovery-…-hyperbot-linux-aarch64 serve --env-file /path/to/sd-hyperbot.env` 启动。Windows 安装包的 profile 位于应用资源目录下的 `backend/config/hyperbot/profile.json`。先启动独立 Hyperbot，再从带 SD 环境变量的终端运行应用。也可把兼容版本源码树中的 `config/hyperbot/` 整目录复制到 Hyperbot 主机。
+Linux 包可用 `./ScienceDiscovery-…-hyperbot-linux-aarch64 extract --to ./sd-payload` 解包，再把 `HYPERBOT_PROFILE` 指向 `app/config/hyperbot/profile.json`，并用 `./ScienceDiscovery-…-hyperbot-linux-aarch64 serve --env-file /path/to/sd-hyperbot.env` 启动 SD。也可把兼容版本源码树中的 `config/hyperbot/` 整目录复制到 Hyperbot 主机。
 
 ### 其他配置和测试
 

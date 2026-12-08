@@ -889,6 +889,30 @@ jobs:
           if-no-files-found: ${{ needs.policy.outputs.profile == 'package' && 'error' || 'warn' }}
           retention-days: 7
 
+      # Linux board metrics (honest subset): single-file binary size + extract
+      # install duration + unpack residue. NOT Electron desktop sessions —
+      # electron-builder has no linux target; do not invent first/warm/chat.
+      # Artifact name matches board ingest: perf-metrics-<platform>-<sha>.
+      - name: Linux binary perf metrics (size + extract + residue)
+        if: success()
+        env:
+          SD_PERF_MACHINE: linux-${{ matrix.sea_dir }}
+          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+        run: |
+          set -euo pipefail
+          BIN="$(ls -1 dist/binary-release/ScienceDiscovery-*-linux-${{ matrix.arch }} | head -1)"
+          test -x "$BIN"
+          node application/scripts/perf-linux-binary-metrics.mjs --binary "$BIN"
+
+      - name: Upload Linux perf-metrics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-metrics-linux-${{ matrix.sea_dir }}-${{ github.sha }}
+          path: perf-metrics/
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Stage Runner SEA for the Windows desktop package
         run: |
           mkdir -p "dist/windows-runner-sea/linux-${{ matrix.sea_dir }}"
@@ -1186,9 +1210,7 @@ jobs:
           UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}\.sciencediscovery-data\envs\sd-services
         run: uv run --frozen --no-sync pytest services/evolve/tests/test_evaluator_support.py -q
 
-      # Windows Hyperbot packages ship the Hyperbot profile for an external
-      # headless service (bundle-hyperbot.mjs is macOS-only). Skip JW setup when
-      # packaging Hyperbot so the installer does not pull the JW runtime.
+      # Only the explicit JiuwenSwarm installer needs its runtime staged.
       - name: Install the pinned JiuwenSwarm runtime
         if: ${{ (inputs['package-backend'] || 'hyperbot') == 'jiuwenswarm' }}
         run: node scripts/jiuwenswarm.mjs setup
@@ -1255,13 +1277,38 @@ jobs:
           node application/scripts/perf-size-gate.mjs $installer $manifest --json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Install duration gate (D5) — NSIS silent install, timed
+      - name: Install duration gate (D5) and verify the installed Hyperbot
         env:
+          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'hyperbot' }}
           SD_PERF_MACHINE: windows-latest-x64
           SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
         run: |
           $installer = (Get-ChildItem -Path 'application/release/ScienceDiscovery-*-win-x64-setup.exe' -File)[0].FullName
-          powershell -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-install-gate-win.ps1 -Installer $installer
+          $installDir = Join-Path $env:TEMP ("sd-install-gate." + [guid]::NewGuid().ToString("N").Substring(0, 8))
+          powershell -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-install-gate-win.ps1 -Installer $installer -InstallDir $installDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:SD_PACKAGE_BACKEND -eq 'hyperbot') {
+            node application/scripts/verify-packaged-hyperbot.mjs (Join-Path $installDir 'resources')
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      # D3 sessions (first + warm): Windows twin of the macOS SD_PERF_SMOKE
+      # path. Must run BEFORE D7 — the smoke resolves ScienceDiscovery.exe
+      # from the newest %TEMP%\sd-install-gate.* tree that D5 left, and D7
+      # uninstalls that tree. Script never ran in CI; continue-on-error so a
+      # smoke failure does not red the installer job. sessions.json is written
+      # by perf-gate.mjs when SD_PERF_JSON_DIR is set; upload is always().
+      - name: Perf smoke (D3 sessions) — first + warm, hang-only
+        continue-on-error: true
+        env:
+          SD_PERF_MACHINE: windows-latest-x64
+          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+          SD_SMOKE_LOG_OUT: ${{ github.workspace }}/perf-smoke-shell-win.log
+        shell: pwsh
+        run: |
+          # Job default is already pwsh 7; call the script under pwsh so we
+          # do not fall back to Windows PowerShell 5.1 (BOM / parse hazards).
+          pwsh -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-smoke-win.ps1 -GateArgs '--hang-only'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Uninstall residue check (D7) — processes, ports, footprint
@@ -1361,6 +1408,18 @@ jobs:
         with:
           name: perf-metrics-windows-x64-${{ github.sha }}
           path: perf-metrics/
+          if-no-files-found: warn
+          retention-days: 14
+
+      # P3-2 first-collection twin of the macOS perf-smoke-shell-log upload.
+      # Evidence trail for the (unverified) win smoke; board ingest uses the
+      # sessions.json inside perf-metrics above.
+      - name: Upload the Windows perf smoke log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-smoke-shell-log-win-${{ github.sha }}
+          path: perf-smoke-shell-win.log
           if-no-files-found: warn
           retention-days: 14
 

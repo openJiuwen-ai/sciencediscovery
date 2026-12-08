@@ -44,7 +44,11 @@ export async function prepareHyperbotTools(
       deferTool: isDeferredToolName,
       onProgress: (call, chunk) => emit({ type: "tool_execution_progress", toolCallId: call.id, toolName: call.name, chunk }),
     });
-    const catalog = registry.catalogSpecs();
+    // Hyperbot's agent-native-skills plugin already offers read_skill. Submitting
+    // SD's host read_skill / read_skill_resource under the same names makes
+    // ToolRegistry throw "Duplicate scoped tool" and would steal native calls.
+    const hostedSkillTools = new Set(["read_skill", "read_skill_resource"]);
+    const catalog = registry.catalogSpecs().filter((tool) => !hostedSkillTools.has(tool.name));
     // A tool the model was never offered must not run. Keeping it unpromoted lets
     // the registry answer with its standard discovery guidance instead.
     const deferredNames = new Set(catalog.filter((spec) => spec.discover).map((spec) => spec.name));
@@ -63,15 +67,21 @@ export async function prepareHyperbotTools(
       ], scope: options.sessionId, signal,
     });
     const names = new Set(catalog.map(({ name }) => name));
-    const { systemPrompt: workspacePrompt } = composeSystemPrompt({ ...options, runContract: undefined, disclosedToolNames: eagerNames },
-      names, names.has("read_skill") ? options.skills ?? [] : [], promptSections);
+    // Keep selected-skill progressive disclosure in the prompt even though the
+    // host catalog no longer exposes SD read_skill (Hyperbot native owns it).
+    const { systemPrompt: workspacePrompt } = composeSystemPrompt(
+      { ...options, runContract: undefined, disclosedToolNames: eagerNames },
+      names, options.skills ?? [], promptSections);
+    const skillPrompt = workspacePrompt
+      .replace(/\bread_skill\(skillId\)/g, "read_skill with name=<skill name>")
+      .replace(/\bread_skill_resource\b/g, "read_skill again with the same name and a resource path");
     const systemPrompt = [
-      nativePageReader ? workspacePrompt.replace(/\bweb_fetch\b/g, "fetch_webpage") : workspacePrompt,
+      nativePageReader ? skillPrompt.replace(/\bweb_fetch\b/g, "fetch_webpage") : skillPrompt,
       "When the request requires file access, code execution, or checking a live source, use the matching tool before reporting the result. If it is absent from the current tool list, use Hyperbot's tool_search with a short English action and object, or select:tool_name for an exact name. Retry an empty or irrelevant search with a narrower query. Call the matching tool by its original name.",
       nativeSearch && "Use Hyperbot's web_search for public web searches. A routine lookup belongs in the main conversation. Delegate only when the request actually needs independent research or parallel work. If results could refer to different people or entities, summarize the ambiguity or ask for a distinguishing detail.",
       nativePageReader && "Use fetch_webpage for public page text. When a page is unavailable, try another public source or report the gap.",
-      names.has("read_skill") && "Use read_skill(skillId) to load a selected ScienceDiscovery skill's frozen instructions.",
-      names.has("read_skill_resource") && "Use read_skill_resource for files referenced by the skill.",
+      "Use Hyperbot's read_skill with the skill `name` to load staged Skill instructions. When the Skill lists attached resources, call read_skill again with the same name and that `path`. Do not call a host read_skill or read_skill_resource tool.",
+      "Bot memory is Hyperbot-native: search_bot_memory recalls saved notes across conversations; propose_bot_memory / revise_bot_memory write private notes that require owner approval. Automatic memory capture may also record durable preferences after a run.",
       "Use read_tool_result only when a response explicitly supplies a result_id and a non-null next_offset. Copy the result_id and pass next_offset as offset.",
       "Keep later turns cache-friendly: prefer paged reads (offset/limit, read_tool_result, execution_logs cursor) over dumping whole files or full stdout into chat; write large working data to workspace files and return paths/summaries; do not re-read the same artifact or report for verification when a short excerpt or checksum already confirms it.",
       names.has("task")
@@ -83,9 +93,10 @@ export async function prepareHyperbotTools(
     const transcript: AgentHistoryMessage[] = [];
     return {
       catalog: submitted, transcript, systemPrompt,
-      /** The registry's deferred catalog, for the run's model-input measurements. */
-      deferredNames: () => registry.deferredNames(),
-      skillCount: names.has("read_skill") ? options.skills?.length ?? 0 : 0,
+      /** The submitted deferred catalog, for the run's model-input measurements.
+       *  Native skill tools are left out: Hyperbot owns them, not this catalog. */
+      deferredNames: () => new Set([...registry.deferredNames()].filter((name) => !hostedSkillTools.has(name))),
+      skillCount: options.skills?.length ?? 0,
       async execute(call: { callId: string; modelToolCallId: string; name: string; parameters: Record<string, unknown> }) {
         signal.throwIfAborted();
         if (!names.has(call.name)) throw new Error("Hyperbot requested a tool outside the execution catalog");

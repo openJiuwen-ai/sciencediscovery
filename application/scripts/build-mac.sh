@@ -150,7 +150,7 @@ fi
 echo "3a. darwin path markers OK (bin/python3, lib/, no python.exe/.dll)"
 
 VENVS=("$OUT_DIR/envs-template/sd-services")
-if [ "${SD_PACKAGE_BACKEND:-jiuwenswarm}" = "jiuwenswarm" ]; then
+if [ "${SD_PACKAGE_BACKEND:-hyperbot}" = "jiuwenswarm" ]; then
   # 3b. patch manifest: the jw tree carries the patch-state json assemble's
   # required-files gate just verified; restate it here for the log.
   [ -f "$OUT_DIR/backend/jw/.sciencediscovery-patches.json" ] \
@@ -174,7 +174,7 @@ for venv in "${VENVS[@]}"; do
 done
 echo "3c. venv python symlinks OK (relative bundled hops)"
 
-if [ "${SD_PACKAGE_BACKEND:-jiuwenswarm}" = "jiuwenswarm" ]; then
+if [ "${SD_PACKAGE_BACKEND:-hyperbot}" = "jiuwenswarm" ]; then
   # --- 4. swarm-patches verify (f25 lesson: apply/verify double exit 0) --------
   step "4. swarm-patches verify (payload patch chain)"
   # Direct swarm-patches.py invocation (same as scripts/jiuwenswarm.mjs does):

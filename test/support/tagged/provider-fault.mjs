@@ -186,7 +186,7 @@ const namesProvider = text => GATEWAY_CONTEXT.test(text)
  * no HTTP status to read: the gateway said `200`, streamed for a while and then
  * the connection died. The words are the only evidence, so they must be exact.
  */
-const TRANSPORT_BREAK = /\bread\s+econnreset\b|\beconnreset\b|\bother side closed\b|\bsocket hang up\b|\bund_err_socket\b/i;
+const TRANSPORT_BREAK = /\bread\s+econnreset\b|\beconnreset\b|\bother side closed\b|\bsocket hang up\b|\bund_err_socket\b|\bnghttp2_\w+\b|\berr_http2_\w+\b|\bstream closed with error code\b/i;
 
 /**
  * The product's delivery verdict, which outranks the gateway.

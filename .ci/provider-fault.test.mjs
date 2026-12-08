@@ -119,6 +119,16 @@ test('an assertion beside a gateway outage does not hide the outage', () => {
   assert.equal(detectProviderFaultFromErrors([]), null);
 });
 
+
+test('an NGHTTP2 mid-stream reset classifies as provider-transport', () => {
+  // Same class as ECONNRESET: provider answered 200, streamed, then the HTTP/2
+  // session died (Release CI research-33/34: NGHTTP2_INTERNAL_ERROR).
+  const nghttp2 = '[181001] model call failed, reason: openAI API async stream error: '
+    + 'Stream closed with error code NGHTTP2_INTERNAL_ERROR';
+  assert.deepEqual(detectProviderFault(nghttp2), { code: 'provider-transport', status: null });
+  assert.deepEqual(detectProviderFaultFromErrors([nghttp2]), { code: 'provider-transport', status: null });
+});
+
 test('a stream that broke after a 200 classifies at case level too', () => {
   // The product's report wraps the transport break in `delivery_status=failed`,
   // and Nightly recorded exactly that on DRB-58. The wrapper restates a run that

@@ -93,7 +93,7 @@ test("deferred tool descriptions carry their rules within Hyperbot's description
   assert.equal(describeWithRules("d", []), "d");
 });
 
-test("Hyperbot reads the mounted skill revision and its referenced document through the execution catalog", async () => {
+test("Hyperbot host catalog drops SD read_skill so native Skills own the name", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-skill-read-"));
   const content = "A label field is UTF-8. ".repeat(450) + "End of format.";
   const resource = { path: "format.md", kind: "reference" as const, size: Buffer.byteLength(content), hash: "b".repeat(64) };
@@ -114,14 +114,17 @@ test("Hyperbot reads the mounted skill revision and its referenced document thro
     }, new AbortController().signal, () => {});
     try {
       assert.ok(!tools.catalog.some(tool => tool.name === "task"));
+      assert.equal(tools.catalog.some(tool => tool.name === "read_skill"), false);
+      assert.equal(tools.catalog.some(tool => tool.name === "read_skill_resource"), false);
       assert.doesNotMatch(tools.systemPrompt, /load each .* before starting/i);
       assert.ok(!tools.systemPrompt.includes(instructions));
-      const read = await tools.execute({ callId: "read1", modelToolCallId: "read1", name: "read_skill", parameters: { skillId: "labels" } });
-      assert.equal(read.ok, true);
-      assert.ok(read.content.includes(instructions));
-      const file = await tools.execute({ callId: "read2", modelToolCallId: "read2", name: "read_skill_resource", parameters: { skillId: "labels", path: resource.path } });
-      assert.equal(file.ok, true);
-      assert.equal(file.content, content);
+      assert.match(tools.systemPrompt, /Use Hyperbot's read_skill with the skill `name`/);
+      assert.match(tools.systemPrompt, /search_bot_memory/);
+      assert.match(tools.systemPrompt, /propose_bot_memory/);
+      await assert.rejects(
+        () => tools.execute({ callId: "read1", modelToolCallId: "read1", name: "read_skill", parameters: { skillId: "labels" } }),
+        /outside the execution catalog/,
+      );
     } finally {
       await tools.dispose();
     }
@@ -133,28 +136,25 @@ test("Hyperbot reads the mounted skill revision and its referenced document thro
 test("Hyperbot runs a deferred tool only after a model request offered it", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-model-visible-"));
   const visible = new Set<string>();
-  const unused = async () => { throw new Error("this test only reads a skill"); };
+  const unused = async () => { throw new Error("this test only assembles tools"); };
   try {
     const tools = await prepareHyperbotTools({
       config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
       enabledConnectorIds: [], sessionId: "visible", workspaceRoot: dataDir,
       executeShell: unused, executePython: unused,
-      skills: [{
-        id: "labels", version: "1", revision: 1, description: "Convert labels", content: "Use the label format.",
-        hash: "a".repeat(64), resources: [], readResource: () => { throw new Error("no resources"); },
-      }],
     }, new AbortController().signal, () => {}, undefined, undefined, (name) => visible.has(name));
     try {
-      assert.ok(tools.catalog.some(tool => tool.name === "read_skill" && tool.discover === true));
+      assert.ok(tools.catalog.some(tool => tool.name === "read_tool_output" && tool.discover === true));
       assert.ok(tools.catalog.some(tool => tool.name === "list_files" && tool.discover === undefined));
       const eager = await tools.execute({ callId: "e1", modelToolCallId: "e1", name: "list_files", parameters: {} });
       assert.equal(eager.ok, true);
-      const blocked = await tools.execute({ callId: "b1", modelToolCallId: "b1", name: "read_skill", parameters: { skillId: "labels" } });
+      const blocked = await tools.execute({ callId: "b1", modelToolCallId: "b1", name: "read_tool_output", parameters: { ref: "unknown" } });
       assert.equal(blocked.ok, false);
       assert.match(blocked.content, /tool_search/);
-      visible.add("read_skill");
-      const allowed = await tools.execute({ callId: "a1", modelToolCallId: "a1", name: "read_skill", parameters: { skillId: "labels" } });
-      assert.equal(allowed.ok, true);
+      visible.add("read_tool_output");
+      const allowed = await tools.execute({ callId: "a1", modelToolCallId: "a1", name: "read_tool_output", parameters: { ref: "unknown" } });
+      // The gate is open: an unknown ref fails as a tool result, not as a deferred tool.
+      assert.doesNotMatch(allowed.content, /deferred and has not been promoted/);
     } finally {
       await tools.dispose();
     }
@@ -567,7 +567,11 @@ test("Hyperbot is opt-in and protects the application token from cleartext non-l
   assert.equal(configuredAgentExecutor({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_ADAPTER_URL: "http://127.0.0.1" }).name, "jiuwenswarm");
   assert.throws(() => configuredAgentExecutor({ SCIENCE_AGENT_EXECUTOR: "hyperbot-typo" }), /SCIENCE_AGENT_EXECUTOR/);
   assert.equal(hyperbotConfigFromEnv({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" }), undefined);
-  assert.throws(() => hyperbotConfigFromEnv({ SCIENCE_AGENT_EXECUTOR: "hyperbot" }), /Hyperbot needs/);
+  // Selected but unconfigured: no connection settings is not a startup error.
+  assert.equal(hyperbotConfigFromEnv({ SCIENCE_AGENT_EXECUTOR: "hyperbot" }), undefined);
+  const unconfigured = configuredAgentExecutor({ SCIENCE_AGENT_EXECUTOR: "hyperbot" });
+  assert.equal(unconfigured.name, "hyperbot");
+  assert.throws(() => unconfigured.factory({} as never), /Hyperbot needs/);
   assert.throws(() => hyperbotConfigFromEnv({
     SCIENCE_AGENT_EXECUTOR: "hyperbot", SCIENCE_AGENT_HYPERBOT_URL: "http://host.example",
     SCIENCE_AGENT_HYPERBOT_TOKEN: token, SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE: "science-text", SCIENCE_AGENT_HYPERBOT_MODEL: "fixture",

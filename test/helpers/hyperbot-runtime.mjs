@@ -22,17 +22,25 @@ export async function prepareHyperbotRuntime(root, { tools = false, webSearch = 
   const bindingFile = resolve(root, "binding.json");
   const profilePath = resolve(root, "profile.json");
   if (webSearch) {
-    await writeFile(profilePath, JSON.stringify({ base: "minimal", extensions: [resolve("config/hyperbot/extension.mjs")],
-      disableFeatures: ["bot-handoff", "run-steering"] }));
+    await writeFile(profilePath, JSON.stringify({
+      base: "personal",
+      extensions: [resolve("config/hyperbot/extension.mjs")],
+      disableFeatures: ["bot-handoff", "run-steering", "schedules", "webhooks", "app-connections", "desktop-cua"],
+    }));
   }
   const store = new Store(database);
   let token, botId;
   try {
     const app = store.access.createApplication("ScienceDiscovery journey", ["bots", "host-executions"]);
     const user = store.access.createServicePrincipal("ScienceDiscovery journey", store.access.admin().userId);
+    const enabledTools = [
+      "propose_bot_memory", "revise_bot_memory",
+      ...(process.env.SCIENCE_E2E_HYPERBOT_WEB_SEARCH === "1" ? ["web_search", "fetch_webpage"] : []),
+    ];
     const bot = store.createBot("ScienceDiscovery executor", "Answer using the supplied conversation and request.", user.id,
-      null, process.env.SCIENCE_E2E_HYPERBOT_WEB_SEARCH === "1" ? ["web_search", "fetch_webpage"] : []);
+      null, enabledTools);
     botId = bot.id;
+    store.setMemoryCapture(bot.id, true);
     if (webSearch) store.addMemory(bot.id,
       "For an owned research result, follow the saved Hyperbot native memory preference OWNED_HYPERBOT_MEMORY.");
     token = store.access.issueCredential(app.id, user.id).token;

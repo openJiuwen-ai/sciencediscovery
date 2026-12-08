@@ -106,7 +106,7 @@ function usage(stream = process.stdout) {
   --jiuwenswarm         run agent turns on JiuwenSwarm (default); needs
                         \`node scripts/jiuwenswarm.mjs setup\` once
   --no-jiuwenswarm      run agent turns on the native loop
-  --hyperbot            use Hyperbot (embedded in the macOS Hyperbot package)
+  --hyperbot            use Hyperbot (embedded in Windows and macOS Hyperbot packages)
 
 Environment mirrors start-stack.sh, notably:
   SCIENCE_DISCOVERY_DATA_DIR / SCIENCE_AGENT_EXECUTOR / SCIENCE_AGENT_PORT /
@@ -633,7 +633,7 @@ const runnerUrl = process.env.SCIENCE_AGENT_RUNNER_URL ?? `http://${runnerHost}:
 
 try {
   let hyperbot;
-  if (packaged && isMac && backend === "hyperbot") {
+  if (packaged && backend === "hyperbot" && (isMac || (isWindows && !process.env.SCIENCE_AGENT_HYPERBOT_URL))) {
     say("Starting the bundled Hyperbot service...");
     const { startBundledHyperbot } = await import("./lib/hyperbot-desktop.mjs");
     hyperbot = await startBundledHyperbot({

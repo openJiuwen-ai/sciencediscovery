@@ -12,7 +12,7 @@ const exec = promisify(execFile);
 const HYPERBOT_READY_PREFIX = "Hyperbot API listening at ";
 
 export async function startBundledHyperbot({ home, repositoryRoot, directory, python, publicPort }) {
-  const node = join(home, "bin", "node");
+  const node = join(home, "bin", process.platform === "win32" ? "node.exe" : "node");
   const provision = fileURLToPath(new URL("./hyperbot-identity.mjs", import.meta.url));
   const { stdout } = await exec(node, [provision, home, directory], { timeout: 15_000, windowsHide: true });
   const { botId, token, gatewayToken, bindingFile, database } = JSON.parse(stdout);
@@ -38,7 +38,7 @@ export async function startBundledHyperbot({ home, repositoryRoot, directory, py
       HYPERBOT_WORKER_TOKEN: undefined,
       HYPERBOT_PORT: "0",
       HYPERBOT_WORKER_PORT: "0",
-      PYTHONPATH: join(home, "worker", "site-packages"),
+      PYTHONPATH: join(home, "worker", process.platform === "win32" ? "lib" : "site-packages"),
       PYTHONNOUSERSITE: "1",
       PYTHONDONTWRITEBYTECODE: "1",
       SCIENCE_HYPERBOT_BINDING_FILE: bindingFile,
@@ -56,10 +56,12 @@ export async function startBundledHyperbot({ home, repositoryRoot, directory, py
   });
   child.stdout.pipe(process.stdout, { end: false });
   const lines = createInterface({ input: child.stdout });
-  const deadline = AbortSignal.timeout(90_000);
+  // Windows Defender can delay the first import of the installed Worker.
+  const startupSeconds = process.platform === "win32" ? 150 : 90;
+  const deadline = AbortSignal.timeout(startupSeconds * 1_000);
   let timeout;
   const listening = new Promise((resolve, reject) => {
-    timeout = () => reject(new Error("Bundled Hyperbot did not become ready in 90 seconds"));
+    timeout = () => reject(new Error(`Bundled Hyperbot did not become ready in ${startupSeconds} seconds`));
     deadline.addEventListener("abort", timeout, { once: true });
     lines.on("line", (line) => {
       if (!line.startsWith(HYPERBOT_READY_PREFIX)) return;

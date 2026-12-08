@@ -234,13 +234,19 @@ export function classifyModelWireError(error: unknown): ModelWireErrorClass {
   }
   const code = details.map(detail => detail.code ?? "").join(" ");
   if (/TIMEOUT|TIMEDOUT/i.test(code)) return "timeout";
-  if (/(?:^|\s)UND_ERR_/.test(code) || /(?:^|\s)(?:ECONN|EHOST|ENET|EAI_|EPIPE)/.test(code)) return "network";
+  // Mid-stream HTTP/2 resets from Node/undici (Release CI research-33/34:
+  // `Stream closed with error code NGHTTP2_INTERNAL_ERROR` / `ERR_HTTP2_*`)
+  // are the same class as UND_ERR_SOCKET / ECONNRESET: retryable transport.
+  if (/(?:^|\s)UND_ERR_/.test(code)
+    || /(?:^|\s)ERR_HTTP2_/.test(code)
+    || /(?:^|\s)NGHTTP2_/.test(code)
+    || /(?:^|\s)(?:ECONN|EHOST|ENET|EAI_|EPIPE)/.test(code)) return "network";
   const name = details.map(detail => detail.name ?? "").join(" ");
   const message = details.map(detail => detail.message).join(" ");
   if (name === "AbortError" || name === "TimeoutError" || /\baborted\b/i.test(message)) return "aborted";
   if (/timed? ?out/i.test(message)) return "timeout";
   if (/malformed|unparseable|JSON/i.test(message)) return "parse";
-  if (/model endpoint is unavailable|fetch failed|socket|connection|terminated/i.test(message)) return "network";
+  if (/model endpoint is unavailable|fetch failed|socket|connection|terminated|NGHTTP2_|ERR_HTTP2_|Stream closed with error code/i.test(message)) return "network";
   if (/model stream|model returned|chat completion|completion omitted|changed an already streamed/i.test(message)) return "invalid_response";
   return "unknown";
 }
