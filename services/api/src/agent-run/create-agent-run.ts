@@ -63,6 +63,17 @@ export function configuredAgentExecutor(env: NodeJS.ProcessEnv = process.env) {
   }
   const hyperbot = hyperbotConfigFromEnv(env);
   if (hyperbot) return { name: "hyperbot" as const, factory: createHyperbotAgentFactory(hyperbot) };
+  if (selected === "hyperbot") {
+    // Hyperbot selected without connection settings: keep reporting hyperbot
+    // (never fall through to JiuwenSwarm/native) and fail only when a run is
+    // created, with the configuration error the operator can act on.
+    return {
+      name: "hyperbot" as const,
+      factory: (): NativeAgentHandle => {
+        throw new Error("Hyperbot needs SCIENCE_AGENT_HYPERBOT_URL, TOKEN, MODEL_ROUTE and either MODEL or GATEWAY_TOKEN");
+      },
+    };
+  }
   const jiuwenswarm = jiuwenSwarmConfigFromEnv(env);
   return jiuwenswarm
     ? { name: "jiuwenswarm" as const, factory: createJiuwenSwarmAgentFactory(jiuwenswarm) }
