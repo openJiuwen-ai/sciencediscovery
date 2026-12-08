@@ -67,6 +67,12 @@ function Harness(props: AutoContinueInput) {
   // to the test.
   return createElement("span", {
     "data-notice": notice?.reason ?? "",
+    "data-notice-step": notice?.reason === "confirm" && notice.step !== undefined
+      ? String(notice.step)
+      : "",
+    "data-notice-total": notice?.reason === "confirm" && notice.total !== undefined
+      ? String(notice.total)
+      : "",
     "data-refused": refusedStep === undefined ? "" : String(refusedStep),
   });
 }
@@ -681,5 +687,248 @@ test("a stop written before the transcript names the design is not lost", async 
   // Another design in the same Session is a clean slate.
   await mount(renderer!, props(false, emptyRunStream(), undefined, "design-2"));
   assert.equal(notice(renderer!), undefined);
+  renderer!.unmount();
+});
+
+/** A checkpoint the model wrote as prose: a numbered heading and an explicit
+ *  ask, with no fence anywhere — the shape of Issue #1610. */
+const PROSE_CHECKPOINT = [
+  "现在把检查点 2 完整摆出来。",
+  "",
+  "**检查点 2/3 — 评估器已跑通，起始分数 0.480**",
+  "",
+  "请确认检查点 2，确认后进入检查点 3。",
+].join("\n");
+
+test("a paused design that ends on a prose checkpoint gets a hint and sends nothing", async () => {
+  // A design started with pauses is waiting for a person by construction, so
+  // the client must not send: `autoResume` would skip the pauses that were
+  // asked for. What it can do is say the card is missing and name the exact
+  // sentence that continues it.
+  const sent: string[] = [];
+  const send = (text: string) => sent.push(text);
+  const props = (running: boolean, run = emptyRunStream(), searchStarted = false) => ({
+    checkpointMode: "confirm" as const, design: "design-1", running, run, searchStarted, send, sessionId: "s",
+  });
+  let renderer: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    renderer = create(createElement(Harness, props(false)));
+  });
+
+  await mount(renderer!, props(true));
+  await mount(renderer!, props(false, stalled(PROSE_CHECKPOINT)));
+  assert.equal(sent.length, 0);
+  assert.equal(notice(renderer!), "confirm");
+  assert.equal(state(renderer!)["data-notice-step"], "2");
+  // Four steps, three of them questions: the confirm sentence prints and sends
+  // 2/3, exactly what the prose said.
+  assert.equal(state(renderer!)["data-notice-total"], "4");
+  renderer!.unmount();
+});
+
+test("a later pause turn without checkpoint markers takes the confirm hint away", async () => {
+  // Once the design moves on, a block that still offered to confirm step 2
+  // would send an answer for a checkpoint that is already answered.
+  const sent: string[] = [];
+  const send = (text: string) => sent.push(text);
+  const props = (running: boolean, run = emptyRunStream()) => ({
+    checkpointMode: "confirm" as const, design: "design-1", running, run, searchStarted: false, send, sessionId: "s",
+  });
+  let renderer: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    renderer = create(createElement(Harness, props(false)));
+  });
+
+  await mount(renderer!, props(true));
+  await mount(renderer!, props(false, stalled(PROSE_CHECKPOINT)));
+  assert.equal(notice(renderer!), "confirm");
+
+  await mount(renderer!, props(true));
+  await mount(renderer!, props(false, stalled("好，设定都记下了。")));
+  assert.equal(notice(renderer!), undefined);
+  assert.equal(sent.length, 0);
+  renderer!.unmount();
+});
+
+test("a confirm hint is not drawn once the design owns a search", async () => {
+  // The hint describes a design still waiting at a checkpoint. A turn that ran
+  // after the design's own search exists is not that, and a block claiming a
+  // missing card would be wrong.
+  const sent: string[] = [];
+  const send = (text: string) => sent.push(text);
+  const props = (running: boolean, run = emptyRunStream(), searchStarted = false) => ({
+    checkpointMode: "confirm" as const, design: "design-1", running, run, searchStarted, send, sessionId: "s",
+  });
+  let renderer: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    renderer = create(createElement(Harness, props(false)));
+  });
+
+  await mount(renderer!, props(true));
+  await mount(renderer!, props(false, stalled(PROSE_CHECKPOINT), true));
+  assert.equal(sent.length, 0);
+  assert.equal(notice(renderer!), undefined);
+
+  // The counter can arrive before the run list is re-read; it is enough.
+  await mount(renderer!, props(true));
+  await mount(renderer!, props(false, { ...stalled(PROSE_CHECKPOINT), evolveRunsCreated: 1 }));
+  assert.equal(notice(renderer!), undefined);
+  renderer!.unmount();
+});
+
+test("one incidental checkpoint marker in a paused answer is not a hint", async () => {
+  // A bare 「检查点 2/3」 can appear in a summary of work already done. The
+  // block's button sends a confirmation, so one marker is not enough to earn
+  // one.
+  const send = () => {};
+  const props = (running: boolean, run = emptyRunStream()) => ({
+    checkpointMode: "confirm" as const, design: "design-1", running, run, searchStarted: false, send, sessionId: "s",
+  });
+  let renderer: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    renderer = create(createElement(Harness, props(false)));
+  });
+
+  await mount(renderer!, props(true));
+  await mount(renderer!, props(false, stalled("检查点 2/3 的度量已经跑通，接下来继续写。")));
+  assert.equal(notice(renderer!), undefined);
+  renderer!.unmount();
+});
+
+test("an already-answered prose answer never sends a numbered confirmation", async () => {
+  // The hint's button sends a confirmation into the conversation. A turn that
+  // reports the checkpoint as already answered must not send a numbered
+  // sentence for it; if the prose still has a title and a reply instruction the
+  // hint is generic and names no step at all.
+  const sent: string[] = [];
+  const send = (text: string) => sent.push(text);
+  const props = (running: boolean, run = emptyRunStream()) => ({
+    checkpointMode: "confirm" as const, design: "design-1", running, run, searchStarted: false, send, sessionId: "s",
+  });
+  let renderer: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    renderer = create(createElement(Harness, props(false)));
+  });
+
+  // No title line, or a title line with no reply instruction: no hint at all.
+  for (const answer of [
+    "已确认检查点 2/3，收到。接下来开始检查点 3 的规模估算。",
+    "上一轮你回复「确认/开始」后，检查点 2/3 已经记下。",
+    "检查点 1/3 已确认，回复「确认/开始」继续下一步。",
+    "已收到你对检查点 1/3 的确认，回复「确认/开始」继续检查点 2。",
+    "检查点 1/3 已收到。回复「确认/开始」继续检查点 2。",
+    "检查点 1/3 已通过。回复「确认/开始」继续检查点 2。",
+    "Checkpoint 1/3 is confirmed; reply confirm/start to go on.",
+    "Checkpoint 1/3 received; reply confirm/start to go on to checkpoint 2.",
+    "Your confirmation for checkpoint 1/3 was received; reply confirm/start to go on.",
+  ]) {
+    await mount(renderer!, props(true));
+    await mount(renderer!, props(false, stalled(answer)));
+    assert.equal(notice(renderer!), undefined, answer);
+  }
+
+  // A title line plus a reply instruction is not enough when the answer says
+  // the step is over, or when the reply is followed by a completion: those are
+  // reports, not a checkpoint waiting on the reader.
+  for (const answer of [
+    "**检查点 1/3 — 度量**\n\n已收到你对检查点 1/3 的确认，回复「确认/开始」继续检查点 2。",
+    "**检查点 1/3 — 度量**\n\n你上一轮回复「确认/开始」后，评分卡已经完成。",
+    "**检查点 1/3 — 度量**\n\n回复「确认/开始」后，评分卡完成了。",
+    "**检查点 1/3 — 用户已确认**\n\n回复「确认/开始」继续检查点 2。",
+    "**检查点 1/3 — 用户已同意**\n\n回复「确认/开始」继续检查点 2。",
+    "**检查点 1/3 — 用户点了确定**\n\n回复「确认/开始」继续检查点 2。",
+    "**Checkpoint 1/3 — user confirmed**\n\nReply confirm/start to go on.",
+    "**Checkpoint 1/3 — finished**\n\nReply confirm/start to go on.",
+    "**检查点 1/3 — 度量**\n\n用户同意了检查点 1。回复「确认/开始」继续。",
+    "**检查点 1/3 — 度量**\n\n检查点 1 获得用户同意。回复「确认/开始」继续。",
+    "**检查点 1/3 — 度量**\n\n这一步已确认。回复「确认/开始」继续。",
+    "**检查点 1/3 — 度量**\n\n回复「确认/开始」。之后，评分卡完成了。",
+    "**Checkpoint 1/3 — metrics**\n\nCheckpoint 1 got user approval. Reply confirm/start to go on.",
+    "**Checkpoint 1/3 — metrics**\n\nThe user approved this step. Reply confirm/start to go on.",
+    "用户已同意检查点 1，回复「确认/开始」继续下一步。",
+  ]) {
+    await mount(renderer!, props(true));
+    await mount(renderer!, props(false, stalled(answer)));
+    assert.equal(notice(renderer!), undefined, answer);
+  }
+  assert.equal(sent.length, 0);
+  renderer!.unmount();
+});
+
+test("a numbered ask split from its heading by a blank line keeps its step", async () => {
+  // A prose checkpoint can be split by blank lines; the ask still names step 2.
+  const sent: string[] = [];
+  const send = (text: string) => sent.push(text);
+  const answer = [
+    "**检查点 2/3 — 评估器已跑通，起始分数 0.480**",
+    "",
+    "请确认检查点 2。",
+    "",
+    "确认后进入检查点 3：分片数量/规模。",
+  ].join("\n");
+  const props = (running: boolean, run = emptyRunStream()) => ({
+    checkpointMode: "confirm" as const, design: "design-1", running, run, searchStarted: false, send, sessionId: "s",
+  });
+  let renderer: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    renderer = create(createElement(Harness, props(false)));
+  });
+  await mount(renderer!, props(true));
+  await mount(renderer!, props(false, stalled(answer)));
+  assert.equal(notice(renderer!), "confirm");
+  assert.equal(state(renderer!)["data-notice-step"], "2");
+  assert.equal(state(renderer!)["data-notice-total"], "4");
+  assert.equal(sent.length, 0);
+  renderer!.unmount();
+});
+
+test("a generic prose checkpoint gets a step-free confirm notice", async () => {
+  // cp3's shape: a title line and a reply instruction, no ask in the closing
+  // paragraph. The hint appears, sends nothing by itself, and carries no step.
+  const sent: string[] = [];
+  const send = (text: string) => sent.push(text);
+  const answer = [
+    "这是花钱前的最后一道关。",
+    "",
+    "**检查点 3/3 — 预算**",
+    "",
+    "确认后我就调用 create_evolve_run 启动；回复「确认/开始」即按 6 次扩展启动。",
+  ].join("\n");
+  const props = (running: boolean, run = emptyRunStream()) => ({
+    checkpointMode: "confirm" as const, design: "design-1", running, run, searchStarted: false, send, sessionId: "s",
+  });
+  let renderer: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    renderer = create(createElement(Harness, props(false)));
+  });
+  await mount(renderer!, props(true));
+  await mount(renderer!, props(false, stalled(answer)));
+  assert.equal(notice(renderer!), "confirm");
+  assert.equal(state(renderer!)["data-notice-step"], "");
+  assert.equal(state(renderer!)["data-notice-total"], "");
+  assert.equal(sent.length, 0);
+  renderer!.unmount();
+});
+
+test("a no-confirm design that ends on checkpoint prose is still pushed once", async () => {
+  // The confirm hint belongs to designs that wait. An unattended design whose
+  // turn ended on prose is the stall the client answers itself, once, and the
+  // prose markers must not turn that push into a confirmation.
+  const sent: string[] = [];
+  const send = (text: string) => sent.push(text);
+  const props = (running: boolean, run = emptyRunStream()) => ({
+    checkpointMode: "auto" as const, design: "design-1", running, run, searchStarted: false, send, sessionId: "s",
+  });
+  let renderer: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    renderer = create(createElement(Harness, props(false)));
+  });
+
+  await mount(renderer!, props(true));
+  await mount(renderer!, props(false, stalled(PROSE_CHECKPOINT)));
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]!, /create_evolve_run/);
+  assert.doesNotMatch(sent[0]!, /确认检查点/);
+  assert.notEqual(notice(renderer!), "confirm");
   renderer!.unmount();
 });

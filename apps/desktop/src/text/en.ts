@@ -2724,11 +2724,27 @@ export const EN: Text = {
        create_evolve_run and no search was created. The conversation stops
        there with nothing to press, so it says the search has not started and
        writes out the sentence that continues it. The button sends exactly the
-       sentence the client sends when it can carry the design itself. */
+       sentence the client sends when it can carry the design itself.
+
+       A design started with pauses uses the same block for the same gap: when
+       the model wrote the checkpoint as prose there is no card and no confirm
+       button, though the design is in fact waiting for the reader. The block
+       says only that the card is missing and writes the confirmation sentence
+       out; the client never confirms on the reader's behalf. */
     stall: {
       title: "The search has not started",
       stopped: "Auto-continue stopped on this step: it was already carried once, so the client will not push it again.",
       unstarted: "This turn called create_evolve_run, but no search was created.",
+      confirmTitle: "This checkpoint has no card",
+      confirmDetail: (step: number, total?: number) =>
+        (total === undefined ? `The design is waiting for your confirmation: checkpoint ${step} arrived as plain text, with no button to press.`
+          : `The design is waiting for your confirmation: checkpoint ${step}/${total} arrived as plain text, with no button to press.`),
+      /* A prose checkpoint with a title and a reply instruction but no ask in
+         its closing paragraph cannot prove which step is waiting. Naming none
+         is the safe sentence: confirming the wrong step is worse than a
+         step-free nudge. */
+      confirmGenericDetail: "This checkpoint arrived as text without a card; send the sentence below to continue.",
+      confirmGenericReply: "Confirm and continue.",
       send: "Send this sentence to continue:",
       action: "Send this sentence",
     },
