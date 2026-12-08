@@ -3,7 +3,7 @@
  * Purpose: Prove a dialog keeps the field it focused itself, and gives the focus back to the control that opened it.
  * Steps:
  *   1. Open the Desktop browser entry with the deterministic API fixture and one Session.
- *   2. Rename the Session from the bar, and require the name field — not the header's × — to hold the focus and receive typing; Escape, and require the title control to have it back.
+ *   2. Open the new-project prompt from the sidebar `+`, require 项目名称 — not the header's × — to hold the focus and receive typing, then press Escape and require the 新建项目 control to have it back.
  *   3. Open 我要反馈 and require its body field to hold the focus and receive typing.
  * Environment: Isolated Desktop Vite app with deterministic local API mocks.
  * Type: mocked
