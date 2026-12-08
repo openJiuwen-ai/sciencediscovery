@@ -12,6 +12,12 @@ confirming deletion. It verifies that deletion persists and removes the
 default connector reference. Temporary project, session, model and server
 records are removed in teardown.
 
+A second journey drives one custom MCP tool through a returned result, a typed
+upstream failure (HTTP 503, injected by the fixture) and a retry that recovers.
+It asserts the completed and failed tool cards, the final answers, the invocation
+ledger and the fixture's own call journal, so a recovered retry cannot replay a
+successful write.
+
 ## Running
 
 Start an isolated product stack from the candidate checkout, with its own data

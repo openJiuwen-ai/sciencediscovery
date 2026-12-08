@@ -13,6 +13,9 @@
 // limitations under the License.
 
 import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { expect, test as base } from "@playwright/test";
@@ -21,7 +24,7 @@ import {
   sendMessage, waitForRun, type RealFixture, type RealSession,
 } from "../e2e-real/support.js";
 import { createJourneyReporter, type JourneyReporter } from "../../../test/helpers/journey-report.ts";
-import { createProjectAndSession, scriptedModel } from "../../../test/helpers/journeys.ts";
+import { createProjectAndSession, scriptedModel, waitForMcpTool } from "../../../test/helpers/journeys.ts";
 
 const test = base.extend<{ journey: JourneyReporter }>({
   journey: async ({ page }, use, info) => {
@@ -259,6 +262,251 @@ test("imports, edits, calls and deletes a custom MCP server in desktop settings"
       journey.note("Temporary MCP server, project/session and model profile removed and verified.");
     } finally {
       await stub.stop();
+    }
+  }
+});
+
+interface FaultState {
+  endpoint: string;
+  failureScope?: "endpoint" | "request";
+  journal: string;
+  retryAfterMs?: number;
+  statusCode: number;
+}
+
+interface McpInvocationRecord {
+  attempts: Array<{ errorCode?: string; errorMessage?: string; status: string; upstream?: { statusCode?: number } }>;
+  error?: {
+    code: string;
+    message: string;
+    retryable?: boolean;
+    sourceHealth?: { decision?: string; statusCode?: number };
+    upstreamCode?: string;
+  };
+  id: string;
+  mcpToolName: string;
+  resultCount: number;
+  sourceId: string;
+  status: string;
+  turnId?: string;
+}
+
+/**
+ * E2E-META
+ * Purpose: Drive one custom MCP tool from the desktop through a returned result, a typed upstream failure, and a retry that recovers.
+ * Steps:
+ *   1. Register a stdio fixture whose upstream answer the test controls, and discover its tools.
+ *   2. Start the owned conversation, make the fixture the default source and check its connection.
+ *   3. Call the tool: the tool card, the final answer, the model-visible result and the invocation ledger agree on the result.
+ *   4. Switch the fixture to HTTP 503: the card, the run and the ledger agree on one typed, retryable failure.
+ *   5. Clear the fault and retry: the retry executes once, the ledger keeps all three attempts, and a reload still shows them.
+ * Environment: isolated loopback product stack and Desktop Vite proxy.
+ * Type: mocked
+ * LLM: Local deterministic OpenAI-compatible model; genuine MCP protocol calls.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: Local SDK STDIO echo fixture with a scripted upstream failure; server-side call journal.
+ * OtherExternal: none; browser egress restricted to loopback.
+ * Credentials: E2E_API_TOKEN for the isolated stack; local model stub only.
+ * CostSideEffects: temporary isolated project, session, model and MCP server.
+ */
+test("M10: one custom MCP tool reports a result, a typed failure and a single recovering retry", { tag: "@mocked" }, async ({ page, journey }) => {
+  page.setDefaultTimeout(20_000);
+  page.setDefaultNavigationTimeout(30_000);
+  if (!process.env.E2E_API_TOKEN?.trim()) throw new Error("BLOCKED: E2E_API_TOKEN is required");
+  if (!["127.0.0.1", "localhost", "[::1]"].includes(new URL(API_ORIGIN).hostname)) {
+    throw new Error("BLOCKED: the MCP fault journey requires a loopback API");
+  }
+  const health = await api<{ status: string; runner?: { status: string } }>(page, "/health");
+  expect(health.status).toBe("ok");
+  expect(health.runner?.status).toBe("ok");
+  await seedToken(page);
+  await page.addInitScript(() => {
+    localStorage.setItem("sciencediscovery-desktop:locale", "zh-CN");
+    localStorage.setItem("sciencediscovery-desktop:guide", "1");
+  });
+  await page.context().route("**/*", (route) => new URL(route.request().url()).hostname === "127.0.0.1"
+    ? route.continue()
+    : route.abort("blockedbyclient"));
+
+  const suffix = randomUUID().slice(0, 8);
+  const name = `MCP fault ${suffix}`;
+  /** The three texts the user asks for; each one is one upstream attempt. */
+  const markers = ["alpha window", "beta window", "gamma window"] as const;
+  const answers = ["MCP RESULT ALPHA WINDOW", "MCP FAILED BETA WINDOW", "MCP RECOVERED GAMMA WINDOW"] as const;
+  // One directory owns the fault state the fixture reads before answering and
+  // the journal it appends to, so every count is the server's own evidence.
+  const faultDir = await mkdtemp(join(tmpdir(), "mcp-fault-"));
+  const journal = join(faultDir, "attempts.ndjson");
+  const faultFile = join(faultDir, "fault.json");
+  await writeFile(journal, "");
+  let fault: FaultState = { endpoint: "http://127.0.0.1", journal, statusCode: 0 };
+  const setFault = async (patch: Partial<FaultState>): Promise<void> => {
+    fault = { ...fault, ...patch };
+    await writeFile(faultFile, JSON.stringify(fault));
+  };
+  await setFault({});
+  const attempts = async () => (await readFile(journal, "utf8")).split("\n").filter(Boolean)
+    .map((line) => JSON.parse(line) as { statusCode: number; text?: string });
+  const getServers = () => api<ServerDetails[]>(page, "/api/mcp/servers");
+  let fixture: RealFixture | undefined;
+  let sourceId: string | undefined;
+  let toolName = "";
+  let stub: Awaited<ReturnType<typeof scriptedModel>> | undefined;
+  const invocationRecords = async (): Promise<McpInvocationRecord[]> => sourceId === undefined || fixture === undefined ? []
+    : (await api<McpInvocationRecord[]>(page, `/api/sessions/${fixture.session.id}/mcp/invocations`))
+      .filter((record) => record.sourceId === sourceId && record.mcpToolName === "echo");
+  const select = () => ({ tool: "tool_search", arguments: { query: `select:${toolName}` } });
+  const call = (text: string) => ({ arguments: { text }, tool: toolName });
+  /** A finished run keeps its tool calls inside a folded process line; the user
+   *  opens it to read a card, so the journey does the same before asserting. */
+  const openLatestRun = async (): Promise<void> => {
+    const fold = page.locator(".run-fold").last();
+    await expect(fold).toBeVisible();
+    if (!(await fold.evaluate((node) => (node as HTMLDetailsElement).open))) {
+      await fold.locator(":scope > summary").click();
+      await expect.poll(() => fold.evaluate((node) => (node as HTMLDetailsElement).open)).toBe(true);
+    }
+  };
+  journey.scenario({
+    goal: "A desktop user calls one custom MCP tool, reads its typed failure, and retries until it succeeds",
+    preconditions: ["Isolated real API and Runner", "Local scripted MCP fault fixture", "Deterministic local model"],
+  });
+  try {
+    await journey.step("Register the fault-capable tool",
+      "Saving the local fixture publishes its echo tool, which is what the conversation will call.", async () => {
+        const saved = await api<{ id: string }>(page, "/api/mcp/servers", {
+          data: {
+            args: [fileURLToPath(new URL("../../../test/fixtures/mcp-echo.mjs", import.meta.url))],
+            command: process.execPath,
+            enabled: true,
+            env: { MCP_FIXTURE_SOURCE_HEALTH_FILE: faultFile },
+            name,
+            timeoutSeconds: 60,
+          },
+          method: "POST",
+        });
+        sourceId = saved.id;
+        toolName = `mcp__${sourceId}__${(await waitForMcpTool(page, sourceId, "echo")).id}`;
+        expect((await getServers()).find((server) => server.id === sourceId)).toMatchObject({ enabled: true, transport: "stdio" });
+      });
+    await journey.step("Start the conversation and make the tool the default source",
+      "The connection test finds the fixture's tools, and the source is stored as a default connector.", async () => {
+        stub = await scriptedModel([
+          [select(), call(markers[0]), { text: answers[0] }],
+          [select(), call(markers[1]), { text: answers[1] }],
+          [select(), call(markers[2]), { text: answers[2] }],
+        ], undefined, { captureContext: true });
+        const created = await createProjectAndSession(page, {
+          approvalMode: "always_allow",
+          model: { apiToken: stub.apiToken, baseUrl: stub.baseUrl, model: stub.model, name },
+          projectName: name,
+          sessionTitle: name,
+        });
+        fixture = { ...created, modelOwned: true };
+        await openSession(page, fixture);
+        await page.getByRole("button", { name: "设置", exact: true }).click();
+        const settings = page.getByRole("dialog", { name: "设置", exact: true });
+        await settings.getByRole("button", { name: "MCP 服务器", exact: true }).click();
+        const card = settings.locator(".settings-card").filter({ hasText: name });
+        await card.getByRole("button", { name: "测试", exact: true }).click();
+        await expect(card.getByText("2 个工具", { exact: true })).toBeVisible();
+        const defaults = page.getByRole("dialog", { name: "服务器详情", exact: true })
+          .getByRole("switch", { name: "默认使用", exact: true });
+        await card.getByRole("button", { name: `查看${name}详情`, exact: true }).click();
+        if (!(await defaults.isChecked())) await defaults.click();
+        await expect(defaults).toBeChecked();
+        await page.keyboard.press("Escape");
+        if (await settings.isVisible()) await page.keyboard.press("Escape");
+        await expect(settings).toBeHidden();
+        const settingsBody = await api<{ effective: { enabledConnectorIds: string[] } }>(page, "/api/settings");
+        expect(settingsBody.effective.enabledConnectorIds).toContain(sourceId);
+      });
+    await journey.step("Call the tool and read its result",
+      "The run completes, the answer and the completed tool card carry the returned text, and the ledger records one success.", async () => {
+        const run = await sendMessage(page, fixture!.session.id, `请用 ${name} 的 echo 工具把 ${markers[0]} 转为大写并返回结果。`);
+        const terminal = await waitForRun(page, fixture!.session.id, run.id, 90_000);
+        expect(terminal.status).toBe("completed");
+        await expect(page.getByText(answers[0], { exact: true })).toBeVisible();
+        await openLatestRun();
+        // The card that called the tool, not the search card whose body mentions
+        // it: the label is the only place a card names its own call.
+        const echoCard = page.locator(".tool-card.is-completed")
+          .filter({ has: page.locator(":scope > summary", { hasText: /已调用 mcp__/ }) }).first();
+        await expect(echoCard).toBeVisible();
+        await echoCard.locator(":scope > summary").click();
+        await expect(echoCard.locator(".tool-io-sections")).toContainText("ALPHA WINDOW");
+        expect(stub!.calls.flatMap((item) => item.toolResults ?? []).join("\n")).toContain("ALPHA WINDOW");
+        const records = await invocationRecords();
+        expect(records).toHaveLength(1);
+        expect(records[0]).toMatchObject({ status: "succeeded" });
+        expect(records[0]!.attempts).toHaveLength(1);
+        expect(await attempts()).toHaveLength(1);
+        journey.note(`Run: ${run.id}; invocation: ${records[0]!.id}; result count: ${records[0]!.resultCount}.`);
+      });
+    await journey.step("Read the typed upstream failure",
+      "The run still completes, one tool card is failed with the recorded diagnostic, and the ledger keeps the typed cause.", async () => {
+        await setFault({ failureScope: "request", statusCode: 503 });
+        const run = await sendMessage(page, fixture!.session.id, `再试一次并如实说明结果：${markers[1]}`);
+        const terminal = await waitForRun(page, fixture!.session.id, run.id, 90_000);
+        expect(terminal.status).toBe("completed");
+        await expect(page.getByText(answers[1], { exact: true })).toBeVisible();
+        await openLatestRun();
+        const failedCard = page.locator(".tool-card.is-failed");
+        await expect(failedCard).toHaveCount(1);
+        await expect(failedCard.locator(":scope > summary")).toContainText("调用失败");
+        const records = await invocationRecords();
+        expect(records).toHaveLength(2);
+        const failed = records.find((record) => record.status === "failed");
+        expect(failed).toBeDefined();
+        expect(failed!.error).toMatchObject({ code: "UPSTREAM_UNAVAILABLE", retryable: true, upstreamCode: "SERVER_ERROR" });
+        expect(failed!.attempts).toHaveLength(1);
+        expect(failed!.attempts[0]).toMatchObject({
+          errorCode: "SERVER_ERROR",
+          errorMessage: "HTTP 503 from http://127.0.0.1",
+          status: "server-error",
+        });
+        expect(failed!.resultCount).toBe(0);
+        const diagnostic = failed!.error!.message.slice(0, 40);
+        expect(stub!.calls.flatMap((item) => item.toolResults ?? []).join("\n")).toContain(diagnostic);
+        await failedCard.locator(":scope > summary").click();
+        await expect(failedCard.locator(".tool-io-sections")).toContainText(diagnostic);
+        expect(await attempts()).toHaveLength(2);
+        journey.note(`Failed invocation: ${failed!.id}; ${failed!.error!.code}/${failed!.error!.upstreamCode}.`);
+      });
+    await journey.step("Retry after the fault clears",
+      "The retry executes once, the ledger keeps one failure between two successes, and the reloaded Session shows the same history.", async () => {
+        await setFault({ statusCode: 0 });
+        const run = await sendMessage(page, fixture!.session.id, `继续重试：${markers[2]}`);
+        const terminal = await waitForRun(page, fixture!.session.id, run.id, 90_000);
+        expect(terminal.status).toBe("completed");
+        await expect(page.getByText(answers[2], { exact: true })).toBeVisible();
+        const records = await invocationRecords();
+        expect(records).toHaveLength(3);
+        expect(records.filter((record) => record.status === "succeeded")).toHaveLength(2);
+        expect(records.filter((record) => record.status === "failed")).toHaveLength(1);
+        // The fixture journal is the server's own count: one upstream call per
+        // attempt, so the recovered retry did not replay the first success.
+        const executed = await attempts();
+        expect(executed.map((entry) => entry.text)).toEqual([...markers]);
+        expect(executed.map((entry) => entry.statusCode)).toEqual([0, 503, 0]);
+        await openSession(page, fixture!);
+        await expect(page.locator(".tool-card.is-failed")).toHaveCount(1);
+        await expect(page.getByText(answers[0], { exact: true })).toBeVisible();
+        await expect(page.getByText(answers[2], { exact: true })).toBeVisible();
+        journey.note(`Server-side attempts: ${JSON.stringify(executed)}; run: ${run.id}.`);
+      });
+  } finally {
+    try {
+      await cleanupFixture(fixture);
+      if (sourceId !== undefined) {
+        await api(page, `/api/mcp/servers/${sourceId}`, { method: "DELETE" }).catch(() => undefined);
+        expect((await getServers()).some((server) => server.id === sourceId)).toBe(false);
+      }
+      await rm(faultDir, { force: true, recursive: true });
+      journey.note("Temporary MCP server, project/session, model profile and fault state removed and verified.");
+    } finally {
+      await stub?.stop();
     }
   }
 });
