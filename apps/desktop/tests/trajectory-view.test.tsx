@@ -580,4 +580,91 @@ describe("trajectory board", () => {
       host.restore();
     }
   });
+
+  it("updates the selected row when its record ends during a tick", async () => {
+    const runningEntry = {
+      id: "entry-t1", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "bash",
+      timestamp: "2026-12-04T10:00:03.000Z", turn: 1, contextId: "context:one",
+    };
+    const endedEntry = { ...runningEntry, eventType: "tool.completed", endTime: "2026-12-04T10:00:05.000Z" };
+    const liveIndex = (entry: typeof runningEntry) => ({
+      ...index, entries: index.entries.map((candidate) => candidate.id === "entry-t1" ? entry : candidate),
+    });
+    const detail = (result: string) => ({
+      entry: runningEntry, value: { result }, context: { input: {}, blocks: [], assembly: {}, state: {} },
+    });
+    const stub = new StubClient()
+      .reply(liveIndex(runningEntry)).reply(inputs).reply(detail("running"))
+      .reply(liveIndex(endedEntry)).reply(detail("done"));
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={30} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      await act(async () => { rows(view, "tool")[0]!.props.onClick(); });
+      await settle();
+      await act(async () => {
+        view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={30} running sessionId="s" title="Demo" />);
+      });
+      await wait(90);
+      // The list and the panel both read the row the tick rebuilt.
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.ended));
+      assert.match(markup(view), /2\.0 s/);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("reads once more when the run ends", async () => {
+    const tick = { id: "entry-tick", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "tick_record", timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one" };
+    const final = { id: "entry-final", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "final_record", timestamp: "2026-12-04T10:00:07.000Z", turn: 1, contextId: "context:one" };
+    const stub = client()
+      .reply({ ...index, entries: [...index.entries, tick] })
+      .reply({ ...index, entries: [...index.entries, final] });
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={40} running sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      await wait(80);
+      assert.match(markup(view), /tick_record/);
+      assert.equal(markup(view).includes("final_record"), false);
+      await act(async () => {
+        view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={40} running={false} sessionId="s" title="Demo" />);
+      });
+      await wait(250);
+      assert.match(markup(view), /final_record/);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("keeps polling when the first request-rows read fails", async () => {
+    const late = { id: "entry-late", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "late_record", timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one" };
+    const stub = new StubClient()
+      .reply(index)
+      .fail(new Error("rows unavailable"))
+      .reply({ ...index, entries: [...index.entries, late] })
+      .reply(inputs);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={30} running sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      await wait(90);
+      assert.match(markup(view), /late_record/, "the tick recovered without the first batch");
+      assert.equal(markup(view).includes(TEXT.trajectoryView.errors.inputs), false, "the recovered read cleared the banner");
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
 });
