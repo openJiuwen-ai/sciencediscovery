@@ -434,4 +434,29 @@ test('CI_BIOMNI_CASE_FILTER keeps only named Biomni cases and skips the full L5 
   assert.equal(report.scope, `filtered-${ids.length}`);
   assert.equal(report.summary_complete, false);
   assert.equal(report.non_regression_certified, false);
+
+  // Worker path: full plan + same filter + --shard research-N must match the
+  // filtered parent shard keys (run 47973865720 failed with SHARD_IDENTITY_MISMATCH
+  // when workers sliced the unfiltered L5 catalog by ordinal).
+  const parentShards = realShards(filtered);
+  assert.deepEqual(parentShards.map(s => s.name), ids.map((_, i) => `research-${i + 1}`));
+  for (const row of matrix.include) {
+    const workerBase = applyBiomniCaseFilter(plan, ids);
+    const selected = realShards(workerBase).find(s => s.name === row.shard);
+    assert.ok(selected, `missing worker shard ${row.shard}`);
+    const parentSelected = parentShards.find(s => s.name === row.shard);
+    assert.deepEqual(selected.keys, parentSelected.keys);
+    const workerEntries = workerBase.entries.filter(e => selected.keys.includes(e.key));
+    assert.deepEqual(workerEntries.map(biomniCase), [row.biomni_case]);
+    assert.equal(biomniCase(workerEntries[0]), row.biomni_case);
+  }
+  // Unfiltered research-1 is not the first filter id (proves remapping matters).
+  const unfilteredFirst = biomniCase(plan.entries.filter(e => !e.tags.includes('tier:l3'))[0]);
+  assert.notEqual(unfilteredFirst, ids[0]);
+  assert.equal(matrix.include[0].biomni_case, ids[0]);
+
+  const workflow = readFileSync(new URL('../.github/workflows/manual-validation.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /CI_BIOMNI_CASE_FILTER: \$\{\{ inputs\.biomni-cases \}\}/);
+  assert.match(workflow, /SCIENCE_E2E_HYPERBOT_HOME:/);
+  assert.match(workflow, /provision-hyperbot-e2e\.sh/);
 });
