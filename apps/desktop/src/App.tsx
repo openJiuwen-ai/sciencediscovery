@@ -50,7 +50,7 @@ import type {
 import { CATALOG_FAILURES_BEFORE_STALE, createCatalogPoll } from "./app/catalog-poll.js";
 import { resumeGitSkillImport } from "./app/git-skill-import-job.js";
 import type { GuideStep } from "./app/guide.js";
-import { isEmptyTranscript, landingKey } from "./app/landing.js";
+import { isLandingPage, landingKey, showsSessionHeader } from "./app/landing.js";
 import { effectiveThinking } from "./app/model-thinking.js";
 import { isEmptyDraft, readDraft, writeDraft, type ComposerDraft } from "./app/draft-store.js";
 import { canExportSession } from "./app/session-export.js";
@@ -1016,8 +1016,12 @@ export function App({ initialToken }: Props) {
     refreshKey: `${state.detail?.updatedAt ?? ""}:${state.detail?.messages.map(message => message.id).join(",") ?? ""}:${state.run.status ?? ""}:${state.run.turns.flatMap(turn => turn.tools.map(tool => `${tool.id}:${tool.trace.status}`)).join(",")}`,
     onChange: actions.refreshConfiguration,
   });
-  const landing = !state.loadingSession && !state.running && isEmptyTranscript(state)
-    && !configuration.requests.length && !configuration.legacyRequests.length && !configuration.loading && !configuration.error;
+  const landing = isLandingPage({
+    configuration,
+    loadingSession: state.loadingSession,
+    running: state.running,
+    transcript: state,
+  });
 
   useEffect(() => {
     pageRef.current = { landing, running: state.running };
@@ -2112,21 +2116,23 @@ export function App({ initialToken }: Props) {
         ) : null}
 
         <main className="main-area" inert={panelFullscreen}>
-          <SessionBar
-            actions={actions}
-            detail={state.detail}
-            onExpandSidebar={expandSidebar}
-            onToggleWorkspace={() => setWorkspaceOpen(true)}
-            // A Session outside every Project is not "in 会话": that is
-            // the column's name for the list, not a place to print beside the
-            // title, so the bar carries no Project at all for one.
-            projectName={state.activeProject?.kind === "inbox" ? undefined : state.activeProjectName}
-            sidebarCollapsed={showExpand}
-            workspaceOpen={panelOpen}
-            workspaceToggleAvailable={panelCanShow(resize.viewport)}
-            view={sessionView}
-            onViewChange={state.sessionId ? setSessionView : undefined}
-          />
+          {showsSessionHeader({ detail: state.detail, landing, sessionId: state.sessionId, view: sessionView }) ? (
+            <SessionBar
+              actions={actions}
+              detail={state.detail}
+              onExpandSidebar={expandSidebar}
+              onToggleWorkspace={() => setWorkspaceOpen(true)}
+              // A Session outside every Project is not "in 会话": that is
+              // the column's name for the list, not a place to print beside the
+              // title, so the bar carries no Project at all for one.
+              projectName={state.activeProject?.kind === "inbox" ? undefined : state.activeProjectName}
+              sidebarCollapsed={showExpand}
+              workspaceOpen={panelOpen}
+              workspaceToggleAvailable={panelCanShow(resize.viewport)}
+              view={sessionView}
+              onViewChange={state.sessionId ? setSessionView : undefined}
+            />
+          ) : null}
           {sessionView === "trajectory" && state.sessionId !== undefined ? (
             <Trajectory
               client={client}
