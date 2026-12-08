@@ -375,7 +375,7 @@ test("the import action defaults to no project and allows an existing project", 
       await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
       await expect(page.locator(".side-sub.is-active .side-session-name")).toHaveText("恢复的研究");
       await expect(page.locator("#composer-textarea")).toHaveCount(0);
-      await expect(page.locator(".research-package-notice").first()).toContainText("只读");
+      await expect(page.locator(".research-package-notice")).toContainText("只读");
       // The explicit continue action creates and opens the writable research copy.
       await page.getByRole("button", { name: "继续聊天", exact: true }).click();
       await expect(page.locator(".task-head-title")).toHaveText("可继续的研究");
@@ -477,6 +477,10 @@ test("reply menu branches at the selected reply without its later conversation",
   await info.attach("journey-report", { body: "Selected reply and preceding context restored; later turns absent; original unchanged.", contentType: "text/plain" });
 });
 
+// What the package declared and did not carry: one sentence the exporter wrote and
+// one reference-shaped row, so the card's two renderings are both exercised.
+const OMISSIONS = ["未导出的审查反馈", "version:v3:该版本的对象未被导出"];
+
 // #2090 P11: one package through the whole journey — exported from a
 // conversation, downloaded, imported into a project, reopened after a reload and
 // continued. Each step asserts what the reader sees, and the last one asserts the
@@ -494,22 +498,17 @@ test("a conversation exported, downloaded, imported and continued survives a rel
       return route.fulfill({ json: { id: "export-1", status: "completed", filename: "conversation.sdresearch" } });
     }
     if (url.pathname.endsWith("/inspect")) {
-      return route.fulfill({ json: { manifest: { source: { title: "恢复的研究" }, omissions: [] },
+      // A package that declared immutable payload it did not carry (#1532): the
+      // import card has to list it, and the copy it opens has to keep saying so.
+      return route.fulfill({ json: { manifest: { source: { title: "恢复的研究" }, omissions: OMISSIONS.slice() },
         objectCount: 2, recordsBytes: 100, packageChecksum: "inspected-package" } });
     }
     if (method === "POST" && url.pathname.endsWith("/import")) {
       const projectId = url.pathname.split("/")[3]!;
       mock.state.sessions.push(Object.assign(makeSession({ id: `import-${projectId}`, projectId, title: "恢复的研究", messages }),
-        { researchSnapshot: { role: "imported_snapshot", state: "ready", continuationAvailable: true } }));
+        { researchSnapshot: { role: "imported_snapshot", state: "ready", continuationAvailable: true,
+          continuationDowngraded: true, missingImmutableEvidence: OMISSIONS.slice() } }));
       return route.fulfill({ json: { importedSessionIds: [`import-${projectId}`] } });
-    }
-    if (url.pathname.endsWith("/research-continuations")) {
-      const source = url.pathname.split("/")[3]!;
-      const record = mock.state.sessions.find(session => session.id === source)!;
-      const id = `continued-${source}`;
-      mock.state.sessions.push(Object.assign({ ...record, id, title: "可继续的研究" },
-        { researchSnapshot: { role: "research_copy", state: "ready" } }));
-      return route.fulfill({ json: { id: `op-${source}`, sourceSessionId: source, state: "ready", entrySessionId: id } });
     }
     if (url.pathname.endsWith(".sdresearch") || url.pathname.endsWith("/download")) {
       return route.fulfill({ body: "package bytes", contentType: "application/octet-stream" });
@@ -553,10 +552,17 @@ test("a conversation exported, downloaded, imported and continued survives a rel
     await dialog.locator(".research-package-upload").click();
     await (await chooser).setFiles({ name: "conversation.sdresearch", mimeType: "application/octet-stream", buffer: Buffer.from("package bytes") });
     await expect(dialog.locator(".research-file-card")).toContainText("conversation.sdresearch");
+    // The package declared immutable payload it did not carry: the card names how
+    // many rows there are and shows each one before anything is imported.
+    await expect(dialog.locator(".research-import-omissions summary")).toContainText("未包含 2 项");
+    await expect(dialog.locator(".research-import-omissions-list li")).toHaveCount(2);
+    await expect(dialog.locator(".research-import-omissions-list")).toContainText("未导出的审查反馈");
     await dialog.getByRole("button", { name: "导入", exact: true }).click();
-    // The imported copy opens read-only, with the conversation it carried.
+    // The imported copy opens read-only, with the conversation it carried and the
+    // declared losses still named.
     await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
     await expect(page.locator(".research-package-notice").first()).toContainText("只读");
+    await expect(page.locator(".research-package-degraded")).toContainText("缺少 2 项不可恢复的证据");
     await expect(page.locator(".conversation")).toContainText("下文结论");
   });
 
@@ -571,9 +577,11 @@ test("a conversation exported, downloaded, imported and continued survives a rel
     await dialog.locator(".research-package-upload").click();
     await (await chooser).setFiles({ name: "conversation.sdresearch", mimeType: "application/octet-stream", buffer: Buffer.from("package bytes") });
     await expect(dialog.locator(".research-file-card")).toContainText("conversation.sdresearch");
+    await expect(dialog.locator(".research-import-omissions-list li")).toHaveCount(2);
     await dialog.getByRole("button", { name: "导入", exact: true }).click();
     await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
     await expect(page.locator(".research-package-notice").first()).toContainText("只读");
+    await expect(page.locator(".research-package-degraded")).toContainText("缺少 2 项不可恢复的证据");
     await expect(page.locator(".side-session-name", { hasText: "恢复的研究" })).toHaveCount(2);
   });
 
@@ -583,6 +591,7 @@ test("a conversation exported, downloaded, imported and continued survives a rel
     await page.locator(".side-session-name", { hasText: "恢复的研究" }).first().click();
     await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
     await expect(page.locator(".research-package-notice").first()).toContainText("只读");
+    await expect(page.locator(".research-package-degraded")).toContainText("缺少 2 项不可恢复的证据");
     await expect(page.locator(".conversation")).toContainText("下文结论");
   });
 
@@ -594,5 +603,5 @@ test("a conversation exported, downloaded, imported and continued survives a rel
     await expect(page.locator(".research-package-notice")).toHaveCount(0);
   });
 
-  await info.attach("journey-report", { body: "1. Exported and downloaded the conversation.\n2. Imported the downloaded package into a project; the read-only copy showed its conversation.\n3. Reloaded: the copy and its content were still there.\n4. Continued it: the writable copy carried the conversation and offered the composer.\n", contentType: "text/plain" });
+  await info.attach("journey-report", { body: "1. Exported and downloaded the conversation.\n2. Imported the downloaded package into a project; the card listed the two declared omissions, and the read-only copy showed its conversation with the degraded notice still naming them.\n2b. Imported it again with no target, so two copies sit in two projects.\n3. Reloaded: the copy, its content and the degraded notice were still there.\n4. Continued it: the writable copy carried the conversation and offered the composer.\n", contentType: "text/plain" });
 });
