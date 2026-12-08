@@ -20,9 +20,16 @@ const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).dige
  * Records written before `outcome` existed recorded the same fact as
  * `state: "failed"` with a non-zero exit code, so the derivation in
  * `executionOutcome` reads both shapes the same way.
+ *
+ * The terminal state is checked first because an explicit `outcome` is only
+ * authoritative for a record that reached one. A `cancelled`, `queued` or
+ * `unknown` record whose stored `outcome` says `command-failed` is an
+ * inconsistent row — nothing resumed from it can prove the original process
+ * failed, so it is rejected rather than trusted.
  */
 const commandFailed = (execution: Pick<ManagedExecution, "outcome" | "result" | "state">): boolean =>
-  (execution.outcome ?? executionOutcome(execution.state, execution.result)) === "command-failed";
+  (execution.state === "completed" || execution.state === "failed")
+  && (execution.outcome ?? executionOutcome(execution.state, execution.result)) === "command-failed";
 export const recoveryWorkspaceKey = (root: string) => hash(resolve(root));
 const scoped = (storeId: string, { digest, ...ref }: ObjectRef): RecoveryObjectReference => ({ ...ref, storeId, objectId: digest });
 const local = ({ objectId, storeId: _, ...ref }: RecoveryObjectReference): ObjectRef => ({ ...ref, digest: objectId });
