@@ -493,38 +493,6 @@ async function waitForRemoval(path: string, timeoutMs = 10_000): Promise<void> {
   }
 }
 
-/**
- * [W37-② regression] The MCP catalog refresh and the sample-session seed now
- * run from a `ready.then` hook (plus a settle delay) instead of inside the
- * boot window, so an API that just started listening briefly reports fixture
- * connectors as unavailable and has not seeded the sample Session yet. Tests
- * that assert on either of those observables wait for the same milestones the
- * application itself waits for. `connectors` polls `/api/mcp/sources` until
- * every listed source is ready; `sampleSession` waits for the sample Project
- * to appear. Both only apply to the tests that need them, keeping the rest of
- * the suite on the pre-W37-② "listening is enough" contract.
- */
-async function awaitBootTestBoot(origin: string, options: { connectors?: readonly string[]; sampleSession?: boolean } = {}): Promise<void> {
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    try {
-      const health = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(2_000) });
-      if (health.status === 200) {
-        if (options.sampleSession) {
-          const projects = await jsonRequest<Project[]>(`${origin}/api/projects`, { headers: authorization, signal: AbortSignal.timeout(2_000) });
-          if (projects.body.some((project) => project.name === "示例项目")) return;
-        } else if (options.connectors?.length) {
-          const sources = await jsonRequest<Array<{ manifest: { id: string }; status: { status: string } }>>(`${origin}/api/mcp/sources`, { headers: authorization, signal: AbortSignal.timeout(2_000) });
-          const wanted = options.connectors;
-          if (wanted.every((id) => sources.body.some((source) => source.manifest.id === id && source.status.status === "ready"))) return;
-        } else return;
-      }
-    } catch { /* boot still settling; keep polling */ }
-    if (Date.now() >= deadline) assert.fail(`Fixture API did not reach the awaited boot milestone within 30s: ${JSON.stringify(options)}`);
-    await new Promise((done) => setTimeout(done, 100));
-  }
-}
-
 async function removeTestRoot(root: string): Promise<void> {
   const api = testApiOrigins.get(root);
   if (api) {
@@ -1190,7 +1158,6 @@ test("a first start seeds the sample Session, and a later one does not repeat it
   await mkdir(root, { recursive: true });
   context.after(() => removeTestRoot(root));
   const { origin } = await startTestApi(context, root, undefined, { sampleSession: true });
-  await awaitBootTestBoot(origin, { sampleSession: true });
 
   const projects = await jsonRequest<Project[]>(`${origin}/api/projects`, { headers: authorization });
   const sample = projects.body.find((project) => project.name === "示例项目");
@@ -3651,7 +3618,6 @@ test("native MCP literature flow produces an audited cited summary", { tags: ["s
     reload: async () => pubmedCatalog,
   };
   const { origin } = await startTestApi(context, tempRoot, mcpTransport);
-  await awaitBootTestBoot(origin, { connectors: ["pubmed"] });
   const model = await createTestModel(origin, {
     baseUrl: modelServer.baseUrl,
     model: "literature-test-model",
@@ -11003,7 +10969,6 @@ test("deep checkpoint forwards selected MCP readiness without duplicating main n
       }}]} as unknown as McpInvokeResponse;
   }};
   const {origin} = await startTestApi(context, tempRoot, transport);
-  await awaitBootTestBoot(origin, { connectors: ["arxiv", "pubmed"] });
   const model = await createTestModel(origin);
   const project = await jsonRequest<CreateProjectResponse>(`${origin}/api/projects`, {headers: authorization, method: "POST", body: JSON.stringify({name: "Review MCP"})});
   const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {headers: authorization, method: "POST",
