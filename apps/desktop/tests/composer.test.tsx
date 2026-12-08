@@ -1111,15 +1111,110 @@ test("an idea-tree token without a task cannot be sent, and asks for a research 
     assert.equal(button.props.disabled, true, "an empty task cannot be sent");
     assert.equal(textarea.props.placeholder, TEXT.composer.ideaTreePlaceholder,
       "the token asks for a research task, not a design goal");
+    // #1631: a disabled button alone would be silent about why. The hint names
+    // the missing task and is attached to the box for a screen reader.
+    const hint = view.root.findAllByProps({ className: "composer-hint" })[0];
+    assert.ok(hint, "the composer says what is missing");
+    assert.equal(hint.children.map(String).join(""), TEXT.composer.ideaTreeTaskMissing);
+    assert.equal(hint.props.role, "status", "the hint is announced, not decoration");
+    assert.equal(textarea.props["aria-describedby"], "composer-idea-task-hint",
+      "the box points at the reason it cannot send");
 
     await act(async () => { textarea.props.onChange?.({ target: { value: "研究钙钛矿带隙" } }); });
     const enabled = send();
     assert.ok(enabled, "the send button is drawn");
     assert.equal(enabled.props.disabled, false, "writing the task enables the send");
+    assert.equal(view.root.findAllByProps({ className: "composer-hint" }).length, 0,
+      "the hint goes away with the condition that drew it");
   } finally {
     await act(async () => { view.unmount(); });
     if (originalDocument === undefined) delete (globalThis as { document?: unknown }).document;
     else (globalThis as { document?: unknown }).document = originalDocument;
+  }
+});
+
+/** A composer whose sends are recorded, for the cases that type and press. */
+const recordingComposer = (sent: { content: string; command?: string }[]) => (
+  <Composer
+    attachments={[]}
+    models={[{ id: "m1", name: "测试模型" } as never]}
+    onApprovalMode={() => {}}
+    onClearAttachments={() => {}}
+    onCreateProject={() => {}}
+    onOpenSettings={() => {}}
+    onRemoveAttachment={() => {}}
+    onRetryAttachment={() => {}}
+    onSelectModel={() => {}}
+    onSelectProject={() => {}}
+    onSend={(content, command) => { sent.push({ content, command }); return true; }}
+    onStop={() => {}}
+    onUpload={() => {}}
+    projects={[]}
+    running={false}
+    surfaceKey="s1"
+    selectedModelId="m1"
+    uploading={false}
+  />
+);
+
+test("a typed bare Idea Tree command cannot be sent, and says which task is missing", async () => {
+  // #1631: the complaint was a send button that looked available, plus an Enter
+  // that left the window unchanged. The draft is the command alone, so nothing
+  // can start a research — the button is disabled and a hint asks for the task
+  // instead of letting the press look like the UI broke.
+  const sent: { content: string; command?: string }[] = [];
+  const originalDocument = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: unknown }).document = { addEventListener() {}, removeEventListener() {} };
+  let view: ReturnType<typeof create> | undefined;
+  await act(async () => { view = create(recordingComposer(sent)); });
+  assert.ok(view, "the composer mounted");
+  // The closures below run after the assert, where narrowing of `view` is gone.
+  const mounted = view;
+  try {
+    const textarea = mounted.root.findByType("textarea");
+    const send = () => mounted.root.findAllByType("button")
+      .find((node) => node.props["aria-label"] === TEXT.composer.send);
+    const hint = () => mounted.root.findAllByProps({ className: "composer-hint" })[0];
+
+    await act(async () => { textarea.props.onChange?.({ target: { value: "/idea-tree" } }); });
+    assert.equal(send()?.props.disabled, true, "a bare command cannot start a research");
+    assert.equal(hint()?.children.map(String).join(""), TEXT.composer.ideaTreeTaskMissing,
+      "the hint says the research task is missing");
+
+    // Neither the button nor Enter can slip the draft through while it is bare.
+    await act(async () => { send()?.props.onClick?.(); });
+    await act(async () => { textarea.props.onKeyDown?.({ key: "Enter", shiftKey: false, preventDefault() {} }); });
+    assert.deepEqual(sent, [], "a bare command stays in the box");
+
+    await act(async () => { textarea.props.onChange?.({ target: { value: "/idea-tree 研究钙钛矿带隙" } }); });
+    assert.equal(send()?.props.disabled, false, "writing the task enables the send");
+    assert.equal(hint(), undefined, "the hint goes away with the missing task");
+    await act(async () => { send()?.props.onClick?.(); });
+    assert.deepEqual(sent, [{ content: "/idea-tree 研究钙钛矿带隙", command: undefined }],
+      "the command and its task leave as one message");
+  } finally {
+    await act(async () => { view?.unmount(); });
+    if (originalDocument === undefined) delete (globalThis as { document?: unknown }).document;
+    else (globalThis as { document?: unknown }).document = originalDocument;
+  }
+});
+
+test("the missing-task hint is written in the interface's language", () => {
+  // The seeded token draws its initial state in a static render, so the two
+  // locales can be compared without pressing anything. The English sentence
+  // comes from en.ts and the Chinese one from zh.ts.
+  const seeded = { command: "/idea-tree-team", nonce: 1, owner: "s1", text: "" };
+  try {
+    const zhMarkup = renderToStaticMarkup(render(false, { seededCommand: seeded, surfaceKey: "s1" }));
+    assert.ok(zhMarkup.includes(TEXT.composer.ideaTreeTaskMissing), "the Chinese surface says what is missing");
+    assert.match(zhMarkup, /补充研究任务/u);
+
+    setLanguage("en");
+    const enMarkup = renderToStaticMarkup(render(false, { seededCommand: seeded, surfaceKey: "s1" }));
+    assert.ok(enMarkup.includes(EN.composer.ideaTreeTaskMissing), "the English surface says what is missing");
+    assert.doesNotMatch(enMarkup, /研究/u, "the English interface does not print the Chinese hint");
+  } finally {
+    setLanguage("zh-CN");
   }
 });
 

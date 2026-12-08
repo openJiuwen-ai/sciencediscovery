@@ -1950,6 +1950,12 @@ body.is-resizing {
   box-shadow: none;
 }
 
+/* The handoff's card pads its input by 20px, so the hint under it lines up with
+   the words it is about rather than with the older partial's 16px. */
+.composer-hint {
+  padding: 2px 20px 8px;
+}
+
 .composer-footer {
   display: flex;
   align-items: center;

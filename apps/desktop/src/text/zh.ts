@@ -545,6 +545,9 @@ export const ZH = {
     /** Shown under an Idea Tree token, which asks for a research task rather
      *  than a design goal. */
     ideaTreePlaceholder: "请描述要研究的问题和判断依据",
+    /** Beside the disabled send button while the draft is only an Idea Tree
+     *  command: the command without a task cannot start a research (#1631). */
+    ideaTreeTaskMissing: "请先补充研究任务再发送：只有研究思路树命令无法开始研究。",
     send: "发送",
     sendNoModel: "请先选择一个模型再发送",
     sendBusy: "正在发送，请稍候",
