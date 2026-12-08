@@ -125,6 +125,30 @@ test("Reviewer MCP tools suppress Memory Graph mirroring", async () => {
   assert.equal(requests[0]?.suppressMemoryGraphMirror, true);
 });
 
+test("an enabled but unauthorized source keeps its declared tools discoverable", () => {
+  const tools = createMcpWorkspaceTools({
+    artifactManager: {} as GovernedDownloadManager,
+    broker: {} as McpGovernanceBroker,
+    catalog: {
+      getStatus(sourceId: string) {
+        return { availableTools: [], lastCheckedAt: "2026-01-01T00:00:00.000Z", missingTools: ["search"], sourceId, status: "unavailable" };
+      },
+    } as unknown as McpSourceCatalog,
+    enabledSourceIds: ["uniprot"],
+    emitPermissionRequest() {}, pauseExternalWait: () => () => undefined,
+    paperService: {} as PaperService,
+    permission: {} as AgentPermissionRuntime, projectId: "project", registry: createBuiltinMcpSourceRegistry(),
+    sessionId: "session", store: {} as SessionStore, turnId: "turn",
+  });
+  assert.equal(tools.mcpTools?.length, 0, "an unready source mounts no runnable tool");
+  const search = (tools.mcpReadiness?.omitted?.() ?? [])
+    .find((tool) => tool.sourceId === "uniprot" && tool.toolId === "search");
+  assert.ok(search, "its declared tools stay discoverable");
+  assert.equal(search.name, "mcp__uniprot__search");
+  assert.ok(search.description.length > 0, "the placeholder keeps the declared description");
+  assert.ok(search.parameters, "the placeholder keeps the declared input schema");
+});
+
 test("artifact download waits for its terminal job and releases the AgentRun deadline", async () => {
   const candidate = {
     attribution: "Example",

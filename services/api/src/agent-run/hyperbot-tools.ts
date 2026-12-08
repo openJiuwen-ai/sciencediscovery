@@ -3,12 +3,15 @@
 
 import { DurableContextStore } from "@sciencediscovery/context";
 import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestration";
-import { isDeferredToolName } from "@sciencediscovery/tools";
+import { isDeferredToolName, type ToolSpec } from "@sciencediscovery/tools";
 import { workspaceRulesForTool } from "@sciencediscovery/workspace";
 
 import { composeSystemPrompt, formatRunContract, createToolRegistry, startPluginScope, type NativeAgentOptions } from "../native-agent/index.js";
 import { stateProvider, type ExternalAgentTrajectory } from "./external-agent-trajectory.js";
 import { waitForRecording } from "./recording-wait.js";
+
+/** Hyperbot rejects a description over this length. */
+const DESCRIPTION_LIMIT = 5_000;
 
 /**
  * Append a tool's own rules to its description, stopping before Hyperbot's
@@ -18,7 +21,7 @@ export function describeWithRules(description: string, rules: readonly string[])
   let text = description;
   for (const rule of rules) {
     const next = `${text}\n\n${rule}`;
-    if (next.length > 5_000) continue;
+    if (next.length > DESCRIPTION_LIMIT) continue;
     text = next;
   }
   return text;
@@ -40,6 +43,34 @@ function scrubSkillFilesystemInvites(text: string): string {
       /If a skill matches, read its exact <package_path>\/SKILL\.md with read_file\. read_skill\(skillId\) remains a compatibility fallback for the same frozen instructions\./g,
       "If a skill matches, call Hyperbot's read_skill with name=<skill name>.",
     );
+}
+
+/** What a model is told when it finds a connector it may not use yet. */
+export function unconnectedConnectorNotice(sourceId: string, name: string): string {
+  return `Connector "${sourceId}" is not connected, so ${name} did not run. Call mcp_readiness with action="wait" and sourceIds=["${sourceId}"] to show the user the authorization card, or tell the user which access is missing. Never claim this tool returned results.`;
+}
+
+/**
+ * Enabled-but-unauthorized connectors: searchable, never runnable.
+ *
+ * A source the user enabled but never authorized still declares its tools in its
+ * manifest. Submitting them as deferred placeholders lets the model discover the
+ * connector and ask for access, instead of silently working around the gap or
+ * inventing a result. A mounted tool always wins over its placeholder.
+ */
+function connectorPlaceholders(options: NativeAgentOptions, mounted: ReadonlyArray<{ name: string }>) {
+  const mountedNames = new Set(mounted.map((spec) => spec.name));
+  const sources = new Map<string, string>();
+  const specs: Array<ToolSpec & { discover?: true }> = [];
+  for (const tool of options.mcpReadiness?.omitted?.() ?? []) {
+    if (mountedNames.has(tool.name) || sources.has(tool.name)) continue;
+    sources.set(tool.name, tool.sourceId);
+    const notice = unconnectedConnectorNotice(tool.sourceId, tool.name);
+    const room = DESCRIPTION_LIMIT - notice.length - 2;
+    const base = tool.description.length > room ? `${tool.description.slice(0, Math.max(0, room - 1))}…` : tool.description;
+    specs.push({ name: tool.name, description: `${base}\n\n${notice}`, parameters: tool.parameters, discover: true });
+  }
+  return { specs, sources };
 }
 
 export async function prepareHyperbotTools(
@@ -83,13 +114,22 @@ export async function prepareHyperbotTools(
       );
       return description === tool.description ? tool : { ...tool, description };
     });
+    // A mounted connector is a capability the user already chose, so its tools stay
+    // first-turn visible: hiding them behind tool_search only buys a round trip.
+    // Unready connectors are submitted as placeholders below instead.
+    const mounted = catalog.map((spec) => spec.name.startsWith("mcp__") && spec.discover
+      ? { description: spec.description, name: spec.name, parameters: spec.parameters }
+      : spec);
+    const placeholders = connectorPlaceholders(options, mounted);
+    const submittedCatalog = [...mounted, ...placeholders.specs];
     // A tool the model was never offered must not run. Keeping it unpromoted lets
     // the registry answer with its standard discovery guidance instead.
-    const deferredNames = new Set(catalog.filter((spec) => spec.discover).map((spec) => spec.name));
-    const eagerNames = new Set(catalog.filter((spec) => !spec.discover).map((spec) => spec.name));
+    const deferredNames = new Set(submittedCatalog.filter((spec) => spec.discover).map((spec) => spec.name));
+    const eagerNames = new Set(submittedCatalog.filter((spec) => !spec.discover).map((spec) => spec.name));
     // The system prompt is fixed at submission, so a deferred tool's rules are
     // carried by its own description and reach the model when it is discovered.
-    const submitted = catalog.map((spec) => {
+    // A placeholder already ends with its own guidance; rules would only bloat it.
+    const submitted = [...mounted.map((spec) => {
       const withRules = spec.discover
         ? { ...spec, description: describeWithRules(spec.description, workspaceRulesForTool(spec.name, eagerNames)) }
         : spec;
@@ -98,7 +138,7 @@ export async function prepareHyperbotTools(
         return description === withRules.description ? withRules : { ...withRules, description };
       }
       return withRules;
-    });
+    }), ...placeholders.specs];
     const promptSections = registry.promptSections("executor");
     trajectory?.useStateProviders({
       providers: [
@@ -107,7 +147,7 @@ export async function prepareHyperbotTools(
         ...plugins.contributions.flatMap((item) => item.stateProviders),
       ], scope: options.sessionId, signal,
     });
-    const names = new Set(catalog.map(({ name }) => name));
+    const names = new Set(submittedCatalog.map(({ name }) => name));
     const { systemPrompt: workspacePrompt } = composeSystemPrompt(
       { ...options, runContract: undefined, specialists: undefined, disclosedToolNames: eagerNames },
       names,
@@ -134,13 +174,26 @@ export async function prepareHyperbotTools(
     const transcript: AgentHistoryMessage[] = [];
     return {
       catalog: submitted, transcript, systemPrompt,
-      /** The submitted deferred catalog, for the run's model-input measurements.
-       *  Native skill tools are left out: Hyperbot owns them, not this catalog. */
-      deferredNames: () => new Set([...registry.deferredNames()].filter((name) => !hostedSkillTools.has(name))),
+      /** The deferred catalog this run submitted, for the run's model-input
+       *  measurements. Native skill tools are left out: Hyperbot owns them. */
+      deferredNames: () => new Set(deferredNames),
       skillCount: options.skills?.length ?? 0,
       async execute(call: { callId: string; modelToolCallId: string; name: string; parameters: Record<string, unknown> }) {
         signal.throwIfAborted();
         if (!names.has(call.name)) throw new Error("Hyperbot requested a tool outside the execution catalog");
+        const unconnected = placeholders.sources.get(call.name);
+        if (unconnected) {
+          // The connector is discoverable but not authorized: answer with the step
+          // that authorizes it instead of running anything or failing opaquely.
+          const content = unconnectedConnectorNotice(unconnected, call.name);
+          emit({ type: "tool_execution_start", toolCallId: call.callId, toolName: call.name, args: call.parameters });
+          transcript.push({ role: "assistant", content: "", tool_calls: [{
+            id: call.callId, type: "function", function: { name: call.name, arguments: JSON.stringify(call.parameters) },
+          }] }, { role: "tool", tool_call_id: call.callId, name: call.name, content });
+          emit({ type: "tool_execution_end", toolCallId: call.callId, toolName: call.name, isError: true,
+            result: { content: [{ type: "text", text: content }], details: { connector: unconnected, connected: false } } });
+          return { ok: false, content };
+        }
         if (!deferredNames.has(call.name) || !isModelVisible || isModelVisible(call.name)) registry.promoteTools([call.name]);
         emit({ type: "tool_execution_start", toolCallId: call.callId, toolName: call.name, args: call.parameters });
         const result = await registry.execute({ id: call.callId, name: call.name, args: call.parameters }, signal);

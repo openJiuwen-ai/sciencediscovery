@@ -160,6 +160,57 @@ test("Hyperbot host catalog drops SD read_skill so native Skills own the name", 
   }
 });
 
+test("a mounted connector stays first-turn visible while an unauthorized one is a discoverable placeholder", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-connector-visibility-"));
+  const unused = async () => { throw new Error("this test only assembles tools"); };
+  const routing = { keywords: [], mode: "off" as const, priority: 0 };
+  try {
+    const tools = await prepareHyperbotTools({
+      config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
+      enabledConnectorIds: ["arxiv", "pubmed"], sessionId: "connectors", workspaceRoot: dataDir,
+      executeShell: unused, executePython: unused,
+      mcpTools: [{
+        description: "Search arXiv", displayName: "arXiv: search",
+        execute: async () => ({ content: [{ type: "text", text: "arxiv hit" }] }),
+        inputSchema: { type: "object", properties: {} }, name: "mcp__arxiv__search",
+        routing, sourceId: "arxiv", toolId: "search",
+      }],
+      mcpReadiness: {
+        summary: "pubmed unavailable",
+        decide: async () => ({}),
+        invoke: async () => ({}),
+        omitted: () => [{
+          description: "Search PubMed", name: "mcp__pubmed__search",
+          parameters: { type: "object", properties: {} }, sourceId: "pubmed", toolId: "search",
+        }],
+      },
+    }, new AbortController().signal, () => {});
+    try {
+      const byName = Object.fromEntries(tools.catalog.map(tool => [tool.name, tool.discover]));
+      // The user mounted arXiv, so hiding its tools behind tool_search buys nothing.
+      assert.equal(byName.mcp__arxiv__search, undefined, "a mounted connector is first-turn visible");
+      // PubMed is enabled but unauthorized: searchable, never eager, never runnable.
+      assert.equal(byName.mcp__pubmed__search, true, "an unauthorized connector stays discoverable");
+      const placeholder = tools.catalog.find(tool => tool.name === "mcp__pubmed__search");
+      assert.match(placeholder!.description, /Search PubMed/);
+      assert.match(placeholder!.description, /not connected/i);
+      assert.match(placeholder!.description, /mcp_readiness/);
+      const blocked = await tools.execute({ callId: "p1", modelToolCallId: "p1", name: "mcp__pubmed__search", parameters: {} });
+      assert.equal(blocked.ok, false);
+      assert.match(blocked.content, /did not run/);
+      assert.match(blocked.content, /sourceIds=\["pubmed"\]/);
+      const mounted = await tools.execute({ callId: "a1", modelToolCallId: "a1", name: "mcp__arxiv__search", parameters: {} });
+      assert.equal(mounted.ok, true);
+      assert.ok(tools.deferredNames().has("mcp__pubmed__search"));
+      assert.ok(!tools.deferredNames().has("mcp__arxiv__search"));
+    } finally {
+      await tools.dispose();
+    }
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("Hyperbot runs a deferred tool only after a model request offered it", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-model-visible-"));
   const visible = new Set<string>();

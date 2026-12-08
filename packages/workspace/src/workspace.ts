@@ -433,6 +433,10 @@ export interface WorkspaceToolOptions {
     summary: string;
     decide(action: "continue" | "wait" | "check", reason: string, sourceIds: string[], signal?: AbortSignal, toolCallId?: string): Promise<unknown>;
     invoke(sourceId: string, toolId: string, input: JsonValue, signal: AbortSignal | undefined, toolCallId: string): Promise<unknown>;
+    /** Tools of enabled but unready sources. An executor that supports discovery
+     *  offers them as searchable placeholders so the model can find the connector,
+     *  learn that it needs authorization, and ask for it instead of guessing. */
+    omitted?(): ReadonlyArray<{ description: string; name: string; parameters: unknown; sourceId: string; toolId: string }>;
   };
   sandboxNetwork?: {
     request(input: { hosts: string[]; purpose: string; runnerId?: string }, signal?: AbortSignal, toolCallId?: string): Promise<import("@sciencediscovery/schema").SandboxNetworkPermissionResult>;
