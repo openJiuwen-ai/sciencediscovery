@@ -691,3 +691,78 @@ test("other real workers do not get a PUCT review summary", async (t) => {
   await prepareRealE2EResults(root, { summaryPath });
   assert.equal(await readFile(summaryPath, "utf8"), "Existing summary\n");
 });
+
+// A freeze build runs PyInstaller from the venv that provisioned it, so every
+// provisioning path must install the same pinned build tool. The mac chain ends
+// in scripts/jiuwenswarm.mjs's `setup` (application/scripts/build-mac-from-
+// scratch.sh step 3): run 47995254953 died in assemble with "No module named
+// PyInstaller" after that twin lost the pinned install its bash twin kept.
+// Comments and the `import PyInstaller` self-heal probes mention the package
+// too, so these helpers read only real `uv pip install` invocations.
+const freezeToolPins = ["pyinstaller==6.20.0", "pyinstaller-hooks-contrib==2026.4"];
+
+function shellWords(text) {
+  return [...text.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map(match => match[1] ?? match[2] ?? match[3]);
+}
+
+function withoutShellComment(line) {
+  // A '#' starts a comment only at a word boundary, so a spec may keep one.
+  return line.replace(/(^|\s)#.*$/, "$1");
+}
+
+function shellLogicalLines(source) {
+  return source.replace(/\\\r?\n/g, " ").split(/\r?\n/);
+}
+
+function shellInstallSpecs(source) {
+  return shellLogicalLines(source)
+    .filter(line => line.includes("uv pip install"))
+    .flatMap(line => shellWords(withoutShellComment(line)).filter(token => /^pyinstaller/i.test(token)));
+}
+
+// `run("uv", ["pip", "install", ..., "pyinstaller==..."])` — the Node twin
+// writes its argv as an array, so a textual `uv pip install` marker never
+// appears in scripts/jiuwenswarm.mjs.
+function mjsUvCalls(source) {
+  const calls = [];
+  const marker = 'run("uv", [';
+  let from = 0;
+  for (;;) {
+    const start = source.indexOf(marker, from);
+    if (start === -1) return calls;
+    const open = start + marker.length - 1;
+    const close = source.indexOf("]", open);
+    assert.notEqual(close, -1, 'unterminated run("uv", [...]) call in scripts/jiuwenswarm.mjs');
+    calls.push([...source.slice(open + 1, close).matchAll(/"([^"]*)"|'([^']*)'/g)].map(match => match[1] ?? match[2]));
+    from = close + 1;
+  }
+}
+
+function mjsInstallSpecs(source) {
+  return mjsUvCalls(source)
+    .filter(args => args[0] === "pip" && args[1] === "install")
+    .flatMap(args => args.filter(arg => /^pyinstaller/i.test(arg)));
+}
+
+test("every provisioning path installs the same pinned freeze build tool", async () => {
+  const parsers = new Map([
+    ["scripts/jiuwenswarm.sh", shellInstallSpecs],
+    ["scripts/jiuwenswarm.mjs", mjsInstallSpecs],
+    ["application/scripts/build-mac-from-scratch.sh", shellInstallSpecs],
+    ["scripts/package-sd-windows.sh", shellInstallSpecs],
+  ]);
+  const sources = new Map(await Promise.all([...parsers.keys()].map(async path =>
+    [path, await readFile(join(defaultRepositoryRoot, path), "utf8")])));
+  const failure = 'assemble died with "No module named PyInstaller" in run 47995254953';
+  const expected = [...freezeToolPins].sort();
+  for (const [path, installSpecs] of parsers) {
+    assert.deepEqual(installSpecs(sources.get(path)).sort(), expected,
+      `${path} must install exactly ${freezeToolPins.join(" + ")}; a bare name or a >=/~= range resolves another release and ${failure}`);
+  }
+  assert.ok(shellLogicalLines(sources.get("scripts/jiuwenswarm.sh")).some(line =>
+    line.includes("uv sync") && shellWords(withoutShellComment(line)).includes("--no-default-groups")),
+    'scripts/jiuwenswarm.sh must keep --no-default-groups and install PyInstaller explicitly');
+  assert.ok(mjsUvCalls(sources.get("scripts/jiuwenswarm.mjs")).some(args =>
+    args[0] === "sync" && args.includes("--no-default-groups")),
+    'scripts/jiuwenswarm.mjs must keep --no-default-groups and install PyInstaller explicitly');
+});
