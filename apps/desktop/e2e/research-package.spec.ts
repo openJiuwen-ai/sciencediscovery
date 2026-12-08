@@ -477,9 +477,18 @@ test("reply menu branches at the selected reply without its later conversation",
   await info.attach("journey-report", { body: "Selected reply and preceding context restored; later turns absent; original unchanged.", contentType: "text/plain" });
 });
 
-// What the package declared and did not carry: one sentence the exporter wrote and
-// one reference-shaped row, so the card's two renderings are both exercised.
-const OMISSIONS = ["未导出的审查反馈", "version:v3:该版本的对象未被导出"];
+// What the package declared and did not carry. Two shapes the card renders — a
+// sentence the exporter wrote and a reference row — plus one row the importer
+// classifies as an immutable loss: `services/api/src/research-snapshots.ts` keeps
+// only `^(cas|version):.*:(unavailable source object|missing object)$` when it
+// decides the copy is degraded, so these two use the exporter's own spellings and
+// the sentence stays out of the copy's own list.
+const SENTENCE_OMISSION = "未导出的审查反馈";
+const IMMUTABLE_OMISSIONS = [
+  "version:agent-state:sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0:unavailable source object",
+  "cas:sha256:1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809:missing object",
+];
+const OMISSIONS = [SENTENCE_OMISSION, ...IMMUTABLE_OMISSIONS];
 
 // #2090 P11: one package through the whole journey — exported from a
 // conversation, downloaded, imported into a project, reopened after a reload and
@@ -505,9 +514,12 @@ test("a conversation exported, downloaded, imported and continued survives a rel
     }
     if (method === "POST" && url.pathname.endsWith("/import")) {
       const projectId = url.pathname.split("/")[3]!;
+      // The copy the importer would build: only the rows it classifies as immutable
+      // losses make it degraded, so the list here is the classified subset, not the
+      // manifest's.
       mock.state.sessions.push(Object.assign(makeSession({ id: `import-${projectId}`, projectId, title: "恢复的研究", messages }),
         { researchSnapshot: { role: "imported_snapshot", state: "ready", continuationAvailable: true,
-          continuationDowngraded: true, missingImmutableEvidence: OMISSIONS.slice() } }));
+          continuationDowngraded: true, missingImmutableEvidence: IMMUTABLE_OMISSIONS.slice() } }));
       return route.fulfill({ json: { importedSessionIds: [`import-${projectId}`] } });
     }
     if (url.pathname.endsWith(".sdresearch") || url.pathname.endsWith("/download")) {
@@ -552,17 +564,20 @@ test("a conversation exported, downloaded, imported and continued survives a rel
     await dialog.locator(".research-package-upload").click();
     await (await chooser).setFiles({ name: "conversation.sdresearch", mimeType: "application/octet-stream", buffer: Buffer.from("package bytes") });
     await expect(dialog.locator(".research-file-card")).toContainText("conversation.sdresearch");
-    // The package declared immutable payload it did not carry: the card names how
-    // many rows there are and shows each one before anything is imported.
-    await expect(dialog.locator(".research-import-omissions summary")).toContainText("未包含 2 项");
-    await expect(dialog.locator(".research-import-omissions-list li")).toHaveCount(2);
+    // The package declared payload it did not carry: the card names how many rows
+    // there are and shows each one before anything is imported.
+    await expect(dialog.locator(".research-import-omissions summary")).toContainText("未包含 3 项");
+    await expect(dialog.locator(".research-import-omissions-list li")).toHaveCount(3);
     await expect(dialog.locator(".research-import-omissions-list")).toContainText("未导出的审查反馈");
     await dialog.getByRole("button", { name: "导入", exact: true }).click();
     // The imported copy opens read-only, with the conversation it carried and the
-    // declared losses still named.
+    // declared losses still named. Only the two rows the importer classifies as
+    // immutable losses degrade it, so the strip counts two while the card listed
+    // three: the sentence is manifest text, not an immutable payload.
     await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
     await expect(page.locator(".research-package-notice").first()).toContainText("只读");
     await expect(page.locator(".research-package-degraded")).toContainText("缺少 2 项不可恢复的证据");
+    await expect(page.locator(".research-package-degraded-list li")).toHaveCount(2);
     await expect(page.locator(".conversation")).toContainText("下文结论");
   });
 
@@ -577,7 +592,7 @@ test("a conversation exported, downloaded, imported and continued survives a rel
     await dialog.locator(".research-package-upload").click();
     await (await chooser).setFiles({ name: "conversation.sdresearch", mimeType: "application/octet-stream", buffer: Buffer.from("package bytes") });
     await expect(dialog.locator(".research-file-card")).toContainText("conversation.sdresearch");
-    await expect(dialog.locator(".research-import-omissions-list li")).toHaveCount(2);
+    await expect(dialog.locator(".research-import-omissions-list li")).toHaveCount(3);
     await dialog.getByRole("button", { name: "导入", exact: true }).click();
     await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
     await expect(page.locator(".research-package-notice").first()).toContainText("只读");
@@ -587,7 +602,9 @@ test("a conversation exported, downloaded, imported and continued survives a rel
 
   await test.step("3. Both imported copies are still there after a reload", async () => {
     await page.reload();
-    await expect(page.locator(".side-session-name", { hasText: "恢复的研究" }).first()).toBeVisible();
+    // Both copies, not merely one: a reload that listed only the default project's
+    // copy would otherwise still pass.
+    await expect(page.locator(".side-session-name", { hasText: "恢复的研究" })).toHaveCount(2);
     await page.locator(".side-session-name", { hasText: "恢复的研究" }).first().click();
     await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
     await expect(page.locator(".research-package-notice").first()).toContainText("只读");
