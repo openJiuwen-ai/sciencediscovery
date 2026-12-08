@@ -166,6 +166,15 @@ describe("line counts of one execution's files", () => {
     assert.deepEqual(listed[1]?.lineChanges, { "report.md": { added: 1, deleted: 1 } });
   });
 
+  it("reports whether each path the execution wrote still exists", async () => {
+    const execution = run({ createdFiles: ["present.md", "gone.md"], id: "presence" });
+    const store = storeOf({
+      "present.md": [revision({ contentHash: "h1", executionRunId: "presence", size: 3 })],
+    });
+    const [listed] = await sessionExecutionRuns(store, recorderOf({ h1: "a" }), [execution]);
+    assert.deepEqual(listed?.existingFiles, { "present.md": true, "gone.md": false });
+  });
+
   it("attaches the counts to the record it belongs to", async () => {
     const execution = run({ createdFiles: ["report.md"] });
     const store = storeOf({
