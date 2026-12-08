@@ -1264,6 +1264,25 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-install-gate-win.ps1 -Installer $installer
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # D3 sessions (first + warm): Windows twin of the macOS SD_PERF_SMOKE
+      # path. Must run BEFORE D7 — the smoke resolves ScienceDiscovery.exe
+      # from the newest %TEMP%\sd-install-gate.* tree that D5 left, and D7
+      # uninstalls that tree. Script never ran in CI; continue-on-error so a
+      # smoke failure does not red the installer job. sessions.json is written
+      # by perf-gate.mjs when SD_PERF_JSON_DIR is set; upload is always().
+      - name: Perf smoke (D3 sessions) — first + warm, hang-only
+        continue-on-error: true
+        env:
+          SD_PERF_MACHINE: windows-latest-x64
+          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+          SD_SMOKE_LOG_OUT: ${{ github.workspace }}/perf-smoke-shell-win.log
+        shell: pwsh
+        run: |
+          # Job default is already pwsh 7; call the script under pwsh so we
+          # do not fall back to Windows PowerShell 5.1 (BOM / parse hazards).
+          pwsh -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-smoke-win.ps1 -GateArgs '--hang-only'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Uninstall residue check (D7) — processes, ports, footprint
         env:
           SD_PERF_MACHINE: windows-latest-x64
@@ -1361,6 +1380,18 @@ jobs:
         with:
           name: perf-metrics-windows-x64-${{ github.sha }}
           path: perf-metrics/
+          if-no-files-found: warn
+          retention-days: 14
+
+      # P3-2 first-collection twin of the macOS perf-smoke-shell-log upload.
+      # Evidence trail for the (unverified) win smoke; board ingest uses the
+      # sessions.json inside perf-metrics above.
+      - name: Upload the Windows perf smoke log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-smoke-shell-log-win-${{ github.sha }}
+          path: perf-smoke-shell-win.log
           if-no-files-found: warn
           retention-days: 14
 

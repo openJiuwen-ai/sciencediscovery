@@ -395,9 +395,10 @@ try {
           if ($line -match '"status":"(completed|failed|cancelled|interrupted)"' -or $line -match "run\.(completed|failed|cancelled|interrupted)") { break }
         }
       }
-      $sb.ToString() | Set-Content -Path $sseLog -Encoding utf8
+      # BOM-less: PS 5.1 Set-Content -Encoding utf8 prepends EF BB BF.
+      [System.IO.File]::WriteAllText($sseLog, $sb.ToString(), $script:utf8NoBom)
     } catch {
-      "SSE error: $($_.Exception.Message)" | Set-Content -Path $sseLog -Encoding utf8
+      [System.IO.File]::WriteAllText($sseLog, "SSE error: $($_.Exception.Message)", $script:utf8NoBom)
     } finally {
       $cts.Dispose()
       $client.Dispose()
@@ -506,7 +507,10 @@ try {
 
   # --- extract the delta and judge --------------------------------------------------
   $deltaMain = Get-LogDelta $LogPath $LogOffset
-  if ($deltaMain) { Set-Content -Path $JudgeLog -Value $deltaMain -Encoding utf8 }
+  # BOM-less judged log: a UTF-8 BOM makes perf-gate drop the [first] session
+  # (timestamp-anchored splitter). WriteAllText + UTF8Encoding($false) is the
+  # PS 5.1-safe form; pwsh 7 also accepts it.
+  if ($deltaMain) { [System.IO.File]::WriteAllText($JudgeLog, $deltaMain, $script:utf8NoBom) }
   if (-not (Test-Path $JudgeLog) -or -not (Get-Content -Raw $JudgeLog -ErrorAction SilentlyContinue)) {
     Die "app produced no log delta at $LogPath (see $stdoutLog)" 6
   }
