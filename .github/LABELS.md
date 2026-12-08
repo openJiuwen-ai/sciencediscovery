@@ -15,7 +15,7 @@ Single source of truth: [`.github/labels.json`](./labels.json) (RFC: [openJiuwen
 | **Bot / Human-in-the-Loop** | `bot`, `bot-develop`, `bot-developing`, `bot-developed`, `bot-reviewed`, `bot-needs-human`, `bot:ignore` | `bot` = autonomous CI/nightly only; `bot-develop` = **human-only** approval for bot auto-development; `bot-needs-human` = sole issue-level human decision gate. |
 | **CI / PR Mechanics** | `needs-human` (PR-only), `merge-conflict`, `ci-running`, `ci-successful`, `ci-failed`, `check-successful`, `merged`, `sync-managed` | Managed by CI and merge automation. |
 | **Release** (untouched) | `release:breaking`, `release:feature`, `release:fix`, `release:performance`, `release:docs`, `release:dependency`, `release:internal`, `release:skip`, `release/0.3.0`, `release/0.4.0-rc1`, `release/remain` | Consumed by [`.github/release.yml`](./release.yml) and milestone tracking. |
-| **Intake Compat (Phase 1 frozen)** | `kind:bug`, `kind:idea`, `kind:other`, `contact:email`, `contact:github` | Hardcoded in `packages/feedback-worker/src/github.ts`; kept on the repository until the deployed worker migrates to avoid GitHub `422` silent label stripping. |
+| **Intake Compat (Phase 1 frozen)** | `source:in-app`, `kind:bug`, `kind:idea`, `kind:other`, `contact:email`, `contact:github` | `kind:*` and `contact:*` are hardcoded in `packages/feedback-worker/src/github.ts`; `source:in-app` has been removed from source and remains frozen until the deployed Cloudflare Worker is updated to avoid GitHub `422` silent label stripping. |
 
 ## Bot Triage & Label Governance Policy
 
@@ -30,18 +30,20 @@ Aligned with DigitalMate's triage guardrails and adapted to ScienceDiscovery (ma
 
 ## Hard Automation Contracts
 
-1. **`packages/feedback-worker/src/github.ts`**: Hardcodes `kind:bug|idea|other`, `needs-triage`, and `contact:email|github`. Missing any of these causes GitHub `422` and triggers an unlabelled retry.
+1. **`packages/feedback-worker/src/github.ts`**: Hardcodes `kind:bug|idea|other`, `needs-triage`, and `contact:email|github` (and older deployed workers still send `source:in-app` until redeployed). Missing any of these causes GitHub `422` and triggers an unlabelled retry.
 2. **`.github/workflows/issue-source.yml`** (tested by `.ci/issue-source.test.mjs`): Classifies opened issues into `source:*` / `channel:*` / `bot` / `needs-triage`.
 3. **`.github/release.yml`**: Consumes all 8 `release:*` labels.
 4. **`.github/ISSUE_TEMPLATE/`**: `001-bug-report.yml` (`bug`), `002-feature-request.yml` (`feature`), `003-rfc.yml` (`rfc`).
 5. **External CI / dev bots**: Consume `bot-*`, `ci-*`, `merged`, `sync-managed`, `UI`, and PR-only `needs-human`.
 
-## `old -> new` Migration Summary (58 Legacy Labels)
+## `old -> new` Migration Summary (62 Legacy Labels + `priority:P3`)
 
 | Legacy Label | Action | Target | Phase |
 | --- | --- | --- | --- |
-| `priority:P3` | Migrate & retire | `priority:P2` | Phase 2 |
-| `priority/major` | Migrate & retire | `priority:P1` | Phase 2 |
+| `bug/P0` | Migrate & retire | `priority:P0` | Phase 2 |
+| `bug/P1`, `priority/major` | Migrate & retire | `priority:P1` | Phase 2 |
+| `bug/P2` | Migrate & retire | `priority:P2` | Phase 2 |
+| `bug/P3`, `priority:P3` | Migrate & retire | `priority:P2` | Phase 2 |
 | `priority/unspecified` | Retire | *(remove; rely on `needs-triage`)* | Phase 2 |
 | `enhancement` | Merge & retire | `feature` | Phase 2 |
 | `needs triage` | Merge & retire | `needs-triage` | Phase 2 |
@@ -51,7 +53,7 @@ Aligned with DigitalMate's triage guardrails and adapted to ScienceDiscovery (ma
 | `agent-working` | Merge & retire | `bot-developing` | Phase 2 |
 | `conflicted` | Merge & retire | `merge-conflict` | Phase 2 |
 | `user_feedback` | Migrate & retire | `source:user-feedback` | Phase 2 |
-| `kind:*`, `contact:*` | Freeze in Phase 1 | Migrate after `feedback-worker` update | Phase 3 |
+| `source:in-app`, `kind:*`, `contact:*` | Freeze in Phase 1 | Migrate after deployed `feedback-worker` update | Phase 3 |
 | Remaining 42 labels (`release:*`, `release/*`, core types/triage/bot/CI) | Keep | *(same)* | — |
 
 ## Rollout Runbook

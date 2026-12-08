@@ -242,6 +242,32 @@ export function planIssueMigration(catalog, issue, { includeClosed = false } = {
     remove.delete(name);
   }
 
+  // Enforce at most one canonical priority:* label per issue (highest urgency wins).
+  const priorityRank = new Map(
+    (catalog.labels ?? [])
+      .filter((label) => label.dimension === "priority")
+      .map((label, index) => [label.name.toLowerCase(), index]),
+  );
+  const removeLower = new Set([...remove].map((name) => name.toLowerCase()));
+  const hasRetainedPriority = [...existingLower.keys()].some(
+    (key) => priorityRank.has(key) && !removeLower.has(key),
+  );
+  const addedPriorities = [...add].filter((name) => priorityRank.has(name.toLowerCase()));
+  if (addedPriorities.length > 0) {
+    if (hasRetainedPriority) {
+      for (const name of addedPriorities) {
+        add.delete(name);
+      }
+    } else if (addedPriorities.length > 1) {
+      addedPriorities.sort(
+        (a, b) => priorityRank.get(a.toLowerCase()) - priorityRank.get(b.toLowerCase()),
+      );
+      for (const name of addedPriorities.slice(1)) {
+        add.delete(name);
+      }
+    }
+  }
+
   if (add.size === 0 && remove.size === 0) {
     return null;
   }
