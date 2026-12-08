@@ -148,9 +148,9 @@ test("an MCP tool's failure is recorded and its retry recovers without a second 
   // write they committed, and the refused one names why nothing was dispatched.
   const timeoutOutput = "MCP tool error: transport_closed — the server closed the connection before the call completed. No write was committed.";
   const turns = [
-    { output: "工具：echo\n结果：ECHO_OK\n写入记录：record-1", status: "succeeded" as const },
+    { output: "工具：echo\n结果：ECHO_OK\n写入记录：record-1", status: "completed" as const },
     { output: timeoutOutput, status: "failed" as const },
-    { output: "工具：echo\n结果：ECHO_OK\n写入记录：record-2", status: "succeeded" as const },
+    { output: "工具：echo\n结果：ECHO_OK\n写入记录：record-2", status: "completed" as const },
   ];
   const prompts: string[] = [];
   await page.route(`**/api/sessions/${session.id}/configuration-requests`, route => route.fulfill({ json: { items: [] } }));
@@ -232,7 +232,7 @@ test("an MCP tool's failure is recorded and its retry recovers without a second 
     await openFolds();
     const cards = page.locator(".tool-card");
     await expect(cards).toHaveCount(1);
-    await expect(cards.first()).toHaveClass(/is-succeeded/);
+    await expect(cards.first()).toHaveClass(/is-completed/);
     await expect(cards.first().locator(".tool-io-code").last()).toContainText("写入记录：record-1");
   });
 
@@ -253,7 +253,7 @@ test("an MCP tool's failure is recorded and its retry recovers without a second 
     await expect(page.locator("details.run-fold")).toHaveCount(3);
     await openFolds();
     await expect(page.locator(".tool-card")).toHaveCount(3);
-    await expect(page.locator(".tool-card.is-succeeded")).toHaveCount(2);
+    await expect(page.locator(".tool-card.is-completed")).toHaveCount(2);
     await expect(page.locator(".tool-card.is-failed")).toHaveCount(1);
     await expect(page.getByText("写入记录：record-1", { exact: false })).toHaveCount(1);
     await expect(page.getByText("写入记录：record-2", { exact: false })).toHaveCount(1);
