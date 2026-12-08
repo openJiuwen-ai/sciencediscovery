@@ -7,6 +7,7 @@ import { cleanupJourney, createProjectAndSession, openProjectSession, sendUserMe
   waitForRunTerminal, artifactTree, type JourneyFixture } from "./helpers/journeys.ts";
 import { drbArticle } from "./helpers/deepresearchbench.ts";
 import { researchModel, type ResearchStep } from "./helpers/research-model.ts";
+import { summarizeFixtureHistory } from "./helpers/model-compaction.ts";
 
 for (const id of ["LR-13", "LR-15"]) {
 /**
@@ -48,6 +49,11 @@ test(`${id} ${id === "LR-13" ? "child file names and report versions remain isol
   const stub = await researchModel({ main,
     a: [write("SOURCE_A_V1", "shared.md"), declare("notes-a.md"), write("SOURCE_A_V2", "shared.md"), declare("notes-a.md"), { text: "Declared both versions of notes-a.md." }],
     b: [write("SOURCE_B", "shared.md"), declare("notes-b.md"), { text: "Declared notes-b.md." }],
+  }, {
+    summary: summarizeFixtureHistory,
+    // Compaction moves completed call IDs into the observed checkpoint text.
+    stepIndex: ({ index, route, messages }) => Math.max(index,
+      ...[...JSON.stringify(messages).matchAll(new RegExp(`lr_${route}_(\\d+)_`, "g"))].map(match => Number(match[1]) + 1)),
   });
   let fixture: JourneyFixture | undefined;
   try {
@@ -60,7 +66,7 @@ test(`${id} ${id === "LR-13" ? "child file names and report versions remain isol
     expect(terminal.status, terminal.error).toBe("completed");
     if (id === "LR-13") {
       // Check actual LLM input after artifact reads, not the fixture's invented final answer.
-      const observed = stub.calls.filter(c => c.route === "main" && c.step === 2).flatMap(c => c.results).join("\n");
+      const observed = JSON.stringify(stub.calls.filter(c => c.route === "main" && c.step === 2).map(c => c.messages));
       for (const marker of ["SOURCE_A_V1", "SOURCE_A_V2", "SOURCE_B"]) expect(observed).toContain(marker);
       expect((await drbArticle(page, fixture.session.id, "notes-a.md")).article).toBe("SOURCE_A_V2");
       expect((await drbArticle(page, fixture.session.id, "notes-b.md")).article).toBe("SOURCE_B");

@@ -115,6 +115,9 @@ export function isEvidenceSessionReadOnly(session: Pick<Session, "researchSnapsh
   return Boolean(snapshot && (snapshot.role === "imported_snapshot" || snapshot.state !== "ready"));
 }
 
+/** Pre-dispatch Runner failure handling; absent preserves immediate failure results. */
+export type RunnerRecoveryPolicy = "ask" | "fail";
+
 export interface Session {
   researchSnapshot?: ResearchSnapshot;
   /** Server-owned branch boundary; points to the immediate source, never a live link. */
@@ -156,6 +159,7 @@ export interface Session {
    */
   remoteRunnerHostIds?: string[];
   runnerIds?: string[];
+  runnerRecovery?: RunnerRecoveryPolicy;
   /** Enables automatic Reviewer Specialist tasks for this Session only. */
   reviewerAutomaticReviewEnabled: boolean;
   /** Quick is the default; Deep adds semantic verification for this Session. */
@@ -574,7 +578,27 @@ export interface AgentEventEvidence {
   stateRef?: { pool: "agent-state"; digest: `sha256:${string}`; size: number; mediaType: string };
 }
 
+/** Counts at the model-client boundary; UTF-8 bytes are not provider tokens. */
+export interface ModelInputMetrics {
+  requestId: string;
+  responseId?: string;
+  toolsSchemaBytes: number;
+  systemPromptBytes: number;
+  deferredToolCount: number;
+  selectedSkillCount: number;
+  visibleToolCount: number;
+}
+
+export interface SkillFallbackObservation {
+  skillId: string;
+  stage: "available" | "used";
+  reason: "import-failed" | "missing-import-result" | "compatibility-reader";
+  toolName?: "read_skill" | "read_skill_resource";
+}
+
 export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
+  | { type: "model.input"; agentId: string; metrics: ModelInputMetrics }
+  | { type: "skill.fallback"; agentId: string; fallback: SkillFallbackObservation }
   | { type: "mcp.readiness"; summary: string; agentId?: string }
   /** Evidence with no chat equivalent. Bodies remain in immutable CAS objects. */
   | { type: "agent.record"; name: "context.captured" | "state.committed" | "model.completed" | "context_recovery" | "preamble_continuation";
@@ -739,6 +763,7 @@ export interface CreateSessionRequest {
   reviewMode?: "auto" | "manual";
   remoteRunnerHostIds?: string[];
   runnerIds?: string[];
+  runnerRecovery?: RunnerRecoveryPolicy;
   settingsOverrides?: RuntimeSettingsOverrides;
   specialistId?: string;
   title?: string;
@@ -760,6 +785,7 @@ export interface UpdateSessionRequest {
   /** Set to null to drop the override and inherit the Project's allowed machines. */
   remoteRunnerHostIds?: string[] | null;
   runnerIds?: string[] | null;
+  runnerRecovery?: RunnerRecoveryPolicy;
   reviewModelId?: string;
   reviewThinkingEffort?: ModelThinkingEffort;
   semanticReviewEnabled?: boolean;

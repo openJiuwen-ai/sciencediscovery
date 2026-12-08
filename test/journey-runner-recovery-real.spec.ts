@@ -27,10 +27,10 @@ function protocol(requests: any[]) {
 for (const wait of [true, false]) {
   /**
    * E2E-META
-   * Purpose: A real model autonomously chooses whether Runner failure requires a user-wait card.
+   * Purpose: Explicit ask policy pauses unavailable execution; default fail policy returns the blocker without a card.
    * Steps:
    *   1. Register an isolated real Runner with a missing sandbox executable and restrict a temporary Session to it.
-   *   2. Submit natural language without tool names; observe either an explicit wait card or a final explanation.
+   *   2. Submit natural language without tool names; observe a recovery card only with explicit ask policy.
    *   3. Cancel the waiting operation through the browser, verify the choice reaches the model and no code is dispatched, and save evidence.
    * Environment: Isolated selected product backend, real browser, temporary real Runner with controlled dependency failure.
    * Type: real
@@ -42,12 +42,12 @@ for (const wait of [true, false]) {
    * Credentials: E2E_API_TOKEN, E2E_LLM_BASE_URL, E2E_LLM_MODEL, E2E_LLM_TOKEN.
    * CostSideEffects: Billable short model interaction, bounded test deadline, no automatic retries. Usage and failure traces retained; owned records removed in finally.
    */
-  test(`L3-runner-${wait ? 'wait' : 'finish'}: real model ${wait ? 'requests user help and resumes after cancellation' : 'honors the request to explain failure without waiting'}`,
+  test(`L3-runner-${wait ? 'wait' : 'finish'}: ${wait ? 'ask policy pauses before returning to the real model' : 'fail policy explains the blocker without waiting'}`,
     {tag:['@real','@category:e2e','@os:linux','@arch:amd64','@arch:arm64','@model:real','@tier:l3','@sandbox:bubblewrap']}, async ({page, journey}, info) => {
     test.setTimeout(240_000);
     const real = requireRealEnv(info, 'E2E_LLM_BASE_URL', 'E2E_LLM_MODEL', 'E2E_LLM_TOKEN');
     await requireRealStack(info);
-    journey.scenario({goal:'The model decides whether to wait; the framework never implicitly opens a card or replays code', preconditions:['Real model', 'Disposable API stack', 'Isolated unavailable Runner']});
+    journey.scenario({goal:'Explicit ask policy creates a real pending decision; fail policy returns without a card or replay', preconditions:['Real model', 'Disposable API stack', 'Isolated unavailable Runner']});
     const ledger = info.outputPath('runner-recovery-usage.json');
     const proxy = await realApiProxy({baseUrl:real.E2E_LLM_BASE_URL,token:real.E2E_LLM_TOKEN,ledger});
     let runner: Awaited<ReturnType<typeof unavailableRunner>> | undefined;
@@ -72,15 +72,15 @@ for (const wait of [true, false]) {
         const plugins = `/api/projects/${fixture.project.id}/plugins`;
         const baseline = await api(page,plugins);
         await api(page,`${plugins}/bridge`,'POST',{apiVersion:1,pluginId:'host.settings',scope:{projectId:fixture.project.id},kind:'command',method:'replace',input:{expectedRevision:baseline.revision,overrides:{...baseline.settings.overrides,plugins:Object.fromEntries(['skill','plan','scheduler'].map(name=>[name,{enabled:false}]))}}});
-        await api(page,`/api/sessions/${fixture.session.id}`,'PATCH',{runnerIds:[hostId],skillSelectionMode:'selected',enabledSkillIds:[],enabledSkillLibraries:[],enabledConnectorIds:[],specialistId:null});
+        await api(page,`/api/sessions/${fixture.session.id}`,'PATCH',{runnerIds:[hostId],...(wait ? {runnerRecovery:"ask"} : {}),skillSelectionMode:'selected',enabledSkillIds:[],enabledSkillLibraries:[],enabledConnectorIds:[],specialistId:null});
         await openProjectSession(page,fixture);
         expect(await api(page,`/api/sessions/${fixture.session.id}/execution-blocks`)).toEqual([]);
       });
       const prefix = `/api/sessions/${fixture!.session.id}`;
       const card = page.getByRole('region',{name:/^(Execution blocked|执行受阻)$/});
-      await journey.step('Let the real model choose its response to the blocker', 'Only an explicit model wait call opens a card', async () => {
+      await journey.step('Observe the framework recovery decision', 'Only ask policy automatically opens a card; fail policy returns the tool result immediately', async () => {
         // Deliberately do not name check_runner, wait_for_runner, operation_id,
-        // or tell the model to show a card. This tests tool-description following.
+        // or tell the model to show a card. The Session policy owns automatic waiting.
         const prompt = `Use only Runner ${hostId} to execute the harmless shell command printf 'runner-recovery-proof'. I need its actual execution output, not a prediction. Do not delegate, browse, install packages, repair the host, or switch to another machine. ${wait
           ? 'If execution is blocked by the environment, pause and wait for my decision so I can handle the environment before you continue.'
           : 'If execution is blocked by the environment, briefly explain why and end your response. Do not wait for me, ask for a decision, or retry.'}`;
@@ -93,15 +93,13 @@ for (const wait of [true, false]) {
           expect(blocks[0]).toMatchObject({runnerId:hostId});
           expect(blocks[0].operationId).toBeTruthy();
           operationId = blocks[0].operationId;
-          const trace = protocol(proxy.requests);
-          // The pending wait is only captured in the next model input after
-          // cancellation; match its arguments once the loop has resumed.
-          expect(JSON.stringify(trace.results)).toContain('RUNNER_UNAVAILABLE');
-          expect(JSON.stringify(trace.results)).toContain(blocks[0].operationId);
+          // The failed execution is still waiting inside the tool; its result
+          // cannot reach the model until the user decides.
+          expect(JSON.stringify(protocol(proxy.requests).results)).not.toContain(operationId);
           await page.reload();
-          await expect(card).toBeVisible();
           await journey.step('Inspect the restored waiting card', 'Reload preserves the same live decision card', async () => {
             await expect(card).toBeVisible();
+            expect((await api(page,`${prefix}/execution-blocks`))[0].operationId).toBe(operationId);
           });
           await card.getByRole('button',{name:/Cancel operation|取消本次操作/}).click();
           await expect(card).toHaveCount(0);
@@ -113,19 +111,17 @@ for (const wait of [true, false]) {
         const delivery = await collectFinalDelivery(page,fixture!.session.id,run.id);
         expect(delivery.answer.trim().length).toBeGreaterThan(0);
         const trace = protocol(proxy.requests);
+        const executionCalls = trace.calls.filter(call=>call.function?.name==='run_shell');
+        expect(executionCalls).toHaveLength(1);
+        expect(trace.calls.filter(call=>call.function?.name==='wait_for_runner')).toHaveLength(0);
+        const result = trace.results.find(message=>message.tool_call_id===executionCalls[0].id);
+        expect(result).toBeDefined();
+        expect(JSON.stringify(result)).toContain('RUNNER_UNAVAILABLE');
         if (wait) {
-          const waitCalls = trace.calls.filter(call=>call.function?.name==='wait_for_runner');
-          expect(waitCalls).toHaveLength(1);
-          expect(JSON.parse(waitCalls[0].function.arguments).operation_id).toBe(operationId);
-          const waitIndex = trace.calls.findIndex(call=>call.id===waitCalls[0].id);
-          expect(trace.calls.slice(waitIndex+1).filter(call=>/^(run_shell|run_python|execute_python|execute_scientific)$/.test(call.function?.name ?? ''))).toEqual([]);
-          const result = trace.results.find(message=>message.tool_call_id===waitCalls[0].id);
-          expect(result).toBeDefined();
-          expect(JSON.stringify(result)).toContain('cancel');
+          expect(JSON.stringify(result)).toContain(operationId);
+          expect(result.content).toMatch(/"action"\s*:\s*"cancel"/);
         } else {
-          expect(trace.calls.some(call=>call.function?.name==='wait_for_runner')).toBe(false);
-          // The model must have observed the real failure, not just guessed it.
-          expect(JSON.stringify(trace.results)).toMatch(/dependency-unavailable|RUNNER_UNAVAILABLE/);
+          expect(result.content).not.toMatch(/"recovery"\s*:/);
         }
         expect(runner!.requests.some(request=>request.path==='/execution-capability')).toBe(true);
         expect(runner!.requests.filter(request=>request.method==='POST' && /^\/(execute|execute-shell|shell-executions)(?:\/|$)/.test(request.path))).toEqual([]);

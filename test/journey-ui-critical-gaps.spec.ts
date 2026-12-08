@@ -196,24 +196,15 @@ test.describe("Critical UI recovery journeys", { tag: ["@category:e2e", "@os:lin
       expect(await api(page, capabilityPath, "POST", {})).toMatchObject({ capability: { ready: false, reason: "dependency-unavailable" } });
       const marker = `runner-${randomUUID()}`;
       const command = { runner_id: host.id, command: `printf '%s' '${marker}' > recovered.txt`, wait_ms: 30_000 };
-      const waitArguments = {
-        get operation_id() {
-          const results = stub?.calls.find(call => call.step === 1)?.toolResults?.join("\n") ?? "";
-          const operation = results.match(/"operationId"\s*:\s*"([^"]+)"/)?.[1];
-          if (!operation) throw new Error("Blocked Runner did not return an operationId");
-          return operation;
-        },
-      };
       stub = await scriptedModel([
         { tool: "run_shell", arguments: command },
-        { tool: "wait_for_runner", arguments: waitArguments },
         { tool: "run_shell", arguments: command },
         { text: marker },
       ], undefined, { captureContext: true });
       fixture = await fixtureFor(page, stub, "Repair Runner");
       const sessionId = fixture.session.id;
       await api(page, `/api/projects/${fixture.project.id}`, "PATCH", { runnerIds: [host.id] });
-      await api(page, `/api/sessions/${sessionId}`, "PATCH", { runnerIds: [host.id] });
+      await api(page, `/api/sessions/${sessionId}`, "PATCH", { runnerIds: [host.id], runnerRecovery: "ask" });
       await openProjectSession(page, fixture);
       const run = await sendUserMessage(page, sessionId, "Run the calculation on the selected Runner.");
       const card = page.getByRole("region", { name: "执行受阻" });
@@ -230,7 +221,7 @@ test.describe("Critical UI recovery journeys", { tag: ["@category:e2e", "@os:lin
         await expect(page.getByText(marker, { exact: true })).toBeVisible();
         expect(await sessionExecutionRuns(page, sessionId)).toEqual([expect.objectContaining({ runnerId: host.id, status: "succeeded", createdFiles: ["recovered.txt"] })]);
         expect(runner.requests.filter(request => request.method === "POST" && /^\/(execute|execute-shell|shell-executions)(?:\/|$)/.test(request.path))).toHaveLength(1);
-        expect(stub!.calls.find(call => call.step === 2)?.toolResults?.join("\n")).toMatch(/"action"\s*:\s*"retry"/);
+        expect(stub!.calls.find(call => call.step === 1)?.toolResults?.join("\n")).toMatch(/"action"\s*:\s*"retry"/);
       });
     } finally {
       try {

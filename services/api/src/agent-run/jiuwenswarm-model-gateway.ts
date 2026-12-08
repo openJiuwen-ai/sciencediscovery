@@ -37,6 +37,7 @@ import {
   type WireToolSpec,
 } from "@sciencediscovery/model";
 import { missingRequiredArguments } from "@sciencediscovery/tools";
+import { blockedWebContentReason } from "@sciencediscovery/data-source";
 
 /**
  * The model, as JiuwenSwarm sees it: an OpenAI chat-completions endpoint on loopback.
@@ -156,8 +157,23 @@ const turnKey = (message: Record<string, unknown>) => {
 
 export function toModelRequest(body: ChatRequest, restore: ModelGateway["restore"] = (message) => message): { history: HistoryMessage[]; systemPrompt: string; tools: WireToolSpec[] } {
   const messages = body.messages ?? [];
+  const nativeFetchCalls = new Set<string>();
+  const feedback = (message: Record<string, unknown>) => {
+    if (message.role === "assistant" && Array.isArray(message.tool_calls)) {
+      for (const call of message.tool_calls) {
+        if (typeof call?.id === "string" && call.function?.name === "fetch_webpage") nativeFetchCalls.add(call.id);
+      }
+    }
+    if (message.role !== "tool" || typeof message.tool_call_id !== "string" || !nativeFetchCalls.has(message.tool_call_id)
+      || blockedWebContentReason(textOf(message.content)) !== "access_challenge") return message;
+    return { ...message, content: JSON.stringify({ ok: false, error: {
+      code: "WEB_FETCH_ACCESS_CHALLENGE", retryable: false,
+      message: "The source returned an access-verification page, not article content. HTTP 200 does not indicate a successful content fetch.",
+      guidance: "Do not cite this response as evidence or retry the same URL unchanged. Use another accessible source or report the source gap. Other URLs remain available.",
+    } }) };
+  };
   const systemPrompt = messages.filter((message) => message.role === "system").map((message) => textOf(message.content)).join("\n\n");
-  const history = messages.filter((message) => message.role !== "system").map((message) => restore({
+  const history = messages.filter((message) => message.role !== "system").map(feedback).map((message) => restore({
     ...message,
     ...(Array.isArray(message.content) ? { content: textOf(message.content) } : {}),
   })) as HistoryMessage[];
@@ -265,10 +281,14 @@ export interface ModelGatewayLifecycle {
   /** Previous conversation owned by the host, supplied separately from the active Worker conversation. */
   historyPrefix?: readonly HistoryMessage[];
   agentCoreCompaction?: boolean;
+  /** Applied before recording and dispatch; executor registration remains unchanged. */
+  exposeTools?(tools: WireToolSpec[], systemPrompt: string): { tools: WireToolSpec[]; systemPrompt: string; deferredToolNames?: readonly string[] };
   /** Original provider usage, before Swarm can replace unreported fields with zero. Task calls only. */
   onUsage?(usage: ModelUsage | undefined): void;
   /** Synchronous admission, before sending a task model request upstream. */
   beforeTurn?(): void;
+  /** Final visible task input for each gateway stream attempt (including retries). */
+  onRequest?(input: { tools: WireToolSpec[]; systemPrompt: string; responseId?: string; deferredToolNames: readonly string[] }): void;
   /**
    * Whether every task request comes from a Swarm instance with the output-recovery boundary
    * (default true). JiuwenSwarm's own sub-agents share this gateway without it and would take a
@@ -406,7 +426,9 @@ export function prepareModelGateway(
         error instanceof GatewayRejection ? error.code : undefined);
       return;
     }
-    const { history: requestHistory, systemPrompt, tools } = translated;
+    const { history: requestHistory } = translated;
+    const exposed = lifecycle?.exposeTools?.(translated.tools, translated.systemPrompt);
+    const { systemPrompt, tools } = exposed ?? translated;
     const history = lifecycle?.historyPrefix?.length ? [...lifecycle.historyPrefix, ...requestHistory] : requestHistory;
     const housekeeping = request.headers["x-sciencediscovery-model-purpose"] === "housekeeping";
     const auxiliary = housekeeping || isSwarmCompaction(body) ||
@@ -599,6 +621,7 @@ export function prepareModelGateway(
       });
       for (let attempt = 0; ; attempt += 1) {
         try {
+          if (!auxiliary) lifecycle?.onRequest?.({ tools, systemPrompt, responseId: call?.responseId, deferredToolNames: exposed?.deferredToolNames ?? [] });
           let thinking = "";
           const turn = await streamer(requestEndpoint, systemPrompt, turnHistory, tools, requestPolicy, controller.signal, replay.callbacksFor(attempt, {
             ...callbacks,

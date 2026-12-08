@@ -916,7 +916,7 @@ test("persists immutable managed revisions and enforces optimistic concurrency",
     await catalog.load();
     const evidenceBrief = catalog.get("life-science-evidence-brief");
     assert.equal(evidenceBrief?.readOnly, true);
-    assert.equal(evidenceBrief?.version, "1.2.0");
+    assert.equal(evidenceBrief?.version, "1.3.0");
     assert.match(evidenceBrief?.instructions ?? "", /Funding\/COI: not found in retrieved metadata/);
     assert.match(evidenceBrief?.instructions ?? "", /Never infer funding sources or competing interests/);
     const methodSkill = catalog.get("structure-pocket-inspection");

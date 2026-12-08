@@ -1371,6 +1371,7 @@ export class SessionStore {
           ? "always_allow" as const
           : "ask_for_dangerous" as const,
         autoApplyLowRiskConfiguration: session.autoApplyLowRiskConfiguration === true,
+        ...(session.runnerRecovery === "ask" || session.runnerRecovery === "fail" ? { runnerRecovery: session.runnerRecovery } : {}),
         ...(session.archivedAt ? { archivedAt: session.archivedAt } : {}),
         ...(session.researchSnapshot ? { researchSnapshot: structuredClone(session.researchSnapshot) } : {}),
         ...(session.conversationBranch ? { conversationBranch: structuredClone(session.conversationBranch) } : {}),
@@ -4831,6 +4832,7 @@ export class SessionStore {
     governance: {
       approvalMode?: "always_allow" | "ask_for_dangerous";
       autoApplyLowRiskConfiguration?: boolean;
+      runnerRecovery?: Session["runnerRecovery"];
       reviewCriteria?: string[];
       reviewMode?: "auto" | "manual";
       remoteRunnerHostIds?: string[];
@@ -4886,6 +4888,9 @@ export class SessionStore {
         throw new SessionStoreHttpError("Specialist is disabled", 409, "SPECIALIST_DISABLED");
       }
     }
+    if (governance.runnerRecovery !== undefined && governance.runnerRecovery !== "ask" && governance.runnerRecovery !== "fail") {
+      throw new SessionStoreHttpError("Invalid Runner recovery policy", 400);
+    }
     const runnerIds = governance.runnerIds === undefined ? undefined : this.validateRunnerIds(governance.runnerIds);
     const remoteRunnerHostIds = runnerIds ? runnerIds.filter((id) => id !== "local")
       : governance.remoteRunnerHostIds === undefined ? undefined : this.validateSessionRemoteRunnerHosts(projectId, governance.remoteRunnerHostIds);
@@ -4903,6 +4908,7 @@ export class SessionStore {
       ...(options.researchSnapshot ? { researchSnapshot: structuredClone(options.researchSnapshot) } : {}),
       approvalMode: governance.approvalMode ?? resolved.effective.defaultApprovalMode ?? "ask_for_dangerous",
       autoApplyLowRiskConfiguration: governance.autoApplyLowRiskConfiguration === true,
+      ...(governance.runnerRecovery !== undefined ? { runnerRecovery: governance.runnerRecovery } : {}),
       createdAt: now,
       enabledConnectorIds: [...resolved.effective.enabledConnectorIds],
       enabledSkillIds: [...resolved.effective.enabledSkillIds],
@@ -6911,7 +6917,7 @@ export class SessionStore {
   ): Promise<Session> {
     return this.withSettingsMutation(async () => {
       const session = this.assertSessionWritable(sessionId);
-      const { approvalMode, autoApplyLowRiskConfiguration, remoteRunnerHostIds, runnerIds, reviewCriteria, reviewMode, specialistId, title, ...settingsChanges } = changes;
+      const { approvalMode, autoApplyLowRiskConfiguration, runnerRecovery, remoteRunnerHostIds, runnerIds, reviewCriteria, reviewMode, specialistId, title, ...settingsChanges } = changes;
       const nextTitle = hasOwn(changes, "title") ? requiredLabel(title, "Session title") : session.title;
       const nextSettings = this.normalizeSessionOverrides({ ...session.settingsOverrides, ...settingsChanges }, session.settingsOverrides);
       if (nextSettings.defaultApprovalMode !== undefined) throw new SessionStoreHttpError("Approval defaults are only supported at Global and Project scope", 400);
@@ -6929,6 +6935,9 @@ export class SessionStore {
       if (approvalMode !== undefined) throw new Error("Use setApprovalMode to change approval policy");
       if (autoApplyLowRiskConfiguration !== undefined && typeof autoApplyLowRiskConfiguration !== "boolean") {
         throw new Error("Invalid automatic configuration policy");
+      }
+      if (runnerRecovery !== undefined && runnerRecovery !== "ask" && runnerRecovery !== "fail") {
+        throw new SessionStoreHttpError("Invalid Runner recovery policy", 400);
       }
       if (reviewMode !== undefined && reviewMode !== "auto" && reviewMode !== "manual") throw new Error("Invalid review mode");
       if (specialistId && !this.getSpecialist(specialistId)) throw new Error("Specialist not found");
@@ -6948,6 +6957,7 @@ export class SessionStore {
           }
         }
       }
+      if (runnerRecovery !== undefined) session.runnerRecovery = runnerRecovery;
       if (reviewMode) session.reviewMode = reviewMode;
       if (reviewCriteria !== undefined) session.reviewCriteria = this.normalizeReviewCriteria(reviewCriteria);
       if (specialistId === null) delete session.specialistId;

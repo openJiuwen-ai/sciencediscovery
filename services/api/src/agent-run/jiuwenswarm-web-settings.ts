@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { blockedWebContentReason } from "@sciencediscovery/data-source";
 import type { WebKeyProvider, WebSettings } from "@sciencediscovery/schema";
 
 import type { JiuwenSwarmAgentConfig } from "./jiuwenswarm-agent.js";
@@ -103,6 +104,7 @@ export function jiuwenSwarmWebResult(toolName: string, args: Record<string, unkn
     return urls.length ? { kind: "search", toolName, rows: urls.map((url) => ({ url })) } : undefined;
   }
   if (toolName === "fetch_webpage") {
+    if (blockedWebContentReason(output)) return undefined;
     const url = typeof args.url === "string" ? args.url : undefined;
     return url ? { kind: "fetch", toolName, url, content: output } : undefined;
   }

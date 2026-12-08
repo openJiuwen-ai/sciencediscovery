@@ -26,6 +26,7 @@
 import { createHash } from "node:crypto";
 
 import type { AgentTool } from "./types.js";
+import type { ToolSpec } from "./registry.js";
 
 export const TOOL_SEARCH_NAME = "tool_search";
 const MAX_RESULTS = 5;
@@ -44,20 +45,51 @@ function compileQueryRegex(pattern: string): RegExp {
   }
 }
 
-function countMatches(pattern: string, haystack: string): number {
-  try {
-    return [...haystack.matchAll(new RegExp(pattern, "gi"))].length;
-  } catch {
-    const literal = pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return [...haystack.matchAll(new RegExp(literal, "gi"))].length;
-  }
+function isRegexQuery(query: string): boolean {
+  return /[.*+?^${}()|[\]\\]/u.test(query);
 }
 
-function openAiFunctionSchema(tool: AgentTool): Record<string, unknown> {
+function keywordTerms(query: string): string[] {
+  return [...new Set(query.toLowerCase().split(/\s+/u).filter(Boolean))];
+}
+
+// These words describe lookup, rather than the integration being requested.
+const GENERIC_LOOKUP_TERMS = new Set(["search", "find", "lookup", "literature", "research", "tool", "tools", "mcp", "connector", "connectors", "for", "and", "or", "the", "a", "an", "with", "by", "in", "on", "to", "of"]);
+
+function keywordMatches(term: string, text: string): boolean {
+  // Split English identifiers as well as prose; search must not match research.
+  // Preserve substring matching for languages without whitespace word boundaries.
+  if (!/^[a-z0-9]+$/u.test(term)) return text.toLowerCase().includes(term);
+  return text.toLowerCase().split(/[^a-z0-9]+/u).includes(term)
+    || text.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/u).includes(term);
+}
+
+function queryScore(query: string, tool: ToolSpec): number {
+  // Keep existing regex queries, including malformed-pattern literal fallback.
+  // Plain multiword queries are keywords, not a contiguous regular expression.
+  if (isRegexQuery(query)) {
+    const regex = compileQueryRegex(query);
+    return regex.test(tool.name) ? 2 : regex.test(`${tool.name} ${tool.description}`) ? 1 : 0;
+  }
+  const terms = keywordTerms(query);
+  const specific = terms.filter(term => !GENERIC_LOOKUP_TERMS.has(term));
+  if (specific.length && !specific.some(term => keywordMatches(term, tool.name) || keywordMatches(term, tool.description))) return 0;
+  let matched = 0;
+  let nameMatches = 0;
+  for (const term of terms) {
+    const weight = GENERIC_LOOKUP_TERMS.has(term) ? 1 : terms.length + 1;
+    if (keywordMatches(term, tool.name)) { matched += weight; nameMatches++; }
+    else if (keywordMatches(term, tool.description)) matched += weight;
+  }
+  // Specific-term coverage outranks generic lookup words; name hits break ties.
+  return matched * (terms.length + 1) + nameMatches;
+}
+
+function openAiFunctionSchema(tool: ToolSpec): Record<string, unknown> {
   return {
     name: tool.name,
     description: tool.description,
-    parameters: tool.parameters as unknown as Record<string, unknown>,
+    parameters: tool.parameters,
   };
 }
 
@@ -65,7 +97,7 @@ export class DeferredToolCatalog {
   readonly names: ReadonlySet<string>;
   readonly hash: string;
 
-  constructor(readonly tools: readonly AgentTool[]) {
+  constructor(readonly tools: readonly ToolSpec[]) {
     this.names = new Set(tools.map((tool) => tool.name));
     const canonical = [...tools]
       .sort((a, b) => a.name.localeCompare(b.name))
@@ -73,7 +105,7 @@ export class DeferredToolCatalog {
     this.hash = createHash("sha256").update(JSON.stringify(canonical)).digest("hex").slice(0, 16);
   }
 
-  search(rawQuery: string): AgentTool[] {
+  search(rawQuery: string): ToolSpec[] {
     const query = rawQuery.trim();
     if (!query) return [];
 
@@ -90,18 +122,15 @@ export class DeferredToolCatalog {
       const rest = parts.slice(1).join(" ");
       const candidates = this.tools.filter((tool) => tool.name.toLowerCase().includes(required));
       if (rest) {
-        candidates.sort((a, b) =>
-          countMatches(rest, `${b.name} ${b.description}`) - countMatches(rest, `${a.name} ${a.description}`));
+        candidates.sort((a, b) => queryScore(rest, b) - queryScore(rest, a));
       }
       return candidates.slice(0, MAX_RESULTS);
     }
 
-    const regex = compileQueryRegex(query);
-    const scored: Array<{ score: number; tool: AgentTool }> = [];
+    const scored: Array<{ score: number; tool: ToolSpec }> = [];
     for (const tool of this.tools) {
-      if (regex.test(`${tool.name} ${tool.description}`)) {
-        scored.push({ score: regex.test(tool.name) ? 2 : 1, tool });
-      }
+      const score = queryScore(query, tool);
+      if (score > 0) scored.push({ score, tool });
     }
     scored.sort((a, b) => b.score - a.score);
     return scored.slice(0, MAX_RESULTS).map((entry) => entry.tool);
@@ -130,26 +159,77 @@ export interface ToolSearchRunResult {
     catalogHash: string;
     matchedToolNames: string[];
     ok: true;
+    /** Names newly exposed by this call, excluding schema reloads. */
     promotedToolNames: string[];
     query: string;
+    alreadyVisibleToolNames?: string[];
+    unmatchedToolNames?: string[];
+    unmatchedQueryTerms?: string[];
+    recovery?: { code: "NO_DEFERRED_TOOL_MATCH" | "NO_NEW_DEFERRED_TOOLS"; guidance: string };
   };
 }
 
-/** Run tool_search: promote matches and return the model-facing result text. */
-export function runToolSearchDetailed(state: DeferredToolState, query: string): ToolSearchRunResult {
+/** Discover new schemas; explicit selection can also reload already visible ones. */
+export function runToolSearchDetailed(state: DeferredToolState, query: string, visibleNames: ReadonlySet<string> = new Set()): ToolSearchRunResult {
   const matched = state.catalog.search(query);
-  const promotedToolNames = matched.map((tool) => tool.name);
+  const alreadyVisibleToolNames = matched.filter(tool => state.promoted.has(tool.name)).map(tool => tool.name);
+  const discovered = matched.filter(tool => !state.promoted.has(tool.name));
+  const promotedToolNames = discovered.map(tool => tool.name);
+  const explicit = query.trim().startsWith("select:");
+  const requestedNames = explicit ? [...new Set(query.trim().slice(7).split(",").map(name => name.trim()).filter(Boolean))] : [];
+  const visibleOnly = requestedNames.filter(name => visibleNames.has(name) && !state.catalog.names.has(name));
+  const unmatchedToolNames = requestedNames.filter(name => !matched.some(tool => tool.name === name) && !visibleOnly.includes(name));
+  alreadyVisibleToolNames.push(...visibleOnly);
+  const returned = explicit ? matched : discovered;
+  const unmatchedQueryTerms = explicit || query.trim().startsWith("+") || isRegexQuery(query) ? []
+    : keywordTerms(query).filter(term => !matched.some(tool => keywordMatches(term, tool.name) || keywordMatches(term, tool.description)));
   for (const tool of matched) state.promoted.add(tool.name);
+  const guidance =
+    "This searches only the current run's allowed deferred tools; already visible tools do not need discovery. "
+    + "Check <available-deferred-tools> and use select:<exact listed name> if a relevant tool exists. "
+    + "If none is listed, do not keep broadening or rephrasing searches for the same missing integration. "
+    + "Use an already visible, permitted alternative when it satisfies the task's source requirements; otherwise explain the capability gap. "
+    + "Tool discovery cannot repair provider authentication, rate limits or network failures, and never authorizes changing configuration or bypassing permissions.";
+  let recovery: ToolSearchRunResult["details"]["recovery"];
+  if (!matched.length && !visibleOnly.length) recovery = { code: "NO_DEFERRED_TOOL_MATCH", guidance };
+  else if (matched.length && !returned.length) recovery = {
+    code: "NO_NEW_DEFERRED_TOOLS",
+    guidance: "All lexical matches are already visible; no new tool was discovered. "
+      + (unmatchedQueryTerms.length ? `Terms absent from the matched names/descriptions: ${unmatchedQueryTerms.join(", ")}. ` : "")
+      + "A generic keyword match does not establish the requested source or integration is available. "
+      + "Do not repeat broad searches that only return these tools. Use select:<exact tool name> if you need to reload a known schema. "
+      + guidance,
+  };
+  let content: string;
+  if (returned.length && !unmatchedQueryTerms.length && !visibleOnly.length && !unmatchedToolNames.length) {
+    content = JSON.stringify(returned.map(openAiFunctionSchema), null, 2);
+  } else if (returned.length || visibleOnly.length) {
+    content = JSON.stringify({
+      alreadyVisibleToolNames, unmatchedQueryTerms, unmatchedToolNames,
+      guidance: "Already visible tools can be called directly; do not discover them again. "
+        + "Unmatched tool names are not in the current allowed catalog or visible schemas. "
+        + "Unmatched terms are absent from these candidates, not proof that every alternative source is unavailable. "
+        + "Inspect descriptions; do not treat a partial match as the requested integration.",
+      tools: returned.map(openAiFunctionSchema),
+    }, null, 2);
+  } else {
+    content = `${matched.length ? "No new deferred tools found" : "No tools found"} matching: ${query}\n`
+      + (alreadyVisibleToolNames.length ? `Already visible matches: ${alreadyVisibleToolNames.join(", ")}.\n` : "")
+      + (unmatchedQueryTerms.length ? `Terms absent from the matched names/descriptions: ${unmatchedQueryTerms.join(", ")}.\n` : "")
+      + recovery?.guidance;
+  }
   return {
-    content: matched.length
-      ? JSON.stringify(matched.map(openAiFunctionSchema), null, 2)
-      : `No tools found matching: ${query}`,
+    content,
     details: {
       catalogHash: state.catalog.hash,
-      matchedToolNames: promotedToolNames,
+      matchedToolNames: matched.map(tool => tool.name),
       ok: true,
       promotedToolNames,
       query,
+      ...(alreadyVisibleToolNames.length ? { alreadyVisibleToolNames } : {}),
+      ...(unmatchedToolNames.length ? { unmatchedToolNames } : {}),
+      ...(unmatchedQueryTerms.length ? { unmatchedQueryTerms } : {}),
+      ...(recovery ? { recovery } : {}),
     },
   };
 }
@@ -188,10 +268,18 @@ export const TOOL_SEARCH_SPEC = {
     "Until fetched, only the name is known. This tool matches a query against the",
     "deferred tools and returns the matched tools complete schemas; once returned,",
     "a tool becomes callable.",
+    "Use exact names from <available-deferred-tools> when known. Tools already visible do not need discovery.",
     "Query forms:",
     '  - "select:Read,Edit" -- fetch these exact tools by name',
-    '  - "notebook jupyter" -- keyword search, up to max_results best matches',
+    '  - "notebook jupyter" -- match either keyword in names/descriptions; rank by keyword coverage, return up to 5 tools',
     '  - "+slack send" -- require "slack" in the name, rank by remaining terms',
+    'Regex patterns such as "paper.*search" remain supported; ordinary words are literal keywords.',
+    "Keyword, prefix and regex searches return newly discovered schemas only; if all matches are already visible, the result reports no new capability. Use select:<exact tool name> to reload known schemas.",
+    "Partial matches include schemas under tools plus unmatchedQueryTerms or unmatchedToolNames; inspect this feedback before calling a candidate.",
+    "Matches are lexical candidates, not proof of capability. Inspect descriptions; do not start a research workflow or repair configuration merely because it matched generic search words.",
+    "After no match, inspect the listed names and select a relevant exact name rather than repeatedly guessing integration names.",
+    "A schema search cannot fix an execution failure: inspect its cause. For authentication, rate-limit or network errors, use the tool's recovery guidance; do not repeat unchanged failures or search for unlisted replacement integrations.",
+    "Use permitted alternatives only when they meet the task's requirements; otherwise report the blocker. Discovery never grants permission.",
   ].join("\n"),
   name: TOOL_SEARCH_NAME,
   parameters: {
@@ -204,8 +292,9 @@ export const TOOL_SEARCH_SPEC = {
 } as const;
 
 export function deferredToolsPromptSection(state: DeferredToolState | undefined): string {
-  if (!state || !state.catalog.names.size) return "";
-  const names = [...state.catalog.names].sort().map((name) => escapeHtml(name)).join("\n");
+  const hidden = hiddenDeferredNames(state);
+  if (!hidden.size) return "";
+  const names = [...hidden].sort().map((name) => escapeHtml(name)).join("\n");
   return `<available-deferred-tools>\n${names}\n</available-deferred-tools>`;
 }
 

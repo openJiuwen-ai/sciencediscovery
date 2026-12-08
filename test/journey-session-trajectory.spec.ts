@@ -62,6 +62,7 @@ test("查看多 Agent 轨迹、精确上下文并导出", { tag: "@mocked" }, as
     { text: "TRAJECTORY_CHILD 已核验。" },
   ]);
   let fixture: JourneyFixture | undefined;
+  let taskInputEntryId: string | undefined;
   journey.scenario({ goal: "研究员检查主子 Agent 的执行时间、状态和模型实际输入，并导出证据。", preconditions: ["独立 API/Runner 已启动", "模型仅调用本地脚本桩"] });
   try {
     fixture = await createProjectAndSession(page, { approvalMode: "always_allow", projectName: `Trajectory ${Date.now()}`, sessionTitle: "执行证据", model: { ...stub, name: `Trajectory model ${Date.now()}`, apiVariant: "deepseek" } });
@@ -158,8 +159,19 @@ test("查看多 Agent 轨迹、精确上下文并导出", { tag: "@mocked" }, as
       expect(headings.length).toBe(2);
       expect(new Set(headings).size).toBe(headings.length);
       const invocationGroup = viewer.locator(".trajectory-event-group").filter({ has: page.locator('[data-event-type="context.captured"]') }).first();
-      await expect(invocationGroup.locator('[data-event-type="context.captured"]')).toHaveCount(2);
-      await expect(invocationGroup.locator('[data-event-type="tool.started"]')).toHaveCount(1);
+      // Discover task, delegate, then synthesize: all three requests are audited.
+      const contexts = invocationGroup.locator('[data-event-type="context.captured"]');
+      await expect(contexts).toHaveCount(3);
+      await expect(invocationGroup.locator('[data-event-type="tool.started"]')).toHaveCount(2);
+      await contexts.nth(0).click();
+      await viewer.locator(".trajectory-tools > button").click();
+      await expect(viewer.locator(".trajectory-tool-list > details > summary").filter({ hasText: /^task$/ })).toHaveCount(0);
+      await expect(viewer.locator(".trajectory-tool-list > details > summary").filter({ hasText: /^tool_search$/ })).toHaveCount(1);
+      await viewer.locator(".trajectory-tools > button").click();
+      // Inspect the actual post-discovery input when checking the task schema.
+      taskInputEntryId = await contexts.nth(1).getAttribute("data-entry-id") ?? undefined;
+      expect(taskInputEntryId).toBeTruthy();
+      await contexts.nth(1).click();
       for (const type of ["session.updated", "run.queued", "run.status", "model_usage"]) await expect(viewer.locator(`[data-event-type="${type}"]`)).toHaveCount(0);
       await expect(viewer.locator(".trajectory-context section").first()).toBeVisible();
       expect(await viewer.locator(".trajectory-mark").count()).toBeGreaterThan(5);
@@ -350,7 +362,14 @@ test("查看多 Agent 轨迹、精确上下文并导出", { tag: "@mocked" }, as
       const lastLabel = await viewer.locator(".trajectory-minimap button").last().textContent();
       await expect(viewer.locator('.trajectory-minimap button[aria-current="true"]')).toHaveText(lastLabel!);
     });
-    await journey.step("展开独立工具定义", "工具定义属于独立 tools 字段，按名称折叠展示；消息中的工具结果仍留在消息原位置。", async () => {
+    await journey.step("展开独立工具定义", "回到第一轮发现后的输入核对 task 定义；第二轮历史中的工具结果不代表该轮已发现工具。", async () => {
+      // The preceding step selected the follow-up Run. Discovery is run-scoped:
+      // its history contains task results, but its tools field has no task schema.
+      await viewer.locator(".trajectory-tools > button").click();
+      await expect(viewer.locator(".trajectory-tool-list > details > summary").filter({ hasText: /^task$/ })).toHaveCount(0);
+      await viewer.locator(".trajectory-tools > button").click();
+      expect(taskInputEntryId).toBeTruthy();
+      await viewer.locator(`.trajectory-event-list button[data-entry-id="${taskInputEntryId}"]`).click();
       await viewer.locator(".trajectory-tools > button").click();
       const definition = viewer.locator(".trajectory-tool-list > details").filter({ has: page.locator("summary", { hasText: /^task$/ }) });
       await definition.locator("summary").click();

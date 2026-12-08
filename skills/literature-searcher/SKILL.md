@@ -1,6 +1,6 @@
 ---
 name: literature-searcher
-description: Use this skill when a research workflow needs verified academic source retrieval through literature-search MCP interfaces available in the current session before evidence extraction. Discovers and selects relevant interfaces adaptively, then produces deduplicated literature JSON and coverage notes. Not for full-text reading, evidence extraction, final report writing, or workflow coordination.
+description: Retrieve verified academic sources through session literature-search MCPs. Use for deduplicated literature JSON and coverage notes before evidence extraction; not full-text reading, evidence extraction, report writing or coordination.
 ---
 
 # Literature Searcher Skill

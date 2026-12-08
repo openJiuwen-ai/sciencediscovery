@@ -10,6 +10,7 @@
 // limitations under the License.
 
 import { createServer } from "node:http";
+import { replyWithDiscovery } from "./helpers/tool-discovery.mjs";
 import type { AddressInfo } from "node:net";
 import { expect, type Page } from "@playwright/test";
 import { test } from "./helpers/e2e.ts";
@@ -43,6 +44,7 @@ async function controlledModel() {
         const latestUser = [...(body.messages ?? [])].reverse().find((message) => message.role === "user"
           && !(typeof message.content === "string" && message.content.startsWith("<runtime_context_data ")))?.content;
         const notification = typeof latestUser === "string" && latestUser.startsWith("[Execution notifications]");
+        if (!notification && invocation === 4 && replyWithDiscovery(body, ["query_graph"], response)) return;
         // Automatic execution notifications must not consume a user journey turn.
         const step = notification ? -2 : body.tools?.length ? invocation++ : -1;
         response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
@@ -228,7 +230,8 @@ test("调整审批后继续阅读完整响应，刷新和工具间隔保持一�
       await expect(answers()).toHaveCount(2);
       await expect(answers().nth(0)).toContainText("查询前的说明。");
       await expect(answers().nth(1)).toContainText("查询后的结论。");
-      await expect(timeline().locator(".tool")).toHaveCount(0);
+      // query_graph stays hidden; its schema-discovery call remains visible.
+      await expect(timeline().locator(".tool > summary .timeline-label > small")).toHaveText(["tool_search"]);
       const events = await records(page, fixture!.session.id, runId);
       expect(events.some(({ event }) => event.type === "tool.completed" && event.trace?.name === "query_graph" && event.trace.status === "completed")).toBe(true);
       expect(new Set(events.filter(({ event }) => event.type === "assistant.delta").map(({ event }) => event.responseId)).size).toBe(2);

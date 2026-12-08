@@ -5010,6 +5010,95 @@
           "complexity": "C3"
         }
       ]
+    },
+    {
+      "source": "packages/tools/src/deferred-tools.ts",
+      "risk": "P2",
+      "owner": "tools",
+      "tests": [
+        {
+          "source": "packages/tools/src/registry.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/jiuwenswarm-skill-catalog.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/jiuwenswarm-skill-catalog.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/jiuwenswarm-tool-descriptions.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/jiuwenswarm-tool-descriptions.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/native-agent/index.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/native-agent/native-agent.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/agent-run/jiuwenswarm-agent.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "packages/specialist/src/skill-markdown.ts",
+      "risk": "P1",
+      "owner": "specialist",
+      "tests": [
+        {
+          "source": "packages/specialist/src/skills.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/capability-observations.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/capability-observations.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "packages/specialist/src/bundled-skills.ts",
+      "risk": "P2",
+      "owner": "specialist",
+      "tests": [
+        {
+          "source": "packages/specialist/src/builtins.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
     }
   ]
 }

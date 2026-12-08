@@ -11,7 +11,7 @@ import { Type } from "typebox";
 import { ToolOutputGuard } from "./bounded-output.js";
 import { ToolLoopGuard } from "./loop-guard.js";
 import { redactToolDetails, sanitizeToolDetails, ToolRegistry } from "./registry.js";
-import { ToolOutputStore } from "./tool-output-store.js";
+import { createToolOutputTools, ToolOutputStore } from "./tool-output-store.js";
 
 const resultMessage = (call: { id: string; name: string }, content: string, output?: { ref: string }) => ({
   role: "tool", name: call.name, tool_call_id: call.id, content,
@@ -704,6 +704,26 @@ test("every result crosses the output bound before it becomes a history message"
   assert.equal(selfBounded.content, "page body", "a tool that paginates itself keeps its own formatting");
 });
 
+test("stored tool output promotes its reader only when needed and preserves paging", async () => {
+  const store = new ToolOutputStore();
+  const registry = new ToolRegistry([
+    { name: "produce", label: "Produce", description: "Produce", parameters: Type.Object({ large: Type.Boolean() }),
+      async execute(_id, args: { large: boolean }) { return { content: [{ type: "text" as const, text: args.large ? "hit\n".repeat(100) : "small" }] }; } },
+    ...createToolOutputTools(store).map(tool => ({ ...tool, deferred: true })),
+  ], { createResultMessage: resultMessage, outputGuard: new ToolOutputGuard({ sink: store, maxBytes: 100 }) });
+  const signal = new AbortController().signal;
+  assert.ok(!registry.visibleSpecs().some(tool => tool.name === "read_tool_output"));
+  await registry.execute({ id: "small", name: "produce", args: { large: false } }, signal);
+  assert.ok(!registry.visibleSpecs().some(tool => tool.name === "read_tool_output"));
+  const large = await registry.execute({ id: "large", name: "produce", args: { large: true } }, signal);
+  const ref = large.message.additional_kwargs?.tool_output?.ref;
+  assert.ok(ref);
+  assert.ok(registry.visibleSpecs().some(tool => tool.name === "read_tool_output"));
+  const page = await registry.execute({ id: "page", name: "read_tool_output", args: { ref, offset: 1, limit: 2 } }, signal);
+  assert.equal(page.isError, false);
+  assert.match(page.content, /hit/);
+});
+
 test("unavailable deferred tools are absent from discovery", async () => {
   let active = false;
   const registry = new ToolRegistry([{
@@ -844,4 +864,117 @@ test("a cut names an omitted content-addressed reference instead of dropping it"
   const sanitized = sanitizeToolDetails({ ...saturated, late: ref }) as Record<string, unknown>;
   assert.equal(sanitized.late, "[reference omitted: detail budget]");
   assert.ok(typeof sanitized.__omittedKeys === "number");
+});
+
+test("executor-owned discovery is isolated per registry and never grants a local execution handler", async () => {
+  const a = new ToolRegistry([], { createResultMessage: resultMessage });
+  const b = new ToolRegistry([], { createResultMessage: resultMessage });
+  const spec = { name: "cron", description: "schedule jobs", parameters: { type: "object" } };
+  a.discoverExternalTools([spec]); b.discoverExternalTools([spec]);
+  const signal = new AbortController().signal;
+  assert.deepEqual(a.visibleSpecs().map(t => t.name), ["tool_search"]);
+  const result = await a.execute({ id: "find", name: "tool_search", args: { query: "select:cron" } }, signal);
+  assert.equal(result.isError, false);
+  a.discoverExternalTools([spec]);
+  assert.ok(a.visibleSpecs().some(t => t.name === "cron"));
+  assert.ok(!b.visibleSpecs().some(t => t.name === "cron"));
+  assert.equal((await a.execute({ id: "call", name: "cron", args: {} }, signal)).isError, true);
+});
+
+test("failed discovery gives bounded recovery guidance without exposing unavailable tools", async () => {
+  const make = (name: string, description: string) => ({ name, description, label: name, deferred: true,
+    parameters: Type.Object({ query: Type.String() }),
+    async execute() { return { content: [{ type: "text" as const, text: "found paper" }] }; },
+  });
+  const registry = new ToolRegistry([
+    make("mcp__pubmed__search", "Search biomedical literature."),
+    make("mcp__private__search", "Search confidential literature."),
+  ], { createResultMessage: resultMessage, isAvailable: tool => tool.name !== "mcp__private__search" });
+  const signal = new AbortController().signal;
+  const miss = await registry.execute({ id: "miss", name: "tool_search", args: { query: "select:missing_connector" } }, signal);
+  assert.equal(miss.isError, false, "An empty catalog result is not an execution failure");
+  assert.match(miss.content, /do not keep broadening or rephrasing/);
+  assert.match(miss.content, /already visible tools do not need discovery/);
+  assert.doesNotMatch(miss.content, /mcp__private__search/);
+  assert.equal(registry.visibleSpecs().some(tool => tool.name === "mcp__pubmed__search"), false);
+  const hidden = await registry.execute({ id: "private", name: "tool_search", args: { query: "select:mcp__private__search" } }, signal);
+  assert.match(hidden.content, /No tools found/);
+  assert.equal(registry.visibleSpecs().some(tool => tool.name === "mcp__private__search"), false);
+  const found = await registry.execute({ id: "find", name: "tool_search", args: { query: "literature PubMed search" } }, signal);
+  const schemas: Array<{ name: string }> = JSON.parse(found.content);
+  assert.deepEqual(schemas.map(tool => tool.name), ["mcp__pubmed__search"]);
+  const called = await registry.execute({ id: "call", name: "mcp__pubmed__search", args: { query: "protein" } }, signal);
+  assert.equal(called.isError, false);
+  assert.equal(called.content, "found paper");
+});
+
+test("promoted tools leave the pending catalog and routing no longer requests rediscovery", async () => {
+  const registry = new ToolRegistry([{
+    name: "mcp__pubmed__search", label: "PubMed", description: "Search biomedical literature", deferred: true,
+    parameters: Type.Object({}), routing: { mode: "prefer", keywords: ["PubMed"], priority: 1 },
+    async execute() { return { content: [] }; },
+  }], { createResultMessage: resultMessage });
+  const before = registry.promptSections().join("\n");
+  assert.match(before, /<available-deferred-tools>/);
+  assert.match(before, /tool_search/);
+  await registry.execute({ id: "find", name: "tool_search", args: { query: "select:mcp__pubmed__search" } }, new AbortController().signal);
+  const after = registry.promptSections().join("\n");
+  assert.doesNotMatch(after, /<available-deferred-tools>|tool_search/);
+  assert.match(after, /prefer the `mcp__pubmed__search` tool/);
+  assert.ok(registry.visibleSpecs().some(tool => tool.name === "mcp__pubmed__search"));
+  assert.ok(registry.deferredNames().has("mcp__pubmed__search"), "Classification is retained for executor schema filtering");
+});
+
+test("repeated search feedback survives executor catalog refresh without granting permissions", async () => {
+  let executions = 0;
+  const local = { name: "mcp__pubmed__search", label: "Search", description: "Search literature", deferred: true,
+    parameters: Type.Object({}), async execute() { executions++; return { content: [{ type: "text" as const, text: "paper" }] }; } };
+  const hidden = { ...local, name: "private_search", description: "Private literature search" };
+  const sdk = { name: "sdk_search", description: "Search scheduled jobs", parameters: { type: "object" } };
+  const make = () => new ToolRegistry([local, hidden], { createResultMessage: resultMessage, isAvailable: tool => tool.name !== hidden.name });
+  const registry = make();
+  registry.discoverExternalTools([sdk]);
+  const signal = new AbortController().signal;
+  const search = (query: string) => registry.execute({ id: randomUUID(), name: "tool_search", args: { query } }, signal);
+  await search("search");
+  const before = registry.snapshot().promoted;
+  registry.discoverExternalTools([sdk]);
+  const again = await search("PubMed literature search");
+  assert.equal(again.isError, false);
+  assert.match(again.content, /No new deferred tools/);
+  assert.doesNotMatch(again.content, /private_search|Private literature|"parameters"/);
+  assert.deepEqual(registry.snapshot().promoted, before);
+  assert.equal(executions, 0);
+  const reloaded = await search("select:mcp__pubmed__search,sdk_search");
+  assert.deepEqual(JSON.parse(reloaded.content).map((spec: { name: string }) => spec.name), [local.name, sdk.name]);
+  assert.equal((await registry.execute({ id: "sdk", name: sdk.name, args: {} }, signal)).isError, true, "Discovery cannot create an SDK tool handler");
+  assert.equal((await registry.execute({ id: "private", name: hidden.name, args: {} }, signal)).isError, true);
+  assert.equal((await registry.execute({ id: "allowed", name: local.name, args: {} }, signal)).isError, false);
+  assert.equal(executions, 1);
+  const fresh = make();
+  fresh.discoverExternalTools([sdk]);
+  const first = await fresh.execute({ id: "fresh", name: "tool_search", args: { query: "search" } }, signal);
+  assert.equal(JSON.parse(first.content).length, 2, "One run's discovery state must not suppress another run's schemas");
+});
+
+test("visible-name feedback uses the current executor snapshot and preserves local capability policy", async () => {
+  const hidden = { name: "private_search", label: "Private", description: "Private records", deferred: true,
+    parameters: Type.Object({}), async execute() { throw new Error("must not run"); } };
+  const local = { ...hidden, name: "local_visible", deferred: false };
+  const registry = new ToolRegistry([hidden, local], { createResultMessage: resultMessage, isAvailable: tool => tool.name !== hidden.name });
+  registry.discoverExternalTools([{ name: "sdk_deferred", description: "Deferred SDK tool", parameters: {} }]);
+  registry.setExecutorVisibleToolNames(new Set(["free_search", "fetch_webpage", hidden.name]));
+  const signal = new AbortController().signal;
+  const search = (query: string) => registry.execute({ id: randomUUID(), name: "tool_search", args: { query } }, signal);
+  const found = await search("select:free_search,fetch_webpage,local_visible,private_search,sdk_deferred");
+  const payload = JSON.parse(found.content);
+  assert.deepEqual(payload.tools.map((tool: { name: string }) => tool.name), ["sdk_deferred"]);
+  assert.deepEqual(new Set(payload.alreadyVisibleToolNames), new Set(["free_search", "fetch_webpage", "local_visible"]));
+  assert.deepEqual(payload.unmatchedToolNames, ["private_search"]);
+  assert.equal((await registry.execute({ id: "native", name: "free_search", args: {} }, signal)).isError, true,
+    "Feedback cannot grant a local execution handler");
+  assert.equal((await registry.execute({ id: "blocked", name: hidden.name, args: {} }, signal)).isError, true);
+  registry.setExecutorVisibleToolNames(new Set());
+  assert.equal(JSON.parse((await search("select:free_search,sdk_deferred")).content).alreadyVisibleToolNames.includes("free_search"), false,
+    "A previous turn's executor visibility cannot leak into the current snapshot");
 });
