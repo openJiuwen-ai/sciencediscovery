@@ -438,6 +438,19 @@ export interface WorkspaceToolOptions {
      *  learn that it needs authorization, and ask for it instead of guessing. */
     omitted?(): ReadonlyArray<{ description: string; name: string; parameters: unknown; sourceId: string; toolId: string }>;
   };
+  /**
+   * Session-scoped memory of deferred tools whose schema a rejection already
+   * handed to the model. Only the Hyperbot gateway has a disclosure step, so
+   * every other executor ignores this.
+   *
+   * Keyed by agent identity rather than by session: a reviewer's disclosure
+   * must never authorize the lead agent, whose catalog is a different one.
+   * Losing an entry costs one extra rejection, never correctness.
+   */
+  toolDisclosure?: {
+    disclosed(agentId: string): ReadonlySet<string>;
+    record(agentId: string, toolName: string): void;
+  };
   sandboxNetwork?: {
     request(input: { hosts: string[]; purpose: string; runnerId?: string }, signal?: AbortSignal, toolCallId?: string): Promise<import("@sciencediscovery/schema").SandboxNetworkPermissionResult>;
   };

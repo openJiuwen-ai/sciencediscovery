@@ -393,6 +393,7 @@ import {
   emptyMatch,
   emptyTrace,
   ensureConfigurationContinuation,
+  forgetSessionDisclosures,
   getActiveSessionRun,
   publishApprovalModeChange,
   publishResolvedPermissions,
@@ -4247,6 +4248,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         await reviewerAuditCoordinator.cancelSession(sessionMatch[1]!);
         const researchProjectId = store.getSession(sessionMatch[1]!)!.projectId;
         await store.deleteSession(sessionMatch[1]!, body.confirmationId ?? "");
+        forgetSessionDisclosures(sessionMatch[1]!);
         exportPreviews.cancel(researchProjectId, sessionMatch[1]!);
         void ideaResearch.cleanup(researchProjectId, sessionMatch[1]!).catch(error => {
           console.warn("Could not clean up deleted Session research:", error);

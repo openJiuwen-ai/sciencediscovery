@@ -300,6 +300,64 @@ test("Hyperbot rejects a deferred tool the model never saw, attaching the schema
   }
 });
 
+test("a disclosure an earlier run paid for is not paid again in the same Session", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-disclosure-ledger-"));
+  const unused = async () => { throw new Error("this test only assembles tools"); };
+  const ledger = new Map<string, Set<string>>();
+  const toolDisclosure = {
+    disclosed: (agentId: string) => ledger.get(agentId) ?? new Set<string>(),
+    record: (agentId: string, toolName: string) => {
+      const names = ledger.get(agentId) ?? new Set<string>();
+      ledger.set(agentId, names);
+      names.add(toolName);
+    },
+  };
+  const probe = {
+    deferred: true,
+    description: "Probe a deferred capability.",
+    execute: async () => ({ content: [{ type: "text" as const, text: "probe ran" }] }),
+    label: "Deferred probe",
+    name: "probe_deferred",
+    parameters: { type: "object", properties: {} },
+  };
+  // One run is one handle: a later user message builds a fresh registry, and
+  // the ledger is the only thing that survives it.
+  const runOnce = async (agentId: string) => {
+    const emitted: AgentEvent[] = [];
+    const tools = await prepareHyperbotTools({
+      config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
+      enabledConnectorIds: [], sessionId: "ledger", workspaceRoot: dataDir,
+      executeShell: unused, executePython: unused, extraTools: [probe], toolDisclosure,
+      versioning: { agentId, trajectoryId: "trajectory", requestExecutionId: "execution" },
+    }, new AbortController().signal, (event) => emitted.push(event), undefined, undefined, () => false);
+    return { emitted, tools };
+  };
+  try {
+    const first = await runOnce("main:ledger");
+    try {
+      const rejected = await first.tools.execute({ callId: "d1", modelToolCallId: "d1", name: "probe_deferred", parameters: {} });
+      assert.equal(rejected.ok, false);
+      assert.equal(first.emitted.filter(event => event.type === "tool_schema_disclosed").length, 1);
+      assert.deepEqual([...first.tools.disclosedNames()], ["probe_deferred"]);
+    } finally { await first.tools.dispose(); }
+
+    const second = await runOnce("main:ledger");
+    try {
+      assert.deepEqual([...second.tools.disclosedNames()], ["probe_deferred"], "the ledger carries the disclosure across runs");
+      const retried = await second.tools.execute({ callId: "d2", modelToolCallId: "d2", name: "probe_deferred", parameters: {} });
+      assert.equal(retried.ok, true, "the second run runs it without a second rejection");
+      assert.equal(second.emitted.filter(event => event.type === "tool_schema_disclosed").length, 0);
+    } finally { await second.tools.dispose(); }
+
+    // A reviewer shares the Session but not the catalog, so its own ledger.
+    const reviewer = await runOnce("reviewer:ledger");
+    try {
+      assert.deepEqual([...reviewer.tools.disclosedNames()], [], "a disclosure never crosses agent identities");
+    } finally { await reviewer.tools.dispose(); }
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
 test("Hyperbot prompt drops SD skill catalog and specialist prose while keeping task.specialistId", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-hb-dedupe-"));
   const unused = async () => { throw new Error("this test only assembles tools"); };

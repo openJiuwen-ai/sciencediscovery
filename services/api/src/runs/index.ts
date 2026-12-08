@@ -396,6 +396,31 @@ const SUBAGENT_PROGRESS_FLUSH_MS = 250;
  *  the snapshots in between are transient and never reach the run stream. */
 const SUBAGENT_STREAM_EMIT_MS = 250;
 const activeSessions = new Map<string, RuntimeSessionRun>();
+/**
+ * Session → agent → deferred tools whose schema a rejection already disclosed.
+ *
+ * Memory-only on purpose: an entry is a saved round trip, not a permission, so
+ * losing one after a restart costs a repeated rejection and nothing else. It
+ * lives outside the AgentRun because the run that pays for a disclosure and the
+ * run that benefits from it are different ones.
+ */
+const schemaDisclosures = new Map<string, Map<string, Set<string>>>();
+function disclosureLedger(sessionId: string) {
+  return {
+    disclosed: (agentId: string) => schemaDisclosures.get(sessionId)?.get(agentId) ?? new Set<string>(),
+    record: (agentId: string, toolName: string) => {
+      let byAgent = schemaDisclosures.get(sessionId);
+      if (!byAgent) schemaDisclosures.set(sessionId, byAgent = new Map());
+      let names = byAgent.get(agentId);
+      if (!names) byAgent.set(agentId, names = new Set());
+      names.add(toolName);
+    },
+  };
+}
+/** Drop a Session's disclosure memory; a deleted Session must not keep it. */
+export function forgetSessionDisclosures(sessionId: string): void {
+  schemaDisclosures.delete(sessionId);
+}
 const scheduledSessions = new Map<string, symbol>();
 // Live diagnostics survive reconnects while their durable write is unavailable.
 // They never claim that a terminal state has already reached disk.
@@ -1535,6 +1560,8 @@ async function executeAgentRun(
       });
     },
     enabledConnectorIds: settingsSnapshot.enabledConnectorIds,
+    // A disclosure an earlier run of this Session already paid for stays paid.
+    toolDisclosure: disclosureLedger(sessionId),
     ...(approvalsByJiuwenSwarm ? { requestApproval } : {}),
     memoryGraphEnabled: memoryGraphSink.enabled,
     seedModelContext: Boolean(session.researchSnapshot && promptHistory.length),

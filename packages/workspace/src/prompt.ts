@@ -419,6 +419,9 @@ export interface WorkspaceAgentOptions {
   timers?: WorkspaceToolOptions["timers"];
   runnerReadiness?: WorkspaceToolOptions["runnerReadiness"];
   mcpReadiness?: WorkspaceToolOptions["mcpReadiness"];
+  /** Schema disclosures a rejection already made in this Session. Distinct from
+   *  `disclosedToolNames` above, which is what the composed prompt describes. */
+  toolDisclosure?: WorkspaceToolOptions["toolDisclosure"];
   sandboxNetwork?: WorkspaceToolOptions["sandboxNetwork"];
   directExecution?: WorkspaceToolOptions["directExecution"];
   remoteRunners?: WorkspaceToolOptions["remoteRunners"];

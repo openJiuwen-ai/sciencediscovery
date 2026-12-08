@@ -194,8 +194,11 @@ export async function prepareHyperbotTools(
       options.runContract && formatRunContract(options.runContract),
     ].filter(Boolean).join("\n\n");
     const transcript: AgentHistoryMessage[] = [];
-    /** Deferred tools whose schema this run already handed to the model. */
-    const disclosed = new Set<string>();
+    // Seed from the Session's ledger: a disclosure an earlier run already paid
+    // for must not be paid again, even though this run builds a fresh registry.
+    const agentId = options.versioning?.agentId ?? "";
+    /** Deferred tools whose schema this Session already handed to the model. */
+    const disclosed = new Set(options.toolDisclosure?.disclosed(agentId) ?? []);
     return {
       catalog: submitted, transcript, systemPrompt,
       /** The deferred catalog this run submitted, for the run's model-input
@@ -226,6 +229,7 @@ export async function prepareHyperbotTools(
         // runs — and the model never has to guess a tool_search query.
         if (deferredNames.has(call.name) && isModelVisible && !isModelVisible(call.name) && !disclosed.has(call.name)) {
           disclosed.add(call.name);
+          options.toolDisclosure?.record(agentId, call.name);
           const { content, schemaBytes } = deferredSchemaDisclosure(submitted.find((item) => item.name === call.name)
             ?? { description: "", name: call.name, parameters: {} });
           emit({ type: "tool_schema_disclosed", toolCallId: call.callId, toolName: call.name, schemaBytes });
