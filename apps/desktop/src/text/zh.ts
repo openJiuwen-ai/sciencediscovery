@@ -402,6 +402,13 @@ export const ZH = {
     /** Shown as the tooltip on a session name, for the gesture nothing else
      *  announces. The same rename is in the row's `⋯` menu. */
     renameHint: "双击改名",
+    /** A Session row's own unfinished run. One per row: the server already
+     *  picked the highest-priority run, so the three are alternatives. */
+    runStatus: {
+      blocked: "等待授权",
+      queued: "排队中",
+      running: "运行中",
+    },
   },
 
   sessionBar: {
@@ -3417,7 +3424,7 @@ export const ZH = {
     archivedBackToSessions: "返回会话管理",
     archivedComposer: "已归档的会话不能发消息，恢复后即可继续。",
     draftNotSent: "这条消息没有发送：会话已切换，当前输入框里已有内容，未被覆盖。",
-    archiveBlockedByRun: "会话正在运行，等它结束后再归档或恢复。",
+    archiveBlockedByRun: "会话还有未结束的任务（运行中、等待授权或排队），结束或停止后再归档或恢复。",
     archiveTearsDownKernel: "归档会停掉它在运行的科研内核，尚未落盘的内存不会随之恢复。",
     /** A Project takes its Sessions with it, so the sentence has to say so —
      *  deleting one Session is not what the reader is agreeing to. */

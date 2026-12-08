@@ -2106,7 +2106,7 @@ export function App({ initialToken }: Props) {
             projects={state.projects}
             recent={state.recent}
             resize={sidebar}
-            running={state.running}
+            sessionRuns={state.sessionRuns}
             searchError={state.searchError}
             searchQuery={state.searchQuery}
             searchResults={state.searchResults}

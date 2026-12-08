@@ -107,6 +107,7 @@ import type {
   PermissionDecision,
   Project,
   Session,
+  SessionActiveRun,
   SessionArtifactOutput,
   SessionDetail,
   SessionRun,
@@ -131,6 +132,7 @@ import {
 } from "./workspace-media.js";
 import { projectFolderBridge } from "./shell-bridge.js";
 import { inheritForSession, newSessionRequest } from "./approval-mode-preference.js";
+import { mergeListedRuns, mergeRunSnapshot } from "./session-runs.js";
 
 /** A run in one of these states has not finished. `blocked` counts: the model
  *  is waiting on a permission decision, so the turn is still open. */
@@ -263,6 +265,11 @@ export interface WorkspaceState {
    *  The sidebar reads a Project's list from here; `recent` is the inbox's
    *  slice of it. */
   sessionsByProject: Record<string, Session[]>;
+  /** The one unfinished run each Session shows on its own sidebar row, keyed
+   *  by Session id. Populated from the list route and kept current by the run
+   *  event stream, so a background turn keeps its indicator when another
+   *  conversation is open. */
+  sessionRuns: Record<string, SessionActiveRun | undefined>;
   tabs: TabState;
   toasts: Toast[];
   /** The per-file upload ceiling `/api/health` reported, in bytes. `undefined`
@@ -764,6 +771,20 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    *  run survives a client disconnect, and cancellation is `cancelRun`'s to
    *  call. */
   const queueWiresRef = useRef(new Set<AbortController>());
+  /** The light event wires that follow a background Session's run, keyed by
+   *  `${sessionId}:${runId}`. They reuse the existing run-events route: a
+   *  Session the reader switched away from still has to lose its sidebar
+   *  indicator when its turn ends, without a page refresh. */
+  const backgroundRunWires = useRef(new Map<string, AbortController>());
+  /** Every Session's own unfinished run, for the sidebar rows. */
+  const [sessionRuns, setSessionRuns] = useState<Record<string, SessionActiveRun | undefined>>({});
+  /** Run ids a terminal event has already settled. A list read that raced that
+   *  event can still carry the run as active; it must not resurrect the row. */
+  const settledRunIds = useRef(new Set<string>());
+  /** Bumped by every event that changes `sessionRuns`. A list read captures it
+   *  before its first await; if it moved, the answer predates an event and may
+   *  not erase the run that event just added. */
+  const sessionRunsVersion = useRef(0);
 
   sessionRef.current = sessionId;
   projectRef.current = activeProjectId;
@@ -803,6 +824,25 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   }, []);
 
   const resetRun = useCallback(() => updateRun(() => emptyRunStream()), [updateRun]);
+
+  /** Fold one run snapshot into the sidebar's per-Session indicators.
+   *
+   * Same-Session updates are authoritative: a queued message that starts
+   * executing must replace its own "queued" mark. Across different runs the
+   * priority decides, so a still-running turn is not hidden by a newly queued
+   * message behind it. A terminal run clears only its own mark, leaving a
+   * different active run — and its own indicator — alone. */
+  const noteSessionRun = useCallback((sessionId: string, run: Pick<SessionRun, "id" | "status">) => {
+    if (isTerminalRunStatus(run.status)) {
+      settledRunIds.current.add(run.id);
+      if (settledRunIds.current.size > 200) {
+        const oldest = settledRunIds.current.values().next().value;
+        if (oldest !== undefined) settledRunIds.current.delete(oldest);
+      }
+    }
+    sessionRunsVersion.current += 1;
+    setSessionRuns((current) => mergeRunSnapshot(current, sessionId, run));
+  }, []);
 
   /**
    * Rebuild every finished run of the open session, in the order the server
@@ -1141,6 +1181,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     // paint the list under the newer pill, so every read takes a ticket and only
     // the newest one is allowed to write.
     const ticket = ++refreshTicket.current;
+    // Captured before the first await: `sessionRuns` is shared by every
+    // Project's read, so an event that lands after this point must survive the
+    // answer, even though the answer was computed before it.
+    const runsVersion = sessionRunsVersion.current;
     try {
       const inbox = inboxRef.current ?? (await ensureInbox(client));
       if (inboxRef.current === undefined) {
@@ -1169,6 +1213,14 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       setSessionsByProject(Object.fromEntries(
         entries.map(([id, list]) => [id, list.filter((session) => session.archivedAt === undefined)]),
       ));
+      // The list route joins each Session's own unfinished run in one read. A
+      // terminal run that a racing event already cleared stays cleared even if
+      // this older snapshot still names it; a run the event added while this
+      // read was in flight stays visible even though the snapshot predates it.
+      setSessionRuns((current) => mergeListedRuns(current, sessions, {
+        eventsSinceRead: sessionRunsVersion.current !== runsVersion,
+        settledRunIds: settledRunIds.current,
+      }));
       // The artifact list spans Sessions, so it can only be pruned against whole
       // membership — which is exactly what the read above is.
       const membership = membershipAfterRead(
@@ -1188,6 +1240,51 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       return undefined;
     }
   }, [client, pruneArtifacts, readSessionArtifacts, report]);
+
+  // ── background run indicators ────────────────────────────────────────────
+  // The open Session's own wire already carries its snapshots. A Session the
+  // reader switched away from has no wire, so its sidebar row would keep saying
+  // "running" until something else refreshed the list. Follow each such run on
+  // the existing run-events route — one light subscription per active
+  // background run, not a new channel — and stop as soon as that run ends or
+  // the Session is opened again (its normal follow takes over).
+  useEffect(() => {
+    const desired = new Set<string>();
+    for (const [target, run] of Object.entries(sessionRuns)) {
+      if (run === undefined || target === sessionId) continue;
+      const key = `${target}:${run.id}`;
+      desired.add(key);
+      if (backgroundRunWires.current.has(key)) continue;
+      const controller = new AbortController();
+      backgroundRunWires.current.set(key, controller);
+      void subscribeRunEvents(client, target, run.id, 0, (event) => {
+        if ((event?.type !== "run.status" && event?.type !== "run.queued") || event.run === undefined) return;
+        noteSessionRun(target, event.run);
+        if (isTerminalRunStatus(event.run.status)) {
+          // The Session may already have handed its slot to a queued message,
+          // and a deleted/archived Session must leave the list: one shared read
+          // reconciles every row after a background run ends.
+          void refreshSessionLists();
+        }
+      }, controller.signal, { onSkippedFrames: () => {}, statusOnly: true })
+        .catch(() => {})
+        .finally(() => {
+          if (backgroundRunWires.current.get(key) === controller) backgroundRunWires.current.delete(key);
+        });
+    }
+    for (const [key, controller] of backgroundRunWires.current) {
+      if (desired.has(key)) continue;
+      controller.abort();
+      backgroundRunWires.current.delete(key);
+    }
+  }, [client, noteSessionRun, refreshSessionLists, sessionId, sessionRuns]);
+
+  // Unmounting closes every background wire; the runs themselves stay on the
+  // server, exactly as a foreground follow does.
+  useEffect(() => () => {
+    for (const controller of backgroundRunWires.current.values()) controller.abort();
+    backgroundRunWires.current.clear();
+  }, []);
 
   /** Ask the route for a query, once it settles.
    *
@@ -1649,6 +1746,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // defence against a snapshot of some third run arriving anyway.
         if ((event?.type === "run.queued" || event?.type === "run.status") && event.run !== undefined) {
           const incoming = event.run;
+          // The sidebar's own row follows every snapshot on this wire, including
+          // a queued run behind the live one: the row's priority rule keeps the
+          // executing turn's indicator while remembering the queue state.
+          noteSessionRun(target, incoming);
           const followed = runRef.current.runId;
           if (queuedWire || (followed !== undefined && incoming.id !== followed)) {
             // Not the run this state follows. Terminal or running snapshots
@@ -1730,7 +1831,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           void refreshReviewer(target);
         }
       },
-    [commitQueuedRuns, refreshReviewer, refreshSessionLists, updateRun],
+    [commitQueuedRuns, noteSessionRun, refreshReviewer, refreshSessionLists, updateRun],
   );
 
   /** Follow an already-existing run. `live` marks it as unfinished, which is
@@ -3814,6 +3915,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     searchError,
     sessionId,
     sessionsByProject: listedByProject,
+    sessionRuns,
     tabs,
     toasts,
     uploadLimit,

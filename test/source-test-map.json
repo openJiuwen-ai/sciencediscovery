@@ -2781,6 +2781,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/api/types.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/api-client.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/app/trajectory-ledger.ts",
       "risk": "P2",
       "owner": "desktop",
@@ -4754,6 +4766,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/app/session-runs.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/workspace-session-runs.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/text/columns.ts",
       "risk": "P1",
       "owner": "desktop",
@@ -5742,6 +5766,16 @@
           "source": "services/api/src/store-deletion.test.ts",
           "layer": "ut",
           "complexity": "C3"
+        },
+        {
+          "source": "services/api/src/store.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        },
+        {
+          "source": "services/api/src/session-list-active-run.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },

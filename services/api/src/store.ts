@@ -139,6 +139,7 @@ import type {
   RuntimeSettingsOverrides,
   RuntimeSettingsSource,
   Session,
+  SessionActiveRun,
   SessionDetail,
   SessionRun,
   SessionThinkingControls,
@@ -659,6 +660,24 @@ function normalizeArtifactVersionNumbers(
   return changed;
 }
 
+/** An unfinished run's priority when a Session has more than one. A parked
+ *  authorization is the most actionable state, so it wins over an executing
+ *  turn, which wins over a message still waiting in the queue. */
+const ACTIVE_SESSION_RUN_PRIORITY = { blocked: 3, running: 2, queued: 1 } as const;
+
+/** The single unfinished run a sidebar row should show, if the Session has one. */
+export function selectSessionActiveRun(runs: readonly SessionRun[]): SessionActiveRun | undefined {
+  let selected: SessionActiveRun | undefined;
+  for (const run of runs) {
+    if (run.status !== "blocked" && run.status !== "running" && run.status !== "queued") continue;
+    if (selected === undefined
+      || ACTIVE_SESSION_RUN_PRIORITY[run.status] > ACTIVE_SESSION_RUN_PRIORITY[selected.status]) {
+      selected = { id: run.id, status: run.status };
+    }
+  }
+  return selected;
+}
+
 export class SessionStoreHttpError extends Error {
   constructor(message: string, readonly statusCode: 400 | 404 | 409 | 503, readonly code?: string) {
     super(message);
@@ -704,6 +723,12 @@ export function artifactNameKey(name: string): string {
 
 export class SessionStore {
   private readonly researchRestoration = new AsyncLocalStorage<string>();
+  /** One active run per Session, maintained as runs are written. The project
+   *  listing reads this map instead of opening one session-runs file per row;
+   *  the map is built once when the store loads and every run mutation keeps it
+   *  current. */
+  private activeRunIndex = new Map<string, SessionActiveRun>();
+  private activeRunIndexReady = false;
 
   /** Only the server's restoration service holds this capability. */
   withResearchRestoration<T>(operationId: string, restore: () => Promise<T>): Promise<T> {
@@ -1797,6 +1822,7 @@ export class SessionStore {
       await this.saveCatalog();
     }
     await this.recoverTrashOperations();
+    await this.rebuildActiveRunIndex();
     this.loaded = true;
   }
 
@@ -4026,6 +4052,7 @@ export class SessionStore {
           [...new Set([...source.settingsSnapshot.enabledConnectorIds, proposal.connectorId])];
         return structuredClone(source);
       });
+      this.indexActiveRun(input.sessionId, resumed);
       if (proposal.continuationRunId !== resumed.id && this.database) {
         proposal.continuationRunId = resumed.id;
         proposal.updatedAt = new Date().toISOString();
@@ -4080,6 +4107,7 @@ export class SessionStore {
       runs.push(next);
       return structuredClone(next);
     });
+    this.indexActiveRun(input.sessionId, run);
     if (proposal.continuationRunId !== run.id && this.database) {
       proposal.continuationRunId = run.id;
       proposal.updatedAt = new Date().toISOString();
@@ -5385,6 +5413,7 @@ export class SessionStore {
     // directory has to be visible to whenWritesSettle, and "[]\n" is exactly
     // what writeArray produces for an empty array.
     await this.writeArray(this.sessionRunsPath(session.id), []);
+    this.activeRunIndex.delete(session.id);
     await mkdir(sessionDataDir, { recursive: true });
     // An external Project's Session workspace is the user's folder, which is
     // never created, copied or re-pointed here; a managed one keeps its own
@@ -7318,6 +7347,7 @@ export class SessionStore {
     this.database?.prepare("DELETE FROM specialist_runtime_secrets WHERE session_id IN (?, ?, ?)").run(session.id, `claude-code:${session.id}`, `acp:${session.id}`);
     this.database?.prepare("DELETE FROM connector_configuration_requests WHERE session_id = ?").run(session.id);
     this.cleanupConfigurationSession(session.id);
+    this.activeRunIndex.delete(session.id);
     this.notifications.deleteSession(session.id);
     this.retireDeletedData(operation, roots);
     });
@@ -7375,6 +7405,7 @@ export class SessionStore {
       this.database?.prepare("DELETE FROM connector_configuration_requests WHERE session_id = ?").run(session.id);
       this.cleanupConfigurationSession(session.id);
       this.notifications.deleteSession(session.id);
+      this.activeRunIndex.delete(session.id);
     }
     this.retireDeletedData(operation, roots);
     }, projectId);
@@ -8188,6 +8219,56 @@ export class SessionStore {
       .toSorted((left, right) => left.queueOrder - right.queueOrder || left.createdAt.localeCompare(right.createdAt));
   }
 
+  /** Keep the active-run index in step with one run write. */
+  private indexActiveRun(sessionId: string, run: Pick<SessionRun, "id" | "status">): void {
+    const existing = this.activeRunIndex.get(sessionId);
+    if (run.status !== "blocked" && run.status !== "running" && run.status !== "queued") {
+      if (existing?.id === run.id) this.activeRunIndex.delete(sessionId);
+      return;
+    }
+    if (existing !== undefined && existing.id !== run.id
+      && ACTIVE_SESSION_RUN_PRIORITY[existing.status] > ACTIVE_SESSION_RUN_PRIORITY[run.status]) return;
+    this.activeRunIndex.set(sessionId, { id: run.id, status: run.status });
+  }
+
+  /** Build the active-run index once, from every Session's runs file.
+   *
+   * Runs are stored one JSON file per Session, so there is no table or single
+   * file to join. Paying that scan once at load keeps the sidebar's listing from
+   * opening N files on every refresh; `indexActiveRun` keeps the result true as
+   * runs are created, change status, or are deleted. */
+  private async rebuildActiveRunIndex(): Promise<void> {
+    const index = new Map<string, SessionActiveRun>();
+    for (const session of this.catalog.sessions) {
+      // One unreadable run history must not keep the whole service from
+      // starting; that Session simply shows no indicator until it is repaired.
+      const runs = await this.readArray<SessionRun>(this.sessionRunsPath(session.id)).catch(() => [] as SessionRun[]);
+      const selected = selectSessionActiveRun(runs);
+      if (selected !== undefined) index.set(session.id, selected);
+    }
+    this.activeRunIndex = index;
+    this.activeRunIndexReady = true;
+  }
+
+  /**
+   * Every Session's one unfinished run, for the sidebar's project listing.
+   *
+   * A map lookup per row, not a run read: the index is built once at load and
+   * maintained by every run mutation. A Session can hold a running turn with
+   * more messages queued behind it; it contributes only its highest-priority
+   * run (`blocked > running > queued`), matching the one indicator its row can
+   * draw.
+   */
+  async listActiveSessionRuns(sessionIds: readonly string[]): Promise<Map<string, SessionActiveRun>> {
+    if (!this.activeRunIndexReady) await this.rebuildActiveRunIndex();
+    const active = new Map<string, SessionActiveRun>();
+    for (const sessionId of sessionIds) {
+      const run = this.activeRunIndex.get(sessionId);
+      if (run !== undefined) active.set(sessionId, run);
+    }
+    return active;
+  }
+
   async getSessionRun(sessionId: string, runId: string): Promise<SessionRun | undefined> {
     return (await this.listSessionRuns(sessionId)).find((run) => run.id === runId);
   }
@@ -8198,13 +8279,15 @@ export class SessionStore {
     if (["queued", "running", "blocked"].includes(imported.status)) {
       throw new Error("Imported runs must have a terminal status");
     }
-    return await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
+    const run = await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
       const run = { ...structuredClone(imported), sessionId, notificationDelivery: undefined };
       if (runs.some((item) => item.id === run.id)) throw new Error("Duplicate imported run id");
       if (!this.isResearchRestoring(sessionId)) run.queueOrder = runs.reduce((max, item) => Math.max(max, item.queueOrder), 0) + 1;
       runs.push(run);
       return structuredClone(run);
     });
+    this.indexActiveRun(sessionId, run);
+    return run;
   }
 
   async createSessionRun(input: {
@@ -8228,7 +8311,7 @@ export class SessionStore {
     // writers to the same session-runs file would otherwise overwrite each
     // other with stale snapshots (lost update). queueOrder is derived from the
     // latest array inside the barrier for the same reason.
-    return await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(input.sessionId), (runs) => {
+    const run = await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(input.sessionId), (runs) => {
       const run: SessionRun = {
         ...(input.notificationDelivery ? { notificationDelivery: structuredClone(input.notificationDelivery) } : {}),
         ...(input.automaticWake ? { automaticWake: true } : {}),
@@ -8254,6 +8337,8 @@ export class SessionStore {
       runs.push(run);
       return structuredClone(run);
     });
+    this.indexActiveRun(input.sessionId, run);
+    return run;
   }
 
   /** Rewrite the queue order of the still-queued runs from the caller's list.
@@ -8300,13 +8385,15 @@ export class SessionStore {
     changes: Partial<Omit<SessionRun, "id" | "queueOrder" | "sessionId">>,
   ): Promise<SessionRun> {
     if (!this.getSession(sessionId)) throw new Error("Session not found");
-    return await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
+    const run = await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
       const index = runs.findIndex((run) => run.id === runId);
       if (index < 0) throw new Error("Run not found");
       const next = { ...runs[index]!, ...structuredClone(changes) };
       runs[index] = next;
       return structuredClone(next);
     });
+    this.indexActiveRun(sessionId, run);
+    return run;
   }
 
   async updateSessionRunStatus(
@@ -8326,7 +8413,7 @@ export class SessionStore {
     details: Partial<Pick<SessionRun, "assistantMessageId" | "blockedReason" | "endedOn" | "error" | "finishedAt" | "startedAt" | "userMessageId">> = {},
   ): Promise<SessionRun | undefined> {
     if (!this.getSession(sessionId)) throw new Error("Session not found");
-    return await this.mutateArray<SessionRun, SessionRun | undefined>(this.sessionRunsPath(sessionId), (runs) => {
+    const run = await this.mutateArray<SessionRun, SessionRun | undefined>(this.sessionRunsPath(sessionId), (runs) => {
       const index = runs.findIndex((run) => run.id === runId);
       if (index < 0) throw new Error("Run not found");
       if (runs[index]!.status !== expectedStatus) return undefined;
@@ -8334,6 +8421,8 @@ export class SessionStore {
       runs[index] = next;
       return structuredClone(next);
     });
+    if (run !== undefined) this.indexActiveRun(sessionId, run);
+    return run;
   }
 
   async listSessionRunEvents(sessionId: string, runId: string, after = 0): Promise<SessionRunEvent[]> {

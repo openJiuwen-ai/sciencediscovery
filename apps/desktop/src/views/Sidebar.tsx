@@ -21,7 +21,7 @@ import type { WorkspaceActions } from "../app/use-workspace.js";
 import { byRecency, untitled } from "../app/session-order.js";
 import { formatStars, REPO_URL, useGithubStars } from "../app/use-github-stars.js";
 import { openFeedback } from "../feedback/open.js";
-import type { Project, Session, WorkbenchSearchResponse, WorkbenchSearchResult } from "../api/types.js";
+import type { Project, Session, SessionActiveRun, WorkbenchSearchResponse, WorkbenchSearchResult } from "../api/types.js";
 import { hasOpenSurface } from "./dialog-escape.js";
 import { SearchDialog, type SearchKindFilter } from "./SearchDialog.js";
 import { TEXT } from "../text.js";
@@ -67,8 +67,10 @@ interface Props {
   projects: Project[];
   /** The Sessions that belong to no Project, newest first. */
   recent: Session[];
-  /** Whether the open Session is running a task, which its row shows. */
-  running?: boolean;
+  /** Every Session's own unfinished run, keyed by Session id. A row shows its
+   *  own run whether or not it is the open Session, so switching conversations
+   *  does not hide a background turn. */
+  sessionRuns?: Record<string, SessionActiveRun | undefined>;
   /** What `GET /api/search` answered for the current query, if anything. */
   searchResults?: WorkbenchSearchResponse;
   /** Why the last search failed, when it did. */
@@ -194,7 +196,7 @@ export function Sidebar({
   projects,
   recent,
   resize,
-  running,
+  sessionRuns,
   searchError,
   searchQuery = "",
   searchResults,
@@ -336,6 +338,11 @@ export function Sidebar({
   const sessionRow = (session: Session) => {
     const active = session.id === activeSessionId;
     const editing = renaming?.kind === "session" && renaming.session.id === session.id;
+    const activeRun = sessionRuns?.[session.id];
+    // The Session's own state, not the open view's: a background run keeps its
+    // indicator, and its 归档 entry is inert for the same reason. One read for
+    // the menu's four uses, so the label, hint and note cannot disagree.
+    const archive = archiveActionFor(session, activeRun !== undefined);
     return (
       <div className={`side-row side-sub${active ? " is-active" : ""}`} key={session.id}>
         <button
@@ -349,8 +356,21 @@ export function Sidebar({
         >
           {editing ? renameField(renaming) : <span className="side-session-name">{basename(session)}</span>}
           {/* The run belongs to this Session, not to a section of its own: a
-              second row for it would be the same conversation listed twice. */}
-          {running && active ? <span aria-hidden="true" className="side-spinner" /> : null}
+              second row for it would be the same conversation listed twice.
+              One indicator per row: the server already reduced concurrent runs
+              to the most actionable one. */}
+          {activeRun === undefined ? null : (
+            <span
+              aria-label={TEXT.sidebar.runStatus[activeRun.status]}
+              className={activeRun.status === "running"
+                ? "side-spinner"
+                : `side-run-indicator side-run-${activeRun.status}`}
+              role="img"
+              title={TEXT.sidebar.runStatus[activeRun.status]}
+            >
+              {activeRun.status === "blocked" ? "!" : null}
+            </span>
+          )}
           {editing ? null : <span className="side-session-time">{stamp(session)}</span>}
         </button>
         <div className="side-actions">
@@ -373,10 +393,8 @@ export function Sidebar({
                   // by the service with a 409, and that one is the menu's `note`,
                   // because it is why the entry is inert.
                   {
-                    disabled: archiveActionFor(session, running === true && active).disabled,
-                    ...(archiveActionFor(session, running === true && active).hint !== undefined
-                      ? { hint: archiveActionFor(session, running === true && active).hint as string }
-                      : {}),
+                    disabled: archive.disabled,
+                    ...(archive.hint !== undefined ? { hint: archive.hint } : {}),
                     // A box with its lid, the same "put it away, it can come
                     // back" idea as the 会话管理 page it lands on. Drawn inline
                     // like the export glyph: the design has no icon font.
@@ -387,7 +405,7 @@ export function Sidebar({
                         <path d="M10 12h4" />
                       </svg>
                     ),
-                    label: archiveActionFor(session, running === true && active).label,
+                    label: archive.label,
                     onSelect: () => {
                       if (session.archivedAt === undefined) actions.archiveSession(session);
                       else actions.restoreSession(session);
@@ -415,9 +433,7 @@ export function Sidebar({
                     onSelect: () => void actions.deleteSession(session),
                   },
                 ],
-                ...(archiveActionFor(session, running === true && active).note !== undefined
-                  ? { note: archiveActionFor(session, running === true && active).note as string }
-                  : {}),
+                ...(archive.note !== undefined ? { note: archive.note } : {}),
               })
             }
             title={TEXT.sessionBar.sessionMenu}
