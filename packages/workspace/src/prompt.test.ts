@@ -22,6 +22,7 @@ import {
   BASE_WORKSPACE_SYSTEM_PROMPT,
   MAIN_AGENT_FILE_REFERENCE_GUIDANCE,
   WORKSPACE_SYSTEM_PROMPT,
+  WORKSPACE_SYSTEM_PROMPT_VERSION,
   buildSkillSystemSection,
   buildWorkspacePromptParts,
   buildWorkspaceSystemPrompt,
@@ -54,7 +55,10 @@ test("system prompt shows produced images by path and links produced files", () 
   assert.match(prompt, /!\[description\]\(figures\/result\.png\)/);
   assert.match(prompt, /\[results\.csv\]\(results\/results\.csv\)/);
   assert.match(prompt, /fill description with one sentence/);
+  assert.match(prompt, /save it as an image file such as PNG/);
+  assert.match(prompt, /Declare the useful ones as artifacts/);
   assert.ok(prompt.includes(MAIN_AGENT_FILE_REFERENCE_GUIDANCE));
+  assert.equal(WORKSPACE_SYSTEM_PROMPT_VERSION, "m8.7.0");
 });
 
 test("the file-reference guidance reaches the main agent, not a subagent", () => {
