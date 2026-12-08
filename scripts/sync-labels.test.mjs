@@ -35,12 +35,12 @@ test("repository .github/labels.json passes all validation invariants", () => {
   assert.deepEqual(errors, []);
 });
 
-test("all 62 legacy labels from main@6abcd290 are accounted for", () => {
+test("all 57 legacy labels are accounted for", () => {
   const accounted = new Set([
     ...catalog.keptLegacyLabels,
     ...catalog.migrations.map((m) => m.from),
   ]);
-  assert.equal(accounted.size, 62);
+  assert.equal(accounted.size, 57);
 });
 
 test("triagePolicy keeps bot-develop human-only and allows triage bot on priority/area/source/channel", () => {
@@ -75,7 +75,7 @@ test("planIssueMigration migrates open issues by default and supports includeClo
   const closed = planIssueMigration(catalog, {
     number: 100,
     state: "closed",
-    labels: [{ name: "bug/P0" }],
+    labels: [{ name: "priority/major" }],
   });
   assert.equal(closed, null);
 
@@ -84,13 +84,13 @@ test("planIssueMigration migrates open issues by default and supports includeClo
     {
       number: 100,
       state: "closed",
-      labels: [{ name: "bug/P0" }, { name: "user_feedback" }],
+      labels: [{ name: "priority/major" }, { name: "user_feedback" }],
     },
     { includeClosed: true },
   );
   assert.ok(closedAll);
-  assert.deepEqual(closedAll.add.sort(), ["priority:P0", "source:user-feedback"]);
-  assert.deepEqual(closedAll.remove.sort(), ["bug/P0", "user_feedback"]);
+  assert.deepEqual(closedAll.add.sort(), ["priority:P1", "source:user-feedback"]);
+  assert.deepEqual(closedAll.remove.sort(), ["priority/major", "user_feedback"]);
 
   const closedPrAll = planIssueMigration(
     catalog,
@@ -116,14 +116,12 @@ test("planIssueMigration migrates open issues by default and supports includeClo
     number: 591,
     state: "open",
     labels: [
-      { name: "bug/P1" },
       { name: "priority/major" },
       { name: "enhancement" },
       { name: "needs triage" },
       { name: "need-human" },
       { name: "needs-human" },
       { name: "agent-ready" },
-      { name: "source:in-app" },
       { name: "kind:bug" },
     ],
   });
@@ -132,12 +130,11 @@ test("planIssueMigration migrates open issues by default and supports includeClo
     openIssue.add.sort(),
     ["bot-develop", "bot-needs-human", "feature", "needs-triage", "priority:P1"],
   );
-  // Phase 1 frozen labels (source:in-app, kind:bug) are NOT stripped in Phase 2.
+  // Phase 1 frozen labels (kind:bug) are NOT stripped in Phase 2.
   assert.deepEqual(
     openIssue.remove.sort(),
     [
       "agent-ready",
-      "bug/P1",
       "enhancement",
       "need-human",
       "needs triage",
@@ -149,17 +146,17 @@ test("planIssueMigration migrates open issues by default and supports includeClo
 
 test("planLabelRetirement blocks deletion while any open issue still uses the label", () => {
   const existing = [
-    { name: "bug/P0" },
+    { name: "priority/major" },
     { name: "enhancement" },
     { name: "kind:bug" },
     { name: "needs-human" },
   ];
   const openIssues = [
-    { number: 42, state: "open", labels: [{ name: "bug/P0" }] },
+    { number: 42, state: "open", labels: [{ name: "priority/major" }] },
   ];
 
   const plan = planLabelRetirement(catalog, existing, openIssues);
-  assert.deepEqual(plan.blocked, [{ name: "bug/P0", openIssueNumbers: [42] }]);
+  assert.deepEqual(plan.blocked, [{ name: "priority/major", openIssueNumbers: [42] }]);
   assert.ok(plan.remove.includes("enhancement"));
   assert.ok(!plan.remove.includes("kind:bug"));
   assert.ok(!plan.remove.includes("needs-human"));
