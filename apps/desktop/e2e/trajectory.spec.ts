@@ -95,6 +95,22 @@ test("the trajectory board opens from the header, reads a request and returns to
   await inspector.getByRole("tab", { name: "原始 JSON" }).click();
   await expect(inspector).toContainText("你是科研助手。");
 
+  // The system row carries the prompt and the tool catalog as tabs.
+  await board.locator(".trajectory-row[data-kind='system']").click();
+  await inspector.getByRole("tab", { name: "工具" }).click();
+  await expect(inspector).toContainText("Run a shell command.");
+  await inspector.getByRole("tab", { name: "系统提示词" }).click();
+  await expect(inspector).toContainText("你是科研助手。");
+
+  // A tool row opens its arguments, result and schema.
+  await board.locator(".trajectory-row[data-kind='tool']").first().click();
+  await inspector.getByRole("tab", { name: "参数" }).click();
+  await expect(inspector).toContainText("command");
+  await inspector.getByRole("tab", { name: "结果" }).click();
+  await expect(inspector).toContainText("lattice");
+  await inspector.getByRole("tab", { name: "Schema" }).click();
+  await expect(inspector).toContainText("Run a shell command.");
+
   // The delegation row's inspector presents the sub-agent summary.
   await board.locator(".trajectory-row").filter({ has: page.locator(".trajectory-expand") }).click();
   await expect(inspector).toContainText("核查结构");
