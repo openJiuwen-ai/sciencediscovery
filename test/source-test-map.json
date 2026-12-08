@@ -3150,6 +3150,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/views/settings/UpdateCheckRow.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/update-check-row.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/settings/ListSelect.tsx",
       "risk": "P1",
       "owner": "desktop",
