@@ -522,6 +522,7 @@ export function ModelForm({
     modelName: "",
     presetId: presets[0]?.id ?? CUSTOM,
     protocol: "openai-chat-completions" as Protocol,
+    timeout: String(MODEL_TIMEOUT_DEFAULT_SECONDS),
   });
   const [baseUrl, setBaseUrl] = useState(presets[0]?.baseUrl ?? "");
   const [protocol, setProtocol] = useState<Protocol>("openai-chat-completions");
@@ -544,7 +545,8 @@ export function ModelForm({
     || baseUrl !== initial.current.baseUrl
     || protocol !== initial.current.protocol
     || apiKey !== initial.current.apiKey
-    || modelName !== initial.current.modelName;
+    || modelName !== initial.current.modelName
+    || timeoutDraft !== initial.current.timeout;
 
   useEffect(() => {
     onDirtyChange?.(dirty);
