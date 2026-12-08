@@ -589,7 +589,7 @@ export function ArtifactDialog({
           aria-busy={bodyLoading}
           className="doc-body artifact-dialog-body"
           ref={bodyRef}
-          style={textual ? readerFontStyle(readerFont) : undefined}
+          style={fullscreen && textual ? readerFontStyle(readerFont) : undefined}
         >
           {bodyLoading ? <p className="doc-note">{TEXT.memory.artifactDialog.loading}</p> : null}
           {state.status === "error" ? (

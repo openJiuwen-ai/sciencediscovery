@@ -215,6 +215,43 @@ test("zh: the shortcut enters the panel's reading mode, and the size is kept for
   await expect(panel.getByRole("button", { name: "正文字号 17 像素" })).toHaveAttribute("aria-pressed", "true");
 });
 
+test("zh: plain text keeps its own size in the column and takes the reader's in full screen", async ({ page }) => {
+  const prose = `晶体结构分析报告\n\n${SENTENCE}`;
+  await installMockApi(page, {
+    fileContents: { "notes.txt": { body: prose, contentType: "text/plain" } },
+    files: [{ modifiedAt: "2026-10-01T09:30:00.000Z", path: "notes.txt", size: prose.length }],
+    sessions: [makeSession()],
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "工作区面板" }).click();
+  const panel = page.locator(".workspace-panel");
+  await panel.getByRole("tab", { name: "工作区" }).click();
+  await panel.getByRole("button", { name: /notes\.txt/u }).click();
+  const text = panel.locator(".doc-body .tab-content-source.is-prose");
+  await expect(text).toContainText("晶体结构分析报告");
+  const read = () => text.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return { fontSize: style.fontSize, lineHeight: style.lineHeight };
+  });
+
+  // In the column the reader has not asked for anything: the page keeps the
+  // size it has always had.
+  const column = await read();
+  expect(column.fontSize).toBe("14px");
+  expect(parseFloat(column.lineHeight)).toBeCloseTo(26.6, 1);
+
+  // The size belongs to the reading mode, and the line height follows it.
+  await page.keyboard.press("Control+Shift+KeyF");
+  await expect(panel).toHaveClass(/is-fullscreen/u);
+  const full = await read();
+  expect(full.fontSize).toBe("15px");
+  expect(full.lineHeight).toBe("26px");
+  await panel.getByRole("button", { name: "正文字号 20 像素" }).click();
+  const large = await read();
+  expect(large.fontSize).toBe("20px");
+  expect(large.lineHeight).toBe("35px");
+});
+
 test("zh: a press inside a field is typed, not the reading shortcut", async ({ page }) => {
   await installMockApi(page, {
     fileContents: { "report.md": { body: REPORT, contentType: "text/markdown" } },

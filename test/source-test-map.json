@@ -509,6 +509,11 @@
           "source": "apps/desktop/e2e/panel-fullscreen.spec.ts",
           "layer": "e2e",
           "complexity": "C4"
+        },
+        {
+          "source": "apps/desktop/e2e/artifact-reader.spec.ts",
+          "layer": "e2e",
+          "complexity": "C4"
         }
       ]
     },
@@ -3729,6 +3734,11 @@
           "source": "apps/desktop/tests/remaining-ui-coverage.test.tsx",
           "layer": "ut",
           "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/e2e/artifact-reader.spec.ts",
+          "layer": "e2e",
+          "complexity": "C4"
         }
       ]
     },
@@ -4218,6 +4228,11 @@
         {
           "source": "apps/desktop/tests/use-dialog-escape.test.tsx",
           "layer": "ut",
+          "complexity": "C3"
+        },
+        {
+          "source": "apps/desktop/e2e/artifact-reader.spec.ts",
+          "layer": "e2e",
           "complexity": "C3"
         }
       ]
@@ -5129,6 +5144,42 @@
       "tests": [
         {
           "source": "services/api/src/transient-read.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/FullscreenIcon.tsx",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/e2e/artifact-reader.spec.ts",
+          "layer": "e2e",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/ReaderFontControls.tsx",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/e2e/artifact-reader.spec.ts",
+          "layer": "e2e",
+          "complexity": "C4"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/app/reader-font.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/reader-font.test.ts",
           "layer": "ut",
           "complexity": "C2"
         }

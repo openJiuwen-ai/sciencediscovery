@@ -3805,7 +3805,7 @@ body.is-resizing {
   color: #333;
   font-family: var(--font-sans);
   font-size: var(--doc-font-size, 14px);
-  line-height: 1.9;
+  line-height: var(--doc-line-height, 1.9);
 }
 
 .doc-placeholder {

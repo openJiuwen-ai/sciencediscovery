@@ -38,9 +38,13 @@ export function isReaderShortcut(event: {
   ctrlKey: boolean;
   key: string;
   metaKey: boolean;
+  repeat?: boolean;
   shiftKey: boolean;
 }): boolean {
-  return (event.ctrlKey || event.metaKey) && event.shiftKey && event.altKey !== true
+  // A held key is one press: the auto-repeat must not toggle the mode again on
+  // every repeat interval, or the surface flickers until the key is released.
+  return event.repeat !== true
+    && (event.ctrlKey || event.metaKey) && event.shiftKey && event.altKey !== true
     && event.key.toLowerCase() === "f";
 }
 
