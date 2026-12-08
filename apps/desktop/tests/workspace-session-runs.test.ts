@@ -155,6 +155,80 @@ test("one session-list read carries every row's activeRun, and a background end 
   );
 });
 
+test("a background stream that ends without a terminal frame reconciles and re-subscribes", async (context) => {
+  globals.window = fakeWindow;
+  globals.document = fakeDocument;
+  globals.IS_REACT_ACT_ENVIRONMENT = true;
+  const calls: string[] = [];
+  const streams: string[] = [];
+  const wires: Array<ReturnType<typeof liveSse>["wire"]> = [];
+  const now = "2026-01-01T00:00:00.000Z";
+  const listedSessions = [{
+    activeRun: { id: "run-background", status: "running" },
+    createdAt: now,
+    id: "background",
+    projectId: "p1",
+    title: "Untitled session",
+    updatedAt: now,
+  }];
+  const client = {
+    token: randomUUID(),
+    request: async (path: string) => {
+      calls.push(path);
+      if (path === "/api/health") return { status: "ok", workspace: { maxFileBytes: 1_000_000 } };
+      if (path === "/api/models") return [{ id: "m", model: "model", name: "Model" }];
+      if (path === "/api/providers") return { presets: [], providers: [] };
+      if (path === "/api/settings" || path === "/api/projects/inbox/settings") {
+        return { effective: { modelId: "m" }, overrides: { modelId: "m" } };
+      }
+      if (path === "/api/inbox") return { createdAt: now, id: "inbox", name: "Inbox", updatedAt: now };
+      if (path === "/api/projects") return [{ createdAt: now, id: "p1", name: "Project one", updatedAt: now }];
+      if (path === "/api/projects/p1/sessions?state=all") return listedSessions;
+      if (path === "/api/projects/inbox/sessions?state=all") return [];
+      throw new Error(`unexpected request: ${path}`);
+    },
+    fetchStream: async (path: string) => {
+      streams.push(path);
+      // The first wire dies without a terminal frame. The workspace must read
+      // the list again and open a fresh wire for the run it still finds.
+      if (streams.length === 1) throw new Error("SSE disconnected");
+      const opened = liveSse();
+      wires.push(opened.wire);
+      return opened.response;
+    },
+  } as unknown as ApiClient;
+
+  let handle: ReturnType<typeof useWorkspace> | undefined;
+  const rejectAuth = () => {};
+  function Harness() { handle = useWorkspace(client, rejectAuth); return null; }
+  let renderer: ReturnType<typeof create> | undefined;
+  context.after(async () => {
+    for (const wire of wires) wire.close();
+    await act(async () => renderer?.unmount());
+    Reflect.deleteProperty(globals, "window");
+    Reflect.deleteProperty(globals, "document");
+  });
+
+  await act(async () => { renderer = create(createElement(Harness)); });
+  await act(async () => {
+    for (let round = 0; round < 10; round += 1) await tick();
+  });
+  assert.ok(handle);
+  assert.equal(handle.boot, "ready");
+  assert.equal(
+    calls.filter((path) => path === "/api/projects/p1/sessions?state=all").length,
+    2,
+    "a broken background stream did not reconcile the list",
+  );
+  assert.deepEqual(streams, [
+    "/api/sessions/background/runs/run-background/events?after=0&statusOnly=1",
+    "/api/sessions/background/runs/run-background/events?after=0&statusOnly=1",
+  ], "the still-active run was not followed again");
+  assert.deepEqual(handle.state.sessionRuns, {
+    background: { id: "run-background", status: "running" },
+  }, "the row lost its indicator while the run is still active");
+});
+
 test("a list read that predates a run event keeps the run the event added", () => {
   const current = { background: { id: "run-new", status: "running" as const } };
   const stale = mergeListedRuns(current, [{ archivedAt: undefined, id: "background" }], {
@@ -177,6 +251,25 @@ test("a settled terminal run does not come back from an older list answer", () =
     id: "s",
   }], { eventsSinceRead: false, settledRunIds: new Set(["run-done"]) });
   assert.deepEqual(merged, {});
+});
+
+test("an in-flight event's same-run status survives an older list answer", () => {
+  for (const eventStatus of ["running", "queued"] as const) {
+    for (const listedStatus of ["blocked", "running", "queued"] as const) {
+      const current = { s: { id: "run-one", status: eventStatus } };
+      const sessions = [{ activeRun: { id: "run-one", status: listedStatus }, archivedAt: undefined, id: "s" }];
+      assert.deepEqual(
+        mergeListedRuns(current, sessions, { eventsSinceRead: true, settledRunIds: new Set() }),
+        current,
+        `the list's ${listedStatus} replaced the event's newer ${eventStatus}`,
+      );
+      assert.deepEqual(
+        mergeListedRuns(current, sessions, { eventsSinceRead: false, settledRunIds: new Set() }),
+        { s: { id: "run-one", status: listedStatus } },
+        "a read taken after the event is the newer truth",
+      );
+    }
+  }
 });
 
 test("one Session's snapshot keeps the most actionable run and clears only its own", () => {
