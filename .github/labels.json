@@ -58,15 +58,7 @@
       "name": "priority:P2",
       "color": "fbca04",
       "dimension": "priority",
-      "description": "Standard defect or UX friction with workaround",
-      "appliedBy": "triage-bot-or-maintainer",
-      "scope": "issue"
-    },
-    {
-      "name": "priority:P3",
-      "color": "e99695",
-      "dimension": "priority",
-      "description": "Minor polish or nice-to-have",
+      "description": "Standard defect, UX friction with workaround, minor polish, or nice-to-have",
       "appliedBy": "triage-bot-or-maintainer",
       "scope": "issue"
     },
@@ -641,6 +633,7 @@
     }
   ],
   "migrations": [
+    { "from": "priority:P3", "action": "migrate", "to": ["priority:P2"], "retire": true, "phase": 2, "note": "Collapse P3 into lowest priority tier priority:P2" },
     { "from": "priority/major", "action": "migrate", "to": ["priority:P1"], "retire": true, "phase": 2, "note": "Fold non-bug major priority into priority:P1" },
     { "from": "priority/unspecified", "action": "retire", "to": [], "retire": true, "phase": 2, "note": "Remove; rely on needs-triage for untriaged issues" },
 

@@ -35,12 +35,12 @@ test("repository .github/labels.json passes all validation invariants", () => {
   assert.deepEqual(errors, []);
 });
 
-test("all 57 legacy labels are accounted for", () => {
+test("all 58 legacy labels are accounted for", () => {
   const accounted = new Set([
     ...catalog.keptLegacyLabels,
     ...catalog.migrations.map((m) => m.from),
   ]);
-  assert.equal(accounted.size, 57);
+  assert.equal(accounted.size, 58);
 });
 
 test("triagePolicy keeps bot-develop human-only and allows triage bot on priority/area/source/channel", () => {
@@ -116,6 +116,7 @@ test("planIssueMigration migrates open issues by default and supports includeClo
     number: 591,
     state: "open",
     labels: [
+      { name: "priority:P3" },
       { name: "priority/major" },
       { name: "enhancement" },
       { name: "needs triage" },
@@ -128,7 +129,7 @@ test("planIssueMigration migrates open issues by default and supports includeClo
   assert.ok(openIssue);
   assert.deepEqual(
     openIssue.add.sort(),
-    ["bot-develop", "bot-needs-human", "feature", "needs-triage", "priority:P1"],
+    ["bot-develop", "bot-needs-human", "feature", "needs-triage", "priority:P1", "priority:P2"],
   );
   // Phase 1 frozen labels (kind:bug) are NOT stripped in Phase 2.
   assert.deepEqual(
@@ -140,6 +141,7 @@ test("planIssueMigration migrates open issues by default and supports includeClo
       "needs triage",
       "needs-human",
       "priority/major",
+      "priority:P3",
     ],
   );
 });
