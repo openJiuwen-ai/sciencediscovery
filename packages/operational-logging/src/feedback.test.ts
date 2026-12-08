@@ -29,6 +29,7 @@ import {
   redactFeedbackText,
   detectFeedbackPii,
   classifyContact,
+  deriveFeedbackExcerpt,
   deriveFeedbackTitle,
   parseFeedbackStatus,
   buildFeedbackPayload,
@@ -111,6 +112,18 @@ test("derived title uses the first non-empty line, redacted and capped at 120", 
   const title = deriveFeedbackTitle("sk-abcdefghijklmnopqrstuvwxyz0123\nsecond line ignored");
   assert.ok(!title.includes("sk-abcdefghijklmnopqrstuvwxyz0123"));
   assert.ok(title.length <= FEEDBACK_MAX_TITLE);
+});
+
+test("derived excerpt flattens the description, redacts it and never exceeds the cap", () => {
+  const excerpt = deriveFeedbackExcerpt("first line\n\n  second line with sk-abcdefghijklmnopqrstuvwxyz0123  ");
+  assert.equal(excerpt.split("\n").length, 1);
+  assert.ok(!excerpt.includes("sk-abcdefghijklmnopqrstuvwxyz0123"));
+  assert.match(excerpt, /^first line second line/);
+  assert.equal(deriveFeedbackExcerpt("short", 200), "short");
+
+  const long = deriveFeedbackExcerpt("x".repeat(500));
+  assert.equal(long.length, 200);
+  assert.ok(long.endsWith("…"));
 });
 
 test("payload builder redacts, trims, caps and drops omitted diagnostics", () => {

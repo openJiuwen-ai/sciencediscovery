@@ -21,6 +21,7 @@ import {
   FEEDBACK_MIN_BODY,
   buildFeedbackPayload,
   classifyContact,
+  deriveFeedbackExcerpt,
   deriveFeedbackTitle,
   detectFeedbackPii,
   redactFeedbackText,
@@ -31,6 +32,7 @@ import {
 import { errorIssueUrl } from "@sciencediscovery/operational-logging/diagnostics";
 
 import { submitFeedback, type FeedbackFailure } from "./api/feedback.js";
+import { FeedbackHistoryRow } from "./FeedbackHistoryRow.js";
 import { FEEDBACK_IMAGE_ACCEPT, prepareFeedbackImages, type ImagePrepareError } from "./feedback-images.js";
 import {
   clearFeedbackDraft,
@@ -248,7 +250,8 @@ export function FeedbackDialog() {
     // Reserve on the *redacted* text: redaction runs before the payload's
     // length cap and lengthens paths and key assignments, so measuring the raw
     // description would let the cap slice off the mandatory triage lines.
-    const finalBody = `${redactFeedbackText(trimmedBody).slice(0, Math.max(0, FEEDBACK_MAX_BODY - triageSuffix.length))}${triageSuffix}`;
+    const redactedBody = redactFeedbackText(trimmedBody);
+    const finalBody = `${redactedBody.slice(0, Math.max(0, FEEDBACK_MAX_BODY - triageSuffix.length))}${triageSuffix}`;
 
     const meta: FeedbackMeta = {
       version: typeof __SCIENCE_DISCOVERY_BUILD__ === "string" ? __SCIENCE_DISCOVERY_BUILD__ : "development",
@@ -274,6 +277,7 @@ export function FeedbackDialog() {
           receipt: outcome.receipt,
           kind,
           title: payload.title,
+          excerpt: deriveFeedbackExcerpt(redactedBody),
           submittedAt: outcome.createdAt,
           status: "submitted",
         });
@@ -353,13 +357,14 @@ export function FeedbackDialog() {
         {tab === "history" ? (
           <div className="feedback-history">
             {history.length === 0 ? <p className="muted">{t("feedback.history.empty")}</p> : history.map((record) => (
-              <div className="feedback-history-item" key={record.receipt}>
-                <div className="feedback-history-copy">
-                  <strong className="feedback-receipt">{record.receipt}</strong>
-                  <small>{t(KIND_LABEL_KEYS[record.kind])} · {t("feedback.history.status.submitted")} · {record.submittedAt}</small>
-                </div>
-                <button className="icon-button" onClick={() => deleteRecord(record.receipt)} aria-label={t("feedback.history.delete")} title={t("feedback.history.delete")} type="button"><TrashIcon size={16} /></button>
-              </div>
+              <FeedbackHistoryRow
+                key={record.receipt}
+                record={record}
+                kindLabel={t(KIND_LABEL_KEYS[record.kind])}
+                statusLabel={t("feedback.history.status.submitted")}
+                deleteLabel={t("feedback.history.delete")}
+                onDelete={deleteRecord}
+              />
             ))}
           </div>
         ) : submitState.state === "success" ? (

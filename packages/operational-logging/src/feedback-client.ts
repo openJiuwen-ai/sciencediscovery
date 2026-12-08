@@ -48,6 +48,9 @@ export interface FeedbackRecord {
   receipt: string;
   kind: FeedbackKind;
   title: string;
+  /** Truncated copy of the redacted description, added after records already
+   *  existed in users' `localStorage`; older records simply do not carry it. */
+  excerpt?: string;
   submittedAt: string;
   status: "submitted";
 }

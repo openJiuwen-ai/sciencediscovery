@@ -29,6 +29,9 @@ export const FEEDBACK_KINDS: readonly FeedbackKind[] = ["bug", "idea", "other"];
 export const FEEDBACK_MIN_BODY = 10;
 export const FEEDBACK_MAX_BODY = 2000;
 export const FEEDBACK_MAX_TITLE = 120;
+/** The local history keeps a short copy of the description, not the whole body:
+ *  it lives in `localStorage` beside up to 50 other records (#1752). */
+export const FEEDBACK_MAX_EXCERPT = 200;
 export const FEEDBACK_MAX_DIAGNOSTICS = 4000;
 
 /**
@@ -258,6 +261,17 @@ export interface FeedbackSubmission {
 export function deriveFeedbackTitle(body: string): string {
   const firstLine = body.split(/\r?\n/).find((line) => line.trim().length > 0) ?? "";
   return redactFeedbackText(firstLine).replace(/\s+/g, " ").trim().slice(0, FEEDBACK_MAX_TITLE);
+}
+
+/**
+ * The description as one paragraph for the local history row. Redaction runs
+ * before the slice because the result is written to `localStorage`; the cap
+ * includes the ellipsis so a stored excerpt never exceeds `max`.
+ */
+export function deriveFeedbackExcerpt(body: string, max: number = FEEDBACK_MAX_EXCERPT): string {
+  const flattened = redactFeedbackText(body).replace(/\s+/g, " ").trim();
+  if (flattened.length <= max) return flattened;
+  return `${flattened.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
 }
 
 export interface BuildFeedbackOptions {

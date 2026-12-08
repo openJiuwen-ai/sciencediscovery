@@ -1,0 +1,52 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import type { FeedbackRecord } from "./store.js";
+
+export interface FeedbackHistoryRowProps {
+  record: FeedbackRecord;
+  kindLabel: string;
+  statusLabel: string;
+  deleteLabel: string;
+  onDelete(receipt: string): void;
+}
+
+/**
+ * One row of 我的反馈. The stored title leads so a user can tell two reports
+ * apart; the receipt stays visible because it is what support asks for. A
+ * record written before the title/excerpt fields existed falls back to the
+ * receipt rather than printing "undefined".
+ */
+export function FeedbackHistoryRow({
+  record,
+  kindLabel,
+  statusLabel,
+  deleteLabel,
+  onDelete,
+}: FeedbackHistoryRowProps) {
+  const title = record.title?.trim() || record.receipt;
+  return (
+    <div className="feedback-history-item">
+      <div className="feedback-history-copy">
+        <strong className="feedback-history-title">{title}</strong>
+        {record.excerpt ? <p className="feedback-history-excerpt">{record.excerpt}</p> : null}
+        <small>
+          {title === record.receipt ? null : `${record.receipt} · `}
+          {kindLabel} · {statusLabel} · {record.submittedAt}
+        </small>
+      </div>
+      <button className="feedback-delete" onClick={() => onDelete(record.receipt)} aria-label={deleteLabel} title={deleteLabel} type="button">🗑</button>
+    </div>
+  );
+}
