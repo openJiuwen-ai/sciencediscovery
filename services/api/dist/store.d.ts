@@ -73,11 +73,6 @@ export declare class SessionStore {
     private workspaceProvenanceCache?;
     private settingsMutationQueue;
     private secretKey?;
-    /** [W34-①] Shared in-flight key resolution (telemetry fires once). */
-    private secretKeyResolution?;
-    /** [W34-①] `Date.now()` when `load()` began — the anchor for the
-     * model_secret_key_resolved telemetry's bootMs field. */
-    private loadStartedAtMs?;
     private skillIds;
     private connectorIds;
     private skillSelectionAvailable;
@@ -102,20 +97,6 @@ export declare class SessionStore {
     private get catalogDatabasePath();
     private get modelSecretKeyPath();
     private loadOrCreateSecretKey;
-    /**
-     * [W34-①] Resolve the model-secret key on demand instead of during load().
-     *
-     * The DPAPI unwrap spawns a powershell.exe child that costs ~5s inside the
-     * startup CPU-contention window (the 14th package's session_store dark
-     * segment, measured 5371ms on a data dir with one model_secrets row).
-     * W33 already removed the tax for ciphertext-free data dirs; this removes
-     * it for data dirs WITH ciphertext too — the key resolves only when a
-     * caller actually touches a secrets surface (http secret routes call
-     * ensureSecretKey before dispatch; write paths call it before their first
-     * encrypt; the ready+10s background prewarm from W33 keeps the common case
-     * warm). Idempotent: concurrent callers share one in-flight resolution.
-     */
-    ensureSecretKey(): Promise<void>;
     private encryptModelApiToken;
     private decryptModelApiToken;
     private setModelApiToken;
@@ -1071,13 +1052,6 @@ export declare class SessionStore {
      * of their own. Each is re-encrypted under its new context so a machine's
      * secrets all live in one table under one rule, rather than leaving a row
      * that would fail to decrypt.
-     */
-    /**
-     * [W34-①] Migrate legacy remote_host_secrets rows into
-     * remote_host_credentials. Now async: it resolves the DPAPI key only when
-     * legacy rows actually exist (previously it silently no-op'd when
-     * secretKey was unresolved — a lazy-resolution regression risk), so a
-     * data dir without legacy rows pays zero key-resolution cost during load.
      */
     private migrateRemoteHostTokens;
     private setRemoteHostSecret;
