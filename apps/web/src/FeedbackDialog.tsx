@@ -350,6 +350,11 @@ export function FeedbackDialog() {
           ...current,
           [receipt]: result.failure === "no_record" ? "no-record" : "failed",
         }));
+        // Throttle a failing or unknown receipt instead of retrying it on
+        // every visit; the row's refresh control still asks on demand.
+        setHistory(updateFeedbackRecord(storage(), receipt, {
+          statusCheckedAt: new Date().toISOString(),
+        }));
       }
     } finally {
       setChecking((current) => current.filter((item) => item !== receipt));
@@ -360,8 +365,7 @@ export function FeedbackDialog() {
     if (!open || tab !== "history") return;
     const records = loadFeedbackHistory(storage());
     const stale = records.filter((record) => (
-      record.status === "submitted"
-      || !record.statusCheckedAt
+      !record.statusCheckedAt
       || Date.now() - Date.parse(record.statusCheckedAt) > STATUS_REFRESH_MS
     )).slice(0, STATUS_REFRESH_LIMIT);
     for (const record of stale) void checkStatus(record.receipt);
