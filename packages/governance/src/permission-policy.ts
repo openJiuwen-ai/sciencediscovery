@@ -91,7 +91,6 @@ const SUBCOMMAND_DEPTH: Record<string, number> = {
   cargo: 1,
   docker: 1,
   gh: 2,
-  git: 1,
   kubectl: 2,
   npm: 1,
   pnpm: 1,

@@ -86,9 +86,15 @@ test("a host command's class is the program and its declared subcommands (#2136)
     "a flag before the subcommand is complete keeps the line whole");
   // git declares one token, so the verb is the class and its operands and
   // flags stay out; a flag before the verb keeps the line whole.
-  assert.equal(directCommandClass("git commit -m x"), "direct-class:git commit");
-  assert.equal(directCommandClass("git commit --amend"), "direct-class:git commit");
-  assert.equal(directCommandClass("git push origin feat"), "direct-class:git push");
+  // git is not declared: every git line is its own class, because its
+  // destructive power sits in flags, separators and later operands.
+  assert.notEqual(directCommandClass("git commit -m x"), directCommandClass("git commit --amend"));
+  assert.notEqual(directCommandClass("git clean -fdx"), directCommandClass("git clean -n"));
+  assert.notEqual(directCommandClass("git checkout -- ."), directCommandClass("git checkout main"));
+  // An ordinary flag still stays out of the key where a program declares depth.
+  assert.equal(directCommandClass("gh issue edit 1 --title x"), directCommandClass("gh issue edit 2"));
+  assert.equal(directCommandClass("kubectl get pods -n prod"), "direct-class:kubectl get pods");
+  assert.equal(directCommandClass("git push origin feat"), "direct-class:git push origin feat");
   assert.equal(directCommandClass("git -C repo commit -m x"), "direct-class:git -C repo commit -m x");
   // A flag that changes what the command destroys pins the line to itself.
   assert.notEqual(directCommandClass("git push --force origin other"), directCommandClass("git push origin feat"));
@@ -100,7 +106,7 @@ test("a host command's class is the program and its declared subcommands (#2136)
   assert.notEqual(directCommandClass("git reset --hard"), directCommandClass("git reset"));
   assert.notEqual(directCommandClass("docker run --privileged -v /:/host ubuntu"), directCommandClass("docker run ubuntu"));
   assert.notEqual(directCommandClass("kubectl delete pods --all"), directCommandClass("kubectl delete pods api-0"));
-  assert.equal(directCommandClass("git commit -m x"), directCommandClass("git commit --amend"),
+  assert.equal(directCommandClass("gh issue edit 1 --title x"), directCommandClass("gh issue edit 2"),
     "an ordinary flag still stays out of the key");
   // docker and kubectl use their own declared depth.
   assert.equal(directCommandClass("docker run ubuntu"), "direct-class:docker run");
