@@ -388,7 +388,10 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
                           * exists for (#824, #1535). The full sentence stays in the
                           * title. */}
                         {probeResult.ok ? (
-                          <span className="model-row-probe-caveat">{TEXT.settings.model.testOkShort}</span>
+                          <span
+                            className="model-row-probe-caveat"
+                            title={TEXT.settings.model.testOkNotice}
+                          >{TEXT.settings.model.testOkShort}</span>
                         ) : null}
                       </>
                     ) : null}

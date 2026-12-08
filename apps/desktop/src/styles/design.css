@@ -5342,14 +5342,14 @@ body.is-resizing {
 }
 
 /* The visible limit on what a pass proves, on its own muted line so the
- * verdict above stays one short phrase (#824, #1535). */
+ * verdict above stays one short phrase (#824, #1535). It wraps rather than
+ * clips: #1535 and #824 exist so a reader who never hovers still sees this
+ * line, and a cut tail is the loss `9a466be9` already fixed on the verdict. */
 .model-row-probe-caveat {
   flex: 1 0 100%;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: #9a9a9a;
+  white-space: normal;
+  color: var(--text-hint);
   font-size: 11.5px;
 }
 
