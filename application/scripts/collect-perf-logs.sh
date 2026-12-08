@@ -5,7 +5,10 @@
 #   Answering "does my real install measure up the same way the reference run
 #   did" needs TWO files, not one:
 #
-#     ~/Library/Logs/ScienceDiscovery/shell.log     (the shell timeline)
+#     ~/Library/Logs/<name>/shell.log               (the shell timeline;
+#                                                    <name> is sd-shell on a
+#                                                    packaged build — both
+#                                                    candidates are probed)
 #     <dataDir>/logs/api.log                        (the first-chat segments)
 #
 #   They are written by different processes into different trees, and the
@@ -23,30 +26,59 @@
 #   bash collect-perf-logs.sh                # auto-discover, copy into ./perf-logs-<ts>/
 #   bash collect-perf-logs.sh --out <dir>    # explicit destination
 #   bash collect-perf-logs.sh --data-dir <d> # skip dataDir discovery
+#   bash collect-perf-logs.sh --logs-dir <d> # skip shell.log discovery
 #
 # Discovery order for the data dir (first hit wins):
 #   1. --data-dir
 #   2. $SCIENCE_DISCOVERY_DATA_DIR
-#   3. the wizard's recorded choice: ~/Library/Application Support/<product>/data-dir.txt
+#   3. the wizard's recorded choice: ~/Library/Application Support/<name>/data-dir.txt
 #   4. a logs/api.log found under the usual defaults
 #
 # Reads only. Copies out; never truncates, rotates or edits a source log.
 set -uo pipefail
 
-PRODUCT="ScienceDiscovery"
-SHELL_LOG_DIR="$HOME/Library/Logs/$PRODUCT"
-WIZARD_STATE_DIR="$HOME/Library/Application Support/$PRODUCT"
+# Electron's app.name — and therefore BOTH ~/Library/{Logs,Application
+# Support}/<name> — comes from package.json's `name` inside the asar, which is
+# "sd-shell". Observed on a real machine (2026-11-25) and recorded in
+# application/src/uninstall-data.ts: the packaged app writes sd-shell, NOT the
+# productName. This script used to probe only ScienceDiscovery, so on a normal
+# install it reported both logs MISSING and collected nothing at all.
+# Whichever way the naming lands, probing both keeps the script correct without
+# it caring — the same approach perf-smoke-mac.sh takes (NAME_CANDIDATES).
+NAME_CANDIDATES=("sd-shell" "ScienceDiscovery")
+
+SHELL_LOG_DIR=""
+for cand in "${NAME_CANDIDATES[@]}"; do
+  if [ -f "$HOME/Library/Logs/$cand/shell.log" ]; then SHELL_LOG_DIR="$HOME/Library/Logs/$cand"; break; fi
+done
+# Nothing found: name the first candidate in the diagnostic, since that is what
+# a current packaged build writes.
+[ -n "$SHELL_LOG_DIR" ] || SHELL_LOG_DIR="$HOME/Library/Logs/${NAME_CANDIDATES[0]}"
+
+WIZARD_STATE_DIR=""
+for cand in "${NAME_CANDIDATES[@]}"; do
+  if [ -f "$HOME/Library/Application Support/$cand/data-dir.txt" ]; then
+    WIZARD_STATE_DIR="$HOME/Library/Application Support/$cand"; break
+  fi
+done
+[ -n "$WIZARD_STATE_DIR" ] || WIZARD_STATE_DIR="$HOME/Library/Application Support/${NAME_CANDIDATES[0]}"
 
 OUT=""
 DATA_DIR_ARG=""
+LOGS_DIR_ARG=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --out) OUT="${2:-}"; shift 2 ;;
     --data-dir) DATA_DIR_ARG="${2:-}"; shift 2 ;;
+    # An explicit shell.log directory, for a build whose name is neither
+    # candidate or for a log copied off another machine. The twin of
+    # --data-dir: both ends of the pair are overridable.
+    --logs-dir) LOGS_DIR_ARG="${2:-}"; shift 2 ;;
     -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
     *) echo "collect-perf-logs: unknown argument $1" >&2; exit 2 ;;
   esac
 done
+[ -n "$LOGS_DIR_ARG" ] && SHELL_LOG_DIR="$LOGS_DIR_ARG"
 
 STAMP="$(date +%Y%m%d-%H%M%S)"
 [ -n "$OUT" ] || OUT="./perf-logs-$STAMP"
@@ -81,9 +113,13 @@ fi
 
 if [ -z "$DATA_DIR" ] || [ ! -f "$DATA_DIR/logs/api.log" ]; then
   # Fall back to the first plausible default that actually has an api.log.
-  for cand in "$HOME/$PRODUCT" "$HOME/Documents/$PRODUCT" "$HOME/Desktop/$PRODUCT" \
-              "$HOME/Library/Application Support/$PRODUCT"; do
-    if [ -f "$cand/logs/api.log" ]; then DATA_DIR="$cand"; break; fi
+  # Every candidate name is probed in every location, so a build that writes
+  # sd-shell under Application Support is found the same way as one that
+  # writes ScienceDiscovery under the home directory.
+  for base in "$HOME" "$HOME/Documents" "$HOME/Desktop" "$HOME/Library/Application Support"; do
+    for cand in "${NAME_CANDIDATES[@]}"; do
+      if [ -f "$base/$cand/logs/api.log" ]; then DATA_DIR="$base/$cand"; break 2; fi
+    done
   done
 fi
 

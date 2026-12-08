@@ -59,7 +59,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSy
 import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   parsePerfTimeline,
@@ -893,26 +893,44 @@ function automationMetric(run, id) {
  *                       behind, and nothing was ever uninstalled here, so the
  *                       honest answer is 无需看护 and not "0 residue, passed".
  */
-function realMetrics(data, automation) {
-  const out = {};
-
-  // ① — the DMG the user actually downloaded, judged against the size table
-  // the gate itself used (read from the chain, not copied: a copy drifts).
+/**
+ * ① — judge the DMG the user actually downloaded against the size gate's own
+ * table, read from the recorded chain rather than copied (a copy drifts).
+ *
+ * Kept as one function because TWO consumers read it: the ① card renders it and
+ * the exit code counts it. When those were separate code paths the banner could
+ * say 超出判定线 while the process exited 0.
+ *
+ * The three lines come from the row's own named fields. They used to be
+ * RECOVERED from `budget` with `round((budget / 1.4 / 1.4) * 1.4)`, which
+ * assumes `budget` holds baseline × 1.4 — but the size gate writes the HANG line
+ * there on an ok row (mac installer: hang 830, baseline 554, regression 776).
+ * That formula produced 593, so a DMG between 593 and 776 MB read `通过` here
+ * while the gate called it a regression. Reading the row's named fields removes
+ * the inversion entirely, including the case where `budget` held the regression
+ * line (a history row that was itself a regression).
+ */
+export function sizeVerdict(data, automation) {
   const dmgMB = data.install?.dmgSizeBytes
     ? Math.round((data.install.dmgSizeBytes / 1024 ** 2) * 10) / 10
     : null;
-  let sizeBudgetMB = null;
+  let sizeRow = null;
   for (const run of automation) {
     const row = (run.size?.rows || []).find((r) => r.component === "installer");
-    if (row && typeof row.budget === "number") sizeBudgetMB = row.budget;
+    // Later runs win, so the newest chain entry is the table of record.
+    if (row) sizeRow = row;
   }
-  // Baseline = budget / 1.4 (the size gate's own tolerance), recovered from
-  // the hang line the row carries so the regression line is the real one.
-  const sizeRegLineMB = sizeBudgetMB === null ? null : Math.round((sizeBudgetMB / 1.4 / 1.4) * 1.4);
-  out.size = {
+  const sizeBudgetMB = typeof sizeRow?.hangMB === "number"
+    ? sizeRow.hangMB
+    : (typeof sizeRow?.budget === "number" ? sizeRow.budget : null);
+  const sizeRegLineMB = typeof sizeRow?.regressionMB === "number" ? sizeRow.regressionMB : null;
+  const sizeBaselineMB = typeof sizeRow?.baselineMB === "number" ? sizeRow.baselineMB : null;
+  return {
     v: dmgMB,
     unit: "MB",
     budget: sizeBudgetMB,
+    baseline: sizeBaselineMB,
+    regressionLine: sizeRegLineMB,
     verdict: dmgMB === null ? "missing"
       : sizeBudgetMB === null ? "not-judged"
         : dmgMB > sizeBudgetMB ? "hang"
@@ -922,6 +940,14 @@ function realMetrics(data, automation) {
       ? "没有找到 DMG（下载目录里没有 ScienceDiscovery-*.dmg）"
       : sizeBudgetMB === null ? "历史里没有 size.json，无从取预算" : null,
   };
+}
+
+function realMetrics(data, automation) {
+  const out = {};
+  // ① — the DMG the user actually downloaded, judged against the size table
+  // the gate itself used (read from the chain, not copied: a copy drifts).
+  // Extracted so the exit code and this card cannot disagree about it.
+  out.size = sizeVerdict(data, automation);
 
   // ② — no instrumentation exists for a real install.
   out.install = {
@@ -1621,6 +1647,11 @@ function main() {
     rows: judgeChat(run, budgetTable),
   }));
 
+  // Resolved here, before the verdict counts, because ① is counted too and its
+  // table comes from this chain. Pure (a path), no side effects, and the
+  // snapshot section below still uses the same value.
+  const historyRoot = opts.historyRoot ? resolve(opts.historyRoot) : join(APP_ROOT, "release");
+
   // Two verdict streams, one exit code. A regressed boot and a regressed chat
   // are both over their lines and both must fail the run; blocking them in
   // separate columns but sharing a silent exit 0 would let the startup half be
@@ -1634,7 +1665,33 @@ function main() {
       + (c.accounting.complete ? 0 : 1),
     0,
   );
-  const failures = launchFailures + chatFailures;
+  // ①'s verdict counts too. The report renders the size card and colours the
+  // banner from all six groups, so a DMG over its line is a failing report —
+  // and the usage text promises `0 = every judged row is ok or within
+  // tolerance`. It used to be excluded from `failures`, so the HTML said
+  // 超出判定线 while the command exited 0 and the text summary said
+  // `verdict: pass`: an operator or a script trusting the exit code read a
+  // failing report as a pass. Computed through the same helper the card uses
+  // (fed the same install facts `data.install` will carry), so the two can
+  // never disagree.
+  // ①'s verdict counts too. The report renders the size card and colours the
+  // banner from all six groups, so a DMG over its line is a failing report —
+  // and the usage text promises `0 = every judged row is ok or within
+  // tolerance`. It used to be excluded from `failures`, so the HTML said
+  // 超出判定线 while the command exited 0 and the text summary said
+  // `verdict: pass`: an operator or a script trusting the exit code read a
+  // failing report as a pass. Computed through the same helper the card uses,
+  // off the same install facts `data.install` will carry, so the two can never
+  // disagree.
+  // Computed ONCE and reused below for data.install: two calls would scan the
+  // filesystem twice and — in the window where a DMG is being written — could
+  // see two different sizes, leaving the exit code and the card disagreeing
+  // about the same run.
+  const sizeFacts = installFacts();
+  const automation = automationHistory(historyRoot);
+  const sizeFailures =
+    ["hang", "regression"].includes(sizeVerdict({ install: sizeFacts }, automation).verdict) ? 1 : 0;
+  const failures = launchFailures + chatFailures + sizeFailures;
 
   const data = {
     generatedAt: new Date().toISOString(),
@@ -1644,7 +1701,7 @@ function main() {
       api: { file: api.file, size: api.size, name: api.name, otherCandidates: api.all.map((c) => ({ file: c.file, size: c.size })) },
       shell: { file: shell.file, size: shell.size, name: shell.name, otherCandidates: shell.all.map((c) => ({ file: c.file, size: c.size })) },
     },
-    install: installFacts(),
+    install: sizeFacts,
     // `raw` is the event slice a launch was judged over -- kept through
     // judging, then dropped here. It is ~50 objects per launch of parser
     // internals, and emitting it in --json would triple the document for
@@ -1652,7 +1709,7 @@ function main() {
     launches: launches.map(({ raw, ...rest }) => rest),
     reloadTails,
     chats,
-    failures: { total: failures, launches: launchFailures, chats: chatFailures },
+    failures: { total: failures, launches: launchFailures, chats: chatFailures, size: sizeFailures },
     verdict: failures === 0 ? "pass" : "fail",
   };
 
@@ -1677,7 +1734,6 @@ function main() {
   // a fixture run that wrote its snapshot into the real release dir polluted
   // the chain every later report reads, so a suite run silently changed the
   // numbers in the next real report. One knob, one tree.
-  const historyRoot = opts.historyRoot ? resolve(opts.historyRoot) : join(APP_ROOT, "release");
   // A stamp is only second-resolution, so two runs inside the same second —
   // a test that runs twice, a shell `a && b`, a retry — collide on one
   // directory and the second OVERWRITES the first. That is not a cosmetic
@@ -1730,4 +1786,8 @@ function main() {
   process.exit(failures === 0 ? 0 : 1);
 }
 
-main();
+// Importable for its pure helpers (the tests drive sizeVerdict directly, so the
+// ① judgement is pinned without needing a real DMG on disk). Running the file
+// as a script still does the whole job.
+const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+if (invokedDirectly) main();

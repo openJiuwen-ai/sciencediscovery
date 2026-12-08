@@ -267,3 +267,44 @@ export function exitCode(judged) {
   if (judged.length > 0 && judged.every((j) => j.rows.length === 0)) return 3;
   return 0;
 }
+
+/**
+ * The first-chat accounting as a VERDICT, not a printout.
+ *
+ * perf-budget.json and README-perf-budget both state that a non-zero residual
+ * fails the run. The residual used to be computed and printed by the gate and
+ * never reach its exit code, so a ledger whose parts did not add up passed, and
+ * the only enforcement left was the standalone first-chat-timeline.mjs. This is
+ * that promise expressed where the exit code can see it.
+ *
+ * Two shapes fail:
+ *   - `residual`: the ledger is COMPLETE but the parts do not sum to the window.
+ *     The partition is chained (each part's `to` is the next `from`) and the
+ *     window shares the tail's endpoints, so this cannot come from an honest
+ *     log — it means the partition table and the chain disagree, which is the
+ *     regression worth stopping.
+ *   - `incomplete`: the chat started and the window never closed. That is a
+ *     hang, not "not judged": the run happened, so refusing to judge it would
+ *     be the false green this layer exists to prevent.
+ *
+ * A session with NO accounting at all (a launch-only session, no chat sent) is
+ * skipped — nothing to reconcile, and a fabricated all-null ledger would read
+ * as a failed measurement instead of one that never applied.
+ *
+ * @param {Array<{firstChat?: object}>} judged
+ * @returns {Array<{session:number, reason:"residual"|"incomplete",
+ *   residualMs:number|null, missing:string[]}>}
+ */
+export function accountingVerdict(judged) {
+  const failed = [];
+  judged.forEach((j, session) => {
+    const a = j.firstChat;
+    if (!a) return;
+    if (!a.complete) {
+      failed.push({ session, reason: "incomplete", residualMs: null, missing: a.missing ?? [] });
+    } else if (a.residualMs !== 0) {
+      failed.push({ session, reason: "residual", residualMs: a.residualMs, missing: [] });
+    }
+  });
+  return failed;
+}

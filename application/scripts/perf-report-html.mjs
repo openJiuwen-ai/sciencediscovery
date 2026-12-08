@@ -1210,14 +1210,20 @@ function trendSectionHtml() {
             return { component: "端到端", durationMs: windowRow.durationMs, budget: windowRow.budget, verdict: windowRow.verdict };
           }
           // No window measured (a run whose chat never terminated, or an
-          // older sessions.json with no e2e row): fall back to the longest
-          // single measured top-level segment — an honest lower bound,
-          // labeled as such by the caller — instead of inventing a total
-          // from a nested sum.
-          const measured = apiRows.filter((x) => x.component !== "first-chat-e2e" && typeof x.durationMs === "number");
-          if (measured.length === 0) return null;
-          const worst = measured.reduce((a, b) => (a.durationMs >= b.durationMs ? a : b));
-          return { component: "端到端", durationMs: worst.durationMs, budget: worst.budget, verdict: worstRowVerdict(measured) };
+          // older sessions.json with no e2e row): emit NOTHING for this run.
+          //
+          // This used to fall back to the longest single segment and still
+          // report it as `端到端`, on the theory that the caller would label it
+          // as a lower bound. No caller did: the card kept saying 端到端窗口实测
+          // while the point was one segment, so a 3.0s first-byte sat on a
+          // 12.0s window axis presented as one quantity — the same "two
+          // different things on one axis" error this PR fixes for ③.
+          //
+          // A gap is the honest rendering and the curve already supports it
+          // (skipped exemptions leave gaps, never dips to zero). A lower-bound
+          // point would need its own label, axis note and verdict semantics;
+          // drawing nothing is the choice that cannot be misread.
+          return null;
         });
       }
       return null;
