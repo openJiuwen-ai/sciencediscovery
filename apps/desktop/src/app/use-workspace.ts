@@ -60,6 +60,7 @@ import {
   archiveSession as archiveSessionRequest,
   deleteSession,
   ensureInbox,
+  getProjectWorkspace,
   getSession,
   getWorkspaceUploadLimit,
   listArtifactOutputs,
@@ -77,6 +78,7 @@ import {
   restoreSession as restoreSessionRequest,
   type DocumentBytes,
   renameProject as renameProjectRequest,
+  updateProjectWorkspace,
   updateSession,
   uploadWorkspaceFiles,
 } from "../api/sessions.js";
@@ -121,6 +123,7 @@ import type { ReadableStorage } from "../state/storage.js";
 import { pendingPermissions, reconcilePermissions } from "../run-stream/permission.js";
 import { foldRunRecords, replayRun, type RunReplay } from "../run-stream/replay.js";
 import { TEXT } from "../text.js";
+import { projectFolderBridge } from "./shell-bridge.js";
 import { inheritForSession, newSessionRequest } from "./approval-mode-preference.js";
 
 /** A run in one of these states has not finished. `blocked` counts: the model
@@ -294,8 +297,14 @@ export interface WorkspaceActions {
   dismissToast: (id: number) => void;
   finishSetup: () => void;
   /** Make a Project from a name alone and open the Session the server creates
-   *  with it — the sidebar's 新建项目. */
-  createProject: (name: string) => Promise<void>;
+   *  with it — the sidebar's 新建项目. `externalRoot` makes the new Project's
+   *  workspace the chosen local folder. */
+  createProject: (name: string, externalRoot?: string) => Promise<void>;
+  /** Reveal an external Project's folder; when it is gone, say so and offer to
+   *  point the Project at another folder instead of opening nothing. */
+  openProjectFolder: (project: Project) => Promise<void>;
+  /** Choose another folder for an external Project. */
+  reassignProjectFolder: (project: Project) => Promise<void>;
   /** Start a Session in `projectId`, or in the inbox when it is omitted. The
    *  Session is written at click time, as the button has always done. */
   newSession: (projectId?: string) => void;
@@ -2333,6 +2342,17 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     (projectId?: string) => {
       const target = projectId ?? inboxRef.current?.id;
       if (target === undefined || target === projectRef.current) return;
+      // An external Project whose folder moved is reported when it is opened,
+      // with the fix named: the row's menu offers 重新指定文件夹. Sending still
+      // asks the server, so this check is advisory, never the only guard.
+      const selected = projects.find((project) => project.id === target);
+      if (selected?.workspaceKind === "external" && selected.externalRoot) {
+        void getProjectWorkspace(client, selected.id).then((status) => {
+          if (status.workspaceKind === "external" && (!status.exists || !status.writable)) {
+            toast(TEXT.projectFolders.missing(selected.name));
+          }
+        }).catch(() => { /* the server reports the real refusal when the user sends */ });
+      }
       // Refs before state, for the same reason as `newSession`: the next send
       // reads `projectRef`, and state would only land on the next render.
       projectRef.current = target;
@@ -2361,7 +2381,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       moveDraft(sessionRef.current, draftKey());
       resetToDraft();
     },
-    [refreshModels, resetToDraft],
+    [client, projects, refreshModels, resetToDraft, toast],
   );
 
   const openSession = useCallback(
@@ -2513,14 +2533,61 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   );
 
   /**
+   * External Project folders. The renderer can only ask the shell for a folder
+   * it picked itself; the server validates it and owns the workspace decision.
+   */
+  const reassignProjectFolder = useCallback(
+    async (project: Project) => {
+      const bridge = projectFolderBridge();
+      if (!bridge) {
+        toast(TEXT.projectFolders.noShell);
+        return;
+      }
+      const picked = await bridge.pick();
+      if (!picked) return;
+      try {
+        const updated = await updateProjectWorkspace(client, project.id, picked.path);
+        setProjects((current) => current.map((item) => (item.id === project.id ? updated : item)));
+        toast(TEXT.projectFolders.reassigned(project.name), "info");
+      } catch (reason) {
+        report(reason);
+      }
+    },
+    [client, report, toast],
+  );
+
+  const openProjectFolder = useCallback(
+    async (project: Project) => {
+      const bridge = projectFolderBridge();
+      if (!bridge) {
+        toast(TEXT.projectFolders.noShell);
+        return;
+      }
+      if (!project.externalRoot) {
+        toast(TEXT.projectFolders.noFolder(project.name));
+        return;
+      }
+      const opened = await bridge.open(project.externalRoot);
+      if (opened.ok) return;
+      if (opened.reason === "missing" || opened.reason === "not-authorized") {
+        toast(opened.reason === "missing" ? TEXT.projectFolders.missing(project.name) : TEXT.projectFolders.notAuthorized);
+        await reassignProjectFolder(project);
+        return;
+      }
+      toast(opened.message ?? TEXT.projectFolders.unopenable);
+    },
+    [reassignProjectFolder, toast],
+  );
+
+  /**
    * 新建项目: a Project needs nothing but a name, and the server answers with
    * its first Session. Opening that Session is what keeps a new Project from
    * carrying an untitled Session nobody asked for.
    */
   const createProjectAndOpen = useCallback(
-    async (name: string) => {
+    async (name: string, externalRoot?: string) => {
       try {
-        const created = await createProjectRequest(client, name);
+        const created = await createProjectRequest(client, name, externalRoot);
         // The service creates a project's first conversation with its own default; a
         // new conversation inherits the remembered mode here too, or this supported
         // path would be the one place the rule does not hold.
@@ -3338,6 +3405,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       searchMoreBusy,
       openSearchResult,
       createProject: createProjectAndOpen,
+      openProjectFolder,
+      reassignProjectFolder,
       deleteProject: (project) =>
         confirmAction({
           accept: TEXT.menu.delete,
@@ -3493,6 +3562,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       closeTab,
       confirmAction,
       createProjectAndOpen,
+      openProjectFolder,
+      reassignProjectFolder,
       decidePermission,
       dismissConfirm,
       dismissToast,

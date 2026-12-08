@@ -423,6 +423,26 @@ export const ZH = {
     export: "导出",
   },
 
+  projectFolders: {
+    /** 新建项目对话框里的文件夹选择。 */
+    localFolder: "本地文件夹（可选）",
+    choose: "选择本地文件夹",
+    change: "更换文件夹",
+    useManaged: "改回应用内工作区",
+    notChosen: "未选择——会话工作区留在应用数据目录",
+    hint: "选择后，该项目的会话会直接在这个文件夹里读写，产物也落在那里。删除项目或会话不会删除文件夹里的任何文件。Windows 上运行的命令没有操作系统级沙箱隔离，请只选择你信任的文件夹。",
+    externalBadge: "外部文件夹",
+    badgeHint: "该项目的会话工作区是你选择的本地文件夹",
+    open: "打开所在文件夹",
+    reassign: "重新指定文件夹",
+    missing: (name: string) => `「${name}」的外部文件夹已不存在或无法访问。请重新指定一个文件夹；应用不会自动新建空目录。`,
+    reassigned: (name: string) => `已为「${name}」重新指定文件夹。`,
+    noFolder: (name: string) => `「${name}」没有登记外部文件夹。`,
+    notAuthorized: "应用尚未登记这个文件夹；请重新选择它确认访问。",
+    noShell: "当前界面无法访问本地文件管理器；请在桌面应用中操作。",
+    unopenable: "无法打开该文件夹。",
+  },
+
   trajectory: {
     export: "导出轨迹",
     saveTitle: "导出轨迹（包含完整对话和工具结果，请妥善保管）",

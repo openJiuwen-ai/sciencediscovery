@@ -285,6 +285,35 @@
 }
 
 .skills-row { display: flex; gap: 6px; flex-wrap: wrap; }
+
+/* External Project folder: the chosen path, its picker, and the note that says
+   whose files these are. The path wraps instead of widening the dialog. */
+.project-folder-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.project-folder-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: 13px;
+}
+.project-folder-path.is-empty { color: var(--muted); }
+.project-folder-row > .secondary-button { flex: none; }
+.form-field > small.form-field-hint { margin-top: 6px; line-height: 1.5; }
+.side-project-external {
+  flex: none;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
 .skill-pill {
   padding: 6px 12px;
   border: 1px solid var(--border);

@@ -415,6 +415,26 @@ export const EN: Text = {
     export: "Export",
   },
 
+  projectFolders: {
+    /** The folder choice in the new-Project dialog. */
+    localFolder: "Local folder (optional)",
+    choose: "Choose a local folder",
+    change: "Change folder",
+    useManaged: "Use the app workspace instead",
+    notChosen: "Not chosen — the Session workspace stays in the app data directory",
+    hint: "When you choose one, this Project's Sessions read and write directly in that folder, and products land there too. Deleting the Project or a Session never deletes any file in the folder. Commands run on Windows have no operating-system sandbox isolation, so only choose a folder you trust.",
+    externalBadge: "External folder",
+    badgeHint: "This Project's Session workspace is the local folder you chose",
+    open: "Open containing folder",
+    reassign: "Choose another folder",
+    missing: (name: string) => `The external folder for "${name}" no longer exists or cannot be reached. Choose another folder; the app will not silently create an empty one.`,
+    reassigned: (name: string) => `The folder for "${name}" was updated.`,
+    noFolder: (name: string) => `"${name}" has no external folder recorded.`,
+    notAuthorized: "The app has not been granted access to this folder; choose it again to confirm.",
+    noShell: "This surface cannot reach the local file manager. Use the desktop app.",
+    unopenable: "The folder could not be opened.",
+  },
+
   trajectory: {
     export: "Export trajectory",
     saveTitle: "Export trajectory (includes the full conversation and tool results; keep it safe)",

@@ -16,7 +16,6 @@ import { useEffect, useState } from "react";
 
 import { commitsOnEnter } from "../app/ime-enter.js";
 import { PANEL_NUDGE_STEP, PANEL_NUDGE_STRIDE, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH } from "../app/panel-width.js";
-import { projectWithName } from "../app/project-name.js";
 import type { SidebarResize } from "../app/use-sidebar-width.js";
 import type { WorkspaceActions } from "../app/use-workspace.js";
 import { byRecency, untitled } from "../app/session-order.js";
@@ -26,7 +25,7 @@ import type { Project, Session, WorkbenchSearchResponse, WorkbenchSearchResult }
 import { hasOpenSurface } from "./dialog-escape.js";
 import { SearchDialog, type SearchKindFilter } from "./SearchDialog.js";
 import { TEXT } from "../text.js";
-import { PromptDialog } from "./PromptDialog.js";
+import { NewProjectDialog } from "./NewProjectDialog.js";
 import { RowMenu, type MenuState } from "./RowMenu.js";
 import { sessionTitle } from "../app/session-title.js";
 import { SidebarToggle } from "./SidebarToggle.js";
@@ -524,6 +523,11 @@ export function Sidebar({
                       <path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />
                     </svg>
                     <span className="label">{project.name}</span>
+                    {project.workspaceKind === "external" ? (
+                      <span className="side-project-external" title={TEXT.projectFolders.badgeHint}>
+                        {TEXT.projectFolders.externalBadge}
+                      </span>
+                    ) : null}
                     {/* No chevron beside the name: the name itself is the fold
                         control. `aria-expanded` above carries the state, so a
                         `^`/`v` glyph beside it would only repeat what the row
@@ -553,6 +557,18 @@ export function Sidebar({
                       setMenu({
                         ...anchor(event),
                         items: [
+                          ...(project.workspaceKind === "external" ? [
+                            {
+                              icon: "📂",
+                              label: TEXT.projectFolders.open,
+                              onSelect: () => void actions.openProjectFolder(project),
+                            },
+                            {
+                              icon: "🔁",
+                              label: TEXT.projectFolders.reassign,
+                              onSelect: () => void actions.reassignProjectFolder(project),
+                            },
+                          ] : []),
                           {
                             icon: "✎",
                             label: TEXT.menu.rename,
@@ -635,20 +651,15 @@ export function Sidebar({
       </div>
 
       {creating ? (
-        <PromptDialog
+        <NewProjectDialog
           accept={TEXT.menu.confirm}
-          fieldLabel={TEXT.sidebar.projectName}
           onCancel={() => setCreating(false)}
-          onSubmit={(name) => {
+          onSubmit={(name, externalRoot) => {
             setCreating(false);
-            void actions.createProject(name);
+            void actions.createProject(name, externalRoot);
           }}
-          placeholder={TEXT.sidebar.projectName}
+          projects={projects}
           title={TEXT.sidebar.newProject}
-          validate={(name) =>
-            projectWithName(projects, name) === undefined
-              ? undefined
-              : TEXT.sidebar.projectNameTaken(name)}
         />
       ) : null}
 

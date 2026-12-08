@@ -30,6 +30,7 @@ import { mergePluginSettings } from "@sciencediscovery/plugin-sdk";
 import { replaceFile } from "./atomic-file.js";
 import { readJsonArray } from "./transient-read.js";
 import { installedPlugins } from "./plugins/catalog.js";
+import { externalWorkspaceStatus, resolveExternalWorkspaceRoot, type ExternalWorkspaceStatus } from "./store/external-workspace.js";
 import { apiLog } from "./logging.js";
 import { PluginControl } from "./plugins/control.js";
 import { canonicalize, type AgentStateRef, VersionStore, RefStore, workspaceHeadName, withWorkspaceMutation, withWorkspaceAdmission, withWorkspaceRetirement, checkpointRetiredWorkspace } from "@sciencediscovery/cas";
@@ -1305,13 +1306,24 @@ export class SessionStore {
     if (!hadBackendSetting && this.database!.prepare("SELECT 1 FROM memory_graph_secret WHERE id = 1").get()) {
       memoryGraphSettings.backend = "neo4j";
     }
-    const projects = (Array.isArray(saved.projects) ? saved.projects : []).map((project) => ({
-      ...project,
-      remoteRunnerHostIds: Array.isArray(project.remoteRunnerHostIds)
-        ? project.remoteRunnerHostIds.filter((id): id is string => typeof id === "string")
-        : [],
-      settingsOverrides: normalizeRuntimeSettings(project.settingsOverrides, modelIds, this.skillIds, false, this.connectorIds),
-    }));
+    const projects = (Array.isArray(saved.projects) ? saved.projects : []).map((project) => {
+      // Upgrade path: records written before external workspaces existed carry
+      // no `workspaceKind` at all. They are managed Projects and must keep the
+      // exact workspace they had; only a record that actually names an external
+      // root is treated as external.
+      const { externalRoot: savedExternalRoot, ...rest } = project as typeof project & { externalRoot?: unknown };
+      const external = rest.workspaceKind === "external"
+        && typeof savedExternalRoot === "string" && savedExternalRoot.trim() !== "";
+      return {
+        ...rest,
+        ...(external ? { externalRoot: savedExternalRoot as string } : {}),
+        remoteRunnerHostIds: Array.isArray(rest.remoteRunnerHostIds)
+          ? rest.remoteRunnerHostIds.filter((id): id is string => typeof id === "string")
+          : [],
+        settingsOverrides: normalizeRuntimeSettings(rest.settingsOverrides, modelIds, this.skillIds, false, this.connectorIds),
+        workspaceKind: external ? "external" as const : "managed" as const,
+      };
+    });
     const migratedHierarchicalSettings = saved.globalSettings === undefined
       || JSON.stringify(globalSettings) !== JSON.stringify(saved.globalSettings)
       || JSON.stringify(projects) !== JSON.stringify(saved.projects ?? [])
@@ -2312,6 +2324,10 @@ export class SessionStore {
   private async deletionWorkspaceRoots(scopes: string[]): Promise<string[]> {
     const roots: string[] = [];
     for (const session of this.catalog.sessions) {
+      // An external Project's workspace is the user's own folder. It is never
+      // staged, checkpointed or reclaimed here, whatever the deletion scope is:
+      // removing a Project removes records, never the files the user chose.
+      if (this.getProject(session.projectId)?.workspaceKind === "external") continue;
       const root = this.workspacePath(session.id);
       if (!scopes.some((scope) => root.startsWith(`${scope}/`) || root === scope)) continue;
       if (await this.pathExists(root)) roots.push(root);
@@ -4785,13 +4801,24 @@ export class SessionStore {
     remoteRunnerHostIds?: string[],
     runnerIds?: string[],
     description?: string,
+    externalRoot?: string,
   ): Promise<Project> {
+    // An external folder is validated here, not by the caller: the renderer
+    // only supplies a candidate from the native dialog, and a direct API call
+    // must meet the same rules.
+    const resolvedExternalRoot = externalRoot === undefined
+      ? undefined
+      : await resolveExternalWorkspaceRoot(externalRoot, this.dataDir);
+    if (resolvedExternalRoot && runnerIds?.some((id) => id !== "local")) {
+      throw new SessionStoreHttpError("An external workspace Project can only run on the local Runner", 400);
+    }
     // Two Projects with one name are two rows the sidebar cannot tell apart,
     // and the user's only handle on a Project is the word they typed. The
     // queue is the same one settings writes use, so two creates racing on the
     // same name cannot both pass the check.
     return this.withSettingsMutation(async () => {
-      const project = this.buildProject(name, input, remoteRunnerHostIds, runnerIds, description);
+      const project = this.buildProject(name, input, remoteRunnerHostIds, runnerIds, description,
+        undefined, resolvedExternalRoot === undefined ? undefined : { externalRoot: resolvedExternalRoot });
       this.assertProjectNameFree(project.name);
       this.catalog.projects.push(project);
       await this.saveCatalog();
@@ -4855,24 +4882,30 @@ export class SessionStore {
     runnerIds?: string[],
     description?: string,
     kind?: Project["kind"],
+    external?: { externalRoot: string },
   ): Project {
     const settingsOverrides = withoutIdeaTreeOverride(this.normalizeSettings(withDefaultProjectSkillSettings(input)));
     const legacyHosts = runnerIds === undefined && remoteRunnerHostIds !== undefined
       ? this.validateProjectRemoteRunnerHosts(remoteRunnerHostIds) : undefined;
     // Omission follows the live catalog; an explicitly supplied empty legacy list keeps local only.
-    const allowedRunners = runnerIds !== undefined ? this.validateRunnerIds(runnerIds)
+    // An external root is a host path of this machine, so such a Project is
+    // pinned to the local Runner instead of inheriting every registered one.
+    const allowedRunners = external ? ["local"]
+      : runnerIds !== undefined ? this.validateRunnerIds(runnerIds)
       : legacyHosts?.length === 0 ? ["local"] : undefined;
-    const allowedHosts = allowedRunners?.filter(id => id !== "local") ?? legacyHosts ?? [];
+    const allowedHosts = external ? [] : allowedRunners?.filter(id => id !== "local") ?? legacyHosts ?? [];
     const trimmedDescription = normalizeProjectDescription(description);
     return {
       createdAt: new Date().toISOString(),
       ...(trimmedDescription ? { description: trimmedDescription } : {}),
+      ...(external ? { externalRoot: external.externalRoot } : {}),
       id: randomUUID(),
       ...(kind ? { kind } : {}),
       name: cleanLabel(name, "Untitled project"),
       remoteRunnerHostIds: allowedHosts,
       ...(allowedRunners ? { runnerIds: allowedRunners } : {}),
       settingsOverrides,
+      workspaceKind: external ? "external" as const : "managed" as const,
     };
   }
 
@@ -5045,6 +5078,48 @@ export class SessionStore {
     return this.catalog.projects.find((project) => project.id === projectId);
   }
 
+  /** Fail with a sentence a person can act on when an external folder is gone.
+   *  It never recreates the directory: that would hide a moved folder behind a
+   *  fresh empty workspace. */
+  async assertExternalWorkspaceReady(project: Project): Promise<void> {
+    if (project.workspaceKind !== "external") return;
+    const status = await externalWorkspaceStatus(project.externalRoot, this.dataDir);
+    if (status.exists && status.writable) return;
+    const reason = status.reason ?? `The external folder for ${project.name} is unavailable`;
+    throw new SessionStoreHttpError(`${reason}. Choose the folder again for this Project.`, 409, "EXTERNAL_WORKSPACE_MISSING");
+  }
+
+  /** Where the Project's workspace is, and whether it is usable right now. */
+  async projectWorkspaceStatus(projectId: string): Promise<{
+    workspaceKind: "managed" | "external";
+  } & ExternalWorkspaceStatus> {
+    const project = this.getProject(projectId);
+    if (!project) throw new Error("Project not found");
+    if (project.workspaceKind !== "external") {
+      return { exists: true, workspaceKind: "managed", writable: true };
+    }
+    return { workspaceKind: "external", ...(await externalWorkspaceStatus(project.externalRoot, this.dataDir)) };
+  }
+
+  /** Point an external Project at another folder. The workspace kind is never
+   *  changed here: a managed Project keeps its data-directory workspace. */
+  async updateProjectExternalRoot(projectId: string, externalRoot: unknown): Promise<Project> {
+    const project = this.getProject(projectId);
+    if (!project) throw new Error("Project not found");
+    if (project.kind === INBOX_PROJECT_KIND) {
+      throw new SessionStoreHttpError("The recent-sessions Project cannot be re-pointed", 409);
+    }
+    if (project.workspaceKind !== "external") {
+      throw new SessionStoreHttpError("Only an external Project's folder can be reassigned", 409);
+    }
+    const resolved = await resolveExternalWorkspaceRoot(externalRoot, this.dataDir);
+    return this.withSettingsMutation(async () => {
+      project.externalRoot = resolved;
+      await this.saveCatalog();
+      return project;
+    });
+  }
+
   listSessions(projectId: string, state: SessionListState = "active"): Session[] {
     return this.catalog.sessions
       .filter((session) => session.projectId === projectId
@@ -5125,6 +5200,17 @@ export class SessionStore {
     const runnerIds = governance.runnerIds === undefined ? undefined : this.validateRunnerIds(governance.runnerIds);
     const remoteRunnerHostIds = runnerIds ? runnerIds.filter((id) => id !== "local")
       : governance.remoteRunnerHostIds === undefined ? undefined : this.validateSessionRemoteRunnerHosts(projectId, governance.remoteRunnerHostIds);
+    if (project.workspaceKind === "external") {
+      // A Session cannot leave the local machine for an external Project, and
+      // an explicit remote selection must say so rather than dispatch a run
+      // that would look for the user's folder on another host.
+      if ((runnerIds && runnerIds.some((id) => id !== "local")) || remoteRunnerHostIds?.length) {
+        throw new SessionStoreHttpError("An external workspace Session can only run on the local Runner", 409);
+      }
+      // The folder is the workspace: creating a Session must not look like it
+      // succeeded and then silently rebuild an empty one elsewhere.
+      await this.assertExternalWorkspaceReady(project);
+    }
     if (options.restorationSessionId && !this.researchRestoration.getStore()) throw new Error("Restoration capability required");
     const sessionId = options.restorationSessionId ?? randomUUID();
     if (this.getSession(sessionId)) throw new Error("Duplicate session id");
@@ -5159,8 +5245,8 @@ export class SessionStore {
       title: cleanLabel(title, UNTITLED_SESSION_TITLE),
       updatedAt: now,
     };
-    return withWorkspaceAdmission(new VersionStore(this.dataDir),
-      resolve(this.dataDir, "projects", projectId, "sessions", session.id, "workspace"), async () => {
+    const sessionDataDir = resolve(this.dataDir, "projects", projectId, "sessions", session.id);
+    return withWorkspaceAdmission(new VersionStore(this.dataDir), sessionDataDir, async () => {
     await mkdir(resolve(this.dataDir, "messages"), { recursive: true });
     await this.writeArray(this.messagesPath(session.id), []);
     await mkdir(resolve(this.dataDir, "session-runs"), { recursive: true });
@@ -5168,7 +5254,11 @@ export class SessionStore {
     // directory has to be visible to whenWritesSettle, and "[]\n" is exactly
     // what writeArray produces for an empty array.
     await this.writeArray(this.sessionRunsPath(session.id), []);
-    await mkdir(resolve(this.dataDir, "projects", projectId, "sessions", session.id, "workspace"), { recursive: true });
+    await mkdir(sessionDataDir, { recursive: true });
+    // An external Project's Session workspace is the user's folder, which is
+    // never created, copied or re-pointed here; a managed one keeps its own
+    // directory exactly as before.
+    if (project.workspaceKind !== "external") await mkdir(resolve(sessionDataDir, "workspace"), { recursive: true });
     this.catalog.permissionEpochs.push(permissionEpoch);
     this.catalog.sessions.push(session);
     await this.saveCatalog();
@@ -8837,10 +8927,35 @@ export class SessionStore {
     });
   }
 
+  /** The data-directory half of a Session's storage. Subagent workspaces and
+   *  bookkeeping stay here for every Project kind, including external ones, so
+   *  deleting a Session never reaches into the user's folder through them. */
+  private sessionDataDir(session: Pick<Session, "id" | "projectId">): string {
+    return resolve(this.dataDir, "projects", session.projectId, "sessions", session.id);
+  }
+
   workspacePath(sessionId: string): string {
     const session = this.getSession(sessionId);
     if (!session) throw new Error("Session not found");
-    return resolve(this.dataDir, "projects", session.projectId, "sessions", session.id, "workspace");
+    const project = this.getProject(session.projectId);
+    if (project?.workspaceKind === "external") {
+      if (!project.externalRoot) {
+        throw new SessionStoreHttpError("This Project's external folder is missing. Choose the folder again before running.", 409, "EXTERNAL_WORKSPACE_MISSING");
+      }
+      // Stored as the real path at creation, so a renamed or replaced folder is
+      // never silently followed to a different target.
+      return project.externalRoot;
+    }
+    return resolve(this.sessionDataDir(session), "workspace");
+  }
+
+  /** The external root of the Session's Project, or `undefined` for a managed
+   *  Project. The runner needs it to authorize (and exempt from quota) the
+   *  user's own directory. */
+  externalRootForSession(sessionId: string): string | undefined {
+    const session = this.getSession(sessionId);
+    const project = session && this.getProject(session.projectId);
+    return project?.workspaceKind === "external" ? project.externalRoot : undefined;
   }
 
   /** Stable Agent-instance × Runner identity. Paths are never used as an authorization grant. */
@@ -8852,9 +8967,13 @@ export class SessionStore {
   }
 
   agentWorkspacePath(sessionId: string, subagentId: string): string {
-    const main = this.workspacePath(sessionId);
+    const session = this.getSession(sessionId);
+    if (!session) throw new Error("Session not found");
     const identity = this.workspaceIdentity(sessionId, `subagent:${subagentId}`);
-    return resolve(main, "..", "agent-workspaces", identity.id);
+    // Deliberately a sibling of the managed workspace inside the data dir, not
+    // a sibling of workspacePath(): for an external Project that would create
+    // the subagent's private tree next to the user's chosen folder.
+    return resolve(this.sessionDataDir(session), "agent-workspaces", identity.id);
   }
 
   async createAgentWorkspace(sessionId: string, subagentId: string): Promise<void> {

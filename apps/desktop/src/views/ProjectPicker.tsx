@@ -15,9 +15,8 @@
 import { useRef, useState } from "react";
 
 import type { Project } from "../api/types.js";
-import { projectWithName } from "../app/project-name.js";
 import { TEXT } from "../text.js";
-import { PromptDialog } from "./PromptDialog.js";
+import { NewProjectDialog } from "./NewProjectDialog.js";
 import { RowMenu, type MenuItem, type MenuState } from "./RowMenu.js";
 
 interface Props {
@@ -27,7 +26,7 @@ interface Props {
   /** The name of that Project as the strip shows it. Passed rather than
    *  derived, because the inbox is a Project the list does not contain. */
   label: string;
-  onCreateProject: (name: string) => void;
+  onCreateProject: (name: string, externalRoot?: string) => void;
   /** `undefined` means no Project at all: the inbox, whose Sessions the column
    *  lists under 会话. */
   onSelectProject: (projectId?: string) => void;
@@ -150,20 +149,15 @@ export function ProjectPicker({
       <RowMenu menu={menu} onClose={() => setMenu(undefined)} />
 
       {creating ? (
-        <PromptDialog
+        <NewProjectDialog
           accept={TEXT.menu.confirm}
-          fieldLabel={TEXT.sidebar.projectName}
           onCancel={() => setCreating(false)}
-          onSubmit={(name) => {
+          onSubmit={(name, externalRoot) => {
             setCreating(false);
-            onCreateProject(name);
+            onCreateProject(name, externalRoot);
           }}
-          placeholder={TEXT.sidebar.projectName}
+          projects={projects}
           title={TEXT.sidebar.newProject}
-          validate={(name) =>
-            projectWithName(projects, name) === undefined
-              ? undefined
-              : TEXT.sidebar.projectNameTaken(name)}
         />
       ) : null}
     </>

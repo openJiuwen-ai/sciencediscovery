@@ -62,6 +62,7 @@ import {
   RESOURCE_LIMIT_MODE,
   RUNNER_VERSION,
   sandboxLaunchProfile,
+  authorizedWorkspaceRoots,
   validatedWorkspace,
   type ExecutorConfig,
 } from "./executor.js";
@@ -307,10 +308,13 @@ async function resolveExecutionWorkspace(
   execution: PythonExecutionRequest | ShellExecutionRequest,
 ): Promise<void> {
   if (execution.runnerWorkspaceKey) {
+    // A logical remote workspace and a host path the control API authorized are
+    // different machines' paths; a request carrying both is malformed.
+    if (execution.workspaceExternalRoot) throw new Error("An external workspace cannot be resolved through runnerWorkspaceKey");
     execution.workspaceRoot = await remoteWorkspaceRoot(config.dataDir, execution.runnerWorkspaceKey);
     delete execution.readOnlyWorkspaceRoot;
   }
-  execution.workspaceRoot = await validatedWorkspace(config.dataDir, execution.workspaceRoot, config.extraWorkspaceRoots);
+  execution.workspaceRoot = await validatedWorkspace(config.dataDir, execution.workspaceRoot, authorizedWorkspaceRoots(config, execution));
 }
 
 function currentExecutionUser(): string {

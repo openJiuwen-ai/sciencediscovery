@@ -80,6 +80,25 @@ interface SdShellJiuwen {
    *  scheme itself and answers false when it cannot open the URL. Absent in
    *  a plain browser and in a shell whose preload predates this field. */
   openExternal?: (url: string) => Promise<boolean>;
+  /** External Project folders: a native picker and "open in file manager".
+   *  The main process keeps the chosen path and only reveals the data dir or
+   *  folders it handed out; a plain browser has neither. */
+  projectFolders?: {
+    pick: () => Promise<{ path: string } | null>;
+    open: (path: string) => Promise<{ ok: boolean; reason?: string; message?: string }>;
+  };
+}
+
+export interface ProjectFolderBridge {
+  open: (path: string) => Promise<{ ok: boolean; reason?: string; message?: string }>;
+  pick: () => Promise<{ path: string } | null>;
+}
+
+/** The shell's folder helpers, or `undefined` in a plain browser. */
+export function projectFolderBridge(): ProjectFolderBridge | undefined {
+  if (typeof window === "undefined") return undefined;
+  const bridge = (window as typeof window & { sdShell?: SdShellJiuwen }).sdShell?.projectFolders;
+  return bridge && typeof bridge.pick === "function" && typeof bridge.open === "function" ? bridge : undefined;
 }
 
 function openExternalBridge(): ((url: string) => Promise<boolean>) | undefined {

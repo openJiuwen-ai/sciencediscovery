@@ -199,6 +199,8 @@ export interface RecordExecutionOptions {
   runnerId?: string;
   /** Logical runner-local workspace. When set, generated files remain remote until explicit pull. */
   runnerWorkspaceKey?: string;
+  /** External Project root the control API validated; see the request field. */
+  workspaceExternalRoot?: string;
   runnerClient: RunnerClient;
   /** Outbound route for allowlisted sandbox traffic; see the request field. */
   sandboxEgressProxy?: ResolvedProxy;
@@ -976,6 +978,7 @@ export class ProvenanceRecorder {
         ...(options.skillPackagesRoot ? { skillPackagesRoot: options.skillPackagesRoot } : {}),
         ...(options.sandboxEgressProxy ? { sandboxEgressProxy: options.sandboxEgressProxy } : {}),
         ...(options.runnerWorkspaceKey ? { runnerWorkspaceKey: options.runnerWorkspaceKey } : {}),
+        ...(options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
         ...(options.npuDevices?.length ? { npuDevices: options.npuDevices } : {}),
         workspaceRoot: options.workspaceRoot,
         ...(options.explicitHandoff ? { explicitHandoff: true } : {}),
@@ -1350,6 +1353,7 @@ export class ProvenanceRecorder {
         ...(options.skillPackagesRoot ? { skillPackagesRoot: options.skillPackagesRoot } : {}),
         ...(options.sandboxEgressProxy ? { sandboxEgressProxy: options.sandboxEgressProxy } : {}),
         ...(options.runnerWorkspaceKey ? { runnerWorkspaceKey: options.runnerWorkspaceKey } : {}),
+        ...(options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
         ...(options.npuDevices?.length ? { npuDevices: options.npuDevices } : {}),
         workspaceRoot: options.workspaceRoot,
         ...(options.explicitHandoff ? { explicitHandoff: true } : {}),

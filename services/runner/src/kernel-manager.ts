@@ -51,6 +51,8 @@ import {
   spawnSandboxProcess,
   killSandboxProcess,
   truncateToBudget,
+  authorizedWorkspaceRoots,
+  effectiveWorkspaceQuota,
   validatedWorkspace,
   workspaceBindArguments,
   workspaceQuotaExceededMessage,
@@ -353,16 +355,16 @@ export class KernelManager {
       || request.permissionEpoch.mounts[0]?.mode !== "read-write") {
       throw new Error("Persistent kernels accept exactly one read-write workspace mount");
     }
-    const workspaceRoot = await validatedWorkspace(this.config.dataDir, request.workspaceRoot, this.config.extraWorkspaceRoots);
+    const workspaceRoot = await validatedWorkspace(this.config.dataDir, request.workspaceRoot, authorizedWorkspaceRoots(this.config, request));
     const readOnlyWorkspaceRoot = request.readOnlyWorkspaceRoot
-      ? await validatedWorkspace(this.config.dataDir, request.readOnlyWorkspaceRoot, this.config.extraWorkspaceRoots)
+      ? await validatedWorkspace(this.config.dataDir, request.readOnlyWorkspaceRoot, authorizedWorkspaceRoots(this.config, request))
       : undefined;
     const skillRoots = await resolveSandboxSkillRoots(this.config.dataDir, workspaceRoot, request.skillPackagesRoot);
-    const maxWorkspaceBytes = resolveQuotaBytes(
+    const maxWorkspaceBytes = effectiveWorkspaceQuota(resolveQuotaBytes(
       request.maxWorkspaceBytes,
       this.config.maxWorkspaceBytes ?? DEFAULT_MAX_WORKSPACE_BYTES,
       "maxWorkspaceBytes",
-    );
+    ), request);
     const maxOutputBytes = resolveQuotaBytes(
       request.maxOutputBytes,
       this.config.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES,

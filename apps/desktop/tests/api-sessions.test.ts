@@ -67,6 +67,23 @@ describe("project and session reads", () => {
     assert.deepEqual(json(stub.calls[1]!), { name: "材料筛选" });
   });
 
+  it("sends an external folder only with the explicit external Project request", async () => {
+    const stub = new StubClient().reply({ firstSession: {}, project: {} }).reply({});
+    const client = stub.asClient();
+
+    await sessions.createProject(client, "我的仓库", "/home/me/repo");
+    await sessions.updateProjectWorkspace(client, "project/one", "/home/me/other");
+
+    assert.deepEqual(json(stub.calls[0]!), {
+      externalRoot: "/home/me/repo",
+      name: "我的仓库",
+      workspaceKind: "external",
+    });
+    assert.equal(stub.calls[1]!.path, "/api/projects/project%2Fone/workspace");
+    assert.equal(stub.calls[1]!.init.method, "PUT");
+    assert.deepEqual(json(stub.calls[1]!), { externalRoot: "/home/me/other" });
+  });
+
   it("names the project and the list state, defaulting to active", async () => {
     const stub = new StubClient().reply([]).reply([]);
     const client = stub.asClient();
