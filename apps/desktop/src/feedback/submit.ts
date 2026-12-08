@@ -14,10 +14,17 @@
 
 // Shared with apps/web so a change to the wire handling lands once.
 
-export { FEEDBACK_TIMEOUT_MS, submitFeedback } from "@sciencediscovery/operational-logging/feedback-client";
+export {
+  FEEDBACK_TIMEOUT_MS,
+  fetchFeedbackStatus,
+  submitFeedback,
+} from "@sciencediscovery/operational-logging/feedback-client";
 
 export type {
   FeedbackFailure,
+  FeedbackStatusFailure,
+  FetchFeedbackStatusOptions,
+  FetchFeedbackStatusResult,
   SubmitFeedbackOptions,
   SubmitFeedbackResult,
 } from "@sciencediscovery/operational-logging/feedback-client";

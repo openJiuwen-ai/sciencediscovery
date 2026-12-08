@@ -21,9 +21,13 @@ import {
   FEEDBACK_API_PATH,
   FEEDBACK_ENDPOINT,
   FEEDBACK_MAX_BYTES,
+  FEEDBACK_STATUS_PATH,
+  FEEDBACK_STATUS_TIMEOUT_MS,
   isValidReceipt,
+  parseFeedbackStatus,
   type FeedbackKind,
   type FeedbackMeta,
+  type FeedbackStatusResponse,
   type FeedbackSubmission,
 } from "./feedback.js";
 
@@ -326,6 +330,74 @@ export async function submitFeedback(
     let body: unknown;
     try { body = await response.json(); } catch { body = undefined; }
     return { ok: false, failure: normalize(response.status, body) };
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Status lookup
+// ---------------------------------------------------------------------------
+
+/** `no_record` is the Worker's way of saying "not found or not yours"; a client
+ *  must not turn it into an error, because a receipt copied by somebody else is
+ *  indistinguishable from one that never existed. */
+export type FeedbackStatusFailure = "invalid" | "no_record" | "network" | "timeout" | "rate_limited" | "http";
+
+export type FetchFeedbackStatusResult =
+  | { ok: true; status: FeedbackStatusResponse }
+  | { ok: false; failure: FeedbackStatusFailure };
+
+export interface FetchFeedbackStatusOptions {
+  fetchImpl?: typeof fetch;
+  signal?: AbortSignal | null;
+}
+
+/**
+ * Reads the processing status for one receipt. The install id is the second
+ * half of the key: a forwarded receipt alone must not reveal somebody else's
+ * report, so the Worker answers 404 unless both match.
+ */
+export async function fetchFeedbackStatus(
+  receipt: string,
+  installId: string,
+  options: FetchFeedbackStatusOptions = {},
+): Promise<FetchFeedbackStatusResult> {
+  if (!isValidReceipt(receipt) || installId.length === 0 || installId.length > 64) {
+    return { ok: false, failure: "invalid" };
+  }
+  const url = new URL(`${FEEDBACK_ENDPOINT}${FEEDBACK_STATUS_PATH}`);
+  url.searchParams.set("receipt", receipt);
+  url.searchParams.set("installId", installId);
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FEEDBACK_STATUS_TIMEOUT_MS);
+  const onAbort = () => controller.abort();
+  options.signal?.addEventListener("abort", onAbort);
+  try {
+    let response: Response;
+    try {
+      response = await fetchImpl(url, {
+        method: "GET",
+        cache: "no-store",
+        signal: controller.signal,
+      });
+    } catch (cause) {
+      const aborted = cause instanceof Error && cause.name === "AbortError";
+      return { ok: false, failure: aborted ? "timeout" : "network" };
+    }
+
+    if (response.status === 200) {
+      let body: unknown;
+      try { body = await response.json(); } catch { body = undefined; }
+      const status = parseFeedbackStatus(body);
+      return status ? { ok: true, status } : { ok: false, failure: "http" };
+    }
+    if (response.status === 404) return { ok: false, failure: "no_record" };
+    if (response.status === 429) return { ok: false, failure: "rate_limited" };
+    return { ok: false, failure: "http" };
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener("abort", onAbort);

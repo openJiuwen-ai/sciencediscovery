@@ -14,11 +14,15 @@
 
 import {
   FEEDBACK_MAX_BYTES,
+  FEEDBACK_STATUS_MAX_RESULT,
+  FEEDBACK_STATUS_PATH,
   generateReceipt,
+  isValidReceipt,
   validateFeedbackSubmission,
+  type FeedbackStatus,
   type FeedbackSubmission,
 } from "@sciencediscovery/operational-logging/feedback";
-import { createIssue, deleteFeedbackImage, uploadFeedbackImage } from "./github.js";
+import { createIssue, deleteFeedbackImage, getIssue, uploadFeedbackImage } from "./github.js";
 
 // ---------------------------------------------------------------------------
 // The Worker shares every wire constant and validation rule with the client
@@ -27,6 +31,7 @@ import { createIssue, deleteFeedbackImage, uploadFeedbackImage } from "./github.
 // ---------------------------------------------------------------------------
 
 const API_PATH = "/api/feedback";
+const STATUS_PATH = FEEDBACK_STATUS_PATH;
 const DEFAULT_ALLOWED_ORIGINS = [
   "http://127.0.0.1:4310",
   "http://localhost:4310",
@@ -43,6 +48,10 @@ const HOUR_SECONDS = 60 * 60;
 const DEFAULT_INSTALL_DAILY_LIMIT = 5;
 const DEFAULT_IP_HOURLY_LIMIT = 10;
 const DEFAULT_DEDUP_TTL_SECONDS = 7 * 24 * 60 * 60;
+/** Status reads are cheap but public; the cap is per IP per hour. */
+const DEFAULT_STATUS_IP_HOURLY_LIMIT = 60;
+/** The receipt mapping outlives dedupe: a report stays followable for a quarter. */
+const DEFAULT_RECEIPT_TTL_SECONDS = 90 * 24 * 60 * 60;
 
 /** Minimal surface of Cloudflare KV; the real namespace is a compatible superset. */
 export interface KVNamespaceLike {
@@ -64,8 +73,10 @@ export interface WorkerEnv {
   REPO_NAME?: string;
   INSTALL_DAILY_LIMIT?: string;
   IP_HOURLY_LIMIT?: string;
+  STATUS_IP_HOURLY_LIMIT?: string;
   DAILY_ISSUE_LIMIT?: string;
   DEDUP_TTL_SECONDS?: string;
+  RECEIPT_TTL_SECONDS?: string;
   ALLOWED_ORIGINS?: string;
 }
 
@@ -75,6 +86,8 @@ export interface WorkerConfig {
   repoName: string;
   installDailyLimit: number;
   ipHourlyLimit: number;
+  statusIpHourlyLimit: number;
+  receiptTtlSeconds: number;
   dailyIssueLimit: number;
   dedupTtlSeconds: number;
 }
@@ -161,6 +174,8 @@ function readConfig(env: WorkerEnv): WorkerConfig | undefined {
   const repoName = readString(env, "REPO_NAME");
   const installDailyLimit = readLimit(env, "INSTALL_DAILY_LIMIT", DEFAULT_INSTALL_DAILY_LIMIT);
   const ipHourlyLimit = readLimit(env, "IP_HOURLY_LIMIT", DEFAULT_IP_HOURLY_LIMIT);
+  const statusIpHourlyLimit = readLimit(env, "STATUS_IP_HOURLY_LIMIT", DEFAULT_STATUS_IP_HOURLY_LIMIT);
+  const receiptTtlSeconds = readLimit(env, "RECEIPT_TTL_SECONDS", DEFAULT_RECEIPT_TTL_SECONDS);
   const dailyIssueLimit = readPositiveInteger(env, "DAILY_ISSUE_LIMIT");
   const dedupTtlSeconds = readLimit(env, "DEDUP_TTL_SECONDS", DEFAULT_DEDUP_TTL_SECONDS);
 
@@ -170,9 +185,11 @@ function readConfig(env: WorkerEnv): WorkerConfig | undefined {
   if (!repoName) missing.push("REPO_NAME");
   if (!installDailyLimit) missing.push("INSTALL_DAILY_LIMIT");
   if (!ipHourlyLimit) missing.push("IP_HOURLY_LIMIT");
+  if (!statusIpHourlyLimit) missing.push("STATUS_IP_HOURLY_LIMIT");
   if (!dailyIssueLimit) missing.push("DAILY_ISSUE_LIMIT");
   // KV rejects an expirationTtl below 60 seconds.
   if (!dedupTtlSeconds || dedupTtlSeconds < 60) missing.push("DEDUP_TTL_SECONDS");
+  if (!receiptTtlSeconds || receiptTtlSeconds < 60) missing.push("RECEIPT_TTL_SECONDS");
 
   if (missing.length > 0) {
     console.error(`feedback: misconfigured — set on the Cloudflare dashboard: ${missing.join(", ")}`);
@@ -184,6 +201,8 @@ function readConfig(env: WorkerEnv): WorkerConfig | undefined {
     repoName: repoName!,
     installDailyLimit: installDailyLimit!,
     ipHourlyLimit: ipHourlyLimit!,
+    statusIpHourlyLimit: statusIpHourlyLimit!,
+    receiptTtlSeconds: receiptTtlSeconds!,
     dailyIssueLimit: dailyIssueLimit!,
     dedupTtlSeconds: dedupTtlSeconds!,
   };
@@ -209,6 +228,88 @@ function utf8ByteLength(text: string): number {
   return bytes;
 }
 
+/** The only part of the private issue a reporter may see: a fenced block that
+ *  a maintainer opts into, never the report body or a comment. */
+const PUBLIC_RESULT_PATTERN = /<!--\s*sd-feedback:public-result:start\s*-->([\s\S]*?)<!--\s*sd-feedback:public-result:end\s*-->/;
+
+/** Labels carry the outcome; `closed` alone does not say "resolved". */
+export function statusFromIssue(state: string, labels: string[]): FeedbackStatus {
+  if (labels.includes("feedback:resolved")) return "resolved";
+  if (labels.includes("feedback:declined")) return "declined";
+  if (labels.includes("feedback:in-progress")) return "in-progress";
+  return state === "closed" ? "closed" : "received";
+}
+
+export function publicResultFromBody(body: string): string | undefined {
+  const text = PUBLIC_RESULT_PATTERN.exec(body)?.[1]?.trim();
+  return text ? text.slice(0, FEEDBACK_STATUS_MAX_RESULT) : undefined;
+}
+
+/** `GET /api/feedback/status` — read-only, receipt + install id, one issue. */
+async function handleStatusRequest(
+  request: Request,
+  url: URL,
+  env: WorkerEnv,
+  deps: FeedbackDeps,
+  corsOrigin: string | null,
+): Promise<Response> {
+  const config = readConfig(env);
+  if (!config) return json({ error: "misconfigured" }, 503, corsOrigin);
+  const kv = env.FEEDBACK_KV!;
+  const now = deps.now ?? (() => new Date());
+
+  const receipt = url.searchParams.get("receipt") ?? "";
+  const installId = url.searchParams.get("installId") ?? "";
+  if (!isValidReceipt(receipt) || installId.length === 0 || installId.length > 64) {
+    return json({ error: "invalid", fields: {
+      ...(isValidReceipt(receipt) ? {} : { receipt: "expected FB-XXXX-XXXX" }),
+      ...(installId.length > 0 && installId.length <= 64 ? {} : { installId: "expected 1-64 characters" }),
+    } }, 400, corsOrigin);
+  }
+
+  const ip = clientIp(request);
+  if (ip) {
+    const count = await increment(kv, `rl:status:${hourKey(now())}:${await sha256Hex(ip)}`, HOUR_SECONDS);
+    if (count > config.statusIpHourlyLimit) return json({ error: "rate_limited" }, 429, corsOrigin);
+  }
+
+  let mapping: { issueNumber?: unknown; installIdHash?: unknown } | undefined;
+  try {
+    const raw = await kv.get(`receipt:${receipt}`);
+    mapping = raw ? (JSON.parse(raw) as typeof mapping) : undefined;
+  } catch {
+    mapping = undefined;
+  }
+  // The same answer for "never existed" and "not this install": a receipt is
+  // not a bearer token, so a caller must not learn that it is valid.
+  if (!mapping || typeof mapping.issueNumber !== "number" || mapping.installIdHash !== await sha256Hex(installId)) {
+    return json({ error: "no_record" }, 404, corsOrigin);
+  }
+
+  try {
+    const issue = await getIssue(deps.fetchImpl ?? fetch, {
+      token: config.token,
+      owner: config.repoOwner,
+      repo: config.repoName,
+      number: mapping.issueNumber,
+    });
+    const body: Record<string, unknown> = {
+      receipt,
+      status: statusFromIssue(issue.state, issue.labels),
+      updatedAt: issue.updatedAt,
+    };
+    const result = publicResultFromBody(issue.body);
+    if (result) body.result = result;
+    return json(body, 200, corsOrigin, { "Cache-Control": "no-store" });
+  } catch (error) {
+    console.error(
+      "feedback: status lookup failed —",
+      error instanceof Error ? error.message : String(error),
+    );
+    return json({ error: "upstream_failed" }, 502, corsOrigin);
+  }
+}
+
 export async function handleRequest(request: Request, env: WorkerEnv, deps: FeedbackDeps = {}): Promise<Response> {
   const fetchImpl = deps.fetchImpl ?? fetch;
   const now = deps.now ?? (() => new Date());
@@ -222,7 +323,7 @@ export async function handleRequest(request: Request, env: WorkerEnv, deps: Feed
       status: 204,
       headers: {
         "Access-Control-Allow-Origin": origin!,
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
         "Access-Control-Allow-Headers": "Content-Type",
         "Access-Control-Max-Age": "86400",
       },
@@ -230,6 +331,19 @@ export async function handleRequest(request: Request, env: WorkerEnv, deps: Feed
   }
 
   const url = new URL(request.url);
+  const corsOrigin = origin && originAllowed(origin, allowed) ? origin : null;
+  if (url.pathname === STATUS_PATH) {
+    if (request.method !== "GET") {
+      return new Response("method not allowed", { status: 405, headers: { Allow: "GET, OPTIONS" } });
+    }
+    // Origin is a coarse browser-cross-site filter, not a security boundary. No
+    // Origin header (Electron shell / CLI) is allowed through.
+    if (origin !== null && !originAllowed(origin, allowed)) {
+      return json({ error: "forbidden" }, 403, corsOrigin);
+    }
+    return handleStatusRequest(request, url, env, deps, corsOrigin);
+  }
+
   if (url.pathname !== API_PATH) return new Response("not found", { status: 404 });
   if (request.method !== "POST") {
     return new Response("method not allowed", { status: 405, headers: { Allow: "POST, OPTIONS" } });
@@ -237,7 +351,6 @@ export async function handleRequest(request: Request, env: WorkerEnv, deps: Feed
 
   // Origin is a coarse browser-cross-site filter, not a security boundary. No
   // Origin header (Electron shell / CLI) is allowed through.
-  const corsOrigin = origin && originAllowed(origin, allowed) ? origin : null;
   if (origin !== null && !originAllowed(origin, allowed)) {
     return json({ error: "forbidden" }, 403, corsOrigin);
   }
@@ -352,8 +465,9 @@ export async function handleRequest(request: Request, env: WorkerEnv, deps: Feed
     }
   }
 
+  let issueNumber: number;
   try {
-    await createIssue(fetchImpl, {
+    const issue = await createIssue(fetchImpl, {
       token: config.token,
       owner: config.repoOwner,
       repo: config.repoName,
@@ -361,6 +475,7 @@ export async function handleRequest(request: Request, env: WorkerEnv, deps: Feed
       submission,
       attachments: { urls, failed },
     });
+    issueNumber = issue.number;
   } catch (error) {
     // Never surface the token or internal stack to the client (AC-27); log the
     // GitHub status so operators can tell a 401 from a 422 in `wrangler tail`.
@@ -389,6 +504,22 @@ export async function handleRequest(request: Request, env: WorkerEnv, deps: Feed
     return json({ error: "upstream_failed" }, 502, corsOrigin);
   }
 
+  // The dedupe record expires in days; the receipt mapping lives for a quarter
+  // so the user can still follow a report after the duplicate window closed.
+  // A failed write must not lose the report, only its status lookup, so it is
+  // logged and the 201 still goes out.
+  try {
+    await kv.put(`receipt:${receipt}`, JSON.stringify({
+      issueNumber,
+      installIdHash: await sha256Hex(installId),
+      createdAt: now().toISOString(),
+    }), { expirationTtl: config.receiptTtlSeconds });
+  } catch (error) {
+    console.error(
+      "feedback: receipt mapping write failed —",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
   await kv.put(dedupKey, receipt, { expirationTtl: config.dedupTtlSeconds });
   await increment(kv, guardrailKey, DAY_SECONDS);
   return json({ receipt, createdAt: now().toISOString() }, 201, corsOrigin);

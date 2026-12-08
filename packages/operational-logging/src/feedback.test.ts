@@ -30,6 +30,7 @@ import {
   detectFeedbackPii,
   classifyContact,
   deriveFeedbackTitle,
+  parseFeedbackStatus,
   buildFeedbackPayload,
   validateFeedbackSubmission,
   type FeedbackImage,
@@ -236,4 +237,14 @@ test("the payload builder sanitizes image names and keeps the Base64 data verbat
   assert.equal(payload.images?.[0]?.data, "AAAA");
   assert.equal(payload.images?.[0]?.mime, "image/webp");
   assert.ok(!/[\[\]()<>!]/.test(payload.images![0]!.name));
+});
+
+test("a status response is accepted only with a valid receipt, state and timestamp", () => {
+  const valid = { receipt: "FB-AAAA-2345", status: "in-progress", result: "正在处理", updatedAt: "2026-11-03T10:00:00Z" };
+  assert.deepEqual(parseFeedbackStatus(valid), valid);
+  assert.equal(parseFeedbackStatus({ ...valid, receipt: "FB-1234-5678" }), undefined);
+  assert.equal(parseFeedbackStatus({ ...valid, status: "done" }), undefined);
+  assert.equal(parseFeedbackStatus({ ...valid, updatedAt: "" }), undefined);
+  assert.equal(parseFeedbackStatus({ ...valid, result: "x".repeat(501) }), undefined);
+  assert.equal(parseFeedbackStatus(null), undefined);
 });

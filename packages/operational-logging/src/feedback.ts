@@ -92,6 +92,51 @@ export function isValidReceipt(value: string): boolean {
 }
 
 // ---------------------------------------------------------------------------
+// Processing status. The relay owns the mapping from tracker labels to these
+// values; both clients only render what it returns.
+// ---------------------------------------------------------------------------
+
+export const FEEDBACK_STATUS_PATH = "/api/feedback/status";
+/** A status read is one GitHub round trip behind the Worker, so it needs less
+ *  headroom than a submission with screenshots. */
+export const FEEDBACK_STATUS_TIMEOUT_MS = 15_000;
+export const FEEDBACK_STATUS_MAX_RESULT = 500;
+
+export const FEEDBACK_STATUSES = ["received", "in-progress", "resolved", "declined", "closed"] as const;
+export type FeedbackStatus = (typeof FEEDBACK_STATUSES)[number];
+
+export interface FeedbackStatusResponse {
+  receipt: string;
+  status: FeedbackStatus;
+  /** Maintainer-approved text from the tracker; never the report body. */
+  result?: string;
+  updatedAt: string;
+}
+
+export function isFeedbackStatus(value: unknown): value is FeedbackStatus {
+  return typeof value === "string" && (FEEDBACK_STATUSES as readonly string[]).includes(value);
+}
+
+/** Validates the wire response before a client stores or renders it. */
+export function parseFeedbackStatus(value: unknown): FeedbackStatusResponse | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const record = value as Partial<FeedbackStatusResponse>;
+  if (typeof record.receipt !== "string" || !isValidReceipt(record.receipt)) return undefined;
+  if (!isFeedbackStatus(record.status)) return undefined;
+  if (typeof record.updatedAt !== "string" || record.updatedAt.length === 0) return undefined;
+  if (record.result !== undefined) {
+    if (typeof record.result !== "string" || record.result.length > FEEDBACK_STATUS_MAX_RESULT) return undefined;
+  }
+  const parsed: FeedbackStatusResponse = {
+    receipt: record.receipt,
+    status: record.status,
+    updatedAt: record.updatedAt,
+  };
+  if (record.result) parsed.result = record.result;
+  return parsed;
+}
+
+// ---------------------------------------------------------------------------
 // Feedback-specific redaction. Goes beyond `redactLogText`: API keys are forced
 // to a distinct marker and the Windows profile path is normalized to a token.
 // ---------------------------------------------------------------------------

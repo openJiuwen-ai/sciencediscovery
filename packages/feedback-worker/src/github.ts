@@ -46,6 +46,46 @@ export interface IssueResult {
   htmlUrl: string;
 }
 
+/** The fields the status route reads; the body is inspected only for the
+ *  maintainer-marked public result block. */
+export interface IssueSnapshot {
+  number: number;
+  state: string;
+  labels: string[];
+  body: string;
+  updatedAt: string;
+}
+
+export interface GetIssueRequest {
+  token: string;
+  owner: string;
+  repo: string;
+  number: number;
+}
+
+export async function getIssue(
+  fetchImpl: typeof fetch,
+  request: GetIssueRequest,
+): Promise<IssueSnapshot> {
+  const url = `${GITHUB_API}/repos/${request.owner}/${request.repo}/issues/${request.number}`;
+  const response = await fetchImpl(url, { headers: githubHeaders(request.token) });
+  if (!response.ok) throw new Error(`GitHub issue read failed: ${response.status}`);
+  const data = (await response.json()) as {
+    number?: number;
+    state?: string;
+    labels?: Array<{ name?: string }>;
+    body?: string | null;
+    updated_at?: string;
+  };
+  return {
+    number: data.number ?? request.number,
+    state: data.state ?? "open",
+    labels: (data.labels ?? []).map((label) => label.name ?? "").filter(Boolean),
+    body: data.body ?? "",
+    updatedAt: data.updated_at ?? new Date(0).toISOString(),
+  };
+}
+
 const GITHUB_API = "https://api.github.com";
 
 /** Title prefix carries the receipt so P2 status lookup can find the issue by code. */
