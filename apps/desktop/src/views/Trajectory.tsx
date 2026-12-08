@@ -40,7 +40,6 @@ import { TrajectoryTimeline } from "./TrajectoryTimeline.js";
 interface Props {
   client: ApiClient;
   sessionId: string;
-  title?: string;
   onClose: () => void;
   /** The Session's model, when the board can name it. */
   model?: string;
@@ -114,10 +113,22 @@ function rowText(row: LedgerRow): string {
   if (row.kind === "subagent-group") return TEXT.trajectoryView.subagentTitle(row.text);
   if (row.kind === "context" && row.source === undefined && row.toolCount !== undefined) return TEXT.trajectoryView.toolsRow(row.toolCount);
   if (row.kind === "context" && row.source !== undefined) return sourceLabel(row.source);
+  // A tool call and its result share one row: name and arguments, then the output.
+  if ((row.kind === "tool" || row.kind === "mcp") && row.resultPreview !== undefined) {
+    const call = row.preview ?? row.text;
+    const result = clipLine(row.resultPreview);
+    return result === "" ? clipLine(call) : `${clipLine(call)} → ${result}`;
+  }
   // A reply's preview is what the model wrote; a tool row's is its name and arguments.
   if (row.preview !== undefined && row.preview !== "") return row.preview;
   if (row.kind === "assistant" && (row.text === "model.completed" || row.text === "Model result")) return "";
   return row.text;
+}
+
+/** One line of text, shortened for a ledger cell. */
+function clipLine(text: string, max = 120): string {
+  const line = text.split(/\r?\n/u).find((candidate) => candidate.trim().length > 0)?.trim() ?? "";
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
 /** A token count, or the dash the table uses for an unreported one. */
@@ -301,7 +312,7 @@ function detailTabs(row: LedgerRow | undefined): { id: DetailTab; label: string 
  * snapshots itself. The first request is loaded with the tail window so the
  * system prompt is on screen, and earlier pages load on demand.
  */
-export function Trajectory({ client, sessionId, title, onClose, model, running = false, pollMs = LIVE_POLL_MS }: Props) {
+export function Trajectory({ client, sessionId, onClose, model, running = false, pollMs = LIVE_POLL_MS }: Props) {
   const [index, setIndex] = useState<TrajectoryIndex>();
   const [inputs, setInputs] = useState<TrajectoryInputRows>();
   const [loading, setLoading] = useState(true);
@@ -423,6 +434,13 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
     const numbers = new Map<string, number>();
     (ledger?.requestIds ?? []).forEach((id, position) => numbers.set(id, position + 1));
     return numbers;
+  }, [ledger]);
+  const requestRows = useMemo(() => {
+    const rows = new Map<string, LedgerRow>();
+    for (const row of ledger?.requests ?? []) {
+      if (row.requestId !== undefined) rows.set(row.requestId, row);
+    }
+    return rows;
   }, [ledger]);
   const searching = query.trim() !== "";
   const matchRow = useCallback((row: LedgerRow, agentLabel?: string): boolean =>
@@ -709,12 +727,12 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
     return () => controller.abort();
   }, [client, selectedKey, sessionId]);
 
-  // A tool row's result lives in a second record; read it when the row first
-  // gets one, including when a live tick pairs it.
+  // A tool row's result lives in a second record. Read it when its tab is
+  // opened, including when a live tick pairs the row while that tab is open.
   useEffect(() => {
     setResultDetail(undefined);
     setResultError(undefined);
-    if (selectedResultEntryId === undefined) { setResultLoading(false); return; }
+    if (tab !== "result" || selectedResultEntryId === undefined) { setResultLoading(false); return; }
     const controller = new AbortController();
     setResultLoading(true);
     void fetchTrajectoryDetail(client, sessionId, selectedResultEntryId, controller.signal)
@@ -723,7 +741,7 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
         if (!controller.signal.aborted) { setResultError(messageOf(reason)); setResultLoading(false); }
       });
     return () => controller.abort();
-  }, [client, selectedResultEntryId, sessionId]);
+  }, [client, selectedResultEntryId, sessionId, tab]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
@@ -1002,7 +1020,6 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
   return (
     <section className="trajectory" aria-label={TEXT.trajectoryView.title}>
       <header className="trajectory-toolbar">
-        <h1 className="trajectory-title">{title ?? TEXT.trajectoryView.title}</h1>
         {ledger !== undefined ? (
           <span className="trajectory-summary">
             {TEXT.trajectoryView.summary(ledger.turns.length, ledger.entryCount, ledger.agentCount)}
@@ -1063,9 +1080,6 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
           ) : null}
           <button className="trajectory-button" onClick={() => { const controller = new AbortController(); void reload(controller.signal); }} type="button">
             {TEXT.trajectoryView.refresh}
-          </button>
-          <button className="trajectory-button trajectory-back" onClick={onClose} type="button">
-            {TEXT.trajectoryView.back}
           </button>
         </div>
       </header>
@@ -1227,6 +1241,26 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
                     }}
                   >
                     <span className="trajectory-event">
+                      {!sub && row.requestStart === true ? (
+                        <button
+                          aria-label={TEXT.trajectoryView.requestAria(requestNumbers.get(row.requestId ?? "") ?? 0)}
+                          className="trajectory-request-dot"
+                          data-selected={selected?.key === `request:${row.requestId}` || undefined}
+                          key="request-dot"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            const request = requestRows.get(row.requestId ?? "");
+                            if (request !== undefined) setSelected(request);
+                          }}
+                          onKeyDown={(event) => event.stopPropagation()}
+                          title={TEXT.trajectoryView.requestAria(requestNumbers.get(row.requestId ?? "") ?? 0)}
+                          type="button"
+                        >
+                          <span className="trajectory-request-dot-label">
+                            {TEXT.trajectoryView.kind.request(requestNumbers.get(row.requestId ?? "") ?? 0)}
+                          </span>
+                        </button>
+                      ) : null}
                       <span className="trajectory-kind" data-kind={row.kind}>
                         {kindLabel(row, sub ? item.requestNumber : requestNumbers.get(row.requestId ?? ""))}
                       </span>

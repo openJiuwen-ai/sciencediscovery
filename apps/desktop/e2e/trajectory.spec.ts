@@ -55,10 +55,11 @@ test("the trajectory board opens from the header, reads a request and returns to
 
   const board = page.locator(".trajectory");
   await expect(board).toBeVisible();
-  // The recorded request, its new user row, the assistant reply and both tool
-  // rows are on screen; the result aligns with its call.
-  await expect(board.locator(".trajectory-row[data-kind='request']")).toHaveCount(1);
-  await expect(board).toContainText("请求 1");
+  // The request is a boundary dot, not a row; its user row, the reply and one
+  // row per tool call (with the result folded in) are on screen.
+  await expect(board.locator(".trajectory-row[data-kind='request']")).toHaveCount(0);
+  const requestDot = board.locator(".trajectory-request-dot").first();
+  await expect(requestDot).toHaveAttribute("aria-label", /请求 1/);
   await expect(board).toContainText("读取结构文件");
   await expect(board).toContainText("run_shell");
   // The reply's recorded usage fills the three token cells; a tool row shows dashes.
@@ -72,12 +73,8 @@ test("the trajectory board opens from the header, reads a request and returns to
   await expect(board.locator(".trajectory-row[data-kind='tool']").first().locator(".trajectory-tokens:not(.trajectory-tokens-empty)")).toHaveCount(0);
   await expect(board).toContainText("结构已读取，晶格为立方。");
   await expect(board).toContainText('run_shell {"command":"cat a.cif"}');
-  await expect(board.locator(".trajectory-row[data-kind='tool-result']").first()).not.toHaveAttribute("data-indent", "true");
-  // The result starts at the same left edge as the call it belongs to.
-  const call = await board.locator(".trajectory-row[data-kind='tool'] .trajectory-kind").first().boundingBox();
-  const result = await board.locator(".trajectory-row[data-kind='tool-result'] .trajectory-kind").first().boundingBox();
-  if (call === null || result === null) throw new Error("the tool rows have no box to measure");
-  expect(Math.abs(result.x - call.x)).toBeLessThan(2);
+  await expect(board).toContainText("lattice");
+  await expect(board.locator(".trajectory-row[data-kind='tool-result']")).toHaveCount(0);
 
   // The task tool row expands the sub-agent's own ledger; the tool result row
   // keeps the summary the task returned.
@@ -89,7 +86,7 @@ test("the trajectory board opens from the header, reads a request and returns to
   await taskRow.locator(".trajectory-expand").click();
   await expect(board.locator(".trajectory-subagent-title")).toHaveCount(0);
 
-  await board.locator(".trajectory-row[data-kind='request']").click();
+  await requestDot.click();
   const inspector = board.locator(".trajectory-inspector");
   await expect(inspector).toBeVisible();
   await inspector.getByRole("tab", { name: "原始 JSON" }).click();
@@ -148,7 +145,6 @@ test("the trajectory board opens from the header, reads a request and returns to
   const search = board.getByRole("searchbox");
   await search.fill("run_shell");
   await expect(board.locator(".trajectory-row[data-kind='tool']")).toHaveCount(1);
-  await expect(board.locator(".trajectory-row[data-kind='tool-result']")).toHaveCount(1);
   await expect(board.locator(".trajectory-row[data-kind='assistant']")).toHaveCount(0);
   // The fold those buttons control is suspended while a query is active.
   await expect(turns).toBeDisabled();
@@ -162,10 +158,9 @@ test("the trajectory board opens from the header, reads a request and returns to
   const calls = board.getByRole("button", { name: "调用", exact: true });
   await calls.click();
   await expect(board.locator(".trajectory-row[data-kind='tool']")).toHaveCount(1);
-  await expect(board.locator(".trajectory-row[data-kind='tool-result']")).toHaveCount(0);
   await expect(board.locator(".trajectory-expand")).toHaveCount(1);
   await calls.click();
-  await expect(board.locator(".trajectory-row[data-kind='tool-result']")).toHaveCount(2);
+  await expect(board.locator(".trajectory-row[data-kind='tool']")).toHaveCount(2);
 
   // The first Esc closes the inspector; the second returns to the chat.
   await page.keyboard.press("Escape");

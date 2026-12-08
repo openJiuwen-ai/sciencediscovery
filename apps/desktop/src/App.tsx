@@ -2094,7 +2094,6 @@ export function App({ initialToken }: Props) {
               onClose={() => setSessionView("conversation")}
               running={state.running}
               sessionId={state.sessionId}
-              title={state.detail ? sessionTitle(state.detail.title) : undefined}
             />
           ) : landing ? (
             /* The page's category and its open topic row belong to one

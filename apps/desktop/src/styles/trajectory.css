@@ -670,3 +670,47 @@
   font-size: 12px;
   line-height: 1.5;
 }
+
+.trajectory-request-dot {
+  position: relative;
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  margin-right: 4px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--muted);
+  cursor: pointer;
+}
+
+.trajectory-request-dot:hover,
+.trajectory-request-dot:focus-visible,
+.trajectory-request-dot[data-selected] {
+  background: var(--primary-strong);
+}
+
+.trajectory-request-dot:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-glow);
+}
+
+.trajectory-request-dot-label {
+  display: none;
+  position: absolute;
+  left: 0;
+  top: 12px;
+  z-index: 6;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.trajectory-request-dot:hover .trajectory-request-dot-label,
+.trajectory-request-dot:focus-visible .trajectory-request-dot-label {
+  display: block;
+}
