@@ -131,12 +131,16 @@ export async function prepareHyperbotTools(
 ) {
   const durable = new DurableContextStore({ history: options.gatewayHistory,
     ...(options.runContract ? { runContract: options.runContract } : {}) });
-  const plugins = await startPluginScope(options, durable, signal);
+  // Hyperbot runs native read_skill itself, so its calls never reach the SD
+  // registry. Share the set create_skill's guard reads with both the registry
+  // and the skill plugin, and mark it from the host tool events.
+  const loadedSkillIds = options.loadedSkillIds ?? new Set<string>();
+  const plugins = await startPluginScope({ ...options, loadedSkillIds }, durable, signal);
   try {
     const nativePageReader = Boolean(options.webFetch && nativeWebTools?.has("fetch_webpage"));
     const nativeSearch = nativeWebTools?.has("web_search");
     const registry = createToolRegistry({
-      ...options, webSearch: undefined, ...(nativePageReader && { webFetch: undefined }),
+      ...options, loadedSkillIds, webSearch: undefined, ...(nativePageReader && { webFetch: undefined }),
     }, plugins, durable, {
       deferTool: isDeferredToolName,
       onProgress: (call, chunk) => emit({ type: "tool_execution_progress", toolCallId: call.id, toolName: call.name, chunk }),
@@ -237,6 +241,8 @@ export async function prepareHyperbotTools(
        *  without ever entering `tools`, so the metrics count them apart. */
       disclosedNames: () => new Set(disclosed),
       skillCount: options.skills?.length ?? 0,
+      /** Record a Skill Hyperbot's native read_skill loaded for this run. */
+      markNativeSkillLoaded: (name: string) => { loadedSkillIds.add(name); },
       async execute(call: { callId: string; modelToolCallId: string; name: string; parameters: Record<string, unknown> }) {
         signal.throwIfAborted();
         if (!names.has(call.name)) throw new Error("Hyperbot requested a tool outside the execution catalog");

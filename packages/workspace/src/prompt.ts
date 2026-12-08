@@ -401,6 +401,8 @@ export function buildWorkspaceSystemPrompt(
 export interface WorkspaceAgentOptions {
   /** Ordinary JiuwenSwarm sessions inherit globally enabled SDK skills; specific experts remain scoped. */
   inheritGlobalSdkSkills?: boolean;
+  /** Skill ids a native-Skill executor loaded, shared with create_skill's guard. */
+  loadedSkillIds?: Set<string>;
   /** Fixed-prompt executors: see WorkspacePromptGovernance.disclosedToolNames. */
   disclosedToolNames?: ReadonlySet<string>;
   /**

@@ -31,7 +31,7 @@ type JsonObject = Record<string, unknown>;
 type HistoryTurn = { id: string; input: string; output: string };
 type ToolScope = Awaited<ReturnType<typeof prepareHyperbotTools>>;
 type NativeToolCompletion = { callId: string; name: string; status: string };
-type NativeToolCall = { args: JsonObject; output?: string; completion?: NativeToolCompletion };
+type NativeToolCall = { name?: string; args: JsonObject; output?: string; completion?: NativeToolCompletion };
 const terminalStates = new Set(["succeeded", "failed", "interrupted", "cancelled"]);
 const runStates = new Set(["queued", "running", "waiting_user", "waiting_child", "waiting_computer", ...terminalStates]);
 const transientStatuses = new Set([408, 429, 502, 503, 504]);
@@ -368,6 +368,12 @@ class HyperbotAgent implements NativeAgentHandle {
       const terminal = ["complete", "failed", "denied", "unknown"].includes(status);
       if (status !== "executing" && !terminal || projectedTools.get(callId) === "terminal") return;
       const call = typeof modelToolCallId === "string" ? nativeCalls.get(modelToolCallId) : undefined;
+      // Hyperbot loads Skills natively, so this call never reaches the SD
+      // registry. Record it so create_skill's "read skill-creator first" guard
+      // sees the same load on this backend.
+      if (name === "read_skill" && typeof call?.args.name === "string" && call.args.name) {
+        tools?.markNativeSkillLoaded(call.args.name);
+      }
       if (!projectedTools.has(callId)) {
         this.emit({ type: "tool_execution_start", toolCallId: callId, toolName: name, args: call?.args ?? {} });
         projectedTools.set(callId, "running");
@@ -481,6 +487,12 @@ class HyperbotAgent implements NativeAgentHandle {
                 const call = nativeCalls.get(message.tool_call_id);
                 if (!call || call.output !== undefined) continue;
                 call.output = message.content;
+                // The Worker reports a native read_skill result in the next model
+                // request. Record the load here even when the SSE stream carried
+                // no state event for it.
+                if (call.name === "read_skill" && typeof call.args.name === "string" && call.args.name) {
+                  tools?.markNativeSkillLoaded(call.args.name);
+                }
                 if (call.completion) {
                   finishNativeTool(call.completion, call.output);
                   nativeCalls.delete(message.tool_call_id);
@@ -500,7 +512,7 @@ class HyperbotAgent implements NativeAgentHandle {
             completed: async (turn, history, call, thinking) => {
               if (!turn.truncated) {
                 for (const tool of turn.toolCalls) {
-                  if (!hostedTools.has(tool.name)) nativeCalls.set(tool.id, { args: tool.args });
+                  if (!hostedTools.has(tool.name)) nativeCalls.set(tool.id, { args: tool.args, name: tool.name });
                 }
               }
               // A length finish is a valid provider response. Hyperbot may fail the

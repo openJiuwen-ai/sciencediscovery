@@ -451,6 +451,12 @@ export interface WorkspaceToolOptions {
     disclosed(agentId: string): ReadonlySet<string>;
     record(agentId: string, toolName: string): void;
   };
+  /**
+   * Skill ids whose instructions this run has loaded. Executors that load
+   * Skills natively (Hyperbot's read_skill) share their set here so
+   * create_skill's "read skill-creator first" guard observes the same calls.
+   */
+  loadedSkillIds?: Set<string>;
   sandboxNetwork?: {
     request(input: { hosts: string[]; purpose: string; runnerId?: string }, signal?: AbortSignal, toolCallId?: string): Promise<import("@sciencediscovery/schema").SandboxNetworkPermissionResult>;
   };
@@ -2159,9 +2165,9 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
 }
 
 /** The same domain handlers are used by the legacy facade and plugin host. */
-export function createSkillTools(options: Pick<WorkspaceToolOptions, "skills" | "createSkill" | "toolPolicy" | "proposeSkillLibraryUpdate" | "publishSkillLibraryUpdate">): AgentTool[] {
+export function createSkillTools(options: Pick<WorkspaceToolOptions, "skills" | "createSkill" | "toolPolicy" | "proposeSkillLibraryUpdate" | "publishSkillLibraryUpdate" | "loadedSkillIds">): AgentTool[] {
   const tools: AgentTool[] = [];
-  const loadedSkillIds = new Set<string>();
+  const loadedSkillIds = options.loadedSkillIds ?? new Set<string>();
   if (options.proposeSkillLibraryUpdate) {
     const sourceRefParameters = Type.Object({
       id: Type.String({ minLength: 1 }),
