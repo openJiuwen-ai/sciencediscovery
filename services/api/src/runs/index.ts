@@ -21,6 +21,7 @@ import { createNativeAgent } from "../native-agent/index.js";
 import { mainRuntimeConfigTool } from "../specialist-runtime/main-config.js";
 import { codexAgentFactory } from "../specialist-runtime/agent.js";
 import { createSessionTitleTool, sessionTitleInstructions } from "./session-title-tool.js";
+import { createRunEventPublisher } from "./run-event-publisher.js";
 import { materializeArtifact } from "../artifacts/materialize.js";
 import { CONFIGURATION_PENDING_STATES, configurationDecisionReady, getConfigurationInteraction, listConfigurationInteractions } from "../configuration/interaction-wait.js";
 import { persistNativeConfigurationWait } from "../configuration/runtime-bridge.js";
@@ -4082,13 +4083,23 @@ export function scheduleSessionRuns(
         }
         currentRun = started;
         runLog.info("run_started", { runId: next.id, sessionId });
-        let eventQueue = Promise.resolve();
-        const publish: RunEventSink = (event, delivery) => {
-          eventQueue = eventQueue
-            .then(() => publishRunEvent(store, sessionId, next.id, event, delivery))
-            .then(() => undefined);
-          return eventQueue;
-        };
+        // One event that cannot be stored must not take the rest of the run's
+        // timeline with it, and a discarded publication must not reach the
+        // process as an unhandled rejection (#2127). The publisher keeps the
+        // order and reports what it could not write; the teardown below logs
+        // the count so a shortened trajectory is visible instead of silent.
+        const publisher = createRunEventPublisher(
+          (event, delivery) => publishRunEvent(store, sessionId, next.id, event, delivery),
+          {
+            reportLoss: ({ error, event }) => runLog.warn("run_event_persist_failed", {
+              errorMessage: shortErrorMessage(error instanceof Error ? error.message : String(error)),
+              eventType: event.type,
+              runId: next.id,
+              sessionId,
+            }),
+          },
+        );
+        const publish: RunEventSink = publisher.publish;
         const deltaSink = createDeltaCoalescingSink(publish);
         const emit = deltaSink.emit;
         await emit({ run: started, status: "running", type: "run.status" });
@@ -4179,8 +4190,20 @@ export function scheduleSessionRuns(
             ? { files, reason: "Run cancelled", runId: next.id, type: "run.cancelled" }
             : { error, errorCode: classifyRunFailure(reason), files, type: "run.failed" });
         } finally {
-          await deltaSink.flush();
-          await eventQueue;
+          // The publisher has already reported anything it could not store, so
+          // neither the flush nor the drain may fail the teardown: the run still
+          // owes the transcript a terminal status, and the count below is what
+          // tells a reader the timeline is shorter than the run.
+          await deltaSink.flush().catch(() => undefined);
+          await publisher.drain();
+          if (publisher.lostEvents() > 0) {
+            runLog.warn("run_event_publication_degraded", {
+              lastError: publisher.lastError(),
+              lostEvents: publisher.lostEvents(),
+              runId: next.id,
+              sessionId,
+            });
+          }
           cancelledRuns.delete(next.id);
           // The run parked for a configuration decision is the only non-terminal
           // exit from this loop. Read the checkpoint committed during execution

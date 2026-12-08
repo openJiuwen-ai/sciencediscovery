@@ -28,6 +28,7 @@ import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
 import { mergePluginSettings } from "@sciencediscovery/plugin-sdk";
 import { replaceFile } from "./atomic-file.js";
+import { readJsonArray } from "./transient-read.js";
 import { installedPlugins } from "./plugins/catalog.js";
 import { apiLog } from "./logging.js";
 import { PluginControl } from "./plugins/control.js";
@@ -441,6 +442,22 @@ function mergePersistedRows<T extends { id: string }>(stored: readonly T[], pref
   const merged = new Map(stored.map((row) => [row.id, row]));
   for (const row of preferred) merged.set(row.id, row);
   return [...merged.values()];
+}
+
+/**
+ * The error an append raises when the run it belongs to is not in the index.
+ *
+ * The message stays `Run not found` because readers and tests match on it; the
+ * `code` is what separates "the run is gone" from "the index could not be read"
+ * in the record of a lost event, and what a caller can branch on without
+ * parsing prose (#2127).
+ */
+function runNotFoundForEvent(sessionId: string, runId: string): Error {
+  return Object.assign(new Error("Run not found"), {
+    code: "RUN_NOT_FOUND_FOR_EVENT",
+    runId,
+    sessionId,
+  });
 }
 
 function savedWorkspaceFileRevision(value: unknown): WorkspaceFileRevision | undefined {
@@ -2459,12 +2476,10 @@ export class SessionStore {
   }
 
   private async readArray<T>(path: string): Promise<T[]> {
-    try {
-      return JSON.parse(await readFile(path, "utf8")) as T[];
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-      throw error;
-    }
+    // The retry (and the rule that only `ENOENT` means "empty") lives in
+    // `readJsonArray`, next to the reasoning for which errnos are transient
+    // (#2127). Every array this store owns reads through here.
+    return await readJsonArray<T>(path);
   }
 
   /** Every array write in flight, registered where the write happens rather than
@@ -8013,8 +8028,13 @@ export class SessionStore {
     event: SessionRunEvent["event"],
   ): Promise<SessionRunEvent> {
     this.assertSessionWritable(sessionId);
-    const run = await this.getSessionRun(sessionId, runId);
-    if (!run) throw new Error("Run not found");
+    // One more read before failing: an index observed as briefly absent — a
+    // rename in flight on a mount that does not rename atomically — is exactly
+    // the transient the append should survive. A genuinely deleted run fails
+    // the second read too, and then the error says which of the two it was.
+    let run = await this.getSessionRun(sessionId, runId);
+    if (!run) run = await this.getSessionRun(sessionId, runId);
+    if (!run) throw runNotFoundForEvent(sessionId, runId);
     assertValidStreamId(streamId);
     const path = this.runStreamPath(sessionId, runId, streamId);
     const previous = this.streamAppendQueues.get(path) ?? Promise.resolve();
