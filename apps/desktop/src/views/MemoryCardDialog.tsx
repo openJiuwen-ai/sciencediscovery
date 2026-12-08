@@ -386,11 +386,6 @@ export function MemoryCardContent({
   const confirmation = deleteConfirming && canDelete ? (
     <ConfirmDialog
       onDismiss={() => setDeleteConfirming(false)}
-      // Deleting takes the row this was opened from with it, so the focus goes
-      // to the list that held it rather than to nothing (#1853/#1854, F2).
-      restoreFocus={() => (typeof document.querySelector === "function"
-        ? document.querySelector<HTMLElement>("[data-guide='memory'], .memory-panel, .panel-list")
-        : null)}
       request={{
         accept: TEXT.memory.deleteConfirmAccept,
         body: TEXT.memory.deleteConfirmBody(deleteName),
