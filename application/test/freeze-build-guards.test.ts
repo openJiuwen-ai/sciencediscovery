@@ -174,15 +174,37 @@ test("assemble imports failureDetail from the shared module and no longer slices
   assert.doesNotMatch(source, /detail\.slice\(0, 4000\)/);
 });
 
-test("the Windows packaging preflight reads the budget from this module instead of hard-coding it", () => {
+test("the Windows packaging preflight reads the budget from this module instead of hard-coding it", async () => {
   const repoRoot = join(SCRIPTS, "..", "..");
   const script = readFileSync(join(repoRoot, "scripts", "package-sd-windows.sh"), "utf8");
   // The preflight must ask this module for the limit, so a deeper jw tree
   // (a larger FREEZE_JW_DEEPEST_REL) moves the limit in both places at once.
-  assert.match(script, /import \{ maxCheckoutRootLength \} from .*freeze-build-guards\.mjs/);
+  // It used to build the specifier from a bare `cygpath -m` path (D:/...),
+  // which Node's ESM loader rejects on Windows with
+  // ERR_UNSUPPORTED_ESM_URL_SCHEME: the leading `D:` reads as a URL scheme.
+  // The failure was then swallowed by `|| echo 45`, so the preflight ran on
+  // the literal and never on this module.
+  assert.match(script, /pathToFileURL\(process\.argv\[1\]\)\.href/);
+  assert.doesNotMatch(script, /from '\$\(cygpath -m "\$REPO"\)/);
+  // Reading the limit must not fall back to a written-down number.
+  assert.doesNotMatch(script, /\|\| echo 45/);
   // The old preflight line read `pass "core.longpaths" "true"`, which suggested
   // long paths were handled; git's switch does not govern Python's open().
   assert.doesNotMatch(script, /pass "core\.longpaths" "true"\n/);
   // A blocking verdict must be reachable: the preflight has a `bad` branch.
   assert.match(script, /bad "仓库路径长度"/);
+  // Prove the lookup works the way the preflight does it: a child Node process
+  // importing this file through a file:// URL, on any platform.
+  const modulePath = join(SCRIPTS, "lib", "freeze-build-guards.mjs");
+  const program = [
+    "import { pathToFileURL } from 'node:url';",
+    "const { maxCheckoutRootLength } = await import(pathToFileURL(process.argv[1]).href);",
+    "process.stdout.write(String(maxCheckoutRootLength()));",
+  ].join(" ");
+  const { execFileSync } = await import("node:child_process");
+  const out = execFileSync(
+    process.execPath, ["--input-type=module", "-e", program, "--", modulePath],
+    { encoding: "utf8" },
+  ).trim();
+  assert.equal(Number(out), maxCheckoutRootLength());
 });

@@ -174,16 +174,28 @@ do_check() {
   # 注意：git 的 core.longpaths 对这一步无效，PyInstaller 走的是 Python 的 open()。
   # 上限不在这里写死：由 application/scripts/lib/freeze-build-guards.mjs 用实测的
   # 前缀与最深相对路径算出（jw 包变深时只改那一处），测试也钉住了这几个数字。
+  # 模块路径必须走 file:// URL：Windows 上 Node 的 ESM 解析器会把 "D:/..." 开头的
+  # "D:" 当成 URL scheme 而拒绝（ERR_UNSUPPORTED_ESM_URL_SCHEME，assemble 5.5 同一个坑）。
+  # 读不到就按硬失败处理，不回退到任何写死的数字——回退会让上限与模块脱钩。
   # 例外：Windows 长路径支持已开启时（注册表 LongPathsEnabled=1）Python 不受 260
   # 限制，此时只提示不拦截。
   local repo_len="${#REPO_WIN}" repo_max long_paths=0
-  repo_max="$(node --input-type=module -e "import { maxCheckoutRootLength } from '$(cygpath -m "$REPO")/application/scripts/lib/freeze-build-guards.mjs'; process.stdout.write(String(maxCheckoutRootLength()))" 2>/dev/null || echo 45)"
+  if ! repo_max="$(node --input-type=module -e "
+      import { pathToFileURL } from 'node:url';
+      const { maxCheckoutRootLength } = await import(pathToFileURL(process.argv[1]).href);
+      process.stdout.write(String(maxCheckoutRootLength()));
+    " -- "$(cygpath -m "$REPO")/application/scripts/lib/freeze-build-guards.mjs" 2>/dev/null)"; then
+    bad "仓库路径长度" "无法从 $(cygpath -m "$REPO")/application/scripts/lib/freeze-build-guards.mjs 读取上限（需要 Node >= 18 且该文件存在），不能判断仓库目录是否过深"
+    repo_max=""
+  fi
   if command -v reg.exe >/dev/null 2>&1; then
     local reg_out
     reg_out=$(reg.exe query "HKLM\SYSTEM\CurrentControlSet\Control\FileSystem" //v LongPathsEnabled 2>/dev/null | tr -d '\r' | grep -i "LongPathsEnabled" || true)
     [[ "$reg_out" =~ 0x1 ]] && long_paths=1
   fi
-  if (( repo_len <= repo_max )); then
+  if [[ -z "$repo_max" ]]; then
+    :  # 已按硬失败记录，上面已输出 [FAIL]
+  elif (( repo_len <= repo_max )); then
     pass "仓库路径长度" "${repo_len} 字符（上限 ${repo_max}，当前余量 $((repo_max - repo_len))）"
   elif (( long_paths )); then
     pass "仓库路径长度" "${repo_len} 字符，超过常规上限 ${repo_max}，但系统已开启长路径支持"
