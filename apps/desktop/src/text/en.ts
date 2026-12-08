@@ -216,6 +216,11 @@ export const EN: Text = {
     subtitle: "Signing in with HUAWEI ID grants credits you can spend on the free model. The sign-in button below opens the HUAWEI account page in your default browser (this application does not access or retain the HUAWEI ID phone number).",
     huaweiButton: "Continue with HUAWEI ID",
     skipToModel: "Skip for now and configure a custom model",
+    localTokenLink: "Use a local access token",
+    localTokenTitle: "Connect to the local service",
+    localTokenBody:
+      "This browser has no access credential yet. On the machine running ScienceDiscovery, read secrets/auth-token in the data directory (by default .sciencediscovery-data/secrets/auth-token) and paste it below; if SCIENCE_AGENT_AUTH_TOKEN is set, use that value.",
+    localTokenRejected: "The local service refused this credential. Copy it again from secrets/auth-token on that machine and retry.",
     entering: "Entering the workspace…",
     redirecting: "Waiting for HUAWEI ID…",
     verifying: "Confirming your session…",

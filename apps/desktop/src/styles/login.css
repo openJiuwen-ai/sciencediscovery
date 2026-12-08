@@ -89,6 +89,13 @@
   line-height: 22px;
 }
 
+/* The token form's refusal notice: the same lead spacing, in the failure
+   colour the rest of the page uses for rejected credentials. */
+.login-page .login-token-rejected {
+  margin-top: 12px;
+  color: #bf0a1c;
+}
+
 .login-actions {
   max-width: 480px;
   margin-top: 48px;

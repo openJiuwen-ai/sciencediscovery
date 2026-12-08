@@ -33,7 +33,7 @@
 
 import { expect, test } from "@playwright/test";
 
-import { TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession } from "./fixtures.js";
+import { TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession, trajectoryFixture } from "./fixtures.js";
 
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1280 });
@@ -158,4 +158,97 @@ test("the trajectory board opens from the header, reads a request and returns to
   await expect(board).toHaveCount(0);
   await expect(page.locator("#composer-textarea")).toBeVisible();
   await expect(toggle.getByRole("button", { name: "对话" })).toHaveAttribute("aria-pressed", "true");
+});
+test("a running session's board appends records without a refresh click", async ({ page }) => {
+  const session = makeSession({ title: "实时轨迹" });
+  const fixture = trajectoryFixture(session.id);
+  const landed = {
+    id: "entry-live", agentId: `main:${session.id}`, kind: "tool", eventType: "tool.started",
+    label: "write_file", timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one",
+    preview: "write_file live.cif",
+  };
+  const mock = await installMockApi(page, {
+    sessions: [session],
+    // A run the mock reports as live. Holding its event stream is what keeps
+    // the page in the running state the board reads.
+    runsBySession: {
+      [session.id]: [{ run: {
+        id: "run-live", sessionId: session.id, status: "running", prompt: "运行一个任务",
+        createdAt: "2026-12-04T10:00:00.000Z", queueOrder: 0,
+      }, events: [] }],
+    },
+    hold: { method: "GET", path: /\/api\/sessions\/[^/]+\/runs\/[^/]+\/events$/ },
+    trajectoryFramesBySession: {
+      [session.id]: [fixture.index, { ...fixture.index, entries: [...fixture.index.entries, landed] }],
+    },
+  });
+  await page.goto("/");
+  await expect(page.locator("#composer-textarea")).toBeVisible();
+
+  await page.locator(".view-toggle").getByRole("button", { name: "轨迹" }).click();
+  const board = page.locator(".trajectory");
+  await expect(board).toBeVisible();
+  await expect(board).toContainText("run_shell");
+  await expect(board).not.toContainText("write_file");
+
+  // The board re-reads every four seconds while the Session runs; the next
+  // frame carries the record the run wrote, and it appears without 刷新.
+  await expect(board).toContainText("write_file", { timeout: 12_000 });
+  mock.release();
+});
+
+test("a running board leaves a reader at the top where they are, and follows one at the bottom", async ({ page }) => {
+  const session = makeSession({ title: "滚动跟随" });
+  const agentId = `main:${session.id}`;
+  const row = (index: number) => ({
+    id: `scroll-${index}`, agentId, kind: "tool", eventType: "tool.completed", label: `tool_${index}`,
+    timestamp: new Date(Date.UTC(2026, 11, 4, 10, 0, 0) + index * 1000).toISOString(),
+    turn: 1, contextId: "context:one", preview: `tool_${index} done`,
+  });
+  const frame = (count: number) => ({
+    schemaVersion: 1, sessionId: session.id, capturedAt: "2026-12-04T11:30:00.000Z",
+    agents: [{ id: agentId, label: "Main" }], warnings: [],
+    entries: Array.from({ length: count }, (_, index) => row(index)),
+  });
+  const mock = await installMockApi(page, {
+    sessions: [session],
+    runsBySession: {
+      [session.id]: [{ run: {
+        id: "run-live", sessionId: session.id, status: "running", prompt: "p",
+        createdAt: "2026-12-04T10:00:00.000Z", queueOrder: 0,
+      }, events: [] }],
+    },
+    hold: { method: "GET", path: /\/api\/sessions\/[^/]+\/runs\/[^/]+\/events$/ },
+    trajectoryFramesBySession: { [session.id]: [frame(60), frame(61), frame(62)] },
+  });
+  let reads = 0;
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (request.method() === "GET" && url.pathname === `/api/sessions/${session.id}/trajectory`) reads += 1;
+  });
+  await page.goto("/");
+  await expect(page.locator("#composer-textarea")).toBeVisible();
+  await page.locator(".view-toggle").getByRole("button", { name: "轨迹" }).click();
+  const board = page.locator(".trajectory");
+  await expect(board).toBeVisible();
+  const list = board.locator(".trajectory-list");
+  const scrollTop = () => list.evaluate((element) => element.scrollTop);
+  // The ledger is taller than its viewport, so a position means something.
+  expect(await list.evaluate((element) => element.scrollHeight > element.clientHeight + 100)).toBe(true);
+  expect(await scrollTop()).toBe(0);
+
+  // One tick lands; a reader who has not scrolled stays at the top.
+  await expect.poll(() => reads, { timeout: 12_000 }).toBeGreaterThan(1);
+  await page.waitForTimeout(300);
+  expect(await scrollTop()).toBe(0);
+
+  // Scrolling to the bottom opts in; the next tick carries the reader along.
+  await list.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+    element.dispatchEvent(new Event("scroll"));
+  });
+  await expect.poll(() => reads, { timeout: 12_000 }).toBeGreaterThan(2);
+  await page.waitForTimeout(300);
+  expect(await list.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight <= 4)).toBe(true);
+  mock.release();
 });

@@ -778,8 +778,10 @@ def test_persist_claim_evidence_not_found_returns_422(live_client: TestClient) -
 
 @needs_neo4j
 def test_persist_claim_artifact_version_not_found_returns_422(live_client: TestClient) -> None:
-    # An artifact_id/version pair that was never mirrored must 422 with an
-    # actionable instruction (call list_artifacts), not silently drop the cite.
+    # An artifact_id/version pair the caller never supplied a catalog record
+    # for and that was never mirrored must 422 with the mirror-specific code:
+    # the version is *not* known to be absent from the Project catalog, so
+    # "not found in this session" is false and list_artifacts cannot fix it.
     response = live_client.post("/persist/claim", json={
         "content": "x", "claim_type": "STATISTICAL", "confidence": "HIGH", "locator": "a",
         "cites_artifact_aliases": {"a1": "never-mirrored-art-id"},
@@ -788,8 +790,8 @@ def test_persist_claim_artifact_version_not_found_returns_422(live_client: TestC
     }, headers={"authorization": "Bearer test-token"})
     assert response.status_code == 422
     detail = response.json()["detail"]
-    assert detail["code"] == "artifact_version_not_found"
-    assert "list_artifacts" in detail["instruction"]
+    assert detail["code"] == "artifact_version_not_mirrored"
+    assert "Do not call list_artifacts" in detail["instruction"]
 
 
 @needs_neo4j
@@ -4149,6 +4151,241 @@ def test_persist_claim_chip_carries_the_cited_nodes_own_session(local_client: Te
     assert chip["id"] == "ev-cross"
     assert chip["session_id"] == "sess-gathered", \
         "the chip names the Session that owns the node, not the report's"
+
+
+def _observe_artifact(
+    client: TestClient,
+    headers: dict[str, str],
+    *,
+    session_id: str,
+    artifact_id: str,
+    version: int,
+    project_id: str = "proj-cross",
+) -> None:
+    """Mirror one produced Artifact version through the execution path."""
+    response = client.post("/observe/execution", json={
+        "execution_id": f"exec-{session_id}-{artifact_id}-{version}",
+        "session_id": session_id,
+        "turn_id": f"turn-{session_id}",
+        "tool": "run_python",
+        "language": "python",
+        "code_hash": f"hash-{artifact_id}-{version}",
+        "exit_code": 0,
+        "status": "succeeded",
+        "started_at": "2026-12-07T00:00:00Z",
+        "finished_at": "2026-12-07T00:00:01Z",
+        "produced_artifacts": [{
+            "artifact_id": artifact_id,
+            "path": "fig.svg",
+            "logical_name": "fig.svg",
+            "version": version,
+            "media_type": "image/svg+xml",
+            "project_id": project_id,
+            "content_hash": f"content-{version}",
+        }],
+    }, headers=headers)
+    assert response.status_code == 200, response.text
+
+
+def _artifact_supports_claim(artifact_id: str, version: int) -> int:
+    """Count the ``Artifact -[:supports]-> Claim`` edges for one version."""
+    from sciencediscovery_memory_graph.backend import handle
+
+    with handle().session() as graph:
+        record = graph.run(
+            "MATCH (a:Artifact {artifact_id: $aid, version: $v})"
+            "-[:supports]->(c:Claim) RETURN count(c) AS c",
+            aid=artifact_id, v=version,
+        ).single()
+    return int(record["c"]) if record else 0
+
+
+def test_persist_claim_cites_an_artifact_from_another_session(local_client: TestClient) -> None:
+    """Issue #2057: a report cites a version another Session produced.
+
+    The Artifact catalog is Project-scoped (``list_artifacts`` /
+    ``read_artifact`` read the whole Project), so a version produced in
+    session A must be citable from session B. The ``support`` edge lands on
+    the exact version and the chip carries that version.
+    """
+    headers = {"authorization": "Bearer test-token"}
+    _observe_artifact(local_client, headers, session_id="sess-producer",
+                      artifact_id="art-cross", version=4)
+    response = local_client.post("/persist/claim", json={
+        "content": "The curve peaks at 50 µM",
+        "claim_type": "STATISTICAL",
+        "confidence": "HIGH",
+        "locator": "fig1",
+        "cites_artifact_aliases": {"artifact1": "art-cross"},
+        "cites_artifact_versions": {"artifact1": 4},
+        "session_id": "sess-report",
+    }, headers=headers)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["chip_map"]["artifact1"] == {
+        "kind": "artifact", "id": "art-cross", "label": "artifact1", "version": 4,
+    }
+    assert _artifact_supports_claim("art-cross", 4) == 1
+
+
+def test_persist_claim_rebuilds_an_unmirrored_artifact_from_metadata(
+    local_client: TestClient,
+) -> None:
+    """A version missing from the graph is rebuilt from the catalog record.
+
+    Covers the systematic gaps in the execution mirror: a version with no
+    execution run, a fire-and-forget failure, a package import, or a backend
+    switch. The store is authoritative, so the claim repairs the node instead
+    of 422'ing on a version the catalog already returns.
+    """
+    headers = {"authorization": "Bearer test-token"}
+    response = local_client.post("/persist/claim", json={
+        "content": "The dataset supports the finding",
+        "claim_type": "STATISTICAL",
+        "confidence": "HIGH",
+        "locator": "table1",
+        "cites_artifact_aliases": {"artifact1": "art-unmirrored"},
+        "cites_artifact_versions": {"artifact1": 2},
+        "cites_artifact_metadata": {"artifact1": {
+            "artifact_id": "art-unmirrored",
+            "version": 2,
+            "session_id": "sess-owner",
+            "project_id": "proj-cross",
+            "path": "data.csv",
+            "logical_name": "data.csv",
+            "media_type": "text/csv",
+            "content_hash": "content-2",
+        }},
+        "session_id": "sess-report",
+    }, headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.json()["chip_map"]["artifact1"]["version"] == 2
+    from sciencediscovery_memory_graph.backend import handle
+
+    with handle().session() as graph:
+        record = graph.run(
+            "MATCH (a:Artifact {artifact_id: $aid, version: $v}) "
+            "RETURN a.session_id AS sid, a.reconciled_from_store AS rebuilt",
+            aid="art-unmirrored", v=2,
+        ).single()
+    assert record is not None
+    assert record["sid"] == "sess-owner", "the rebuilt node keeps the owning Session"
+    assert record["rebuilt"] is True
+    assert _artifact_supports_claim("art-unmirrored", 2) == 1
+
+
+def test_persist_claim_reports_an_unmirrored_artifact_without_metadata(
+    local_client: TestClient,
+) -> None:
+    """No catalog record and no graph node: say "not mirrored", not "not found".
+
+    The old text claimed the version was absent from the Session even though
+    the lookup has no Session filter, and told the model to call
+    ``list_artifacts`` — which reads the catalog and returns the same value,
+    so the retry could never succeed.
+    """
+    headers = {"authorization": "Bearer test-token"}
+    response = local_client.post("/persist/claim", json={
+        "content": "x", "claim_type": "STATISTICAL", "confidence": "HIGH",
+        "locator": "a",
+        "cites_artifact_aliases": {"artifact1": "art-nowhere"},
+        "cites_artifact_versions": {"artifact1": 4},
+        "session_id": "sess-report",
+    }, headers=headers)
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["code"] == "artifact_version_not_mirrored"
+    assert "not found in this session" not in detail["message"]
+    assert "no catalog record was supplied" in detail["message"]
+    assert "re-call declare_claim" in detail["instruction"]
+    assert "Do not call list_artifacts" in detail["instruction"]
+
+
+def test_persist_claim_waits_for_a_mirror_in_flight(
+    local_client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cited version that lands while the claim polls still gets the edge.
+
+    Same race ``persist/stated_in`` handles: the claim fires the instant the
+    version is persisted, while its execution mirror is still in flight.
+    """
+    from sciencediscovery_memory_graph import server
+
+    headers = {"authorization": "Bearer test-token"}
+    _observe_artifact(local_client, headers, session_id="sess-producer",
+                      artifact_id="art-racing", version=1)
+    real_exists = server._artifact_version_exists
+    polls = {"count": 0}
+
+    def delayed(artifact_id: str, version: int) -> bool:
+        polls["count"] += 1
+        # The node is already present; pretend the first two probes ran before
+        # the mirror committed so the batch poll has to wait for it.
+        return polls["count"] > 2 and real_exists(artifact_id, version)
+
+    monkeypatch.setattr(server, "_artifact_version_exists", delayed)
+    response = local_client.post("/persist/claim", json={
+        "content": "x", "claim_type": "STATISTICAL", "confidence": "HIGH",
+        "locator": "a",
+        "cites_artifact_aliases": {"artifact1": "art-racing"},
+        "cites_artifact_versions": {"artifact1": 1},
+        "session_id": "sess-report",
+    }, headers=headers)
+    assert response.status_code == 200, response.text
+    assert polls["count"] > 2, "the claim must have polled before succeeding"
+
+
+def test_observe_artifact_version_reconciles_idempotently(local_client: TestClient) -> None:
+    """The compensating mirror creates once and preserves the owning Session."""
+    from sciencediscovery_memory_graph.backend import handle
+
+    headers = {"authorization": "Bearer test-token"}
+    # A surviving Code node from the execution mirror gets its producer edge
+    # back when the Artifact version is rebuilt.
+    with handle().session() as graph:
+        graph.run("CREATE (:Code {code_id: 'exec-reconcile'})").consume()
+    payload = {
+        "artifact_id": "art-reconcile",
+        "version": 3,
+        "session_id": "sess-owner",
+        "project_id": "proj-cross",
+        "path": "report.md",
+        "logical_name": "report.md",
+        "media_type": "text/markdown",
+        "content_hash": "abc",
+        "turn_id": "turn-1",
+        "execution_id": "exec-reconcile",
+    }
+    first = local_client.post("/observe/artifact-version", json=payload, headers=headers)
+    assert first.status_code == 200, first.text
+    assert first.json() == {"status": "healthy", "created": True}
+    second = local_client.post("/observe/artifact-version", json=payload, headers=headers)
+    assert second.status_code == 200, second.text
+    assert second.json() == {"status": "healthy", "created": False}
+    # Optional fields absent must not blank the node out (ON MATCH uses
+    # coalesce): the service still reports it as pre-existing.
+    sparse = local_client.post("/observe/artifact-version", json={
+        "artifact_id": "art-reconcile", "version": 3, "session_id": "sess-owner",
+    }, headers=headers)
+    assert sparse.status_code == 200, sparse.text
+    assert sparse.json() == {"status": "healthy", "created": False}
+    # A later reconcile from a different Session must not steal ownership: the
+    # node belongs to the Session that produced the version.
+    owner = local_client.post("/observe/artifact-version", json={
+        **payload, "session_id": "sess-someone-else",
+    }, headers=headers)
+    assert owner.status_code == 200, owner.text
+    from sciencediscovery_memory_graph.backend import handle
+
+    with handle().session() as graph:
+        record = graph.run(
+            "MATCH (a:Artifact {artifact_id: $aid, version: $v}) "
+            "RETURN a.session_id AS sid",
+            aid="art-reconcile", v=3,
+        ).single()
+    assert record is not None
+    assert record["sid"] == "sess-owner"
 
 
 def test_chip_map_does_not_pin_an_artifact_to_its_producer_session() -> None:

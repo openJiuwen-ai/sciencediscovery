@@ -38,7 +38,7 @@ import type { ToolFilterPolicy, WorkspaceToolOptions } from "./workspace.js";
 // results) survive replay; the prompt layer only forwards them to the runtime.
 type AgentHistoryMessage = Record<string, unknown> & { role?: string };
 
-export const WORKSPACE_SYSTEM_PROMPT_VERSION = "m8.6.0";
+export const WORKSPACE_SYSTEM_PROMPT_VERSION = "m8.7.0";
 // Bump when the workspace prompt contract changes, including subagent orchestration or skill disclosure rules.
 /** How a declaration says what the file holds. Shared by every agent: a
  *  subagent's artifacts are read in the parent, and a report-writer answers
@@ -75,7 +75,7 @@ export const BASE_WORKSPACE_SYSTEM_PROMPT = [
  * The description sentence is separate and shared: it is about the declaration,
  * which a subagent also makes.
  */
-export const MAIN_AGENT_FILE_REFERENCE_GUIDANCE = "Show the images you produce in your final answer: write each one as ![description](figures/result.png) with its path in the Session workspace, so the reader sees it in the conversation. When you mention a file you produced, link it the same way, for example [results.csv](results/results.csv).";
+export const MAIN_AGENT_FILE_REFERENCE_GUIDANCE = "Show the images you produce in your final answer: write each one as ![description](figures/result.png) with its path in the Session workspace, so the reader sees it in the conversation. When the result is a picture rather than a table or text (a plot, an illustration, a rendered diagram), save it as an image file such as PNG before writing the answer and reference that file; a PNG is the safest choice because the reader's viewer always draws it. When you mention a file you produced, link it the same way, for example [results.csv](results/results.csv). Declare the useful ones as artifacts too, so they can be opened on their own.";
 
 /** Default role and workflow, used when no Specialist is selected. */
 export const WORKSPACE_SYSTEM_PROMPT = [

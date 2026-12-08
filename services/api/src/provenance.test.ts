@@ -1148,6 +1148,56 @@ test("recorder mirrors provenance addressing fields to the memory graph on shell
 });
 
 
+test("a run-less artifact registration reconciles its Artifact node from the catalog record", async (context) => {
+  // Uploads, MCP downloads and other versions with no execution run never
+  // reach the execution mirror, so their Artifact node used to be absent from
+  // the graph forever and a later declare_claim could not cite it. The
+  // recorder now posts the catalog record to the compensating mirror.
+  const dataDir = resolve(process.cwd(), ".tmp", `reconcile-artifact-${process.pid}-${Date.now()}`);
+  context.after(() => rm(dataDir, { force: true, recursive: true }));
+  const store = new SessionStore(dataDir);
+  store.setAvailableSkillIds([]);
+  await store.load();
+  const project = await store.createProject("Reconcile artifact");
+  const session = await store.createSession(project.id, "Owner", {}, {}, { allowUnconfiguredModel: true });
+  const workspaceRoot = store.workspacePath(session.id);
+  await mkdir(workspaceRoot, { recursive: true });
+  await writeFile(resolve(workspaceRoot, "source.csv"), "v\n1\n");
+
+  let captured: Record<string, unknown> | null = null;
+  const fake = http.createServer((req, res) => {
+    let data = "";
+    req.on("data", (chunk) => { data += chunk; });
+    req.on("end", () => {
+      if (req.url === "/observe/artifact-version") captured = JSON.parse(data) as Record<string, unknown>;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ status: "healthy", created: true }));
+    });
+  });
+  await new Promise<void>((r) => fake.listen(0, "127.0.0.1", r));
+  const port = (fake.address() as AddressInfo).port;
+  try {
+    const sink = new MemoryGraphSink(new MemoryGraphClient({ url: `http://127.0.0.1:${port}`, token: "t" }), () => true);
+    const recorder = new ProvenanceRecorder(dataDir, store, sink);
+    const registered = await recorder.registerWorkspaceArtifact({
+      origin: "user_upload", path: "source.csv", sessionId: session.id, workspaceRoot,
+    });
+    for (let i = 0; i < 50 && !captured; i += 1) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(captured, "the compensating mirror received the catalog record");
+    const body = captured as unknown as Record<string, unknown>;
+    assert.equal(body.artifact_id, registered.artifact.id);
+    assert.equal(body.version, registered.version.version);
+    assert.equal(body.session_id, session.id, "the owning Session travels with the node");
+    assert.equal(body.project_id, project.id);
+    assert.equal(body.logical_name, "source.csv");
+    assert.equal(body.media_type, "text/csv");
+    assert.equal(body.content_hash, registered.version.content.hash);
+    assert.equal("execution_id" in body, false, "no execution produced this version");
+  } finally {
+    await new Promise<void>((r) => fake.close(() => r()));
+  }
+});
+
 test("pulled child Runner artifacts retain private paths and immutable versions", async (context) => {
   const dataDir = resolve(process.cwd(), ".tmp", `runner-child-versions-${process.pid}-${Date.now()}`);
   context.after(() => rm(dataDir, { recursive: true, force: true }));

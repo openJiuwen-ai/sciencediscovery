@@ -193,6 +193,12 @@ test("deleting a Project asks first, then removes its fold", async ({ page }) =>
 
   await expect(page.locator(".side-project-toggle")).toHaveCount(0);
   await expect(page.getByText("还没有项目", { exact: true })).toBeVisible();
+  // The menu item that opened the confirmation went away with the Project, so
+  // the focus falls back to the workspace's new-session button instead of
+  // <body>: the same-commit opener removal the unit layer cannot stage (#1853).
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement?.matches(".side-new-split > .side-new") ?? false))
+    .toBe(true);
   await expect.poll(() => mock.state.projects.length).toBe(0);
   expect(
     mock.calls.some(

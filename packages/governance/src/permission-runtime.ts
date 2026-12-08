@@ -71,6 +71,26 @@ function decisionOutcome(decision: PermissionRequest): string {
 }
 
 /**
+ * What a later call in the same turn is told about a decision already made.
+ *
+ * It replays the decision's own word (#1765) and does not claim a second
+ * question was asked: the reader saw one card, so the message must not report a
+ * count that never happened (#1599 review).
+ */
+function refusalReplay(decision: PermissionRequest, summary: string): string {
+  if (decision.state === "expired") {
+    return `The permission question for ${summary} timed out unanswered earlier in this turn; the action was not executed. `
+      + "Do not retry this capability with another tool — stop and tell the user what is blocked, or wait for a new turn.";
+  }
+  if (decision.state === "cancelled") {
+    return `The permission question for ${summary} was cancelled before a decision earlier in this turn; the action was not executed. `
+      + "Do not retry this capability with another tool — stop and tell the user what is blocked, or wait for a new turn.";
+  }
+  return `Permission denied for the rest of this turn: ${summary}. `
+    + "Do not retry this capability with another tool; stop and tell the user what is blocked, or wait for a new turn.";
+}
+
+/**
  * Root RequestExecution permission cell. All main/correction/subagent AgentRuns
  * share this instance so grants refresh one live epoch reference.
  */
@@ -79,15 +99,43 @@ export function createAgentPermissionRuntime(
   bindings: AgentPermissionRuntimeBindings,
 ): AgentPermissionRuntime {
   let epoch = initialEpoch;
+  // A refusal is a state of this turn, not of one tool call (#1599). The reader
+  // said no to `action`+`resource`; another tool reaching the same capability in
+  // the same turn must not raise a second card, and the agent must be told that
+  // the answer still stands so it stops shopping for a substitute. The map is
+  // keyed by the capability the request is expressed in, so a new Permission
+  // Epoch (the reader granted something) starts clean.
+  //
+  // A decision rotates the epoch even when it denies (#1599 review), so "the
+  // epoch id changed" is not by itself a grant signal: the denial branch keeps
+  // the local epoch current, which leaves a later rotation meaning a grant. The
+  // replay keeps the recorded decision's own word instead of flattening every
+  // outcome to "denied".
+  const refused = new Map<string, string>();
+  const capabilityKey = (action: string, resource: string) => action + "\u0000" + resource;
   return {
     getEpoch: () => epoch,
     async requirePrivilege({ action, description, executionId, resource, signal, summary, toolCallId }) {
+      // A grant made after a refusal rotates the epoch, and a new epoch starts
+      // clean: the refusal of the epoch before it must not outlive that grant.
+      const rotated = bindings.readEpoch();
+      if (rotated && rotated.id !== epoch.id) {
+        refused.clear();
+        epoch = rotated;
+      }
+      const key = capabilityKey(action, resource);
+      const prior = refused.get(key);
+      if (prior) throw new Error(prior);
       const check = await bindings.requestPermission(action, resource, summary, {
         ...(description ? { description } : {}), ...(executionId ? { executionId } : {}), ...(toolCallId ? { toolCallId } : {}),
       });
       if (check.allowed) {
-        const currentEpoch = bindings.readEpoch();
-        if (currentEpoch) epoch = currentEpoch;
+        // No reader decision happened on this path: `allowed` here is a standing
+        // grant, `always_allow`, or an approved preflight (#1599 review). Clearing
+        // the refusals would forget a decision the reader did make, and absorbing
+        // the epoch would hide the rotation a later real grant produces. Leave
+        // both alone: the comparison at the top of the next call is the grant
+        // signal.
         return check.authorization;
       }
 
@@ -100,11 +148,22 @@ export function createAgentPermissionRuntime(
         releaseExternalWait?.();
       }
       if (decision.state !== "allowed") {
-        throw new Error(`Permission ${decisionOutcome(decision)}: ${check.request.summary}`);
+        // The decision rotated the epoch too, deny included. Read it here so the
+        // refusal this decision just created is not mistaken for one a grant
+        // replaced on the next call.
+        const currentEpoch = bindings.readEpoch();
+        if (currentEpoch) epoch = currentEpoch;
+        refused.set(key, refusalReplay(decision, check.request.summary));
+        throw new Error(
+          `Permission ${decisionOutcome(decision)}: ${check.request.summary}. `
+          + "This capability is refused for the rest of this turn; do not retry it with another tool — stop and ask the user.",
+        );
       }
       if (!decision.permissionAuthorizationId) throw new Error("Permission decision has no authorization record");
       const authorization = bindings.readAuthorization(decision.permissionAuthorizationId);
       if (!authorization) throw new Error("Permission authorization record was not found");
+      // The grant the reader just made also starts the turn clean.
+      refused.clear();
       const currentEpoch = bindings.readEpoch();
       if (currentEpoch) epoch = currentEpoch;
       return authorization;

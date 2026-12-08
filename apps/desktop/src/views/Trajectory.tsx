@@ -42,6 +42,10 @@ interface Props {
   sessionId: string;
   title?: string;
   onClose: () => void;
+  /** The Session is running; the board refreshes itself while it is. */
+  running?: boolean;
+  /** How often a running Session is re-read. Tests pass a shorter one. */
+  pollMs?: number;
 }
 
 type DetailTab = "overview" | "raw";
@@ -64,6 +68,16 @@ const OVERSCAN = 10;
 const RAW_PREVIEW_CHARACTERS = 20_000;
 /** How many matched sub-agents a query opens at once; the rest wait for a click. */
 const AUTO_OPEN_SUBAGENTS = 8;
+/** Where a reader still counts as at the bottom of the ledger. */
+const FOLLOW_BOTTOM_PX = 24;
+/** How often a running Session's trajectory is re-read. */
+const LIVE_POLL_MS = 4000;
+/** Requests a live read asks for: the newest page plus the session's first. */
+const LIVE_REQUEST_PAGE = 20;
+
+function atBottom(scrollTop: number, scrollHeight: number, clientHeight: number): boolean {
+  return scrollHeight - scrollTop - clientHeight <= FOLLOW_BOTTOM_PX;
+}
 
 function messageOf(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
@@ -171,7 +185,7 @@ function rawValue(row: LedgerRow, detail: TrajectoryDetail | undefined): unknown
  * snapshots itself. The first request is loaded with the tail window so the
  * system prompt is on screen, and earlier pages load on demand.
  */
-export function Trajectory({ client, sessionId, title, onClose }: Props) {
+export function Trajectory({ client, sessionId, title, onClose, running = false, pollMs = LIVE_POLL_MS }: Props) {
   const [index, setIndex] = useState<TrajectoryIndex>();
   const [inputs, setInputs] = useState<TrajectoryInputRows>();
   const [loading, setLoading] = useState(true);
@@ -194,6 +208,18 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
   const [query, setQuery] = useState("");
   const [callsCollapsed, setCallsCollapsed] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
+  /** Whether the reader is at the bottom, so new records should scroll into view. */
+  const following = useRef(true);
+  /** One live read at a time; a slow answer must not stack another on top. */
+  const polling = useRef(false);
+  const selectedRef = useRef<LedgerRow | undefined>(undefined);
+  /** The read issued when the run reports finished; consumed by the next free tick. */
+  const finalPending = useRef<AbortController | undefined>(undefined);
+  /** The detail read one live tick issued, so a newer tick can supersede it. */
+  const liveDetail = useRef<AbortController | undefined>(undefined);
+  const detailTick = useRef(0);
+  const wasRunning = useRef(running);
+  const [liveTick, setLiveTick] = useState(0);
 
   const reload = useCallback(async (signal: AbortSignal) => {
     setLoading(true);
@@ -348,6 +374,138 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
     }
   }, [client, index, sessionId, subLedgers]);
 
+  /**
+   * Re-read a running Session without disturbing the board: the index and the
+   * requests that are new since the last read are merged in, a selected record
+   * that has not ended yet has its detail refreshed, and the reader's fold and
+   * search state is left alone. A failed read is retried on the next tick.
+   */
+  const poll = useCallback(async (signal: AbortSignal) => {
+    // The request rows may have failed on mount; the index still arrives, so
+    // the tick starts from an empty batch instead of returning forever.
+    if (polling.current) return;
+    polling.current = true;
+    try {
+      // Decide whether to follow from the geometry as it stands before this
+      // tick appends rows. A board opened at the top has never scrolled, so
+      // the flag it was created with cannot answer this.
+      const element = scroller.current;
+      if (element !== null) following.current = atBottom(element.scrollTop, element.scrollHeight, element.clientHeight);
+      const next = await fetchTrajectoryIndex(client, sessionId, signal);
+      if (signal.aborted) return;
+      const requestIds = buildLedger(next, undefined).requestIds;
+      const base = inputs ?? { schemaVersion: 1 as const, sessionId, requests: [] };
+      const loaded = new Set((base.requests ?? [])
+        .filter((request) => request.missing !== true)
+        .map((request) => request.id));
+      const wanted = initialRequestWindow(requestIds, LIVE_REQUEST_PAGE).filter((id) => !loaded.has(id));
+      const rows = wanted.length === 0 ? undefined : await fetchTrajectoryInputRows(client, sessionId, wanted, signal);
+      if (signal.aborted) return;
+      setIndex(next);
+      if (rows !== undefined) {
+        // Merge into whatever is loaded now, not into the snapshot this tick
+        // started with: a page loaded while the read was in flight must stay.
+        setInputs((current) => {
+          const base = current ?? { schemaVersion: 1 as const, sessionId, requests: [] };
+          return {
+            ...base,
+            requests: [
+              ...rows.requests.filter((request) => !base.requests.some((existing) => existing.id === request.id)),
+              ...base.requests,
+            ],
+          };
+        });
+        setInputsError(undefined);
+      }
+      setLiveTick((tick) => tick + 1);
+    } catch {
+      // A failed read says nothing about the run; the next tick asks again.
+    } finally {
+      polling.current = false;
+      const pending = finalPending.current;
+      if (pending !== undefined && !pending.signal.aborted) {
+        finalPending.current = undefined;
+        // Let this call leave the single-flight guard before the next read.
+        setTimeout(() => { void pollRef.current(pending.signal); }, 0);
+      }
+    }
+  }, [client, inputs, sessionId]);
+
+  // The interval owns one controller for the life of the run. `poll` changes
+  // identity whenever a tick lands new state, so depending on it here would
+  // rebuild the timer and abort the detail read the previous tick started;
+  // the ref keeps the latest closure without touching the controller.
+  const pollRef = useRef(poll);
+  useEffect(() => { pollRef.current = poll; }, [poll]);
+
+  useEffect(() => {
+    if (!running) return;
+    const controller = new AbortController();
+    const timer = setInterval(() => {
+      // A hidden window costs nothing to skip; it asks again when shown.
+      if (typeof document !== "undefined" && document.hidden) return;
+      void pollRef.current(controller.signal);
+    }, pollMs);
+    return () => { controller.abort(); clearInterval(timer); };
+  }, [pollMs, running]);
+
+  // The run's last records can land between the final tick and the moment it
+  // reports finished. The stop leaves a pending read that the in-flight tick
+  // starts as soon as its single-flight guard is free.
+  useEffect(() => {
+    const was = wasRunning.current;
+    wasRunning.current = running;
+    if (!was || running) return;
+    const controller = new AbortController();
+    finalPending.current?.abort();
+    finalPending.current = controller;
+    if (!polling.current) {
+      finalPending.current = undefined;
+      void pollRef.current(controller.signal);
+    }
+  }, [running]);
+
+  useEffect(() => () => { finalPending.current?.abort(); liveDetail.current?.abort(); }, []);
+
+  // A live tick leaves the list with new row objects. Resolve the selected row
+  // in the rebuilt ledger so the panel's status and duration do not freeze, and
+  // re-read its detail while it is unfinished or the tick just ended it. The
+  // selected key does not change, so the panel keeps its tab and scroll state.
+  useEffect(() => {
+    if (ledger === undefined || liveTick === detailTick.current) return;
+    detailTick.current = liveTick;
+    const current = selectedRef.current;
+    // A pick and a tick can land in one commit; the ref then still names the
+    // previous row, and replacing that row would undo the click.
+    if (current === undefined || selected?.key !== current.key) return;
+    const fresh = [...ledger.headerRows, ...ledger.turns.flatMap((turn) => turn.rows)]
+      .find((row) => row.key === current.key);
+    if (fresh === undefined) return;
+    const changed = fresh.endTime !== current.endTime || fresh.status !== current.status
+      || fresh.time !== current.time || fresh.preview !== current.preview || fresh.text !== current.text
+      || JSON.stringify(fresh.usage) !== JSON.stringify(current.usage);
+    if (changed) { selectedRef.current = fresh; setSelected(fresh); }
+    if (fresh.entryId === undefined || (!changed && fresh.endTime !== undefined)) return;
+    const entryId = fresh.entryId;
+    liveDetail.current?.abort();
+    const controller = new AbortController();
+    liveDetail.current = controller;
+    void fetchTrajectoryDetail(client, sessionId, entryId, controller.signal)
+      .then((value) => {
+        if (value !== undefined && !controller.signal.aborted && selectedRef.current?.entryId === entryId) setDetail(value);
+      })
+      .catch(() => undefined);
+  }, [client, ledger, liveTick, sessionId]);
+
+  useEffect(() => { selectedRef.current = selected; }, [selected]);
+  // A live read lands its records at the end; only a reader already there is
+  // carried along. Someone reading older rows keeps their place.
+  useEffect(() => {
+    if (liveTick === 0) return;
+    const element = scroller.current;
+    if (element !== null && following.current) element.scrollTop = element.scrollHeight;
+  }, [liveTick]);
+
   const loadEarlierSubagent = useCallback(async (id: string) => {
     const state = subLedgers.get(id);
     if (state?.ledger === undefined || state.loading === true || index === undefined) return;
@@ -402,26 +560,30 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
     for (const id of autoOpened) void loadSubagent(id);
   }, [autoOpened, loadSubagent]);
 
+  const selectedKey = selected?.key;
   useEffect(() => {
     setDetail(undefined);
     setDetailError(undefined);
     setTaskDetail(undefined);
     setShowAllRaw(false);
     setTab("overview");
-    if (selected === undefined) return;
+    // The row object is replaced by a live tick on the same key; only a new
+    // pick resets the panel and starts this first read.
+    const current = selectedRef.current;
+    if (current === undefined) return;
     const controller = new AbortController();
-    if (selected.entryId !== undefined) {
-      void fetchTrajectoryDetail(client, sessionId, selected.entryId, controller.signal)
+    if (current.entryId !== undefined) {
+      void fetchTrajectoryDetail(client, sessionId, current.entryId, controller.signal)
         .then((value) => { if (!controller.signal.aborted) setDetail(value); })
         .catch((reason) => { if (!controller.signal.aborted) setDetailError(messageOf(reason)); });
     }
-    if (selected.taskResultEntryId !== undefined) {
-      void fetchTrajectoryDetail(client, sessionId, selected.taskResultEntryId, controller.signal)
+    if (current.taskResultEntryId !== undefined) {
+      void fetchTrajectoryDetail(client, sessionId, current.taskResultEntryId, controller.signal)
         .then((value) => { if (!controller.signal.aborted) setTaskDetail(value); })
         .catch(() => undefined);
     }
     return () => controller.abort();
-  }, [client, selected, sessionId]);
+  }, [client, selectedKey, sessionId]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
@@ -652,10 +814,12 @@ export function Trajectory({ client, sessionId, title, onClose }: Props) {
         <div
           className="trajectory-list"
           onScroll={(event) => {
-            setScrollTop(event.currentTarget.scrollTop);
+            const element = event.currentTarget;
+            setScrollTop(element.scrollTop);
+            following.current = atBottom(element.scrollTop, element.scrollHeight, element.clientHeight);
             // Reaching the top asks for the page before it, once; the loader
             // ignores the repeated events while that page is in flight.
-            if (event.currentTarget.scrollTop <= 8) void loadEarlier();
+            if (element.scrollTop <= 8) void loadEarlier();
           }}
           ref={scroller}
         >

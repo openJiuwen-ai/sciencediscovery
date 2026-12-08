@@ -264,6 +264,29 @@ export interface DeclareEvidenceInput {
   strength: string;
 }
 
+/** The Project-catalog record of one Artifact version, as the sidecar needs it
+ *  to rebuild a missing graph node. The store is authoritative for Artifacts;
+ *  the memory graph is a rebuildable index. `sessionId` is the version's
+ *  owning Session (not the declaring one): a report may cite a version an
+ *  earlier Session of the same Project produced. */
+export interface ArtifactVersionMirror {
+  /** Composite key with `version` — the graph's Artifact identity. */
+  artifactId: string;
+  version: number;
+  /** The owning Session (`ScientificArtifactVersion.sessionId`). */
+  sessionId: string;
+  projectId?: string;
+  /** `sourcePath` from the version, or the artifact name. */
+  path?: string;
+  logicalName?: string;
+  mediaType?: string;
+  contentHash?: string;
+  turnId?: string;
+  /** The execution that produced this version, when one exists. The sidecar
+   *  links `Code -[:produces]-> Artifact` on it if that Code node survives. */
+  executionRunId?: string;
+}
+
 export interface DeclareClaimInput {
   content: string;
   claimType: string;
@@ -282,6 +305,12 @@ export interface DeclareClaimInput {
   /** alias → version, e.g. {"artifact1": 1}; pins each cited artifact alias to the
    * exact version it cites. Filled by the Node-side declare callback. */
   citesArtifactVersions?: Record<string, number>;
+  /** alias → the cited version's authoritative Project-catalog record. Filled by
+   * the Node-side declare callback so the sidecar can rebuild an Artifact node
+   * the mirror missed before it writes the `supports` edge. The catalog is
+   * authoritative for artifacts; the graph is a rebuildable index, and a
+   * version can be cited from another Session of the same Project. */
+  citesArtifactMetadata?: Record<string, ArtifactVersionMirror>;
   /** alias → file_id, e.g. {"sourcefile1": "<file_id>"}; the alias is what the
    * LLM writes into the report body, the file_id resolves it to an uploaded
    * non-PDF SourceFile (CSV/image/etc) that directly supports the claim
@@ -325,8 +354,10 @@ export interface DeclareError {
    * source_file_not_found, source_file_not_pdf, source_file_is_pdf,
    * source_webpage_not_found, source_webpage_no_content,
    * no_source, ambiguous_source, evidence_not_found,
-   * artifact_version_not_found, db_record_not_found) or memory_graph_disabled
-   * / internal_error for availability failures. */
+   * artifact_version_not_found (the Project catalog has no such version),
+   * artifact_version_not_mirrored (the catalog has it but the graph node is
+   * missing or still in flight), db_record_not_found) or
+   * memory_graph_disabled / internal_error for availability failures. */
   code: string;
   message: string;
   /** Actionable next step surfaced to the LLM (e.g. re-call declare_evidence
