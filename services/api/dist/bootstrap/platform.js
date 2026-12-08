@@ -569,27 +569,13 @@ export async function initializePlatformServices(services, config, skillLibraryC
     await initializeComponent("custom_mcp_servers", () => services.customMcpServers.load());
     await initializeComponent("session_store", () => store.load());
     // A first install opens on one real Session rather than an empty sidebar.
-    // Its own runs are finished, so run recovery leaves them alone. A sample
-    // that cannot be written costs the user a convenience, not the service,
-    // so it never propagates out of the boot. A config built by hand — every
-    // test's — leaves the flag off and gets an empty catalog.
-    // [W37-①] Fire-and-forget, off the ready path. The 18th package measured
-    // the seed's store.createProject → withSettingsMutation → ensureSecretKey
-    // chain parking the DPAPI key resolution (a powershell.exe child,
-    // durationMs=5426, bootMs=5701) squarely inside initialize_platform_services
-    // — 5.4s of the 6.3s ready_step. The seed writes no ciphertext (a fresh
-    // data dir has no secrets rows; the memoized key resolution only exists to
-    // guard settings-mutation bodies that MIGHT write ciphertext), so it does
-    // not need the key before it starts; the first secret-surface touch
-    // (http guard / write path / ready+10s prewarm) still resolves it. The
-    // seed's store calls are serialized on the same settingsMutationQueue as
-    // any user write, and a mid-seed failure rolls the Project back so the
-    // next start retries — both semantics unchanged. What changes: a user who
-    // opens the app the second the health check turns green sees the sample
-    // appear a few seconds later instead of paying the DPAPI spawn on every
-    // first-install boot before the first byte of UI.
+    // It goes in before run recovery so the sample's own runs are read from
+    // disk like any other; both are finished, so recovery leaves them alone.
+    // A sample that cannot be written costs the user a convenience, not the
+    // service, so it never propagates out of the boot. A config built by hand —
+    // every test's — leaves the flag off and gets an empty catalog.
     if (config.sampleSession) {
-        void seedSampleSession(store).catch((error) => {
+        await seedSampleSession(store).catch((error) => {
             apiLog.warn("sample_session_failed", { reason: shortErrorMessage(error) });
         });
     }
