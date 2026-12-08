@@ -852,14 +852,22 @@ test("packagedEnv uses in-place venv paths when SCIENCE_AGENT_IN_PLACE_ENVS=1", 
 
   const root = await mkdtemp(join(tmpdir(), "sd-shell-bootstrap-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const layout = venvLayoutFor(IS_DARWIN ? "darwin" : "win32");
-  const paths = packagedPaths(join(root, "resources"));
-  const env = packagedEnv(paths, join(root, "data"));
+  // [5d4e827 follow-up] pin the HOST platform explicitly, and assert the
+  // frozen launcher's platform-correct spelling the same way the darwin
+  // packagedEnv test does: bare Mach-O name on darwin, .exe on win32. The
+  // old .exe-only pin passed on win32/Linux CI (CURRENT_SHELL_PLATFORM maps
+  // non-darwin to win32) but failed on the mac runner — the platform blind
+  // spot only the real macOS packaging job could expose.
+  const platform = IS_DARWIN ? "darwin" : "win32";
+  const layout = venvLayoutFor(platform);
+  const paths = packagedPaths(join(root, "resources"), platform);
+  const env = packagedEnv(paths, join(root, "data"), platform);
   assert.equal(env.SCIENCE_AGENT_ENVS_DIR, join(root, "resources", "envs-template"));
   // [D3 P3-4 early retirement] in-place or not, the sidecar runtime is the
   // frozen dispatcher exe from the payload's envs-template.
+  const sdServicesExe = platform === "win32" ? "sd-services.exe" : "sd-services";
   assert.equal(env.SCIENCE_AGENT_SD_SERVICES_EXE,
-    join(root, "resources", "envs-template", "frozen", "sd-services", "sd-services", "sd-services.exe"));
+    join(root, "resources", "envs-template", "frozen", "sd-services", "sd-services", sdServicesExe));
   assert.equal(env.SCIENCE_AGENT_PAPER_PYTHON_PATH, env.SCIENCE_AGENT_SD_SERVICES_EXE);
 });
 
