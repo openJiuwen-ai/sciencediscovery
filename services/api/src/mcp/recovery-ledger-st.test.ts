@@ -211,7 +211,17 @@ test("M04: a 5xx upstream is a server-error attempt", async (context) => {
   assert.equal(record.attempts[0].status, "server-error");
   assert.equal(record.attempts[0].errorCode, "SERVER_ERROR");
   assert.equal(record.error.code, "UPSTREAM_UNAVAILABLE", "the invocation error stays upstream-unavailable");
+  assert.equal(record.error.upstreamCode, "SERVER_ERROR");
+  assert.equal(record.error.retryable, true, "a 5xx is retryable, unlike a cooldown");
+  assert.equal(record.cache.hit, false, "a 5xx answer is not cached");
   assert.equal(record.resultCount, 0, "a 5xx records no results");
+
+  // Health decision for this class: the outage is recorded, the source is not
+  // taken out of service (that is the 429 cooldown's job).
+  const sources = await f.ok("/api/mcp/sources") as Array<{ manifest: { id: string }; status: { status: string; lastOutage?: { code?: string } } }>;
+  const source = sources.find((entry) => entry.manifest.id === serverId);
+  assert.equal(source?.status.status, "ready", "a 5xx does not mark the source unavailable");
+  assert.equal(source?.status.lastOutage?.code, "UPSTREAM_UNAVAILABLE", "the outage is recorded on the source instead");
 });
 
 test("M04: a retired endpoint is a failure, not an empty success", async (context) => {
@@ -227,7 +237,7 @@ test("M04: a retired endpoint is a failure, not an empty success", async (contex
 });
 test("M05: a timed-out endpoint recovers once a probe answers again", async (context) => {
   const f = await fixture(context);
-  const saved = await f.save({ name: "Slow then fine", transport: "http", url: `${f.faultOrigin}/mcp`, enabled: true, toolCallTimeoutSeconds: 1 }) as { id: string };
+  const saved = await f.save({ name: "Slow then fine", transport: "http", url: `${f.faultOrigin}/mcp`, enabled: true, timeoutSeconds: 1 }) as { id: string };
   await f.ok(`/api/mcp/servers/${saved.id}/test`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
   await ready(f, saved.id);
 
@@ -241,8 +251,8 @@ test("M05: a timed-out endpoint recovers once a probe answers again", async (con
   assert.equal(first.cache.hit, false, "a timeout is not cached as an answer");
 
   // The recovery probe answers, which is what lets the next call through.
-  // (#2114 note: toolCallTimeoutSeconds does not take effect on this path, so the
-  // timed-out call above runs to the 60 s default — the case is slow by that bug.)
+  // The 1 s budget is read from `timeoutSeconds` on the save route; the field the
+  // route returns is named `toolCallTimeoutSeconds` and is not accepted on the way in.
   f.fault.script(["ok"]);
   await ready(f, saved.id);
   const recovered = await f.inspect(saved.id, f.project.firstSession.id);
