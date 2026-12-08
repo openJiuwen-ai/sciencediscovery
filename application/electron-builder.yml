@@ -91,6 +91,15 @@ mac:
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
   artifactName: ScienceDiscovery-${version}-mac-${arch}.${ext}
+  # [F1-fix] electron-builder's MacPackager signs AND notarizes+staples
+  # inside signApp(), BEFORE the afterSign hook fires — a hook that
+  # rewrites the manifest and re-seals the bundle would invalidate the
+  # ticket it just earned (the re-seal changes the outer CDHash; an old
+  # staple does not describe the new bundle). Notarization therefore
+  # moves to build-mac.sh 5c" (after the re-snapshot hook), exactly like
+  # the DMG's notarization in 5e: the bytes that get notarized are the
+  # bytes that ship.
+  notarize: false
   # [mac-desktop] W23 — .pyc files are Python bytecode (DATA files), but
   # isbinaryfile@4's magic sniff classifies them as Mach-O binaries, so the
   # signer walks ~40k .pyc files one-by-one with a --timestamp round-trip to
@@ -122,28 +131,30 @@ mac:
   # ("The timestamp service is not available"). Pure-text sources never
   # need a per-file signature — CodeResources seals them. 0 Mach-O
   # harmed (same story as .pyc).
-  # [P3-5/W39] The frozen onedirs are hash-pinned by frozen-manifest.json
-  # (assemble 5.5c snapshots them AFTER PyInstaller builds, BEFORE
-  # electron-builder signs). A per-file codesign REWRITES every Mach-O
-  # it touches (embedded signature blob: the ad-hoc pass on the local
-  # 17d56a8 build grew the jw exe by 1456 bytes, and every .so under
-  # _internal drifted the same way), so the first-run full-hash verify
-  # (frozen-verify.ts Tier 2) fails on every signed payload — 12527/12527
-  # files verified byte-identical on the STAGED tree, so the manifest and
-  # the verifier are sound; the signature is the only drift. Skipping
-  # per-file signing leaves the files untouched; the .app CodeResources
-  # seal still covers them. Gatekeeper: verified on the ad-hoc build —
-  # the bundle-level signature is what it checks, and unsigned Mach-O
-  # inside a signed bundle is the standard PyInstaller-app shape.
-  # Notarization: UNVERIFIED. Apple asks nested executables to carry a
-  # Developer ID signature, which the .pyc entries never had to — the
-  # first SD_MAC_SIGN=1 run must read the notary log before a signed
-  # release ships. If the notary rejects the ad-hoc nested Mach-O, the
-  # fallback is a signature-aware manifest (snapshot after signing, or
-  # digest Mach-O content excluding the embedded LC_CODE_SIGNATURE blob).
+  # [P3-5/W39 → F1-fix] The frozen onedirs are hash-pinned by
+  # frozen-manifest.json (assemble 5.5c snapshots them AFTER PyInstaller
+  # builds, BEFORE electron-builder signs). A per-file codesign REWRITES
+  # every Mach-O it touches (embedded signature blob), so the pre-sign
+  # manifest hashes fail first-launch verify on a signed payload. Two
+  # escape hatches were tried on this exact tension:
+  #   1. signIgnore the onedirs (the 2026-12-08 head): the manifest stays
+  #      valid, but Apple's notary REQUIRES nested executables to carry a
+  #      Developer ID signature — the SD_MAC_SIGN=1 run of 2026-12-08
+  #      died at notarization with 1920 errors, every one a signIgnore'd
+  #      Mach-O "not signed with a valid Developer ID certificate"
+  #      (notary submission 5f84fb3b-6b06-4199-bf53-2ea620c79f7e).
+  #   2. signature-aware digesting (hash Mach-O content minus the
+  #      LC_CODE_SIGNATURE blob): measured and rejected — the pre-sign
+  #      and post-sign trees do NOT agree under that normalization
+  #      (codesign rewrites __LINKEDIT beyond the blob itself).
+  # The resolution: sign EVERYTHING (the notary's requirement), then
+  # re-snapshot the manifest against the signed tree in the afterSign
+  # hook (scripts/after-sign-refreeze.cjs) and re-seal the bundle. The
+  # manifest then pins the exact bytes the user receives; first-launch
+  # verify is unchanged. The two /frozen/ signIgnore entries are GONE —
+  # if they ever reappear, mac-sign-ignore.test.ts fails the build.
   # osx-sign walks ABSOLUTE paths under Contents/ — the patterns cannot
-  # be ^-anchored. Without this, first launch on ANY signed build
-  # (ad-hoc or Developer ID) dies at "frozen integrity: FAILED".
+  # be ^-anchored.
   #
   # NOTE: this block is ABOVE the signIgnore key on purpose — the regression
   # guard (test/mac-sign-ignore.test.ts) parses only contiguous "    - "
@@ -166,8 +177,13 @@ mac:
     - \.sav$
     - /babel/locale-data/
     - /mpl-data/
-    - /frozen/sd-jw/
-    - /frozen/sd-services/
+
+# afterSign (runs for every platform that signs — the hook no-ops on
+# non-darwin and ad-hoc builds): re-snapshot frozen-manifest.json AFTER
+# the per-file codesign pass, then re-seal the bundle over the rewritten
+# manifest — see scripts/after-sign-refreeze.cjs and the [P3-5/W39 →
+# F1-fix] block above.
+afterSign: scripts/after-sign-refreeze.cjs
 
 dmg:
   # Standard drag-to-Applications layout: app on the left, /Applications alias
