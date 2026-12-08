@@ -716,26 +716,30 @@ function shellLogicalLines(source) {
 
 function shellInstallSpecs(source) {
   return shellLogicalLines(source)
-    .filter(line => line.includes("uv pip install"))
-    .flatMap(line => shellWords(withoutShellComment(line)).filter(token => /^pyinstaller/i.test(token)));
+    .map(withoutShellComment)
+    .filter(line => /\buv pip install\b/.test(line))
+    .flatMap(line => shellWords(line).filter(token => /^pyinstaller/i.test(token)));
 }
 
 // `run("uv", ["pip", "install", ..., "pyinstaller==..."])` — the Node twin
 // writes its argv as an array, so a textual `uv pip install` marker never
-// appears in scripts/jiuwenswarm.mjs.
+// appears in scripts/jiuwenswarm.mjs. Strip comments and anchor the marker to
+// a statement start first, so a commented-out or string-embedded call cannot
+// stand in for the real install the freeze build needs.
 function mjsUvCalls(source) {
   const calls = [];
-  const marker = 'run("uv", [';
-  let from = 0;
-  for (;;) {
-    const start = source.indexOf(marker, from);
-    if (start === -1) return calls;
-    const open = start + marker.length - 1;
-    const close = source.indexOf("]", open);
+  const code = source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:\\])\/\/[^\n]*/g, "$1");
+  const marker = /(?:^|\n)\s*(?:await\s+)?run\(\s*["']uv["']\s*,\s*\[/g;
+  for (let match = marker.exec(code); match; match = marker.exec(code)) {
+    const open = match.index + match[0].length - 1;
+    const close = code.indexOf("]", open);
     assert.notEqual(close, -1, 'unterminated run("uv", [...]) call in scripts/jiuwenswarm.mjs');
-    calls.push([...source.slice(open + 1, close).matchAll(/"([^"]*)"|'([^']*)'/g)].map(match => match[1] ?? match[2]));
-    from = close + 1;
+    calls.push([...code.slice(open + 1, close).matchAll(/"([^"]*)"|'([^']*)'/g)].map(match => match[1] ?? match[2]));
+    marker.lastIndex = close + 1;
   }
+  return calls;
 }
 
 function mjsInstallSpecs(source) {
@@ -743,6 +747,16 @@ function mjsInstallSpecs(source) {
     .filter(args => args[0] === "pip" && args[1] === "install")
     .flatMap(args => args.filter(arg => /^pyinstaller/i.test(arg)));
 }
+
+test("a commented-out or quoted install call is not a provisioning path", () => {
+  // The guard must read code, not text: if mjsUvCalls counted a commented-out
+  // or string-embedded call, the Node twin could drop the real install and this
+  // contract would still pass — the exact failure run 47995254953 exposed.
+  const call = 'run("uv", ["pip", "install", "pyinstaller==6.20.0", "pyinstaller-hooks-contrib==2026.4"]);';
+  assert.deepEqual(mjsInstallSpecs(`// ${call}\n`), [], "a commented-out call must not yield install specs");
+  assert.deepEqual(mjsInstallSpecs(`const example = ${JSON.stringify(call)};\n`), [], "a string-embedded call must not yield install specs");
+  assert.deepEqual(mjsInstallSpecs(`await ${call}\n`), freezeToolPins, "the real call yields both pinned specs");
+});
 
 test("every provisioning path installs the same pinned freeze build tool", async () => {
   const parsers = new Map([
