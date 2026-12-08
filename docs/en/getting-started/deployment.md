@@ -56,9 +56,9 @@ Then select **Test and continue**.
 
 ![A custom provider](../../images/install/win-10-provider-custom.png)
 
-### Basic connection check passed
+### Connected
 
-On success the wizard shows **Basic check passed** with the round-trip time, plus a note that this basic check only
+On success the wizard shows **Connected** with the round-trip time, plus a note that this connection test only
 confirms the provider answers a minimal request — it does not verify the full session run path, thinking, or tool use.
 Select **Start using** to open the main window. If the test fails, check the API key, base URL and model name, then
 select **Test again**.

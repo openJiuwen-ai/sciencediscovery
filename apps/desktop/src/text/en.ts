@@ -1365,10 +1365,11 @@ export const EN: Text = {
     retest: "Test again",
     finish: "Start using",
     testing: "Testing…",
-    testOk: (latency: number) => `✓ Basic check passed (${latency} ms)`,
-    // A pass proves the provider answers one minimal request — nothing about
-    // the session run path, thinking, or tool use (issue #824).
-    basicCheckNotice: "Basic check only: it does not verify the full session run path, thinking, or tool use.",
+    testOk: (latency: number) => `✓ Connected (${latency} ms)`,
+    // A pass proves only that the provider answered one minimal request. One
+    // visible line says what it does not cover; the full sentence stays in the
+    // row's title. #1535 supersedes #824's "Basic check passed" verdict.
+    basicCheckNotice: "Connectivity only; it does not verify thinking or tool use.",
     missingKey: "Enter an API key first.",
     missingModel: "Choose or enter a model name first.",
     testCategories: {
@@ -1457,9 +1458,9 @@ export const EN: Text = {
       defaultFailed: "Could not make this the default model. Try again.",
       test: "Test connection",
       testFailed: (message: string) => `✕ ${message}`,
-      testOk: (latency: number) => `✓ Basic check passed (${latency} ms)`,
-      testOkNotice: "Basic check only: it does not verify the full session run path, thinking, or tool use.",
-      testOkShort: "Basic check only",
+      testOk: (latency: number) => `✓ Connected (${latency} ms)`,
+      testOkNotice: "Connectivity only: it does not verify the full session run path, thinking, or tool use.",
+      testOkShort: "Connectivity only; it does not verify thinking or tool use.",
       timeout: "Test timeout (seconds)",
       timeoutHint: "How long one test may wait: a whole number of seconds from 1 to 60. It applies to this model only; without a value of its own, a model uses the default.",
       timeoutInvalid: "The test timeout must be a whole number of seconds from 1 to 60.",
@@ -2529,8 +2530,8 @@ export const EN: Text = {
           scope: "Proxy settings apply on the backend host.",
           swarmNote: "JiuwenSwarm search and webpage reading use separate network settings and are unaffected here.",
           test: "Test connection",
-          testOk: "Connected",
-          testFailed: "Connection failed",
+          testOk: "✓ Connected",
+          testFailed: "✕ Connection failed",
           systemTest: "Connection testing is unavailable for system proxies.",
           deleteBody: "A proxy in use cannot be deleted. Change the settings that reference it first.",
           modules: "Module proxies",
