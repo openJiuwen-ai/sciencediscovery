@@ -84,20 +84,8 @@ say(`platform = ${assemblePlatform} (${dialect.family})`);
  *  venv-retirement checks, the A2 requiredFiles manifest, the A6 face —
  *  must derive the name from the dialect, never hardcode `.exe`, or the
  *  darwin assemble dies inside §5.5 before the build can produce a
- *  payload. Mirrors frozenExeName() in application/src/bootstrap.ts.
- *
- *  frozenLauncher(name) = `join(name, name, frozenExeFor(name))` is the
- *  payload onedir shape RELATIVE to a `frozen/` directory: PyInstaller's
- *  --distpath <root>/frozen/<name> produces <name>/<name>.exe (TWO levels
- *  below the dist dir). The 5.5/5.5b gates check a build whose
- *  --distpath is already `<...>/frozen/<name>`, so there the exe is only
- *  ONE level deeper: join(frozenOut, <name>, frozenExeFor(<name>)).
- *  Doubling up (join(frozenOut, frozenLauncher(name))) points one level
- *  past the real onedir and killed every win32 full assemble at §5.5
- *  with "produced no exe" right after a successful PyInstaller run
- *  (first full-chain run on 1831009d, 2026-12-07). */
-const frozenExeFor = (name) => (dialect.family === "win32" ? `${name}.exe` : name);
-const frozenLauncher = (name) => join(name, name, frozenExeFor(name));
+ *  payload. Mirrors frozenExeName() in application/src/bootstrap.ts. */
+const frozenLauncher = (name) => join(name, name, dialect.family === "win32" ? `${name}.exe` : name);
 
 // SIZEOPT W2: the five Python sidecars share one venv (uv workspace,
 // "sd-services"); assemble stages that single venv instead of five.
@@ -847,7 +835,7 @@ if (!existsSync(sdFreezeSpec)) {
     const detail = (error.stdout?.toString?.() ?? "") + (error.stderr?.toString?.() ?? error.message);
     fail(`frozen sd-jw build FAILED:\n${detail.slice(0, 4000)}`);
   }
-  const frozenExe = join(frozenOut, "sd-jw", frozenExeFor("sd-jw"));
+  const frozenExe = join(frozenOut, frozenLauncher("sd-jw"));
   if (!existsSync(frozenExe)) {
     fail(`frozen build produced no exe: ${relative(out, frozenExe)}`);
   }
@@ -931,7 +919,7 @@ for (const name of VENV_NAMES) {
     const detail = (error.stdout?.toString?.() ?? "") + (error.stderr?.toString?.() ?? error.message);
     fail(`frozen sd-services build FAILED:\n${detail.slice(0, 4000)}`);
   }
-  const frozenServicesExe = join(frozenOut, "sd-services", frozenExeFor("sd-services"));
+  const frozenServicesExe = join(frozenOut, frozenLauncher("sd-services"));
   if (!existsSync(frozenServicesExe)) {
     fail(`frozen services build produced no exe: ${relative(out, frozenServicesExe)}`);
   }
