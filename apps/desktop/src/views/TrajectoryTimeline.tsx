@@ -115,10 +115,22 @@ export function TrajectoryTimeline({
     const start = dragStart.current;
     dragStart.current = undefined;
     setDrag(undefined);
-    if (start === undefined || !moved.current || !actualDuration) return;
+    if (start === undefined || !moved.current) return;
     const from = Math.min(start.x, pixelOf(clientX)), to = Math.max(start.x, pixelOf(clientX));
     if (to - from < DRAG_THRESHOLD) return;
-    onSelectionChange(selectionRange(from, to, start.domain, trackWidth));
+    if (actualDuration) {
+      onSelectionChange(selectionRange(from, to, start.domain, trackWidth));
+      return;
+    }
+    // Equal-width blocks are not a time axis, so select the blocks the drag
+    // covers and use their recorded span.
+    const hits = laneViews.flatMap((view) => view.placed)
+      .filter((placed) => placed.x <= to && placed.x + placed.width >= from);
+    if (hits.length === 0) return;
+    onSelectionChange({
+      start: Math.min(...hits.map((placed) => placed.block.start)),
+      end: Math.max(...hits.map((placed) => placed.block.end)),
+    });
   };
 
   return (
@@ -149,7 +161,7 @@ export function TrajectoryTimeline({
             return;
           }
           const start = dragStart.current;
-          if (start === undefined || !actualDuration) return;
+          if (start === undefined) return;
           const from = Math.min(start.x, pixelOf(event.clientX)), to = Math.max(start.x, pixelOf(event.clientX));
           if (to - from >= DRAG_THRESHOLD) { moved.current = true; setDrag({ from, to }); }
         }}

@@ -174,8 +174,8 @@ describe("trajectory board", () => {
         "a row that carries no request usage leaves the cells empty");
       assert.equal(view.root.findAll((node) => node.props?.className === "trajectory-columns").length, 1, "the column titles are shown");
       assert.match(painted, new RegExp(TEXT.trajectoryView.inspector.time), "the time column is labelled");
-      assert.equal(buttonWith(view, TEXT.trajectoryView.duration)[0]!.props["aria-pressed"], true,
-        "actual duration is the default; the 2 px floor keeps blocks visible");
+      assert.equal(buttonWith(view, TEXT.trajectoryView.duration)[0]!.props["aria-pressed"], false,
+        "equal-width blocks are the default");
       // The dot opens the request's own inspector, with the metadata the row used to carry.
       await openRequest(view);
       assert.equal(stub.calls.length, 3, "the dot reads the request's recorded detail");
