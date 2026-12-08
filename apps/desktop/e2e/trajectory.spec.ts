@@ -268,3 +268,51 @@ test("a running board leaves a reader at the top where they are, and follows one
   expect(await list.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight <= 4)).toBe(true);
   mock.release();
 });
+
+test("the board stays usable and aligned as the window narrows", async ({ page }) => {
+  await installMockApi(page, { sessions: [makeSession({ title: "窄屏轨迹" })] });
+  await page.goto("/");
+  await expect(page.locator("#composer-textarea")).toBeVisible();
+  await page.locator(".view-toggle").getByRole("button", { name: "轨迹" }).click();
+  const board = page.locator(".trajectory");
+  await expect(board).toBeVisible();
+  await expect(board.locator(".trajectory-row[data-kind='assistant']")).toBeVisible();
+
+  for (const width of [1280, 1024, 900, 760, 700, 560]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.waitForTimeout(120);
+    // Every toolbar button keeps one line and its content width.
+    for (const button of await board.locator(".trajectory-actions button:visible").all()) {
+      const box = await button.boundingBox();
+      const scrollWidth = await button.evaluate((element) => element.scrollWidth);
+      if (box === null) throw new Error(`a toolbar button has no box at ${width}`);
+      expect(box.height, `button height at ${width}`).toBeLessThan(34);
+      expect(box.width + 1, `button width at ${width}`).toBeGreaterThanOrEqual(scrollWidth);
+    }
+    // Rows never overlap, whatever the width.
+    const rows = await board.locator(".trajectory-list .trajectory-row:visible").all();
+    const boxes = [];
+    for (const row of rows) {
+      const box = await row.boundingBox();
+      if (box !== null) boxes.push(box);
+    }
+    for (let index = 1; index < boxes.length; index += 1) {
+      expect(boxes[index]!.y, `rows overlap at ${width}`).toBeGreaterThanOrEqual(boxes[index - 1]!.y + boxes[index - 1]!.height - 1);
+    }
+    // The header and the rows share one column template: the event column
+    // starts at the same x, and while the token columns are shown their header
+    // and their cell do too.
+    const header = board.locator(".trajectory-columns");
+    const headerEvent = await header.locator("span").first().boundingBox();
+    const row = board.locator(".trajectory-list .trajectory-row").first();
+    const rowEvent = await row.locator(":scope > span").first().boundingBox();
+    if (headerEvent === null || rowEvent === null) throw new Error(`no box at ${width}`);
+    expect(Math.abs(headerEvent.x - rowEvent.x), `event column at ${width}`).toBeLessThan(2);
+    if (width > 700) {
+      const headerInput = await header.locator("span").nth(1).boundingBox();
+      const tokenCell = await board.locator(".trajectory-row[data-kind='assistant'] .trajectory-tokens").first().boundingBox();
+      if (headerInput === null || tokenCell === null) throw new Error(`no token box at ${width}`);
+      expect(Math.abs(headerInput.x - tokenCell.x), `token column at ${width}`).toBeLessThan(2);
+    }
+  }
+});
