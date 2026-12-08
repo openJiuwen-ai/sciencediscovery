@@ -4360,6 +4360,14 @@ def test_observe_artifact_version_reconciles_idempotently(local_client: TestClie
     first = local_client.post("/observe/artifact-version", json=payload, headers=headers)
     assert first.status_code == 200, first.text
     assert first.json() == {"status": "healthy", "created": True}
+    with handle().session() as graph:
+        created = graph.run(
+            "MATCH (a:Artifact {artifact_id: $aid, version: $v}) "
+            "RETURN a.created_at AS created_at",
+            aid="art-reconcile", v=3,
+        ).single()
+    assert created is not None
+    created_at = created["created_at"]
     second = local_client.post("/observe/artifact-version", json=payload, headers=headers)
     assert second.status_code == 200, second.text
     assert second.json() == {"status": "healthy", "created": False}
@@ -4376,16 +4384,17 @@ def test_observe_artifact_version_reconciles_idempotently(local_client: TestClie
         **payload, "session_id": "sess-someone-else",
     }, headers=headers)
     assert owner.status_code == 200, owner.text
-    from sciencediscovery_memory_graph.backend import handle
-
     with handle().session() as graph:
         record = graph.run(
             "MATCH (a:Artifact {artifact_id: $aid, version: $v}) "
-            "RETURN a.session_id AS sid",
+            "RETURN a.session_id AS sid, a.created_at AS created_at, count(a) AS nodes",
             aid="art-reconcile", v=3,
         ).single()
     assert record is not None
     assert record["sid"] == "sess-owner"
+    # Repeated repairs neither add a node nor rewrite its creation time.
+    assert record["nodes"] == 1
+    assert record["created_at"] == created_at
 
 
 def test_chip_map_does_not_pin_an_artifact_to_its_producer_session() -> None:

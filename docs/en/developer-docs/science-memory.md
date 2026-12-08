@@ -111,6 +111,8 @@ report body writes [artifact1]
 
 > `declare_claim`'s `cites_*_aliases` pair (evidence/artifact) is symmetric by design: the alias is a short token the LLM writes into the report, the corresponding id (evidence_id / artifact_id) resolves in the graph. Code-generated files must first go through `declare_artifact` to get a stable `artifact_id`; undeclared files cannot become graph Artifacts. The final report file itself must also be explicitly declared; at declaration time the round's claims are associated with the report version via `stated_in` edges (Claim → report Artifact).
 
+> A cited Artifact version does not have to belong to the declaring Session. Artifact identity is Project-scoped (`list_artifacts` / `read_artifact` list the whole Project), so a report in a newer Session can cite a version an earlier Session produced. The Node side resolves each `cites_artifact_aliases` entry against the Project catalog and sends the version's catalog record as `cites_artifact_metadata`; if the graph mirror never wrote that version (fire-and-forget failure, no execution run, a package import or a backend switch), the sidecar MERGEs the Artifact node from that record before it writes `supports`. A version absent from the catalog is a tool error (`artifact_version_not_found`); a catalog-backed version missing from the graph is `artifact_version_not_mirrored`, which asks for a retry or an omitted citation rather than a `list_artifacts` lookup. Run-less versions are also reconciled at registration through `POST /observe/artifact-version`.
+
 ### 2.3 Frontend rendering and click dispatch
 
 When a report opens (`MarkdownRenderer` + `version.references`), the `remarkGraphChips` plugin turns `[alias]` tokens into `graph://<kind>/<id>` links rendered as clickable buttons (`Markdown.tsx`). `App.tsx`'s `handleChipClick` dispatches by `reference.kind`:
@@ -174,11 +176,12 @@ ScienceMemory adds three kinds of HTTP interfaces: **sidecar native routes** (Py
 | Method + path | Purpose |
 |-------------|------|
 | `POST /observe/execution` | Mirrors a code execution → ToolCall + Code; only declared versions replayed after `declare_artifact` carry Artifact + produces; rebuilds the next chain |
+| `POST /observe/artifact-version` | Rebuilds one Artifact version node from its Project-catalog record (idempotent MERGE on `(artifact_id, version)`; keeps the owning Session and restores `Code -[:produces]-> Artifact` when the Code node exists). Used for run-less registrations (uploads, MCP downloads, reader publishes) and any version the execution mirror never wrote |
 | `POST /observe/mcp-search` | Mirrors a literature search → ToolCall + Papers + produces |
 | `POST /observe/subagent` | Mirrors a subagent's lifecycle → a scope `Task` (`task_type='subagent'`); its child executions/searches hang off the scope via `contains` + `next` |
 | `POST /observe/session-first-message` | Writes Session + ResearchGoal + has_goal |
 | `POST /persist/evidence` | CREATE Evidence + extracts→Paper (Paper missing → 422 `source_paper_not_found`) |
-| `POST /persist/claim` | CREATE Claim + supports (Evidence/Artifact→Claim) + optional produces + optional stated_in; returns `chip_map`. No supporting target → 422 `no_cites_target` (triggered before the degrade branch, reported even if the graph is down) |
+| `POST /persist/claim` | CREATE Claim + supports (Evidence/Artifact→Claim) + optional produces + optional stated_in; returns `chip_map`. Cited Artifact versions may carry `cites_artifact_metadata` (their Project-catalog record): the sidecar MERGEs a missing Artifact node on `(artifact_id, version)` before the `supports` edge, so a cross-Session cite is not blocked by a mirror miss. A catalog miss is `artifact_version_not_found` (checked on the Node side); a graph miss with no record is `artifact_version_not_mirrored`. No supporting target → 422 `no_cites_target` (triggered before the degrade branch, reported even if the graph is down) |
 | `POST /persist/stated_in` | MERGE stated_in (Claim→report Artifact); the Artifact may not be mirrored yet, polls and waits up to 10×0.3s |
 | `POST /delete/node` | Physically delete one whitelisted node (currently `Evidence`) and all its edges; optional `session_id` scopes the match. Unknown node → HTTP 404 `node_not_found`; a type outside the whitelist → HTTP 400 `node_type_not_deletable`; unreachable graph → HTTP 200 `{status:"degraded",reason:"memory_graph_unreachable"}`. Other nodes/edges in the Session/project are untouched |
 | `POST /internal/backend` | Selects the storage backend (`local` or `neo4j`) |
