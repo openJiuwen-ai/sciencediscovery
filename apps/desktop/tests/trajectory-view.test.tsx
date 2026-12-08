@@ -675,4 +675,96 @@ describe("trajectory board", () => {
       host.restore();
     }
   });
+
+  it("shows the system prompt and every tool definition from the request snapshot", async () => {
+    const detail = {
+      entry,
+      value: { result: "answer" },
+      context: {
+        input: { systemPrompt: "Rules for the run.", history: [], tools: [{ name: "run_shell", description: "Run a command." }] },
+        blocks: [], assembly: {}, state: {},
+      },
+    };
+    const stub = new StubClient().reply(index).reply(inputs).reply(detail);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      await act(async () => { rows(view, "system")[0]!.props.onClick(); });
+      await settle();
+      assert.ok(buttonWith(view, TEXT.trajectoryView.inspector.systemPrompt).length > 0);
+      assert.ok(buttonWith(view, TEXT.trajectoryView.inspector.toolList).length > 0);
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.systemPrompt)[0]!.props.onClick(); });
+      assert.match(markup(view), /Rules for the run\./);
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.toolList)[0]!.props.onClick(); });
+      assert.match(markup(view), /run_shell/);
+      assert.match(markup(view), /Run a command\./);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("shows a user's own words and an assistant message's text", async () => {
+    const detail = {
+      entry,
+      value: { assistantMessage: { anthropic_content: [{ type: "text", text: "Full answer." }] } },
+      context: { input: { systemPrompt: "", history: [{ role: "user", content: "question one" }], tools: [] }, blocks: [], assembly: {}, state: {} },
+    };
+    const stub = new StubClient().reply(index).reply(inputs).reply(detail).reply(detail);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      await act(async () => { rows(view, "user")[0]!.props.onClick(); });
+      await settle();
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.content)[0]!.props.onClick(); });
+      assert.match(markup(view), /question one/);
+      await act(async () => { rows(view, "assistant")[0]!.props.onClick(); });
+      await settle();
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.preview)[0]!.props.onClick(); });
+      assert.match(markup(view), /Full answer\./);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("shows a tool's arguments, result, schema and timing", async () => {
+    const toolEntry = index.entries[1]!;
+    const detail = {
+      entry: toolEntry,
+      value: { trace: { id: "c1", name: "bash", args: { command: "ls" }, output: "a.txt" } },
+      context: { input: { systemPrompt: "", history: [], tools: [{ name: "bash", description: "Run bash." }] }, blocks: [], assembly: {}, state: {} },
+    };
+    const stub = new StubClient().reply(index).reply(inputs).reply(detail);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      await act(async () => { rows(view, "tool")[0]!.props.onClick(); });
+      await settle();
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.args)[0]!.props.onClick(); });
+      assert.match(markup(view), /command/);
+      assert.match(markup(view), /ls/);
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.result)[0]!.props.onClick(); });
+      assert.match(markup(view), /a\.txt/);
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.schema)[0]!.props.onClick(); });
+      assert.match(markup(view), /Run bash\./);
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.timing)[0]!.props.onClick(); });
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.started));
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
 });

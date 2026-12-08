@@ -2090,6 +2090,7 @@ export function App({ initialToken }: Props) {
           {sessionView === "trajectory" && state.sessionId !== undefined ? (
             <Trajectory
               client={client}
+              model={state.detail?.modelId}
               onClose={() => setSessionView("conversation")}
               running={state.running}
               sessionId={state.sessionId}
