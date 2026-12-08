@@ -16,7 +16,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 
-import { jwReadyFromBridge } from "../src/app/shell-bridge.js";
+import { jwReadyFromBridge, projectFolderBridge } from "../src/app/shell-bridge.js";
 
 // These pin the gate's core semantics: a `?? true` default would let messages
 // through into semantic-errors while the cluster is still booting, so
@@ -34,4 +34,19 @@ test("the shell's last verdict decides", () => {
   assert.equal(jwReadyFromBridge(true, { ready: true }), true);
   assert.equal(jwReadyFromBridge(true, { ready: false, message: "启动中" }), false);
   assert.equal(jwReadyFromBridge(true, { ready: true, elapsed: 42, attempt: 3 }), true);
+});
+
+test("folder helpers exist only when the shell provides both operations", () => {
+  const host = globalThis as { window?: unknown };
+  const previous = host.window;
+  try {
+    host.window = { sdShell: { projectFolders: { pick: async () => ({ path: "/tmp/x" }), open: async () => ({ ok: true }) } } };
+    assert.ok(projectFolderBridge());
+    host.window = { sdShell: { projectFolders: { pick: async () => ({ path: "/tmp/x" }) } } };
+    assert.equal(projectFolderBridge(), undefined);
+    host.window = undefined;
+    assert.equal(projectFolderBridge(), undefined);
+  } finally {
+    host.window = previous;
+  }
 });

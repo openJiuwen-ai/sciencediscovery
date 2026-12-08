@@ -217,3 +217,34 @@ test("a catalog written before external workspaces upgrades every old Project to
   assert.equal(reopened.workspacePath(session.id), managedWorkspace, "old data keeps the workspace it had");
   assert.notEqual(upgraded.workspaceKind, "external", "an old record is never guessed to be external");
 });
+
+test("re-pointing is refused while a run is bound, and for a folder another Project uses", async (context) => {
+  const { store } = await fixture(context);
+  const outside = await externalFolder(context);
+  const project = await store.createProject("External", {}, undefined, undefined, undefined, outside);
+  const session = await store.createSession(project.id, "One", {}, {}, { allowUnconfiguredModel: true });
+  const otherProject = await store.createProject("Other");
+  const otherSession = await store.createSession(otherProject.id, "Other one", {}, {}, { allowUnconfiguredModel: true });
+
+  // A folder already assigned to another external Project cannot be stolen.
+  const shared = await externalFolder(context, "store-external-shared-");
+  await store.updateProjectExternalRoot(project.id, shared);
+  const second = await store.createProject("Second", {}, undefined, undefined, undefined, outside);
+  await assert.rejects(store.updateProjectExternalRoot(second.id, shared), /already the workspace of Project External/i);
+
+  // A run bound to the current folder blocks the change; the same call works
+  // once that run is terminal.
+  const run = await store.createSessionRun({
+    prompt: "analyse the folder",
+    sessionId: session.id,
+    settingsSnapshot: store.resolveRuntimeSettings(session.id).effective,
+  });
+  assert.equal(run.status, "queued");
+  const replacement = await externalFolder(context, "store-external-busy-replacement-");
+  await assert.rejects(store.updateProjectExternalRoot(project.id, replacement), /is running.*before choosing another folder/i);
+  assert.equal(store.getProject(project.id)?.externalRoot, shared);
+  await store.updateSessionRunStatus(session.id, run.id, "completed");
+  await store.updateProjectExternalRoot(project.id, replacement);
+  assert.equal(store.getProject(project.id)?.externalRoot, replacement);
+  assert.ok(otherSession.id);
+});

@@ -192,6 +192,9 @@ export class ExecutionManager {
     const owner = { agentId: request.agentId, sessionId: request.permissionEpoch.sessionId };
     const requestDigest = digest(request);
     const key = request.workspaceRoot; // already canonicalized by the authenticated endpoint
+    // External Projects are user folders: their whole tree is never versioned,
+    // and a failed execution must not poison them.
+    const externalWorkspace = Boolean(request.workspaceExternalRoot);
     const npuDevices = request.npuDevices ?? [];
     if (!Array.isArray(npuDevices) || npuDevices.some(device => !Number.isSafeInteger(device) || device < 0)) throw new Error("Invalid NPU device selection");
     const acceptedAt = new Date().toISOString();
@@ -242,7 +245,7 @@ export class ExecutionManager {
         }
       }
       return withWorkspaceAdmission(this.versions, key, () => withWorkspaceLease(key, async () => {
-      if (!request.explicitHandoff) await ensureWorkspaceBaseline(this.versions, key);
+      if (!request.explicitHandoff && !externalWorkspace) await ensureWorkspaceBaseline(this.versions, key);
       let changed = false;
       let cursor = 0;
       let retained = 0;
@@ -349,7 +352,7 @@ export class ExecutionManager {
       }
       try {
         if (changed) {
-          const workspace = request.explicitHandoff ? undefined : await snapshotWorkspace(this.versions, request.workspaceRoot);
+          const workspace = request.explicitHandoff || externalWorkspace ? undefined : await snapshotWorkspace(this.versions, request.workspaceRoot);
           const readLog = (stream: string) => this.db.prepare("SELECT text FROM logs WHERE execution = ? AND stream = ? ORDER BY cursor")
             .all(execution.id, stream).map((row) => String(row.text)).join("");
           const stdout = await this.versions.put("agent-state", readLog("stdout") || execution.result?.stdout || "");
@@ -387,7 +390,7 @@ export class ExecutionManager {
           } finally { refs.close(); }
         }
       } catch (error) {
-        this.failedWorkspaces.add(key);
+        if (!externalWorkspace) this.failedWorkspaces.add(key);
         if (this.db.prepare("SELECT 1 FROM execution_publications WHERE id = ?").get(execution.id)) {
           execution.state = "unknown";
           // An unverified outcome has no verdict to report.
@@ -402,12 +405,12 @@ export class ExecutionManager {
         // result could not be published, so the execution failed regardless.
         execution.state = "failed";
         execution.outcome = "infrastructure-failed";
-        await poisonWorkspace(key).catch(() => undefined);
+        if (!externalWorkspace) await poisonWorkspace(key, this.versions.dataDir).catch(() => undefined);
         execution.error = `Execution ended, but workspace version commit failed: ${error instanceof Error ? error.message : String(error)}`;
       }
       execution.finishedAt = new Date().toISOString();
       this.save(execution); // before releasing this Workspace queue
-    }, controller.signal), controller.signal);
+    }, controller.signal, undefined, this.versions.dataDir), controller.signal);
     }).then(() => {
       // Keep the journal until the Workspace lease (including its active marker)
       // was released. A crash after index commit can still retain a write fence.
@@ -558,7 +561,7 @@ export class ExecutionManager {
         // verified/manual fence recovery before admitting another writer.
         const busy = async (): Promise<void> => { throw new Error("Workspace recovery lease is busy"); };
         await withWorkspaceAdmission(this.versions, completed.workspaceKey,
-          () => withWorkspaceLease(completed.workspaceKey!, async () => {}, undefined, busy), undefined, busy);
+          () => withWorkspaceLease(completed.workspaceKey!, async () => {}, undefined, busy, this.versions.dataDir), undefined, busy);
         this.clearPublication(completed.id);
       } catch (error) {
         if (!previous) { this.storageHealthy = false; continue; }

@@ -305,6 +305,9 @@ export interface WorkspaceActions {
   openProjectFolder: (project: Project) => Promise<void>;
   /** Choose another folder for an external Project. */
   reassignProjectFolder: (project: Project) => Promise<void>;
+  /** Whether an external Project's folder is usable right now; `undefined`
+   *  when the status cannot be read. */
+  projectWorkspaceStatus: (project: Project) => Promise<{ exists: boolean; writable: boolean } | undefined>;
   /** Start a Session in `projectId`, or in the inbox when it is omitted. The
    *  Session is written at click time, as the button has always done. */
   newSession: (projectId?: string) => void;
@@ -2556,6 +2559,17 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     [client, report, toast],
   );
 
+  const projectWorkspaceStatus = useCallback(
+    async (project: Project) => {
+      try {
+        return await getProjectWorkspace(client, project.id);
+      } catch {
+        return undefined;
+      }
+    },
+    [client],
+  );
+
   const openProjectFolder = useCallback(
     async (project: Project) => {
       const bridge = projectFolderBridge();
@@ -3407,6 +3421,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       createProject: createProjectAndOpen,
       openProjectFolder,
       reassignProjectFolder,
+      projectWorkspaceStatus,
       deleteProject: (project) =>
         confirmAction({
           accept: TEXT.menu.delete,
@@ -3564,6 +3579,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       createProjectAndOpen,
       openProjectFolder,
       reassignProjectFolder,
+      projectWorkspaceStatus,
       decidePermission,
       dismissConfirm,
       dismissToast,

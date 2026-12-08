@@ -33,7 +33,7 @@ import { installedPlugins } from "./plugins/catalog.js";
 import { externalWorkspaceStatus, resolveExternalWorkspaceRoot, type ExternalWorkspaceStatus } from "./store/external-workspace.js";
 import { apiLog } from "./logging.js";
 import { PluginControl } from "./plugins/control.js";
-import { canonicalize, type AgentStateRef, VersionStore, RefStore, workspaceHeadName, withWorkspaceMutation, withWorkspaceAdmission, withWorkspaceRetirement, checkpointRetiredWorkspace } from "@sciencediscovery/cas";
+import { canonicalize, markExternalWorkspaceRoot, resetExternalWorkspaceCoordination, unmarkExternalWorkspaceRoot, type AgentStateRef, VersionStore, RefStore, workspaceHeadName, withWorkspaceMutation, withWorkspaceAdmission, withWorkspaceRetirement, checkpointRetiredWorkspace } from "@sciencediscovery/cas";
 import { dirname, relative, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AgentNotifications } from "./agent-notifications.js";
@@ -1324,6 +1324,11 @@ export class SessionStore {
         workspaceKind: external ? "external" as const : "managed" as const,
       };
     });
+    // Keep the cross-process registry in step with the catalog: workspace
+    // versioning and coordination read it without opening the catalog.
+    await Promise.all(projects
+      .filter((project) => project.workspaceKind === "external" && project.externalRoot)
+      .map((project) => markExternalWorkspaceRoot(this.dataDir, project.externalRoot!)));
     const migratedHierarchicalSettings = saved.globalSettings === undefined
       || JSON.stringify(globalSettings) !== JSON.stringify(saved.globalSettings)
       || JSON.stringify(projects) !== JSON.stringify(saved.projects ?? [])
@@ -4812,6 +4817,7 @@ export class SessionStore {
     if (resolvedExternalRoot && runnerIds?.some((id) => id !== "local")) {
       throw new SessionStoreHttpError("An external workspace Project can only run on the local Runner", 400);
     }
+    if (resolvedExternalRoot) await markExternalWorkspaceRoot(this.dataDir, resolvedExternalRoot);
     // Two Projects with one name are two rows the sidebar cannot tell apart,
     // and the user's only handle on a Project is the word they typed. The
     // queue is the same one settings writes use, so two creates racing on the
@@ -5101,6 +5107,23 @@ export class SessionStore {
     return { workspaceKind: "external", ...(await externalWorkspaceStatus(project.externalRoot, this.dataDir)) };
   }
 
+  /** A Project may not change its workspace folder while a run is bound to it. */
+  async assertProjectWorkspaceChangeAllowed(projectId: string): Promise<void> {
+    const project = this.getProject(projectId);
+    if (!project) throw new Error("Project not found");
+    for (const session of this.listSessions(projectId, "all")) {
+      const active = (await this.listSessionRuns(session.id))
+        .some((run) => run.status === "queued" || run.status === "running" || run.status === "blocked");
+      if (active) {
+        throw new SessionStoreHttpError(
+          `Project ${project.name} is running. Wait for its runs to finish or stop them before choosing another folder.`,
+          409,
+          "PROJECT_BUSY",
+        );
+      }
+    }
+  }
+
   /** Point an external Project at another folder. The workspace kind is never
    *  changed here: a managed Project keeps its data-directory workspace. */
   async updateProjectExternalRoot(projectId: string, externalRoot: unknown): Promise<Project> {
@@ -5113,9 +5136,22 @@ export class SessionStore {
       throw new SessionStoreHttpError("Only an external Project's folder can be reassigned", 409);
     }
     const resolved = await resolveExternalWorkspaceRoot(externalRoot, this.dataDir);
+    const holder = this.catalog.projects.find((candidate) => candidate.id !== projectId
+      && candidate.workspaceKind === "external" && candidate.externalRoot === resolved);
+    if (holder) {
+      throw new SessionStoreHttpError(`The folder is already the workspace of Project ${holder.name}`, 409);
+    }
+    await this.assertProjectWorkspaceChangeAllowed(projectId);
+    const previousRoot = project.externalRoot;
+    await markExternalWorkspaceRoot(this.dataDir, resolved);
+    // A newly assigned folder starts without coordination state from an older
+    // use of the same path; the caller has already checked no other Project
+    // holds it.
+    await resetExternalWorkspaceCoordination(this.dataDir, resolved);
     return this.withSettingsMutation(async () => {
       project.externalRoot = resolved;
       await this.saveCatalog();
+      if (previousRoot && previousRoot !== resolved) await unmarkExternalWorkspaceRoot(this.dataDir, previousRoot).catch(() => undefined);
       return project;
     });
   }
