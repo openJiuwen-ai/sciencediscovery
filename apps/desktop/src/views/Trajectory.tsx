@@ -475,7 +475,9 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
     if (ledger === undefined || liveTick === detailTick.current) return;
     detailTick.current = liveTick;
     const current = selectedRef.current;
-    if (current === undefined) return;
+    // A pick and a tick can land in one commit; the ref then still names the
+    // previous row, and replacing that row would undo the click.
+    if (current === undefined || selected?.key !== current.key) return;
     const fresh = [...ledger.headerRows, ...ledger.turns.flatMap((turn) => turn.rows)]
       .find((row) => row.key === current.key);
     if (fresh === undefined) return;
