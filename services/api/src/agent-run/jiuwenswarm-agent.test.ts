@@ -336,7 +336,6 @@ test("plugin-contributed tools (update_plan) are offered to the adapter and run 
   const adapter = await fakeAdapter(async ({ body }, response) => {
     offered = body.tools.map((tool: { name: string }) => tool.name);
     response.writeHead(200);
-    await discoverTools(body, response, ["update_plan"]);
     response.write(line({ event: { type: "tool.started", trace: { id: "call-plan", name: "update_plan", args: { plan: [{ step: "Do it", status: "in_progress" }] }, status: "running" } } }));
     const call = await fetch(body.bridge.url, {
       method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
@@ -1355,10 +1354,9 @@ function timedTools(log: string[], concurrencySafe: boolean) {
 }
 
 /** One model response with two tool calls; JiuwenSwarm calls them side by side, the second one first. */
-async function respondWithTwoCalls(names: [string, string], calls: Array<{ args?: unknown; name: string }>, script?: { reverse?: boolean; discover?: string[] }) {
+async function respondWithTwoCalls(calls: Array<{ args?: unknown; name: string }>, script?: { reverse?: boolean }) {
   return await fakeAdapter(async ({ body }, response) => {
     response.writeHead(200);
-    if (script?.discover) await discoverTools(body, response, script.discover);
     response.write(line({ event: { type: "assistant.response.started", responseId: "r1", turn: 1 } }));
     calls.forEach((call, index) => response.write(line({ event: { type: "tool.started", trace: { id: `c${index + 1}`, name: call.name, args: call.args ?? {}, status: "running" } } })));
     const send = (call: { args?: unknown; name: string }) => fetch(body.bridge.url, {
@@ -1371,7 +1369,7 @@ async function respondWithTwoCalls(names: [string, string], calls: Array<{ args?
 
 test("tools not declared concurrency-safe run one at a time, in the order the model called them", async () => {
   const log: string[] = [];
-  const adapter = await respondWithTwoCalls(["slow_a", "fast_b"], [{ name: "slow_a" }, { name: "fast_b" }]);
+  const adapter = await respondWithTwoCalls([{ name: "slow_a" }, { name: "fast_b" }]);
   try {
     await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(options({ extraTools: timedTools(log, false) as never })).execute("go");
     assert.deepEqual(log, ["slow_a:start", "slow_a:end", "fast_b:start", "fast_b:end"]);
@@ -1382,7 +1380,7 @@ test("tools not declared concurrency-safe run one at a time, in the order the mo
 
 test("tools declared concurrency-safe may overlap", async () => {
   const log: string[] = [];
-  const adapter = await respondWithTwoCalls(["slow_a", "fast_b"], [{ name: "slow_a" }, { name: "fast_b" }]);
+  const adapter = await respondWithTwoCalls([{ name: "slow_a" }, { name: "fast_b" }]);
   try {
     await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(options({ extraTools: timedTools(log, true) as never })).execute("go");
     assert.equal(log.indexOf("fast_b:end") < log.indexOf("slow_a:end"), true, log.join(" "));
@@ -1396,7 +1394,8 @@ test("two update_plan calls in one response: the earlier one is superseded, as i
   const planStore = { latest: async () => undefined, update: async (input: unknown) => { updates.push(input); return { id: "p", steps: [] } as never; } };
   const first = { plan: [{ step: "first", status: "pending" }] };
   const second = { plan: [{ step: "second", status: "pending" }] };
-  const adapter = await respondWithTwoCalls(["update_plan", "update_plan"], [{ name: "update_plan", args: first }, { name: "update_plan", args: second }], { discover: ["update_plan"] });
+  // update_plan is a core tool here, so no discovery turn precedes the two calls.
+  const adapter = await respondWithTwoCalls([{ name: "update_plan", args: first }, { name: "update_plan", args: second }]);
   try {
     await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, planning: "update_plan" })(options({ planStore: planStore as never })).execute("plan");
     assert.deepEqual(updates, [{ plan: [{ status: "pending", step: "second" }] }]);
@@ -1791,7 +1790,7 @@ test("a task call that leaves out its prompt is withheld, and only the model's r
       method: "POST", headers: { authorization: `Bearer ${body.model.apiKey}` },
       body: JSON.stringify({ stream: true, messages }),
     }).then((reply) => reply.text()));
-    await discoverTools(body, response, ["task"]);
+    // task is named by the system prompt, so it is offered eagerly (no discovery turn).
     // The first turn: the model calls task without its instructions.
     await ask([{ role: "user", content: "go" }]);
     // The recovery turn: the model re-issues the call with a prompt.

@@ -867,8 +867,8 @@ test("a delegated child writes exactly one delegation-track usage row", { tags: 
 
     // Delegated spend belongs to the same run but a different invocation, so the
     // child's 5/2/7 is one `delegation-track` row of its own (#1109). The parent
-    // row keeps the parent's turns (7/3/10 + 5/2/7), plus the discovery
-    // turn's 3/1/4 when task is deferred on JiuwenSwarm.
+    // row keeps the parent's turns (7/3/10 + 5/2/7). `task` is eager now, so
+    // JiuwenSwarm no longer pays a discovery turn first.
     const usage = await getUsage(api, sessionId);
     const delegated = usage.invocations.filter((invocation) => invocation.invocationKind === "delegation-track");
     assert.equal(delegated.length, 1);
@@ -876,10 +876,10 @@ test("a delegated child writes exactly one delegation-track usage row", { tags: 
     assert.equal(delegated[0]?.totalTokens, 7);
     assert.equal(delegated[0]?.turnsRecorded, 1);
     const parent = usage.invocations.find((invocation) => invocation.invocationKind === "task");
-    assert.equal(parent?.totalTokens, onJiuwenSwarm ? 21 : 17);
-    assert.equal(parent?.turnsRecorded, onJiuwenSwarm ? 3 : 2);
+    assert.equal(parent?.totalTokens, 17);
+    assert.equal(parent?.turnsRecorded, 2);
     assert.equal(usage.totals.invocationCount, 2);
-    assert.equal(usage.totals.totalTokens, onJiuwenSwarm ? 28 : 24);
+    assert.equal(usage.totals.totalTokens, 24);
   } finally {
     const current = (await listRuns(api, sessionId)).find((candidate) => candidate.id === run.id);
     if (current && ["queued", "running", "blocked"].includes(current.status)) {
