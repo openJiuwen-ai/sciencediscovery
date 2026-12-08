@@ -12,8 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { askedCheckpoints } from "../evolve/checkpoint.js";
 import type { AutoContinueNotice } from "../evolve/use-auto-continue.js";
 import { TEXT } from "../text.js";
+
+import { checkpointConfirmReply } from "./CheckpointCard.js";
 
 /**
  * An evolve design that ended without the search it owed.
@@ -32,6 +35,13 @@ import { TEXT } from "../text.js";
  * retype it; it is disabled while a turn is running, which is the same rule
  * the checkpoint card follows.
  *
+ * The confirm reason is the same gap in a design that *is* waiting for a
+ * person: the model wrote the checkpoint as prose, so the card with 确认，继续
+ * was never drawn and the design has nothing to press. Nothing is sent on its
+ * own here — the sentence is the one the card's confirm button would send
+ * (`checkpointConfirmReply`), so the step the block names and the step it sends
+ * cannot disagree.
+ *
  * The labels are read at render time: `TEXT` is a proxy over the language
  * store, and a string captured at import would stay in the language the window
  * opened in.
@@ -45,12 +55,25 @@ export function EvolveStallNotice({ busy, notice, onSend }: {
 }) {
   if (notice === undefined) return null;
   const text = TEXT.evolve.stall;
-  const sentence = TEXT.evolve.checkpoint.autoResume;
+  const confirm = notice.reason === "confirm";
+  // A numbered checkpoint sends the card's own confirm sentence; a generic one
+  // knows no step, so it sends a constant instead. One reply, drawn and sent
+  // from the same value: the code block and the button cannot disagree.
+  const sentence = confirm
+    ? notice.step === undefined
+      ? text.confirmGenericReply
+      : checkpointConfirmReply({ step: notice.step, total: notice.total })
+    : TEXT.evolve.checkpoint.autoResume;
+  const detail = confirm
+    ? notice.step === undefined
+      ? text.confirmGenericDetail
+      : text.confirmDetail(notice.step, askedCheckpoints(notice.total))
+    : notice.reason === "stopped" ? text.stopped : text.unstarted;
   return (
     <section className="evolve-stall" data-reason={notice.reason} role="status">
-      <p className="evolve-stall-title">{text.title}</p>
+      <p className="evolve-stall-title">{confirm ? text.confirmTitle : text.title}</p>
       <p className="evolve-stall-detail">
-        {notice.reason === "stopped" ? text.stopped : text.unstarted}
+        {detail}
       </p>
       <p className="evolve-stall-send">
         <span>{text.send}</span>

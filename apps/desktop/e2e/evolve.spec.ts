@@ -1049,6 +1049,153 @@ test("a second no-confirm design is pushed although the first one started a sear
   ).toHaveLength(1);
 });
 
+async function startDesignIn(page: Page, locale: "zh" | "en"): Promise<void> {
+  const en = locale === "en";
+  const dialog = page.getByRole("dialog", { name: en ? "New evolution run" : "新建程序演进实验" });
+  await dialog.getByRole("button", { name: en ? "Fill input" : "填入输入框" }).click();
+  await expect(dialog).toBeHidden();
+  await page.getByRole("button", { name: en ? "Send" : "发送", exact: true }).click();
+}
+
+/** The answer at checkpoint 2 as the model wrote it in #1610: a numbered
+ *  heading and the ask, with no `evolve-checkpoint` fence, so no card is drawn
+ *  and the confirm button never appears. */
+const PROSE_CHECKPOINT = [
+  "现在把检查点 2 完整摆出来。",
+  "",
+  "**检查点 2/3 — 评估器已跑通，起始分数 0.480**",
+  "",
+  "度量是压缩比，起点是 0.480。",
+  "",
+  "请确认检查点 2，确认后进入检查点 3。",
+].join("\n");
+
+const PROSE_CHECKPOINT_EN = [
+  "Checkpoint 2/3 — the evaluator runs, baseline 0.480.",
+  "",
+  "Confirm checkpoint 2 to move on to the sizing step.",
+].join("\n");
+
+for (const locale of ["zh", "en"] as const) {
+  test(`${locale}: a checkpoint written as prose shows the confirm hint and sends its sentence`, async ({ page }) => {
+    const en = locale === "en";
+    if (en) {
+      await page.addInitScript((key) => localStorage.setItem(key, "en"), "sciencediscovery-desktop:locale");
+    }
+    const mock = await installMockApi(page, {
+      assistantAnswer: en ? PROSE_CHECKPOINT_EN : PROSE_CHECKPOINT,
+      sessions: [makeSession()],
+    });
+    await page.goto("/");
+    await page.waitForLoadState("networkidle");
+    await page.locator("#composer-textarea").fill("/evolve-design 让压缩比更高");
+    await page.locator("#composer-textarea").press("Enter");
+    await startDesignIn(page, locale);
+
+    // The fence is what draws a card, and the model wrote none: without the
+    // hint the transcript is an answered card with nothing to press.
+    await expect(page.locator(".evolve-checkpoint")).toHaveCount(0);
+    const hint = page.locator(".evolve-stall");
+    await expect(hint).toBeVisible();
+    await expect(hint).toHaveAttribute("data-reason", "confirm");
+    await expect(hint).toContainText(en ? "This checkpoint has no card" : "这个检查点没有生成卡片");
+    await expect(hint).toContainText(
+      en ? "checkpoint 2/3 arrived as plain text" : "检查点 2/3 以普通文字到达",
+    );
+    const sentence = en ? "Confirm checkpoint 2/3, continue." : "确认检查点 2/3，继续。";
+    // The block writes out the sentence it will send, step included.
+    await expect(hint.locator(".evolve-stall-send code")).toHaveText(sentence);
+
+    // A design started with pauses is never pushed by the client. The only
+    // message so far is the user's own command.
+    await page.waitForTimeout(500);
+    expect(posts(mock)).toHaveLength(1);
+
+    await hint.getByRole("button", { name: en ? "Send this sentence" : "发送这句话" }).click();
+    await expect.poll(() => posts(mock).length).toBe(2);
+    expect(posts(mock)[1]!.body ?? "").toContain(sentence);
+  });
+}
+
+/** The answer at checkpoint 3: a heading and the reply instruction, but no
+ *  `请确认检查点 N` in the closing paragraph, so the client cannot prove a
+ *  step and must use the step-free sentence. */
+const GENERIC_CHECKPOINT = [
+  "这是花钱前的最后一道关。",
+  "",
+  "**检查点 3/3 — 预算**",
+  "",
+  "确认后我就调用 create_evolve_run 启动；回复「确认/开始」即按 6 次扩展启动。",
+].join("\n");
+
+const GENERIC_CHECKPOINT_EN = [
+  "This is the last gate before spending.",
+  "",
+  "**Checkpoint 3/3 — budget**",
+  "",
+  "Reply confirm/start to launch with six expansions.",
+].join("\n");
+
+for (const locale of ["zh", "en"] as const) {
+  test(`${locale}: a checkpoint with no ask gets a step-free confirm hint`, async ({ page }) => {
+    const en = locale === "en";
+    if (en) {
+      await page.addInitScript((key) => localStorage.setItem(key, "en"), "sciencediscovery-desktop:locale");
+    }
+    const mock = await installMockApi(page, {
+      assistantAnswer: en ? GENERIC_CHECKPOINT_EN : GENERIC_CHECKPOINT,
+      sessions: [makeSession()],
+    });
+    await page.goto("/");
+    await page.waitForLoadState("networkidle");
+    await page.locator("#composer-textarea").fill("/evolve-design 让压缩比更高");
+    await page.locator("#composer-textarea").press("Enter");
+    await startDesignIn(page, locale);
+
+    await expect(page.locator(".evolve-checkpoint")).toHaveCount(0);
+    const hint = page.locator(".evolve-stall");
+    await expect(hint).toHaveAttribute("data-reason", "confirm");
+    await expect(hint).toContainText(
+      en ? "arrived as text without a card" : "这个检查点没有可点的卡片",
+    );
+    // The block names no step and prints the step-free constant.
+    const sentence = en ? "Confirm and continue." : "确认，继续。";
+    await expect(hint.locator(".evolve-stall-send code")).toHaveText(sentence);
+    await expect(hint).not.toContainText(en ? "Confirm checkpoint" : "确认检查点");
+
+    // Still nothing is sent by the client for a paused design.
+    await page.waitForTimeout(500);
+    expect(posts(mock)).toHaveLength(1);
+
+    await hint.getByRole("button", { name: en ? "Send this sentence" : "发送这句话" }).click();
+    await expect.poll(() => posts(mock).length).toBe(2);
+    expect(posts(mock)[1]!.body ?? "").toContain(sentence);
+    expect(posts(mock)[1]!.body ?? "").not.toContain("确认检查点");
+  });
+}
+
+test("an auto-pace prose stall is still pushed once and gets no confirm hint", async ({ page }) => {
+  // The hint belongs to designs that wait. With `--no-confirm` the same prose
+  // ending is the unattended stall the client answers itself — exactly once,
+  // and with the sentence that owes a search rather than a confirmation.
+  const mock = await installMockApi(page, {
+    assistantAnswer: PROSE_CHECKPOINT,
+    sessions: [makeSession()],
+  });
+  await page.goto("/");
+  await page.waitForLoadState("networkidle");
+  await page.locator("#composer-textarea").fill("/evolve-design --no-confirm 让压缩比更高");
+  await page.locator("#composer-textarea").press("Enter");
+  await startDesign(page);
+
+  const pushes = () => posts(mock).filter((call) => call.body?.includes("create_evolve_run") === true);
+  await expect.poll(() => pushes().length).toBe(1);
+  await page.waitForTimeout(500);
+  expect(pushes()).toHaveLength(1);
+  expect(pushes()[0]!.body ?? "").not.toContain("确认检查点");
+  await expect(page.locator('.evolve-stall[data-reason="confirm"]')).toHaveCount(0);
+});
+
 test("a checkpoint's change button writes the note in the card and sends it from there", async ({ page }) => {
   const mock = await installMockApi(page, {
     assistantAnswer: checkpointAnswer({ step: 2 }),
