@@ -151,10 +151,12 @@ describe("the settings rows that keep their explanation painted", () => {
     // ModelSettings, which is a dialog's one-line purpose, not a row control's
     // explanation — it is not a Row and stays where it is.) 设置 › 关于 adds
     // two hidden `<Row>` tags: the shared value-row helper used by version,
-    // build time and platform, plus the commit row with its link. The 11 above
-    // stay painted; the rest must not.
-    assert.equal(rows.length, 39, "a Row gained or lost a hint");
+    // build time and platform, plus the commit row with its link. The native Web
+    // matrix adds three hidden hints: the DeepSeek opt-in, its paid row's
+    // inactive state and the DeepSeek fetch cost. The 11 above stay painted;
+    // the rest must not.
+    assert.equal(rows.length, 42, "a Row gained or lost a hint");
     const hidden = rows.filter((row) => !VISIBLE(row.tag));
-    assert.equal(hidden.length, 28, "a hint escaped the mark without joining the allowance");
+    assert.equal(hidden.length, 31, "a hint escaped the mark without joining the allowance");
   });
 });
