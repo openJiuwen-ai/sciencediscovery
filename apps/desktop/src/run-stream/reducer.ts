@@ -15,6 +15,7 @@
 import type { RunStreamEvent, ToolTrace } from "../api/types.js";
 import { TEXT } from "../text.js";
 import {
+  LEAD_AGENT_ID,
   type AssistantResponse,
   type AssistantTurn,
   type AutoAuthorizedNetwork,
@@ -40,7 +41,6 @@ import { applySubagentEvent, type SubagentEvent } from "./subagent.js";
  * `app/panel-refresh.ts`.
  */
 const DEFERRED_EVENT_TYPES: ReadonlySet<string> = new Set([
-  "agent.phase",
   "agent.record",
   "artifact.upserted",
   "artifact_review.completed",
@@ -49,7 +49,6 @@ const DEFERRED_EVENT_TYPES: ReadonlySet<string> = new Set([
   // recomputed from its stream (#1109). The transcript shows tokens through the
   // turn summary, not through this record, and nothing in the fold consumes it.
   "model.usage",
-  "plan.updated",
   "remote_job.proposed",
   "reviewer_checkpoint.updated",
   "session.approval_mode.changed",
@@ -75,6 +74,37 @@ const DEFERRED_EVENT_TYPES: ReadonlySet<string> = new Set([
  *    make the reconnect ask for the same bytes twice.
  */
 const STREAMED_ELSEWHERE: ReadonlySet<string> = new Set(["tool.output"]);
+
+/**
+ * Events that are not evidence the agent made progress.
+ *
+ * A queue snapshot and a Session title refresh can arrive while a run is
+ * otherwise stuck. Letting them reset the client's last-progress clock would
+ * claim progress that did not happen, which is the one thing this view must
+ * never do. Everything else on the run stream — model deltas and turns, tools,
+ * plans, subagents, artifacts, records — is work the server actually reported.
+ */
+const NON_PROGRESS_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "run.cancelled",
+  "run.completed",
+  "run.failed",
+  "run.history.truncated",
+  "run.queued",
+  "session.updated",
+]);
+
+/** Whether a live frame should move the "last progress" clock (#1630).
+ *
+ *  A `run.status` frame counts only when it names a live state. `running` is
+ *  the initial start and the moment a blocked run resumed; `blocked` is the
+ *  wait itself (the notice is not drawn then). Terminal statuses are not
+ *  progress, so a finished run cannot refresh the clock on its way out.
+ */
+export function isLiveProgressEvent(event: RunStreamEvent | null): boolean {
+  if (event === null) return false;
+  if (event.type === "run.status") return event.status === "running" || event.status === "blocked";
+  return !NON_PROGRESS_EVENT_TYPES.has(event.type);
+}
 
 /**
  * Fold one stream event into the live transcript.
@@ -115,7 +145,29 @@ export function reduceRunStream(
       };
 
     case "run.started":
-      return { ...advanced, modelName: event.model.name, runId: event.runId, status: "running" };
+      return {
+        ...advanced,
+        // Absent on records older than #1630; the view treats that as unknown
+        // rather than guessing a budget.
+        idleTimeoutMs: event.idleTimeoutMs,
+        modelName: event.model.name,
+        runId: event.runId,
+        status: "running",
+      };
+
+    case "agent.phase":
+      // The server emits one per model turn. Keeping the newest is what lets a
+      // model-only stretch visibly advance instead of repeating one sentence.
+      return { ...advanced, phaseTurn: event.turn };
+
+    case "plan.updated":
+      // Only the lead Agent's plan describes the run as a whole. A subagent's
+      // plan store publishes on this same stream, and letting it overwrite the
+      // lead snapshot made the live line name someone else's step after the
+      // child had already stopped. An empty lead snapshot clears the stage,
+      // matching apps/web's collectLatestRunPlans.
+      if (event.plan.agentId !== LEAD_AGENT_ID) return advanced;
+      return { ...advanced, plan: event.plan.items.length === 0 ? undefined : event.plan };
 
     case "assistant.response.started":
       return withStartedResponse(advanced, event.responseId, event.turn);

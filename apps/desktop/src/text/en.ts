@@ -864,6 +864,29 @@ export const EN: Text = {
     workingSubagent: (task: string) => `Subagent working: ${task}`,
     elapsed: (ms: number) => `Worked for ${runSpan(ms)}`,
     elapsedNow: (ms: number) => `Elapsed ${runSpan(ms)}`,
+    /** The newest plan step the model marked in progress (`plan.updated`).
+     *  The step text is the model's own wording; only the frame is ours. */
+    workingPlan: (step: string) => `Working on plan step: ${step}`,
+    /** The server's newest model turn (`agent.phase`), the stage a model-only
+     *  stretch can name when no tool, child, or plan step is running (#1630). */
+    turnStage: (turn: number) => `Turn ${turn}`,
+    /** #1630: the live turn has gone quiet, but the server's own idle bound has
+     *  not been reached. Both numbers are real; there is no ETA here. */
+    progressWaiting: (idleMs: number, remainingMs: number, budgetMs: number) =>
+      `No progress for ${runSpan(idleMs)} · server idle limit ${runSpan(budgetMs)} (${runSpan(remainingMs)} left)`,
+    /** The same fact when the record carries no usable bound (`0` or absent):
+     *  say only what was observed, never invent a budget. */
+    progressWaitingNoBudget: (idleMs: number) => `No progress for ${runSpan(idleMs)}`,
+    /** #1630: past the server's own bound. It may have stopped the run, but
+     *  the client must not claim that before the timeout notice arrives. */
+    progressOverdue: (idleMs: number, budgetMs: number) =>
+      `No progress for ${runSpan(idleMs)}, beyond the server's ${runSpan(budgetMs)} idle limit; the server may have stopped this turn (no timeout notice received yet).`,
+    /** Screen-reader announcement for the slow state. Deliberately free of
+     *  the ticking seconds: the visible line updates every second, but the
+     *  live region must announce only the transition into this state. */
+    progressSlowAnnouncement: "The turn has not reported progress for a while; the server may still be working.",
+    /** The same for the transition past the server's bound. */
+    progressOverdueAnnouncement: "The turn has exceeded the server's idle limit; the server may have stopped it (no timeout notice received yet).",
     expand: "▸ Expand",
     collapse: "▼ Collapse",
     running: "Generating",

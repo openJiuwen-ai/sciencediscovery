@@ -128,6 +128,7 @@ export type {
   PermissionGrant,
   PermissionGrantScope,
   PermissionRequest,
+  PlanSnapshot,
   ProviderModelEntry,
   PaidSearchProvider,
   ProviderModelList,
