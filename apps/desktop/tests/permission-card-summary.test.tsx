@@ -191,6 +191,20 @@ test("a direct-host card offers only the two answers that mean what they say (#2
   assert.match(sandboxed, new RegExp(ZH.permission.allowMatching));
 });
 
+test("a specialist-runtime consent keeps all three answers, though it shares the action (#2136)", () => {
+  // `direct_code` is not only the command card: services/api/src/runs/index.ts
+  // raises it for a Codex/claude-code/acp subagent with
+  // resource `specialist-runtime:<id>:<workspace root>`. That grant is keyed on
+  // the subagent, not a command string, so "allow matching" does re-match the
+  // next direct run — removing it would take away a capability that works.
+  const specialist = { ...request(undefined, "Run the specialist"), action: "direct_code" as const, description: { kind: "specialist-runtime", runtime: "codex", workspaceRoot: "/data/specialists/codex-1" } as const };
+  const html = card(specialist);
+  assert.match(html, new RegExp(ZH.permission.allowOnce));
+  assert.match(html, new RegExp(ZH.permission.allowMatching),
+    "this consent covers later direct runs of the same subagent, so the answer stays");
+  assert.match(html, new RegExp(ZH.permission.deny));
+});
+
 test("the Full access description states the direct-host exception in both languages (#2136)", () => {
   assert.match(ZH.composer.permissionFullDesc, /直接执行/u,
     "the Chinese copy says the exception out loud");

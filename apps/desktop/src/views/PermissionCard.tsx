@@ -60,7 +60,16 @@ export function PermissionCard({
   // grant is hashed over the exact command, so "allow similar" can only ever
   // re-match that same string and reads as a promise it cannot keep (#2136).
   // The card offers the two answers that mean what they say.
-  const decisions = request.action === "direct_code"
+  //
+  // Only the command card is meant. The specialist-runtime consent carries the
+  // same action, but its grant is keyed on the subagent and its workspace root,
+  // so there the answer does cover the next direct run and keeps being offered.
+  //
+  // A matching grant written before this change — or through the API — still
+  // satisfies its own request; the card just cannot create another one.
+  const directHostCommand =
+    request.action === "direct_code" && request.description?.kind === "direct-host";
+  const decisions = directHostCommand
     ? DECISIONS.filter((entry) => entry.decision !== "allow_matching")
     : DECISIONS;
   return (
