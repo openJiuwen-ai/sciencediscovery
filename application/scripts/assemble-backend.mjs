@@ -44,6 +44,9 @@ import { matchJwVenvSweep, isDeadVenvScript, JW_VENV_SWEEP_NESTED, codexVendorDi
 import { payloadCompileEnv, pycBudgetVerdict, regionsBelowRatio, PYC_MIN_RATIO } from "./lib/pyc-budget.mjs";
 import { stagedPatchTag, patchVerifyCommand, patchVerifyFailureDetail } from "./lib/patch-consistency.mjs";
 import { parseAssemblePlatform, assembleDialect, finderAnchorLevel, sitePackagesDepth } from "./lib/assemble-platform.mjs";
+import {
+  freezeServicesPackagesMismatch, loadServicesPackagesManifest, packagesForBackend, prunePlanForBackend,
+} from "./lib/freeze-services-packages.mjs";
 
 import { bundleDesktopHyperbot } from "./lib/bundle-hyperbot.mjs";
 
@@ -84,7 +87,20 @@ if (agentBackend !== "jiuwenswarm" && agentBackend !== "hyperbot") {
 }
 const includeSwarm = agentBackend === "jiuwenswarm";
 const includeHyperbot = agentBackend === "hyperbot";
-const sidecars = ["gateway", "memory-graph", "evolve", ...(includeSwarm ? ["adapter"] : [])];
+// [#2209] One manifest drives the sidecars staged into envs-template, the
+// package list handed to the PyInstaller sd-services spec, the PYZ probe and
+// the payload import self-check. Keeping separate hand-written lists is how
+// hyperbot kept demanding adapter metadata after assemble had pruned it.
+const servicesManifestPath = join(repo, "application", "scripts", "freeze", "services-packages.json");
+let servicesManifest;
+try {
+  servicesManifest = loadServicesPackagesManifest(servicesManifestPath);
+} catch (error) {
+  fail(`services package manifest invalid: ${error.message}`);
+}
+const servicesPackages = packagesForBackend(servicesManifest, agentBackend);
+const servicesModules = servicesPackages.map((pkg) => pkg.module);
+const sidecars = servicesPackages.map((pkg) => pkg.service);
 
 /** [PR #1806 review] The frozen onedir launcher is platform-spelled: a
  *  win32 PyInstaller run produces `<name>.exe`, a darwin run the bare
@@ -921,15 +937,29 @@ for (const name of VENV_NAMES) {
     force: true,
     filter: pyFilter(),
   });
-  if (!includeSwarm) {
-    const site = join(out, "envs-template", name, ...dialect.sitePackages(PYTHON_MINOR).split("/"));
-    for (const entry of await readdir(site)) {
-      if (entry === "_editable_impl_sciencediscovery_adapter.pth"
-        || /^sciencediscovery_adapter-.*\.dist-info$/.test(entry)) {
-        await rm(join(site, entry), { recursive: true, force: true });
-      }
-    }
+  const site = join(out, "envs-template", name, ...dialect.sitePackages(PYTHON_MINOR).split("/"));
+  if (!existsSync(site)) {
+    // The prune and the freeze-list guard both live here; skipping them would
+    // defer the failure to PyInstaller with the opaque message this change is
+    // meant to remove.
+    fail(`staged site-packages missing for ${name} (freeze package list cannot be checked): ${relative(out, site)}`);
   }
+  // [#2209] Manifest-driven prune: remove the editable marker and dist
+  // metadata of every manifest package this backend does not ship (hyperbot
+  // excludes sciencediscovery-adapter; jiuwenswarm removes nothing). The
+  // old branch hardcoded the adapter and left sd-services.spec demanding its
+  // metadata, so dist died with PackageNotFoundError: sciencediscovery-adapter.
+  const prune = prunePlanForBackend(servicesManifest, agentBackend, await readdir(site));
+  for (const { entry } of prune) {
+    await rm(join(site, entry), { recursive: true, force: true });
+  }
+  if (prune.length > 0) {
+    say(`pruned ${prune.length} excluded service package entr${prune.length === 1 ? "y" : "ies"} from ${name}: ${prune.map((item) => item.entry).join(", ")}`);
+  }
+  // Fail here, with the package names, instead of inside PyInstaller: the
+  // freeze list and the staged venv must describe the same package set.
+  const mismatch = freezeServicesPackagesMismatch(servicesManifest, agentBackend, await readdir(site));
+  if (mismatch) fail(mismatch.message);
   // _editable_impl_*.pth contains an absolute path into the dev repo; swap the
   // repo prefix for the placeholder the shell resolves at first run. The
   // separator inside the rewritten body follows the TARGET platform's
@@ -989,7 +1019,15 @@ for (const name of VENV_NAMES) {
   say("building frozen sd-services onedir (PyInstaller, ~3 min)");
   try {
     const stagedVenvBin2 = join(stagedVenvDir, dialect.venvBin);
-    const freezeEnv = { ...process.env, CODEBUDDY_SAFE_DELETE_ENABLED: "0", SD_FREEZE_VENV: stagedVenvBin2, SD_PACKAGE_BACKEND: agentBackend };
+    const freezeEnv = {
+      ...process.env,
+      CODEBUDDY_SAFE_DELETE_ENABLED: "0",
+      SD_FREEZE_VENV: stagedVenvBin2,
+      // [#2209] The spec reads the SAME manifest and must freeze exactly the
+      // packages assemble left in the staged venv.
+      SD_FREEZE_SERVICES_MANIFEST: servicesManifestPath,
+      SD_FREEZE_SERVICES_PACKAGES: JSON.stringify(servicesModules),
+    };
     execFileSync(stagedVenvPython, ["-m", "PyInstaller", "--distpath", frozenOut, "--workpath", join(out, "..", "freeze-work"), sdServicesSpec, "--noconfirm"], {
       env: freezeEnv, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024,
     });
@@ -1019,15 +1057,9 @@ for (const name of VENV_NAMES) {
       fail(`frozen exe module probe FAILED: PYZ TOC not found at ${pyzToc}`);
     }
     const tocText = readFileSync(pyzToc, "utf8");
-    // Hyperbot omits the Jiuwen adapter from the frozen sd-services tree
-    // (assemble strips its metadata before freeze; the freeze spec skips it).
-    const frozenFirstParty = [
-      "sciencediscovery_evolve",
-      "sciencediscovery_gateway",
-      "sciencediscovery_memory_graph",
-      ...(includeSwarm ? ["sciencediscovery_adapter"] : []),
-    ];
-    for (const pkg of frozenFirstParty) {
+    // Same resolved list the spec froze (#2209): hyperbot probes three
+    // packages, jiuwenswarm four — never a second hand-written package list.
+    for (const pkg of servicesModules) {
       // Count "…'pkg.sub…'" archive entries; the entry form is
       // ('pkg.module', 'path.pyc', 'PYZ-00.pyz', ...). The bare package
       // root counts as 1, so a healthy sweep is always >= 1; W13's hollow
@@ -1387,6 +1419,11 @@ await cp(join(data, "scientific-envs", "bin", dialect.micromambaName),
 say("verifying payload imports (self-check)");
 const sdVenvPython = join(out, "envs-template", "sd-services", dialect.venvBin, dialect.venvPythonName);
 const sdServiceSrcs = sidecars.map((name) => join(out, "backend", "services", name, "src"));
+// Packages the manifest excludes for this backend must not be importable from
+// the payload venv or PYTHONPATH (hyperbot: adapter has no code or metadata).
+const excludedServiceModules = servicesManifest.packages
+  .filter((pkg) => !servicesModules.includes(pkg.module))
+  .map((pkg) => pkg.module);
 // PYTHONPATH list separator is a platform dialect too (Windows ";", POSIX ":").
 const pythonPathSep = dialect.family === "darwin" ? ":" : ";";
 const smokeRuns = [
@@ -1408,9 +1445,12 @@ const smokeRuns = [
     // the payload's venv deps + shipped service sources.
     label: "sd-services venv",
     python: sdVenvPython,
-    code: "import " + sidecars.map((name) => "sciencediscovery_" + name.replace("-", "_")).join(", ")
-      + (includeSwarm ? "" : "; import importlib.util; assert importlib.util.find_spec('jiuwenswarm') is None; "
-        + "assert importlib.util.find_spec('sciencediscovery_adapter') is None"),
+    code: "import " + servicesModules.join(", ")
+      + (includeSwarm ? "" : "; import importlib.util; assert importlib.util.find_spec('jiuwenswarm') is None")
+      + (excludedServiceModules.length > 0
+        ? "; import importlib.util; " + excludedServiceModules
+          .map((module) => `assert importlib.util.find_spec(${JSON.stringify(module)}) is None`).join("; ")
+        : ""),
     extraEnv: { PYTHONPATH: sdServiceSrcs.join(pythonPathSep) },
   },
 ];
