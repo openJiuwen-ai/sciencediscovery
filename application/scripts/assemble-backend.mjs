@@ -989,7 +989,7 @@ for (const name of VENV_NAMES) {
   say("building frozen sd-services onedir (PyInstaller, ~3 min)");
   try {
     const stagedVenvBin2 = join(stagedVenvDir, dialect.venvBin);
-    const freezeEnv = { ...process.env, CODEBUDDY_SAFE_DELETE_ENABLED: "0", SD_FREEZE_VENV: stagedVenvBin2 };
+    const freezeEnv = { ...process.env, CODEBUDDY_SAFE_DELETE_ENABLED: "0", SD_FREEZE_VENV: stagedVenvBin2, SD_PACKAGE_BACKEND: agentBackend };
     execFileSync(stagedVenvPython, ["-m", "PyInstaller", "--distpath", frozenOut, "--workpath", join(out, "..", "freeze-work"), sdServicesSpec, "--noconfirm"], {
       env: freezeEnv, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024,
     });
@@ -1019,12 +1019,20 @@ for (const name of VENV_NAMES) {
       fail(`frozen exe module probe FAILED: PYZ TOC not found at ${pyzToc}`);
     }
     const tocText = readFileSync(pyzToc, "utf8");
-    for (const pkg of ["sciencediscovery_evolve", "sciencediscovery_gateway", "sciencediscovery_adapter", "sciencediscovery_memory_graph"]) {
+    // Hyperbot omits the Jiuwen adapter from the frozen sd-services tree
+    // (assemble strips its metadata before freeze; the freeze spec skips it).
+    const frozenFirstParty = [
+      "sciencediscovery_evolve",
+      "sciencediscovery_gateway",
+      "sciencediscovery_memory_graph",
+      ...(includeSwarm ? ["sciencediscovery_adapter"] : []),
+    ];
+    for (const pkg of frozenFirstParty) {
       // Count "…'pkg.sub…'" archive entries; the entry form is
       // ('pkg.module', 'path.pyc', 'PYZ-00.pyz', ...). The bare package
       // root counts as 1, so a healthy sweep is always >= 1; W13's hollow
       // builds scored exactly 0 for adapter/memory_graph.
-      const re = new RegExp(`'${pkg}(?:\\.[A-Za-z0-9_]+)?'`, "g");
+      const re = new RegExp(`'${pkg}(?:\.[A-Za-z0-9_]+)?'`, "g");
       const hits = tocText.match(re)?.length ?? 0;
       if (hits < 2) {
         fail(`frozen exe module probe FAILED: ${pkg} has ${hits} module(s) in the PYZ (hollow exe — W13 regression). Refusing to ship.`);

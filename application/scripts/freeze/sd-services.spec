@@ -80,9 +80,21 @@ hiddenimports = []
 # package resolution works regardless of the venv's editable state, and
 # FAIL LOUDLY when a package yields no modules — a silent zero is never
 # a valid answer for a package we own.
+# Hyperbot packages intentionally omit the Jiuwen adapter sidecar (assemble
+# strips its editable .pth + dist-info before freeze). Keep adapter in the
+# freeze only for jiuwenswarm builds so copy_metadata does not look for a
+# package the staged venv no longer carries.
+_package_backend = os.environ.get("SD_PACKAGE_BACKEND", "hyperbot")
+_include_adapter = _package_backend == "jiuwenswarm"
+_first_party_service_names = ("evolve", "gateway", "memory-graph") + (("adapter",) if _include_adapter else ())
+_first_party_pkgs = (
+    "sciencediscovery_evolve",
+    "sciencediscovery_gateway",
+    "sciencediscovery_memory_graph",
+) + (("sciencediscovery_adapter",) if _include_adapter else ())
 _first_party_srcs = [
     os.path.join(sd_repo_root, "services", name, "src")
-    for name in ("evolve", "gateway", "adapter", "memory-graph")
+    for name in _first_party_service_names
 ]
 for _p in _first_party_srcs:
     if not os.path.isdir(_p):
@@ -91,12 +103,7 @@ for _p in _first_party_srcs:
 # set in order (insert(0, *paths) is a TypeError — caught by the first full
 # assemble run).
 sys.path[:0] = _first_party_srcs
-for pkg in (
-    "sciencediscovery_evolve",
-    "sciencediscovery_gateway",
-    "sciencediscovery_adapter",
-    "sciencediscovery_memory_graph",
-):
+for pkg in _first_party_pkgs:
     mods = collect_submodules(pkg)
     if not mods:
         # W13: an empty sweep means the resolver found no package — with
@@ -183,10 +190,7 @@ entry_script = os.path.join(SPEC_DIR, "sd_exec_entry.py")
 
 a = Analysis(
     [entry_script],
-    pathex=[os.path.join(sd_repo_root, "services", "evolve", "src"),
-            os.path.join(sd_repo_root, "services", "gateway", "src"),
-            os.path.join(sd_repo_root, "services", "adapter", "src"),
-            os.path.join(sd_repo_root, "services", "memory-graph", "src")],
+    pathex=_first_party_srcs,
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
