@@ -1,0 +1,219 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
+import assert from "node:assert/strict";
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve, sep } from "node:path";
+import type { TestContext } from "node:test";
+import { DatabaseSync } from "node:sqlite";
+
+import { SessionStore } from "./store.js";
+import { externalWorkspaceRejection } from "./store/external-workspace.js";
+
+async function fixture(context: TestContext): Promise<{ dataDir: string; store: SessionStore }> {
+  const dataDir = await mkdtemp(join(tmpdir(), "store-external-"));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  context.after(async () => {
+    await store.whenDeletionsSettle();
+    store.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  return { dataDir, store };
+}
+
+async function externalFolder(context: TestContext, prefix = "store-external-root-"): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), prefix));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  return root;
+}
+
+/** Every file's path and bytes, hidden files included. */
+async function tree(root: string): Promise<Map<string, string>> {
+  const result = new Map<string, string>();
+  const walk = async (directory: string, prefix: string): Promise<void> => {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const absolute = join(directory, entry.name);
+      if (entry.isDirectory()) await walk(absolute, relative);
+      else if (entry.isFile()) result.set(relative, (await readFile(absolute)).toString("base64"));
+    }
+  };
+  await walk(root, "");
+  return result;
+}
+
+test("external workspace validation rejects roots, system folders, home and the data dir", async (context) => {
+  const { dataDir, store } = await fixture(context);
+  const outside = await externalFolder(context);
+  const create = (root: string) => store.createProject("External", {}, undefined, undefined, undefined, root);
+
+  // A real, writable folder outside the data dir is accepted and stored as the
+  // resolved path, not the string a caller happened to send.
+  const accepted = await create(outside);
+  assert.equal(accepted.workspaceKind, "external");
+  assert.equal(accepted.externalRoot, await realpath(outside));
+  assert.deepEqual(accepted.runnerIds, ["local"], "an external root can only run on this machine");
+
+  await assert.rejects(create("/"), /filesystem root|cannot use/i);
+  for (const sensitive of ["/etc", "/proc", "/sys"]) {
+    await assert.rejects(create(sensitive), /cannot use/i, sensitive);
+  }
+  await assert.rejects(create(homedir()), /home directory/i);
+  await assert.rejects(create(dataDir), /application data directory/i);
+  const inside = join(dataDir, "inside");
+  await mkdir(inside);
+  await assert.rejects(create(inside), /application data directory/i);
+
+  // `/private` does not have to exist on this host to be refused as a
+  // workspace: the rule is about the path, not about the machine.
+  assert.match(externalWorkspaceRejection("/private/var/data", dataDir) ?? "", /\/private/);
+
+  // A symlink is judged by where it really points, not by its own name.
+  const link = join(outside, "etc-link");
+  await symlink("/etc", link);
+  await assert.rejects(create(link), /cannot use/i);
+
+  const file = join(outside, "not-a-folder");
+  await writeFile(file, "x");
+  await assert.rejects(create(file), /is a file, not a folder/i);
+  await assert.rejects(create(join(outside, "absent")), /does not exist/i);
+
+  // A read-only folder is refused too. Root ignores the permission bits, so
+  // this half only runs where the test process is an ordinary user (CI).
+  if (typeof process.getuid === "function" && process.getuid() !== 0) {
+    const readOnly = await externalFolder(context, "store-external-readonly-");
+    await chmod(readOnly, 0o500);
+    await assert.rejects(create(readOnly), /not writable/i);
+  }
+});
+
+test("an external Project's Session workspace is the folder; subagent work stays in the data dir", async (context) => {
+  const { dataDir, store } = await fixture(context);
+  const outside = await externalFolder(context);
+  const project = await store.createProject("External", {}, undefined, undefined, undefined, outside);
+  const session = await store.createSession(project.id, "One", {}, {}, { allowUnconfiguredModel: true });
+
+  assert.equal(store.workspacePath(session.id), project.externalRoot);
+  assert.equal(store.externalRootForSession(session.id), project.externalRoot);
+
+  const child = store.agentWorkspacePath(session.id, "child");
+  assert.ok(child.startsWith(`${dataDir}${sep}`), `subagent workspace must stay in the data dir: ${child}`);
+  assert.ok(!child.startsWith(`${resolve(outside)}${sep}`), "subagent workspace must not be created beside the user's folder");
+  await store.createAgentWorkspace(session.id, "child");
+  assert.ok((await stat(child)).isDirectory());
+  assert.deepEqual(await readdir(outside), [], "creating a Session does not write into the user's folder");
+});
+
+test("deleting a Session and its Project leaves every external file untouched", async (context) => {
+  const { dataDir, store } = await fixture(context);
+  const outside = await externalFolder(context);
+  await mkdir(join(outside, "nested"));
+  await writeFile(join(outside, "keep.txt"), "user data");
+  await writeFile(join(outside, ".hidden"), "hidden user data");
+  await writeFile(join(outside, "nested", "dataset.csv"), "a,b\n1,2\n");
+  const before = await tree(outside);
+
+  const project = await store.createProject("External", {}, undefined, undefined, undefined, outside);
+  const session = await store.createSession(project.id, "One", {}, {}, { allowUnconfiguredModel: true });
+
+  await store.deleteSession(session.id, session.id);
+  await store.whenDeletionsSettle();
+  assert.deepEqual(await tree(outside), before, "deleting a Session must not change the external folder");
+
+  await store.deleteProject(project.id, project.id);
+  await store.whenDeletionsSettle();
+  assert.deepEqual(await tree(outside), before, "deleting a Project must not change the external folder");
+  assert.equal(store.getProject(project.id), undefined);
+  await assert.rejects(stat(resolve(dataDir, "projects", project.id)), { code: "ENOENT" });
+});
+
+test("a renamed external folder is reported and can be re-pointed", async (context) => {
+  const { store } = await fixture(context);
+  const outside = await externalFolder(context);
+  const project = await store.createProject("External", {}, undefined, undefined, undefined, outside);
+  const session = await store.createSession(project.id, "One", {}, {}, { allowUnconfiguredModel: true });
+
+  const moved = `${outside}-moved`;
+  context.after(() => rm(moved, { recursive: true, force: true }));
+  await rename(outside, moved);
+
+  const status = await store.projectWorkspaceStatus(project.id);
+  assert.equal(status.exists, false);
+  assert.match(status.reason ?? "", /no longer exists|no longer resolves/i);
+  await assert.rejects(
+    store.createSession(project.id, "Two", {}, {}, { allowUnconfiguredModel: true }),
+    /no longer exists.*Choose the folder again/i,
+  );
+  // The existing Session still names the configured folder; running is refused
+  // by the API-side readiness check rather than creating a blank workspace.
+  await assert.rejects(store.assertExternalWorkspaceReady(project), /Choose the folder again/i);
+
+  const replacement = await externalFolder(context, "store-external-replacement-");
+  const updated = await store.updateProjectExternalRoot(project.id, replacement);
+  assert.equal(updated.externalRoot, replacement);
+  const reopened = await store.createSession(project.id, "Three", {}, {}, { allowUnconfiguredModel: true });
+  assert.equal(store.workspacePath(reopened.id), replacement);
+  assert.equal((await store.projectWorkspaceStatus(project.id)).writable, true);
+  assert.ok(store.workspacePath(session.id), "the existing Session follows the Project's new folder");
+});
+
+test("a managed Project keeps its data-directory workspace and cannot be re-pointed implicitly", async (context) => {
+  const { dataDir, store } = await fixture(context);
+  const outside = await externalFolder(context);
+  const project = await store.createProject("Managed");
+  const session = await store.createSession(project.id, "One", {}, {}, { allowUnconfiguredModel: true });
+  assert.equal(project.workspaceKind, "managed");
+  assert.equal(store.workspacePath(session.id), resolve(dataDir, "projects", project.id, "sessions", session.id, "workspace"));
+  await assert.rejects(store.updateProjectExternalRoot(project.id, outside), /Only an external Project/i);
+  assert.equal(store.workspacePath(session.id), resolve(dataDir, "projects", project.id, "sessions", session.id, "workspace"));
+});
+
+test("a catalog written before external workspaces upgrades every old Project to managed", async (context) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "store-external-migration-"));
+  context.after(() => rm(dataDir, { recursive: true, force: true }));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const project = await store.createProject("Legacy");
+  const session = await store.createSession(project.id, "One", {}, {}, { allowUnconfiguredModel: true });
+  const managedWorkspace = store.workspacePath(session.id);
+  store.close();
+
+  // Rewrite the persisted record the way the older build wrote it: no
+  // workspaceKind at all, and no externalRoot.
+  const db = new DatabaseSync(resolve(dataDir, "catalog.sqlite"));
+  try {
+    const row = db.prepare("SELECT json FROM catalog_state WHERE id = 1").get() as { json: string };
+    const catalog = JSON.parse(row.json) as { projects: Array<Record<string, unknown>> };
+    for (const entry of catalog.projects) {
+      delete entry.workspaceKind;
+      delete entry.externalRoot;
+    }
+    db.prepare("UPDATE catalog_state SET json = ? WHERE id = 1").run(JSON.stringify(catalog));
+  } finally {
+    db.close();
+  }
+
+  const reopened = new SessionStore(dataDir);
+  await reopened.load();
+  context.after(() => reopened.close());
+  const upgraded = reopened.getProject(project.id)!;
+  assert.equal(upgraded.workspaceKind, "managed");
+  assert.equal(upgraded.externalRoot, undefined);
+  assert.equal(reopened.workspacePath(session.id), managedWorkspace, "old data keeps the workspace it had");
+  assert.notEqual(upgraded.workspaceKind, "external", "an old record is never guessed to be external");
+});

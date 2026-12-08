@@ -164,6 +164,30 @@ export interface ExecutorConfig extends SandboxRuntimeConfig {
   closeSeccompFilter?: (handle: FileHandle) => Promise<void>;
 }
 
+/**
+ * Roots this execution may use beyond the Runner's own projects tree. An
+ * external Project root is supplied by the authenticated control API after it
+ * validated the folder (realpath, not a sensitive root, outside its data dir);
+ * it is an authorization grant for this one execution, not a Runner setting.
+ */
+export function authorizedWorkspaceRoots(
+  config: Pick<ExecutorConfig, "extraWorkspaceRoots">,
+  request: { workspaceExternalRoot?: string },
+): string[] {
+  const roots = config.extraWorkspaceRoots ?? [];
+  return request.workspaceExternalRoot ? [...roots, request.workspaceExternalRoot] : roots;
+}
+
+/**
+ * The quota that applies to this execution. An external root is the user's
+ * existing repository or dataset, so the product's workspace quota does not
+ * describe it and must not refuse the run; the directory is still counted in
+ * its own file listing and provenance.
+ */
+export function effectiveWorkspaceQuota(maxWorkspaceBytes: number, request: { workspaceExternalRoot?: string }): number {
+  return request.workspaceExternalRoot ? 0 : maxWorkspaceBytes;
+}
+
 export function executorSandboxKind(config: SandboxRuntimeConfig): SandboxKind {
   // Programmatic callers that predate multi-platform support keep the Linux
   // contract. The process entrypoint always resolves and sets the provider.
@@ -1671,12 +1695,12 @@ export async function executePython(
     throw new Error("M1 runner accepts exactly one read-write workspace mount");
   }
 
-  const maxWorkspaceBytes = resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes");
+  const maxWorkspaceBytes = effectiveWorkspaceQuota(resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes"), request);
   const maxOutputBytes = resolveQuotaBytes(request.maxOutputBytes, config.maxOutputBytes, "maxOutputBytes");
-  const workspaceRoot = await validatedWorkspace(config.dataDir, request.workspaceRoot, config.extraWorkspaceRoots);
+  const workspaceRoot = await validatedWorkspace(config.dataDir, request.workspaceRoot, authorizedWorkspaceRoots(config, request));
   await assertWorkspaceWithinQuota(workspaceRoot, maxWorkspaceBytes);
   const readOnlyWorkspaceRoot = request.readOnlyWorkspaceRoot
-    ? await validatedWorkspace(config.dataDir, request.readOnlyWorkspaceRoot, config.extraWorkspaceRoots)
+    ? await validatedWorkspace(config.dataDir, request.readOnlyWorkspaceRoot, authorizedWorkspaceRoots(config, request))
     : undefined;
   const skillRoots = await resolveSandboxSkillRoots(config.dataDir, workspaceRoot, request.skillPackagesRoot);
   const before = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
@@ -1862,12 +1886,12 @@ export async function executeShell(
       : executeHostShell(config, request, signal, envProfile, gateways, runtime, onOutput));
   }
 
-  const maxWorkspaceBytes = resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes");
+  const maxWorkspaceBytes = effectiveWorkspaceQuota(resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes"), request);
   const maxOutputBytes = resolveQuotaBytes(request.maxOutputBytes, config.maxOutputBytes, "maxOutputBytes");
-  const workspaceRoot = await validatedWorkspace(config.dataDir, request.workspaceRoot, config.extraWorkspaceRoots);
+  const workspaceRoot = await validatedWorkspace(config.dataDir, request.workspaceRoot, authorizedWorkspaceRoots(config, request));
   await assertWorkspaceWithinQuota(workspaceRoot, maxWorkspaceBytes);
   const readOnlyWorkspaceRoot = request.readOnlyWorkspaceRoot
-    ? await validatedWorkspace(config.dataDir, request.readOnlyWorkspaceRoot, config.extraWorkspaceRoots)
+    ? await validatedWorkspace(config.dataDir, request.readOnlyWorkspaceRoot, authorizedWorkspaceRoots(config, request))
     : undefined;
   const skillRoots = await resolveSandboxSkillRoots(config.dataDir, workspaceRoot, request.skillPackagesRoot);
   const before = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
@@ -2187,9 +2211,9 @@ async function runDirectShell(
   onOutput: ((stream: "stdout" | "stderr", chunk: Buffer) => void) | undefined,
   source: DirectShellSource,
 ): Promise<ShellExecutionResult> {
-  const maxWorkspaceBytes = resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes");
+  const maxWorkspaceBytes = effectiveWorkspaceQuota(resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes"), request);
   const maxOutputBytes = resolveQuotaBytes(request.maxOutputBytes, config.maxOutputBytes, "maxOutputBytes");
-  const workspaceRoot = await validatedWorkspace(config.dataDir, request.workspaceRoot, config.extraWorkspaceRoots);
+  const workspaceRoot = await validatedWorkspace(config.dataDir, request.workspaceRoot, authorizedWorkspaceRoots(config, request));
   await assertWorkspaceWithinQuota(workspaceRoot, maxWorkspaceBytes);
   const before = await workspaceSnapshot(workspaceRoot);
   const startedAt = new Date().toISOString();

@@ -15,7 +15,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { AddressInfo } from "node:net";
@@ -109,6 +109,51 @@ test("none-provider run_shell runs the host /bin/bash with the managed environme
   assert.equal(result.environmentRevisionId, "rev-managed");
   assert.equal(result.sandbox, "none");
   assert.equal(result.kernelMode, "ephemeral");
+});
+
+test("an authorized external Project root runs above the data-dir workspace quota", async (context) => {
+  const { dataDir } = await workspace(context);
+  const external = await mkdtemp(resolve(tmpdir(), "sd-external-workspace-"));
+  context.after(() => rm(external, { force: true, recursive: true }));
+  // The folder already holds more than the configured workspace quota, as a
+  // real repository or dataset does. An external root is the user's directory,
+  // not an allocated workspace, so the quota must not refuse the run.
+  await writeFile(resolve(external, "existing.bin"), Buffer.alloc(4096));
+  const request = {
+    agentId: "main",
+    code: "printf 'EXT_OK' > analyst-output.txt",
+    executionId: "shell-external-workspace",
+    permissionEpoch: epoch(),
+    workspaceExternalRoot: external,
+    workspaceRoot: external,
+  };
+  const result = await executeShell(
+    { ...noneConfig(dataDir), maxWorkspaceBytes: 1024 },
+    request,
+    undefined, undefined, gatewaysFor(context, dataDir),
+  );
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.ok(result.createdFiles.includes("analyst-output.txt"), result.createdFiles.join(","));
+  assert.equal(await readFile(resolve(external, "analyst-output.txt"), "utf8"), "EXT_OK");
+
+  // The same folder without the control plane's authorization is still refused:
+  // the grant is per request, not a Runner-wide setting.
+  await assert.rejects(
+    executeShell({ ...noneConfig(dataDir), maxWorkspaceBytes: 1024 },
+      { ...request, workspaceExternalRoot: undefined, executionId: "shell-external-unapproved" },
+      undefined, undefined, gatewaysFor(context, dataDir)),
+    /workspace must be inside/i,
+  );
+
+  // Managed workspaces keep the quota: the exemption is not a global relaxation.
+  const managed = resolve(dataDir, "projects", "project", "sessions", "session", "workspace");
+  await writeFile(resolve(managed, "existing.bin"), Buffer.alloc(4096));
+  await assert.rejects(
+    executeShell({ ...noneConfig(dataDir), maxWorkspaceBytes: 1024 },
+      { ...request, executionId: "shell-managed-quota", workspaceExternalRoot: undefined, workspaceRoot: managed },
+      undefined, undefined, gatewaysFor(context, dataDir)),
+    /quota/i,
+  );
 });
 
 test("none-provider run_shell needs no managed environment at all", async (context) => {

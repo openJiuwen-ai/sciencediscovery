@@ -264,6 +264,7 @@ import {
 } from "@sciencediscovery/idea-tree";
 
 import { SessionStoreHttpError, SessionEvidenceLockedError } from "../store.js";
+import { ExternalWorkspaceError } from "../store/external-workspace.js";
 import { providerBadgeLabel, type ExecutionBadge, type ExecutionCapability } from "@sciencediscovery/execution-router";
 import { validateLiveProvider } from "../store/providers.js";
 import { ModelSecretKeyError, modelSecretKey, normalizeApiToken, warmModelSecretKey } from "../store/secrets.js";
@@ -3790,7 +3791,15 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
       if (request.method === "POST" && url.pathname === "/api/projects") {
         const body = await readJson<CreateProjectRequest>(request);
-        const project = await store.createProject(body.name ?? "", body.settingsOverrides, body.remoteRunnerHostIds, body.runnerIds, body.description);
+        const externalRoot = typeof body.externalRoot === "string" ? body.externalRoot.trim() : undefined;
+        if (body.workspaceKind === "external" && !externalRoot) {
+          throw new SessionStoreHttpError("An external workspace Project needs a folder", 400);
+        }
+        if (body.workspaceKind !== "external" && externalRoot) {
+          throw new SessionStoreHttpError("A managed Project does not take an external folder", 400);
+        }
+        const project = await store.createProject(body.name ?? "", body.settingsOverrides, body.remoteRunnerHostIds, body.runnerIds, body.description,
+          body.workspaceKind === "external" ? externalRoot : undefined);
         try {
           const firstSession = await store.createSession(
             project.id,
@@ -3804,6 +3813,17 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           await store.deleteProject(project.id, project.id);
           throw error;
         }
+        return;
+      }
+
+      const projectWorkspaceMatch = url.pathname.match(/^\/api\/projects\/([^/]+)\/workspace$/);
+      if (projectWorkspaceMatch && request.method === "GET") {
+        sendJson(response, 200, await store.projectWorkspaceStatus(projectWorkspaceMatch[1]!));
+        return;
+      }
+      if (projectWorkspaceMatch && request.method === "PUT") {
+        const body = await readJson<{ externalRoot?: unknown }>(request);
+        sendJson(response, 200, await store.updateProjectExternalRoot(projectWorkspaceMatch[1]!, body.externalRoot));
         return;
       }
 
@@ -5720,6 +5740,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       // generic 500 an unclassified fault gets (#1540).
       const packageRefusal = researchPackageRefusal(error, requestPath);
       if (error instanceof ApiStatusError) sendError(response, error.statusCode, message, error.code, error.details);
+      else if (error instanceof ExternalWorkspaceError) sendError(response, error.statusCode, message, error.code);
       else if (error instanceof StartupUnavailableError) {
         // The reason is logged for an operator; the caller gets the state, not
         // an initialization error (a validation message here used to answer 400).

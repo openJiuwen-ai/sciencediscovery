@@ -146,7 +146,7 @@ interface Props {
   models: ModelProfile[];
   onApprovalMode: (mode: ApprovalMode) => void;
   /** 新建项目 from the landing strip: a Project needs nothing but a name. */
-  onCreateProject: (name: string) => void;
+  onCreateProject: (name: string, externalRoot?: string) => void;
   /** Starts a new experiment. It is a row in 会话设置 rather than a control of
    *  its own: the header no longer carries a second entry point. Existing
    *  searches keep their cards in the transcript. The composer's draft rides
