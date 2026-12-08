@@ -61,19 +61,37 @@ export function outputSessionId(output: SessionArtifactOutput): string {
  *
  * A version is the same row whichever read named it. Keeping the first copy
  * makes the merge idempotent, and ordering by the version's own stamp and
- * ordinal matches what `artifact-outputs` returns.
+ * ordinal matches what `artifact-outputs` returns. `retained` carries rows for
+ * Artifacts the directory could not re-read; see `retainedArtifactOutputs`.
  */
 export function mergeArtifactOutputs(
   attributed: readonly SessionArtifactOutput[],
   directory: readonly SessionArtifactOutput[],
+  retained: readonly SessionArtifactOutput[] = [],
 ): SessionArtifactOutput[] {
   const byVersion = new Map<string, SessionArtifactOutput>();
-  for (const output of [...attributed, ...directory]) {
+  for (const output of [...attributed, ...directory, ...retained]) {
     if (!byVersion.has(output.version.id)) byVersion.set(output.version.id, output);
   }
   return [...byVersion.values()].sort((left, right) =>
     left.version.createdAt.localeCompare(right.version.createdAt)
     || left.version.version - right.version.version);
+}
+
+/**
+ * The cached rows for the Artifacts whose directory read failed this time.
+ *
+ * A directory read can be fulfilled and still be partial: one Artifact's
+ * versions request failing says nothing about whether that Artifact is gone.
+ * Passing its cached rows into the merge keeps an upload listed across a
+ * transient failure instead of making 产物 drop a row it already showed.
+ */
+export function retainedArtifactOutputs(
+  cached: readonly SessionArtifactOutput[],
+  failedArtifactIds: readonly string[],
+): SessionArtifactOutput[] {
+  const failed = new Set(failedArtifactIds);
+  return cached.filter((output) => failed.has(output.artifact.id));
 }
 
 /**

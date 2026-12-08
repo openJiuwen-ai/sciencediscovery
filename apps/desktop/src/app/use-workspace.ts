@@ -16,7 +16,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DesktopConfigurationRequest } from "../api/configuration.js";
 
 import { artifactName } from "./artifact-labels.js";
-import { mergeArtifactOutputs } from "./artifact-groups.js";
+import { mergeArtifactOutputs, retainedArtifactOutputs } from "./artifact-groups.js";
 import {
   MAX_ATTACHMENTS,
   failUpload,
@@ -969,12 +969,17 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       ])
         .then(([attributed, directory]) => {
           // The directory is only an extra way into 产物. A failed read there
-          // must not throw away the turn-attributed outputs that did arrive.
+          // must not throw away the turn-attributed outputs that did arrive,
+          // and a partial directory read keeps the rows it failed to re-read.
           if (attributed.status === "rejected" && directory.status === "rejected") return;
           const cached = artifactsBySession.current[target] ?? [];
+          const directoryRead = directory.status === "fulfilled" ? directory.value : undefined;
           artifactsBySession.current[target] = mergeArtifactOutputs(
             attributed.status === "fulfilled" ? attributed.value : cached,
-            directory.status === "fulfilled" ? directory.value : cached,
+            directoryRead?.outputs ?? cached,
+            directoryRead === undefined
+              ? []
+              : retainedArtifactOutputs(cached, directoryRead.failedArtifactIds),
           );
           publishArtifacts();
         })
@@ -1294,9 +1299,16 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       if (sessionRef.current !== target) return;
       if (listed.status === "fulfilled" || directory.status === "fulfilled") {
         const cached = artifactsBySession.current[target] ?? [];
+        const directoryRead = directory.status === "fulfilled" ? directory.value : undefined;
+        // A directory read that succeeded for the Session but failed for one
+        // Artifact must keep that Artifact's cached rows: otherwise one failed
+        // versions request removes an upload from 产物 until a later refresh.
         artifactsBySession.current[target] = mergeArtifactOutputs(
           listed.status === "fulfilled" ? listed.value : cached,
-          directory.status === "fulfilled" ? directory.value : cached,
+          directoryRead?.outputs ?? cached,
+          directoryRead === undefined
+            ? []
+            : retainedArtifactOutputs(cached, directoryRead.failedArtifactIds),
         );
         publishArtifacts();
       }

@@ -1,10 +1,11 @@
 /**
  * E2E-META
- * Purpose: An uploaded file, registered as a user_upload Artifact without a turn, appears in 产物 and opens from its citation chip.
+ * Purpose: An uploaded file, registered as a user_upload Artifact without a turn, appears in 产物 and opens from its citation chip; the same holds for a file uploaded through the composer.
  * Steps:
  *   1. Open a Session whose uploaded file is in /artifacts but not in artifact-outputs.
  *   2. Open 产物 and assert the uploaded file row is listed.
  *   3. Open the report that cites it, press the artifact citation, and assert ArtifactDialog shows the upload with its two versions.
+ *   4. Upload a file through the composer, select 产物 again, assert the new row, and open it.
  * Environment: Isolated Desktop Vite app with deterministic local API mocks.
  * Type: mocked
  * LLM: none; model behavior is deterministic fixture data.
@@ -196,5 +197,81 @@ for (const locale of ["zh-CN", "en"]) {
       && call.path === `/api/sessions/${SESSION}/artifact-outputs`)).toBe(true);
     expect(mock.calls.some((call) => call.method === "GET"
       && call.path === `/api/sessions/${SESSION}/artifacts`)).toBe(true);
+  });
+}
+
+/**
+ * The journey the Issue actually reports: a file uploaded through the composer
+ * is registered as a `user_upload` Artifact with no turn, and the post-upload
+ * refresh has to bring it into 产物. The fixture registers it on the upload
+ * route (`uploadsRegisterArtifacts`), so nothing is seeded: the row can only
+ * come from the refresh that follows the upload.
+ */
+for (const locale of ["zh-CN", "en"]) {
+  const en = locale === "en";
+  test(`an uploaded file reaches 产物 after the upload refresh and opens (${locale})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 950 });
+    await page.addInitScript(
+      ([tokenKey, token, localeKey, language]) => {
+        localStorage.setItem(tokenKey, token);
+        localStorage.setItem(localeKey, language);
+      },
+      [TOKEN_STORAGE_KEY, TOKEN, "sciencediscovery-desktop:locale", locale] as const,
+    );
+
+    const mock = await installMockApi(page, {
+      artifactContents: { "report-v1": REPORT_BODY },
+      // Only the run-written report exists before the upload. The uploaded
+      // Artifact is created by the upload route, not seeded.
+      artifactsBySession: { [SESSION]: [REPORT_OUTPUT] },
+      artifactVersions: { [`${SESSION}|${REPORT_ID}`]: [REPORT_OUTPUT.version] },
+      sessionArtifacts: { [SESSION]: [REPORT_OUTPUT.artifact] },
+      sessions: [makeSession()],
+      uploadsRegisterArtifacts: true,
+    });
+
+    await page.goto("/");
+    await page.getByRole("button", { name: en ? "Workspace panel" : "工作区面板" }).click();
+    const panel = page.locator(".workspace-panel");
+    await panel.getByRole("tab", { name: en ? "Artifacts" : "产物" }).click();
+    await expect(panel.getByRole("button", { name: "report.md" })).toBeVisible();
+    await expect(panel.getByRole("button", { name: "measurements.csv" })).toHaveCount(0);
+    await capture(page, `03-artifacts-before-upload-${locale}.png`);
+
+    // The real gesture: the composer's attach button opens the picker and the
+    // chosen file goes through POST /workspace/upload.
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: en ? "Upload file" : "上传文件" }).click();
+    await (await chooser).setFiles({
+      buffer: Buffer.from("signal,value\n0.42,1\n"),
+      mimeType: "text/csv",
+      name: "measurements.csv",
+    });
+
+    // A landed upload reveals 工作区, which is the tab that certainly holds the
+    // file. 产物 is what this Issue is about, so select it explicitly rather
+    // than letting the same-named row in the tree stand in for the artifact.
+    await expect(panel.getByRole("button", { name: "measurements.csv" }),
+      "the revealed 工作区 lists the uploaded file").toBeVisible();
+    await capture(page, `04-files-after-upload-${locale}.png`);
+    await panel.getByRole("tab", { name: en ? "Artifacts" : "产物" }).click();
+    await expect(panel.locator(".panel-list-title")).toHaveText(en ? "All artifacts" : "所有产物");
+
+    const uploadRow = panel.getByRole("button", { name: "measurements.csv" });
+    await expect(uploadRow, "the upload is listed in 产物 after the upload refresh").toBeVisible();
+    const uploadAt = mock.calls.findIndex((call) => call.method === "POST"
+      && call.path === `/api/sessions/${SESSION}/workspace/upload`);
+    const artifactsAfterUpload = mock.calls.findIndex((call, index) => index > uploadAt
+      && call.method === "GET" && call.path === `/api/sessions/${SESSION}/artifacts`);
+    expect(uploadAt, "the upload request happened").toBeGreaterThanOrEqual(0);
+    expect(artifactsAfterUpload, "the post-upload refresh read the artifact directory")
+      .toBeGreaterThan(uploadAt);
+    await capture(page, `04-artifacts-after-upload-${locale}.png`);
+
+    // A row opens the document it shows; the upload is no exception.
+    await uploadRow.click();
+    await expect(panel.locator(".doc-tab-name")).toHaveText("measurements.csv");
+    await expect(panel.locator(".doc-tab")).toBeVisible();
+    await capture(page, `05-upload-opened-${locale}.png`);
   });
 }
