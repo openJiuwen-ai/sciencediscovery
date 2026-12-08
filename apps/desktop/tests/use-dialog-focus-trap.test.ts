@@ -25,6 +25,13 @@ test("the focus trap is one hook, and the dialogs that had their own now use it"
     "views/SystemSettingsDialog.tsx",
     "views/settings/McpModal.tsx",
     "views/settings/SettingsModal.tsx",
+    // #1745: the dialogs that only had Escape now share the same trap, so a Tab
+    // cannot leave them for the page behind the backdrop.
+    "views/PromptDialog.tsx",
+    "views/ArtifactDialog.tsx",
+    "views/evolve/EvolveRuntimeDialog.tsx",
+    "views/idea/IdeaTreeOverrideDialog.tsx",
+    "feedback/FeedbackDialog.tsx",
   ]) {
     const text = source(path);
     assert.match(text, /useDialogFocusTrap\(/u, `${path} uses the shared trap`);
@@ -199,5 +206,20 @@ test("a panel that wants the keyboard itself takes the focus, not its first cont
   } finally {
     await act(async () => stage.view.unmount());
     restore();
+  }
+});
+
+test("each newly wired dialog can take the focus itself and names the ref (#1745)", () => {
+  for (const path of [
+    "views/PromptDialog.tsx",
+    "views/ArtifactDialog.tsx",
+    "views/evolve/EvolveRuntimeDialog.tsx",
+    "views/idea/IdeaTreeOverrideDialog.tsx",
+    "feedback/FeedbackDialog.tsx",
+  ]) {
+    const text = source(path);
+    assert.match(text, /ref=\{panel\}/u, `${path} attaches the trap's ref to its surface`);
+    assert.match(text, /tabIndex=\{-1\}/u, `${path} lets its surface take the focus`);
+    assert.match(text, /role="dialog"/u, `${path} is still a dialog`);
   }
 });

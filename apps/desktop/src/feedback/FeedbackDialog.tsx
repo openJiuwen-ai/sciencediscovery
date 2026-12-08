@@ -41,6 +41,7 @@ import { TEXT } from "../text.js";
 import { useTabs } from "../views/use-tabs.js";
 import { useTopmostEscapeWhileOpen } from "../views/use-dialog-escape.js";
 import { FeedbackHistoryRow } from "./FeedbackHistoryRow.js";
+import { useDialogFocusTrap } from "../views/use-dialog-focus-trap.js";
 import { openFeedback, subscribeFeedbackOpen, type FeedbackSeed } from "./open.js";
 import { FEEDBACK_IMAGE_ACCEPT, prepareFeedbackImages, type ImagePrepareError } from "./feedback-images.js";
 import {
@@ -220,6 +221,10 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
   useTopmostEscapeWhileOpen(() => {
     if (!submittingRef.current) setOpen(false);
   }, open);
+  // Tab stays inside the dialog while it is open (#1745); the dialog is mounted
+  // with the app, so the trap is armed by `open` rather than by mounting.
+  const panel = useRef<HTMLElement>(null);
+  useDialogFocusTrap(panel, { active: open });
 
   useEffect(() => {
     if (!open || followUpReceipt || submitState.state !== "idle") return;
@@ -509,7 +514,9 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
         aria-modal="true"
         className="modal-panel feedback-dialog"
         onPointerDown={(event) => event.stopPropagation()}
+        ref={panel}
         role="dialog"
+        tabIndex={-1}
       >
         <header className="modal-header">
           {/* No chip: the title already says what this dialog is (#1712). */}
