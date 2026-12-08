@@ -14,6 +14,7 @@ import { replyWithDiscovery } from "./helpers/tool-discovery.mjs";
 import type { AddressInfo } from "node:net";
 import { expect, type Page } from "@playwright/test";
 import { test } from "./helpers/e2e.ts";
+import { isHyperbotBackend } from "./helpers/task-delegation.ts";
 import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 import { cleanupJourney, createProjectAndSession, openProjectSession, sendUserMessage, waitForRunTerminal, type JourneyFixture } from "./helpers/journeys.ts";
 
@@ -230,8 +231,11 @@ test("调整审批后继续阅读完整响应，刷新和工具间隔保持一�
       await expect(answers()).toHaveCount(2);
       await expect(answers().nth(0)).toContainText("查询前的说明。");
       await expect(answers().nth(1)).toContainText("查询后的结论。");
-      // query_graph stays hidden; its schema-discovery call remains visible.
-      await expect(timeline().locator(".tool > summary .timeline-label > small")).toHaveText(["tool_search"]);
+      // query_graph stays hidden; JiuwenSwarm exposes its schema-discovery call
+      // as a visible tool_search turn. Hyperbot submits the deferred name in the
+      // host catalog and discloses it natively, so no such turn is rendered.
+      await expect(timeline().locator(".tool > summary .timeline-label > small"))
+        .toHaveText(isHyperbotBackend() ? [] : ["tool_search"]);
       const events = await records(page, fixture!.session.id, runId);
       expect(events.some(({ event }) => event.type === "tool.completed" && event.trace?.name === "query_graph" && event.trace.status === "completed")).toBe(true);
       expect(new Set(events.filter(({ event }) => event.type === "assistant.delta").map(({ event }) => event.responseId)).size).toBe(2);

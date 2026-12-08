@@ -12,6 +12,9 @@ export interface ScriptedToolStep {
   arguments: Record<string, unknown>;
   delayMs?: number;
   waitFor?: Promise<void>;
+  /** Emit the call even though this turn did not offer the tool, so the
+   *  product's own rejection is what the journey observes. */
+  allowUnavailable?: boolean;
   tool: string;
 }
 
@@ -222,7 +225,7 @@ export function scriptedModel(
           }
         }
 
-        const discovery = "tool" in step ? discoveryCall(body, [step.tool]) : undefined;
+        const discovery = "tool" in step && !step.allowUnavailable ? discoveryCall(body, [step.tool]) : undefined;
         if (discovery) {
           sequence += 1;
           const id = `chatcmpl-journey-discovery-${sequence}`;

@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 import { expect, type Locator, type Page } from "@playwright/test";
 import { test } from "./helpers/e2e.ts";
+import { isHyperbotBackend } from "./helpers/task-delegation.ts";
 import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 import { cleanupJourney, createProjectAndSession, openProjectSession, scriptedModel, sendUserMessage, waitForRunTerminal, type JourneyFixture } from "./helpers/journeys.ts";
 
@@ -159,14 +160,16 @@ test("查看多 Agent 轨迹、精确上下文并导出", { tag: "@mocked" }, as
       expect(headings.length).toBe(2);
       expect(new Set(headings).size).toBe(headings.length);
       const invocationGroup = viewer.locator(".trajectory-event-group").filter({ has: page.locator('[data-event-type="context.captured"]') }).first();
-      // Discover task, delegate, then synthesize: all three requests are audited.
+      // Delegate, then synthesize: `task` is eager now, so no discovery request
+      // precedes them on either backend.
       const contexts = invocationGroup.locator('[data-event-type="context.captured"]');
-      await expect(contexts).toHaveCount(3);
-      await expect(invocationGroup.locator('[data-event-type="tool.started"]')).toHaveCount(2);
+      await expect(contexts).toHaveCount(2);
+      await expect(invocationGroup.locator('[data-event-type="tool.started"]')).toHaveCount(1);
       await contexts.nth(0).click();
       await viewer.locator(".trajectory-tools > button").click();
-      await expect(viewer.locator(".trajectory-tool-list > details > summary").filter({ hasText: /^task$/ })).toHaveCount(0);
-      await expect(viewer.locator(".trajectory-tool-list > details > summary").filter({ hasText: /^tool_search$/ })).toHaveCount(1);
+      await expect(viewer.locator(".trajectory-tool-list > details > summary").filter({ hasText: /^task$/ })).toHaveCount(1);
+      await expect(viewer.locator(".trajectory-tool-list > details > summary").filter({ hasText: /^tool_search$/ }))
+        .toHaveCount(1);
       await viewer.locator(".trajectory-tools > button").click();
       // Inspect the actual post-discovery input when checking the task schema.
       taskInputEntryId = await contexts.nth(1).getAttribute("data-entry-id") ?? undefined;
@@ -354,19 +357,24 @@ test("查看多 Agent 轨迹、精确上下文并导出", { tag: "@mocked" }, as
       await expect(viewer.locator(".trajectory-context")).toContainText("请确认上一轮结论。");
       await expect(viewer.locator(".trajectory-context")).toContainText("主任务核查完成。");
       await expect(viewer.locator(".trajectory-context-summary")).toContainText("条消息");
-      await expect(viewer.locator(".trajectory-minimap")).toContainText("工具结果");
-      await expect(viewer.locator(".trajectory-minimap")).toContainText("task");
+      if (isHyperbotBackend()) {
+        // Hyperbot replays earlier turns to the model as text, so the follow-up
+        // input carries no task tool result to mark on the minimap.
+        await expect(viewer.locator(".trajectory-minimap")).not.toContainText("工具结果");
+      } else {
+        await expect(viewer.locator(".trajectory-minimap")).toContainText("工具结果");
+        await expect(viewer.locator(".trajectory-minimap")).toContainText("task");
+      }
       await expect(viewer.locator('.trajectory-context section[id^="trajectory-message-"] details').first()).not.toHaveAttribute("open", "");
       await viewer.getByRole("button", { name: "最新消息", exact: true }).click();
       expect(await viewer.locator(".trajectory-context").evaluate(el => el.scrollTop)).toBeGreaterThan(0);
       const lastLabel = await viewer.locator(".trajectory-minimap button").last().textContent();
       await expect(viewer.locator('.trajectory-minimap button[aria-current="true"]')).toHaveText(lastLabel!);
     });
-    await journey.step("展开独立工具定义", "回到第一轮发现后的输入核对 task 定义；第二轮历史中的工具结果不代表该轮已发现工具。", async () => {
-      // The preceding step selected the follow-up Run. Discovery is run-scoped:
-      // its history contains task results, but its tools field has no task schema.
+    await journey.step("展开独立工具定义", "任务工具已是常驻项，后续请求也能展开它的定义。", async () => {
+      // `task` is eager now, so every request's tools field carries its schema.
       await viewer.locator(".trajectory-tools > button").click();
-      await expect(viewer.locator(".trajectory-tool-list > details > summary").filter({ hasText: /^task$/ })).toHaveCount(0);
+      await expect(viewer.locator(".trajectory-tool-list > details > summary").filter({ hasText: /^task$/ })).toHaveCount(1);
       await viewer.locator(".trajectory-tools > button").click();
       expect(taskInputEntryId).toBeTruthy();
       await viewer.locator(`.trajectory-event-list button[data-entry-id="${taskInputEntryId}"]`).click();

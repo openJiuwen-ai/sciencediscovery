@@ -288,7 +288,7 @@ test.describe("Wave0+1 Linux Web literature review E2E", () => {
     test.setTimeout(180_000);
     await page.addInitScript(() => window.localStorage.setItem("sciencediscovery-locale", "zh-CN"));
     const stub = await scriptedModel([
-      [{ tool: "mcp__arxiv__search", arguments: { query: "CRISPR TP53" } }, { text: "arXiv 连接器未启用，无法检索。请先在连接器中启用 arXiv。" }],
+      [{ tool: "mcp__arxiv__search", arguments: { query: "CRISPR TP53" }, allowUnavailable: true }, { text: "arXiv 连接器未启用，无法检索。请先在连接器中启用 arXiv。" }],
       [{ text: "arXiv 已可用。" }],
     ]);
     const fixture = await createProjectAndSession(page, {
