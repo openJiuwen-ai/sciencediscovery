@@ -469,6 +469,7 @@ export const EN: Text = {
     searchPlaceholder: "Search titles, tools, agents, status or content",
     searchEmpty: "No matching records.",
     searchEarlier: "The matching record may be on an earlier page; load earlier records.",
+    gapRows: (count: number) => `${count} earlier requests are not loaded`,
     timelineAria: "Trajectory timeline",
     laneMain: "Main Agent",
     subCalls: "Subcalls",
@@ -526,6 +527,7 @@ export const EN: Text = {
       noResult: "No result was recorded.",
       noSchema: "No definition of this tool was found.",
       noContent: "No content was recorded.",
+      time: "Time",
     },
     contextSource: {
       durable: (channel: string) => `Durable state · ${channel}`,
