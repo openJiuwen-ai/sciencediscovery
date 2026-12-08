@@ -413,7 +413,12 @@ test.describe("memory-declare-real.spec", {
           // therefore has to be the explicit "cannot start" body, not a chain
           // and not a degraded-service reason.
           expect(citedTrace.startNode, "a SourceFile is not a trace start").toBeNull();
-          expect(citedTrace.reason, "a SourceFile trace must say start_node_not_found").toBe("start_node_not_found");
+          // The sidecar names this start_node_not_found, but POST
+          // /trace/provenance answers 404 with code not_found and the Node
+          // client surfaces that code as reason. Assert what the product
+          // returns, not the sidecar-private string.
+          expect(citedTrace.reason, "the proxy collapses the sidecar code to not_found").toBe("not_found");
+          expect(citedTrace.broken, "a start the graph cannot walk is a broken chain").toBe(true);
         } else {
           expect(citedTrace.startNode, `the [${chipAlias}] record must be a traceable start`).not.toBeNull();
           if (chipAlias.startsWith("evidence")) {
