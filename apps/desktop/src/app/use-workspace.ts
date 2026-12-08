@@ -244,6 +244,9 @@ export interface WorkspaceState {
   /** The per-file upload ceiling `/api/health` reported, in bytes. `undefined`
    *  while it is unknown, which is not the same as no limit. */
   uploadLimit?: number;
+  /** The Hyperbot connection state `/api/health` reported. Present only on the
+   *  Hyperbot backend: `configured === false` is what opens the setup guide. */
+  hyperbot?: { configured: boolean; error?: string; missing: string[] };
   /** True while a batch of files is being sent, so the composer can say so and
    *  a second drop cannot start a second upload. */
   uploading: boolean;
@@ -441,6 +444,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const [boot, setBoot] = useState<BootState>("loading");
   const [attempt, setAttempt] = useState(0);
   const [connection, setConnection] = useState<Connection>("online");
+  const [hyperbot, setHyperbot] = useState<WorkspaceState["hyperbot"]>();
   const [activeProjectId, setActiveProjectId] = useState<string>();
   const [projects, setProjects] = useState<Project[]>([]);
   const [inboxProject, setInboxProject] = useState<Project>();
@@ -772,6 +776,13 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       try {
         const health = await getHealth(client);
         if (cancelled) return;
+        // Only the Hyperbot backend includes this field; another backend leaves
+        // the guide closed rather than guessing from an absent setting.
+        setHyperbot(health.hyperbotConfigured === undefined ? undefined : {
+          configured: health.hyperbotConfigured,
+          missing: health.hyperbotMissing ?? [],
+          ...(health.hyperbotError ? { error: health.hyperbotError } : {}),
+        });
         setConnection(resolveConnection(health));
       } catch (reason) {
         if (cancelled) return;
@@ -3271,6 +3282,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     attachments,
     connection,
     confirm,
+    hyperbot,
     defaultModelId,
     defaultApprovalMode,
     detail,

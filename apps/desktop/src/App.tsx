@@ -115,6 +115,7 @@ import { Guide } from "./views/Guide.js";
 import { Landing } from "./views/Landing.js";
 import { MemoryCardDialog } from "./views/MemoryCardDialog.js";
 import { OfflineScreen } from "./views/OfflineScreen.js";
+import { HyperbotSetupScreen } from "./views/HyperbotSetupScreen.js";
 import { Rail } from "./views/Rail.js";
 import { SessionBar } from "./views/SessionBar.js";
 import { Trajectory } from "./views/Trajectory.js";
@@ -605,6 +606,9 @@ export function App({ initialToken }: Props) {
 
   /** The first-run guide: three cards over the composer, 设置 and the panel. */
   const [guideOpen, setGuideOpen] = useState(false);
+  /** The Hyperbot connection guide stays open until the reader saves a usable
+   *  connection, opens the settings page, or chooses to configure it later. */
+  const [hyperbotGuideDismissed, setHyperbotGuideDismissed] = useState(false);
   /** Whether the guide has been dealt with — shown, dismissed, or never shown
    *  because it had been read. A ref, not state: it only decides whether the
    *  timer below may still fire, and a state change would re-run the effect
@@ -1966,6 +1970,27 @@ export function App({ initialToken }: Props) {
     if (narrowFoldApplies) setWorkspaceOpen(false);
     setSidebarOpen(true);
   };
+
+  // A Hyperbot build with no usable connection gets its own screen instead of
+  // a chat that fails on every message. It is dismissible, so a reader can
+  // still reach 设置 › Hyperbot 连接 or use the rest of the workspace (#2173).
+  if (state.hyperbot && !state.hyperbot.configured && !hyperbotGuideDismissed) {
+    return (
+      <>
+        <HyperbotSetupScreen
+          client={client}
+          onConfigured={() => actions.retryBoot()}
+          onOpenSettings={() => {
+            setHyperbotGuideDismissed(true);
+            openSettings("hyperbot");
+          }}
+          onSkip={() => setHyperbotGuideDismissed(true)}
+          status={state.hyperbot}
+        />
+        <Toasts onDismiss={actions.dismissToast} toasts={state.toasts} />
+      </>
+    );
+  }
 
   const shellClass = [
     "app-shell",

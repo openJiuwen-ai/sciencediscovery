@@ -31,6 +31,7 @@ import {
   absoluteFromRepository, apiHeapBudgetMb, findHostPython, findOnPath, isMac, isWindows,
   loadDotEnv, portAvailability, portOccupant, spawnService, killTree, venvPython, waitHealthy,
 } from "./lib/stack-platform.mjs";
+import { applyHyperbotConnectionEnv } from "./lib/hyperbot-connection.mjs";
 
 const scriptDir = fileURLToPath(new URL(".", import.meta.url));
 const repositoryRoot = resolve(scriptDir, "..");
@@ -41,6 +42,10 @@ process.chdir(repositoryRoot);
 // std streams for every Python child spawned under this stack —
 // spawnService/jiuwenswarm inherit process.env, so one assignment covers all.
 process.env.PYTHONIOENCODING ??= "utf-8";
+// UTF-8 mode makes the child's std streams UTF-8 regardless of the console code
+// page. PYTHONIOENCODING alone left the OEM codepage (GBK on zh-CN) in the
+// failure log the shell displays (#2173).
+process.env.PYTHONUTF8 ??= "1";
 
 // Desktop marker. The payload venv's sitecustomize patches subprocess
 // defaults (CREATE_NO_WINDOW) only when this is set, so the console-less
@@ -256,6 +261,17 @@ if (!process.env.SCIENCE_DISCOVERY_DATA_DIR) {
     }
   }
 }
+
+// Hyperbot connection settings saved from the product live in the data
+// directory, with a read-only preset under the install's config/hyperbot/. Fill
+// only variables the operator has not set, so an explicit environment still
+// wins. A malformed file must not stop the stack: the API and the shell report
+// it as a readable configuration error instead (#2173).
+const hyperbotConnection = applyHyperbotConnectionEnv(process.env, { dataDir, repositoryRoot });
+if (hyperbotConnection.error) {
+  say(`WARNING: ignoring the Hyperbot connection file: ${hyperbotConnection.error}`);
+}
+
 // The shell may tell us to use the read-only payload venvs directly
 // instead of copying them into the data directory. The env var is an absolute
 // path to the directory that contains the sidecar venvs.
@@ -635,16 +651,27 @@ try {
   let hyperbot;
   if (packaged && backend === "hyperbot" && (isMac || (isWindows && !process.env.SCIENCE_AGENT_HYPERBOT_URL))) {
     say("Starting the bundled Hyperbot service...");
-    const { startBundledHyperbot } = await import("./lib/hyperbot-desktop.mjs");
-    hyperbot = await startBundledHyperbot({
-      home: join(repositoryRoot, "hyperbot"),
-      directory: join(dataDir, "hyperbot"),
-      repositoryRoot,
-      python: process.env.SCIENCE_AGENT_PYTHON_PATH,
-      publicPort,
-    });
-    children.push(hyperbot.child);
-    Object.assign(process.env, await hyperbot.ready);
+    try {
+      const { startBundledHyperbot } = await import("./lib/hyperbot-desktop.mjs");
+      hyperbot = await startBundledHyperbot({
+        home: join(repositoryRoot, "hyperbot"),
+        directory: join(dataDir, "hyperbot"),
+        repositoryRoot,
+        python: process.env.SCIENCE_AGENT_PYTHON_PATH,
+        publicPort,
+      });
+      children.push(hyperbot.child);
+      Object.assign(process.env, await hyperbot.ready);
+    } catch (error) {
+      // macOS keeps the old contract: a bundled runtime that cannot start is a
+      // fatal installation fault. Windows and Linux continue without it so the
+      // control API comes up and the shell can show the Hyperbot connection
+      // guide instead of a dead "retry" page (#2173).
+      if (isMac) throw error;
+      say(`WARNING: the bundled Hyperbot service could not start (${error instanceof Error ? error.message : String(error)}); `
+        + "continuing so the Hyperbot connection guide can open.");
+      hyperbot = undefined;
+    }
   }
 
   say("Starting the sandbox runner daemon...");

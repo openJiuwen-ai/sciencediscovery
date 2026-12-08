@@ -725,6 +725,7 @@ export const RUN_FAILURE_CODES = [
   "SESSION_MODEL_UNAVAILABLE",
   "invalid-tool-call",
   "model-credential-missing",
+  "hyperbot-unconfigured",
   "rate-limited",
   "semantic-error",
   "server-error",

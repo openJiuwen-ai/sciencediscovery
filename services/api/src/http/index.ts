@@ -40,6 +40,7 @@ import { sessionTrajectory, trajectoryMaxEvents } from "../trajectory.js";
 import { jiuwenSwarmConfigFromEnv, jiuwenSwarmWebBackend, webSettingsBackends, type JiuwenSwarmAgentConfig } from "../agent-run/jiuwenswarm-agent.js";
 import { configuredAgentExecutor } from "../agent-run/create-agent-run.js";
 import { hyperbotConfigFromEnv } from "../agent-run/hyperbot-agent.js";
+import { currentHyperbotConnection, resolveHyperbotConnection, writeHyperbotConnection } from "../agent-run/hyperbot-connection.js";
 import { recoverHyperbotRuns } from "../agent-run/hyperbot-run-recovery.js";
 import { handleHyperbotModelGateway } from "../agent-run/hyperbot-model-gateway.js";
 import { handleHyperbotSearchGateway } from "./hyperbot-search.js";
@@ -674,8 +675,16 @@ class StartupUnavailableError extends Error {
 }
 
 export function createApiServer(config = loadServerConfig(), dependencies: ApiServerDependencies = {}): Server {
-  const agentExecutor = configuredAgentExecutor().name;
-  const hyperbot = agentExecutor === "hyperbot" ? hyperbotConfigFromEnv() : undefined;
+  const agentExecutor = configuredAgentExecutor(process.env, { dataDir: config.dataDir, repositoryRoot }).name;
+  // The connection may come from the settings file the desktop writes. A
+  // malformed file is reported through health instead of thrown: the API must
+  // start so the guide can explain what to fix (#2173).
+  const startupHyperbotConnection = agentExecutor === "hyperbot"
+    ? resolveHyperbotConnection({ dataDir: config.dataDir, repositoryRoot })
+    : undefined;
+  const hyperbot = agentExecutor === "hyperbot" && !startupHyperbotConnection?.error
+    ? hyperbotConfigFromEnv(startupHyperbotConnection?.env)
+    : undefined;
   // Hyperbot selected but its connection settings are absent: the service still
   // starts (health 200, so the shell reaches AGENT-READY); runs fail later.
   const hyperbotUnconfigured = agentExecutor === "hyperbot" && !hyperbot;
@@ -1464,9 +1473,18 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           maxWorkspaceBytes: quotas.runnerMaxWorkspaceBytes,
         };
         const sandboxNetworkSettings = store.getSandboxNetworkSettings();
+        // Read the connection per request: a save from the settings page must
+        // show up here without restarting the stack.
+        const hyperbotConnection = agentExecutor === "hyperbot"
+          ? currentHyperbotConnection({ dataDir: config.dataDir, enabled: true }).status
+          : undefined;
         sendJson(response, 200, {
           agentExecutor,
-          ...(hyperbotUnconfigured ? { hyperbotConfigured: false } : {}),
+          ...(hyperbotConnection ? {
+            hyperbotConfigured: hyperbotConnection.configured,
+            ...(hyperbotConnection.missing.length ? { hyperbotMissing: hyperbotConnection.missing } : {}),
+            ...(hyperbotConnection.error ? { hyperbotError: hyperbotConnection.error } : {}),
+          } : {}),
           // [About] The packaged shell's build identity, when it injected one.
           // Omitted entirely otherwise — a browser-started stack has no
           // payload to describe, and an empty object would claim otherwise.
@@ -1492,7 +1510,17 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
       await ready;
       if (await handleHyperbotModelGateway(request, response, url)) return;
-      if (hyperbot?.mode === "gateway" && await handleHyperbotSearchGateway(request, response, url, hyperbot.gatewayToken, store)) return;
+      // Read the connection here as well as at startup: a gateway connection
+      // saved from the settings page must be usable by the next message without
+      // restarting the stack (#2173).
+      const liveHyperbot = agentExecutor === "hyperbot"
+        ? (() => {
+          try {
+            return hyperbotConfigFromEnv(resolveHyperbotConnection({ dataDir: config.dataDir, env: process.env }).env);
+          } catch { return undefined; }
+        })()
+        : undefined;
+      if (liveHyperbot?.mode === "gateway" && await handleHyperbotSearchGateway(request, response, url, liveHyperbot.gatewayToken, store)) return;
       // Authenticated by a run-scoped token rather than the user's, so it sits
       // ahead of the `/api/` gate. It is not open: an invalid or expired run
       // token is a 401, and the token grants this endpoint and nothing else.
@@ -2239,6 +2267,37 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const updated = await store.updateWebSettings(await readJson<UpdateWebSettingsRequest>(request));
         await syncJiuwenSwarmWeb();
         sendJson(response, 200, { ...updated, ...webBackends });
+        return;
+      }
+      // Hyperbot connection settings. The Windows and Linux packages connect to
+      // an external headless Hyperbot service, and these routes are how the
+      // product writes that connection into the data directory instead of
+      // asking a normal installer user to set environment variables (#2173).
+      // GET never returns the token or gateway token.
+      if (url.pathname === "/api/hyperbot/connection" && request.method === "GET") {
+        sendJson(response, 200, currentHyperbotConnection({
+          dataDir: config.dataDir,
+          enabled: agentExecutor === "hyperbot",
+        }).status);
+        return;
+      }
+      if (url.pathname === "/api/hyperbot/connection" && request.method === "PUT") {
+        if (agentExecutor !== "hyperbot") {
+          throw new ApiStatusError(409, "Hyperbot connection settings apply only when the Hyperbot backend is selected");
+        }
+        const body = await readJson<Record<string, unknown>>(request);
+        if (body === null || typeof body !== "object" || Array.isArray(body)) {
+          throw new ApiStatusError(400, "Hyperbot connection settings must be an object");
+        }
+        try {
+          await writeHyperbotConnection({ dataDir: config.dataDir, patch: body as Parameters<typeof writeHyperbotConnection>[0]["patch"] });
+        } catch (error) {
+          throw new ApiStatusError(400, error instanceof Error ? error.message : String(error));
+        }
+        sendJson(response, 200, currentHyperbotConnection({
+          dataDir: config.dataDir,
+          enabled: true,
+        }).status);
         return;
       }
       if (url.pathname === "/api/jiuwenswarm/language" && request.method === "PUT") {
