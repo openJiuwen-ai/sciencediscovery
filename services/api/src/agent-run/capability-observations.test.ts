@@ -15,6 +15,7 @@ test("model input observations count UTF-8 bytes and only deferred names still h
   assert.equal(metrics.systemPromptBytes, 6);
   assert.equal(metrics.toolsSchemaBytes, Buffer.byteLength(JSON.stringify(tools), "utf8"));
   assert.equal(metrics.deferredToolCount, 1);
+  assert.equal(metrics.disclosedToolCount, 0);
   assert.equal(metrics.selectedSkillCount, 3);
   assert.equal(metrics.visibleToolCount, 1);
   assert.equal(metrics.responseId, "response-1");
@@ -26,6 +27,19 @@ test("model input observations count UTF-8 bytes and only deferred names still h
     assert.deepEqual(capabilityObservationEvent({ type: "skill_fallback", fallback }, agentId), { type: "skill.fallback", agentId, fallback });
   }
   assert.equal(capabilityObservationEvent({ type: "turn_start" }, "main"), undefined);
+});
+
+test("a disclosed schema leaves the deferred count and is recorded on its own event", () => {
+  const deferred = new Set(["read", "write", "query_graph"]);
+  const metrics = measureModelInput("prompt", [{ name: "read" }], deferred, 0, "response-1", new Set(["write"]));
+  // visible 1 + deferred 1 + disclosed 1 accounts for all three, with no name counted twice.
+  assert.equal(metrics.visibleToolCount, 1);
+  assert.equal(metrics.deferredToolCount, 1);
+  assert.equal(metrics.disclosedToolCount, 1);
+  const event = capabilityObservationEvent(
+    { type: "tool_schema_disclosed", toolCallId: "call-1", toolName: "write", schemaBytes: 128 }, "main");
+  assert.deepEqual(event, { type: "tool.schema_disclosed", agentId: "main",
+    toolCallId: "call-1", toolName: "write", schemaBytes: 128 });
 });
 
 

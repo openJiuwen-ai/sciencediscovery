@@ -597,6 +597,14 @@ export interface ModelInputMetrics {
   toolsSchemaBytes: number;
   systemPromptBytes: number;
   deferredToolCount: number;
+  /**
+   * Deferred tools this run already handed to the model inside a rejection.
+   * They can execute without ever appearing in `tools`, so a reader that only
+   * compares `visibleToolCount` with the calls it saw would under-account for
+   * what the model actually knew. Add this to `visibleToolCount` to recover the
+   * set the model could act on.
+   */
+  disclosedToolCount: number;
   selectedSkillCount: number;
   visibleToolCount: number;
 }
@@ -682,6 +690,16 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
   | { trace: ToolTrace; type: "tool.started" }
   | { trace: ToolTrace; type: "tool.completed" }
   | { chunk: string; toolCallId: string; type: "tool.output"; progress?: boolean }
+  /**
+   * A deferred tool's schema was handed to the model as part of a rejection,
+   * without the tool ever appearing in the request's `tools` array.
+   *
+   * Recorded separately from `tool.completed` because it is a disclosure, not
+   * an execution: the audit question is "what did the model know when it made
+   * this call", and folding it into the failed call's payload makes that
+   * unanswerable once the transcript is replayed.
+   */
+  | { agentId: string; schemaBytes: number; toolCallId: string; toolName: string; type: "tool.schema_disclosed" }
   | { changedPaths: string[]; files: WorkspaceFile[]; type: "workspace.changed" }
   | { artifact: ScientificArtifact; type: "artifact.upserted"; version?: ScientificArtifactVersion }
   | { plan: PlanSnapshot; type: "plan.updated" }

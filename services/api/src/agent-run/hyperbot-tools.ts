@@ -55,14 +55,21 @@ export function unconnectedConnectorNotice(sourceId: string, name: string): stri
  * the rejection. A search would only have produced this same text one request
  * later; disclosing it here is what the execution gate was waiting for, so the
  * retry runs instead of being rejected twice.
+ *
+ * `schemaBytes` is measured on the schema alone, not on the whole message, so a
+ * reader can tell how much of the disclosure was actual schema.
  */
-export function deferredSchemaRejection(spec: { description: string; name: string; parameters: unknown }): string {
-  return [
-    `Error: Tool '${spec.name}' is deferred and had not been promoted yet.`,
-    "Its schema is included below, so retrying the same call with matching arguments runs it without a tool_search.",
-    "",
-    JSON.stringify({ description: spec.description, name: spec.name, parameters: spec.parameters }),
-  ].join("\n");
+export function deferredSchemaDisclosure(spec: { description: string; name: string; parameters: unknown }) {
+  const schema = JSON.stringify({ description: spec.description, name: spec.name, parameters: spec.parameters });
+  return {
+    schemaBytes: Buffer.byteLength(schema, "utf8"),
+    content: [
+      `Error: Tool '${spec.name}' is deferred and had not been promoted yet.`,
+      "Its schema is included below, so retrying the same call with matching arguments runs it without a tool_search.",
+      "",
+      schema,
+    ].join("\n"),
+  };
 }
 
 /**
@@ -194,6 +201,9 @@ export async function prepareHyperbotTools(
       /** The deferred catalog this run submitted, for the run's model-input
        *  measurements. Native skill tools are left out: Hyperbot owns them. */
       deferredNames: () => new Set(deferredNames),
+      /** Deferred tools a rejection already handed to the model. They execute
+       *  without ever entering `tools`, so the metrics count them apart. */
+      disclosedNames: () => new Set(disclosed),
       skillCount: options.skills?.length ?? 0,
       async execute(call: { callId: string; modelToolCallId: string; name: string; parameters: Record<string, unknown> }) {
         signal.throwIfAborted();
@@ -216,14 +226,15 @@ export async function prepareHyperbotTools(
         // runs — and the model never has to guess a tool_search query.
         if (deferredNames.has(call.name) && isModelVisible && !isModelVisible(call.name) && !disclosed.has(call.name)) {
           disclosed.add(call.name);
-          const content = deferredSchemaRejection(submitted.find((item) => item.name === call.name)
+          const { content, schemaBytes } = deferredSchemaDisclosure(submitted.find((item) => item.name === call.name)
             ?? { description: "", name: call.name, parameters: {} });
+          emit({ type: "tool_schema_disclosed", toolCallId: call.callId, toolName: call.name, schemaBytes });
           emit({ type: "tool_execution_start", toolCallId: call.callId, toolName: call.name, args: call.parameters });
           transcript.push({ role: "assistant", content: "", tool_calls: [{
             id: call.callId, type: "function", function: { name: call.name, arguments: JSON.stringify(call.parameters) },
           }] }, { role: "tool", tool_call_id: call.callId, name: call.name, content });
           emit({ type: "tool_execution_end", toolCallId: call.callId, toolName: call.name, isError: true,
-            result: { content: [{ type: "text", text: content }], details: { deferred: true, schemaDisclosed: true } } });
+            result: { content: [{ type: "text", text: content }], details: { deferred: true } } });
           return { ok: false, content };
         }
         if (!deferredNames.has(call.name) || !isModelVisible || isModelVisible(call.name) || disclosed.has(call.name)) {

@@ -23,6 +23,10 @@ export type AgentEvent = { evidence?: AgentEventEvidence } & (
   | { args: Record<string, unknown>; toolCallId: string; toolName: string; type: "tool_execution_start" }
   | { chunk: string; toolCallId: string; toolName: string; type: "tool_execution_progress" }
   | { isError: boolean; result: AgentToolResult; toolCallId: string; toolName: string; type: "tool_execution_end" }
+  /** A deferred tool's schema was given to the model inside a rejection, so the
+   *  call it is about to make was never backed by an entry in `tools`. Kept as
+   *  its own event: the metrics and the audit trail both need to see it. */
+  | { schemaBytes: number; toolCallId: string; toolName: string; type: "tool_schema_disclosed" }
   | { type: "usage"; usage: SubagentUsage }
   /** The last turn was cut at `max_tokens`. Emitted only when it was, so a
    *  consumer that ignores it behaves exactly as before. */

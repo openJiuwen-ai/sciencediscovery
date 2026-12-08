@@ -426,11 +426,12 @@ class HyperbotAgent implements NativeAgentHandle {
             },
             onFailure: (message) => { modelGatewayFailure = message; },
             // Counts describe the final visible tools[] and system prompt of this
-            // gateway attempt; the deferred set comes from the registry because
-            // this path has no exposeTools bridge.
+            // gateway attempt; the deferred and already-disclosed sets come from
+            // the run's catalog because this path has no exposeTools bridge.
             onRequest: ({ tools: visible, systemPrompt, responseId }) => this.emit({
               type: "model_input",
-              metrics: measureModelInput(systemPrompt, visible, tools?.deferredNames() ?? new Set<string>(), tools?.skillCount ?? 0, responseId),
+              metrics: measureModelInput(systemPrompt, visible, tools?.deferredNames() ?? new Set<string>(),
+                tools?.skillCount ?? 0, responseId, tools?.disclosedNames() ?? new Set<string>()),
             }),
             onUsage: (usage) => this.emit(usage ? { type: "model_usage", usage, usageReported: true } : { type: "model_usage", usageReported: false }),
           }, {
