@@ -64,6 +64,38 @@ test("custom records keep URL-valued identifiers and DOI URLs as links", async (
   assert.equal(result.records[1]!.primaryCitation.markdown, "[DOI URL](https://doi.org/10.1000/xyz)");
 });
 
+test("custom records count numeric identifiers", async () => {
+  const adapter = customMcpAdapter(
+    "numeric-records",
+    normalizeCustomMcpConfig({ name: "Numeric records", command: process.execPath, enabled: true }),
+    [],
+  );
+  const context = {
+    retrievedAt: "now",
+    source: { governance: { license: "provided" } },
+    tool: { id: "tool" },
+  } as never;
+  // #2116: a numeric `id` is an identifier too. Dropping it normalized this
+  // payload to zero records, so the audit ledger recorded resultCount 0.
+  const result = await adapter.normalizeResult(context, {
+    content: [{ type: "text", text: "done" }],
+    structuredContent: { records: [{ id: 1 }, { id: 0, title: "Zero" }, { id: 2.5, title: "Fraction" }] },
+  } as never);
+  assert.equal(result.records.length, 3);
+  assert.equal(result.records[0]!.identifier, "1");
+  assert.equal(result.records[0]!.title, "1");
+  assert.equal(result.records[1]!.identifier, "0");
+  assert.equal(result.records[2]!.identifier, "2.5");
+
+  const invalid = await adapter.normalizeResult(context, {
+    content: [],
+    structuredContent: { records: [
+      { id: "" }, { id: Number.NaN }, { id: Number.POSITIVE_INFINITY }, { id: true }, { title: "no identifier" },
+    ] },
+  } as never);
+  assert.equal(invalid.records.length, 0);
+});
+
 test("custom MCP mutations do not wait for the full catalog refresh", async () => {
   const dir = await mkdtemp(join(tmpdir(), "custom-mcp-background-"));
   const gate = deferred();
@@ -381,10 +413,17 @@ for (const cached of [false, true]) test(`custom records and typed errors reach 
     `server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [{`,
     `  name: "find", description: "Return two records.", inputSchema: { type: "object", properties: { fail: { type: "boolean" } } },`,
     `  outputSchema: { type: "object", additionalProperties: true },`,
+    `}, {`,
+    `  name: "find-numeric", description: "Return one record with a numeric id.", inputSchema: { type: "object" },`,
+    `  outputSchema: { type: "object", additionalProperties: true },`,
     `}] }));`,
     `let calls = 0;`,
     `server.setRequestHandler(CallToolRequestSchema, async request => {`,
     `  calls += 1;`,
+    `  if (request.params.name === "find-numeric") return {`,
+    `    content: [{ type: "text", text: "found 1" }],`,
+    `    structuredContent: { records: [{ id: 1, title: "Numeric record" }] },`,
+    `  };`,
     `  if (request.params.arguments?.fail) return { isError: true,`,
     `    content: [{ type: "text", text: "not found after timeout" }],`,
     `    structuredContent: { ok: false, kind: "transport", failureKind: "unreachable",`,
@@ -418,6 +457,7 @@ for (const cached of [false, true]) test(`custom records and typed errors reach 
     const session = await f.store.createSession(project.id, "records", { enabledConnectorIds: [saved.sourceId] }, {}, { allowUnconfiguredModel: true });
     const broker = new McpGovernanceBroker(f.dir, f.store, f.registry, f.catalog, f.client);
     const tool = Object.values(f.registry.get(saved.sourceId).manifest.tools).find((item) => item.mcpToolName === "find")!;
+    const numericTool = Object.values(f.registry.get(saved.sourceId).manifest.tools).find((item) => item.mcpToolName === "find-numeric")!;
     const response = await broker.invoke({
       input: {}, projectId: project.id, sessionId: session.id, sourceId: saved.sourceId,
       toolCallId: "records-call", toolId: tool.id, turnId: "turn", authorize: async () => undefined,
@@ -449,6 +489,18 @@ for (const cached of [false, true]) test(`custom records and typed errors reach 
     if (cached) assert.equal(repeated.invocation.rawResponse?.hash, response.invocation.rawResponse?.hash);
     const repeatedRows = await f.store.listMcpInvocations(session.id);
     assert.ok(repeatedRows.every(row => row.resultCount === 2));
+    // #2116: a numeric id is a valid record identifier. It must reach the
+    // ledger with the same count as the payload.
+    const numeric = await broker.invoke({
+      input: {}, projectId: project.id, sessionId: session.id, sourceId: saved.sourceId,
+      toolCallId: "numeric-call", toolId: numericTool.id, turnId: "turn", authorize: async () => undefined,
+    });
+    assert.equal(numeric.invocation.resultCount, 1);
+    assert.equal(numeric.result.records.length, 1);
+    assert.equal(numeric.result.records[0]!.identifier, "1");
+    assert.equal(numeric.result.records[0]!.title, "Numeric record");
+    const numericRow = (await f.store.listMcpInvocations(session.id)).find(row => row.id === numeric.invocation.id);
+    assert.equal(numericRow?.resultCount, 1);
     const failed = await inspectMcpTool(saved.id, { sessionId: session.id, toolName: "find", input: { fail: true } },
       { servers: f.manager, registry: f.registry, broker, store: f.store });
     assert.equal(failed.ok, false);
