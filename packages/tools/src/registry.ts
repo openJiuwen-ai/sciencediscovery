@@ -594,8 +594,11 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
       const guarded = await this.options.outputGuard.applyDetailed(call.name, content, selfBounded, retainedContent);
       content = guarded.content;
       outputRecord = guarded.record;
-      // read_tool_output is eager, so a retained record needs no promotion here:
-      // the model already has the tool and only lacked the ref the notice adds.
+      // The shared policy keeps read_tool_output eager, so this promotion only
+      // acts when a caller hid the reader itself -- an explicit `deferred` flag
+      // or an executor catalog that recomputes what it offers. Promoting a name
+      // the catalog never hid is a no-op, so one call covers both.
+      if (outputRecord) this.promoteTools(["read_tool_output"]);
     } else if (retainedContent !== undefined) {
       content = retainedOutputNotice(content);
     }

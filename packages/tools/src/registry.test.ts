@@ -57,7 +57,8 @@ test("catalogSpecs defers the shared policy and statically deferred tools", () =
   assert.equal(byName.run_shell, undefined);
   assert.equal(byName.wait_for_runner, true);
   assert.equal(byName.read_file, undefined);
-  assert.equal(byName.task, true);
+  // The system prompt names task, so deferring it would only buy a rejection.
+  assert.equal(byName.task, undefined);
   assert.equal(byName.update_plan, undefined);
   assert.equal(byName.run_npu_job, true);
   assert.equal(byName.timer_create, true);
