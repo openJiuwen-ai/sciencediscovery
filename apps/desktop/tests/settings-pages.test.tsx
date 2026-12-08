@@ -1677,6 +1677,10 @@ describe("the model row's failed probe", () => {
       assert.equal((caveat[0]!.children.filter((child) => typeof child === "string").join("")).trim(),
         TEXT.settings.model.testOkShort,
         "the visible caveat is not the short sentence");
+      // The caveat may wrap or clip on a narrow row; the full sentence is its
+      // own fallback rather than only the verdict's title.
+      assert.equal((caveat[0]!.props as { title?: string }).title, TEXT.settings.model.testOkNotice,
+        "the caveat carries no title for a clipped line");
       assert.ok(!verdict.includes(TEXT.settings.model.testOkNotice),
         `the full sentence is printed on the verdict line again: ${verdict}`);
       assert.ok(!verdict.includes(TEXT.settings.model.testOkShort),
