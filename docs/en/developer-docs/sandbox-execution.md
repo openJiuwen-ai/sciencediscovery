@@ -316,9 +316,11 @@ documented subcommand, the program and its subcommand, so `gh issue edit …` an
 `rm -rf build` does not cover `rm -rf build /etc`, and a flagged line such as
 `git push --force …` does not ride on `git push …`. A line that chains commands,
 redirects, substitutes or quotes, or runs under a wrapper (`sudo`, `env`,
-`sh -c`), is matched only as itself. The grant covers later runs and child Agents
-of the Session until it is revoked through the existing permission controls, and
-there is no fixed TTL. Each returned authorization is consumed before submission,
+`sh -c`), is matched only as itself. The grant is bound to the Runner, target,
+account, workspace and cwd the command was approved on — the same words on
+another Builder or workspace ask again — and covers later runs and child Agents
+of that Session until it is revoked through the existing permission controls,
+with no fixed TTL. Each returned authorization is consumed before submission,
 including unsuccessful submissions. Run completion/cancellation invalidates
 unused consent. A Runner restart changes its target instance identity and
 requires new consent. Direct execution uses the existing OS account without elevation.

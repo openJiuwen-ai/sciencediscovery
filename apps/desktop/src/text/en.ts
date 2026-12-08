@@ -51,7 +51,7 @@ const PERMISSION_DESCRIPTIONS: PermissionDescriptionRenderers = {
     `DIRECT HOST EXECUTION: Runner ${runnerId}, ${target}, account ${account}, workspace ${workspaceRoot}, cwd ${cwd || "."}`
     + `${subagentId ? `, subagent ${subagentId}` : ""}. No sandbox filesystem, process or network isolation; host credentials may be accessible.`
     + ` The sandbox network mode and domain allowlist do not apply here, so a host just denied in the sandbox may still be reached through this channel.`
-    + ` Host effects cannot all be tracked or rolled back. Allow similar covers this kind of command — the program plus its subcommand for a tool that has one, otherwise this exact line — for the rest of this Session until it is revoked in settings; a chained or wrapped line is covered only as itself. There is no fixed TTL.`
+    + ` Host effects cannot all be tracked or rolled back. Allow similar covers this kind of command — the program plus its subcommand for a tool that has one, otherwise this exact line — for the rest of this Session on the same Runner, account, workspace and cwd, until it is revoked in settings; a chained or wrapped line is covered only as itself. There is no fixed TTL.`
     + ` Approval does not execute. Command:\n${command}`,
   "specialist-runtime": ({ runtime, workspaceRoot }) =>
     `Run ${runtime} directly on the API host in ${workspaceRoot}. This removes the outer sandbox for this task; platform tools retain their own permissions.`,

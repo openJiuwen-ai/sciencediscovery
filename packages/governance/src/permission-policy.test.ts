@@ -87,6 +87,25 @@ test("a host command's class keeps the operands that decide the target (#2136)",
   assert.equal(directCommandClass("  rm   -rf  build "), directCommandClass("rm -rf build"));
 });
 
+test("a host command's class carries the host it runs on (#2136)", () => {
+  const scope = { account: "user:1000:1000", cwd: "", runnerId: "local", target: "machine:instance", workspaceRoot: "/workspace" };
+  const granted = directCommandClass("gh issue edit 1", scope);
+  assert.equal(directCommandClass("gh issue close 2", scope), granted, "same class on the same host: one grant");
+  assert.match(granted, /^direct-class:gh issue@[0-9a-f]{16}$/);
+  assert.equal(directCommandClass("gh issue edit 1"), "direct-class:gh issue",
+    "without a scope the class names the operation only");
+  for (const moved of [
+    { ...scope, runnerId: "build-01" },
+    { ...scope, target: "machine:builder-07" },
+    { ...scope, account: "root:0:0" },
+    { ...scope, workspaceRoot: "/srv/other-project" },
+    { ...scope, cwd: "/tmp" },
+  ]) {
+    assert.notEqual(directCommandClass("gh issue edit 1", moved), granted,
+      `${moved.runnerId} ${moved.target} ${moved.account} ${moved.workspaceRoot} ${moved.cwd} is another host`);
+  }
+});
+
 test("a host command's class only generalizes a line it can read as one command (#2136)", () => {
   const chained = directCommandClass("gh issue edit 1; rm -rf /");
   assert.notEqual(chained, directCommandClass("gh issue edit 1"),

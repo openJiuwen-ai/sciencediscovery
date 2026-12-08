@@ -6351,12 +6351,10 @@ test("Always Allow covers host commands, and a matching grant covers the command
   const store = new SessionStore(root); await store.load();
   const project = await store.createProject("Direct permissions");
   const session = await store.createSession(project.id, "Direct", {}, {}, { allowUnconfiguredModel: true });
-  const ask = (command: string, resource: string) => store.requestPermission(
+  const host = { account: "user:1000:1000", cwd: "", runnerId: "local", target: "machine:instance", workspaceRoot: "/workspace" };
+  const ask = (command: string, resource: string, scope: Partial<typeof host> = {}) => store.requestPermission(
     session.id, "direct_code", resource, "Host command",
-    { description: {
-      account: "user:1000:1000", command, cwd: "", kind: "direct-host",
-      runnerId: "local", target: "machine:instance", workspaceRoot: "/workspace",
-    }, executionId: "run" },
+    { description: { ...host, ...scope, command, kind: "direct-host" }, executionId: "run" },
   );
 
   // ask_for_dangerous: the host command asks, and its answer names a class.
@@ -6364,12 +6362,17 @@ test("Always Allow covers host commands, and a matching grant covers the command
   assert.equal(first.allowed, false);
   if (first.allowed) throw new Error("Expected consent");
   const decision = await store.decidePermissionRequest(first.request.id, "allow_matching");
-  assert.equal(decision.grant?.resource, "direct-class:gh issue",
-    "the grant covers the command class, not the exact string #2136 rejected");
+  assert.match(decision.grant?.resource ?? "", /^direct-class:gh issue@[0-9a-f]{16}$/,
+    "the grant covers the command class on the host it was made for, not the exact string #2136 rejected");
 
   // A different line of the same class runs without a second card; a different
-  // program still asks.
+  // program, or the same words on another Runner or workspace, still asks.
   assert.equal((await ask("gh issue close 99", "direct:close")).allowed, true);
+  const moved = await ask("gh issue edit 2136", "direct:moved", {
+    account: "root:0:0", runnerId: "build-01", target: "machine:builder-07", workspaceRoot: "/srv/other",
+  });
+  assert.equal(moved.allowed, false, "a class grant does not travel to another host");
+  if (moved.allowed) throw new Error("Expected consent");
   const other = await ask("rm -rf build", "direct:rm");
   assert.equal(other.allowed, false);
   if (other.allowed) throw new Error("Expected consent");
@@ -6395,7 +6398,7 @@ test("Always Allow covers host commands, and a matching grant covers the command
   if (other.allowed) throw new Error("Expected consent");
   assert.deepEqual(
     settled.resolvedPendingRequests.map((request) => request.id).sort(),
-    [other.request.id, revoked.request.id, wider.request.id, chained.request.id].sort(),
+    [other.request.id, revoked.request.id, wider.request.id, chained.request.id, moved.request.id].sort(),
   );
   const always = await ask("curl https://example.org", "direct:curl");
   assert.equal(always.allowed, true);
