@@ -72,6 +72,32 @@ export function deferredSchemaDisclosure(spec: { description: string; name: stri
   };
 }
 
+/** How many deferred names the prompt spells out. Past this the block costs
+ *  more than the schemas it saves, so it degrades to a search hint. */
+const DEFERRED_NAMES_LIMIT = 40;
+
+/**
+ * The names of the deferred tools, and nothing else.
+ *
+ * Hyperbot's tool_search resolves any catalog name through `select:`, but
+ * neither its prompt nor its tool card ever says which names exist: the only
+ * hint is "a granted tool absent from the current tool list". A model that
+ * cannot name a tool can only guess at English keywords, and a guess that
+ * misses costs a turn anyway. Spelling the names out is the cheapest way to
+ * make discovery addressable -- the whole block is smaller than one schema.
+ */
+export function deferredNamesSection(names: ReadonlySet<string>): string {
+  const listed = [...names].sort();
+  if (!listed.length) return "";
+  const shown = listed.slice(0, DEFERRED_NAMES_LIMIT);
+  const rest = listed.length - shown.length;
+  return [
+    "Deferred tools: their schemas are not loaded yet. Call Hyperbot's tool_search with select:<exact name> for the ones you need, then call the tool by that name on the next turn.",
+    ...shown.map((name) => `- ${name}`),
+    rest > 0 ? `- and ${rest} more: search by action and object instead of selecting.` : undefined,
+  ].filter(Boolean).join("\n");
+}
+
 /**
  * Enabled-but-unauthorized connectors: searchable, never runnable.
  *
@@ -182,6 +208,7 @@ export async function prepareHyperbotTools(
     const systemPrompt = [
       nativePageReader ? skillPrompt.replace(/\bweb_fetch\b/g, "fetch_webpage") : skillPrompt,
       "When the request requires file access, code execution, or checking a live source, use the matching tool before reporting the result. If it is absent from the current tool list, use Hyperbot's tool_search with a short English action and object, or select:tool_name for an exact name. Retry an empty or irrelevant search with a narrower query. Call the matching tool by its original name.",
+      deferredNamesSection(deferredNames),
       nativeSearch && "Use Hyperbot's web_search for public web searches. A routine lookup belongs in the main conversation. Delegate only when the request actually needs independent research or parallel work. If results could refer to different people or entities, summarize the ambiguity or ask for a distinguishing detail.",
       nativePageReader && "Use fetch_webpage for public page text. When a page is unavailable, try another public source or report the gap.",
       "Load Skill instructions only with Hyperbot's read_skill (name=<skill name>). Use search_skills when you need to discover a name. For attached resources, call read_skill again with the same name and that path. Never load a Skill via read_file, run_shell, cat, or $SCIENCEDISCOVERY_SKILLS_DIR/…/SKILL.md — those paths are not the Skill loader. Do not call a host read_skill or read_skill_resource tool.",

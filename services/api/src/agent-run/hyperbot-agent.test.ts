@@ -27,7 +27,7 @@ import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { configuredAgentExecutor, createAgentRun } from "./create-agent-run.js";
 import { createHyperbotAgentFactory, hyperbotConfigFromEnv } from "./hyperbot-agent.js";
 import { handleHyperbotModelGateway } from "./hyperbot-model-gateway.js";
-import { describeWithRules, prepareHyperbotTools } from "./hyperbot-tools.js";
+import { deferredNamesSection, describeWithRules, prepareHyperbotTools } from "./hyperbot-tools.js";
 import { composeSystemPrompt } from "../native-agent/index.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
@@ -48,6 +48,18 @@ test("native composeSystemPrompt still embeds the SD skill catalog", () => {
   assert.match(composed.systemPrompt, /Native catalog fixture/);
 });
 
+test("deferred tools reach the prompt as names, not as schemas", () => {
+  assert.equal(deferredNamesSection(new Set()), "", "a run with nothing deferred adds no section");
+  const block = deferredNamesSection(new Set(["run_npu_job", "create_skill", "check_runner"]));
+  assert.match(block, /select:<exact name>/);
+  assert.deepEqual(block.split("\n").slice(1), ["- check_runner", "- create_skill", "- run_npu_job"]);
+  const many = deferredNamesSection(new Set(Array.from({ length: 41 }, (_, index) => `tool_${index}`)));
+  assert.equal(many.split("\n").filter((line) => line.startsWith("- tool_")).length, 40);
+  assert.match(many, /- and 1 more/);
+  // The block only pays off while it costs less than the schemas it replaces.
+  assert.ok(Buffer.byteLength(many, "utf8") < 1_200, "41 names stay smaller than one deferred schema");
+});
+
 
 test("Hyperbot uses its enabled native webpage reader in place of the host reader", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-web-tools-"));
@@ -65,10 +77,10 @@ test("Hyperbot uses its enabled native webpage reader in place of the host reade
       try {
         assert.ok(tools.catalog.length > 0);
         const byName = Object.fromEntries(tools.catalog.map(tool => [tool.name, tool.discover]));
-        for (const name of ["run_shell", "list_files", "read_file"]) {
+        for (const name of ["run_shell", "list_files", "read_file", "task", "read_tool_output"]) {
           if (name in byName) assert.equal(byName[name], undefined, `${name} should be first-turn eager`);
         }
-        for (const name of ["run_npu_job", "paper_extract_pdf", "timer_create", "create_skill", "task", "check_runner", "wait_for_runner"]) {
+        for (const name of ["run_npu_job", "paper_extract_pdf", "timer_create", "create_skill", "check_runner", "wait_for_runner"]) {
           if (name in byName) assert.equal(byName[name], true, `${name} should stay behind tool_search`);
         }
         assert.ok(tools.catalog.some(tool => tool.discover !== true), "everyday tools omit discover");
@@ -203,6 +215,13 @@ test("a mounted connector stays first-turn visible while an unauthorized one is 
       assert.equal(mounted.ok, true);
       assert.ok(tools.deferredNames().has("mcp__pubmed__search"));
       assert.ok(!tools.deferredNames().has("mcp__arxiv__search"));
+      // A model can only select a name it was shown, so the unauthorized
+      // connector reaches the prompt by name while the mounted one does not.
+      const section = tools.systemPrompt.split("\n\n").find((part) => part.startsWith("Deferred tools:"));
+      assert.ok(section, "the prompt names the deferred tools");
+      assert.deepEqual(section.split("\n").slice(1).map((line) => line.replace(/^- /, "")),
+        ["mcp__pubmed__search", "mcp_readiness", "mcp_recovered_call"],
+        "the discoverable names are listed, the mounted one is not");
     } finally {
       await tools.dispose();
     }
