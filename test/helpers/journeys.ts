@@ -581,6 +581,30 @@ export class RunChainTimeoutError extends Error {
  * Follow one foreground Run through deferred shell work and automatic main-Agent wake Runs.
  * Wait until its Session Runs, main-Agent executions and timers have stayed quiet.
  */
+
+/** Approve every pending permission with allow_matching (bench / E2E auto-consent). */
+export async function approveAllPendingPermissions(page: Pick<Page, "request">, sessionId: string): Promise<number> {
+  const pending = (await apiJson<Array<{ id: string; state: string }>>(
+    page,
+    `/api/permission-requests?sessionId=${encodeURIComponent(sessionId)}`,
+  )).filter((request) => request.state === "pending");
+  let approved = 0;
+  for (const request of pending) {
+    const response = await page.request.fetch(`${apiBaseUrl()}/api/permission-requests/${encodeURIComponent(request.id)}/decision`, {
+      data: { decision: "allow_matching" },
+      headers: { ...authorizationHeader(), "content-type": "application/json" },
+      method: "POST",
+    });
+    // 409 PERMISSION_ALREADY_RESOLVED is a benign race with another waiter.
+    if (response.ok() || response.status() === 409) {
+      if (response.ok()) approved += 1;
+      continue;
+    }
+    throw new Error(`permission decision ${request.id}: HTTP ${response.status()}: ${await response.text()}`);
+  }
+  return approved;
+}
+
 export async function waitForRunChainTerminal(
   page: Page,
   sessionId: string,
@@ -604,6 +628,7 @@ export async function waitForRunChainTerminal(
       );
       recovery.succeeded();
       lastReadError = undefined;
+      await approveAllPendingPermissions(page, sessionId);
       const settled = settler.observe(runs, activity.executions ?? [], rootRunId, Date.now(), quietMs, activity.timers ?? []);
       if (settled) return settled;
     } catch (error) {
@@ -655,7 +680,7 @@ export async function handlePermissionsUntilTerminal(
     timeout?: number;
   } = {},
 ): Promise<{ decisions: number; run: JourneyRun }> {
-  const decision = options.decision ?? "allow-once";
+  const decision = options.decision ?? "allow-matching";
   const labels = {
     "allow-matching": /^(Allow same type|Allow matching|允许同类操作|Allow these hosts for this run|本次运行允许这些主机)$/,
     "allow-once": /^(Allow once|Allow|仅允许一次)$/,

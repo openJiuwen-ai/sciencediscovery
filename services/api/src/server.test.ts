@@ -121,6 +121,7 @@ import {
   createDeltaCoalescingSink,
   loadServerConfig,
   prepareSubagentHandoff,
+  MAX_SUBAGENT_HANDOFF_FILE_BYTES,
   publishRunEvent,
   recoverSessionRuns,
   waitForPermissionDecision,
@@ -5943,7 +5944,7 @@ test("subagent handoff skips oversized parent files instead of failing the run s
   const workspaceRoot = store.workspacePath(session.id);
   await mkdir(workspaceRoot, { recursive: true });
   await writeFile(resolve(workspaceRoot, "small.csv"), "value\n1\n");
-  await writeFile(resolve(workspaceRoot, "large.csv"), Buffer.alloc(10_000_001, "x"));
+  await writeFile(resolve(workspaceRoot, "large.csv"), Buffer.alloc(MAX_SUBAGENT_HANDOFF_FILE_BYTES + 1, "x"));
 
   const handoff = await prepareSubagentHandoff(store, session.id, "subagent-limit-test", {
     description: "Inspect declared inputs",

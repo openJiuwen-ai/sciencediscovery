@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "@playwright/test";
 import { requireRealEnv, requireRealStack, test } from "./helpers/e2e.ts";
-import { cancelActiveSessionRuns, cleanupJourney, createProjectAndSession, environmentSetup, openProjectSession } from "./helpers/journeys.ts";
+import { approveAllPendingPermissions, cancelActiveSessionRuns, cleanupJourney, createProjectAndSession, environmentSetup, openProjectSession } from "./helpers/journeys.ts";
 import { drbApi, positiveNumber } from "./helpers/deepresearchbench.ts";
 import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 import { waitForEnvironmentSetup } from "./helpers/environment-setup.ts";
@@ -60,6 +60,7 @@ async function waitForResearch(page: any, sessionId: string, rootRunId: string, 
         throw new Error(`Final research run ${last.status}${last.error ? `: ${last.error}` : ""}`);
       }
     }
+    await approveAllPendingPermissions(page, sessionId);
     await new Promise(resolve => setTimeout(resolve, 1000));
   }
   throw new Error("Research did not settle with trace.md and answer.txt within the end-to-end budget");

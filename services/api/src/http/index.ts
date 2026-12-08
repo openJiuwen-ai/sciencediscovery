@@ -418,7 +418,7 @@ import {
 
 export { aggregateToolText } from "../artifacts/index.js";
 export { waitForPermissionDecision } from "../permissions/index.js";
-export { prepareSubagentHandoff } from "../subagents/index.js";
+export { prepareSubagentHandoff, MAX_SUBAGENT_HANDOFF_FILE_BYTES, MAX_SUBAGENT_HANDOFF_TOTAL_BYTES } from "../subagents/index.js";
 export { loadServerConfig, type ServerConfig } from "../bootstrap/config.js";
 export * from "../runs/index.js";
 

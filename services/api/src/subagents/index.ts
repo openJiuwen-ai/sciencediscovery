@@ -31,9 +31,11 @@ export function isSubagentPrivateWorkspacePath(path: string): boolean {
 
 const MAX_SUBAGENT_HANDOFF_FILES = 100;
 
-const MAX_SUBAGENT_HANDOFF_FILE_BYTES = 10_000_000;
+/** Per-file cap for parent→child handoff copies (Biomni inputs can exceed 30MB). */
+export const MAX_SUBAGENT_HANDOFF_FILE_BYTES = 64_000_000;
 
-const MAX_SUBAGENT_HANDOFF_TOTAL_BYTES = 25_000_000;
+/** Aggregate cap across all handoff copies in one prepare. */
+export const MAX_SUBAGENT_HANDOFF_TOTAL_BYTES = 128_000_000;
 
 const SUBAGENT_RAW_STRUCTURED_RESULT_LIMIT = 20_000;
 
