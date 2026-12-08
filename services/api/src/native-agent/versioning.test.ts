@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
-import { committedWorkspaceSnapshot, withWorkspaceMutation, RefStore, VersionStore, type TrajectoryStep, type WorkspaceTree } from "@sciencediscovery/cas";
+import { committedWorkspaceSnapshot, markExternalWorkspaceRoot, withWorkspaceMutation, RefStore, VersionStore, type TrajectoryStep, type WorkspaceTree } from "@sciencediscovery/cas";
 import { createMainAgentProfile, createSubagentProfile } from "@sciencediscovery/orchestration";
 import type { ModelInput } from "@sciencediscovery/model";
 import type { WorkspaceAgentOptions } from "@sciencediscovery/workspace";
@@ -40,6 +40,25 @@ test("turn state uses a committed Workspace tree while the next execution is sti
       manifest, agentRevision: manifest, predecessor: null, transcript: [], history: [], observations: [] });
     assert.deepEqual((await store.readRecord<AgentStateSnapshot>(ref)).value.workspace, baseline);
   } finally { release(); await writing; }
+});
+
+test("an external workspace snapshot is recorded as not restorable", async (t) => {
+  await mkdir(resolve(".tmp"), { recursive: true });
+  const root = await mkdtemp(resolve(".tmp/agent-versioning-external-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const workspace = resolve(root, "workspace"); await mkdir(workspace);
+  const dataDir = resolve(root, "data");
+  const store = new VersionStore(dataDir);
+  await markExternalWorkspaceRoot(dataDir, workspace);
+  const manifest = await store.putRecord("AgentManifest", {});
+  const assembler = new AgentStateAssembler(store, workspace, () => ({}), async () => ({}));
+  const ref = await assembler.assemble({ agentId: "main", trajectoryId: "turn", turn: 1, phase: "after",
+    manifest, agentRevision: manifest, predecessor: null, transcript: [], history: [], observations: [] });
+  const snapshot = (await store.readRecord<AgentStateSnapshot>(ref)).value;
+  const tree = (await store.readRecord<WorkspaceTree>(snapshot.workspace)).value;
+  assert.deepEqual(tree.entries, [], "the external folder is intentionally not captured");
+  assert.equal(snapshot.forkFidelity[0]?.fidelity, "reference-only");
+  assert.match(snapshot.forkFidelity[0]?.detail ?? "", /not restorable/i);
 });
 
 test("production AgentRun records exact contexts, complete observations, sequential MCP overwrite and manifest lineage", async () => {
