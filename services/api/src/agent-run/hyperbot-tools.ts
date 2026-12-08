@@ -62,6 +62,9 @@ export async function prepareHyperbotTools(
     const transcript: AgentHistoryMessage[] = [];
     return {
       catalog, transcript, systemPrompt,
+      /** The registry's deferred catalog, for the run's model-input measurements. */
+      deferredNames: () => registry.deferredNames(),
+      skillCount: names.has("read_skill") ? options.skills?.length ?? 0 : 0,
       async execute(call: { callId: string; modelToolCallId: string; name: string; parameters: Record<string, unknown> }) {
         signal.throwIfAborted();
         if (!names.has(call.name)) throw new Error("Hyperbot requested a tool outside the execution catalog");

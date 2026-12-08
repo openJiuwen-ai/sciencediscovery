@@ -251,10 +251,13 @@ test("projects native tool replies when the model gateway and tool status arrive
   const priorHistory = [{ role: "user", content: "Remember the report code." },
     { role: "assistant", content: "The report code is R7." }];
   const userMessage = { role: "user", content: "Check the retained result." };
+  const modelTools = [{ type: "function", function: { name: "read_tool_result", description: "Read a retained tool result page.",
+    parameters: { type: "object", properties: {} } } }];
   const requestModel = async (messages: unknown[]) => {
     const result = await fetch(new URL(`/internal/hyperbot-model/${externalId}/v1/chat/completions`, base), {
       method: "POST", headers: { authorization: `Bearer ${gatewayToken}`, "content-type": "application/json" },
-      body: JSON.stringify({ model: "fixture", messages, stream: true }), signal: AbortSignal.timeout(6000),
+      body: JSON.stringify({ model: "fixture", messages: [{ role: "system", content: "Fixture system prompt." }, ...messages],
+        tools: modelTools, stream: true }), signal: AbortSignal.timeout(6000),
     });
     assert.equal(result.status, 200);
     assert.match(await result.text(), /data: \[DONE\]/);
@@ -332,6 +335,17 @@ test("projects native tool replies when the model gateway and tool status arrive
     assert.deepEqual(ends.map(({ toolCallId, isError, result }) => ({ toolCallId, isError, content: result.content })),
       calls.map((call, index) => ({ toolCallId: `native-${index}`, isError: index === 1,
         content: [{ type: "text", text: call.output }] })));
+    const inputs = observed.filter(event => event.type === "model_input");
+    assert.ok(inputs.length >= 2, "each gateway model call reports its input metrics");
+    for (const input of inputs) {
+      if (input.type !== "model_input") continue;
+      assert.equal(input.metrics.visibleToolCount, 1);
+      assert.equal(input.metrics.deferredToolCount, 1, "the registry's hidden read_tool_output stays counted");
+      assert.ok(input.metrics.toolsSchemaBytes > 0);
+      assert.ok(input.metrics.systemPromptBytes > 0);
+      assert.equal(input.metrics.selectedSkillCount, 0);
+      assert.ok(input.metrics.requestId.length > 0);
+    }
   } finally {
     secondToolStarted.resolve();
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

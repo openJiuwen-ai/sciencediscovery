@@ -136,4 +136,4 @@ Hyperbot 路径使用执行器自己的 `tool_search`：ScienceDiscovery 提交�
 
 主代理和平台子代理的运行流记录 `model.input`，包含 `agentId`、`metrics.requestId`、可用时的 `responseId`、`toolsSchemaBytes`、`systemPromptBytes`、`deferredToolCount`、`selectedSkillCount` 和 `visibleToolCount`。可通过既有运行事件读取／导出路径获取，持久化后可重放；与 #1808 共用该记录，不另建计量存储或对外接口。
 
-字节数在模型客户端调用前按最终可见 `tools[]` 的紧凑 JSON 和系统提示 UTF-8 计量，不是字符数、provider token 数或特定协议的完整 HTTP 请求体积。deferred 数只统计本次允许且尚未暴露的工具，技能包数按当前运行允许目录计数。Swarm 网关流重试逐次产生独立 requestId；native 在模型客户端 invoke 边界计量，客户端内部的传输重试不另计。SDK 压缩和会话命名等辅助调用不计入任务输入。provider usage 沿用独立的用量记录；此实现未设置硬预算。
+字节数在模型客户端调用前按最终可见 `tools[]` 的紧凑 JSON 和系统提示 UTF-8 计量，不是字符数、provider token 数或特定协议的完整 HTTP 请求体积。deferred 数只统计本次允许且尚未暴露的工具，技能包数按当前运行允许目录计数。Swarm 网关流重试逐次产生独立 requestId；native 在模型客户端 invoke 边界计量，客户端内部的传输重试不另计。Hyperbot 路径在 gateway 模式下按每次网关请求计量，延迟集合取自注册表；fixed 模式不经网关，不记录输入计量。SDK 压缩和会话命名等辅助调用不计入任务输入。provider usage 沿用独立的用量记录；此实现未设置硬预算。

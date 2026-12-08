@@ -19,6 +19,7 @@ import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestr
 import { lookupModelCatalog } from "@sciencediscovery/schema";
 
 import { formatRunContract, modelEndpointFor, type NativeAgentHandle, type NativeAgentOptions } from "../native-agent/index.js";
+import { measureModelInput } from "./capability-observations.js";
 import { ExternalAgentTrajectory } from "./external-agent-trajectory.js";
 import { registerHyperbotModelGateway } from "./hyperbot-model-gateway.js";
 import { trackHyperbotRun } from "./hyperbot-run-recovery.js";
@@ -421,6 +422,13 @@ class HyperbotAgent implements NativeAgentHandle {
               } });
             },
             onFailure: (message) => { modelGatewayFailure = message; },
+            // Counts describe the final visible tools[] and system prompt of this
+            // gateway attempt; the deferred set comes from the registry because
+            // this path has no exposeTools bridge.
+            onRequest: ({ tools: visible, systemPrompt, responseId }) => this.emit({
+              type: "model_input",
+              metrics: measureModelInput(systemPrompt, visible, tools?.deferredNames() ?? new Set<string>(), tools?.skillCount ?? 0, responseId),
+            }),
             onUsage: (usage) => this.emit(usage ? { type: "model_usage", usage, usageReported: true } : { type: "model_usage", usageReported: false }),
           }, {
             request: async (request) => {
