@@ -528,13 +528,15 @@ describe("trajectory board", () => {
     try {
       await settle();
       await wait(50);
-      let settled = 0;
+      const beforeStop = stub.calls.length;
       await act(async () => {
         view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={20} running={false} sessionId="s" title="Demo" />);
-        settled = stub.calls.length;
       });
-      await wait(80);
-      assert.equal(stub.calls.length, settled, "no read after the run ended");
+      await wait(120);
+      const afterStop = stub.calls.length;
+      assert.equal(afterStop, beforeStop + 1, "one final read after the run ended");
+      await wait(120);
+      assert.equal(stub.calls.length, afterStop, "and no more");
     } finally {
       await act(async () => { view.unmount(); });
       host.restore();
@@ -557,7 +559,7 @@ describe("trajectory board", () => {
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={30} sessionId="s" title="Demo" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={120} sessionId="s" title="Demo" />);
     });
     try {
       await settle();
@@ -568,9 +570,10 @@ describe("trajectory board", () => {
       // Only now does the run report itself: the board starts reading, and the
       // selected record that has not ended gets its detail again.
       await act(async () => {
-        view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={30} running sessionId="s" title="Demo" />);
+        view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={120} running sessionId="s" title="Demo" />);
       });
-      await wait(70);
+      await wait(150);
+      await settle();
       const details = stub.calls.filter((call) => split(call).pathname.endsWith("/trajectory/detail"));
       assert.ok(details.length >= 2, "the selected record was read again");
       assert.equal(split(details[1]!).query.get("id"), "entry-t1");
@@ -599,17 +602,22 @@ describe("trajectory board", () => {
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={30} sessionId="s" title="Demo" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={120} sessionId="s" title="Demo" />);
     });
     try {
       await settle();
       await act(async () => { rows(view, "tool")[0]!.props.onClick(); });
       await settle();
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.raw)[0]!.props.onClick(); });
       await act(async () => {
-        view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={30} running sessionId="s" title="Demo" />);
+        view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={120} running sessionId="s" title="Demo" />);
       });
-      await wait(90);
-      // The list and the panel both read the row the tick rebuilt.
+      await wait(150);
+      await settle();
+      // Replacing the row must not reset the panel the reader has open.
+      assert.equal(buttonWith(view, TEXT.trajectoryView.inspector.raw)[0]!.props["aria-selected"], true);
+      assert.match(markup(view), /done/);
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.overview)[0]!.props.onClick(); });
       assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.ended));
       assert.match(markup(view), /2\.0 s/);
     } finally {
