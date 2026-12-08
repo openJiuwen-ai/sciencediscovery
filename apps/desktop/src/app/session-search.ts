@@ -18,6 +18,7 @@ import type {
   WorkbenchSearchResult,
   WorkbenchSearchResultKind,
 } from "../api/types.js";
+import { latestOutputs } from "./artifact-labels.js";
 import { outputSessionId } from "./artifact-groups.js";
 
 /** How long the field waits after the last keystroke before it asks the route.
@@ -128,11 +129,15 @@ export function pendingArtifactHit(
   outputs: readonly SessionArtifactOutput[],
   pending: PendingArtifact,
 ): SessionArtifactOutput | undefined {
-  return outputs.find((output) => {
+  const listed = outputs.filter((output) => {
     if (output.artifact.id !== pending.artifactId) return false;
     const owner = outputSessionId(output);
     return owner === pending.sessionId || owner === "";
   });
+  // The panel publishes versions oldest-first, so the first match would be the
+  // artifact's v1. A hit opens the document the panel shows, which is its
+  // newest version; the picker reaches the rest after it opens.
+  return latestOutputs(listed).at(0);
 }
 
 /**

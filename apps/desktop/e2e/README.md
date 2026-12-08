@@ -69,6 +69,7 @@ never be counted as mock evidence.
 | `sessions.spec.ts` | rename and delete, both proved across a reload |
 | `settings.spec.ts` | default model and interface language surviving a reload |
 | `workspace.spec.ts` | file picker upload, and the health-reported size ceiling |
+| `uploaded-artifacts.spec.ts` | an uploaded Artifact without a turn appears in 产物 and opens from its citation chip, in Chinese and English |
 
 `failure-cards.spec.ts` uses the same per-page API isolation and shares only the
 step reporter with `test/helpers/journey-report.ts`. It requires no API server,

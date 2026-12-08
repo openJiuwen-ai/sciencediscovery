@@ -55,6 +55,28 @@ export function outputSessionId(output: SessionArtifactOutput): string {
 }
 
 /**
+ * The two reads the panel merges: `artifact-outputs` answers which versions a
+ * turn produced, and the Session artifact directory (`/artifacts` plus each
+ * Artifact's versions) also holds versions that have no turn, such as uploads.
+ *
+ * A version is the same row whichever read named it. Keeping the first copy
+ * makes the merge idempotent, and ordering by the version's own stamp and
+ * ordinal matches what `artifact-outputs` returns.
+ */
+export function mergeArtifactOutputs(
+  attributed: readonly SessionArtifactOutput[],
+  directory: readonly SessionArtifactOutput[],
+): SessionArtifactOutput[] {
+  const byVersion = new Map<string, SessionArtifactOutput>();
+  for (const output of [...attributed, ...directory]) {
+    if (!byVersion.has(output.version.id)) byVersion.set(output.version.id, output);
+  }
+  return [...byVersion.values()].sort((left, right) =>
+    left.version.createdAt.localeCompare(right.version.createdAt)
+    || left.version.version - right.version.version);
+}
+
+/**
  * Split every Session's output into the groups the list draws.
  *
  * The open Session is pinned first; the rest follow the order the sidebar lists

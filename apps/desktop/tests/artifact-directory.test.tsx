@@ -1,0 +1,301 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+// Licensed under the Apache License, Version 2.0 (the "License");
+
+import React from "react";
+import assert from "node:assert/strict";
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
+import type { ApiClient } from "../src/api/client.js";
+import type {
+  ComposerReference,
+  ScientificArtifact,
+  ScientificArtifactVersion,
+  SessionArtifactOutput,
+  WorkbenchSearchResult,
+} from "../src/api/types.js";
+import { useWorkspace } from "../src/app/use-workspace.js";
+import { TEXT } from "../src/text.js";
+import { ArtifactDialog } from "../src/views/ArtifactDialog.js";
+
+const { test } = createTest(import.meta.url, {
+  tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"],
+});
+
+const globals = globalThis as {
+  IS_REACT_ACT_ENVIRONMENT?: boolean;
+  document?: unknown;
+  localStorage?: unknown;
+  window?: unknown;
+};
+const STORE = new Map<string, string>();
+globals.window = {
+  localStorage: {
+    getItem: (key: string) => STORE.get(key) ?? null,
+    removeItem: (key: string) => { STORE.delete(key); },
+    setItem: (key: string, value: string) => { STORE.set(key, value); },
+  },
+  setTimeout: (callback: () => void, ms: number) => {
+    const timer = setTimeout(callback, ms);
+    timer.unref();
+    return timer;
+  },
+};
+globals.IS_REACT_ACT_ENVIRONMENT = true;
+// `browserStorage()` reads the global, not `window`: the harness has to
+// publish the same object there or persistence is never exercised.
+globals.localStorage = (globals.window as { localStorage: unknown }).localStorage;
+
+const CREATED_AT = "2026-11-30T10:00:00.000Z";
+const CSV = "signal,value\n0.42,1\n";
+
+function uploadArtifact(): ScientificArtifact {
+  return {
+    createdAt: CREATED_AT,
+    createdInSessionId: "a",
+    createdInSessionTitle: "Uploads",
+    currentVersion: 2,
+    id: "upload-1",
+    kind: "dataset",
+    logicalName: "measurements.csv",
+    name: "measurements.csv",
+    origin: "user_upload",
+    projectId: "p",
+    sessionId: "a",
+    updatedAt: CREATED_AT,
+  };
+}
+
+function uploadVersion(version: number): ScientificArtifactVersion {
+  return {
+    artifactId: "upload-1",
+    content: { hash: (version === 1 ? "a" : "c").repeat(64), size: CSV.length },
+    createdAt: version === 1 ? CREATED_AT : "2026-11-30T10:05:00.000Z",
+    executionRunIds: [],
+    id: `upload-v${version}`,
+    inputArtifactVersionIds: [],
+    mediaType: "text/csv",
+    projectId: "p",
+    sessionId: "a",
+    sourcePath: "measurements.csv",
+    version,
+  };
+}
+
+function runArtifact(): ScientificArtifact {
+  return {
+    createdAt: CREATED_AT,
+    createdInSessionId: "a",
+    createdInSessionTitle: "Uploads",
+    currentVersion: 1,
+    id: "report-1",
+    kind: "report",
+    logicalName: "report.md",
+    name: "report.md",
+    origin: "llm_declared",
+    projectId: "p",
+    sessionId: "a",
+    title: "Report",
+    updatedAt: CREATED_AT,
+  };
+}
+
+function runVersion(): ScientificArtifactVersion {
+  return {
+    artifactId: "report-1",
+    content: { hash: "b".repeat(64), size: 12 },
+    createdAt: CREATED_AT,
+    executionRunIds: [],
+    id: "report-v1",
+    inputArtifactVersionIds: [],
+    mediaType: "text/markdown",
+    projectId: "p",
+    sessionId: "a",
+    sourcePath: "report.md",
+    turnId: "run-1",
+    version: 1,
+  };
+}
+
+interface Backend {
+  /** What `artifact-outputs` answered: only the version with a turn id. */
+  artifactOutputs: SessionArtifactOutput[];
+  calls: Array<{ method?: string | undefined; path: string }>;
+  client: ApiClient;
+}
+
+function backend(options: { attributed?: boolean; failUploadVersions?: boolean } = {}): Backend {
+  const calls: Backend["calls"] = [];
+  const artifacts = [uploadArtifact(), runArtifact()];
+  const versions = new Map([
+    ["upload-1", [uploadVersion(1), uploadVersion(2)]],
+    ["report-1", [runVersion()]],
+  ]);
+  const artifactOutputs = options.attributed === false
+    ? []
+    : [{ artifact: runArtifact(), version: runVersion() }];
+  const session = {
+    archivedAt: undefined,
+    createdAt: CREATED_AT,
+    id: "a",
+    messages: [],
+    modelId: "model-1",
+    projectId: "p",
+    title: "Uploads",
+    updatedAt: CREATED_AT,
+  };
+  const client = {
+    token: "",
+    fetchStream: async (path: string) => {
+      calls.push({ path });
+      const body = path.includes("/report-v1/")
+        ? "# Report\n"
+        : path.includes("/upload-v2/") ? `${CSV}# latest upload\n` : CSV;
+      return new Response(body, {
+        headers: { "content-type": path.includes("/report-v1/") ? "text/markdown" : "text/csv" },
+      });
+    },
+    request: async (path: string, init?: RequestInit) => {
+      calls.push({ method: init?.method, path });
+      const url = new URL(path, "http://test.invalid");
+      if (url.pathname.endsWith("/artifact-outputs")) return artifactOutputs;
+      if (url.pathname.endsWith("/artifact-reviews")) return [];
+      if (url.pathname.endsWith("/reviewer-audit-tasks")) return [];
+      if (url.pathname.endsWith("/reviewer-specialist/settings")) return { enabled: false };
+      const versionMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/artifacts\/([^/]+)\/versions$/);
+      if (versionMatch) {
+        const artifactId = decodeURIComponent(versionMatch[2]!);
+        if (options.failUploadVersions === true && artifactId === "upload-1") {
+          throw new Error("versions unavailable");
+        }
+        return versions.get(artifactId) ?? [];
+      }
+      if (url.pathname.endsWith("/artifacts")) return artifacts;
+      if (/^\/api\/sessions\/[^/]+$/.test(url.pathname)) return session;
+      if (url.pathname.endsWith("/runs")) return [];
+      if (url.pathname === "/api/models") return [];
+      if (url.pathname === "/api/providers") return { presets: [], providers: [] };
+      if (url.pathname.endsWith("/settings")) return { effective: {}, overrides: {} };
+      if (url.pathname === "/api/inbox") return { id: "inbox", name: "Inbox" };
+      if (url.pathname === "/api/projects/p/sessions") return [session];
+      if (url.pathname.startsWith("/api/projects/") && url.pathname.endsWith("/sessions")) return [];
+      if (url.pathname === "/api/projects") return [{ id: "p", name: "P" }];
+      return [];
+    },
+  } as unknown as ApiClient;
+  return { artifactOutputs, calls, client };
+}
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+async function flush(rounds = 4): Promise<void> {
+  for (let index = 0; index < rounds; index += 1) {
+    await act(async () => { await tick(); });
+  }
+}
+
+async function mountWorkspace(client: ApiClient) {
+  let handle!: ReturnType<typeof useWorkspace>;
+  let renderer!: ReactTestRenderer;
+  function Harness() {
+    handle = useWorkspace(client, () => {});
+    return null;
+  }
+  await act(async () => { renderer = create(<Harness />); });
+  return { get handle() { return handle; }, close: () => act(async () => renderer.unmount()) };
+}
+
+function searchHit(): WorkbenchSearchResult {
+  return {
+    detail: "P / Uploads · user_upload",
+    id: "artifact:upload-1",
+    kind: "artifact",
+    label: "measurements.csv",
+    projectId: "p",
+    sessionId: "a",
+  };
+}
+
+test("an uploaded Artifact enters 产物 and opens from its id while artifact-outputs stays turn-only", async () => {
+  const api = backend();
+  const view = await mountWorkspace(api.client);
+  try {
+    await act(async () => { await view.handle.actions.openSession("a"); });
+    await flush();
+
+    // The turn list is still read and still answers one turn-attributed output;
+    // the upload is not in it. The regression was treating that list as 产物.
+    assert.equal(api.artifactOutputs.length, 1);
+    assert.equal(api.artifactOutputs[0]?.version.turnId, "run-1");
+    assert.ok(api.calls.some((call) => call.path.endsWith("/artifact-outputs")),
+      "the turn-attributed read still runs");
+
+    const listed = view.handle.state.outputs;
+    assert.deepEqual([...new Set(listed.map((output) => output.artifact.id))].sort(), ["report-1", "upload-1"],
+      "产物 merges the Session artifact directory with the turn-attributed output");
+    const uploads = listed.filter((output) => output.artifact.id === "upload-1");
+    assert.deepEqual(uploads.map((output) => output.version.id).sort(), ["upload-v1", "upload-v2"],
+      "every uploaded version reaches the 产物 list");
+    assert.equal(uploads[0]?.version.turnId, undefined, "the upload has no turn to attach it to");
+
+    await act(async () => { view.handle.actions.openSearchResult(searchHit()); });
+    await flush();
+
+    const opened = view.handle.state.tabs.tabs.find((tab) => tab.artifactId === "upload-1");
+    assert.ok(opened, "the search hit opens the uploaded artifact by its bare id");
+    assert.equal(opened?.versionId, "upload-v2", "the hit opens the newest version, as the panel row does");
+    assert.match(opened?.content ?? "", /latest upload/u, "the actual latest upload bytes are read");
+  } finally {
+    await view.close();
+  }
+});
+
+test("a failed upload versions read does not drop the turn-attributed outputs", async () => {
+  const api = backend({ failUploadVersions: true });
+  const view = await mountWorkspace(api.client);
+  try {
+    await act(async () => { await view.handle.actions.refreshSessions(); });
+    await flush();
+
+    assert.ok(api.calls.some((call) => call.path.endsWith("/artifacts/upload-1/versions")),
+      "the failing per-artifact read was attempted");
+    assert.ok(api.calls.some((call) => call.path.endsWith("/artifact-outputs")),
+      "the turn-attributed read answered");
+    assert.deepEqual(view.handle.state.outputs.map((output) => output.artifact.id), ["report-1"],
+      "the successful turn-attributed output survives the directory failure");
+  } finally {
+    await view.close();
+  }
+});
+
+test("the citation dialog resolves an uploaded id from the artifact directory", async () => {
+  const api = backend({ attributed: false });
+  const previousDocument = globals.document;
+  globals.document = { addEventListener() {}, removeEventListener() {} };
+  let view: ReactTestRenderer | undefined;
+  try {
+    const reference: ComposerReference = { id: "upload-1", kind: "artifact", label: "measurements.csv" };
+    await act(async () => {
+      view = create(
+        <ArtifactDialog
+          client={api.client}
+          onClose={() => {}}
+          reference={reference}
+          sessionId="a"
+        />,
+      );
+    });
+    await flush();
+    assert.ok(view, "the dialog mounted");
+
+    assert.ok(api.calls.some((call) => call.path.endsWith("/artifacts")),
+      "the dialog reads the directory that holds the upload");
+    const markup = JSON.stringify(view.toJSON());
+    assert.ok(markup.includes("measurements.csv"), "the uploaded document is named");
+    assert.ok(!markup.includes(TEXT.memory.artifactMissing), "an upload is not reported as missing");
+    assert.ok(markup.includes("upload-v2"), "the version picker includes the newest upload version");
+  } finally {
+    if (view !== undefined) await act(async () => { view!.unmount(); });
+    if (previousDocument === undefined) delete globals.document;
+    else globals.document = previousDocument;
+  }
+});

@@ -32,10 +32,9 @@ import { createPortal } from "react-dom";
 import type { ApiClient } from "../api/client.js";
 import { listArtifactReviews, listReviewerAuditTasks, requestReview } from "../api/reviewer.js";
 import {
-  listArtifactOutputs,
-  listArtifactVersions,
   listSessions,
   readArtifactProvenance,
+  readArtifactRecord,
   type DocumentBytes,
 } from "../api/sessions.js";
 import type {
@@ -184,25 +183,25 @@ export function ArtifactDialog({
   useTopmostEscape(onClose, !expanded);
 
   // The artifact and every version it has. A citation may pin a version
-  // number (the one the report cited); that pin wins over the newest version,
-  // so an `[artifact1]`@v1 chip opens v1 rather than the drifted latest.
+  // number (the one the report cited); that pin wins over the newest version
+  // below, so an `[artifact1]`@v1 chip opens v1 rather than the drifted latest.
+  //
+  // The id is resolved from the Session's artifact directory, not from
+  // `artifact-outputs`: an uploaded file is an Artifact with no turn, so the
+  // turn-attributed list never held it and every chip for it read as missing.
   useEffect(() => {
     let alive = true;
     setState({ status: "loading" });
     const read = async (): Promise<ArtifactState> => {
       if (target === undefined) return { message: TEXT.memory.artifactMissing, status: "error" };
-      const [outputs, versions] = await Promise.all([
-        listArtifactOutputs(client, target),
-        listArtifactVersions(client, target, current.id),
-      ]);
-      const output = outputs.find((candidate) => candidate.artifact.id === current.id);
-      if (output === undefined) return { message: TEXT.memory.artifactMissing, status: "error" };
+      const record = await readArtifactRecord(client, target, current.id);
+      if (record === undefined) return { message: TEXT.memory.artifactMissing, status: "error" };
+      const newest = record.versions.at(-1);
+      if (newest === undefined) return { message: TEXT.memory.artifactMissing, status: "error" };
       return {
-        output,
+        output: { artifact: record.artifact, version: newest },
         status: "ready",
-        // A Session that predates the version list still has the version its
-        // output names; showing that one beats showing nothing.
-        versions: versions.length > 0 ? versions : [output.version],
+        versions: record.versions,
       };
     };
     void read().then(
@@ -604,7 +603,9 @@ export function ArtifactDialog({
     </div>
   );
 
-  return typeof document === "undefined" ? dialog : createPortal(dialog, document.body);
+  return typeof document === "undefined" || document.body === undefined
+    ? dialog
+    : createPortal(dialog, document.body);
 }
 
 function Failure({ message, onRetry, title = TEXT.memory.openArtifactFailed }: {
