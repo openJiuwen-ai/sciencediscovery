@@ -1487,13 +1487,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       // call ensureSecretKey themselves, but the dispatcher-side guard
       // covers synchronous writer entry points (configureCodex et al.).
       if (secretSurfaceRoute(url.pathname)) {
-        // [F5] A resolution failure must not be swallowed: "the stored key
-        // cannot be decrypted; it may belong to a different Windows account"
-        // is a diagnosis the caller can act on, and eating it here let the
-        // handler 500 with a generic message. Re-throw so the dispatcher's
-        // catch logs the real cause (the unclassified branch records the
-        // message) and the 500 branch below forwards the diagnosis.
-        await store.ensureSecretKey();
+        await store.ensureSecretKey().catch((error) => {
+          apiLog.warn("secret_key_resolution_failed", { requestId, error: String(error) });
+        });
       }
       // The desktop shell has already authenticated the person through HUAWEI
       // ID. Its local control plane still needs the internal bearer token, but
@@ -4672,10 +4668,6 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const body = await readJson<{ task?: unknown }>(request);
         const task = typeof body.task === "string" ? body.task.trim() : "";
         if (!task || task.length > 8000) return sendError(response, 400, "Enter a task of 1–8000 characters.");
-        // [F5] getModelApiToken below reads synchronously and throws when the
-        // key has not resolved yet; this route matches no secret-surface
-        // prefix, so resolve where the read happens.
-        await store.ensureSecretKey();
         const model = store.getModel(store.resolveRuntimeSettings(sessionId).effective.modelId);
         const apiToken = model && store.getModelApiToken(model.id);
         if (!model || !apiToken) return sendError(response, 409, "Configure a model for this session to generate a draft.");
@@ -5665,13 +5657,6 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       // `unclassified_request_error` line describing a client mistake as a
       // server fault.
       else if (code === "MALFORMED_PATH_PARAM") sendError(response, 400, message);
-      // [F5] A stored model-secret key that cannot be unwrapped (copied from
-      // another account/machine) is an operator-actionable diagnosis, not an
-      // internal fault to hide behind "Internal server error": forward the
-      // sentence so the person on the other side can act on it.
-      else if (message === "The stored model credential key cannot be decrypted; it may belong to a different Windows account or be corrupted") {
-        sendError(response, 500, message, "MODEL_SECRET_KEY_UNREADABLE");
-      }
       else if (isKnownClientInputError(error)) sendError(response, 400, message);
       else {
         apiLog.error("unclassified_request_error", {

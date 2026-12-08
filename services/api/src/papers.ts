@@ -244,9 +244,6 @@ export class PaperService {
     const model = this.store.getModel(input.modelId);
     if (!model) throw new Error("Vision model not found");
     if (!model.vision) throw new Error("The selected model is not marked as vision capable");
-    // [F5] getModelApiToken reads synchronously and throws when the key has
-    // not resolved yet; the paper surface matches no secret-surface prefix.
-    await this.store.ensureSecretKey();
     const apiToken = this.store.getModelApiToken(model.id);
     if (!apiToken) throw new Error("The selected vision model does not have a saved API token");
 

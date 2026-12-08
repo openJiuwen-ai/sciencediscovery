@@ -984,12 +984,6 @@ async function executeAgentRun(
   if (!initialPermissionEpoch) {
     throw new ApiStatusError(500, "The session Permission Epoch is not available");
   }
-  // [F5] The synchronous getModelApiToken read below throws "Model credential
-  // storage is not initialized" when the key has not resolved yet (fresh
-  // store after a restart, first run before any secret-surface route touched
-  // the store). POST /api/sessions/:id/messages matches no secret-surface
-  // prefix, so resolve where the read happens.
-  await store.ensureSecretKey();
   const apiToken = store.getModelApiToken(selectedModel.id);
   if (!apiToken && !store.modelAllowsMissingToken(selectedModel)) {
     throw new ApiStatusError(400, "The selected model does not have a saved API token", "model-credential-missing");
