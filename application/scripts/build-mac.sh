@@ -539,8 +539,12 @@ if [ "${SD_PERF_SMOKE:-0}" = "1" ]; then
   SMOKE_RC=0
   # shellcheck disable=SC2086 — SD_PERF_SMOKE_ARGS is word-split on purpose
   bash "$SCRIPT_DIR/perf-smoke-mac.sh" "$APP" ${SD_PERF_SMOKE_ARGS:-} || SMOKE_RC=$?
+  # #1673 F2: never claim evidence was kept when nothing requested it. The
+  # smoke wipes its throwaway dir on exit; SD_SMOKE_KEEP=1 keeps the whole dir
+  # and SD_SMOKE_DIAG_DIR copies the jw diagnostics/port snapshot to a stable
+  # path. CI sets the latter, so its failure upload can read them.
   [ "$SMOKE_RC" = "0" ] \
-    || die "perf smoke FAILED (rc=$SMOKE_RC) — the gate report above names the component; smoke-shell.log kept via SD_SMOKE_KEEP=1"
+    || die "perf smoke FAILED (rc=$SMOKE_RC) — the gate report above names the component; the smoke dir and its jw diagnostics are kept only with SD_SMOKE_KEEP=1 (whole dir) or SD_SMOKE_DIAG_DIR (diagnostics copy)"
   echo "perf smoke OK"
 fi
 

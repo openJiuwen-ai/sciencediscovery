@@ -13,12 +13,13 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { createTest } from "../test/support/tagged/compat.mjs";
+import { waitFor } from "../test/support/wait-for.mjs";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
@@ -27,12 +28,17 @@ const PRISTINE = "version = 1\n# committed resolution\n";
 const MIRROR = "version = 1\n# mirror resolution\n";
 
 /** A copy of the launcher in a fixture root, so the real checkout is untouched. */
-async function createLauncherRoot() {
+async function createLauncherRoot({ stubJiuwenswarm = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), "sd-start-stack-"));
   await mkdir(join(root, "scripts"), { recursive: true });
   await cp(join(scriptDir, "lib"), join(root, "scripts", "lib"), { recursive: true });
-  for (const name of ["start-stack.mjs", "jiuwenswarm.mjs"]) {
-    await cp(join(scriptDir, name), join(root, "scripts", name));
+  await cp(join(scriptDir, "start-stack.mjs"), join(root, "scripts", "start-stack.mjs"));
+  if (stubJiuwenswarm) {
+    // The real module needs an installed JiuwenSwarm tree; these cases only
+    // exercise what the launcher does while `cmdStart` rejects and afterwards.
+    await writeFile(join(root, "scripts", "jiuwenswarm.mjs"), JW_STUB);
+  } else {
+    await cp(join(scriptDir, "jiuwenswarm.mjs"), join(root, "scripts", "jiuwenswarm.mjs"));
   }
   await writeFile(join(root, "package.json"), '{"name":"fixture","private":true}\n');
   await writeFile(join(root, "uv.lock"), PRISTINE);
@@ -44,7 +50,7 @@ async function createLauncherRoot() {
   return { bin, root };
 }
 
-function launch(root, bin, extraArgs) {
+function launch(root, bin, extraArgs, extraEnv = {}) {
   const child = spawn(
     process.execPath,
     [join(root, "scripts", "start-stack.mjs"), "--mode", "local", "--no-jiuwenswarm", "--no-node-build", ...extraArgs],
@@ -55,6 +61,7 @@ function launch(root, bin, extraArgs) {
         PATH: `${bin}:${process.env.PATH ?? ""}`,
         SCIENCE_AGENT_PYPI_INDEX: "http://mirror.invalid/simple",
         SCIENCE_DISCOVERY_DATA_DIR: join(root, ".data"),
+        ...extraEnv,
       },
       stdio: ["ignore", "pipe", "pipe"],
     },
@@ -73,13 +80,69 @@ function launch(root, bin, extraArgs) {
   return { child, exited, output: () => `${stdout}\n${stderr}` };
 }
 
-async function waitFor(predicate, label, timeoutMs = 30_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await predicate()) return;
-    await delay(50);
-  }
-  assert.fail(`timed out waiting for ${label}`);
+/**
+ * Stand-in for scripts/jiuwenswarm.mjs whose `cmdStart` always rejects, the
+ * way the real one does at its PROBE_DEADLINE_MS deadline (#1673).
+ * `stopDetachedSync` records the stop it would run, so a test can tell whether
+ * the launcher tore the detached group down after the failed start.
+ */
+const JW_STUB = `
+import { writeFileSync } from "node:fs";
+const marker = process.env.SD_TEST_JW_STOP_MARKER;
+const root = process.env.SD_TEST_JW_ROOT ?? process.cwd();
+export function jwConfig() { return { root, instance: "sciencediscovery", dataDir: root, home: "" }; }
+export async function isUp() { return false; }
+export async function readInstancePorts() {
+  const raw = process.env.SD_TEST_JW_PORTS;
+  return raw ? JSON.parse(raw) : null;
+}
+export async function cmdStart() { throw new Error("JiuwenSwarm did not come up within 240s (test stub)"); }
+export async function jwEnv() { throw new Error("JiuwenSwarm is not installed (test stub)"); }
+export function stopDetachedSync(cfg) {
+  if (marker) writeFileSync(marker, \`--stop \${cfg.instance}\\n\`);
+}
+`;
+
+/** A loopback port nothing is listening on right now (the launcher preflights
+ * every port it will bind and refuses to start on an occupied one). */
+async function freePort() {
+  const server = createServer();
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const { port } = server.address();
+  await new Promise((done) => server.close(done));
+  return port;
+}
+
+/**
+ * Fixture for the JiuwenSwarm start path: a launcher copy with the rejecting
+ * jw stub and the one venv that clears its preflight (`adapterPython` must
+ * exist, or the launcher fails before it ever reaches the jw start).
+ */
+async function createJiuwenswarmFixture() {
+  const { bin, root } = await createLauncherRoot({ stubJiuwenswarm: true });
+  const venvBin = join(root, ".data", "envs", "sd-services", "bin");
+  await mkdir(venvBin, { recursive: true });
+  // Executable but inert: adapter/evolve are spawned from this path and the
+  // failure under test happens on the jw promise, not on them.
+  await writeFile(join(venvBin, "python"), "#!/bin/sh\nexit 0\n");
+  await chmod(join(venvBin, "python"), 0o755);
+  await writeFile(join(bin, "uv"), "#!/bin/sh\nexit 0\n");
+  await chmod(join(bin, "uv"), 0o755);
+  const marker = join(root, "jw-stop.txt");
+  const env = {
+    // Every port the launcher preflights, on numbers nothing else holds.
+    SCIENCE_AGENT_RUNNER_PORT: String(await freePort()),
+    SCIENCE_AGENT_PORT: String(await freePort()),
+    SCIENCE_AGENT_LEGACY_PORT: String(await freePort()),
+    SCIENCE_AGENT_EVOLVE_PORT: String(await freePort()),
+    // The scientific-memory sidecar has a 60s health floor; skip it so the
+    // case stays about the jw start.
+    SCIENCE_AGENT_MEMORY_GRAPH_AVAILABLE: "0",
+    SCIENCE_DISCOVERY_HEALTH_TIMEOUT_SECONDS: "1",
+    SD_TEST_JW_STOP_MARKER: marker,
+    SD_TEST_JW_ROOT: join(root, ".jw"),
+  };
+  return { bin, env, marker, root };
 }
 
 function isAlive(pid) {
@@ -169,6 +232,66 @@ test("a leftover backup from a hard kill is restored on the next start", async (
     await run.exited;
     assert.equal(existsSync(join(root, "uv.lock.stack-backup")), false);
     assert.equal(await readFile(join(root, "uv.lock"), "utf8"), PRISTINE);
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+// --- #1673 F1: a failed JiuwenSwarm start must not leak the detached jw group
+//
+// `cmdStart` spawns the jw supervisor detached (setsid + unref, off the
+// children[] roster) and then waits out PROBE_DEADLINE_MS; on a timeout it
+// throws WITHOUT killing that group. The launcher only stops the group while
+// `jwRunning` is set, and both start paths used to set it after `await
+// jwStart(...)` returned — so a rejected start left the group alive holding
+// 20000/20001 and the shell's one-shot auto-restart raced a live supervisor.
+// These cases reject `cmdStart` and assert the stop path still runs.
+test("a rejected JiuwenSwarm start still stops the detached group (sidecar path)", async () => {
+  const { bin, env, marker, root } = await createJiuwenswarmFixture();
+  try {
+    const run = launch(root, bin, ["--jiuwenswarm"], env);
+    const { code } = await run.exited;
+
+    assert.equal(code, 1, `a failed required sidecar exits 1, not ${code}: ${run.output()}`);
+    assert.match(run.output(), /JiuwenSwarm did not come up within 240s \(test stub\)/);
+    assert.equal(
+      await readFile(marker, "utf8").catch(() => ""),
+      "--stop sciencediscovery\n",
+      `the detached jw group is stopped once after the failed start: ${run.output()}`,
+    );
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+test("a rejected JiuwenSwarm start still stops the detached group (lazy background path)", async () => {
+  const { bin, env, marker, root } = await createJiuwenswarmFixture();
+  try {
+    const run = launch(root, bin, ["--jiuwenswarm"], {
+      ...env,
+      SCIENCE_AGENT_LAZY_JIUWEN: "1",
+      // Non-null ports keep the launcher off its 300s deferred-adapter poll.
+      SD_TEST_JW_PORTS: JSON.stringify({ gateway: 19001, web: 19000, agentServer: 19002 }),
+    });
+    // The lazy path treats a jw start failure as a warning and lets the stack
+    // carry on. Wait for that warning and the recorded stop, then end the run
+    // (the unrelated evolve sidecar would otherwise burn its 60s health floor).
+    await waitFor(
+      async () => (await readFile(marker, "utf8").catch(() => "")) === "--stop sciencediscovery\n",
+      "the detached jw group to be stopped after the failed background start",
+    );
+    await waitFor(
+      () => /JiuwenSwarm background start failed: JiuwenSwarm did not come up within 240s \(test stub\)/.test(run.output()),
+      "the launcher to report the failure and stay up",
+    );
+    run.child.kill("SIGTERM");
+    await run.exited;
+
+    assert.equal(
+      await readFile(marker, "utf8"),
+      "--stop sciencediscovery\n",
+      `the stop ran once, not again on shutdown: ${run.output()}`,
+    );
   } finally {
     await rm(root, { force: true, recursive: true });
   }

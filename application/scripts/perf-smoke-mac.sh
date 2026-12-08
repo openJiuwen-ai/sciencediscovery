@@ -57,12 +57,26 @@
 #                         outlives it and the gate gets to JUDGE the hang)
 #   SD_SMOKE_KEEP=1       keep the throwaway dirs for debugging (paths
 #                         printed on exit; default: wiped)
+#   SD_SMOKE_DIAG_DIR=dir copy the diagnostics a failed first launch names
+#                         (data/jiuwenswarm/startup-diagnostics.log,
+#                         data/jiuwenswarm-home/jiuwenswarm-sciencediscovery.log),
+#                         app-stdout.log and an lsof/ps snapshot into <dir>
+#                         BEFORE the throwaway dirs are wiped (#1673 F2). CI
+#                         sets this to a workspace path the failure upload
+#                         reads; unlike SD_SMOKE_KEEP it leaves nothing behind
+#                         in $TMPDIR. Without it, only SD_SMOKE_KEEP=1 keeps
+#                         anything.
 #   SD_SMOKE_NO_CHAT=1    skip the first-chat send (mock/validation runs
 #                         against an .app that cannot serve the chain; the
 #                         ⑤ rows then report the no-chat exemption)
 #   SD_SMOKE_SKIP_LOCK=1  bypass the single-instance preflight (mock/
 #                         validation runs against a developer's live
 #                         instance only; CI runners never need it)
+#   SD_SMOKE_REAL_HOME=dir use <dir> instead of getpwuid's home. For mock/
+#                         validation runs only (pair it with
+#                         SD_SMOKE_SKIP_LOCK=1): a real smoke against a real
+#                         .app must leave it unset, because Electron resolves
+#                         the home itself and the seeding must agree with it.
 #   SD_SMOKE_LOG_OUT=path ALSO copy the judged delta to <path> (parent
 #                         dirs created). CI sets this to a fixed path so
 #                         first-run measurements upload as the P3-2
@@ -143,8 +157,15 @@ NAME_CANDIDATES=(sd-shell ScienceDiscovery)
 # otherwise make the smoke seed/read a DIFFERENT home than the app's —
 # reintroducing the wrong-directory bug the rails were built to avoid.
 # getpwuid is the one resolver both sides agree on (F18).
-REAL_HOME="$(/usr/bin/python3 -c 'import os,pwd,sys; sys.stdout.write(pwd.getpwuid(os.getuid()).pw_dir)')"
-[ -d "$REAL_HOME" ] || die "cannot resolve the real home via getpwuid" 2
+# SD_SMOKE_REAL_HOME exists for mock/validation runs only (see the header):
+# a mock .app reads the home it is given, so the seeding can be pointed at a
+# fixture without touching the real one. A real smoke must leave it unset.
+if [ -n "${SD_SMOKE_REAL_HOME:-}" ]; then
+  REAL_HOME="$SD_SMOKE_REAL_HOME"
+else
+  REAL_HOME="$(/usr/bin/python3 -c 'import os,pwd,sys; sys.stdout.write(pwd.getpwuid(os.getuid()).pw_dir)')"
+fi
+[ -d "$REAL_HOME" ] || die "cannot resolve the real home (getpwuid or SD_SMOKE_REAL_HOME)" 2
 AS_DIR="$REAL_HOME/Library/Application Support"
 LOGS_ROOT="$REAL_HOME/Library/Logs"
 
@@ -249,6 +270,15 @@ cleanup() {
     kill "$MOCK_PID" 2>/dev/null || true
   fi
   cleanup_wizard
+  # #1673 F2: the jw diagnostics the failure line names live under the
+  # throwaway dataDir this function is about to delete, so an upload step can
+  # never see them. When the caller named a stable diagnostics dir, copy them
+  # out (plus the listener/process snapshot) first. Best effort — a copy
+  # failure must not change the smoke's verdict or skip the wipe below.
+  if [ -n "${SD_SMOKE_DIAG_DIR:-}" ]; then
+    bash "$SCRIPT_DIR/perf-smoke-diagnostics.sh" "$SMOKE_DIR" "$SD_SMOKE_DIAG_DIR" \
+      || printf '[perf-smoke] WARNING: could not copy diagnostics to %s\n' "$SD_SMOKE_DIAG_DIR" >&2
+  fi
   if [ "$KEEP" = "1" ]; then
     printf '[perf-smoke] KEEP=1 — kept for debugging: %s\n' "$SMOKE_DIR" >&2
   else
