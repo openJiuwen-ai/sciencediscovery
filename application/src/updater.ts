@@ -83,6 +83,34 @@ export function drainGateVerdict(stackState: "none" | "running" | "stopping"): D
   return { ok: true };
 }
 
+/** [W42] Outcome of a manual「检查更新」, rendered beside the button.
+ *  "checked" means the probe ran and its verdict arrived over the events
+ *  (update-available / update-not-available) — the settings page does not
+ *  need to know which, because the card already shows it when there is
+ *  something to offer. "busy" and "error" are the two states the button
+ *  itself must explain. Pure. */
+export type CheckResult =
+  | { kind: "checked" }
+  | { kind: "busy" }
+  | { kind: "error"; message: string };
+
+/** What the settings page should say for a manual-check result. Pure.
+ *  `null` means "nothing to say yet" (no click in this session). */
+export function checkResultMessage(
+  result: CheckResult | null,
+  locale: "zh-CN" | "en",
+): string | null {
+  if (result === null) return null;
+  const zh = locale === "zh-CN";
+  if (result.kind === "checked") {
+    return zh ? "已是最新版本，或已发现新版本（见左下角提示）" : "Up to date, or a new version was found (see the bottom-left card)";
+  }
+  if (result.kind === "busy") {
+    return zh ? "正在下载或等待安装，请稍候" : "A download or a pending install is in progress";
+  }
+  return zh ? "检查失败，请检查网络连接" : "Check failed — please check the network";
+}
+
 /** The user-facing drain-gate message. Pure. */
 export function drainGateMessage(verdict: DrainVerdict): string | null {
   if (verdict.ok) return null;
@@ -254,6 +282,17 @@ export interface SetupOptions {
    *  reports a different language, so a card on screen switches copy instead
    *  of waiting for the next phase transition to catch up. */
   registerCardRepaint?: (repaint: () => void) => void;
+  /** [W42] Receives a hook the settings page calls for「检查更新」. A manual
+   *  check runs the same path as the periodic one, so the outcome is
+   *  identical — the card appears if a newer version exists. Provided as a
+   *  hook rather than a return value so the caller stays decoupled from the
+   *  closure that owns the timers. */
+  registerCheckNow?: (checkNow: () => void) => void;
+  /** [W42] Outcome of a manual check, for the settings page to render next
+   *  to the button. The periodic path never calls this: silence is the
+   *  correct behaviour for a background probe, and the opposite for a
+   *  button someone just clicked. */
+  onCheckResult?: (result: CheckResult) => void;
 }
 
 /**
@@ -412,6 +451,47 @@ export function setupAutoUpdate(opts: SetupOptions): void {
     });
     scheduleNext();
   };
+
+  // [W42] Manual check, driven by the settings page's「检查更新」button.
+  //
+  // Three deliberate differences from runCheck:
+  //  - It does NOT touch the periodic schedule. Resetting the 6h timer on a
+  //    click would let a user who pokes the button repeatedly starve the
+  //    automatic path; the two are independent triggers of the same probe.
+  //  - It ignores `dismissedVersions`. A dismiss is "not now" for the card,
+  //    not "never ask again" — a user who then asks explicitly should see
+  //    the answer, otherwise the button looks broken.
+  //  - It reports back, because a button needs an outcome. The periodic path
+  //    stays silent by design (F11: never nag); this one answers the click
+  //    with the current version or the failure, and the card still appears
+  //    through update-available exactly as before.
+  //
+  // It still refuses to start a SECOND transfer or to drop a pending
+  // install: those are real states, not scheduling opinions.
+  opts.registerCheckNow?.(() => {
+    if (downloadInFlight || pendingInstall) {
+      log("update: manual check ignored — a transfer or a pending install is in flight");
+      opts.onCheckResult?.({ kind: "busy" });
+      return;
+    }
+    log(`update: manual check requested (current ${app.getVersion()})`);
+    hasCheckedAlready = true;
+    // Clear the dismissals so this explicit ask can surface the offer again.
+    dismissedVersions.clear();
+    autoUpdater.checkForUpdates().then((result) => {
+      // electron-updater resolves with UpdateCheckResult|null; a null means
+      // the updater is inactive. update-available/update-not-available carry
+      // the actual verdict, so "checked" is the honest answer here.
+      if (result == null) {
+        opts.onCheckResult?.({ kind: "error", message: "updater inactive in this build" });
+        return;
+      }
+      opts.onCheckResult?.({ kind: "checked" });
+    }).catch((err: unknown) => {
+      log(`update: manual check failed: ${String(err)}`);
+      opts.onCheckResult?.({ kind: "error", message: String(err) });
+    });
+  });
 
   autoUpdater.on("update-available", (info: unknown) => {
     const version = (info as { version?: string } | undefined)?.version ?? null;

@@ -15,6 +15,7 @@
 import { useLanguage } from "../../app/use-language.js";
 import { setLanguage, TEXT } from "../../text.js";
 import { ListSelect } from "./ListSelect.js";
+import { UpdateCheckRow } from "./UpdateCheckRow.js";
 import { Group, Row } from "./rows.js";
 
 /**
@@ -65,6 +66,12 @@ export function GeneralSettings({ onShowGuide }: { onShowGuide: () => void }) {
             {TEXT.settings.general.guide.action}
           </button>
         </Row>
+      </Group>
+      {/* [W42] Manual update check. The shell owns the updater and the card;
+          this row only asks and reports. In a plain browser there is no
+          bridge, so the row states that instead of offering a dead button. */}
+      <Group heading={TEXT.settings.general.update.heading}>
+        <UpdateCheckRow />
       </Group>
     </>
   );

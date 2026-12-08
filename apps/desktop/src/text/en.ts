@@ -1509,6 +1509,21 @@ export const EN: Text = {
         field: "Interface tour",
         action: "Replay",
       },
+      /** [W42] Manual update check. The button lives here rather than under
+       *  About because About is read-only by design, and this row is an
+       *  action. The result line is written by the shell's updater; a plain
+       *  browser (no shell) shows the unavailable hint instead. */
+      update: {
+        heading: "Updates",
+        field: "Check for a new version",
+        hint: "When one is found, a card appears in the bottom-left corner",
+        action: "Check for updates",
+        checking: "Checking…",
+        unavailable: "Update checks are not available in this environment",
+        checked: "Check complete — if a new version exists, the card shows it",
+        busy: "A download or a pending install is already in progress",
+        failed: "Check failed — please check the network connection",
+      },
     },
     /** 设置 › 关于. Read-only: the values come from the installation's own
      *  version.json (through the shell) or, without a shell, from `/health`.

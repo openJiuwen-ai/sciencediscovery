@@ -44,7 +44,7 @@ import {
 import { runSeatbeltProbe, type SeatbeltVerdict } from "./sandbox-probe.ts";
 import { readDirectExecution, writeDirectExecution } from "./direct-execution.ts";
 import { startSignInCallbackServer, type SignInCallbackServer } from "./signin-callback.ts";
-import { setupAutoUpdate, updateEnabled, type UpdateCardModel } from "./updater.ts";
+import { setupAutoUpdate, updateEnabled, type CheckResult, type UpdateCardModel } from "./updater.ts";
 import { type AgentInfo } from "./agent-ready.ts";
 // electron-updater exports a PLATFORM SINGLETON (NsisUpdater on win /
 // MacUpdater on darwin) — use it as-is, never `new`. esbuild bundles this
@@ -223,6 +223,12 @@ let updateCardDismiss: (() => void) | null = null;
 /** [W41] Repaint hook — re-emits the current card model after a locale
  *  switch (see sd-shell:report-locale). */
 let updateCardRepaint: (() => void) | null = null;
+/** [W42] The settings page's「检查更新」trigger. Null in dev builds (no
+ *  updater) — the page then says so instead of offering a dead button. */
+let updateCheckNow: (() => void) | null = null;
+/** [W42] Last manual-check outcome, pulled by the settings page after it
+ *  clicks. Kept in the main process because the check resolves there. */
+let lastCheckResult: CheckResult | null = null;
 /** [W41] Last card model pushed to the renderer. Kept because the very
  *  first push races the renderer's listener registration (the overlay only
  *  subscribes once its document exists) — the page's did-finish-load
@@ -1820,6 +1826,21 @@ ipcMain.handle("sd-shell:update-card-dismiss", () => {
 /** Pull once on mount — the overlay subscribes after the first push. */
 ipcMain.handle("sd-shell:update-card-get", () => lastUpdateCard);
 
+// [W42] 设置 › 通用 ›「检查更新」. The click records "checking" immediately so
+// the page can paint a pending state, then the updater's onCheckResult
+// overwrites it. Both halves live here because the probe resolves in the
+// main process; the renderer only asks and then polls once.
+ipcMain.handle("sd-shell:update-check-now", () => {
+  if (updateCheckNow === null) {
+    // Dev build / updater not armed: answer honestly rather than pretending.
+    return { kind: "error", message: "updater not active in this build" } satisfies CheckResult;
+  }
+  lastCheckResult = null;
+  updateCheckNow();
+  return null;
+});
+ipcMain.handle("sd-shell:update-check-result", () => lastCheckResult);
+
 // --- account session: OS-keychain-backed storage -----------------------------
 // The renderer's `localStorage` would hold the 30-day refresh token in clear
 // text, where any renderer script could read it. The session therefore lives in
@@ -2608,6 +2629,11 @@ void app.whenReady().then(async () => {
       registerCardAction: (action) => { updateCardAction = action; },
       registerCardDismiss: (dismiss) => { updateCardDismiss = dismiss; },
       registerCardRepaint: (repaint) => { updateCardRepaint = repaint; },
+      // [W42] 设置 › 通用 ›「检查更新」. The result is stored so the page can
+      // pull it right after the click returns; a manual check is silent in
+      // the log-only sense the periodic one is, so this is the only channel.
+      registerCheckNow: (checkNow) => { updateCheckNow = checkNow; },
+      onCheckResult: (result) => { lastCheckResult = result; },
     });
   }
 

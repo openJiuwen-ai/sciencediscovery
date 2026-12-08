@@ -22,7 +22,7 @@
 // fallback) deliberately show no card; see CARD_ORIGIN_OK below.
 
 import { contextBridge, ipcRenderer } from "electron";
-import type { UpdateCardModel } from "./updater.ts";
+import type { CheckResult, UpdateCardModel } from "./updater.ts";
 
 const TOKEN_KEY = "sciencediscovery-token";
 
@@ -593,6 +593,12 @@ contextBridge.exposeInMainWorld("sdShell", {
     get: (): Promise<UpdateCardModel | null> => ipcRenderer.invoke("sd-shell:update-card-get"),
     action: (): Promise<boolean> => ipcRenderer.invoke("sd-shell:update-card-action"),
     dismiss: (): Promise<boolean> => ipcRenderer.invoke("sd-shell:update-card-dismiss"),
+    /** [W42] 设置 › 通用 ›「检查更新」. Returns the immediate verdict
+     *  (`null` = the probe is running, pull `checkResult()` shortly) or an
+     *  error describing why the button cannot work in this build. */
+    checkNow: (): Promise<CheckResult | null> => ipcRenderer.invoke("sd-shell:update-check-now"),
+    /** [W42] Outcome of the last manual check; `null` until one runs. */
+    checkResult: (): Promise<CheckResult | null> => ipcRenderer.invoke("sd-shell:update-check-result"),
     onUpdate: (callback: (model: UpdateCardModel) => void): (() => void) => {
       const listener = (_event: unknown, value: UpdateCardModel): void => callback(value);
       ipcRenderer.on("sd-shell:update-card", listener);

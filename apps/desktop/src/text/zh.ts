@@ -1550,6 +1550,21 @@ export const ZH = {
         field: "界面导览",
         action: "重新查看",
       },
+      /** [W42] 手动检查更新. The button lives here rather than 设置 › 关于
+       *  because「关于」is read-only by design, and this row is an action.
+       *  The result line is written by the shell's updater; a plain browser
+       *  (no shell) shows the unavailable hint instead. */
+      update: {
+        heading: "更新",
+        field: "检查新版本",
+        hint: "发现新版本时，左下角会出现提示卡片",
+        action: "检查更新",
+        checking: "检查中…",
+        unavailable: "当前环境不支持检查更新",
+        checked: "检查完成，如有新版本左下角会显示提示",
+        busy: "正在下载或等待安装，请稍候",
+        failed: "检查失败，请检查网络连接",
+      },
     },
     /** 设置 › 关于. Read-only: the values come from the installation's own
      *  version.json (through the shell) or, without a shell, from `/health`.
