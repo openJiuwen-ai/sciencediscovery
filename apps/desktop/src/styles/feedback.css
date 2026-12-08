@@ -208,7 +208,17 @@
   background: var(--surface);
 }
 .feedback-history-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.feedback-receipt { font-family: var(--font-mono); font-size: 13px; color: var(--text-strong); }
+.feedback-history-title { color: var(--text-strong); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.feedback-history-excerpt {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 .feedback-history-copy small { color: var(--muted); font-size: 11px; }
 /* Scoped: shell.css owns the shared .icon-button, and redefining it here
    resized every icon button in the app. */

@@ -22,6 +22,7 @@ import {
   FEEDBACK_MIN_BODY,
   buildFeedbackPayload,
   classifyContact,
+  deriveFeedbackExcerpt,
   deriveFeedbackTitle,
   detectFeedbackPii,
   redactFeedbackText,
@@ -38,6 +39,7 @@ import { useLanguage } from "../app/use-language.js";
 import { TEXT } from "../text.js";
 import { useTabs } from "../views/use-tabs.js";
 import { useTopmostEscapeWhileOpen } from "../views/use-dialog-escape.js";
+import { FeedbackHistoryRow } from "./FeedbackHistoryRow.js";
 import { subscribeFeedbackOpen, type FeedbackSeed } from "./open.js";
 import { FEEDBACK_IMAGE_ACCEPT, prepareFeedbackImages, type ImagePrepareError } from "./feedback-images.js";
 import {
@@ -278,7 +280,8 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
     // Reserve on the *redacted* text: redaction runs before the payload's
     // length cap and lengthens paths and key assignments, so measuring the raw
     // description would let the cap slice off the mandatory triage lines.
-    const finalBody = `${redactFeedbackText(trimmedBody).slice(0, Math.max(0, FEEDBACK_MAX_BODY - triageSuffix.length))}${triageSuffix}`;
+    const redactedBody = redactFeedbackText(trimmedBody);
+    const finalBody = `${redactedBody.slice(0, Math.max(0, FEEDBACK_MAX_BODY - triageSuffix.length))}${triageSuffix}`;
 
     const meta: FeedbackMeta = {
       version: buildVersionLabel(build.identity),
@@ -304,6 +307,7 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
           receipt: outcome.receipt,
           kind,
           title: payload.title,
+          excerpt: deriveFeedbackExcerpt(redactedBody),
           submittedAt: outcome.createdAt,
           status: "submitted",
         });
@@ -385,13 +389,14 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
         {tab === "history" ? (
           <div {...tabs.panelProps("history")} className="feedback-history modal-body">
             {history.length === 0 ? <p className="muted">{fb.history.empty}</p> : history.map((record) => (
-              <div className="feedback-history-item" key={record.receipt}>
-                <div className="feedback-history-copy">
-                  <strong className="feedback-receipt">{record.receipt}</strong>
-                  <small>{KIND_LABELS[record.kind]} · {fb.history.status.submitted} · {record.submittedAt}</small>
-                </div>
-                <button className="feedback-delete" onClick={() => deleteRecord(record.receipt)} aria-label={fb.history.delete} title={fb.history.delete} type="button">🗑</button>
-              </div>
+              <FeedbackHistoryRow
+                key={record.receipt}
+                record={record}
+                kindLabel={KIND_LABELS[record.kind]}
+                statusLabel={fb.history.status.submitted}
+                deleteLabel={fb.history.delete}
+                onDelete={deleteRecord}
+              />
             ))}
           </div>
         ) : submitState.state === "success" ? (

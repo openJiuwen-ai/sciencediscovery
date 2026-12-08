@@ -36,6 +36,31 @@ test("feedback store persists drafts, caps history and removes one receipt", () 
   assert.equal(store.removeFeedbackRecord(local, "FB-54").some((item) => item.receipt === "FB-54"), false);
 });
 
+test("feedback history keeps the excerpt and still loads records written before it existed", () => {
+  const store = createFeedbackStore("test-feedback");
+  const local = storage();
+  store.saveFeedbackRecord(local, {
+    receipt: "FB-AAAA-1111",
+    kind: "bug",
+    title: "Title",
+    excerpt: "What I actually sent",
+    submittedAt: "2026-11-03T10:00:00.000Z",
+    status: "submitted",
+  });
+  assert.equal(store.loadFeedbackHistory(local)[0]?.excerpt, "What I actually sent");
+
+  // A record written before the excerpt field existed, and one with nothing
+  // but the identity fields: both still load, the row falls back to the receipt.
+  local.setItem("test-feedback-history", JSON.stringify([
+    { receipt: "FB-BBBB-2222", kind: "bug", title: "Old title", submittedAt: "2026-11-03T10:00:00.000Z", status: "submitted" },
+    { receipt: "FB-CCCC-3333", submittedAt: "2026-11-03T10:00:00.000Z" },
+  ]));
+  const history = store.loadFeedbackHistory(local);
+  assert.equal(history.length, 2);
+  assert.equal(history[0]?.excerpt, undefined);
+  assert.equal(history[1]?.title, undefined);
+});
+
 test("feedback open hook delivers the latest seed and unsubscribes cleanly", () => {
   const hook = createFeedbackOpenHook();
   const received: unknown[] = [];
