@@ -4090,14 +4090,15 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
     // A credits run rejected by the account gateway recovers its token. Only a
     // recovery that actually refreshed may hide the original failure: an
     // `unavailable` outcome (network/5xx refresh, failed provider write, no
-    // session) would otherwise end in silence, and a `denied` one still keeps
-    // the session-expired message below. Surface the same notification the
-    // untouched path uses: the routing toast for a background Session, the
-    // localized run-failure toast for the displayed one.
+    // session) would otherwise end in silence. A `denied` outcome is already
+    // explained by `reportCredentialRecovery` (expired sign-in) and the /login
+    // redirect, so showing the API-key advice as well would be wrong. Surface
+    // the same notification the untouched path uses: the routing toast for a
+    // background Session, the localized run-failure toast for the displayed one.
     if (routing.toast && !creditsRunRejected) pushToast(routing.toast.tone, routing.toast.title, routing.toast.detail, routing.toast.technicalDetail, { runId, sessionId });
     if (creditsRunRejected) {
       void recoverRejectedRunFailure(sessionId, runId).then((outcome) => {
-        if (outcome === "refreshed") return;
+        if (outcome === "refreshed" || outcome === "denied") return;
         if (routing.toast) {
           pushToast(routing.toast.tone, routing.toast.title, routing.toast.detail, routing.toast.technicalDetail, { runId, sessionId });
           return;

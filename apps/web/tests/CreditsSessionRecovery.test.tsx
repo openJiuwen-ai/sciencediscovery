@@ -427,6 +427,16 @@ test("a denied refresh during a credits run clears the session and offers sign-i
     assert.ok(browser.assigned.includes("/login"), "the sign-in page is offered");
     assert.equal(browser.notices.get(SESSION_EXPIRED_NOTICE_KEY), "1",
       "the reason is carried to the full-page sign-in surface");
+    assert.match(
+      treeText(view!.toJSON()),
+      /Your sign-in has expired\. Please sign in again\./,
+      "the denied recovery reports the expired sign-in",
+    );
+    assert.doesNotMatch(
+      treeText(view!.toJSON()),
+      /The model service rejected the credentials\. Check the API key in the model registry and retry\./,
+      "a denied refresh is not the API key's fault, so the generic run-failure copy must not appear",
+    );
 
     // The real /login navigation is a new document: remount at that route and
     // assert the reason the reloaded page actually renders, not an in-memory
