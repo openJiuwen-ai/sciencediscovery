@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { buildFeedbackRecord, createFeedbackOpenHook, createFeedbackStore, fetchFeedbackStatus } from "./feedback-client.js";
+import { deriveFeedbackTitle } from "./feedback.js";
 
 const { test } = createTest(import.meta.url, {
   tags: ["category:ut", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"],
@@ -92,6 +93,18 @@ test("a submitted record keeps the description without repeating its derived tit
     submittedAt: "2026-12-02T03:34:53.398Z",
   });
   assert.equal(seededSame.excerpt, "启动日志显示 4410 端口未监听");
+
+  // A single line longer than the title cap: the stored excerpt must not start
+  // with the truncated title.
+  const longLine = `导出流程卡住${"很长的描述".repeat(30)}`;
+  const longRecord = buildFeedbackRecord({
+    receipt: "FB-AAAA-2345",
+    kind: "bug",
+    title: deriveFeedbackTitle(longLine),
+    body: longLine,
+    submittedAt: "2026-12-02T03:34:53.398Z",
+  });
+  assert.ok(!longRecord.excerpt?.startsWith(longRecord.title!));
 
   // A one-line description identical to the title stores no excerpt at all.
   const same = buildFeedbackRecord({
