@@ -1,4 +1,4 @@
-﻿﻿# perf-smoke-win.ps1 - packaged setup.exe install first-launch smoke run
+# perf-smoke-win.ps1 - packaged setup.exe install first-launch smoke run
 # (the Windows twin of perf-smoke-mac.sh; timing-gate step 6 for the win
 # chain).
 #
@@ -234,8 +234,8 @@ function Start-HyperbotFixture([string]$InstallRoot) {
 
 function Cleanup {
   # Evidence first (Die may already have copied; success path relies on this
-  # before the throwaway wipe). Then app → model mock → hyperbot stub →
-  # clear injected env → wizard restore → wipe.
+  # before the throwaway wipe). Then app -> model mock -> hyperbot stub ->
+  # clear injected env -> wizard restore -> wipe.
   try { Preserve-Evidence } catch {}
   if ($script:AppProc) { Kill-AppTree $script:AppProc }
   if ($script:MockProc -and -not $script:MockProc.HasExited) {
@@ -296,7 +296,7 @@ try {
 
   # Hyperbot packages need an external headless service before the stack
   # starts - inject SCIENCE_AGENT_HYPERBOT_* into this process so Start-Process
-  # inherits them into Electron → spawnStack → API.
+  # inherits them into Electron -> spawnStack -> API.
   Start-HyperbotFixture $targetRoot
 
   # rail 2: the smoke's copied install logs to <copy>\logs\shell.log
