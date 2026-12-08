@@ -49,10 +49,9 @@
 #   SD_SMOKE_HYPERBOT=0   skip the Windows Hyperbot stub even on a hyperbot
 #                         package (launch-only / debugging)
 #
-# Hyperbot packages (resources/version.json agentBackend=hyperbot): Windows
-# does not bundle Hyperbot. Before launch the smoke starts sd-mock-hyperbot.mjs
-# and injects SCIENCE_AGENT_HYPERBOT_* into the app process so first chat can
-# complete. If SCIENCE_AGENT_HYPERBOT_URL is already set, the stub is skipped.
+# The smoke uses the installed Hyperbot runtime when present. To measure
+# older Hyperbot packages, it can supply a loopback fixture if there is no
+# bundled runtime or operator-provided endpoint.
 #
 # Usage:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File perf-smoke-win.ps1 [-ExePath <ScienceDiscovery.exe>] [-GateArgs <string[]>]
@@ -154,7 +153,11 @@ function Preserve-Evidence {
     if ($script:SseLogPath -and (Test-Path $script:SseLogPath)) {
       Copy-Item $script:SseLogPath (Join-Path $env:SD_PERF_JSON_DIR "first-chat-sse.log") -Force -ErrorAction SilentlyContinue
     }
-    $hbLog = Join-Path $SmokeDir "mock-hyperbot.log"
+    if (Test-Path -LiteralPath (Join-Path $InstallRoot "resources\backend\hyperbot\bin\node.exe")) {
+    Write-Host "[perf-smoke-win] Using the bundled Hyperbot runtime"
+    return
+  }
+  $hbLog = Join-Path $SmokeDir "mock-hyperbot.log"
     if (Test-Path $hbLog) {
       Copy-Item $hbLog (Join-Path $env:SD_PERF_JSON_DIR "mock-hyperbot.log") -Force -ErrorAction SilentlyContinue
     }
@@ -176,11 +179,6 @@ function Test-HyperbotPackage([string]$InstallRoot) {
 }
 
 function Start-HyperbotFixture([string]$InstallRoot) {
-  # Windows Hyperbot packages connect to an external headless service. When the
-  # package is hyperbot and the operator has not already pointed at one, start
-  # the loopback stub and inject SCIENCE_AGENT_HYPERBOT_* so the stack child
-  # (spawnStack merges process.env) can create runs. macOS bundles Hyperbot
-  # and never needs this path.
   if ($env:SD_SMOKE_HYPERBOT -eq "0") {
     Write-Host "[perf-smoke-win] SD_SMOKE_HYPERBOT=0 — skipping Hyperbot stub"
     return
@@ -191,6 +189,10 @@ function Start-HyperbotFixture([string]$InstallRoot) {
   }
   if (-not (Test-HyperbotPackage $InstallRoot)) {
     Write-Host "[perf-smoke-win] package is not hyperbot — no Hyperbot stub"
+    return
+  }
+  if (Test-Path -LiteralPath (Join-Path $InstallRoot "resources\backend\hyperbot\bin\node.exe")) {
+    Write-Host "[perf-smoke-win] Using the bundled Hyperbot runtime"
     return
   }
   $hbLog = Join-Path $SmokeDir "mock-hyperbot.log"

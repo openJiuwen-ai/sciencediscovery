@@ -1210,9 +1210,7 @@ jobs:
           UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}\.sciencediscovery-data\envs\sd-services
         run: uv run --frozen --no-sync pytest services/evolve/tests/test_evaluator_support.py -q
 
-      # Windows Hyperbot packages ship the Hyperbot profile for an external
-      # headless service (bundle-hyperbot.mjs is macOS-only). Skip JW setup when
-      # packaging Hyperbot so the installer does not pull the JW runtime.
+      # Only the explicit JiuwenSwarm installer needs its runtime staged.
       - name: Install the pinned JiuwenSwarm runtime
         if: ${{ (inputs['package-backend'] || 'hyperbot') == 'jiuwenswarm' }}
         run: node scripts/jiuwenswarm.mjs setup
@@ -1279,14 +1277,20 @@ jobs:
           node application/scripts/perf-size-gate.mjs $installer $manifest --json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Install duration gate (D5) — NSIS silent install, timed
+      - name: Install duration gate (D5) and verify the installed Hyperbot
         env:
+          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'hyperbot' }}
           SD_PERF_MACHINE: windows-latest-x64
           SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
         run: |
           $installer = (Get-ChildItem -Path 'application/release/ScienceDiscovery-*-win-x64-setup.exe' -File)[0].FullName
-          powershell -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-install-gate-win.ps1 -Installer $installer
+          $installDir = Join-Path $env:TEMP ("sd-install-gate." + [guid]::NewGuid().ToString("N").Substring(0, 8))
+          powershell -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-install-gate-win.ps1 -Installer $installer -InstallDir $installDir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:SD_PACKAGE_BACKEND -eq 'hyperbot') {
+            node application/scripts/verify-packaged-hyperbot.mjs (Join-Path $installDir 'resources')
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       # D3 sessions (first + warm): Windows twin of the macOS SD_PERF_SMOKE
       # path. Must run BEFORE D7 — the smoke resolves ScienceDiscovery.exe
