@@ -226,6 +226,31 @@ do_code() {
 }
 
 # --------------------------------------------------------------------------
+# sd-services 冻结构建工具（PyInstaller）
+# assemble §5.5b 从 STAGED sd-services venv 跑 `python -m PyInstaller`，但 root
+# 是 virtual workspace（无 [project]），uv.lock 里没有 PyInstaller。而且
+# `uv sync --locked` 会把 lock 之外的包卸掉。CI 不跑 data 阶段：它用自己的
+# "Provision the shared Python environment"（仅 uv sync --locked --extra
+# candidates）准备 venv，然后直接 `package-sd-windows.sh dist --force` ——
+# 于是 staged venv 里没有 PyInstaller（run 48086815508）。
+# 所以 dist 阶段自己在 assemble 之前再确认一次；import 探测在前，已装则不重装。
+# 版本与 do_data / mac 侧 build-mac-from-scratch.sh 的 pin 一致。
+ensure_services_pyinstaller() {
+  local py="$DATA/envs/sd-services/Scripts/python.exe"
+  [[ -f "$py" ]] || die "sd-services venv 缺失: $py（先跑 data 阶段，或确认 CI 已 provision 共享 Python 环境）"
+  if "$py" -c "import PyInstaller" >/dev/null 2>&1; then
+    log "== sd-services: PyInstaller 已在 venv =="
+    return 0
+  fi
+  log "== sd-services: 安装冻结构建工具（pyinstaller==6.20.0, pyinstaller-hooks-contrib==2026.4） =="
+  uv pip install --python "$(cygpath -w "$DATA/envs/sd-services")" \
+    "pyinstaller==6.20.0" "pyinstaller-hooks-contrib==2026.4" \
+    || die "sd-services PyInstaller 安装失败"
+  "$py" -c "import PyInstaller" >/dev/null 2>&1 \
+    || die "sd-services venv 安装后仍无法 import PyInstaller"
+}
+
+# --------------------------------------------------------------------------
 # data —— 全新数据目录三件套
 do_data() {
   local fp; fp="$(data_fp)-$SD_PACKAGE_BACKEND"
@@ -255,8 +280,7 @@ do_data() {
   # 版本对齐 jw 侧 uv.lock 的 pin（6.20.0 + 2026.4），assemble 对 services
   # venv 无 lock 预检，但保持同版本可避免 jw/services 两侧 PyInstaller
   # 行为漂移；无版本 pin 的话新 release 会改变冻出产物的字节布局。
-  uv pip install --python "$(cygpath -w "$DATA/envs/sd-services")" \
-    "pyinstaller==6.20.0" "pyinstaller-hooks-contrib==2026.4"
+  ensure_services_pyinstaller
 
   if [[ "$SD_PACKAGE_BACKEND" == jiuwenswarm ]]; then
     log "== data: JiuwenSwarm（clone pinned tag + venv + patches，约 5 分钟） =="
@@ -417,6 +441,8 @@ do_dist() {
     log "== dist: 跳过（HEAD $fp 已出包: $(basename "$exe")） =="; return 0
   fi
   clean_orphans
+  # CI 只从 dist 进入（上游的 uv sync 会卸掉 PyInstaller），assemble 之前必须确认
+  ensure_services_pyinstaller
   log "== dist: 壳目录（$(basename "$WIN_DESKTOP")）依赖 =="
   pnpm -C "$WIN_DESKTOP" install --frozen-lockfile
 
