@@ -265,7 +265,7 @@ import {
 import { SessionStoreHttpError, SessionEvidenceLockedError } from "../store.js";
 import { providerBadgeLabel, type ExecutionBadge, type ExecutionCapability } from "@sciencediscovery/execution-router";
 import { validateLiveProvider } from "../store/providers.js";
-import { ModelSecretKeyError, modelSecretKey, normalizeApiToken, warmModelSecretKey } from "../store/secrets.js";
+import { modelSecretKey, normalizeApiToken, warmModelSecretKey } from "../store/secrets.js";
 import { remoteWorkspaceKey, syncRemoteWorkspace } from "../remote-runner.js";
 import { normalizeRemoteHostEndpoint } from "../store/remote-hosts.js";
 import {
@@ -5680,10 +5680,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       // [F5] A stored model-secret key that cannot be unwrapped (copied from
       // another account/machine) is an operator-actionable diagnosis, not an
       // internal fault to hide behind "Internal server error": forward the
-      // sentence so the person on the other side can act on it. Matched by the
-      // error's code, not its prose — a wording change in store/secrets.ts
-      // must not silently turn this diagnosis back into a generic 500.
-      else if (error instanceof ModelSecretKeyError) {
+      // sentence so the person on the other side can act on it.
+      else if (message === "The stored model credential key cannot be decrypted; it may belong to a different Windows account or be corrupted") {
         sendError(response, 500, message, "MODEL_SECRET_KEY_UNREADABLE");
       }
       else if (isKnownClientInputError(error)) sendError(response, 400, message);
