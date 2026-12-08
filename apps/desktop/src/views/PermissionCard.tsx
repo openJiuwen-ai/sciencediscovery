@@ -56,22 +56,10 @@ export function PermissionCard({
   // the run that asked is gone, and the server refuses a late decision. The card
   // stays as the record that the question was asked (#1765).
   const expired = request.state === "expired";
-  // A direct host command is authorized one command at a time: its matching
-  // grant is hashed over the exact command, so "allow similar" can only ever
-  // re-match that same string and reads as a promise it cannot keep (#2136).
-  // The card offers the two answers that mean what they say.
-  //
-  // Only the command card is meant. The specialist-runtime consent carries the
-  // same action, but its grant is keyed on the subagent and its workspace root,
-  // so there the answer does cover the next direct run and keeps being offered.
-  //
-  // A matching grant written before this change — or through the API — still
-  // satisfies its own request; the card just cannot create another one.
-  const directHostCommand =
-    request.action === "direct_code" && request.description?.kind === "direct-host";
-  const decisions = directHostCommand
-    ? DECISIONS.filter((entry) => entry.decision !== "allow_matching")
-    : DECISIONS;
+  // Every action offers all three answers: 「允许同类操作」 is honored for a
+  // direct host command too, where the grant now covers the command's class
+  // rather than one exact string (#2136).
+  const decisions = DECISIONS;
   return (
     <article className={expired ? "permission-card permission-card-expired" : "permission-card"}>
       <div className="permission-body">

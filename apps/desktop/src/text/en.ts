@@ -582,7 +582,7 @@ export const EN: Text = {
     permissionMode: "Permission mode",
     permissionAskDesc: "Always ask before editing external files or using the internet",
     permissionFull: "Full access",
-    permissionFullDesc: "Access the internet and any file on your computer without restriction; commands that run directly on your machine (no sandbox) still ask each time",
+    permissionFullDesc: "Access the internet and any file on your computer without restriction",
     /** The pill stays usable during a run (#1330): the switch applies to the
      *  tool calls that have not run yet. It settles a waiting approval only
      *  when the new policy covers it: `direct_code` keeps asking, even under

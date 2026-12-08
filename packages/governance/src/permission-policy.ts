@@ -54,6 +54,28 @@ export function cleanLabel(value: string, fallback: string): string {
   return cleaned || fallback;
 }
 
+/**
+ * The class a host command belongs to, for an "allow similar" consent.
+ *
+ * A direct-host consent used to be keyed on the exact command string, so the
+ * answer could only ever re-match itself and the button promised something it
+ * could not do (#2136). The class is the program plus the first token that is
+ * not a flag — its subcommand or, for a command without one, its first operand:
+ * `gh issue edit 1` and `gh issue close 2` share `gh issue`; `rm -rf build`
+ * keys on `rm build`; `curl https://a` and `curl https://b` stay in one class.
+ * Flags, later operands and their values are left out on purpose, so what a
+ * grant covers is one shape of command, not one exact line.
+ *
+ * The value goes into the same grant table as every other matcher, so it keeps
+ * the same scope, the same revocation and the same "clear everything" path.
+ */
+export function directCommandClass(command: string): string {
+  const tokens = command.trim().split(/\s+/).filter(Boolean);
+  const program = (tokens[0] ?? "").split("/").pop() ?? "";
+  const operand = tokens.slice(1).find((token) => !token.startsWith("-")) ?? "";
+  return `direct-class:${program}${operand ? ` ${operand}` : ""}`;
+}
+
 export function permissionMatcherResource(action: PermissionAction, resource: string): string {
   const parts = resource.split(":");
   if (action === "connector") return parts.slice(0, 2).join(":");
