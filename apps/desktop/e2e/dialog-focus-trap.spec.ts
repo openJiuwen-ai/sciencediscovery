@@ -52,7 +52,9 @@ test("the new-project prompt opens on its name field and hands the focus back", 
   await installMockApi(page, { sessions: [makeSession()] });
   await page.goto("/");
 
-  const opener = page.locator(".side-mini-button.is-add");
+  // Two `+` buttons share `.side-mini-button.is-add` — this one opens a Project,
+  // the per-Project one opens a Session — so the label row is part of the match.
+  const opener = page.locator(".side-label-row .side-mini-button.is-add");
   await revealAndClick(page, opener);
 
   const dialog = page.getByRole("dialog");
@@ -74,8 +76,10 @@ test("the feedback dialog opens on its body field, not on its close button", asy
   await installMockApi(page, { sessions: [makeSession()] });
   await page.goto("/");
 
+  // The feedback entry lives in the column's footer row, not in a `.side-row`,
+  // so it is clicked where it stands instead of being revealed by a hover.
   const opener = page.locator(".side-feedback");
-  await revealAndClick(page, opener);
+  await opener.click();
 
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
