@@ -57,7 +57,7 @@ interface McpToolResult {
 
 MCP 只产生 Record、Citation、ArtifactCandidate、Warning 和结构化数据。Claim、EvidenceItem 和 EvidenceBrief 属于 Agent 阅读和论证阶段，不由查询 MCP 直接生成。
 
-上述接口是 Node 内部标准化结果，不是要求任意自定义服务器直接返回的协议格式。通用自定义适配器将 MCP 的 `content` 和可选 `structuredContent` 放入 `data`，并标记 `untrusted: true`。当工具的载荷包含 `structuredContent.records` 数组时，每个带有可识别字段（`doi`、`identifier`、`id`、`url`、`pmid`、`pmcid` 或 `accession`）的条目会转换为标准 `McpRecord`——标识符、标题、URL、一条合成引用，以及作为 `structuredData` 的原始条目——因此审计账本的 `resultCount` 反映提供方实际返回的数量。无法识别标识符的条目会被跳过；不带 `records` 数组的载荷仍标准化为空 `records`。适配器不会把自由文本或链接解释为科研证据或下载候选。
+上述接口是 Node 内部标准化结果，不是要求任意自定义服务器直接返回的协议格式。通用自定义适配器将 MCP 的 `content` 和可选 `structuredContent` 放入 `data`，并标记 `untrusted: true`。当工具的载荷包含 `structuredContent.records` 数组时，只要条目的可识别字段（`doi`、`identifier`、`id`、`url`、`pmid`、`pmcid` 或 `accession`）为非空字符串或有限数字，该条目就会转换为标准 `McpRecord`——标识符、标题、URL、一条合成引用，以及作为 `structuredData` 的原始条目——因此审计账本的 `resultCount` 反映提供方实际返回的数量。无法识别标识符的条目会被跳过；不带 `records` 数组的载荷仍标准化为空 `records`。适配器不会把自由文本或链接解释为科研证据或下载候选。
 
 ### 3.1 失败契约
 

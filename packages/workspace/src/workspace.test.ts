@@ -1396,6 +1396,44 @@ test("generic MCP envelopes with empty records retain their actionable data", as
   assert.equal(response.details, canonical);
 });
 
+test("generic MCP envelopes with normalized records keep every record in the model view", async () => {
+  // #2116: a custom provider may identify a record with a number. The adapter
+  // normalizes it to a string identifier, and the model view must project that
+  // many records rather than treating the envelope as empty.
+  const structured = { id: 1, title: "Numeric record" };
+  const citation = {
+    identifier: "1", identifierType: "custom-record", label: "Numeric record (1)",
+    markdown: "Numeric record (1)", role: "database-record", source: "custom", url: "",
+  };
+  const canonical = {
+    sourceId: "custom", toolId: "find", warnings: [],
+    records: [{
+      citations: [citation], contentScope: "structured-record", crossReferences: [],
+      fullTextRetrieved: false, identifier: "1", identifierType: "custom-record",
+      primaryCitation: citation, source: "custom", structuredData: structured,
+      title: "Numeric record", url: "", warnings: [],
+    }],
+    data: {
+      content: [{ type: "text", text: "done" }],
+      structuredContent: { records: [structured] },
+    },
+  };
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [], executePython: async () => { throw new Error("not used"); },
+    mcpTools: [{ description: "Find", displayName: "Find", execute: async () => canonical,
+      inputSchema: { type: "object" }, name: "mcp__custom__find", routing: { keywords: [], mode: "off", priority: 0 },
+      sourceId: "custom", toolId: "find" }],
+  });
+  const response = await tools.find((tool) => tool.name === "mcp__custom__find")!.execute("call", {});
+  const text = response.content[0]?.type === "text" ? response.content[0].text : "";
+  const view = JSON.parse(text) as { returned: number; records: Array<{ id: string; structuredData: { id: number } }> };
+  assert.equal(view.returned, 1);
+  assert.equal(view.records.length, canonical.records.length);
+  assert.equal(view.records[0]!.id, "1");
+  assert.equal(view.records[0]!.structuredData.id, 1);
+  assert.equal(response.details, canonical);
+});
+
 test("MCP artifact plans retain download identifiers, terms and estimated size", async () => {
   const canonical = {
     sourceId: "arxiv", toolId: "prepare_paper_download", invocationId: "invocation-download",
