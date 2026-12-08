@@ -22,8 +22,11 @@ export async function prepareHyperbotRuntime(root, { tools = false, webSearch = 
   const bindingFile = resolve(root, "binding.json");
   const profilePath = resolve(root, "profile.json");
   if (webSearch) {
-    await writeFile(profilePath, JSON.stringify({ base: "minimal", extensions: [resolve("config/hyperbot/extension.mjs")],
-      disableFeatures: ["bot-handoff", "run-steering"] }));
+    await writeFile(profilePath, JSON.stringify({
+      base: "personal",
+      extensions: [resolve("config/hyperbot/extension.mjs")],
+      disableFeatures: ["bot-handoff", "run-steering", "schedules", "webhooks", "app-connections", "desktop-cua"],
+    }));
   }
   const store = new Store(database);
   let token, botId;

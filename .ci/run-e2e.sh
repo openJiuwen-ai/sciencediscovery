@@ -175,10 +175,10 @@ if [[ "$backend" == "hyperbot" && "$prepare_only" -eq 0 ]]; then
     printf 'BLOCKED: set SCIENCE_E2E_HYPERBOT_HOME to a compatible unpacked Hyperbot deployment.\n' | tee -a "$test_log" >&2
     exit 2
   fi
-  if [[ "$swarm_offline_fixture" == 1 ]]; then
-    printf 'BLOCKED: %s currently requires the JiuwenSwarm fixture.\n' "$fixture" | tee -a "$test_log" >&2
-    exit 2
-  fi
+  # Research/literature used to hard-block here for Hyperbot. They now run with
+  # E2E_TASK_DELEGATION (+ offline literature API entrypoint). JW-only fixture
+  # prep (context-engine rewrite, MCP fault proxy) stays in the jiuwenswarm
+  # branch below and is skipped for Hyperbot.
 fi
 
 if [[ "$group" == "real" ]]; then

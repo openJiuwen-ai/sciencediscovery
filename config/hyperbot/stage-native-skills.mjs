@@ -5,18 +5,18 @@ import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-/** Hyperbot nativeSkillsPlugin accepts at most 16 skills. */
-export const NATIVE_SKILL_LIMIT = 16;
+/** Soft advisory only: upstream #95 lazy skill discovery has no hard preload cap. */
+export const NATIVE_SKILL_LIMIT = 256;
 /** Main SKILL.md body budget used by @hyperbot/skills. */
 export const NATIVE_SKILL_MAX_BYTES = 7168;
 /** Per-resource budget used by @hyperbot/skills. */
 export const NATIVE_SKILL_RESOURCE_MAX_BYTES = 4096;
 export const NATIVE_SKILL_RESOURCE_LIMIT = 8;
 /**
- * Prefer research/runtime skills when the catalog exceeds the Hyperbot cap.
- * skill-creator stays on the SD catalog path for non-Hyperbot executors.
+ * Omit list kept for opt-out staging. Empty by default now that Hyperbot
+ * discovers Skills on demand (search_skills / read_skill) instead of preloading.
  */
-export const NATIVE_SKILL_OMIT = Object.freeze(["skill-creator"]);
+export const NATIVE_SKILL_OMIT = Object.freeze([]);
 
 const validName = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
@@ -72,8 +72,10 @@ function splitUtf8(text, maxBytes, maxParts) {
 
 /**
  * Build Hyperbot SkillDocument entries from ScienceDiscovery's bundled skills.
- * Skills that fit the native byte budget are staged as-is. Oversized skills are
- * rewritten into a short SKILL.md plus references/part-NN.md resources under cacheDir.
+ * Documents are contributed as skillSources; platform skillCatalogPlugin exposes
+ * read_skill (and search_skills when the catalog is large). Skills that fit the
+ * native byte budget are staged as-is. Oversized skills are rewritten into a
+ * short SKILL.md plus references/part-NN.md resources under cacheDir.
  */
 export async function stageNativeSkills({ skillsRoot, cacheDir, grants, omit = NATIVE_SKILL_OMIT, limit = NATIVE_SKILL_LIMIT }) {
   if (!grants?.length) throw new Error("Native Skills require at least one Bot/user grant");
@@ -82,7 +84,7 @@ export async function stageNativeSkills({ skillsRoot, cacheDir, grants, omit = N
     .map((entry) => entry.name)
     .sort((a, b) => a.localeCompare(b));
   if (names.length > limit) {
-    throw new Error(`Native Skills staging found ${names.length} skills after omit; Hyperbot allows at most ${limit}`);
+    throw new Error(`Native Skills staging found ${names.length} skills after omit; refusing more than ${limit} (raise limit if intentional)`);
   }
   await mkdir(cacheDir, { recursive: true, mode: 0o700 });
   const documents = [];

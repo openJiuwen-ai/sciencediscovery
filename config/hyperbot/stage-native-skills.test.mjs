@@ -27,6 +27,7 @@ test("stageNativeSkills fits in Hyperbot limits and splits oversized bodies", as
     assert.equal(documents.some(({ name }) => NATIVE_SKILL_OMIT.includes(name)), false);
     const names = new Set(documents.map(({ name }) => name));
     assert.ok(names.has("computation-reviewer"));
+    assert.ok(names.has("skill-creator"), "lazy discovery can stage skill-creator too");
     assert.ok(names.has("evolve-design"), "oversized research skills stay available via split resources");
     const evolve = documents.find(({ name }) => name === "evolve-design");
     assert.ok(evolve?.resources?.length);
