@@ -146,15 +146,17 @@ describe("the settings rows that keep their explanation painted", () => {
 
   it("leaves every other hinted row behind the mark", () => {
     const rows = allRowTags().filter((row) => WITH_HINT(row.tag));
-    // 34 row hints in the settings pages plus 5 in the idea-tree override card.
+    // 37 row hints in the settings pages plus 5 in the idea-tree override card.
     // (The 33rd `hint=` the issue counted is `SettingsModal`'s title subtitle in
     // ModelSettings, which is a dialog's one-line purpose, not a row control's
     // explanation — it is not a Row and stays where it is.) 设置 › 关于 adds
     // two hidden `<Row>` tags: the shared value-row helper used by version,
-    // build time and platform, plus the commit row with its link. The 11 above
+    // build time and platform, plus the commit row with its link. The native
+    // Web-search matrix adds three more hidden hints: the DeepSeek opt-in, the
+    // native fetch cost, and the saved-but-inactive DeepSeek key. The 11 above
     // stay painted; the rest must not.
-    assert.equal(rows.length, 39, "a Row gained or lost a hint");
+    assert.equal(rows.length, 42, "a Row gained or lost a hint");
     const hidden = rows.filter((row) => !VISIBLE(row.tag));
-    assert.equal(hidden.length, 28, "a hint escaped the mark without joining the allowance");
+    assert.equal(hidden.length, 31, "a hint escaped the mark without joining the allowance");
   });
 });

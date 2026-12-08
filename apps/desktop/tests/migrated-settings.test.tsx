@@ -18,7 +18,7 @@ import { randomUUID } from "node:crypto";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { ApiClient } from "../src/api/client.js";
 import { runnerEnvironmentApi } from "../src/api/settings.js";
-import type { Environment, ProxySettingsDetails, ScientificEnvironmentSetup, SystemQuotaSettings, RunnerTarget, UpdateWebSettingsRequest, WebSettingsDetails } from "../src/api/types.js";
+import type { Environment, ProxySettingsDetails, ScientificEnvironmentSetup, SystemQuotaSettings, RunnerTarget, UpdateWebSettingsRequest, WebKeyProvider, WebSettingsDetails } from "../src/api/types.js";
 import type { ConfirmRequest } from "../src/app/use-workspace.js";
 import { setLanguage, TEXT } from "../src/text.js";
 import { QuotaSettings } from "../src/views/settings/QuotaSettings.js";
@@ -70,6 +70,12 @@ function web(): WebSettingsDetails { return {
   backend: "jiuwenswarm", deepseekEnabled: false, fetchProvider: "jina", searchCacheTtlSeconds: 789, fetchCacheTtlSeconds: 456,
   freeSearchEngines: { bing: true, duckduckgo: true, "brave-html": false, keenable: false }, paidSearchProviders: ["exa", "deepseek"],
   proxyPolicy: "inherit", providers: [{ provider: "jina", hasApiKey: true }],
+}; }
+function nativeWeb(): WebSettingsDetails { return {
+  backend: "native", deepseekEnabled: false, fetchProvider: "jina", searchCacheTtlSeconds: 789, fetchCacheTtlSeconds: 456,
+  freeSearchEngines: { bing: true, duckduckgo: true, "brave-html": false, keenable: true },
+  paidSearchProviders: ["tavily", "deepseek"], proxyPolicy: "inherit",
+  providers: [{ provider: "jina", hasApiKey: true }, { provider: "tavily", hasApiKey: true }, { provider: "deepseek", hasApiKey: true }],
 }; }
 const setup: ScientificEnvironmentSetup = {
   state: "ready", phase: "complete", allowedChannels: [], completedAt: null, components: {
@@ -187,13 +193,28 @@ test("Swarm search hides native fields and patches only the selected engine", as
   } finally { await close(view); }
 });
 
-test("a product-owned Web backend shows the native notice instead of the Swarm controls", async () => {
-  const settings = { ...web(), webBackend: "native" as const };
-  const client = new Client(() => settings);
+test("the Web implementation, not the executor, chooses the native matrix", async () => {
+  const settings = { ...nativeWeb(), backend: "jiuwenswarm" as const, webBackend: "native" as const };
+  const client = nativeClient(settings);
   const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
   try {
-    assert.ok(markup(view).includes(TEXT.settings.system.migrated.web.unsupported));
-    assert.equal(view.root.findAllByProps({ role: "switch" }).length, 0);
+    assert.doesNotMatch(markup(view), /暂不支持配置|supports only the JiuwenSwarm/);
+    assert.equal(view.root.findAllByProps({ role: "switch" }).length, 9,
+      "four free engines, four paid opt-ins and the DeepSeek master switch");
+    assert.ok(view.root.findByProps({ "aria-label": TEXT.settings.system.migrated.web.searchCache }));
+    assert.equal(writes(client).length, 0);
+  } finally { await close(view); }
+});
+
+test("a JiuwenSwarm Web implementation keeps the Swarm subset under a native executor", async () => {
+  const settings = { ...web(), backend: "native" as const, webBackend: "jiuwenswarm" as const };
+  const client = new Client(call => { if (call.method === "PUT") return Object.assign(settings, call.body); return settings; });
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  try {
+    assert.equal(view.root.findAllByProps({ role: "switch" }).length, 2, "paid services have no enable switches");
+    assert.ok(markup(view).includes("Bocha"), "the Swarm provider keys stay on the Swarm matrix");
+    assert.equal(view.root.findAllByProps({ "aria-label": TEXT.settings.system.migrated.web.searchCache }).length, 0);
+    assert.doesNotMatch(markup(view), /Tavily|Brave Search API|Keenable/);
   } finally { await close(view); }
 });
 
@@ -216,11 +237,70 @@ test("Swarm credentials support keep, replace and explicit removal without expos
   } finally { await close(view); }
 });
 
-test("a native backend does not offer Swarm-only controls", async () => {
-  const client = new Client(() => ({ ...web(), backend: "native" }));
+test("a native Web backend renders the full native web search configuration", async () => {
+  const client = nativeClient(nativeWeb());
   const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
-  try { assert.equal(view.root.findAllByProps({ role: "switch" }).length, 0); assert.ok(markup(view).includes(TEXT.settings.system.migrated.web.unsupported)); }
-  finally { await close(view); }
+  const text = TEXT.settings.system.migrated.web;
+  try {
+    assert.doesNotMatch(markup(view), /暂不支持配置|supports only the JiuwenSwarm/);
+    assert.equal(view.root.findAllByProps({ role: "switch" }).length, 9,
+      "four free engines, four paid opt-ins and the DeepSeek master switch");
+    for (const engine of ["Keenable", "DuckDuckGo", "Bing", "Brave (free)"]) {
+      assert.ok(view.root.findByProps({ "aria-label": engine, role: "switch" }), `Missing free engine switch: ${engine}`);
+    }
+    for (const provider of ["Tavily", "Exa", "Brave Search API", "DeepSeek"]) {
+      assert.ok(view.root.findByProps({ "aria-label": provider, role: "switch" }), `Missing paid provider switch: ${provider}`);
+    }
+    assert.ok(view.root.findByProps({ "aria-label": text.deepseekEnable, role: "switch" }));
+    const fetch = view.root.findByProps({ "aria-label": text.fetchProvider });
+    assert.equal(fetch.props.value, "jina");
+    assert.deepEqual(fetch.findAllByType("option").map(node => node.props.value), ["jina", "tavily", "exa", "deepseek"]);
+    assert.equal(view.root.findByProps({ "aria-label": text.searchCache }).props.value, "789");
+    assert.equal(view.root.findByProps({ "aria-label": text.fetchCache }).props.value, "456");
+    for (const name of ["Jina", "Tavily", "Exa", "Brave", "DeepSeek"]) {
+      assert.ok(view.root.findByProps({ "aria-label": `${name} · ${text.configure}` }), `Missing native key row: ${name}`);
+    }
+    assert.ok(markup(view).includes(text.proxyMovedNote));
+    assert.equal(writes(client).length, 0, "rendering the native page must not write");
+  } finally { await close(view); }
+});
+
+test("native web settings changes are written through PUT /api/web/settings", async () => {
+  const settings = nativeWeb(); const client = nativeClient(settings);
+  let confirmation: ConfirmRequest | undefined;
+  const view = await mount(<WebSearchSettings client={client} onConfirm={request => { confirmation = request; }} />);
+  const text = TEXT.settings.system.migrated.web;
+  const common = TEXT.settings.system.migrated.common;
+  try {
+    await act(async () => { handler(view.root.findByProps({ "aria-label": "Brave (free)", role: "switch" }), "onClick"); });
+    assert.deepEqual(writes(client)[0]?.body,
+      { freeSearchEngines: { bing: true, duckduckgo: true, "brave-html": true, keenable: true } });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": "Brave Search API", role: "switch" }), "onClick"); });
+    assert.deepEqual(writes(client)[1]?.body, { paidSearchProviders: ["tavily", "brave", "deepseek"] });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": "DeepSeek", role: "switch" }), "onClick"); });
+    assert.deepEqual(writes(client)[2]?.body, { paidSearchProviders: ["tavily", "brave"] });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.deepseekEnable, role: "switch" }), "onClick"); });
+    assert.deepEqual(writes(client)[3]?.body, { deepseekEnabled: true });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": `Exa · ${text.configure}` }), "onClick"); });
+    const credential = randomUUID();
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.key }), "onChange", { target: { value: ` ${credential} ` } }); });
+    await act(async () => { await handler(view.root.findByType("form"), "onSubmit", { preventDefault() {} }); });
+    assert.deepEqual(writes(client)[4]?.body, { providerApiKeys: { exa: credential } });
+    assert.ok(!markup(view).includes(credential), "a saved credential must never be echoed into the page");
+    await act(async () => { handler(view.root.findByProps({ "aria-label": `Tavily · ${common.remove}` }), "onClick"); });
+    assert.ok(confirmation); await act(async () => { await confirmation?.onAccept(); });
+    assert.deepEqual(writes(client)[5]?.body, { providerApiKeys: { tavily: null } });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.fetchProvider }), "onChange", { target: { value: "exa" } }); });
+    assert.deepEqual(writes(client)[6]?.body, { fetchProvider: "exa" });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.searchCache }), "onChange", { target: { value: "120" } }); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.searchCache }), "onBlur"); });
+    assert.deepEqual(writes(client)[7]?.body, { searchCacheTtlSeconds: 120 });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.fetchCache }), "onChange", { target: { value: "240" } }); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.fetchCache }), "onBlur"); });
+    assert.deepEqual(writes(client)[8]?.body, { fetchCacheTtlSeconds: 240 });
+    assert.equal(client.calls.some(call => call.method !== "GET" && call.path !== "/api/web/settings"), false,
+      "this page owns no /api/proxy/settings write");
+  } finally { await close(view); }
 });
 
 test("Runner changes discard late local answers and keep source preferences global", async () => {
@@ -511,6 +591,21 @@ test("two immediate setting writes cannot race each other", async () => {
   } finally { await close(view); }
 });
 
+function nativeClient(settings: WebSettingsDetails) {
+  return new Client(call => {
+    if (call.path === "/api/web/settings" && call.method === "PUT") {
+      const { providerApiKeys, ...values } = call.body as UpdateWebSettingsRequest;
+      Object.assign(settings, values);
+      for (const [provider, value] of Object.entries(providerApiKeys ?? {})) {
+        const state = settings.providers.find(item => item.provider === provider);
+        if (state) state.hasApiKey = value !== null;
+        else settings.providers.push({ provider: provider as WebKeyProvider, hasApiKey: value !== null });
+      }
+    }
+    if (call.path === "/api/web/settings") return settings;
+    throw new Error(`Unexpected ${call.path}`);
+  });
+}
 function editableWebClient(settings: WebSettingsDetails) {
   return new Client(call => {
     if (call.method === "PUT") {
