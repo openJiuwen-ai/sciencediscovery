@@ -150,6 +150,15 @@ async function mountSettings(onAddingChange: (next: boolean) => void) {
 const cancelButton = (view: ReactTestRenderer) =>
   view.root.findAllByType("button").find((node) => node.children.join("") === TEXT.menu.cancel);
 
+const timeoutField = (view: ReactTestRenderer): ReactTestInstance => {
+  const label = view.root.findAllByType("label")
+    .find((node) => node.findAllByType("span").some((span) => span.children.join("") === TEXT.settings.model.timeout));
+  const field = label?.findByType("input");
+  assert.ok(field, "the form draws the probe timeout");
+  return field;
+};
+
+
 const discardQuestion = (view: ReactTestRenderer) =>
   view.root.findAll((node) => node.props["id"] === "confirm-title")[0];
 
@@ -276,6 +285,40 @@ test("Escape answers the question, not the form behind it", async () => {
     assert.equal(secretField(view).props["value"], "sk-live-123", "the draft is kept");
     assert.deepEqual(closed, [], "and the form is still open");
     assert.equal(claimed, true, "the question claimed the key");
+  } finally {
+    await act(async () => view.unmount());
+    restore();
+  }
+});
+
+test("changing only the probe timeout is an edit, and closing asks about it", async () => {
+  // `persist()` writes `connectivityTimeoutMs` from `timeoutDraft`, so a reader
+  // who only changes the probe limit would lose that edit on the same silent
+  // close this PR exists to prevent (#1839 review).
+  const { restore } = installDocument();
+  const closed: boolean[] = [];
+  const view = await mountSettings((next) => closed.push(next));
+  try {
+    const opened = String(timeoutField(view).props["value"]);
+    const edited = String(Number(opened) + 30);
+    await act(async () => timeoutField(view).props["onChange"]({ target: { value: edited } }));
+
+    const cancel = cancelButton(view)!;
+    await act(async () => cancel.props.onClick());
+    assert.ok(discardQuestion(view), "the timeout alone is an edit");
+    assert.deepEqual(closed, [], "and nothing has closed");
+
+    const dialog = view.root.findAll((node) => String(node.props["className"] ?? "").includes("confirm-dialog"))[0];
+    const keep = dialog.findAllByType("button")
+      .find((node) => node.props["className"] === "secondary-button");
+    await act(async () => keep!.props.onClick());
+    assert.equal(String(timeoutField(view).props["value"]), edited, "继续编辑 keeps the typed timeout");
+
+    await act(async () => cancel.props.onClick());
+    const discard = view.root.findAllByType("button")
+      .find((node) => node.children.join("") === TEXT.settings.model.discardAccept);
+    await act(async () => discard!.props.onClick());
+    assert.deepEqual(closed, [false], "放弃 closes the form");
   } finally {
     await act(async () => view.unmount());
     restore();
