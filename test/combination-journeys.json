@@ -21,7 +21,7 @@
       "id": "GJ-03",
       "productBrowserSpecs": ["test/journey-restore-research.spec.ts", "test/journey-idea-tree-fixture.spec.ts", "test/journey-evolve-initialization.spec.ts"],
       "title": "File input through memory or idea graph into research and evolve",
-      "evidence": ["test/api/memory-folded-subgraph-journey.mjs", "test/api/idea-research-protocol-journey.mjs", "test/api/evolve-thinking-journey.mjs", "test/journey-idea-tree-fixture.spec.ts", "test/journey-evolve-initialization.spec.ts"],
+      "evidence": ["test/api/idea-research-protocol-journey.mjs", "test/api/evolve-thinking-journey.mjs", "test/journey-idea-tree-fixture.spec.ts", "test/journey-evolve-initialization.spec.ts"],
       "faults": ["memory-sidecar-down", "partial-artifact"],
       "assertions": ["input version is retained", "graph edges are attributable", "result source is visible"]
     },
