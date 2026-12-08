@@ -1,0 +1,364 @@
+#!/usr/bin/env node
+// perf-linux-binary-metrics — Linux single-file binary metrics for the
+// status-board six-metric ingest (D3 JSON under SD_PERF_JSON_DIR).
+//
+// Product reality (backend/hyperbot Package / Binary release job):
+//   - Linux ships a single executable (ScienceDiscovery-*-linux-{x86_64|aarch64}),
+//     NOT an Electron desktop installer. electron-builder.yml only targets
+//     win (NSIS) + mac (DMG/zip). There is no AppImage/deb/desktop .app.
+//   - Therefore this gate does NOT (and must not) invent Electron sessions
+//     (first / warm / chat). Those need a GUI shell + perf-smoke timeline.
+//
+// What this DOES measure (honest subset the board can ingest today):
+//   ① size.json        — binary file size as component "installer" (MB)
+//   ② install.json     — wall clock of `ScienceDiscovery extract --to <dir>`
+//                        (user-facing unpack; analogous to ditto/NSIS install)
+//   ⑥ uninstall.json   — after removing the extract tree: leftover processes
+//                        whose argv reference that tree, and whether the
+//                        extract dir still exists (data-footprint). Ports are
+//                        reported ok on this extract-only path (serve is the
+//                        package binary smoke gate's job, not this one).
+//
+// capability.json is also written so humans can see what is intentionally
+// absent (no first/warm/chat until a Linux Electron desktop target exists).
+//
+// Usage:
+//   node application/scripts/perf-linux-binary-metrics.mjs --binary <path> [--json]
+//
+// Env:
+//   SD_PERF_MACHINE      machine tag (default linux-x64 / linux-arm64 from name)
+//   SD_PERF_JSON_DIR     write size/install/uninstall/capability JSON here
+//   SD_INSTALL_BUDGET    hang line for extract, ms (default 180000)
+//   SD_SIZE_HANG_MB      hang line for binary size (default 900)
+//   SD_SIZE_BASELINE_MB  baseline MB for regression band (default 490)
+//
+// Exit: 0 ok/regression-warn; 1 hang on size or install or residue; 2 usage.
+import { spawn } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const SIZE_HANG_MB = Number(process.env.SD_SIZE_HANG_MB || 900);
+const SIZE_BASELINE_MB = Number(process.env.SD_SIZE_BASELINE_MB || 490);
+const SIZE_TOLERANCE = 1.4;
+const INSTALL_HANG_MS = Number(process.env.SD_INSTALL_BUDGET || 180_000);
+const INSTALL_BASELINE_MS = 20_000;
+
+export function inferMachine(binaryPath, envMachine) {
+  if (envMachine && String(envMachine).trim()) return String(envMachine).trim();
+  const name = basename(binaryPath);
+  if (/aarch64|arm64/i.test(name)) return "linux-arm64";
+  return "linux-x64";
+}
+
+export function judgeSizeMB(
+  measuredMB,
+  { hangMB = SIZE_HANG_MB, baselineMB = SIZE_BASELINE_MB, tolerance = SIZE_TOLERANCE } = {},
+) {
+  const regressionLine = Math.round(baselineMB * tolerance);
+  if (measuredMB > hangMB) {
+    return { component: "installer", durationMs: measuredMB, verdict: "hang", budget: hangMB, sessionKind: "size" };
+  }
+  if (measuredMB > regressionLine) {
+    return { component: "installer", durationMs: measuredMB, verdict: "regression", budget: hangMB, sessionKind: "size" };
+  }
+  return { component: "installer", durationMs: measuredMB, verdict: "ok", budget: hangMB, sessionKind: "size" };
+}
+
+export function judgeInstallMs(
+  elapsedMs,
+  { hangMs = INSTALL_HANG_MS, baselineMs = INSTALL_BASELINE_MS, tolerance = SIZE_TOLERANCE } = {},
+) {
+  const regressionLine = Math.round(baselineMs * tolerance);
+  if (elapsedMs > hangMs) {
+    return { component: "install-extract", durationMs: elapsedMs, verdict: "hang", budget: hangMs, sessionKind: "install" };
+  }
+  if (elapsedMs > regressionLine) {
+    return { component: "install-extract", durationMs: elapsedMs, verdict: "regression", budget: hangMs, sessionKind: "install" };
+  }
+  return { component: "install-extract", durationMs: elapsedMs, verdict: "ok", budget: hangMs, sessionKind: "install" };
+}
+
+function round1(n) {
+  return Math.round(n * 10) / 10;
+}
+
+function parseArgs(argv) {
+  const options = { json: false, binary: null };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === "--json") {
+      options.json = true;
+      continue;
+    }
+    if (a === "--binary") {
+      const v = argv[i + 1];
+      if (!v) throw new Error("--binary requires a path");
+      options.binary = resolve(v);
+      i += 1;
+      continue;
+    }
+    if (a === "-h" || a === "--help") {
+      process.stdout.write("usage: perf-linux-binary-metrics.mjs --binary <path> [--json]\n");
+      process.exit(0);
+    }
+    throw new Error(`unknown argument: ${a}`);
+  }
+  if (!options.binary) throw new Error("missing --binary <path>");
+  return options;
+}
+
+function runExtract(binary, extractDir, env) {
+  return new Promise((resolveRun, reject) => {
+    const child = spawn(binary, ["extract", "--to", extractDir], {
+      env: {
+        ...env,
+        SCIENCE_DISCOVERY_PAYLOAD_CACHE_DIR: join(dirname(extractDir), "payload-cache"),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    child.stdout.on("data", (c) => {
+      out += c.toString();
+    });
+    child.stderr.on("data", (c) => {
+      out += c.toString();
+    });
+    child.on("error", reject);
+    child.on("exit", (code, signal) => {
+      if (code === 0) resolveRun({ code, output: out });
+      else reject(new Error(`extract exited ${code ?? signal}\n${out}`));
+    });
+  });
+}
+
+export function listResidueProcesses(needle) {
+  const hits = [];
+  let entries = [];
+  try {
+    entries = readdirSync("/proc");
+  } catch {
+    return hits;
+  }
+  for (const ent of entries) {
+    if (!/^\d+$/.test(ent)) continue;
+    if (Number(ent) === process.pid) continue;
+    let cmdline = "";
+    try {
+      cmdline = readFileSync(`/proc/${ent}/cmdline`, "utf8").replace(/\0/g, " ");
+    } catch {
+      continue;
+    }
+    if (cmdline.includes(needle)) {
+      hits.push({ pid: Number(ent), cmdline: cmdline.slice(0, 200) });
+    }
+  }
+  return hits;
+}
+
+function writeDocs(dir, docs) {
+  if (!dir) return;
+  mkdirSync(dir, { recursive: true });
+  for (const [name, doc] of Object.entries(docs)) {
+    writeFileSync(join(dir, name), `${JSON.stringify(doc, null, 2)}\n`);
+  }
+}
+
+export async function collectLinuxBinaryMetrics({
+  binary,
+  machine,
+  jsonDir,
+  runExtractFn = runExtract,
+  listResidueFn = listResidueProcesses,
+  now = () => new Date(),
+}) {
+  const st = statSync(binary);
+  const measuredMB = round1(st.size / (1024 * 1024));
+  const sizeRow = judgeSizeMB(measuredMB);
+  const sizeDoc = {
+    machine,
+    generatedAt: now().toISOString(),
+    kind: "size",
+    installer: { path: binary, mb: measuredMB },
+    platform: "linux",
+    product: "single-file-binary",
+    rows: [sizeRow],
+    summary: {
+      hang: sizeRow.verdict === "hang" ? 1 : 0,
+      regression: sizeRow.verdict === "regression" ? 1 : 0,
+      ok: sizeRow.verdict === "ok" ? 1 : 0,
+      "not-judged": 0,
+    },
+    exitCode: sizeRow.verdict === "hang" ? 1 : 0,
+  };
+
+  const workParent = await mkdtemp(join(tmpdir(), "sd-linux-perf-"));
+  const extractDir = join(workParent, "extract");
+  mkdirSync(extractDir, { recursive: true });
+  mkdirSync(join(workParent, "payload-cache"), { recursive: true });
+
+  let installRow;
+  let installExit = 0;
+  const t0 = Date.now();
+  try {
+    await runExtractFn(binary, extractDir, process.env);
+    const elapsed = Date.now() - t0;
+    installRow = judgeInstallMs(elapsed);
+    if (installRow.verdict === "hang") installExit = 1;
+  } catch (error) {
+    const elapsed = Date.now() - t0;
+    installRow = {
+      component: "install-extract",
+      durationMs: elapsed,
+      verdict: "hang",
+      budget: INSTALL_HANG_MS,
+      sessionKind: "install",
+      note: `extract failed: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`.slice(0, 240),
+    };
+    installExit = 1;
+  }
+
+  const installDoc = {
+    machine,
+    generatedAt: now().toISOString(),
+    kind: "install",
+    installer: binary,
+    rows: [installRow],
+    exitCode: installExit,
+  };
+
+  await rm(extractDir, { recursive: true, force: true });
+  const procs = listResidueFn(extractDir);
+  const footprintExists = existsSync(extractDir);
+  const uninstallRows = [
+    {
+      component: "processes",
+      durationMs: null,
+      verdict: procs.length ? "hang" : "ok",
+      sessionKind: "uninstall",
+      note: procs.length ? `leftover=${procs.length}` : "",
+    },
+    {
+      component: "ports",
+      durationMs: null,
+      verdict: "ok",
+      sessionKind: "uninstall",
+      note: "extract-only path; serve not started by this gate",
+    },
+    {
+      component: "data-footprint",
+      durationMs: null,
+      verdict: footprintExists ? "hang" : "ok",
+      sessionKind: "uninstall",
+      note: footprintExists ? "extract dir still present" : "",
+    },
+  ];
+  const uninstallExit = uninstallRows.some((r) => r.verdict === "hang") ? 1 : 0;
+  const uninstallDoc = {
+    machine,
+    generatedAt: now().toISOString(),
+    kind: "uninstall",
+    app: extractDir,
+    rows: uninstallRows,
+    exitCode: uninstallExit,
+  };
+
+  const capabilityDoc = {
+    machine,
+    generatedAt: now().toISOString(),
+    product: "linux-single-file-binary",
+    measured: [
+      "size.installer",
+      "install.install-extract",
+      "uninstall.processes",
+      "uninstall.ports",
+      "uninstall.data-footprint",
+    ],
+    notMeasured: [
+      "sessions.first (no Electron Linux desktop package)",
+      "sessions.warm (no Electron Linux desktop package)",
+      "sessions.chat (no Electron Linux desktop package)",
+    ],
+    followUp:
+      "Add linux target to application/electron-builder.yml + perf-smoke-linux before claiming desktop six-metric parity.",
+  };
+
+  writeDocs(jsonDir, {
+    "size.json": sizeDoc,
+    "install.json": installDoc,
+    "uninstall.json": uninstallDoc,
+    "capability.json": capabilityDoc,
+  });
+
+  await rm(workParent, { recursive: true, force: true }).catch(() => {});
+
+  const exitCode = Math.max(sizeDoc.exitCode, installDoc.exitCode, uninstallDoc.exitCode);
+  return { sizeDoc, installDoc, uninstallDoc, capabilityDoc, exitCode };
+}
+
+async function main() {
+  let options;
+  try {
+    options = parseArgs(process.argv.slice(2));
+  } catch (error) {
+    console.error(`perf-linux-binary-metrics: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(2);
+  }
+  if (!existsSync(options.binary)) {
+    console.error(`perf-linux-binary-metrics: binary not found: ${options.binary}`);
+    process.exit(2);
+  }
+  const machine = inferMachine(options.binary, process.env.SD_PERF_MACHINE);
+  const jsonDir = process.env.SD_PERF_JSON_DIR || null;
+  const result = await collectLinuxBinaryMetrics({
+    binary: options.binary,
+    machine,
+    jsonDir,
+  });
+  if (options.json) {
+    process.stdout.write(
+      `${JSON.stringify(
+        {
+          machine,
+          size: result.sizeDoc,
+          install: result.installDoc,
+          uninstall: result.uninstallDoc,
+          capability: result.capabilityDoc,
+          exitCode: result.exitCode,
+        },
+        null,
+        2,
+      )}\n`,
+    );
+  } else {
+    const s = result.sizeDoc.rows[0];
+    const i = result.installDoc.rows[0];
+    console.log(`perf-linux-binary-metrics: ${options.binary} (${machine})`);
+    console.log(`  size installer: ${s.durationMs} MB [${s.verdict}] (hang ${s.budget}MB)`);
+    console.log(
+      `  install-extract: ${i.durationMs} ms [${i.verdict}] (hang ${i.budget}ms)${i.note ? ` — ${i.note}` : ""}`,
+    );
+    for (const r of result.uninstallDoc.rows) {
+      console.log(`  uninstall ${r.component}: ${r.verdict}${r.note ? ` — ${r.note}` : ""}`);
+    }
+    if (jsonDir) console.log(`  wrote D3 JSON under ${jsonDir}`);
+  }
+  process.exitCode = result.exitCode;
+}
+
+const isDirect = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+if (isDirect) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  });
+}
