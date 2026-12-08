@@ -50,6 +50,12 @@ This example uses one host with Hyperbot on port `8701` and the ScienceDiscovery
 | `SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG` | Both | `science-tools`, for SD workspace tools, Skill reads, delegation, and MCP |
 | `SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION` | Both | `1` |
 
+### 2a. Save the connection from the product (optional)
+
+Instead of exporting the ScienceDiscovery variables, you can save them in the app: **Settings → Hyperbot connection**. The page shows whether the connection is usable and which fields are still missing. Saving writes `<dataDir>/hyperbot/connection.json` (mode `0600`) and the next message picks it up without restarting the stack. `GET /api/hyperbot/connection` returns the state without the token; an authenticated `GET /api/health` carries `hyperbotConfigured` and `hyperbotMissing` on the Hyperbot backend.
+
+Resolution order is: non-empty environment variable, then the data-directory file, then a read-only `<install>/config/hyperbot/connection.json` preset. An environment variable therefore still wins for a deployment that manages its own configuration. A malformed file is reported as a readable configuration error rather than stopping the API. On Windows and Linux, a packaged build whose bundled Hyperbot service cannot start now opens this connection guide instead of exiting the whole stack; an unconfigured build cannot send messages but remains usable for settings and the API.
+
 ### 3. Start and verify
 
 Start each service in its configured terminal. See [Deployment](../getting-started/deployment.md) for the general source build and first-run prerequisites.

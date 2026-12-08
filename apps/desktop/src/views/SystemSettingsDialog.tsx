@@ -32,6 +32,7 @@ import { NetworkSettings } from "./settings/NetworkSettings.js";
 import { RuntimeSettings } from "./settings/RuntimeSettings.js";
 import { QuotaSettings } from "./settings/QuotaSettings.js";
 import { WebSearchSettings } from "./settings/WebSearchSettings.js";
+import { HyperbotSettings } from "./settings/HyperbotSettings.js";
 import { ProxySettings } from "./settings/ProxySettings.js";
 import { SkillsSettings } from "./settings/SkillsSettings.js";
 import { McpServers } from "./settings/system/McpServers.js";
@@ -57,6 +58,7 @@ export type SettingsGroup =
   | "remote"
   | "quotas"
   | "web"
+  | "hyperbot"
   | "proxies"
   | "timeouts"
   | "session-management"
@@ -70,7 +72,7 @@ const CATEGORIES: { groups: SettingsGroup[]; id: CategoryId }[] = [
   // the intelligence settings and after 专家, the last thing that is given to
   // the agent rather than the environment it runs in.
   { groups: ["models", "usage", "skills", "mcp", "specialists", "idea-tree", "memory", "web"], id: "intelligence" },
-  { groups: ["sandbox-network", "proxies", "remote"], id: "connection" },
+  { groups: ["sandbox-network", "hyperbot", "proxies", "remote"], id: "connection" },
   { groups: ["timeouts", "quotas", "session-management", "export-history"], id: "workspace" },
 ];
 
@@ -290,6 +292,8 @@ export function SystemSettingsDialog({
         return <QuotaSettings client={client} onSaved={actions.applyQuotaSettings} />;
       case "web":
         return <WebSearchSettings client={client} onConfirm={actions.confirmAction} />;
+      case "hyperbot":
+        return <HyperbotSettings client={client} />;
       case "proxies":
         return <ProxySettings client={client} onConfirm={actions.confirmAction} />;
       case "timeouts":

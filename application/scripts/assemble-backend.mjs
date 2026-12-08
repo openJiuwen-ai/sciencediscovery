@@ -492,6 +492,9 @@ const copySet = [
     src: join(repo, "scripts", "lib", name), dest: join(backendOut, "scripts", "lib", name),
   })) : []),
   { src: join(repo, "scripts", "lib", "stack-platform.mjs"), dest: join(backendOut, "scripts", "lib", "stack-platform.mjs") },
+  // start-stack reads the Hyperbot connection file the product writes; a
+  // payload without this module cannot start at all (#2173).
+  { src: join(repo, "scripts", "lib", "hyperbot-connection.mjs"), dest: join(backendOut, "scripts", "lib", "hyperbot-connection.mjs") },
   { src: join(repo, "services", "api", "dist"), dest: join(backendOut, "services", "api", "dist") },
   { src: join(repo, "services", "api", "package.json"), dest: join(backendOut, "services", "api", "package.json") },
   { src: join(repo, "services", "runner", "dist"), dest: join(backendOut, "services", "runner", "dist") },

@@ -24,6 +24,8 @@ import { promisify } from "node:util";
 import { copyVenvRuntimeDlls, replaceVenvTrampolines, replaceVenvSymlinks, pythonNamesFor } from "../scripts/lib/venv-launchers.mjs";
 // @ts-expect-error — plain .mjs helper shared with scripts/assemble-backend.mjs (no .d.mts in scope)
 import { payloadCompileEnv, unpackedBytecodeVerdict } from "../scripts/lib/pyc-budget.mjs";
+// @ts-expect-error — plain .mjs helper shared with scripts/start-stack.mjs (no .d.mts in scope)
+import { loadHyperbotConnectionEnv } from "../../scripts/lib/hyperbot-connection.mjs";
 import { CURRENT_SHELL_PLATFORM, pythonMinorFromPyvenvCfg, venvLayoutFor, type ShellPlatform, type VenvLayout } from "./shell-platform.ts";
 
 const execFileAsync = promisify(execFile);
@@ -160,6 +162,19 @@ export function packagedEnv(paths: PackagedPaths, dataDir: string, platform: She
   if (build?.appVersion) env.SD_BUILD_APP_VERSION = build.appVersion;
   if (build?.repoCommit) env.SD_BUILD_COMMIT = build.repoCommit;
   if (build?.builtAt) env.SD_BUILD_AT = build.builtAt;
+  // Hyperbot connection settings saved from the product. Only variables absent
+  // from the operator's environment are filled, so an explicit environment
+  // still wins, and a malformed file is left for the API to report as a
+  // readable configuration error instead of failing the shell (#2173).
+  const hyperbotConnection = loadHyperbotConnectionEnv({
+    dataDir,
+    repositoryRoot: paths.backend,
+    env: process.env,
+  });
+  if (hyperbotConnection.error) {
+    console.warn(`[bootstrap] ignoring the Hyperbot connection file: ${hyperbotConnection.error}`);
+  }
+  Object.assign(env, hyperbotConnection.env);
   return env;
 }
 

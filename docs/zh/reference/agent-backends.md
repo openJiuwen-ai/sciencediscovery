@@ -50,6 +50,12 @@ adapter 把运行请求转给 JiuwenSwarm，其余 HTTP 路由代理到 API。Pr
 | `SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG` | 两边 | `science-tools`，启用 SD 工作区工具、Skill 读取、任务委派和 MCP |
 | `SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION` | 两边 | `1` |
 
+### 2a. 在产品内保存连接（可选）
+
+不必再导出 ScienceDiscovery 侧的环境变量：可在「设置 → Hyperbot 连接」中填写。该页会显示连接是否可用以及还缺哪些项。保存后写入 `<dataDir>/hyperbot/connection.json`（权限 `0600`），下一条消息即可使用，无需重启服务栈。`GET /api/hyperbot/connection` 返回状态但不回传令牌；带鉴权的 `GET /api/health` 在 Hyperbot 后端会带上 `hyperbotConfigured` 与 `hyperbotMissing`。
+
+读取优先级为：非空环境变量 > 数据目录文件 > 安装目录下只读的 `<install>/config/hyperbot/connection.json` 预置文件。自行管理配置的部署仍可用环境变量覆盖。文件格式错误会作为可读的配置错误上报，不会阻止 API 启动。Windows/Linux 安装包在随包 Hyperbot 无法启动时改为打开该连接引导页，而不是让整个服务栈退出；未配置时不能发消息，但仍可进入设置和访问 API。
+
 ### 3. 启动和验证
 
 在各自配置好的终端启动服务。源码构建及首次启动的通用要求见[部署文档](../getting-started/deployment.md)。

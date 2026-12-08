@@ -212,6 +212,7 @@ import { effectiveModelTurns } from "@sciencediscovery/runtime-core";
 import { classifySubagentFailure } from "@sciencediscovery/specialist";
 import { jiuwenSwarmConfigFromEnv } from "../agent-run/jiuwenswarm-agent.js";
 import { hyperbotConfigFromEnv, hyperbotWebSearchAvailable } from "../agent-run/hyperbot-agent.js";
+import { resolveHyperbotConnection } from "../agent-run/hyperbot-connection.js";
 import { createConfigurationAgentTools } from "../configuration/agent-tools.js";
 import { runMainRequestExecution, runSubagentTask } from "../agent-run/orchestrators.js";
 import { createAgentPermissionRuntime } from "@sciencediscovery/governance";
@@ -2610,7 +2611,10 @@ async function executeAgentRun(
   if (configurationResume) verifyNativeConfigurationToolAssembly({ store, sessionId, runId,
     requestId: configurationResume.requestId, enabledConnectorIds: settingsSnapshot.enabledConnectorIds,
     tools: agentOptions.mcpTools ?? [], webSearchAvailable: typeof agentOptions.webSearch === "function" });
-  const hyperbotConfig = hyperbotConfigFromEnv();
+  // Read the connection the same way configuredAgentExecutor does, so a
+  // connection saved from the settings page reaches this run too (#2173).
+  const hyperbotConnection = resolveHyperbotConnection({ dataDir: serverConfig.dataDir, env: process.env });
+  const hyperbotConfig = hyperbotConnection.error ? undefined : hyperbotConfigFromEnv(hyperbotConnection.env);
   const choiceWebReady = hyperbotConfig
     ? await hyperbotWebSearchAvailable(hyperbotConfig)
     : typeof agentOptions.webSearch === "function" && (() => {
