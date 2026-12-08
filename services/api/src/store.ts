@@ -2332,12 +2332,14 @@ export class SessionStore {
       // An external Project's workspace is the user's own folder. It is never
       // staged, checkpointed or reclaimed here, whatever the deletion scope is:
       // removing a Project removes records, never the files the user chose.
-      if (this.getProject(session.projectId)?.workspaceKind === "external") continue;
+      // Its subagent workspaces still live in the data directory and must be
+      // retired like any other Session's.
+      const external = this.getProject(session.projectId)?.workspaceKind === "external";
       const root = this.workspacePath(session.id);
-      if (!scopes.some((scope) => root.startsWith(`${scope}/`) || root === scope)) continue;
-      if (await this.pathExists(root)) roots.push(root);
-      const children = resolve(root, "..", "agent-workspaces");
-      if (await this.pathExists(children)) {
+      const inScope = (path: string): boolean => scopes.some((scope) => path.startsWith(`${scope}/`) || path === scope);
+      if (!external && inScope(root) && await this.pathExists(root)) roots.push(root);
+      const children = resolve(this.sessionDataDir(session), "agent-workspaces");
+      if (inScope(children) && await this.pathExists(children)) {
         for (const child of await readdir(children, { withFileTypes: true })) {
           if (child.isDirectory()) roots.push(resolve(children, child.name));
         }

@@ -130,14 +130,21 @@ test("deleting a Session and its Project leaves every external file untouched", 
 
   const project = await store.createProject("External", {}, undefined, undefined, undefined, outside);
   const session = await store.createSession(project.id, "One", {}, {}, { allowUnconfiguredModel: true });
+  const sessionChild = store.agentWorkspacePath(session.id, "child");
+  await store.createAgentWorkspace(session.id, "child");
 
   await store.deleteSession(session.id, session.id);
   await store.whenDeletionsSettle();
   assert.deepEqual(await tree(outside), before, "deleting a Session must not change the external folder");
+  await assert.rejects(stat(sessionChild), { code: "ENOENT" }, "a subagent workspace in the data dir is removed with its Session");
 
+  const second = await store.createSession(project.id, "Two", {}, {}, { allowUnconfiguredModel: true });
+  const projectChild = store.agentWorkspacePath(second.id, "child");
+  await store.createAgentWorkspace(second.id, "child");
   await store.deleteProject(project.id, project.id);
   await store.whenDeletionsSettle();
   assert.deepEqual(await tree(outside), before, "deleting a Project must not change the external folder");
+  await assert.rejects(stat(projectChild), { code: "ENOENT" }, "a subagent workspace in the data dir is removed with its Project");
   assert.equal(store.getProject(project.id), undefined);
   await assert.rejects(stat(resolve(dataDir, "projects", project.id)), { code: "ENOENT" });
 });
