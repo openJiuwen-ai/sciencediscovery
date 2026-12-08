@@ -3478,14 +3478,21 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           },
           resolveProxy: () => resolveProxyForUrl(store.resolveProxy(profile.proxyPolicy), profile.baseUrl),
         }));
-        // Keep success and failure alike, and write before answering: the row's
-        // "last test" is what survives leaving the page, so a returned result
-        // that was never stored would be a lie after a reload.
-        await store.recordModelConnectivityTest(modelId, {
-          ...tested,
-          destination: { ...resolvedConnectivityEndpoint(profile), baseUrl: profile.baseUrl },
-          timeoutMs,
-        });
+        // Keep success and failure alike, and write before answering: a returned
+        // result that was never stored is the state the row would later
+        // contradict. If the catalog write itself fails, the probe is already
+        // paid for and is still the answer the reader waited for: warn and
+        // return it, because the record is diagnostic and the next test
+        // rewrites it.
+        try {
+          await store.recordModelConnectivityTest(modelId, {
+            ...tested,
+            destination: { ...resolvedConnectivityEndpoint(profile), baseUrl: profile.baseUrl },
+            timeoutMs,
+          });
+        } catch (error) {
+          apiLog.warn("model_connectivity_record_failed", { errorMessage: shortErrorMessage(error), modelId });
+        }
         sendJson(response, 200, tested);
         return;
       }
