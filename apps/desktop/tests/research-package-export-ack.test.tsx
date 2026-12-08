@@ -72,9 +72,12 @@ function client(bodies: Array<Record<string, unknown>>) {
     request: async (path: string, init?: { body?: unknown }) => {
       if (path.startsWith("/api/sessions/")) return { id: path.split("/")[3]!, messages: [], title: "session" };
       // Over the configured cap, under the ceiling an acknowledgement may use.
-      if (path.includes("/preview")) return {
-        estimatedBytes: CAP + 1, archiveBytes: CAP + 1, maxBytes: CAP, files: [], omissions: [], revision: "r1",
-      };
+      if (path.includes("/preview")) {
+        const preview = { estimatedBytes: CAP + 1, archiveBytes: CAP + 1, maxBytes: CAP, files: [], omissions: [], revision: "r1" };
+        return path.includes("defaults=1")
+          ? { revision: "r1", necessary: preview, complete: preview, completeWithTrajectory: preview, completeWithMemoryGraph: preview, completeWithTrajectoryAndMemoryGraph: preview }
+          : preview;
+      }
       if (path.endsWith("/exports")) { bodies.push(JSON.parse(String(init?.body ?? "{}"))); return task; }
       if (path.includes("/exports/")) return { ...task, status: "queued" };
       return {};
