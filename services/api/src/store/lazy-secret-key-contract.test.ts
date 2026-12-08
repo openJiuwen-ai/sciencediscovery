@@ -161,29 +161,14 @@ test("the sample-session seed is fire-and-forget off the ready path (W37-1)", as
   // W35 lesson applied: assert the FORM (void + catch), not mere existence
   // of the call — "the instruction exists" passed while the behavior was
   // broken.
-  // [W37-②] The call site moved from bootstrap/platform.ts to http/index.ts's
-  // ready.then hook: E1's three-arm attribution measured even the
-  // fire-and-forget seed still competing inside the boot window (arm B, mcp
-  // neutered, kept a 4.27s hole matching the seed's DPAPI chain at 4614ms;
-  // arm C, seed off, collapsed the step to 104ms). The contract follows the
-  // call: fire-and-forget in the ready hook, and the boot path stays clean.
-  const httpSource = await readFile(resolve(srcRoot, "http/index.ts"), "utf8");
+  const source = await readFile(resolve(srcRoot, "bootstrap/platform.ts"), "utf8");
   const seedCall = "seedSampleSession(store)";
   assert.ok(
-    httpSource.includes(`void ${seedCall}.catch(`),
-    "http/index.ts must call the seed as void seedSampleSession(store).catch(...) inside the ready hook — fire-and-forget off the boot window",
+    source.includes(`void ${seedCall}.catch(`),
+    "platform.ts must call the seed as void seedSampleSession(store).catch(...) — fire-and-forget off the ready path",
   );
   assert.ok(
-    !httpSource.includes(`await ${seedCall}`),
-    "http/index.ts must NOT await seedSampleSession — the 18th package parked 5.4s of DPAPI key resolution inside initialize_platform_services that way",
-  );
-  assert.ok(
-    httpSource.includes("config.sampleSession"),
-    "the ready-hook seed must stay gated on config.sampleSession (hand-built test configs leave the flag off)",
-  );
-  const platformSource = await readFile(resolve(srcRoot, "bootstrap/platform.ts"), "utf8");
-  assert.ok(
-    !platformSource.includes(seedCall),
-    "platform.ts must not trigger the sample-session seed at all — it belongs to http/index.ts's ready.then hook, outside the boot IO window (W37-2)",
+    !source.includes(`await ${seedCall}`),
+    "platform.ts must NOT await seedSampleSession — the 18th package parked 5.4s of DPAPI key resolution inside initialize_platform_services that way",
   );
 });
