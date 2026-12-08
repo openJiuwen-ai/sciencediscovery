@@ -52,9 +52,9 @@ test("the new-project prompt opens on its name field and hands the focus back", 
   await installMockApi(page, { sessions: [makeSession()] });
   await page.goto("/");
 
-  // Two `+` buttons share `.side-mini-button.is-add` — this one opens a Project,
-  // the per-Project one opens a Session — so the label row is part of the match.
-  const opener = page.locator(".side-label-row .side-mini-button.is-add");
+  // Named, not classed: every Project's `+` shares `.side-mini-button.is-add`
+  // with this one, and only this one is called 新建项目.
+  const opener = page.getByRole("button", { name: "新建项目", exact: true });
   await revealAndClick(page, opener);
 
   const dialog = page.getByRole("dialog");
