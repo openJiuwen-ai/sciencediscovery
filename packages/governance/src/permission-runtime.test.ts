@@ -273,3 +273,117 @@ test("a new Permission Epoch starts clean", async () => {
   assert.equal(granted.id, "authorization-1");
   assert.equal(asked, 2, "the new epoch asks instead of replaying the old refusal");
 });
+
+/** A decision rotates the Permission Epoch even when it denies (the store does
+ *  this for every decision, deny included), so the refusal must not be mistaken
+ *  for one a later grant replaced (#1599 review). */
+test("a denial's own epoch rotation does not forget the refusal", async () => {
+  let current = epoch("epoch-1");
+  let asked = 0;
+  let emitted = 0;
+  const runtime = createAgentPermissionRuntime(current, {
+    emitRequired: () => { emitted += 1; },
+    readAuthorization: () => undefined,
+    readEpoch: () => current,
+    requestPermission: async () => {
+      asked += 1;
+      return { allowed: false, request: request("permission-" + asked) };
+    },
+    waitForDecision: async (pending) => {
+      // The store creates a new epoch for the denial and writes it on the session.
+      current = epoch("epoch-2");
+      return { ...pending, state: "denied" };
+    },
+  });
+
+  await assert.rejects(
+    () => runtime.requirePrivilege({ action: "code", resource: "workspace-code", summary: "Run code" }),
+    /denied/i,
+  );
+  assert.equal(asked, 1, "the first request asks");
+  assert.equal(emitted, 1, "and shows one card");
+  assert.equal(runtime.getEpoch().id, "epoch-2", "the denial's epoch rotation is picked up");
+
+  await assert.rejects(
+    () => runtime.requirePrivilege({ action: "code", resource: "workspace-code", summary: "Run code" }),
+    /rest of this turn/,
+  );
+  assert.equal(asked, 1, "the denial's own rotation must not re-ask");
+  assert.equal(emitted, 1, "and must not raise a second card");
+});
+
+/** A grant made later in the turn replaces earlier refusals, whichever allow
+ *  path carried it (#1599 review). */
+test("a later grant in the turn starts it clean", async () => {
+  let current = epoch("epoch-1");
+  let asked = 0;
+  let emitted = 0;
+  const runtime = createAgentPermissionRuntime(current, {
+    emitRequired: () => { emitted += 1; },
+    readAuthorization: (id) => authorization(id),
+    readEpoch: () => current,
+    requestPermission: async (action) => {
+      asked += 1;
+      if (action === "connector") {
+        current = epoch("epoch-2");
+        return { allowed: true, authorization: authorization("authorization-connector") };
+      }
+      return { allowed: false, request: request("permission-" + asked) };
+    },
+    waitForDecision: async (pending) => ({ ...pending, state: "denied" }),
+  });
+
+  await assert.rejects(
+    () => runtime.requirePrivilege({ action: "code", resource: "workspace-code", summary: "Run code" }),
+    /denied/i,
+  );
+  assert.equal(asked, 1);
+
+  await runtime.requirePrivilege({ action: "connector", resource: "arxiv:search", summary: "Search arXiv" });
+  assert.equal(asked, 2, "the connector grant is asked and allowed");
+
+  await assert.rejects(
+    () => runtime.requirePrivilege({ action: "code", resource: "workspace-code", summary: "Run code" }),
+    /denied/i,
+  );
+  assert.equal(asked, 3, "the grant replaced the earlier refusal");
+  assert.equal(emitted, 2, "and the capability is asked again rather than replayed");
+});
+
+/** The replay must keep the decision's own word, not render a cancelled or
+ *  timed-out question as a refusal, and must not report a second question that
+ *  was never shown (#1599 review, #1765). */
+test("a replayed refusal keeps the decision's own word", async () => {
+  for (const state of ["denied", "expired", "cancelled"] as const) {
+    let asked = 0;
+    const runtime = createAgentPermissionRuntime(epoch("epoch-1"), {
+      emitRequired: () => {},
+      readAuthorization: () => undefined,
+      readEpoch: () => epoch("epoch-1"),
+      requestPermission: async () => {
+        asked += 1;
+        return { allowed: false, request: request("permission-" + asked) };
+      },
+      waitForDecision: async (pending) => ({ ...pending, state }),
+    });
+
+    await assert.rejects(
+      () => runtime.requirePrivilege({ action: "code", resource: "workspace-code", summary: "Run code" }),
+      state === "denied" ? /denied/i : state === "expired" ? /timed out unanswered/i : /cancelled/i,
+    );
+    const replay = await runtime
+      .requirePrivilege({ action: "code", resource: "workspace-code", summary: "Run code" })
+      .then(() => "", (error: Error) => error.message);
+    assert.equal(asked, 1, `${state}: the replay asks nothing new`);
+    assert.doesNotMatch(replay, /asked \d+ times/, `${state}: no count that did not happen`);
+    if (state === "expired") {
+      assert.match(replay, /timed out unanswered earlier in this turn/);
+      assert.doesNotMatch(replay, /Permission denied/);
+    } else if (state === "cancelled") {
+      assert.match(replay, /cancelled before a decision earlier in this turn/);
+      assert.doesNotMatch(replay, /Permission denied/);
+    } else {
+      assert.match(replay, /Permission denied for the rest of this turn/);
+    }
+  }
+});
