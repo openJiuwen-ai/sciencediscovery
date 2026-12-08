@@ -282,10 +282,21 @@ export function truncateToBudget(text: string, roomBytes: number): string {
   return truncateHeadTail(text, roomBytes);
 }
 
+/** Said on a stream that had nothing to show because the other one already
+ *  spent the shared budget. Returning "" there left an empty stderr next to a
+ *  non-zero exit, which reads like an execution that never produced any — the
+ *  shape #2058 spent a whole issue on. */
+const OUTPUT_BUDGET_STARVED_MARKER =
+  "\n...[output dropped: the stdout+stderr budget was spent]...\n";
+
 /**
  * Append to a stream under a shared stdout+stderr byte budget.
  * When the budget is exceeded, truncate with a head/tail marker instead of failing.
  * Config `maxBytes === 0` means unlimited; a computed remaining room of `0` does not.
+ *
+ * A starved stream keeps whatever it already captured — erasing a real error to
+ * honour the last few bytes would be the worse trade — and, if it captured
+ * nothing, carries a bounded notice rather than an empty string (#2058).
  */
 export function appendBounded(
   current: string,
@@ -301,6 +312,10 @@ export function appendBounded(
   const combined = current + addition;
   if (Buffer.byteLength(combined) <= room) {
     return { text: combined, truncated: false };
+  }
+  if (room <= 0) {
+    const notice = OUTPUT_BUDGET_STARVED_MARKER.slice(0, maxBytes);
+    return { text: current.length > 0 ? current : notice, truncated: true };
   }
   return { text: truncateToBudget(combined, room), truncated: true };
 }
