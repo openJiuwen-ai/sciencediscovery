@@ -32,6 +32,18 @@ test("fixture discovery uses only advertised deferred tools and preserves reques
   assert.deepEqual(body, original);
 });
 
+test("Hyperbot-style discovery works without <available-deferred-tools>", () => {
+  const body = {
+    messages: [{ role: "system", content: "Use tool_search when you need a granted tool absent from the current tool list." },
+      { role: "user", content: "Prepare the paper" }],
+    tools: tools("tool_search", "run_shell"),
+  };
+  const discovery = discoveryCall(body, ["mcp__arxiv__prepare_paper_download", "run_shell"]);
+  assert.ok(discovery);
+  assert.deepEqual(JSON.parse(discovery.function.arguments), { query: "select:mcp__arxiv__prepare_paper_download" });
+  assert.equal(discoveryCall({ ...body, tools: tools("run_shell") }, ["mcp__arxiv__prepare_paper_download"]), undefined);
+});
+
 test("failed discovery remains a fixture error rather than advancing to execution", () => {
   const body = { messages: messages("task"), tools: tools("tool_search") };
   const discovery = discoveryCall(body, ["task"]);

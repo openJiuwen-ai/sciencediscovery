@@ -11,7 +11,15 @@ export function scenarioMessages(messages = []) {
       && message.tool_calls.every(call => call.id?.startsWith(prefix))));
 }
 
-/** Discover only requested tools explicitly advertised by the product. */
+/** Discover only requested tools the product has advertised for discovery.
+ *
+ * JiuwenSwarm lists deferred names in `<available-deferred-tools>`. Hyperbot
+ * owns discovery itself and omits that tag: deferred host tools (MCP, task,
+ * …) arrive with `discover:true` in the host catalog and become visible only
+ * after `tool_search`. When the tag is absent, treat every still-missing
+ * requested name as catalogued so fixtures can drive Hyperbot the same way.
+ * A second attempt after an unsuccessful discovery still throws.
+ */
 export function discoveryCall(body, names) {
   const offered = new Set((body.tools ?? []).map(tool => tool.function?.name));
   if (!offered.has("tool_search")) return undefined;
@@ -19,7 +27,8 @@ export function discoveryCall(body, names) {
     .map(message => String(message.content ?? "")).join("\n");
   const catalog = new Set([...system.matchAll(/<available-deferred-tools>([\s\S]*?)<\/available-deferred-tools>/g)]
     .flatMap(match => match[1].split(/\s+/).filter(Boolean)));
-  const missing = [...new Set(names)].filter(name => !offered.has(name) && catalog.has(name));
+  const advertised = (name) => catalog.size === 0 || catalog.has(name);
+  const missing = [...new Set(names)].filter(name => !offered.has(name) && advertised(name));
   if (!missing.length) return undefined;
   const query = `select:${missing.join(",")}`;
   if ((body.messages ?? []).some(message => message.tool_calls?.some(call => call.id?.startsWith(prefix)
