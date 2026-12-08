@@ -29,6 +29,7 @@ import { changedFiles } from "./file-changes.js";
 import { changesPanel, createPanelRefresh, type PanelRefresh } from "./panel-refresh.js";
 import { fileName } from "./paths.js";
 import { byRecency, reusableDraft, resumeOnBoot, withConversation } from "./session-order.js";
+import { moveDraft, removeDraft } from "./draft-store.js";
 import { searchWorkbench } from "../api/workbench.js";
 import { forgetProject, membershipAfterRead } from "./session-filter.js";
 import {
@@ -142,6 +143,9 @@ export interface Toast {
 export interface ConfirmRequest {
   accept: string;
   body: string;
+  /** The button that keeps things as they are. Defaults to 取消; a question
+   *  whose "no" is *not* abandoning work names it (继续编辑). */
+  dismiss?: string;
   /** Pass "" to omit the context chip above the title. */
   eyebrow?: string;
   modelReplacement?: { label: string; emptyLabel: string; models: ModelProfile[] };
@@ -514,6 +518,11 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   // A draft has no Session to be named by, and the welcome page has to be able
   // to tell one draft from the next — see `landingKey`.
   const [draftEpoch, setDraftEpoch] = useState(0);
+  /** The same number the callbacks read synchronously. `startDraft` moves the
+   *  epoch and the Session it creates has to know which draft page it left in
+   *  the same tick, before React has rendered the next one. */
+  const draftEpochRef = useRef(0);
+  const draftKey = (): string => `draft-${draftEpochRef.current}`;
   const [detail, setDetail] = useState<SessionDetail>();
   const [loadingSession, setLoadingSession] = useState(false);
   const [models, setModels] = useState<ModelProfile[]>([]);
@@ -1143,7 +1152,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    * Returns `undefined` when no session could be had, having already reported
    * why; the caller has nothing useful left to do.
    */
-  const createOpenSession = useCallback((): Promise<string | undefined> => {
+  const createOpenSession = useCallback((carryDraft = true): Promise<string | undefined> => {
     const projectId = projectRef.current;
     if (!projectId) {
       // The inbox is created at boot, so this is only reachable if that write
@@ -1155,6 +1164,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     const inFlight = sessionCreation.current;
     if (inFlight !== undefined && inFlight.projectId === projectId) return inFlight.promise;
     const epoch = viewEpoch.current;
+    /** The draft page this creation is leaving. A click on 新增会话 or a send
+     *  from that page abandons it; an upload does not — the sentence is still
+     *  the reader's, and the created Session is where it belongs now. */
+    const leaving = draftKey();
     // The pick the user made for the previous conversation is the default for this one,
     // as long as this instance still has that model (#1205).
     const explicitModelId = draftModelOverride.current ?? modelForNewConversation(rememberedModelId.current, models);
@@ -1169,6 +1182,11 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           ...(explicitModelId ? { settingsOverrides: { modelId: explicitModelId } } : {}),
         });
         if (viewEpoch.current === epoch) {
+          // Before the id lands, so the composer that mounts for the Session
+          // reads the draft that belongs to it (or reads nothing, when the
+          // gesture that made the Session consumed the sentence).
+          if (carryDraft) moveDraft(leaving, created.id);
+          else removeDraft(leaving);
           setSessionId(created.id);
           sessionRef.current = created.id;
           const fresh = { ...created, messages: [] };
@@ -1195,10 +1213,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   /**
    * The session a write should land in, created if the app has none open.
    */
-  const ensureSession = useCallback(async (): Promise<string | undefined> => {
+  const ensureSession = useCallback(async (carryDraft = true): Promise<string | undefined> => {
     const open = sessionRef.current;
     if (open !== undefined) return open;
-    return createOpenSession();
+    return createOpenSession(carryDraft);
   }, [createOpenSession]);
 
   const settleTab = useCallback((id: string, patch: Partial<PreviewSlot>) => {
@@ -1998,7 +2016,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // create request reads as a press that was dropped.
         setPendingMessage({ content: text });
       }
-      const session = await ensureSession();
+      // A Session created for this message starts empty: the sentence is on its
+      // way to the transcript, so carrying it as the new Session's draft would
+      // put the message back in the composer when the page changes.
+      const session = await ensureSession(false);
       if (session === undefined) {
         if (!queuedBehindActiveRun) setPendingMessage(undefined);
         return;
@@ -2199,11 +2220,14 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    *  before it creates, and by a deletion that removed the open Session (there
    *  is nothing to show, and making a replacement session is not this app's
    *  call — the next message will, if the user writes one). */
-  const startDraft = useCallback(() => {
+  /** Leave the open Session and show a draft, without moving the draft epoch.
+   *  The project picker enters the draft page it was already on; the epoch is
+   *  what names *that page*, so moving it would unmount the composer and take
+   *  the sentence with it. */
+  const resetToDraft = useCallback(() => {
     viewEpoch.current += 1;
     clearSession();
     setSessionId(undefined);
-    setDraftEpoch((epoch) => epoch + 1);
     sessionRef.current = undefined;
     draftModelOverride.current = undefined;
     modelSelectionEpoch.current += 1;
@@ -2214,6 +2238,16 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     setLoadingSession(false);
   }, [clearSession, refreshModels]);
 
+  const startDraft = useCallback(() => {
+    // The page being left is a draft the reader is abandoning — 新增会话 asks
+    // for a new one. Its saved sentence goes with it; a Session's draft is kept
+    // under that Session id and is not this key.
+    removeDraft(draftKey());
+    resetToDraft();
+    draftEpochRef.current += 1;
+    setDraftEpoch(draftEpochRef.current);
+  }, [resetToDraft]);
+
   /**
    * The welcome page's project picker: point the *next* conversation
    * somewhere, without writing a Session.
@@ -2221,8 +2255,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    * Unlike 新建会话 this deliberately creates nothing. The picker is offered
    * on a page that may already hold a Session — 新增会话 creates one and lands
    * on an empty transcript — and choosing a Project there is a correction of
-   * where the message is going, not a second Session. So the draft starts
-   * over and the first send creates the Session in the chosen Project.
+   * where the message is going, not a second Session. A page with no Session
+   * therefore stays exactly where it is; a page holding one is left behind,
+   * and its sentence moves to the draft page now entered. Either way the first
+   * send creates the Session in the chosen Project.
    */
   const selectProject = useCallback(
     (projectId?: string) => {
@@ -2232,13 +2268,31 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       // reads `projectRef`, and state would only land on the next render.
       projectRef.current = target;
       setActiveProjectId(target);
-      // Whatever was on screen was started in the Project the user just left.
-      // Leaving it behind empty is the cost of a Session this app creates at
-      // click time; sending into it would be the wrong Project, and moving the
-      // conversation is not something this release does.
-      startDraft();
+
+      // A draft is already the next conversation's blank page. Pointing it at
+      // another Project is all this gesture was asked to do; resetting the page
+      // would remount the composer and take the reader's sentence with it.
+      if (sessionRef.current === undefined) {
+        // A Session an earlier click is still creating belongs to the Project
+        // just left; it must not land as the open one after this switch.
+        if (sessionCreation.current !== undefined) viewEpoch.current += 1;
+        // The page stays, but the Project's defaults (model, approval mode)
+        // are what the next Session inherits, so they have to be read again.
+        // Bumping the epoch discards a catalog read still in flight for the
+        // Project just left, which would otherwise land as the newer answer.
+        modelSelectionEpoch.current += 1;
+        void refreshModels();
+        return;
+      }
+
+      // An open Session was started in the Project the user just left. Keeping
+      // it open would send the next message into the wrong Project, and moving
+      // the conversation is not something this release does. The draft page is
+      // re-entered, and the sentence it was holding moves with it.
+      moveDraft(sessionRef.current, draftKey());
+      resetToDraft();
     },
-    [startDraft],
+    [refreshModels, resetToDraft],
   );
 
   const openSession = useCallback(
@@ -2251,6 +2305,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         setActiveProjectId(projectId);
       }
       if (id === sessionRef.current) return;
+      // Leaving a draft page for a Session: that page is not in the column and
+      // no gesture returns to it, so its saved sentence goes with it.
+      if (sessionRef.current === undefined) removeDraft(draftKey());
       viewEpoch.current += 1;
       clearSession();
       setSessionId(id);
@@ -2379,7 +2436,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       projectRef.current = target;
       setActiveProjectId(target);
       startDraft();
-      void createOpenSession();
+      // 新增会话 is an explicit request for a clean page: the draft the reader
+      // was on does not move to the Session this creates.
+      void createOpenSession(false);
     },
     [createOpenSession, openSession, startDraft, toast],
   );
@@ -2775,7 +2834,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   }, [publishArtifacts]);
 
   const mutate = useCallback(
-    async (options: { after?: () => void; dropIfCurrent?: boolean; forgetArtifacts?: boolean; id: string; operation: () => Promise<unknown> }) => {
+    async (options: { after?: () => void; dropIfCurrent?: boolean; forgetArtifacts?: boolean; forgetDraft?: boolean; id: string; operation: () => Promise<unknown> }) => {
       try {
         await options.operation();
       } catch (reason) {
@@ -2786,6 +2845,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         forgetSessionArtifacts(options.id);
         membershipRef.current?.delete(options.id);
       }
+      // The Session no longer exists; its saved sentence must not outlive it.
+      if (options.forgetDraft) removeDraft(options.id);
       if (options.dropIfCurrent && sessionRef.current === options.id) startDraft();
       await refreshSessionLists();
       // After the refresh, never before: the settings page redraws the listing
@@ -3216,6 +3277,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
             // gone.
             // Its Sessions went with it, and under a filter the listing cannot
             // name them; the cached outputs can.
+            for (const session of sessionsByProjectRef.current[project.id] ?? []) removeDraft(session.id);
             forgetProjectArtifacts(project.id);
             if (projectRef.current === project.id) {
               projectRef.current = inboxRef.current?.id;
@@ -3236,6 +3298,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           operation: async () => {
             const updated = await archiveSessionRequest(client, session.id);
             adoptSessionReply(updated);
+            // A read-only Session cannot use a draft, and the row is leaving the
+            // active column with it.
+            removeDraft(updated.id);
             // The sidebar holds active Sessions only, so archiving the open one
             // closes the conversation. The archive did that, not a filter.
             if (sessionRef.current === updated.id) startDraft();
@@ -3260,6 +3325,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
             mutate({
               dropIfCurrent: true,
               forgetArtifacts: true,
+              forgetDraft: true,
               id: session.id,
               operation: () => deleteSession(client, session.id),
               ...(onSettled ? { after: onSettled } : {}),

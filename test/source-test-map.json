@@ -189,6 +189,11 @@
           "identity": "git-skill-review-ref-conflict",
           "layer": "ut",
           "complexity": "C3"
+        },
+        {
+          "source": "services/api/src/idea-tree/idea-tree-st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
         }
       ]
     },
@@ -302,6 +307,11 @@
           "source": "packages/research-package/src/stream-import.test.ts",
           "layer": "ut",
           "complexity": "C3"
+        },
+        {
+          "source": "services/api/src/research-package-st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
         }
       ]
     },
@@ -2282,6 +2292,11 @@
       "owner": "desktop",
       "tests": [
         {
+          "complexity": "C2",
+          "layer": "ut",
+          "source": "apps/desktop/tests/model-form-dirty.test.tsx"
+        },
+        {
           "source": "apps/desktop/tests/model-form-combo.test.tsx",
           "layer": "ut",
           "complexity": "C3"
@@ -4168,6 +4183,18 @@
       ]
     },
     {
+      "owner": "desktop",
+      "risk": "P1",
+      "source": "apps/desktop/src/views/use-tabs.ts",
+      "tests": [
+        {
+          "complexity": "C2",
+          "layer": "ut",
+          "source": "apps/desktop/tests/tabs-keyboard.test.tsx"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/use-dialog-escape.ts",
       "risk": "P1",
       "owner": "desktop",
@@ -4243,6 +4270,23 @@
           "source": "apps/desktop/tests/workspace-queue.test.ts",
           "layer": "ut",
           "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/app/draft-store.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/draft-store.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/e2e/projects.spec.ts",
+          "layer": "e2e",
+          "complexity": "C3"
         }
       ]
     },
@@ -5054,6 +5098,30 @@
           "source": "services/api/src/runs/index.test.ts",
           "layer": "ut",
           "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/runs/run-event-publisher.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/runs/run-event-publisher.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/transient-read.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/transient-read.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     }

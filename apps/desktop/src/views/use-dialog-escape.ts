@@ -47,18 +47,29 @@ function useDialogToken(active: boolean, blocksSearch: boolean): RefObject<symbo
  * — the token decides, and the event is only claimed when this dialog is the
  * one on top — is written once.
  */
-function useEscapeHandler(token: RefObject<symbol | null>, enabled: boolean, onEscape: () => void): void {
+function useEscapeHandler(
+  token: RefObject<symbol | null>,
+  enabled: boolean,
+  onEscape: () => void,
+  capture = false,
+): void {
   useEffect(() => {
     if (!enabled || typeof document === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
       const current = token.current;
       if (current === null || !isTopDialog(current) || !claimsEscape(event)) return;
       event.preventDefault();
+      // A surface underneath listens on this same node and may have registered
+      // first (the settings modal behind a confirmation does), so in bubble
+      // order it would take the key before the dialog that is actually on top.
+      // Reading it in the capture phase and stopping the propagation is what
+      // keeps one Escape on one layer (#1839 review).
+      if (capture) event.stopPropagation();
       onEscape();
     };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [enabled, onEscape, token]);
+    document.addEventListener("keydown", onKeyDown, capture);
+    return () => document.removeEventListener("keydown", onKeyDown, capture);
+  }, [enabled, onEscape, token, capture]);
 }
 
 /**
@@ -70,9 +81,14 @@ function useEscapeHandler(token: RefObject<symbol | null>, enabled: boolean, onE
  * open. `enabled` is for a dialog standing back on purpose — an artifact whose
  * full-screen viewer is above it leaves the key to the viewer.
  */
-export function useTopmostEscape(onEscape: () => void, enabled = true, blocksSearch = true): void {
+export function useTopmostEscape(
+  onEscape: () => void,
+  enabled = true,
+  blocksSearch = true,
+  capture = false,
+): void {
   const token = useDialogToken(true, blocksSearch);
-  useEscapeHandler(token, enabled, onEscape);
+  useEscapeHandler(token, enabled, onEscape, capture);
 }
 
 /**

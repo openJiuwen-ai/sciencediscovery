@@ -292,6 +292,12 @@
   font-weight: 400;
 }
 
+/* The landing card's inner blocks pad by 16px, so the hint lines up with the
+   words in them rather than with the handoff card's 20px. */
+.composer.is-landing .composer-hint {
+  padding: 2px 16px 8px;
+}
+
 .composer.is-landing textarea {
   min-height: 52px;
   font-size: 15px;

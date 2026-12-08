@@ -840,3 +840,305 @@ test("a reviewer switched off on the server still says why the session cannot re
     .toHaveText("审查专家已关闭，此会话的自动审阅不会生效。");
   await expect(menu.getByRole("switch", { name: "自动审阅" })).toBeDisabled();
 });
+
+/**
+ * E2E-META
+ * Purpose: An in-flight manual review is readable while it runs and can be stopped from the same row.
+ * Steps:
+ *   1. Ask for a review now in a session whose queue keeps the task running.
+ *   2. Read the live card's aria-live status and its stage/progress line.
+ *   3. Stop the review from 会话设置 and read the settled failure card.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: none
+ * OtherExternal: none
+ * Credentials: fixture access token only
+ * CostSideEffects: isolated browser state only
+ */
+test("an in-flight review shows its stage and stops from the same row", async ({ page }) => {
+  await installMockApi(page, {
+    // The queue keeps the manual task running instead of settling it on the
+    // next read, which is what leaves the card observable in between.
+    reviewer: { keepRunning: true },
+    sessions: [makeSession()],
+  });
+  await page.goto("/");
+  await expect(page.locator(".side-session-name", { hasText: "晶体结构分析" })).toBeVisible();
+
+  await page.getByRole("button", { name: "会话设置" }).click();
+  await page.locator(".session-menu").getByRole("button", { name: "立即审查" }).click();
+
+  // The click draws the card at once, before the coordinator writes anything:
+  // the running line is a live region so a screen reader hears the change.
+  const running = page.getByTestId("review-card-running");
+  await expect(running).toBeVisible();
+  await expect(running).toHaveAttribute("aria-live", "polite");
+  await expect(running).toHaveAttribute("role", "status");
+  await expect(running.locator(".review-summary")).toHaveText("正在审查…");
+
+  // The coordinator's own copy carries the stage and the backlog, and reopening
+  // the session is what makes the card read them instead of only "running".
+  await page.reload();
+  const stage = page.getByTestId("review-card-running");
+  await expect(stage).toBeVisible();
+  await expect(stage.locator(".review-summary")).toHaveText("准备审查…");
+  const progress = stage.locator(".review-progress");
+  await expect(progress.nth(0)).toHaveText("report.md 0/1");
+  await expect(progress.nth(1)).toHaveText("排队 2");
+
+  // The same row now has something to stop. Cancelling settles the checkpoint,
+  // and the card says the review failed rather than pretending it is still on.
+  await page.getByRole("button", { name: "会话设置" }).click();
+  const menu = page.locator(".session-menu");
+  await expect(menu.getByRole("button", { name: "立即审查" })).toHaveCount(0);
+  await menu.getByRole("button", { name: "停止审查" }).click();
+  await expect(page.locator(".toast.toast-info")).toContainText("已停止审查。");
+
+  const stopped = page.getByTestId("review-card");
+  await expect(stopped).toBeVisible();
+  await expect(stopped).toHaveClass(/is-fail/u);
+  await expect(stopped.locator(".review-summary")).toHaveText("审查失败");
+  await stopped.locator(".review-head").click();
+  await expect(stopped.locator(".review-empty")).toHaveText("Review cancelled by user");
+});
+
+/** A review that raised one warning and verified the claim against its source. */
+function reviewedSource(over: JsonRecord = {}): JsonRecord {
+  return review({
+    checks: undefined,
+    completeness: undefined,
+    decision: "REVISE_AND_RETRY",
+    findings: [{
+      code: "CITATION_UNCITED_CLAIM",
+      evidenceRefs: [],
+      id: "finding-citation",
+      message: "§2 的结论没有引用。",
+      severity: "warning",
+      status: "open",
+    }],
+    sourceAssessments: [{
+      assessment: {
+        assessment: "SUPPORTED",
+        claimId: "claim-1",
+        locatorIds: ["locator-1"],
+        policyVersion: "1",
+        rationale: "引文原文支持该结论。",
+      },
+      claim: {
+        artifactVersionId: "version-1",
+        citationKeys: [],
+        id: "claim-1",
+        kind: "computation",
+        requiredEvidenceLevel: "E4",
+        text: "晶格常数是 5.43 Å。",
+      },
+      locators: [{ id: "locator-1" }],
+      snapshots: [],
+    }],
+    ...over,
+  });
+}
+
+/**
+ * E2E-META
+ * Purpose: An expanded review names every issue and source row, and a citation in the reviewed report opens its source.
+ * Steps:
+ *   1. Open a session whose review raised a citation warning and verified one claim.
+ *   2. Expand the card and read the issue row and the source-verification row.
+ *   3. Open the reviewed report in the workspace panel and press its evidence citation.
+ *   4. Confirm the source preview shows the cited evidence.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: none
+ * OtherExternal: none
+ * Credentials: fixture access token only
+ * CostSideEffects: isolated browser state only
+ */
+test("an expanded card names each issue and source row, and its citation opens the source", async ({ page }) => {
+  const report = output("artifact-report", "report.md", "version-1", {
+    references: [{ id: "evidence-1", kind: "evidence", label: "evidence1", sessionId: SESSION }],
+  });
+  await installMockApi(page, {
+    // The report carries a citation of its own, so the card's source row and
+    // the document agree about which evidence this claim was checked against.
+    artifactContents: { "version-1": "# 报告\n\n晶格常数是 5.43 Å [evidence1]。\n" },
+    artifactsBySession: { [SESSION]: [report] },
+    artifactVersions: { [`${SESSION}|artifact-report`]: [report.version] },
+    memory: {
+      hits: [{
+        createdAt: AT,
+        excerpt: "晶格常数是 5.43 Å",
+        extra: {
+          content: "在 300 K 下，晶格常数测定为 5.43 Å。",
+          evidence_id: "evidence-1",
+          locator: "表 1",
+        },
+        id: "evidence-1",
+        label: "Evidence",
+        sessionId: SESSION,
+      }],
+    },
+    reviewer: { reviews: [reviewedSource()] },
+    sessions: [makeSession({ messages: [checkpointMessage("message-checkpoint-1", "call-1")] })],
+  });
+  await page.goto("/");
+
+  const card = page.locator(".review-card");
+  await expect(card).toHaveClass(/is-warn/u);
+  await expect(card.locator(".review-summary")).toHaveText("1 个提醒");
+  await card.locator(".review-head").click();
+
+  // One row per thing the review said. The finding comes first, and the source
+  // verification is a result rather than a finding: its badge says 支持, and
+  // its body carries both the rationale and how much source material it read.
+  const rows = card.locator(".review-item");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0).locator(".review-item-label")).toHaveText("引用");
+  await expect(rows.nth(0).locator(".review-item-title")).toHaveText("§2 的结论没有引用。");
+  await expect(rows.nth(0).locator(".review-badge")).toHaveText("提醒");
+  await expect(rows.nth(1).locator(".review-item-label")).toHaveText("来源");
+  await expect(rows.nth(1).locator(".review-item-title")).toHaveText("晶格常数是 5.43 Å。");
+  await expect(rows.nth(1).locator(".review-badge")).toHaveText("支持");
+  await expect(rows.nth(1).locator(".review-item-body")).toContainText("引文原文支持该结论。");
+  await expect(rows.nth(1).locator(".review-item-body")).toContainText("1 处来源材料");
+
+  // The verdict is joined to the document it judged: opening that report and
+  // pressing its citation is what brings the source itself on screen.
+  await page.getByRole("button", { name: "工作区面板" }).click();
+  const panel = page.locator(".workspace-panel");
+  await panel.getByRole("tab", { name: "产物" }).click();
+  await panel.getByRole("button", { name: "report.md" }).click();
+  await expect(panel.locator(".doc-body")).toContainText("晶格常数是 5.43 Å");
+  await panel.locator(".graph-chip").filter({ hasText: "evidence1" }).click();
+
+  const source = page.locator(".memory-dialog");
+  await expect(source).toBeVisible();
+  await expect(source).toContainText("在 300 K 下，晶格常数测定为 5.43 Å。");
+});
+
+/**
+ * E2E-META
+ * Purpose: A card already on screen keeps its open state and re-labels itself when the interface language changes.
+ * Steps:
+ *   1. Open a session with a warning review and expand the card in Chinese.
+ *   2. Switch the interface language to English in 设置 › 通用.
+ *   3. Return to the card without reloading and read the same rows in English.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: none
+ * OtherExternal: none
+ * Credentials: fixture access token only
+ * CostSideEffects: isolated browser state only
+ */
+test("a card on screen keeps its open state and re-labels itself in English", async ({ page }) => {
+  await installMockApi(page, {
+    reviewer: { reviews: [reviewedSource()] },
+    sessions: [makeSession({ messages: [checkpointMessage("message-checkpoint-1", "call-1")] })],
+  });
+  await page.goto("/");
+
+  const card = page.locator(".review-card");
+  await expect(card.locator(".review-title")).toHaveText("审查");
+  await card.locator(".review-head").click();
+  await expect(card.locator(".review-head")).toHaveAttribute("aria-expanded", "true");
+  await expect(card.locator(".review-item-label")).toHaveText(["引用", "来源"]);
+  await expect(card.locator(".review-badge")).toHaveText(["提醒", "支持"]);
+
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "界面语言" }).click();
+  await page.getByRole("option", { name: "English" }).click();
+  await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // No reload: the same card is still there, still open, and every word it
+  // draws comes from the dictionary the language switch just replaced.
+  await expect(card).toBeVisible();
+  await expect(card.locator(".review-title")).toHaveText("Review");
+  await expect(card.locator(".review-summary")).toHaveText("1 warning");
+  await expect(card.locator(".review-head")).toHaveAttribute("aria-expanded", "true");
+  await expect(card.locator(".review-item-label")).toHaveText(["Citation", "Source"]);
+  await expect(card.locator(".review-item-title")).toHaveText([
+    "§2 的结论没有引用。",
+    "晶格常数是 5.43 Å。",
+  ]);
+  await expect(card.locator(".review-badge")).toHaveText(["Warning", "Supported"]);
+});
+
+/**
+ * E2E-META
+ * Purpose: A checkpoint covering one current and one outdated verdict reports the worse one and marks the outdated one.
+ * Steps:
+ *   1. Open a session whose checkpoint covers a passing current review and a warned outdated one.
+ *   2. Read the header's worst-of verdict and its 已过期 marker.
+ *   3. Expand and read each artifact's own section and the stale banner.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: none
+ * OtherExternal: none
+ * Credentials: fixture access token only
+ * CostSideEffects: isolated browser state only
+ */
+test("a checkpoint over an outdated and a current verdict reports the worse one", async ({ page }) => {
+  await installMockApi(page, {
+    reviewer: {
+      reviews: [
+        // The current version passed.
+        review({ artifactId: "artifact-report", artifactLogicalName: "report.md", id: "review-current" }),
+        // The appendix it was reviewed at has since been replaced: the warning
+        // is real but only history, so the card marks it and still reports it.
+        review({
+          artifactId: "artifact-appendix",
+          artifactLogicalName: "appendix.md",
+          artifactVersionId: "version-appendix",
+          checks: ["citation"],
+          completeness: undefined,
+          decision: "REVISE_AND_RETRY",
+          findings: [{
+            code: "CITATION_UNCITED_CLAIM",
+            evidenceRefs: [],
+            id: "finding-appendix",
+            message: "§2 的结论没有引用。",
+            severity: "warning",
+            status: "open",
+          }],
+          id: "review-stale",
+          stale: true,
+        }),
+      ],
+    },
+    sessions: [makeSession({ messages: [checkpointMessage("message-checkpoint-1", "call-1")] })],
+  });
+  await page.goto("/");
+
+  // The header reports the worse artifact, and because that verdict answers a
+  // version that is gone, it says 已过期 rather than only "1 个提醒".
+  const card = page.locator(".review-card");
+  await expect(card).toHaveClass(/is-warn/u);
+  await expect(card.locator(".review-summary")).toHaveText("1 个提醒（已过期）");
+  // The passing artifact is not hidden behind the worst-of phrase.
+  await expect(card.locator(".review-count").first()).toHaveText("1 通过 · 1 需处理");
+
+  await card.locator(".review-head").click();
+  const sections = card.locator(".review-artifact");
+  await expect(sections).toHaveCount(2);
+  await expect(sections.nth(0).locator(".review-artifact-name")).toHaveText("report.md");
+  await expect(sections.nth(0).locator(".review-artifact-verdict")).toHaveText("未发现问题");
+  await expect(sections.nth(0)).toHaveClass(/is-pass/u);
+  await expect(sections.nth(1).locator(".review-artifact-name")).toHaveText("appendix.md");
+  await expect(sections.nth(1).locator(".review-artifact-verdict")).toHaveText("1 个提醒（已过期）");
+  await expect(sections.nth(1)).toHaveClass(/is-warn/u);
+  await expect(sections.nth(1).locator(".review-banner.is-stale")).toContainText("产物已有新版本");
+});

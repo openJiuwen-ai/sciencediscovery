@@ -20,6 +20,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import type { Attachment } from "../src/app/attachments.js";
+import type { ComposerDraft } from "../src/app/draft-store.js";
 import { setLanguage, TEXT } from "../src/text.js";
 import { EN } from "../src/text/en.js";
 import { Composer, ExpertFlyout, ModelMenu, PermissionFlyout, SessionSettingsMenu } from "../src/views/Composer.js";
@@ -744,6 +745,86 @@ test("a design's flags can be taken back without losing the sentence", async () 
   }
 });
 
+test("a page restored with a sentence starts from it, token and parameters included", async () => {
+  const direction = { baseline: '{"ratio": 9}', editable: ["ratio"] };
+  const reports: ComposerDraft[] = [];
+  const sent: { command?: string; content: string; direction?: unknown }[] = [];
+  let view;
+  await act(async () => {
+    view = create(composerElement({
+      initialDraft: { command: "/evolve-design --algorithm puct", direction, text: "让压缩比更高" },
+      onDraftChange: (draft) => reports.push(draft),
+      onSend: (content, command, carried) => { sent.push({ command, content, direction: carried }); },
+    }));
+  });
+  try {
+    // The first frame already holds the sentence and the token: the shell read
+    // them from the page's saved draft, not from a seed that would arrive later.
+    assert.equal(view.root.findByProps({ id: "composer-textarea" }).props.value, "让压缩比更高");
+    assert.equal(
+      view.root.findAllByType("span").some((node) => node.props.className === "composer-command"),
+      true,
+    );
+    // A restored token has no seed behind it, so the mount must not take it
+    // away as an empty-seed cleanup would.
+    assert.deepEqual(reports.at(-1), {
+      command: "/evolve-design --algorithm puct",
+      direction,
+      text: "让压缩比更高",
+    });
+
+    const send = view.root.findByProps({ "aria-label": "发送" });
+    await act(async () => { (send.props.onClick as () => void)(); });
+    assert.deepEqual(sent, [{
+      command: "/evolve-design --algorithm puct",
+      content: "让压缩比更高",
+      direction,
+    }]);
+    // The sentence was sent, so the field (and the report behind it) is empty.
+    assert.equal(view.root.findByProps({ id: "composer-textarea" }).props.value, "");
+    assert.deepEqual(reports.at(-1), { text: "" });
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+test("the composer reports the sentence itself, not only whether it has one", async () => {
+  const reports: ComposerDraft[] = [];
+  let view;
+  await act(async () => {
+    view = create(composerElement({ onDraftChange: (draft) => reports.push(draft) }));
+  });
+  try {
+    const area = view.root.findByProps({ id: "composer-textarea" });
+    await act(async () => {
+      (area.props.onChange as (event: { target: { value: string } }) => void)({
+        target: { value: "切换页面后还要看到这句话" },
+      });
+    });
+    assert.deepEqual(reports.at(-1), { text: "切换页面后还要看到这句话" });
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+test("a restored sentence is not replaced by a seed that only fills empty fields", async () => {
+  const refused: { origin?: string; text: string }[] = [];
+  let view;
+  await act(async () => {
+    view = create(composerElement({
+      initialDraft: { text: "我自己写的" },
+      onSeedRefused: (seed) => refused.push({ origin: seed.origin, text: seed.text }),
+      seededCommand: { nonce: 1, onlyIfEmpty: true, owner: "s1", text: "队列召回的一句" },
+    }));
+  });
+  try {
+    assert.equal(view.root.findByProps({ id: "composer-textarea" }).props.value, "我自己写的");
+    assert.deepEqual(refused, [{ origin: undefined, text: "队列召回的一句" }]);
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
 test("a deleted model is shown as unavailable instead of selecting the first profile", () => {
   const markup = render(false, { selectedModelId: null, unavailableModel: true });
   assert.match(markup, /原模型已删除，请重新选择/u);
@@ -1111,15 +1192,110 @@ test("an idea-tree token without a task cannot be sent, and asks for a research 
     assert.equal(button.props.disabled, true, "an empty task cannot be sent");
     assert.equal(textarea.props.placeholder, TEXT.composer.ideaTreePlaceholder,
       "the token asks for a research task, not a design goal");
+    // #1631: a disabled button alone would be silent about why. The hint names
+    // the missing task and is attached to the box for a screen reader.
+    const hint = view.root.findAllByProps({ className: "composer-hint" })[0];
+    assert.ok(hint, "the composer says what is missing");
+    assert.equal(hint.children.map(String).join(""), TEXT.composer.ideaTreeTaskMissing);
+    assert.equal(hint.props.role, "status", "the hint is announced, not decoration");
+    assert.equal(textarea.props["aria-describedby"], "composer-idea-task-hint",
+      "the box points at the reason it cannot send");
 
     await act(async () => { textarea.props.onChange?.({ target: { value: "研究钙钛矿带隙" } }); });
     const enabled = send();
     assert.ok(enabled, "the send button is drawn");
     assert.equal(enabled.props.disabled, false, "writing the task enables the send");
+    assert.equal(view.root.findAllByProps({ className: "composer-hint" }).length, 0,
+      "the hint goes away with the condition that drew it");
   } finally {
     await act(async () => { view.unmount(); });
     if (originalDocument === undefined) delete (globalThis as { document?: unknown }).document;
     else (globalThis as { document?: unknown }).document = originalDocument;
+  }
+});
+
+/** A composer whose sends are recorded, for the cases that type and press. */
+const recordingComposer = (sent: { content: string; command?: string }[]) => (
+  <Composer
+    attachments={[]}
+    models={[{ id: "m1", name: "测试模型" } as never]}
+    onApprovalMode={() => {}}
+    onClearAttachments={() => {}}
+    onCreateProject={() => {}}
+    onOpenSettings={() => {}}
+    onRemoveAttachment={() => {}}
+    onRetryAttachment={() => {}}
+    onSelectModel={() => {}}
+    onSelectProject={() => {}}
+    onSend={(content, command) => { sent.push({ content, command }); return true; }}
+    onStop={() => {}}
+    onUpload={() => {}}
+    projects={[]}
+    running={false}
+    surfaceKey="s1"
+    selectedModelId="m1"
+    uploading={false}
+  />
+);
+
+test("a typed bare Idea Tree command cannot be sent, and says which task is missing", async () => {
+  // #1631: the complaint was a send button that looked available, plus an Enter
+  // that left the window unchanged. The draft is the command alone, so nothing
+  // can start a research — the button is disabled and a hint asks for the task
+  // instead of letting the press look like the UI broke.
+  const sent: { content: string; command?: string }[] = [];
+  const originalDocument = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: unknown }).document = { addEventListener() {}, removeEventListener() {} };
+  let view: ReturnType<typeof create> | undefined;
+  await act(async () => { view = create(recordingComposer(sent)); });
+  assert.ok(view, "the composer mounted");
+  // The closures below run after the assert, where narrowing of `view` is gone.
+  const mounted = view;
+  try {
+    const textarea = mounted.root.findByType("textarea");
+    const send = () => mounted.root.findAllByType("button")
+      .find((node) => node.props["aria-label"] === TEXT.composer.send);
+    const hint = () => mounted.root.findAllByProps({ className: "composer-hint" })[0];
+
+    await act(async () => { textarea.props.onChange?.({ target: { value: "/idea-tree" } }); });
+    assert.equal(send()?.props.disabled, true, "a bare command cannot start a research");
+    assert.equal(hint()?.children.map(String).join(""), TEXT.composer.ideaTreeTaskMissing,
+      "the hint says the research task is missing");
+
+    // Neither the button nor Enter can slip the draft through while it is bare.
+    await act(async () => { send()?.props.onClick?.(); });
+    await act(async () => { textarea.props.onKeyDown?.({ key: "Enter", shiftKey: false, preventDefault() {} }); });
+    assert.deepEqual(sent, [], "a bare command stays in the box");
+
+    await act(async () => { textarea.props.onChange?.({ target: { value: "/idea-tree 研究钙钛矿带隙" } }); });
+    assert.equal(send()?.props.disabled, false, "writing the task enables the send");
+    assert.equal(hint(), undefined, "the hint goes away with the missing task");
+    await act(async () => { send()?.props.onClick?.(); });
+    assert.deepEqual(sent, [{ content: "/idea-tree 研究钙钛矿带隙", command: undefined }],
+      "the command and its task leave as one message");
+  } finally {
+    await act(async () => { view?.unmount(); });
+    if (originalDocument === undefined) delete (globalThis as { document?: unknown }).document;
+    else (globalThis as { document?: unknown }).document = originalDocument;
+  }
+});
+
+test("the missing-task hint is written in the interface's language", () => {
+  // The seeded token draws its initial state in a static render, so the two
+  // locales can be compared without pressing anything. The English sentence
+  // comes from en.ts and the Chinese one from zh.ts.
+  const seeded = { command: "/idea-tree-team", nonce: 1, owner: "s1", text: "" };
+  try {
+    const zhMarkup = renderToStaticMarkup(render(false, { seededCommand: seeded, surfaceKey: "s1" }));
+    assert.ok(zhMarkup.includes(TEXT.composer.ideaTreeTaskMissing), "the Chinese surface says what is missing");
+    assert.match(zhMarkup, /补充研究任务/u);
+
+    setLanguage("en");
+    const enMarkup = renderToStaticMarkup(render(false, { seededCommand: seeded, surfaceKey: "s1" }));
+    assert.ok(enMarkup.includes(EN.composer.ideaTreeTaskMissing), "the English surface says what is missing");
+    assert.doesNotMatch(enMarkup, /研究/u, "the English interface does not print the Chinese hint");
+  } finally {
+    setLanguage("zh-CN");
   }
 });
 

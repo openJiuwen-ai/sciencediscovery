@@ -542,6 +542,9 @@ export const EN: Text = {
     /** Shown under an Idea Tree token, which asks for a research task rather
      *  than a design goal. */
     ideaTreePlaceholder: "Describe the question to research and how to judge it",
+    /** Beside the disabled send button while the draft is only an Idea Tree
+     *  command: the command without a task cannot start a research (#1631). */
+    ideaTreeTaskMissing: "Add the research task to send: a bare Idea Tree command cannot start a research.",
     send: "Send",
     sendNoModel: "Choose a model before sending",
     sendBusy: "Sending, one moment",
@@ -1441,6 +1444,10 @@ export const EN: Text = {
     cancel: "Cancel",
     model: {
       add: "Add model",
+      discardTitle: "Discard the unsaved changes?",
+      discardBody: "What is filled in here has not been saved.",
+      discardAccept: "Discard",
+      discardKeep: "Keep editing",
       addHint: "Pick a provider, enter its address and key, then choose a model from the list it reports.",
       save: "Save",
       default: "Primary",

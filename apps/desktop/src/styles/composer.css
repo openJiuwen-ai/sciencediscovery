@@ -125,6 +125,17 @@
 .composer-command-clear:hover { background: rgba(20, 118, 255, .13); opacity: 1; }
 .composer-command-clear:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; opacity: 1; }
 
+/* Why a send is disabled, under the input rather than in a toast: the reader
+   has to be able to read it before and while they type the missing part, and
+   it disappears with the condition that drew it (#1631). */
+.composer-hint {
+  margin: 0;
+  padding: 2px 16px 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .composer-footer {
   display: flex;
   align-items: center;
