@@ -23,7 +23,6 @@ import {
   FEEDBACK_MAX_BYTES,
   FEEDBACK_STATUS_PATH,
   FEEDBACK_STATUS_TIMEOUT_MS,
-  deriveFeedbackExcerpt,
   deriveFeedbackExcerptAfterTitle,
   isValidReceipt,
   parseFeedbackStatus,
@@ -52,9 +51,6 @@ export interface BuildFeedbackRecordOptions {
   title: string;
   body: string;
   submittedAt: string;
-  /** False when the title came from the caller (an error diagnostic), not from
-   *  the description; only a derived title is stripped from the excerpt. */
-  titleFromBody?: boolean;
 }
 
 export interface FeedbackRecord {
@@ -74,9 +70,10 @@ export interface FeedbackRecord {
  * dialogs one implementation and one test surface (#1752).
  */
 export function buildFeedbackRecord(options: BuildFeedbackRecordOptions): FeedbackRecord {
-  const excerpt = options.titleFromBody === false
-    ? deriveFeedbackExcerpt(options.body)
-    : deriveFeedbackExcerptAfterTitle(options.body, options.title);
+  // Strip only when the body actually starts with the title, so a seeded title
+  // that also opens the body (the offline and error-diagnostic paths) is
+  // covered by the same rule as a derived one.
+  const excerpt = deriveFeedbackExcerptAfterTitle(options.body, options.title);
   return {
     receipt: options.receipt,
     kind: options.kind,
