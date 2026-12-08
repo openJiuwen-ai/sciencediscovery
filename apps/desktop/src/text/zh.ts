@@ -1297,6 +1297,10 @@ export const ZH = {
     /** The wait is unbounded — nothing will time this request out. */
     waitUnlimited: "本次运行的授权等待不限时，直到你做出选择。",
     waitLimited: (seconds: number) => `本次运行最多等待 ${seconds} 秒，超时后该操作不会执行。`,
+    /** 卡片上的「第 N 次请求」：同一能力再问一次时，让人看出这是同一个请求。 */
+    requestCount: (count: number) => `第 ${count} 次请求：`,
+    /** 本回合已经作出的拒绝，折成一行。决定过的卡片原先会消失，下一次询问看起来就又像第一次。 */
+    refusedThisTurn: (count: number) => `本回合已拒绝（${count} 次请求）`,
     /** The action as a noun phrase, for a request whose producer sent no
      *  structured description (a request recorded before #1305, or one from a
      *  client that supplies only `summary`). */
