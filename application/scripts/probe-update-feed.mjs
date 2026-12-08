@@ -62,7 +62,7 @@ const electronBin = join(root, "node_modules", "electron", "dist",
   process.platform === "win32" ? "electron.exe" : process.platform === "darwin" ? "Electron.app/Contents/MacOS/Electron" : "electron");
 
 function parseArgs(argv) {
-  const args = { feed: null, current: "0.4.0", expect: null, github: null };
+  const args = { feed: null, current: "0.4.0", expect: null, github: null, download: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const take = () => argv[++i];
@@ -72,6 +72,7 @@ function parseArgs(argv) {
     else if (a.startsWith("--current=")) args.current = a.slice(10);
     else if (a === "--expect") args.expect = take();
     else if (a.startsWith("--expect=")) args.expect = a.slice(9);
+    else if (a === "--download") args.download = true;
     else if (a === "--github") args.github = take();
     else throw new Error(`unknown argument: ${a}`);
   }
@@ -84,7 +85,7 @@ function parseArgs(argv) {
  * package.json, and shipping a second checked-in app directory for it would
  * be a lot of ceremony for a release-check script.
  */
-function mainProcessSource({ feedDir, github }) {
+function mainProcessSource({ feedDir, github, wantDownload }) {
   return `
 const http = require("node:http");
 const fs = require("node:fs");
@@ -92,6 +93,7 @@ const path = require("node:path");
 
 const feedDir = ${JSON.stringify(feedDir)};
 const github = ${JSON.stringify(github)};
+const wantDownload = ${wantDownload === true};
 const requests = [];
 
 function serve(root) {
@@ -143,11 +145,44 @@ function serve(root) {
   });
   updater.checkForUpdates().catch((err) => {});
   const verdict = await Promise.race([done, new Promise((r) => setTimeout(() => r({ kind: "timeout" }), 20000))]);
+
+  // Optional download half. "available" only proves the announcement was read;
+  // an upgrade that cannot fetch the payload is still a broken upgrade, and the
+  // two halves fail for entirely different reasons (bad latest.yml vs. a
+  // payload the server will not serve, a sha512 mismatch, a range request the
+  // host rejects). Only run it when the caller asked.
+  let download = null;
+  if (wantDownload && verdict.kind === "available") {
+    let bytes = 0;
+    let total = 0;
+    const progress = new Promise((resolve) => {
+      updater.on("download-progress", (p) => { bytes = p.transferred; total = p.total; });
+      // The completion event is authoritative: a small payload can finish
+      // without emitting a single progress tick (the emitter is throttled),
+      // which is why a byte counter alone read 0 for a 2MB file that had in
+      // fact landed intact on disk.
+      updater.on("update-downloaded", (info) => resolve({ outcome: "downloaded", files: info.files }));
+      updater.on("error", (err) => resolve({ outcome: "error:" + (err.code || err.message) }));
+    });
+    updater.downloadUpdate().catch(() => {});
+    const settled = await Promise.race([progress, new Promise((r) => setTimeout(() => r({ outcome: "timeout" }), 60000))]);
+    // The byte count comes from the file that actually landed, not from the
+    // progress emitter: for a small payload neither event carries a transfer
+    // total, and reporting 0 next to "downloaded" reads like a failure.
+    let landed = 0;
+    try { landed = fs.statSync(updater.downloadedUpdateHelper?.file ?? "").size; } catch { landed = 0; }
+    download = {
+      outcome: settled.outcome,
+      bytes: Math.max(bytes, total, landed),
+      files: settled.files ?? null,
+    };
+  }
+
   closer();
 
   // One machine-readable line, so the caller parses a contract rather than
   // a log. Everything else the script prints is for a human reading along.
-  console.log("PROBE_RESULT " + JSON.stringify({ ...verdict, current: updater.currentVersion.version, requests }));
+  console.log("PROBE_RESULT " + JSON.stringify({ ...verdict, current: updater.currentVersion.version, requests, download }));
   app.exit(0);
 })();
 `;
@@ -185,7 +220,20 @@ function main() {
     writeFileSync(join(appDir, "package.json"), JSON.stringify({
       name: "sd-update-probe", version: args.current, main: "main.cjs", private: true,
     }, null, 2));
-    writeFileSync(join(appDir, "main.cjs"), mainProcessSource({ feedDir: args.feed === null ? null : resolve(args.feed), github }));
+    writeFileSync(join(appDir, "main.cjs"), mainProcessSource({ feedDir: args.feed === null ? null : resolve(args.feed), github, wantDownload: args.download }));
+    // The DOWNLOAD half needs an app-update.yml on disk: DownloadedUpdateHelper
+    // reads `updaterCacheDirName` from it to decide where the payload goes, and
+    // without the file the download dies with ENOENT before a single byte moves
+    // (the check half never touches it, which is why --download needs this and
+    // a plain probe does not). In a packaged client electron-builder writes
+    // this file into resources/; here the probe writes the minimum it needs.
+    writeFileSync(join(appDir, "dev-app-update.yml"), [
+      "provider: generic",
+      `url: ${JSON.stringify(args.feed === null ? "https://example.invalid/" : `file://${resolve(args.feed)}`)}`,
+      "channel: latest",
+      "updaterCacheDirName: sd-update-probe",
+      "",
+    ].join("\n"));
 
     // ELECTRON_RUN_AS_NODE makes `require("electron")` return the binary path
     // instead of the API, which silently produces "app is undefined" errors.
@@ -207,6 +255,9 @@ function main() {
         : `${result.kind}:${result.code ?? ""}`;
     console.log(`current=${result.current}  requests=${JSON.stringify(result.requests)}`);
     console.log(`verdict=${verdict}`);
+    if (result.download !== null && result.download !== undefined) {
+      console.log(`download=${result.download.outcome}  bytes=${result.download.bytes}`);
+    }
 
     if (args.expect !== null) {
       if (verdict === args.expect) {
