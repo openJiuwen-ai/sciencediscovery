@@ -90,6 +90,13 @@ test("a host command's class is the program and its declared subcommands (#2136)
   assert.equal(directCommandClass("git commit --amend"), "direct-class:git commit");
   assert.equal(directCommandClass("git push origin feat"), "direct-class:git push");
   assert.equal(directCommandClass("git -C repo commit -m x"), "direct-class:git -C repo commit -m x");
+  // A flag that changes what the command destroys pins the line to itself.
+  assert.notEqual(directCommandClass("git push --force origin other"), directCommandClass("git push origin feat"));
+  assert.notEqual(directCommandClass("git reset --hard"), directCommandClass("git reset"));
+  assert.notEqual(directCommandClass("docker run --privileged -v /:/host ubuntu"), directCommandClass("docker run ubuntu"));
+  assert.notEqual(directCommandClass("kubectl delete pods --all"), directCommandClass("kubectl delete pods api-0"));
+  assert.equal(directCommandClass("git commit -m x"), directCommandClass("git commit --amend"),
+    "an ordinary flag still stays out of the key");
   // docker and kubectl use their own declared depth.
   assert.equal(directCommandClass("docker run ubuntu"), "direct-class:docker run");
   assert.equal(directCommandClass("docker run alpine"), "direct-class:docker run");
