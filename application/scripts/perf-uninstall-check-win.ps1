@@ -6,15 +6,22 @@
 #      workers, a leaked mock node)
 # S6.2 ports      (netstat -ano LISTENING whose owning PID is one of the
 #      S6.1 processes - owner evidence, never blind port numbers)
-# S6.3 data footprint (the install dir still exists after "uninstall" AND
+# S6.3 data footprint (the install dir still HOLDS DATA after "uninstall"
+#      - files/bytes, not the mere existence of the root directory - AND
 #      the real userData's wizard-state.json no longer pointing at the
 #      smoke's throwaway dataDir - the rail-1 restore re-proven, the same
 #      footprint shape the mac checker sweeps)
 #
 # Verdicts: ok (no residue) / hang (residue found - the hard fail). The
 # check runs AFTER a silent uninstall (NSIS /S installed, then uninstalled
-# via the uninstaller exe or directory removal): anything still alive or
-# on disk is residue by definition.
+# via the uninstaller exe or directory removal): anything still alive is
+# residue, and so is any DATA still on disk (entries under the install
+# dir - hidden and system items included). An install directory that
+# survives EMPTY is not residue: the uninstaller cannot delete the
+# directory that contains its own running exe, so the empty root is the
+# expected shape of a clean NSIS uninstall (installer.nsh: the
+# electron-builder self-delete tail removes the last file, never the
+# container). Judge the data footprint, not the inode.
 #
 # Exit codes: 0 clean, 1 residue, 2 usage error.
 param(
@@ -158,8 +165,12 @@ if ($portHits.Count -gt 0) {
 
 # --- S6.3 data footprint ------------------------------------------------------------
 # Two shapes (the mac checker's S6.3, win spelling):
-#   (a) the classic flow: the install dir still exists after "uninstall"
-#       - the uninstaller left files behind. Dir already gone reads ok.
+#   (a) the classic flow: the install dir still holds entries after
+#       "uninstall" - the uninstaller left data behind. Dir already gone
+#       reads ok, and so does a surviving EMPTY dir (0 entries): the
+#       uninstaller lock on its own container is not data residue. Count
+#       with -Force so hidden/system leftovers are seen, and treat any
+#       entry (file OR subdirectory) as residue.
 #   (b) the smoke flow (-PathsFrom): the REAL userData's wizard-state.json
 #       must no longer point at the throwaway dataDir - the smoke's rail-1
 #       restore re-proven. A wizard-state still pointing there means the
@@ -168,9 +179,23 @@ if ($portHits.Count -gt 0) {
 Write-Host "perf-uninstall-check-win: S6.3 data footprint ($($sweepRefs -join ' | '))"
 $footprintResidue = $false
 if ($installReal -and (Test-Path -LiteralPath $installReal)) {
-  $count = (Get-ChildItem -Recurse -File $installReal -ErrorAction SilentlyContinue | Measure-Object).Count
-  Write-Host "perf-uninstall-check-win: RESIDUE install dir still holds $count files"
-  $footprintResidue = $true
+  # -Force: hidden and system entries are real leftovers too (a plain
+  # -File sweep counts them as 0, i.e. reports a dirty tree as clean).
+  $entries = @(Get-ChildItem -LiteralPath $installReal -Recurse -Force -ErrorAction SilentlyContinue)
+  $files = @($entries | Where-Object { -not $_.PSIsContainer })
+  $bytes = 0
+  foreach ($f in $files) { $bytes += [int64]$f.Length }
+  Write-Host "perf-uninstall-check-win: S6.3 install dir entries=$($entries.Count) files=$($files.Count) bytes=$bytes"
+  if ($entries.Count -gt 0) {
+    Write-Host "perf-uninstall-check-win: RESIDUE install dir still holds $($entries.Count) entries ($($files.Count) files, $bytes bytes)"
+    $footprintResidue = $true
+  } else {
+    Write-Host "perf-uninstall-check-win: NOTE empty (0 entries) - data footprint is clean"
+    # Hygiene only: the root is confirmed empty, so removing it cannot
+    # destroy evidence. A locked container (the uninstaller's own tail) is
+    # not residue - never fail the check over this.
+    try { Remove-Item -LiteralPath $installReal -Force -ErrorAction Stop } catch { }
+  }
 }
 if ($DataDirRef) {
   foreach ($name in @("sd-shell", "ScienceDiscovery")) {
