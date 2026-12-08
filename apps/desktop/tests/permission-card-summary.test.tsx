@@ -171,43 +171,48 @@ test("a direct-host card says the sandbox network policy and its allowlist do no
   assert.match(english, /a host just denied in the sandbox may still be reached/);
 });
 
-test("a direct-host card offers only the two answers that mean what they say (#2136)", () => {
-  const direct = card(request({
-    account: "user:1000:1000",
-    command: "gh issue edit 2136",
-    cwd: "",
-    kind: "direct-host",
-    runnerId: "local",
-    target: "machine:instance",
-    workspaceRoot: "/data/projects/session-1/workspace",
-  }, "DIRECT HOST EXECUTION: Runner local, machine:instance, account user:1000:1000"));
-  assert.match(direct, new RegExp(ZH.permission.allowOnce));
-  assert.match(direct, new RegExp(ZH.permission.deny));
-  assert.doesNotMatch(direct, new RegExp(ZH.permission.allowMatching),
-    "the matching grant can only re-match the same command, so it is not offered");
+test("every permission card offers all three answers, including a host command (#2136)", () => {
+  const directHost = {
+    action: "direct_code",
+    createdAt: "2026-12-08T00:00:00Z",
+    description: {
+      account: "user:1000:1000",
+      command: "gh issue edit 2136",
+      cwd: "",
+      kind: "direct-host",
+      runnerId: "local",
+      target: "machine:instance",
+      workspaceRoot: "/data/projects/session-1/workspace",
+    },
+    id: "permission-direct",
+    resource: "direct:sha256:9f2c1d",
+    state: "pending",
+    summary: "DIRECT HOST EXECUTION",
+  } as const;
+  const specialist = {
+    action: "direct_code",
+    createdAt: "2026-12-08T00:00:00Z",
+    description: { kind: "specialist-runtime", runtime: "codex", workspaceRoot: "/data/specialists/codex-1" },
+    id: "permission-specialist",
+    resource: "specialist-runtime:codex-1:/data/specialists/codex-1",
+    state: "pending",
+    summary: "Run the specialist",
+  } as const;
+  const sandboxed = request({ kind: "shell" }, "Run a shell script");
 
-  // Every other action keeps all three answers.
-  const sandboxed = card(request({ kind: "shell" }, "Run a shell script"));
-  assert.match(sandboxed, new RegExp(ZH.permission.allowMatching));
+  // 「允许同类操作」 is honored again: the grant covers the command's class, so
+  // the card does not protest that the answer cannot keep its promise (#2136).
+  for (const value of [directHost, specialist, sandboxed]) {
+    const html = card(value as never);
+    assert.match(html, new RegExp(ZH.permission.allowOnce));
+    assert.match(html, new RegExp(ZH.permission.allowMatching));
+    assert.match(html, new RegExp(ZH.permission.deny));
+  }
 });
 
-test("a specialist-runtime consent keeps all three answers, though it shares the action (#2136)", () => {
-  // `direct_code` is not only the command card: services/api/src/runs/index.ts
-  // raises it for a Codex/claude-code/acp subagent with
-  // resource `specialist-runtime:<id>:<workspace root>`. That grant is keyed on
-  // the subagent, not a command string, so "allow matching" does re-match the
-  // next direct run — removing it would take away a capability that works.
-  const specialist = { ...request(undefined, "Run the specialist"), action: "direct_code" as const, description: { kind: "specialist-runtime", runtime: "codex", workspaceRoot: "/data/specialists/codex-1" } as const };
-  const html = card(specialist);
-  assert.match(html, new RegExp(ZH.permission.allowOnce));
-  assert.match(html, new RegExp(ZH.permission.allowMatching),
-    "this consent covers later direct runs of the same subagent, so the answer stays");
-  assert.match(html, new RegExp(ZH.permission.deny));
-});
-
-test("the Full access description states the direct-host exception in both languages (#2136)", () => {
-  assert.match(ZH.composer.permissionFullDesc, /直接执行/u,
-    "the Chinese copy says the exception out loud");
-  assert.match(EN.composer.permissionFullDesc, /directly on your machine/u,
-    "and so does the English one");
+test("the Full access description promises no direct-host exception (#2136)", () => {
+  // The exception was removed from the backend, so the copy must not keep
+  // announcing it: Always Allow means Always Allow.
+  assert.doesNotMatch(ZH.composer.permissionFullDesc, /仍会每次询问/u);
+  assert.doesNotMatch(EN.composer.permissionFullDesc, /still ask each time/u);
 });

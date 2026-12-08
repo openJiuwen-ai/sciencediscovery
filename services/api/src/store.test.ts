@@ -6344,24 +6344,53 @@ test("an action JiuwenSwarm's permission engine let through is allowed and recor
 });
 
 
-test("direct consent is separate from sandbox Always Allow and matching grants are revocable", async context => {
+test("Always Allow covers host commands, and a matching grant covers the command class", async context => {
   const root = resolve(process.cwd(), ".tmp", `direct-permissions-${Date.now()}-${process.pid}`);
   await mkdir(root, { recursive: true });
   context.after(() => rm(root, { recursive: true, force: true }));
   const store = new SessionStore(root); await store.load();
   const project = await store.createProject("Direct permissions");
   const session = await store.createSession(project.id, "Direct", {}, {}, { allowUnconfiguredModel: true });
-  const request = await store.requestPermission(session.id, "direct_code", "direct:scope-a", "Host command", { executionId: "run" });
-  assert.equal(request.allowed, false);
-  if (request.allowed) throw new Error("Expected consent");
-  await store.setApprovalMode(session.id, "always_allow");
-  assert.equal(store.getPermissionRequest(request.request.id)?.state, "pending");
-  assert.equal((await store.requestPermission(session.id, "code", "workspace-code", "Sandbox")).allowed, true);
-  const decision = await store.decidePermissionRequest(request.request.id, "allow_matching");
-  assert.equal((await store.requestPermission(session.id, "direct_code", "direct:scope-a", "Same scope", { executionId: "run" })).allowed, true);
-  assert.equal((await store.requestPermission(session.id, "direct_code", "direct:scope-b", "Changed scope", { executionId: "run" })).allowed, false);
+  const ask = (command: string, resource: string) => store.requestPermission(
+    session.id, "direct_code", resource, "Host command",
+    { description: {
+      account: "user:1000:1000", command, cwd: "", kind: "direct-host",
+      runnerId: "local", target: "machine:instance", workspaceRoot: "/workspace",
+    }, executionId: "run" },
+  );
+
+  // ask_for_dangerous: the host command asks, and its answer names a class.
+  const first = await ask("gh issue edit 2136", "direct:edit");
+  assert.equal(first.allowed, false);
+  if (first.allowed) throw new Error("Expected consent");
+  const decision = await store.decidePermissionRequest(first.request.id, "allow_matching");
+  assert.equal(decision.grant?.resource, "direct-class:gh issue",
+    "the grant covers the command class, not the exact string #2136 rejected");
+
+  // A different line of the same class runs without a second card; a different
+  // program still asks.
+  assert.equal((await ask("gh issue close 99", "direct:close")).allowed, true);
+  const other = await ask("rm -rf build", "direct:rm");
+  assert.equal(other.allowed, false);
+
+  // Revoking the grant puts the class back behind a card.
   await store.revokePermissionGrant(decision.grant!.id);
-  assert.equal((await store.requestPermission(session.id, "direct_code", "direct:scope-a", "Revoked", { executionId: "run" })).allowed, false);
+  const revoked = await ask("gh issue view 7", "direct:view");
+  assert.equal(revoked.allowed, false);
+  if (revoked.allowed) throw new Error("Expected consent");
+
+  // Switching to Always Allow settles every pending host command — the revoked
+  // one and the different-class one — and the next host command is authorized
+  // by the mode itself: no card, no exception.
+  const settled = await store.setApprovalMode(session.id, "always_allow");
+  if (other.allowed) throw new Error("Expected consent");
+  assert.deepEqual(
+    settled.resolvedPendingRequests.map((request) => request.id).sort(),
+    [other.request.id, revoked.request.id].sort(),
+  );
+  const always = await ask("curl https://example.org", "direct:curl");
+  assert.equal(always.allowed, true);
+  assert.equal(always.authorization.source, "always_allow");
 });
 
 test("the recent-sessions Project is created once, hidden from user listings, and cannot be renamed or deleted", async (context) => {

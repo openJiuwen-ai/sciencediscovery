@@ -242,6 +242,7 @@ import {
   createPermissionEpoch,
   parsePermissionAuthorization,
   permissionMatcherResource,
+  directCommandClass,
 } from "@sciencediscovery/governance";
 import {
   normalizeSandboxNetworkSettings,
@@ -7369,7 +7370,9 @@ export class SessionStore {
         }
       }
     }
-    if (session.approvalMode === "always_allow" && action !== "direct_code") {
+    // Always Allow means what it says: a command that runs on the host is
+    // authorized here like any other action instead of asking forever (#2136).
+    if (session.approvalMode === "always_allow") {
       const authorization = this.createPermissionAuthorization({
         action,
         ...context,
@@ -7383,15 +7386,23 @@ export class SessionStore {
       return { allowed: true, authorization: structuredClone(authorization) };
     }
     const matcherResource = permissionMatcherResource(action, resource);
+    // A direct-host consent names the command's class, so a grant for
+    // `gh issue` answers a different `gh issue …` line without a second card.
+    const directClass = context.description?.kind === "direct-host"
+      ? directCommandClass(context.description.command)
+      : undefined;
+    const matchesResource = (candidate: string) => candidate === matcherResource
+      || candidate === resource
+      || (directClass !== undefined && candidate === directClass);
     const standing = this.catalog.permissionGrants.find((grant) => grant.action === action
-      && (grant.resource === matcherResource || grant.resource === resource)
+      && matchesResource(grant.resource)
       && grant.state === "active"
       && grant.scope !== "once"
       && (grant.scope === "global"
         || (grant.scope === "project" && grant.projectId === session.projectId)
         || ((grant.scope === "conversation" || grant.scope === "session") && grant.sessionId === session.id)));
     const grant = standing ?? this.catalog.permissionGrants.find((candidate) => candidate.action === action
-      && (candidate.resource === matcherResource || candidate.resource === resource)
+      && matchesResource(candidate.resource)
       && candidate.state === "active"
       && candidate.scope === "once"
       && candidate.sessionId === session.id
@@ -7471,7 +7482,9 @@ export class SessionStore {
         action: request.action,
         createdAt: decidedAt,
         id: randomUUID(),
-        resource: permissionMatcherResource(request.action, request.resource),
+        resource: request.description?.kind === "direct-host"
+          ? directCommandClass(request.description.command)
+          : permissionMatcherResource(request.action, request.resource),
         scope: "session",
         sessionId: request.sessionId,
         state: "active",
@@ -7483,7 +7496,9 @@ export class SessionStore {
           candidate.state === "pending"
           && candidate.sessionId === session.id
           && candidate.action === request.action
-          && permissionMatcherResource(candidate.action, candidate.resource) === grant!.resource)
+          && (permissionMatcherResource(candidate.action, candidate.resource) === grant!.resource
+            || (candidate.description?.kind === "direct-host"
+              && directCommandClass(candidate.description.command) === grant!.resource)))
       : [request];
     const permissionEpoch = createPermissionEpoch(
       session.id,
@@ -7618,7 +7633,7 @@ export class SessionStore {
     this.catalog.permissionEpochs.push(permissionEpoch);
     const resolvedPendingRequests = approvalMode === "always_allow"
       ? this.catalog.permissionRequests.filter((request) =>
-          request.sessionId === session.id && request.state === "pending" && request.action !== "direct_code")
+          request.sessionId === session.id && request.state === "pending")
       : [];
     const authorizations = resolvedPendingRequests.map((request) => {
       request.decidedAt = permissionEpoch.createdAt;
