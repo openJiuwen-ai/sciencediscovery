@@ -151,11 +151,15 @@ probe_base="${probe_base%/responses}"
 probe_base="${probe_base%/messages}"
 probe_url="$probe_base/chat/completions"
 probe_body="$(printf '{"model":"%s","messages":[{"role":"user","content":"ping"}],"max_tokens":8,"stream":false}' "$SD_MODEL_NAME")"
-# The key never appears on a command line. 'ps' and /proc expose argv to every
+# The KEY never appears on a command line. 'ps' and /proc expose argv to every
 # local user for as long as the call runs, which is longer-lived than the shell
 # variable — and this script otherwise takes care that the key touches no disk
-# file, so putting it in argv would undo that. curl reads the header from stdin
-# (-H @-) and the body the same way (--data-binary @-).
+# file, so putting it in argv would undo that. curl reads the Authorization
+# header from stdin (-H @-).
+#
+# The body stays an argv element on purpose: it is a fixed ping with no
+# credential in it, and moving it would buy nothing that the header above has
+# not already bought.
 probe_out="$(printf 'Authorization: Bearer %s\n' "$SD_MODEL_KEY" \
   | curl -sS --max-time 45 -w '\n__STATUS__%{http_code}\n__TIME__%{time_total}\n' \
     -X POST "$probe_url" \
