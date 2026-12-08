@@ -106,8 +106,9 @@ export async function bundleDesktopHyperbot({ platform, destination, cache, pyth
     throw new Error(`The bundled Hyperbot runtime requires a native Windows x64 or macOS ARM64 build (target: ${platform})`);
   }
   const pythonVersion = execFileSync(python, ["-c", "import platform; print(platform.python_version())"], { encoding: "utf8" }).trim();
-  const layout = platform === "win32-x64" ? "hoisted-short" : "hoisted";
-  const cached = join(cache, `${layout}-${platform}-node${NODE_VERSION}-py${pythonVersion}-${HYPERBOT_REVISION}`);
+  // The integration can change the deployed dependencies while keeping the same Hyperbot revision.
+  const recipe = createHash("sha256").update(await readFile(new URL(import.meta.url))).digest("hex").slice(0, 12);
+  const cached = join(cache, `${platform}-node${NODE_VERSION}-py${pythonVersion}-${HYPERBOT_REVISION}-${recipe}`);
   if (!existsSync(join(cached, "revision"))) {
     await mkdir(cache, { recursive: true });
     const stage = await mkdtemp(join(cache, "build-"));
