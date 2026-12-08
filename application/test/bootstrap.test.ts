@@ -9,8 +9,9 @@ import { tmpdir } from "node:os";
 import { join, sep, dirname, posix } from "node:path";
 
 import {
-  bootstrapPackaged, compileallArgs, copyTreeConcurrent, countBytecode, dirWritable, needsUnpack, packagedEnv, packagedPaths,
-  precompileTargets, readPayloadBytecodeManifest, rewriteEditablePth, rewritePyvenvHome, stampPath, treeHasPycache,
+  bootstrapPackaged, compileallArgs, copyTreeConcurrent, countBytecode, dirWritable, frozenExeName, needsUnpack,
+  packagedEnv, packagedPaths, precompileTargets, readPayloadBytecodeManifest, rewriteEditablePth, rewritePyvenvHome,
+  stampPath, treeHasPycache,
 } from "../src/bootstrap.ts";
 import { resolveRepoRoot } from "../src/config.ts";
 import { pythonMinorFromPyvenvCfg, venvLayoutFor } from "../src/shell-platform.ts";
@@ -857,9 +858,14 @@ test("packagedEnv uses in-place venv paths when SCIENCE_AGENT_IN_PLACE_ENVS=1", 
   const env = packagedEnv(paths, join(root, "data"));
   assert.equal(env.SCIENCE_AGENT_ENVS_DIR, join(root, "resources", "envs-template"));
   // [D3 P3-4 early retirement] in-place or not, the sidecar runtime is the
-  // frozen dispatcher exe from the payload's envs-template.
+  // frozen dispatcher exe from the payload's envs-template. The name is
+  // platform-dependent (`.exe` on win32, the bare Mach-O name on darwin), and
+  // it is spelled through the same helper the payload build uses: hard-coding
+  // `.exe` here asserted a file build-mac.sh's 3d gate says does not exist, so
+  // this case failed on macOS while passing on Windows.
   assert.equal(env.SCIENCE_AGENT_SD_SERVICES_EXE,
-    join(root, "resources", "envs-template", "frozen", "sd-services", "sd-services", "sd-services.exe"));
+    join(root, "resources", "envs-template", "frozen", "sd-services", "sd-services",
+      frozenExeName("sd-services", IS_DARWIN ? "darwin" : "win32")));
   assert.equal(env.SCIENCE_AGENT_PAPER_PYTHON_PATH, env.SCIENCE_AGENT_SD_SERVICES_EXE);
 });
 
