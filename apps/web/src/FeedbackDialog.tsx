@@ -326,7 +326,7 @@ export function FeedbackDialog() {
     if (checking.includes(record.receipt)) return t("feedback.history.status.checking");
     if (note === "failed") return t("feedback.history.status.failed");
     if (note === "no-record") return t("feedback.history.status.noRecord");
-    return t(HISTORY_STATUS_KEYS[record.status]);
+    return t(HISTORY_STATUS_KEYS[record.status] ?? "feedback.history.status.submitted");
   }
 
   async function checkStatus(receipt: string): Promise<void> {
@@ -343,7 +343,7 @@ export function FeedbackDialog() {
         setHistory(updateFeedbackRecord(storage(), receipt, {
           status: result.status.status,
           result: result.status.result,
-          statusCheckedAt: result.status.updatedAt,
+          statusCheckedAt: new Date().toISOString(),
         }));
       } else {
         setStatusNote((current) => ({
@@ -437,6 +437,7 @@ export function FeedbackDialog() {
                 deleteLabel={t("feedback.history.delete")}
                 refreshLabel={t("feedback.history.refresh")}
                 resultLabel={t("feedback.history.result")}
+                result={statusNote[record.receipt] ? undefined : record.result}
                 checking={checking.includes(record.receipt)}
                 onDelete={deleteRecord}
                 onRefresh={checkStatus}
