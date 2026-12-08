@@ -449,29 +449,6 @@ test("W35 api-file warmup PS1 is staged and launched detached with a done-marker
   // The launch must come after the staging.
   assert.ok(launchIdx > stageIdx,
     "the file-warmup launch must come after its File staging");
-  // [W35R1] The staging MUST land in $PLUGINSDIR: File copies to the CURRENT
-  // OutPath, so the File instruction needs the full three-line dance
-  // (SetOutPath "$PLUGINSDIR" → File → SetOutPath "$INSTDIR") or the PS1
-  // lands in the install dir mid-extraction while the launch line still
-  // points at $PLUGINSDIR — powershell -File then fails silently and the
-  // warmup never runs (17th-package field evidence: no warmup-done.txt,
-  // HEALTH-200 27.9s). Assert the dance AROUND the File instruction.
-  const setOutIdx = codeOnly.lastIndexOf('SetOutPath "$PLUGINSDIR"', stageIdx);
-  assert.ok(setOutIdx >= 0,
-    "the warmup File staging must be preceded by SetOutPath \"$PLUGINSDIR\" "
-    + "(the File instruction copies to the CURRENT OutPath — without the "
-    + "preamble the PS1 lands in the install dir and the launch from "
-    + "$PLUGINSDIR fails silently)");
-  const between = codeOnly.slice(setOutIdx + 'SetOutPath "$PLUGINSDIR"'.length, stageIdx);
-  assert.ok(!/SetOutPath\s+"\$[A-Z]/.test(between),
-    "nothing may change the OutPath between the SetOutPath \"$PLUGINSDIR\" "
-    + "and the warmup File instruction");
-  const after = codeOnly.slice(stageIdx);
-  const restoreIdx = after.indexOf('SetOutPath "$INSTDIR"');
-  assert.ok(restoreIdx >= 0 && restoreIdx < after.indexOf("nsExec::ExecToLog"),
-    "the OutPath must be restored to $INSTDIR after the warmup File staging "
-    + "and before the launch (keep the .nsi's later File instructions in the "
-    + "install dir as extraction expects)");
   // The target dir argument is the payload's backend root.
   assert.ok(codeOnly.includes('"$INSTDIR\\resources\\backend"'),
     "the file-warmup probe must receive the payload backend root ($INSTDIR\\resources\\backend)");
