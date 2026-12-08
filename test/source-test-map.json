@@ -2,6 +2,30 @@
   "version": 1,
   "entries": [
     {
+      "source": "apps/web/src/FeedbackHistoryRow.tsx",
+      "risk": "P2",
+      "owner": "web",
+      "tests": [
+        {
+          "source": "apps/web/tests/FeedbackHistoryRow.test.tsx",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/feedback/FeedbackHistoryRow.tsx",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/feedback-history-row.test.tsx",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
       "source": "apps/web/src/MemoryGraphCanvas.tsx",
       "risk": "P1",
       "owner": "web",

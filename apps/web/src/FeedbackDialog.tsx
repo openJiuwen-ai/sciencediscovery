@@ -273,11 +273,14 @@ export function FeedbackDialog() {
       });
       const outcome = await submitFeedback(payload);
       if (outcome.ok) {
+        // A short one-line description makes the title the whole report; a
+        // second copy of the same sentence would only repeat the row.
+        const excerpt = deriveFeedbackExcerpt(redactedBody);
         saveFeedbackRecord(storage(), {
           receipt: outcome.receipt,
           kind,
           title: payload.title,
-          excerpt: deriveFeedbackExcerpt(redactedBody),
+          excerpt: excerpt === payload.title ? undefined : excerpt,
           submittedAt: outcome.createdAt,
           status: "submitted",
         });
