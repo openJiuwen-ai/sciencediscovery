@@ -949,6 +949,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    */
   const artifactsBySession = useRef<Record<string, SessionArtifactOutput[]>>({});
   const artifactsReading = useRef(new Set<string>());
+  /** Sessions whose cache is incomplete — a rejected listing, or one Artifact's
+   *  versions request failed — so the next listing reads them again instead of
+   *  trusting the cache guard. Cleared only by a complete read. */
+  const artifactsPartial = useRef(new Set<string>());
 
   const publishArtifacts = useCallback(() => {
     // An Artifact can be listed under more than one Session — it was created in
@@ -960,7 +964,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
 
   const readSessionArtifacts = useCallback(
     (target: string) => {
-      if (artifactsBySession.current[target] !== undefined) return;
+      // A cached list is final only when it was read completely: a background
+      // Session whose read lost one Artifact keeps being retried, because
+      // nothing else would ever read it again (only the open Session has
+      // `refreshPanel`).
+      if (artifactsBySession.current[target] !== undefined
+        && !artifactsPartial.current.has(target)) return;
       if (artifactsReading.current.has(target)) return;
       artifactsReading.current.add(target);
       void Promise.allSettled([
@@ -968,24 +977,34 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         listSessionArtifactDirectory(client, target),
       ])
         .then(([attributed, directory]) => {
+          const cached = artifactsBySession.current[target] ?? [];
+          const directoryRead = directory.status === "fulfilled" ? directory.value : undefined;
           // The directory is only an extra way into 产物. A failed read there
           // must not throw away the turn-attributed outputs that did arrive,
           // and a partial directory read keeps the rows it failed to re-read.
-          if (attributed.status === "rejected" && directory.status === "rejected") return;
-          const cached = artifactsBySession.current[target] ?? [];
-          const directoryRead = directory.status === "fulfilled" ? directory.value : undefined;
-          artifactsBySession.current[target] = mergeArtifactOutputs(
-            attributed.status === "fulfilled" ? attributed.value : cached,
-            directoryRead?.outputs ?? cached,
-            directoryRead === undefined
-              ? []
-              : retainedArtifactOutputs(cached, directoryRead.failedArtifactIds),
-          );
-          publishArtifacts();
+          if (attributed.status === "fulfilled" || directoryRead !== undefined) {
+            artifactsBySession.current[target] = mergeArtifactOutputs(
+              attributed.status === "fulfilled" ? attributed.value : cached,
+              directoryRead?.outputs ?? cached,
+              directoryRead === undefined
+                ? []
+                : retainedArtifactOutputs(cached, directoryRead.failedArtifactIds),
+            );
+            publishArtifacts();
+          }
+          // Only a read that answered both sides, with every versions request
+          // fulfilled, is the Session's list; anything else is retried by the
+          // next `refreshSessionLists`.
+          const complete = attributed.status === "fulfilled"
+            && directoryRead !== undefined
+            && directoryRead.failedArtifactIds.length === 0;
+          if (complete) artifactsPartial.current.delete(target);
+          else artifactsPartial.current.add(target);
         })
         .catch(() => {
           // The panel is secondary. The next listing — a run, an upload, a
           // session action — tries this one again.
+          artifactsPartial.current.add(target);
         })
         .finally(() => artifactsReading.current.delete(target));
     },
@@ -1019,6 +1038,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       for (const id of Object.keys(artifactsBySession.current)) {
         if (live.has(id)) continue;
         delete artifactsBySession.current[id];
+        artifactsPartial.current.delete(id);
         dropped = true;
       }
       if (dropped) publishArtifacts();
@@ -1312,6 +1332,13 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         );
         publishArtifacts();
       }
+      // A read that did not answer both sides completely leaves the Session's
+      // cache open to a retry by the next background listing.
+      const complete = listed.status === "fulfilled"
+        && directory.status === "fulfilled"
+        && directory.value.failedArtifactIds.length === 0;
+      if (complete) artifactsPartial.current.delete(target);
+      else artifactsPartial.current.add(target);
       if (executions.status === "fulfilled") setExecutionRuns(executions.value);
       if (files.status === "rejected") return;
       const previous = panelListing.current?.sessionId === target ? panelListing.current.files : [];
