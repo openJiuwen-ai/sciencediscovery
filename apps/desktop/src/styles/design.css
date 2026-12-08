@@ -5415,6 +5415,17 @@ body.is-resizing {
 .model-test-record .is-ok { color: #1a8a5a; }
 .model-test-record .is-fail { color: #c23b3b; }
 
+/* The per-protocol rows of a stored compatibility run: the same text the
+ * copied diagnosis carries, aligned so the `=` columns line up. */
+.model-test-record-matrix {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-variant-numeric: tabular-nums;
+}
+
 .model-field {
   display: grid;
   gap: 5px;

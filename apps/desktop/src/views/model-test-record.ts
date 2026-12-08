@@ -41,6 +41,15 @@ export function modelTestDestinationChanged(
     || (profile.apiVariant !== undefined && record.destination.apiVariant !== profile.apiVariant);
 }
 
+/** One protocol row of the compatibility matrix, as the row and the copied
+ *  diagnosis both state it. */
+export function modelTestProtocolLine(protocol: NonNullable<ModelConnectivityTestRecord["protocols"]>[number]): string {
+  return `${protocol.apiProtocol}: basic=${protocol.basic.category}`
+    + ` streaming=${protocol.streaming.category}`
+    + ` tools=${protocol.tools.category}`
+    + ` usage=${protocol.usage}`;
+}
+
 /**
  * A plain-text diagnosis of one stored probe, built to be pasted into a chat
  * or an issue. Field names stay in English on purpose: this text leaves the
@@ -62,13 +71,6 @@ export function modelTestDiagnostics(
   ];
   // The compatibility matrix reports one line per protocol, in the order the
   // service listed them.
-  for (const protocol of record.protocols ?? []) {
-    lines.push(
-      `${protocol.apiProtocol}: basic=${protocol.basic.category}`
-        + ` streaming=${protocol.streaming.category}`
-        + ` tools=${protocol.tools.category}`
-        + ` usage=${protocol.usage}`,
-    );
-  }
+  for (const protocol of record.protocols ?? []) lines.push(modelTestProtocolLine(protocol));
   return lines.join("\n");
 }

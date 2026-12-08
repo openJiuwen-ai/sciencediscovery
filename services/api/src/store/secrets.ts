@@ -177,12 +177,40 @@ const MODEL_CONNECTIVITY_CATEGORIES = new Set<ModelConnectivityTestCategory>([
   "invalid_response",
 ]);
 
+/** One compatibility outcome, as the record keeps it: a closed category set,
+ *  the boolean, and the fixed sentence beside it. */
+function isModelCompatibilityOutcome(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const outcome = value as Record<string, unknown>;
+  return typeof outcome.ok === "boolean"
+    && typeof outcome.message === "string"
+    && typeof outcome.category === "string"
+    && MODEL_CONNECTIVITY_CATEGORIES.has(outcome.category as ModelConnectivityTestCategory)
+    && (outcome.providerStatus === undefined || (typeof outcome.providerStatus === "number" && Number.isFinite(outcome.providerStatus)))
+    && (outcome.inconclusiveReason === undefined || outcome.inconclusiveReason === "output_limit");
+}
+
+/** One protocol row of the compatibility matrix. The desktop renders these
+ *  lines now, so a hand-edited entry must not reach it half-shaped. */
+function isModelCompatibilityProtocol(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const protocol = value as Record<string, unknown>;
+  return typeof protocol.apiProtocol === "string"
+    && Object.hasOwn(MODEL_API_VARIANTS, protocol.apiProtocol)
+    && (protocol.usage === "available" || protocol.usage === "unknown")
+    && isModelCompatibilityOutcome(protocol.basic)
+    && isModelCompatibilityOutcome(protocol.streaming)
+    && isModelCompatibilityOutcome(protocol.tools);
+}
+
 /**
  * Validate a stored probe result when the catalog is read back.
  *
  * The record is written by this service, but a catalog is also what someone
  * restores from a backup or edits by hand: a malformed diagnostic entry is
- * dropped, never allowed to stop the profiles around it from loading.
+ * dropped, never allowed to stop the profiles around it from loading. A
+ * malformed compatibility matrix drops only the matrix; the rest of the
+ * record still describes the probe.
  */
 export function normalizeModelConnectivityTestRecord(value: unknown): ModelConnectivityTestRecord | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
@@ -210,7 +238,9 @@ export function normalizeModelConnectivityTestRecord(value: unknown): ModelConne
     message: record.message,
     ok: record.ok,
     ...(typeof record.providerStatus === "number" && Number.isFinite(record.providerStatus) ? { providerStatus: record.providerStatus } : {}),
-    ...(Array.isArray(record.protocols) ? { protocols: record.protocols } : {}),
+    ...(Array.isArray(record.protocols) && record.protocols.every(isModelCompatibilityProtocol)
+      ? { protocols: record.protocols as NonNullable<ModelConnectivityTestRecord["protocols"]> }
+      : {}),
     testedAt: record.testedAt,
     timeoutMs,
   };

@@ -336,6 +336,73 @@ describe("a configured model row", () => {
       await act(async () => row.renderer.unmount());
     }
   });
+
+  // #1750: the stored compatibility matrix is part of the diagnosis, and the
+  // open row is where the reader sees it without copying anything.
+  it("[#1750] shows the stored compatibility matrix in the open row", async () => {
+    const withMatrix = {
+      ...profile,
+      effectiveConnectivityTimeoutMs: 45_000,
+      lastConnectivityTest: {
+        category: "timeout",
+        destination: { apiProtocol: "openai-chat-completions", baseUrl: "https://api.example.com/v1" },
+        latencyMs: 45_000,
+        message: "The endpoint did not answer before the probe limit",
+        ok: false,
+        protocols: [
+          {
+            apiProtocol: "openai-chat-completions",
+            basic: { category: "timeout", message: "basic", ok: false },
+            streaming: { category: "ok", message: "streaming", ok: true },
+            tools: { category: "ok", message: "tools", ok: true },
+            usage: "unknown",
+          },
+          {
+            apiProtocol: "anthropic-messages",
+            basic: { category: "ok", message: "basic", ok: true },
+            streaming: { category: "ok", message: "streaming", ok: true },
+            tools: { category: "ok", message: "tools", ok: true },
+            usage: "available",
+          },
+        ],
+        testedAt: "2026-01-01T00:00:00.000Z",
+        timeoutMs: 45_000,
+      },
+    } as unknown as ModelProfile;
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(
+        <ModelSettings
+          actions={actions}
+          adding={false}
+          client={new StubClient().asClient()}
+          onAddingChange={noConfirm}
+          signedIn
+          state={{ ...state, models: [withMatrix] } as unknown as WorkspaceState}
+        />,
+      );
+    });
+    try {
+      const row = renderer.root.findAll(
+        (node) => String((node.props as { className?: string })?.className ?? "").split(" ").includes("model-row-main"),
+      );
+      await act(async () => {
+        (row[0]!.props as { onClick: () => void }).onClick();
+      });
+      const matrix = renderer.root.findAll(
+        (node) => String((node.props as { className?: string })?.className ?? "").includes("model-test-record-matrix"),
+      );
+      assert.equal(matrix.length, 1, "the open row does not render the stored matrix");
+      const lines = matrix[0]!.findAll((node) => node.type === "li")
+        .map((li) => li.children.filter((child) => typeof child === "string").join(""));
+      assert.deepEqual(lines, [
+        "openai-chat-completions: basic=timeout streaming=ok tools=ok usage=unknown",
+        "anthropic-messages: basic=ok streaming=ok tools=ok usage=available",
+      ]);
+    } finally {
+      await act(async () => renderer.unmount());
+    }
+  });
 });
 
 describe("the settings directory", () => {
