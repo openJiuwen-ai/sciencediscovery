@@ -309,7 +309,6 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
           title: payload.title,
           body: redactedBody,
           submittedAt: outcome.createdAt,
-          titleFromBody: seed?.title === undefined,
         }));
         clearFeedbackDraft(storage());
         setHistory(loadFeedbackHistory(storage()));

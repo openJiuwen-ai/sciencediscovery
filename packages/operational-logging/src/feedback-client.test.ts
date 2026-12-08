@@ -68,7 +68,6 @@ test("a submitted record keeps the description without repeating its derived tit
     title: "导出流程卡住",
     body: "导出流程卡住\n\n运行到第三步时卡住",
     submittedAt: "2026-12-02T03:34:53.398Z",
-    titleFromBody: true,
   });
   assert.equal(derived.title, "导出流程卡住");
   assert.equal(derived.excerpt, "运行到第三步时卡住");
@@ -80,9 +79,19 @@ test("a submitted record keeps the description without repeating its derived tit
     title: "Connection refused",
     body: "导出流程卡住\n\n运行到第三步时卡住",
     submittedAt: "2026-12-02T03:34:53.398Z",
-    titleFromBody: false,
   });
   assert.equal(seeded.excerpt, "导出流程卡住 运行到第三步时卡住");
+
+  // The offline/error-diagnostic seeders put the title into the body as its
+  // first line too; it must be stripped like a derived one.
+  const seededSame = buildFeedbackRecord({
+    receipt: "FB-AAAA-2345",
+    kind: "bug",
+    title: "无法连接本地服务",
+    body: "无法连接本地服务\n\n启动日志显示 4410 端口未监听",
+    submittedAt: "2026-12-02T03:34:53.398Z",
+  });
+  assert.equal(seededSame.excerpt, "启动日志显示 4410 端口未监听");
 
   // A one-line description identical to the title stores no excerpt at all.
   const same = buildFeedbackRecord({
@@ -91,7 +100,6 @@ test("a submitted record keeps the description without repeating its derived tit
     title: "导出流程卡住",
     body: "导出流程卡住",
     submittedAt: "2026-12-02T03:34:53.398Z",
-    titleFromBody: true,
   });
   assert.equal(same.excerpt, undefined);
 });
