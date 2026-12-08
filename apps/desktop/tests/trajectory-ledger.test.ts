@@ -67,9 +67,8 @@ describe("trajectory ledger", () => {
     ]);
     assert.equal(ledger.turns[0]!.rows[0]!.messageCount, 5);
     assert.equal(ledger.turns[0]!.rows[0]!.toolCount, 2);
-    assert.deepEqual(ledger.headerRows.map((row) => row.kind), ["system", "context"]);
+    assert.deepEqual(ledger.headerRows.map((row) => row.kind), ["system"]);
     assert.equal(ledger.headerRows[0]!.text, "rules for the turn");
-    assert.equal(ledger.headerRows[1]!.toolCount, 2);
     assert.equal(ledger.entryCount, 4, "sub-agent, delta and state entries stay out");
   });
 
@@ -107,10 +106,9 @@ describe("trajectory ledger", () => {
       ],
     });
 
-    assert.deepEqual(ledger.headerRows.map((row) => row.kind), ["system", "context"]);
+    assert.deepEqual(ledger.headerRows.map((row) => row.kind), ["system"]);
     assert.equal(ledger.headerRows[0]!.entryId, "e1");
     assert.equal(ledger.headerRows[0]!.requestId, "context:one");
-    assert.equal(ledger.headerRows[1]!.toolCount, 3);
     assert.deepEqual(ledger.turns.map((turn) => turn.turn), [2], "the first request's turn has no loaded rows");
   });
 
