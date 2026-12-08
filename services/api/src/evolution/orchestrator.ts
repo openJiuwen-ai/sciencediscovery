@@ -42,7 +42,7 @@
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { resolve } from "node:path";
-import { committedWorkspaceSnapshot, materializeWorkspaceSnapshot, type VersionStore } from "@sciencediscovery/cas";
+import { committedWorkspaceSnapshot, isExternalWorkspaceRoot, materializeWorkspaceSnapshot, type VersionStore } from "@sciencediscovery/cas";
 
 import type { EvolveBudget, EvolveEvent, EvolveEventRecord, EvolveGoal, EvolveRun, EvolveRunFailure } from "@sciencediscovery/schema";
 import { isEvolveRunActive } from "@sciencediscovery/schema";
@@ -449,6 +449,12 @@ export class EvolveOrchestrator {
       throw new DatasetStagingError(
         "test-gated scoring needs the project files, and this control plane cannot reach "
         + "the session's committed workspace snapshots",
+      );
+    }
+    if (await isExternalWorkspaceRoot(versions.dataDir, source)) {
+      throw new DatasetStagingError(
+        "A test-gated evolve run cannot use a Project whose workspace is a local folder: "
+        + "the folder is not versioned. Use a managed Project or a scorecard that does not gate on tests.",
       );
     }
     const destination = resolve(this.store.runDirectory(run.id), "workspace");

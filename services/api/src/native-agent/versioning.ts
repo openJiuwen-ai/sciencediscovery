@@ -161,8 +161,7 @@ export class AgentVersionRecorder<M extends RuntimeMessage, I, U> implements Tur
   private assemblyTrace: unknown = null;
   private currentTurn = 0;
   private responseId?: string;
-  /** The turn 
-esponseId was announced for, so a late id is only reused by its own record. */
+  /** The turn responseId was announced for, so a late id is only reused by its own record. */
   private responseIdTurn?: number;
   private pending = Promise.resolve();
   private readonly assembler: AgentStateAssembler;

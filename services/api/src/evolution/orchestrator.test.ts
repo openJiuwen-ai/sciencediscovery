@@ -32,7 +32,7 @@ after(async () => { for (const fn of cleanups.splice(0).reverse()) await fn(); }
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { VersionStore, committedWorkspaceSnapshot, withWorkspaceMutation } from "@sciencediscovery/cas";
+import { VersionStore, committedWorkspaceSnapshot, markExternalWorkspaceRoot, withWorkspaceMutation } from "@sciencediscovery/cas";
 import { resolve } from "node:path";
 
 
@@ -301,6 +301,35 @@ test("test-gated Evolution stages the committed Workspace while an execution is 
     assert.equal(typeof exported, "string");
     assert.equal(await readFile(resolve(exported as string, "test.py"), "utf8"), "committed test");
   } finally { finish(); await writer; }
+});
+
+test("test-gated Evolution refuses an external workspace instead of staging an empty tree", async () => {
+  const dataDir = temporaryDataDir("evolve-external-source");
+  const workspace = resolve(dataDir, "external"); await mkdir(workspace, { recursive: true });
+  cleanup(() => rm(dataDir, { recursive: true, force: true }));
+  const versions = new VersionStore(dataDir);
+  await markExternalWorkspaceRoot(dataDir, workspace);
+  const sidecar = await startFakeSidecar({ events: [FINISHED("succeeded", 1)] });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-external", {
+    workspacePath: () => workspace, workspaceVersions: versions,
+  });
+  const input = goal(); input.engine = "puct";
+  input.scorecard.criteria = [{ ...input.scorecard.criteria[0]!, measure: {
+    kind: "test_gate", testCmd: ["pytest"], frozen: ["test.py"], entrypoint: ["solver.py"],
+    caseSplit: { gateGroups: 1, rolloutGroups: 1, testGroups: 1 },
+  } }];
+
+  const run = await orchestrator.start({ goal: input, sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "failed", "the external run to fail");
+  const failed = await store.readRun(run.id);
+  assert.equal(failed?.failure?.code, "search_failed");
+  assert.match(failed?.error ?? "", /test-gated evolve run cannot use a Project whose workspace is a local folder/i);
+  assert.equal(sidecar.requests().length, 0, "the sidecar must not receive an empty workspace");
+  await assert.rejects(
+    orchestrator.probe(input, "s2"),
+    /test-gated evolve run cannot use a Project whose workspace is a local folder/i,
+  );
 });
 
 async function waitFor(predicate: () => Promise<boolean> | boolean, label: string): Promise<void> {
