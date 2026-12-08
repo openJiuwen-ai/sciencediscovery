@@ -22,7 +22,7 @@ import { configurationRequestActions, decideLegacyConnectorConfiguration, type D
 import { legacyConfigurationPresentation } from "../app/legacy-configuration.js";
 import {
   MAX_WORKSPACE_IMAGE_BYTES,
-  trimWorkspaceReads,
+  settleWorkspaceRead,
   workspaceFileFingerprint,
   type WorkspaceMedia,
 } from "../app/workspace-media.js";
@@ -647,14 +647,10 @@ export function Conversation({
         }
         const read = readWorkspaceFile(client, sessionId, path, MAX_WORKSPACE_IMAGE_BYTES);
         cache.reads.set(key, read);
-        void read.then((document) => {
-          cache.sizes.set(key, document.bytes.byteLength);
-          cache.bytes += document.bytes.byteLength;
-          trimWorkspaceReads(cache);
-        }, () => {
-          cache.reads.delete(key);
-          cache.sizes.delete(key);
-        });
+        void read.then(
+          (document) => settleWorkspaceRead(cache, key, read, document.bytes.byteLength),
+          () => settleWorkspaceRead(cache, key, read, undefined),
+        );
         return read;
       },
     };

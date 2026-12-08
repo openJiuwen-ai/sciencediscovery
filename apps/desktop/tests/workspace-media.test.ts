@@ -20,6 +20,7 @@ import {
   MAX_WORKSPACE_READ_CACHE_BYTES,
   resolveWorkspaceFileLink,
   resolveWorkspaceImageSource,
+  settleWorkspaceRead,
   trimWorkspaceReads,
   workspaceFileFingerprint,
   workspaceImageFailure,
@@ -116,5 +117,42 @@ describe("the budget on the Session's decoded image reads", () => {
     trimWorkspaceReads(cache);
     assert.deepEqual([...reads.keys()], ["pending"]);
     assert.equal(cache.bytes, 0);
+  });
+});
+
+describe("recording a read that may have outlived its Session", () => {
+  it("records a read the cache still holds", () => {
+    const read = { id: "a" };
+    const cache = { bytes: 0, reads: new Map([["k", read]]), sizes: new Map<string, number>() };
+    settleWorkspaceRead(cache, "k", read, 10);
+    assert.equal(cache.bytes, 10);
+    assert.equal(cache.sizes.get("k"), 10);
+  });
+
+  it("ignores a resolve whose read the cache no longer holds", () => {
+    const stale = { id: "old" };
+    const current = { id: "new" };
+    const cache = { bytes: 0, reads: new Map([["k", current]]), sizes: new Map<string, number>() };
+    settleWorkspaceRead(cache, "k", stale, 10);
+    assert.equal(cache.bytes, 0);
+    assert.equal(cache.sizes.has("k"), false);
+    assert.equal(cache.reads.get("k"), current);
+  });
+
+  it("ignores a stale rejection instead of deleting the current read", () => {
+    const stale = { id: "old" };
+    const current = { id: "new" };
+    const cache = { bytes: 0, reads: new Map([["k", current]]), sizes: new Map([["k", 5]]) };
+    settleWorkspaceRead(cache, "k", stale, undefined);
+    assert.equal(cache.reads.get("k"), current);
+    assert.equal(cache.sizes.get("k"), 5);
+  });
+
+  it("removes a held read that rejected", () => {
+    const read = { id: "a" };
+    const cache = { bytes: 0, reads: new Map([["k", read]]), sizes: new Map([["k", 5]]) };
+    settleWorkspaceRead(cache, "k", read, undefined);
+    assert.equal(cache.reads.has("k"), false);
+    assert.equal(cache.sizes.has("k"), false);
   });
 });

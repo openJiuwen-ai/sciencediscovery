@@ -168,6 +168,33 @@ export function trimWorkspaceReads<T>(
   }
 }
 
+/**
+ * Record the outcome of one read, but only while it is still the entry the
+ * cache holds for its key.
+ *
+ * A Session switch clears the cache while reads are in flight. Their handlers
+ * still run, and without this check they would add bytes for an entry no
+ * longer in `reads` (which the trim can never subtract) or delete the new
+ * Session's read for the same path. `undefined` is the rejection.
+ */
+export function settleWorkspaceRead<T>(
+  cache: { bytes: number; reads: Map<string, T>; sizes: Map<string, number> },
+  key: string,
+  read: T,
+  byteLength: number | undefined,
+  maxBytes = MAX_WORKSPACE_READ_CACHE_BYTES,
+): void {
+  if (cache.reads.get(key) !== read) return;
+  if (byteLength === undefined) {
+    cache.reads.delete(key);
+    cache.sizes.delete(key);
+    return;
+  }
+  cache.sizes.set(key, byteLength);
+  cache.bytes += byteLength;
+  trimWorkspaceReads(cache, maxBytes);
+}
+
 /** One workspace file's bytes, read with the caller's authenticated client. */
 export interface WorkspaceMedia {
   /** Whether the workspace holding these files has this path right now. */
