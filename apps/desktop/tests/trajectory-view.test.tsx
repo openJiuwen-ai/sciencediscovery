@@ -35,8 +35,8 @@ const index = {
   agents: [{ id: "main:s", label: "Main" }],
   entries: [
     entry,
-    { id: "entry-t1", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "bash", timestamp: "2026-12-04T10:00:03.000Z", turn: 1, contextId: "context:one" },
-    { id: "entry-t2", agentId: "main:s", kind: "tool", eventType: "tool.completed", label: "bash", timestamp: "2026-12-04T10:00:04.000Z", endTime: "2026-12-04T10:00:05.000Z", turn: 1, contextId: "context:one" },
+    { id: "entry-t1", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "bash", timestamp: "2026-12-04T10:00:03.000Z", turn: 1, contextId: "context:one", callId: "c1" },
+    { id: "entry-t2", agentId: "main:s", kind: "tool", eventType: "tool.completed", label: "bash", timestamp: "2026-12-04T10:00:04.000Z", endTime: "2026-12-04T10:00:05.000Z", turn: 1, contextId: "context:one", callId: "c1", resultPreview: "ok" },
   ],
   warnings: [],
 };
@@ -740,10 +740,15 @@ describe("trajectory board", () => {
     const toolEntry = index.entries[1]!;
     const detail = {
       entry: toolEntry,
-      value: { trace: { id: "c1", name: "bash", args: { command: "ls" }, output: "a.txt" } },
+      value: { trace: { id: "c1", name: "bash", args: { command: "ls" } } },
       context: { input: { systemPrompt: "", history: [], tools: [{ name: "bash", description: "Run bash." }] }, blocks: [], assembly: {}, state: {} },
     };
-    const stub = new StubClient().reply(index).reply(inputs).reply(detail);
+    const resultDetail = {
+      entry: index.entries[2],
+      value: { trace: { id: "c1", name: "bash", output: "a.txt" } },
+      context: { input: { systemPrompt: "", history: [], tools: [] }, blocks: [], assembly: {}, state: {} },
+    };
+    const stub = new StubClient().reply(index).reply(inputs).reply(detail).reply(resultDetail);
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
@@ -757,11 +762,42 @@ describe("trajectory board", () => {
       assert.match(markup(view), /command/);
       assert.match(markup(view), /ls/);
       await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.result)[0]!.props.onClick(); });
+      await settle();
       assert.match(markup(view), /a\.txt/);
       await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.schema)[0]!.props.onClick(); });
       assert.match(markup(view), /Run bash\./);
       await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.timing)[0]!.props.onClick(); });
       assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.started));
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("unwraps a native prompt by its payload, not the sentence above it", async () => {
+    const envelope = 'A message arrived:\n{"source": "tui", "type": "user input", "content": "run it"}';
+    const wrappedInputs = {
+      ...inputs,
+      requests: [{ ...inputs.requests[0]!, rows: [{ kind: "user", text: "run it", position: 0 }] }],
+    };
+    const detail = {
+      entry,
+      value: { result: "answer" },
+      context: { input: { systemPrompt: "", history: [{ role: "user", content: envelope }], tools: [] }, blocks: [], assembly: {}, state: {} },
+    };
+    const stub = new StubClient().reply(index).reply(wrappedInputs).reply(detail);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
+    });
+    try {
+      await settle();
+      await act(async () => { rows(view, "user")[0]!.props.onClick(); });
+      await settle();
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.content)[0]!.props.onClick(); });
+      assert.match(markup(view), /run it/);
+      assert.equal(markup(view).includes("A message arrived"), false);
     } finally {
       await act(async () => { view.unmount(); });
       host.restore();

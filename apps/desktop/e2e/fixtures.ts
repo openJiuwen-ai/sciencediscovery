@@ -382,8 +382,8 @@ export function trajectoryFixture(sessionId: string) {
     id: "entry-1", kind: "output", eventType: "model.completed", label: "model.completed", ...base,
     preview: "结构已读取，晶格为立方。", usage: { input: 9216, output: 184, reasoning: 180 },
   };
-  const call = { id: "entry-2", kind: "tool", eventType: "tool.started", label: "run_shell", ...base, preview: 'run_shell {"command":"cat a.cif"}' };
-  const result = { id: "entry-3", kind: "tool", eventType: "tool.completed", label: "run_shell", endTime: UPDATED_AT, ...base };
+  const call = { id: "entry-2", kind: "tool", eventType: "tool.started", label: "run_shell", ...base, callId: "call-shell", preview: 'run_shell {"command":"cat a.cif"}' };
+  const result = { id: "entry-3", kind: "tool", eventType: "tool.completed", label: "run_shell", endTime: UPDATED_AT, ...base, callId: "call-shell", resultPreview: "lattice" };
   const taskCall = { id: "entry-4", kind: "tool", eventType: "tool.started", label: "task", ...base, runId: "agent-run-1", requestExecutionId: "run-1" };
   const taskResult = { id: "entry-5", kind: "tool", eventType: "tool.completed", label: "task", endTime: UPDATED_AT, ...base, runId: "agent-run-1", requestExecutionId: "run-1" };
   const childBase = { agentId: childId, contextId: "context:sub", timestamp: CREATED_AT, turn: 1, runId: "run-1" };
@@ -422,11 +422,16 @@ export function trajectoryFixture(sessionId: string) {
       },
       "entry-2": {
         entry: call,
-        value: { trace: { id: "call-1", name: "run_shell", args: { command: "cat a.cif" }, output: "lattice" } },
+        value: { trace: { id: "call-1", name: "run_shell", args: { command: "cat a.cif" } } },
         context: {
           input: { systemPrompt: "", history: [], tools: [{ name: "run_shell", description: "Run a shell command." }] },
           blocks: [], assembly: {}, state: {},
         },
+      },
+      "entry-3": {
+        entry: result,
+        value: { trace: { id: "call-1", name: "run_shell", output: "lattice" } },
+        context: { input: { systemPrompt: "", history: [], tools: [] }, blocks: [], assembly: {}, state: {} },
       },
       "entry-4": {
         entry: taskCall,

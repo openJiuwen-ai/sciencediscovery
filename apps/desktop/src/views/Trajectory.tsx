@@ -210,17 +210,24 @@ function messageText(content: unknown): string {
     : typeof recordOf(part).text === "string" ? String(recordOf(part).text) : "").join("\n");
 }
 
-/** A user message's own words, unwrapping the native backend's envelope. */
+/**
+ * A user message's own words, unwrapping the native backend's envelope. The
+ * shape is matched, not the sentence, so a different wording or locale still
+ * unwraps while a user who quotes a JSON object keeps their words.
+ */
 function userBody(value: unknown): string {
   const content = messageText(recordOf(value).content);
-  const wrapped = /^你收到一条消息：\s*([\s\S]*)$/u.exec(content.trim());
-  if (wrapped === null) return content;
-  const body = (wrapped[1] ?? "").trim();
-  try {
-    const parsed = recordOf(JSON.parse(body) as unknown);
-    if (typeof parsed.content === "string" && parsed.content.trim() !== "") return parsed.content;
-  } catch { /* not an envelope payload */ }
-  return body;
+  const raw = content.trim();
+  const start = raw.indexOf("{");
+  if (start >= 0) {
+    try {
+      const parsed = recordOf(JSON.parse(raw.slice(start)) as unknown);
+      const envelope = typeof parsed.content === "string" && parsed.content.trim() !== ""
+        && (parsed.type === "user input" || (typeof parsed.source === "string" && typeof parsed.timestamp === "string"));
+      if (envelope) return String(parsed.content);
+    } catch { /* not an envelope payload */ }
+  }
+  return content;
 }
 
 /** A tool call's recorded arguments. */

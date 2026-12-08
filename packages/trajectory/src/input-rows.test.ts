@@ -139,3 +139,9 @@ test("the envelope is recognised by its payload, not by the sentence above it", 
   const aligned = alignModelInput(input([]), input([renamed]));
   assert.deepEqual(aligned.rows, [{ kind: "user", text: "run it", position: 0 }]);
 });
+
+test("a user who quotes a JSON object keeps their own words", () => {
+  const quoted = user('Please explain this payload:\n{"content": "run it", "type": "example"}');
+  const aligned = alignModelInput(input([]), input([quoted]));
+  assert.deepEqual(aligned.rows, [{ kind: "user", text: "Please explain this payload:", position: 0 }]);
+});
