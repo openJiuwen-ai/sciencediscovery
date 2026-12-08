@@ -190,7 +190,9 @@ test.describe("memory-declare-real.spec", {
    * OtherExternal: Configured model endpoint and the local memory service only.
    * Credentials: E2E_API_TOKEN and E2E_LLM_BASE_URL/E2E_LLM_MODEL/E2E_LLM_TOKEN.
    * CostSideEffects: Billable model calls; an owned Project, Session and model
-   *                  profile are removed in finally.
+   *                  profile are removed in finally. If the case has to switch
+   *                  the installation-wide memory settings to enabled/local,
+   *                  their previous values are restored in finally.
    */
   test("a real model declares its source and the report's citation chips resolve", {
     tag: "@real",
@@ -207,6 +209,8 @@ test.describe("memory-declare-real.spec", {
     let references: ComposerReference[] = [];
     let body = "";
     let chipAlias = "";
+    let settingsBefore: Pick<MemorySettings, "backend" | "enabled"> | undefined;
+    let settingsChanged = false;
 
     const sessionPrefix = () => `/api/sessions/${encodeURIComponent(fixture!.session.id)}`;
 
@@ -229,11 +233,13 @@ test.describe("memory-declare-real.spec", {
         // may have been switched off. The case needs the graph, so it selects
         // the local backend explicitly rather than silently reading nothing.
         const settings = await api<MemorySettings>(page, "/api/memory/settings");
+        settingsBefore = { backend: settings.backend, enabled: settings.enabled };
         if (!settings.enabled || settings.backend !== "local") {
           await api<MemorySettings>(page, "/api/memory/settings", {
             data: { backend: "local", enabled: true },
             method: "PUT",
           });
+          settingsChanged = true;
         }
         const ready = await api<MemorySettings>(page, "/api/memory/settings");
         expect(ready.enabled, "Scientific memory must be enabled for this case").toBe(true);
@@ -377,7 +383,8 @@ test.describe("memory-declare-real.spec", {
         await row.first().click();
 
         const reportBody = panel.locator(".doc-body");
-        await expect(reportBody, "the report body should render with its citation chip").toContainText(/sourcefile\d+/i, { timeout: 60_000 });
+        await expect(reportBody, `the report body should render its [${chipAlias}] citation token`)
+          .toContainText(chipAlias, { timeout: 60_000 });
         const chip = reportBody.getByRole("button", { name: chipAlias, exact: true }).first();
         await expect(chip, `the [${chipAlias}] token should render as a pressed citation chip`).toBeVisible({ timeout: 60_000 });
         await chip.click();
@@ -398,12 +405,28 @@ test.describe("memory-declare-real.spec", {
           data: { max_hops: 8, node_id: cited.id, session_id: cited.sessionId ?? fixture!.session.id },
           method: "POST",
         });
-        // `trace/provenance` degrades to a 200 body with a reason when the
-        // start node cannot be walked. The invariant is that the reader gets
-        // either a chain (reached or truncated) or that reason, never nothing.
         expect(citedTrace, "the provenance trace must answer a body").toBeTruthy();
         expect(Array.isArray(citedTrace.chain), "the provenance trace must carry a chain array").toBe(true);
-        expect(String(citedTrace.reason ?? "").trim(), "the provenance trace must say where it reached or stopped").not.toBe("");
+        if (chipAlias.startsWith("sourcefile")) {
+          // The sidecar's start-node match covers task/code/artifact/link/
+          // goal/evidence/claim ids, not a SourceFile's file_id. A File citation
+          // therefore has to be the explicit "cannot start" body, not a chain
+          // and not a degraded-service reason.
+          expect(citedTrace.startNode, "a SourceFile is not a trace start").toBeNull();
+          expect(citedTrace.reason, "a SourceFile trace must say start_node_not_found").toBe("start_node_not_found");
+        } else {
+          expect(citedTrace.startNode, `the [${chipAlias}] record must be a traceable start`).not.toBeNull();
+          if (chipAlias.startsWith("evidence")) {
+            expect(citedTrace.chain.length, `the trace from [${chipAlias}] must walk at least one hop`).toBeGreaterThan(0);
+          } else {
+            // DbRecord has no upstream hop preset yet; pin the honest outcome:
+            // a located start plus either a walk or an explicit severed reason.
+            expect(
+              citedTrace.broken || citedTrace.chain.length > 0,
+              "a DbRecord trace must either walk or say it is severed",
+            ).toBe(true);
+          }
+        }
 
         // The report artifact is always a valid trace start; its own chain is
         // the one that shows whether this Session's work can be walked back.
@@ -420,6 +443,7 @@ test.describe("memory-declare-real.spec", {
           timeout: 60_000,
         }).toBe(true);
         expect(Array.isArray(reportTrace!.chain), "the report trace must carry a chain array").toBe(true);
+        expect(reportTrace!.chain.length, "the report trace must walk at least one hop").toBeGreaterThan(0);
         expect(
           reportTrace!.broken === false || String(reportTrace!.reason ?? "").trim() !== "",
           "the report trace must either reach the target or state why it cannot",
@@ -432,6 +456,14 @@ test.describe("memory-declare-real.spec", {
         // A completed run needs no cancel, but a failed one may still own work.
         await page.request.post(`${API_ORIGIN}${sessionPrefix()}/runs/${encodeURIComponent(runId)}/cancel`, {
           headers: authorizationHeader(),
+        }).catch(() => undefined);
+      }
+      if (settingsChanged && settingsBefore !== undefined) {
+        // The switch is installation-wide, so putting it back keeps later
+        // sessions and specs on the backend the operator had chosen.
+        await api(page, "/api/memory/settings", {
+          data: { backend: settingsBefore.backend, enabled: settingsBefore.enabled },
+          method: "PUT",
         }).catch(() => undefined);
       }
       await cleanupDesktopFixture(fixture);
