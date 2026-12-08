@@ -22,6 +22,7 @@ export interface FeedbackHistoryRowProps {
   deleteLabel: string;
   refreshLabel?: string;
   resultLabel?: string;
+  result?: string;
   checking?: boolean;
   onDelete(receipt: string): void;
   onRefresh?(receipt: string): void;
@@ -40,6 +41,7 @@ export function FeedbackHistoryRow({
   deleteLabel,
   refreshLabel,
   resultLabel,
+  result,
   checking = false,
   onDelete,
   onRefresh,
@@ -49,6 +51,7 @@ export function FeedbackHistoryRow({
   // A one-line description becomes both the title and the excerpt; showing the
   // same sentence twice adds no information.
   const showExcerpt = excerpt !== undefined && excerpt.length > 0 && excerpt !== title;
+  const shownResult = result ?? record.result;
   return (
     <div className="feedback-history-item">
       <div className="feedback-history-copy">
@@ -58,10 +61,10 @@ export function FeedbackHistoryRow({
           {title === record.receipt ? null : `${record.receipt} · `}
           {kindLabel} · <span className="feedback-history-status">{statusLabel}</span> · {record.submittedAt}
         </small>
-        {record.result ? (
+        {shownResult ? (
           <p className="feedback-history-result">
             {resultLabel ? <span>{resultLabel}</span> : null}
-            {record.result}
+            {shownResult}
           </p>
         ) : null}
       </div>

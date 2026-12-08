@@ -365,7 +365,7 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
         setHistory(updateFeedbackRecord(storage(), receipt, {
           status: result.status.status,
           result: result.status.result,
-          statusCheckedAt: result.status.updatedAt,
+          statusCheckedAt: new Date().toISOString(),
         }));
       } else {
         setStatusNote((current) => ({
@@ -460,6 +460,7 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
                 deleteLabel={fb.history.delete}
                 refreshLabel={fb.history.refresh}
                 resultLabel={fb.history.result}
+                result={statusNote[record.receipt] ? undefined : record.result}
                 checking={checking.includes(record.receipt)}
                 onDelete={deleteRecord}
                 onRefresh={checkStatus}
