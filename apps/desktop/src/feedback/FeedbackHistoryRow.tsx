@@ -19,7 +19,11 @@ export interface FeedbackHistoryRowProps {
   kindLabel: string;
   statusLabel: string;
   deleteLabel: string;
+  refreshLabel?: string;
+  resultLabel?: string;
+  checking?: boolean;
   onDelete(receipt: string): void;
+  onRefresh?(receipt: string): void;
 }
 
 /**
@@ -33,7 +37,11 @@ export function FeedbackHistoryRow({
   kindLabel,
   statusLabel,
   deleteLabel,
+  refreshLabel,
+  resultLabel,
+  checking = false,
   onDelete,
+  onRefresh,
 }: FeedbackHistoryRowProps) {
   const title = record.title?.trim() || record.receipt;
   const excerpt = record.excerpt?.trim();
@@ -47,9 +55,18 @@ export function FeedbackHistoryRow({
         {showExcerpt ? <p className="feedback-history-excerpt">{excerpt}</p> : null}
         <small>
           {title === record.receipt ? null : `${record.receipt} · `}
-          {kindLabel} · {statusLabel} · {record.submittedAt}
+          {kindLabel} · <span className="feedback-history-status">{statusLabel}</span> · {record.submittedAt}
         </small>
+        {record.result ? (
+          <p className="feedback-history-result">
+            {resultLabel ? <span>{resultLabel}</span> : null}
+            {record.result}
+          </p>
+        ) : null}
       </div>
+      {onRefresh ? (
+        <button className="feedback-refresh" onClick={() => onRefresh(record.receipt)} disabled={checking} aria-label={refreshLabel} title={refreshLabel} type="button">{checking ? "…" : "↻"}</button>
+      ) : null}
       <button className="feedback-delete" onClick={() => onDelete(record.receipt)} aria-label={deleteLabel} title={deleteLabel} type="button">🗑</button>
     </div>
   );

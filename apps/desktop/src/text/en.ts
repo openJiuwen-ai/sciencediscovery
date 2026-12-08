@@ -3322,8 +3322,18 @@ export const EN: Text = {
     history: {
       empty: "No feedback submitted yet",
       delete: "Delete",
+      refresh: "Refresh progress",
+      result: "Result",
       status: {
         submitted: "Submitted",
+        received: "Received",
+        "in-progress": "In progress",
+        resolved: "Completed",
+        declined: "Not planned",
+        closed: "Closed",
+        checking: "Checking…",
+        failed: "Could not check",
+        noRecord: "No record",
       },
     },
     pii: {

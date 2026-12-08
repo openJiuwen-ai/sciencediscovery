@@ -28,6 +28,7 @@ import {
   parseFeedbackStatus,
   type FeedbackKind,
   type FeedbackMeta,
+  type FeedbackStatus,
   type FeedbackStatusResponse,
   type FeedbackSubmission,
 } from "./feedback.js";
@@ -61,7 +62,13 @@ export interface FeedbackRecord {
    *  existed in users' `localStorage`; older records simply do not carry it. */
   excerpt?: string;
   submittedAt: string;
-  status: "submitted";
+  /** `submitted` means "not checked yet"; the rest are values the Worker
+   *  returned, kept so the row does not go blank between visits. */
+  status: "submitted" | FeedbackStatus;
+  /** Maintainer-approved result text, already capped by the wire contract. */
+  result?: string;
+  /** When the status above was read, so a refresh can skip fresh rows. */
+  statusCheckedAt?: string;
 }
 
 /**
@@ -119,6 +126,12 @@ export interface FeedbackStore {
   clearFeedbackDraft(storage: FeedbackStorage): void;
   loadFeedbackHistory(storage: FeedbackStorage): FeedbackRecord[];
   saveFeedbackRecord(storage: FeedbackStorage, record: FeedbackRecord): FeedbackRecord[];
+  /** Patches one record in place, unlike `save`, which prepends a new row. */
+  updateFeedbackRecord(
+    storage: FeedbackStorage,
+    receipt: string,
+    patch: Partial<Omit<FeedbackRecord, "receipt">>,
+  ): FeedbackRecord[];
   removeFeedbackRecord(storage: FeedbackStorage, receipt: string): FeedbackRecord[];
 }
 
@@ -214,6 +227,12 @@ export function createFeedbackStore(prefix: string): FeedbackStore {
 
     saveFeedbackRecord(storage, record) {
       return writeHistory(storage, [record, ...loadHistory(storage)].slice(0, 50));
+    },
+
+    updateFeedbackRecord(storage, receipt, patch) {
+      return writeHistory(storage, loadHistory(storage).map((item) => (
+        item.receipt === receipt ? { ...item, ...patch } : item
+      )));
     },
 
     removeFeedbackRecord(storage, receipt) {

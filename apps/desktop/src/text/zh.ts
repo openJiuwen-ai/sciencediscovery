@@ -3389,8 +3389,18 @@ export const ZH = {
     history: {
       empty: "还没有提交过反馈",
       delete: "删除",
+      refresh: "刷新进展",
+      result: "处理结果",
       status: {
         submitted: "已提交",
+        received: "已受理",
+        "in-progress": "处理中",
+        resolved: "已完成",
+        declined: "无法处理",
+        closed: "已关闭",
+        checking: "查询中…",
+        failed: "查询失败",
+        noRecord: "暂无记录",
       },
     },
     pii: {

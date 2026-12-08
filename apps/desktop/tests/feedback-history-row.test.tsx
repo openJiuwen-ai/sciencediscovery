@@ -54,7 +54,7 @@ describe("the feedback history row", () => {
     assert.ok(html.indexOf("导出流程卡住") < html.indexOf("运行到第三步"), "the title leads the excerpt");
     assert.ok(html.indexOf("运行到第三步") < html.indexOf("FB-AAAA-1111"), "the excerpt leads the receipt");
     assert.match(html, /FB-AAAA-1111/);
-    assert.match(html, /遇到问题 · 已提交/);
+    assert.match(html, /遇到问题 · <span class="feedback-history-status">已提交<\/span>/u);
   });
 
   it("falls back to the receipt when an old record has no title or excerpt", () => {
@@ -69,6 +69,33 @@ describe("the feedback history row", () => {
     assert.match(html, /FB-BBBB-2222/);
     assert.doesNotMatch(html, /undefined/);
     assert.equal(html.split("FB-BBBB-2222").length - 1, 1, "the fallback must not print the receipt twice");
+  });
+
+  it("renders the real status, the result text and a refresh control", () => {
+    const html = renderToStaticMarkup(
+      <FeedbackHistoryRow
+        record={{
+          kind: "bug",
+          receipt: "FB-DDDD-4444",
+          result: "已在最新版本修复。",
+          status: "resolved",
+          submittedAt: "2026-12-02T03:34:53.398Z",
+          title: "导出流程卡住",
+        }}
+        deleteLabel="删除"
+        kindLabel="遇到问题"
+        statusLabel="已完成"
+        refreshLabel="刷新进展"
+        resultLabel="处理结果"
+        onDelete={noop}
+        onRefresh={noop}
+      />,
+    );
+
+    assert.match(html, />已完成</);
+    assert.match(html, /处理结果/);
+    assert.match(html, /已在最新版本修复。/);
+    assert.match(html, /aria-label="刷新进展"/);
   });
 
   it("does not repeat a one-line description as both title and excerpt", () => {

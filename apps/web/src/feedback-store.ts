@@ -28,6 +28,7 @@ export const {
   removeFeedbackRecord,
   saveFeedbackDraft,
   saveFeedbackRecord,
+  updateFeedbackRecord,
 } = store;
 
 export { buildFeedbackRecord };

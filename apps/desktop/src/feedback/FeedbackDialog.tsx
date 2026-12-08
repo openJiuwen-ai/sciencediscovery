@@ -28,6 +28,7 @@ import {
   type FeedbackImage,
   type FeedbackKind,
   type FeedbackMeta,
+  type FeedbackStatus,
 } from "@sciencediscovery/operational-logging/feedback";
 import { errorIssueUrl } from "@sciencediscovery/operational-logging/diagnostics";
 
@@ -50,10 +51,11 @@ import {
   removeFeedbackRecord,
   saveFeedbackDraft,
   saveFeedbackRecord,
+  updateFeedbackRecord,
   type FeedbackRecord,
   type FeedbackStorage,
 } from "./store.js";
-import { submitFeedback, type FeedbackFailure } from "./submit.js";
+import { fetchFeedbackStatus, submitFeedback, type FeedbackFailure } from "./submit.js";
 
 const REPRODUCIBILITY_OPTIONS = ["always", "sometimes", "once"];
 const IMPACT_OPTIONS = ["blocker", "major", "minor"];
@@ -62,6 +64,11 @@ type SubmitState =
   | { state: "idle" }
   | { state: "success"; receipt: string }
   | { state: "failure"; failure: FeedbackFailure };
+
+/** On opening the history tab, rows checked within this window are trusted;
+ *  everything else is refreshed, at most five at a time. */
+const STATUS_REFRESH_MS = 5 * 60 * 1000;
+const STATUS_REFRESH_LIMIT = 5;
 
 function storage(): FeedbackStorage {
   return window.localStorage;
@@ -130,6 +137,8 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
   const [submitting, setSubmitting] = useState(false);
   const [submitState, setSubmitState] = useState<SubmitState>({ state: "idle" });
   const [history, setHistory] = useState<FeedbackRecord[]>([]);
+  const [checking, setChecking] = useState<string[]>([]);
+  const [statusNote, setStatusNote] = useState<Record<string, "failed" | "no-record">>({});
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const [images, setImages] = useState<FeedbackImage[]>([]);
   const [imageError, setImageError] = useState<ImagePrepareError | undefined>(undefined);
@@ -326,7 +335,62 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
 
   function deleteRecord(receipt: string): void {
     setHistory(removeFeedbackRecord(storage(), receipt));
+    setChecking((current) => current.filter((item) => item !== receipt));
+    setStatusNote((current) => {
+      const next = { ...current };
+      delete next[receipt];
+      return next;
+    });
   }
+
+  function statusLabelFor(record: FeedbackRecord): string {
+    const note = statusNote[record.receipt];
+    if (checking.includes(record.receipt)) return fb.history.status.checking;
+    if (note === "failed") return fb.history.status.failed;
+    if (note === "no-record") return fb.history.status.noRecord;
+    return fb.history.status[record.status] ?? fb.history.status.submitted;
+  }
+
+  async function checkStatus(receipt: string): Promise<void> {
+    if (checking.includes(receipt)) return;
+    setChecking((current) => [...current, receipt]);
+    setStatusNote((current) => {
+      const next = { ...current };
+      delete next[receipt];
+      return next;
+    });
+    try {
+      const result = await fetchFeedbackStatus(receipt, readFeedbackInstallId(storage()));
+      if (result.ok) {
+        setHistory(updateFeedbackRecord(storage(), receipt, {
+          status: result.status.status,
+          result: result.status.result,
+          statusCheckedAt: result.status.updatedAt,
+        }));
+      } else {
+        setStatusNote((current) => ({
+          ...current,
+          [receipt]: result.failure === "no_record" ? "no-record" : "failed",
+        }));
+      }
+    } finally {
+      setChecking((current) => current.filter((item) => item !== receipt));
+    }
+  }
+
+  useEffect(() => {
+    if (!open || tab !== "history") return;
+    const records = loadFeedbackHistory(storage());
+    const stale = records.filter((record) => (
+      record.status === "submitted"
+      || !record.statusCheckedAt
+      || Date.now() - Date.parse(record.statusCheckedAt) > STATUS_REFRESH_MS
+    )).slice(0, STATUS_REFRESH_LIMIT);
+    for (const record of stale) void checkStatus(record.receipt);
+    // Only when the tab opens: a status read is a GitHub round trip, not
+    // something to repeat on every history write.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, tab]);
 
   async function addImages(files: FileList | null): Promise<void> {
     if (!files || files.length === 0 || preparingImages) return;
@@ -392,9 +456,13 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
                 key={record.receipt}
                 record={record}
                 kindLabel={KIND_LABELS[record.kind]}
-                statusLabel={fb.history.status.submitted}
+                statusLabel={statusLabelFor(record)}
                 deleteLabel={fb.history.delete}
+                refreshLabel={fb.history.refresh}
+                resultLabel={fb.history.result}
+                checking={checking.includes(record.receipt)}
                 onDelete={deleteRecord}
+                onRefresh={checkStatus}
               />
             ))}
           </div>
