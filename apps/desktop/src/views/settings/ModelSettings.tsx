@@ -366,29 +366,31 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
                     <span className="model-row-name">{profile.model}</span>
                     {/* The row is one line with an ellipsis, so a failure's tail —
                       * the API's own diagnosis — is cut before it can be read. The
-                      * title carries the whole line the row cannot show; a passing
-                      * probe already spells its notice out inside the row. */}
+                      * title carries the whole line the row cannot show. */}
                     {probeResult ? (
-                      <span
-                        className={`model-row-probe ${probeResult.ok ? "is-ok" : "is-fail"}`}
-                        title={probeResult.ok ? TEXT.settings.model.testOkNotice : probeResult.text}
-                      >
-                        {/* The age leads, not trails: a failure sentence is long
-                          * enough to reach the ellipsis, and "when" is the half
-                          * of 「上次测试」 that would be cut first. */}
-                        {relative === "" ? null : (
-                          <em className="model-row-probe-note">{`${relative} · `}</em>
-                        )}
-                        {probeResult.text}
-                        {/* One clause, not two sentences (#1635): the pass keeps a
-                          visible limit on what it proves, because a title is not
-                          reachable by keyboard or touch — the reader who never hovers
-                          is exactly the one the caveat exists for (#824). The full
-                          sentence stays in the title. */}
+                      <>
+                        <span
+                          className={`model-row-probe ${probeResult.ok ? "is-ok" : "is-fail"}`}
+                          title={probeResult.ok ? TEXT.settings.model.testOkNotice : probeResult.text}
+                        >
+                          {/* The age leads, not trails: a failure sentence is long
+                            * enough to reach the ellipsis, and "when" is the half
+                            * of 「上次测试」 that would be cut first. */}
+                          {relative === "" ? null : (
+                            <em className="model-row-probe-note">{`${relative} · `}</em>
+                          )}
+                          {probeResult.text}
+                        </span>
+                        {/* The pass keeps a visible limit on what it proves, on its
+                          * own muted line so the verdict stays one short phrase. A
+                          * title alone is not reachable by keyboard or touch — the
+                          * reader who never hovers is exactly the one the caveat
+                          * exists for (#824, #1535). The full sentence stays in the
+                          * title. */}
                         {probeResult.ok ? (
-                          <em className="model-row-probe-note">{" · "}{TEXT.settings.model.testOkShort}</em>
+                          <span className="model-row-probe-caveat">{TEXT.settings.model.testOkShort}</span>
                         ) : null}
-                      </span>
+                      </>
                     ) : null}
                   </small>
                 </button>

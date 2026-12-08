@@ -1404,9 +1404,10 @@ export const ZH = {
     retest: "重新测试",
     finish: "开始使用",
     testing: "正在测试…",
-    testOk: (latency: number) => `✓ 基础检查通过（${latency} ms）`,
-    // 通过仅证明服务商应答了一次最小请求——不代表完整会话执行路径、思考或工具调用可用（issue #824）。
-    basicCheckNotice: "仅基础检查：不验证完整会话执行路径、思考或工具调用。",
+    testOk: (latency: number) => `✓ 连接成功（${latency} ms）`,
+    // 成功只证明服务商应答了一次最小请求。可见的一行说明它不覆盖什么，完整句
+    // 留在行内 title 里；#1535 取代了 #824 的「基础检查通过」判词。
+    basicCheckNotice: "只验证连通性，不验证思考与工具调用。",
     missingKey: "请先填写 API key。",
     missingModel: "请先选择或填写模型名。",
     /** The line the reader acts on once a connectivity failure is classified: the
@@ -1499,9 +1500,9 @@ export const ZH = {
       defaultFailed: "没能把这个模型设为默认，请重试。",
       test: "测试连接",
       testFailed: (message: string) => `✕ ${message}`,
-      testOk: (latency: number) => `✓ 基础检查通过（${latency} ms）`,
-      testOkNotice: "仅基础检查：不验证完整会话执行路径、思考或工具调用。",
-      testOkShort: "仅基础检查",
+      testOk: (latency: number) => `✓ 连接成功（${latency} ms）`,
+      testOkNotice: "只验证连通性，不验证完整会话执行路径、思考或工具调用。",
+      testOkShort: "只验证连通性，不验证思考与工具调用。",
       timeout: "测试时限（秒）",
       timeoutHint: "一次「测试」最多等这么久，填 1–60 的整数秒。只对这个模型生效；没有单独设置时沿用默认值。",
       timeoutInvalid: "测试时限必须是 1 到 60 之间的整数秒。",
@@ -2551,8 +2552,8 @@ export const ZH = {
           scope: "代理配置在后端机器上生效。",
           swarmNote: "JiuwenSwarm 的搜索与网页读取使用独立的网络配置，不受此处设置影响。",
           test: "测试连接",
-          testOk: "连接成功",
-          testFailed: "连接失败",
+          testOk: "✓ 连接成功",
+          testFailed: "✕ 连接失败",
           systemTest: "系统代理暂不支持连接测试。",
           deleteBody: "正在使用的代理无法删除，请先修改引用它的代理设置。",
           modules: "模块代理",

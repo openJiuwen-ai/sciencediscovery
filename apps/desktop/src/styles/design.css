@@ -5341,6 +5341,18 @@ body.is-resizing {
   color: #c23b3b;
 }
 
+/* The visible limit on what a pass proves, on its own muted line so the
+ * verdict above stays one short phrase (#824, #1535). */
+.model-row-probe-caveat {
+  flex: 1 0 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #9a9a9a;
+  font-size: 11.5px;
+}
+
 .model-row-actions {
   display: flex;
   align-items: center;

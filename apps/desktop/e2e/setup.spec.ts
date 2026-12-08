@@ -74,7 +74,7 @@ test("a workspace with no model opens the gate, and the shell waits for a tested
 
   // 测试并继续 probes the draft and writes nothing: the way in is offered
   // because the provider answered, not because a profile was saved.
-  await expect(page.getByText("✓ 基础检查通过", { exact: false })).toBeVisible();
+  await expect(page.getByText("✓ 连接成功", { exact: false })).toBeVisible();
   await expect(enter).toBeVisible();
   expect(providerOrModelWrites()).toEqual([]);
   expect(draftProbes()).toHaveLength(1);

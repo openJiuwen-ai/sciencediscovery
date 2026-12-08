@@ -1654,7 +1654,7 @@ describe("the model row's failed probe", () => {
   });
   // #1635: a pass used to print its caveat on the row and share the failure's
   // grey, so the line read long and said nothing about which state it was.
-  it("[#1635] a passing probe is one grey-free clause, green, caveat in the title", async () => {
+  it("[#1535] a passing probe is a short verdict with a muted caveat line", async () => {
     const renderer = await pressedTest({ latencyMs: 42, ok: true });
     try {
       const found = renderer.root.findAll(
@@ -1665,18 +1665,22 @@ describe("the model row's failed probe", () => {
       assert.ok(props.className.includes("is-ok"), `a passing probe is not marked as a pass: ${props.className}`);
       assert.ok(!props.className.includes("is-fail"), `a passing probe is marked as a failure: ${props.className}`);
       assert.equal(props.title, TEXT.settings.model.testOkNotice,
-        "the caveat is no longer reachable from the passing row");
-      const visible = found[0]!.children.filter((child) => typeof child === "string").join("");
-      assert.ok(visible.includes(TEXT.settings.model.testOk(42)), `the pass line lost its latency: ${visible}`);
-      const note = found[0]!.findAll(
-        (node) => String((node.props as { className?: string })?.className ?? "").includes("model-row-probe-note"),
+        "the full caveat is no longer reachable from the passing row");
+      const verdict = found[0]!.children.filter((child) => typeof child === "string").join("");
+      assert.ok(verdict.includes(TEXT.settings.model.testOk(42)), `the pass line lost its verdict: ${verdict}`);
+      // #1535: the caveat is a muted line of its own, not a clause appended to
+      // the verdict, so the verdict stays the short answer to the button.
+      const caveat = renderer.root.findAll(
+        (node) => String((node.props as { className?: string })?.className ?? "").includes("model-row-probe-caveat"),
       );
-      assert.equal(note.length, 1, "the pass row lost its visible limit on what the probe proves (#824)");
-      assert.equal((note[0]!.children.filter((child) => typeof child === "string").join("")).trim(),
-        "· " + TEXT.settings.model.testOkShort,
-        "the visible clause is not the short one, so the line is long again");
-      assert.ok(!visible.includes(TEXT.settings.model.testOkNotice),
-        `the full sentence is printed on the row again, which is what made it long: ${visible}`);
+      assert.equal(caveat.length, 1, "the pass row lost its visible limit on what the probe proves (#824)");
+      assert.equal((caveat[0]!.children.filter((child) => typeof child === "string").join("")).trim(),
+        TEXT.settings.model.testOkShort,
+        "the visible caveat is not the short sentence");
+      assert.ok(!verdict.includes(TEXT.settings.model.testOkNotice),
+        `the full sentence is printed on the verdict line again: ${verdict}`);
+      assert.ok(!verdict.includes(TEXT.settings.model.testOkShort),
+        `the caveat is appended to the verdict line again: ${verdict}`);
     } finally {
       await act(async () => renderer.unmount());
     }
