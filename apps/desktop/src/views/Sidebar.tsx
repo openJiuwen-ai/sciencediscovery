@@ -477,7 +477,12 @@ export function Sidebar({
             title={TEXT.sidebar.newProject}
             type="button"
           >
-            +
+            {/* The same glyph as 新建会话 and the Project row's `+`, not a text
+              * glyph: a `+` set in the font paints ~10px of ink beside a 16px
+              * stroked icon, which is what made this one look smaller (#2213). */}
+            <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" viewBox="0 0 24 24" width="16">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
           </button>
         </div>
         {projects.length === 0 ? <div className="side-empty">{TEXT.sidebar.noProjects}</div> : null}
