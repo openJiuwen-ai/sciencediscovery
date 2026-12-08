@@ -122,6 +122,33 @@ mac:
   # ("The timestamp service is not available"). Pure-text sources never
   # need a per-file signature — CodeResources seals them. 0 Mach-O
   # harmed (same story as .pyc).
+  # [P3-5/W39] The frozen onedirs are hash-pinned by frozen-manifest.json
+  # (assemble 5.5c snapshots them AFTER PyInstaller builds, BEFORE
+  # electron-builder signs). A per-file codesign REWRITES every Mach-O
+  # it touches (embedded signature blob: the ad-hoc pass on the local
+  # 17d56a8 build grew the jw exe by 1456 bytes, and every .so under
+  # _internal drifted the same way), so the first-run full-hash verify
+  # (frozen-verify.ts Tier 2) fails on every signed payload — 12527/12527
+  # files verified byte-identical on the STAGED tree, so the manifest and
+  # the verifier are sound; the signature is the only drift. Skipping
+  # per-file signing leaves the files untouched; the .app CodeResources
+  # seal still covers them. Gatekeeper: verified on the ad-hoc build —
+  # the bundle-level signature is what it checks, and unsigned Mach-O
+  # inside a signed bundle is the standard PyInstaller-app shape.
+  # Notarization: UNVERIFIED. Apple asks nested executables to carry a
+  # Developer ID signature, which the .pyc entries never had to — the
+  # first SD_MAC_SIGN=1 run must read the notary log before a signed
+  # release ships. If the notary rejects the ad-hoc nested Mach-O, the
+  # fallback is a signature-aware manifest (snapshot after signing, or
+  # digest Mach-O content excluding the embedded LC_CODE_SIGNATURE blob).
+  # osx-sign walks ABSOLUTE paths under Contents/ — the patterns cannot
+  # be ^-anchored. Without this, first launch on ANY signed build
+  # (ad-hoc or Developer ID) dies at "frozen integrity: FAILED".
+  #
+  # NOTE: this block is ABOVE the signIgnore key on purpose — the regression
+  # guard (test/mac-sign-ignore.test.ts) parses only contiguous "    - "
+  # lines after the key, so a comment inside the list would truncate what it
+  # sees and hide entries from both the count and the per-pattern probes.
   signIgnore:
     - \.pyc$
     - \.py$
@@ -139,6 +166,8 @@ mac:
     - \.sav$
     - /babel/locale-data/
     - /mpl-data/
+    - /frozen/sd-jw/
+    - /frozen/sd-services/
 
 dmg:
   # Standard drag-to-Applications layout: app on the left, /Applications alias

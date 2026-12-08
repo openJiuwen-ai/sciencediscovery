@@ -109,5 +109,5 @@ agent 侧的坑（都写进了脚本与 build-mac.sh 的输出里，但提前知
 | `SD_MAC_SIGN=1 requires SD_MAC_IDENTITY` | 身份串没给 | 从 keychain 或 secret 注入 |
 | `SD_MAC_P12 set but SD_MAC_P12_PASS missing` | p12 口令没给 | 配对供给，缺一即死 |
 | Materialize step `secret is empty or not base64`（CI） | fork 上跑 / secret 没配 / base64 带了换行 | 主仓 dispatch；重出 base64（`base64 < file` 单行） |
-| `The timestamp service is not available` 签名中途死 | Apple TSA 限流（W23a/W23b 形态） | 确认 `signIgnore` 16 条模式在位（`test/mac-sign-ignore.test.ts`）；等 15 分钟重跑 |
+| `The timestamp service is not available` 签名中途死 | Apple TSA 限流（W23a/W23b 形态） | 确认 `signIgnore` 18 条模式在位（`test/mac-sign-ignore.test.ts`）；等 15 分钟重跑 |
 | `spctl rejected` | 签名/公证链某环实际没过 | 看 build 日志里第一个 FAIL 行，别只看 spctl |
