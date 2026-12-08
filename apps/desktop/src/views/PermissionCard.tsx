@@ -56,10 +56,6 @@ export function PermissionCard({
   // the run that asked is gone, and the server refuses a late decision. The card
   // stays as the record that the question was asked (#1765).
   const expired = request.state === "expired";
-  // Every action offers all three answers: 「允许同类操作」 is honored for a
-  // direct host command too, where the grant now covers the command's class
-  // rather than one exact string (#2136).
-  const decisions = DECISIONS;
   return (
     <article className={expired ? "permission-card permission-card-expired" : "permission-card"}>
       <div className="permission-body">
@@ -112,7 +108,7 @@ export function PermissionCard({
         </details>
       </div>
       <div className="permission-actions">
-        {decisions.map((entry) => (
+        {DECISIONS.map((entry) => (
           <button
             className={`${entry.tone}-button`}
             disabled={expired || busy || !interactive}

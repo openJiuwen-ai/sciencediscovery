@@ -68,7 +68,8 @@ timeoutSeconds（1–86400）和 fallback 可在同频道对话中向专家提�
 退出清理。模型传输可访问 API，原生 shell、搜索、MCP 和子代理禁用或拒绝；
 平台工具使用独立 Runner 和原有离线/白名单策略，权限在同频道请求。
 模型进程沙箱当前要求 Linux API 主机本地 Bubblewrap。execution=direct 需要
-独立 direct_code 同意，不继承沙箱 Always Allow。部署端可配置
+direct_code 同意；完全访问（Always Allow）也会结算该请求，“允许同类操作”按命令
+类别保留本会话授权。部署端可配置
 SCIENCE_AGENT_CODEX_BASE_URL，专家元数据不接受此字段。
 
 显式 handoff API 为 `declare_artifact(path=…)` / `declare_artifact(paths=…)`。

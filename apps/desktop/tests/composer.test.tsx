@@ -355,10 +355,10 @@ test("opening the mode switch mid-run says when the change lands", () => {
   );
   // The note promises exactly what the server does: the switch stops the
   // session's kernels and shell sessions, and only a request the new policy
-  // covers is settled (a direct-on-machine request still asks separately).
+  // covers is settled.
   assert.match(
     markup,
-    /class="session-flyout-note">本轮仍在运行：切换影响后续工具调用，并会停掉本会话的科研内核与 Shell 会话（其中的内存状态会丢失；正在执行的工具会先跑完，切换随后生效）；仅结算新策略覆盖的批准，本机直接执行仍需单独确认；只放行当前请求请用「仅允许一次」。/u,
+    /class="session-flyout-note">本轮仍在运行：切换影响后续工具调用，并会停掉本会话的科研内核与 Shell 会话（其中的内存状态会丢失；正在执行的工具会先跑完，切换随后生效）；仅结算新策略覆盖的批准；只放行当前请求请用「仅允许一次」。/u,
   );
 });
 

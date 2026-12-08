@@ -60,7 +60,8 @@ test("direct recovery tools describe reachable remote scope and forward consent 
   const consent = tools.find(tool => tool.name === "request_direct_execution")!;
   assert.match(consent.description, /configured, reachable local or remote Runner/);
   assert.match(consent.description, /operation_id pins the Runner/);
-  assert.match(consent.description, /Sandbox Always Allow does not apply/);
+  assert.match(consent.description, /Always Allow authorizes a host command like any other action/);
+  assert.match(consent.description, /covers later runs and child Agents of the same Session until revoked/);
   assert.match(consent.description, /PATH=\/usr\/bin:\/bin/);
   assert.match(consent.description, /SSH is not provided/);
   const result = await consent.execute("consent-call", { operation_id: "blocked", command: approved.command, cwd: approved.cwd }, controller.signal);

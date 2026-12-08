@@ -450,7 +450,7 @@ export function createWorkspaceExecutionBindings(
           run: options.executionId, agent: options.agentId, session: options.sessionId, command: input.command })).digest("hex");
         const authorization = await options.permission.requirePrivilege({ action: "direct_code", executionId: options.executionId,
           toolCallId, resource, signal,
-          summary: `DIRECT HOST EXECUTION: Runner ${scope.runnerId}, ${scope.target}, account ${scope.account}, workspace ${scope.workspaceRoot}, cwd ${scope.cwd}. No sandbox filesystem, process or network isolation; host credentials may be accessible. Host effects cannot all be tracked or rolled back. Matching consent covers only this exact command and scope during this Agent run, with no fixed TTL. Approval does not execute. Command:\n${input.command}`,
+          summary: `DIRECT HOST EXECUTION: Runner ${scope.runnerId}, ${scope.target}, account ${scope.account}, workspace ${scope.workspaceRoot}, cwd ${scope.cwd}. No sandbox filesystem, process or network isolation; host credentials may be accessible. Host effects cannot all be tracked or rolled back. Allow similar covers this kind of command — the program plus its subcommand for a tool that has one, otherwise this exact line — for the rest of this Session until it is revoked; a chained or wrapped line is covered only as itself. There is no fixed TTL. Approval does not execute. Command:\n${input.command}`,
           description: {
             account: scope.account, command: input.command, cwd: scope.cwd, kind: "direct-host",
             runnerId: scope.runnerId, target: scope.target, workspaceRoot: scope.workspaceRoot, ...permissionScope(),

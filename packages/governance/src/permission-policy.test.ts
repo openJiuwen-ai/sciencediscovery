@@ -6,6 +6,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 import {
   cleanLabel,
   createPermissionEpoch,
+  directCommandClass,
   parsePermissionAuthorization,
   permissionMatcherResource,
 } from "./permission-policy.js";
@@ -68,4 +69,34 @@ test("a stored authorization keeps a valid description and tolerates legacy or m
 test("cleanLabel supplies a fallback and bounds oversized reasons", () => {
   assert.equal(cleanLabel(" \t\n ", "Session created"), "Session created");
   assert.equal(cleanLabel("x".repeat(200), "fallback").length, 120);
+});
+
+test("a host command's class keeps the operands that decide the target (#2136)", () => {
+  // Subcommand tools share a class across their operands.
+  assert.equal(directCommandClass("gh issue edit 2136"), "direct-class:gh issue");
+  assert.equal(directCommandClass("gh issue close 99"), "direct-class:gh issue");
+  assert.notEqual(directCommandClass("gh issue view 1"), directCommandClass("gh pr view 1"));
+  // Everything else is its own class: a later operand may be the target, and a
+  // flag changes what the same verb does.
+  assert.equal(directCommandClass("rm -rf build"), "direct-class:rm -rf build");
+  assert.notEqual(directCommandClass("rm -rf build /etc"), directCommandClass("rm -rf build"));
+  assert.notEqual(directCommandClass("chmod 777 /etc/shadow"), directCommandClass("chmod 777 notes.txt"));
+  assert.notEqual(directCommandClass("dd if=/dev/zero of=/dev/sda"), directCommandClass("dd if=/dev/zero of=/dev/sdb"));
+  assert.notEqual(directCommandClass("git push --force origin main"), directCommandClass("git push origin main"));
+  // Whitespace is not identity: the same line in a later run is the same class.
+  assert.equal(directCommandClass("  rm   -rf  build "), directCommandClass("rm -rf build"));
+});
+
+test("a host command's class only generalizes a line it can read as one command (#2136)", () => {
+  const chained = directCommandClass("gh issue edit 1; rm -rf /");
+  assert.notEqual(chained, directCommandClass("gh issue edit 1"),
+    "an appended command must not inherit the approved class");
+  assert.equal(chained, directCommandClass("  gh issue edit 1; rm -rf / "), "trimming does not make it match another line");
+  for (const line of ["sudo -u root rm -rf /", "env A=1 rm -rf /", "sh -c 'rm -rf /'", "rm -rf build > /dev/null"]) {
+    assert.equal(directCommandClass(line), `direct-class:${line}`, `${line} is matched only as itself`);
+  }
+  // A flagged line has no shape to generalize, and a path stays part of the class.
+  assert.equal(directCommandClass("ls -la"), "direct-class:ls -la");
+  assert.notEqual(directCommandClass("/usr/bin/rm build"), directCommandClass("/tmp/rm build"));
+  assert.equal(directCommandClass("  gh   issue   edit 1  "), "direct-class:gh issue");
 });

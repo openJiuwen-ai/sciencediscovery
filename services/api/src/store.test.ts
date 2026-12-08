@@ -6414,6 +6414,15 @@ test("Always Allow covers host commands, and a matching grant covers the command
   assert.equal((await ask("gh issue close 99", "direct:close")).allowed, true);
   const other = await ask("rm -rf build", "direct:rm");
   assert.equal(other.allowed, false);
+  if (other.allowed) throw new Error("Expected consent");
+
+  // The class keeps the operands that decide the target, and an appended
+  // command never inherits it: both of these still ask.
+  const wider = await ask("rm -rf build /etc", "direct:rm-wider");
+  assert.equal(wider.allowed, false);
+  const chained = await ask("gh issue edit 1; rm -rf /", "direct:chained");
+  assert.equal(chained.allowed, false);
+  if (wider.allowed || chained.allowed) throw new Error("Expected consent");
 
   // Revoking the grant puts the class back behind a card.
   await store.revokePermissionGrant(decision.grant!.id);
@@ -6428,7 +6437,7 @@ test("Always Allow covers host commands, and a matching grant covers the command
   if (other.allowed) throw new Error("Expected consent");
   assert.deepEqual(
     settled.resolvedPendingRequests.map((request) => request.id).sort(),
-    [other.request.id, revoked.request.id].sort(),
+    [other.request.id, revoked.request.id, wider.request.id, chained.request.id].sort(),
   );
   const always = await ask("curl https://example.org", "direct:curl");
   assert.equal(always.allowed, true);

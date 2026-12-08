@@ -55,25 +55,69 @@ export function cleanLabel(value: string, fallback: string): string {
 }
 
 /**
+ * Programs whose second token is a documented subcommand. For those the
+ * subcommand names the operation, so it is the part the class keeps and the
+ * operands that follow it may vary. The list is short on purpose: add a program
+ * only after checking that its second token really is a verb and that its later
+ * operands are identifiers rather than the target the user approved. `git` is
+ * deliberately absent — `git config --global …` and `git push --force …` change
+ * what the same verb can do, so it keeps every operand like any other program.
+ */
+const SUBCOMMAND_PROGRAMS = new Set(["gh", "jj", "svn"]);
+
+/**
+ * A wrapper decides what actually runs. Without resolving it, a class built from
+ * the wrapper's own tokens would cover everything it is given.
+ */
+const WRAPPER_PROGRAMS = new Set([
+  "command", "doas", "env", "exec", "nice", "nohup", "pkexec", "su", "sudo",
+  "timeout", "watch", "xargs",
+]);
+
+/**
+ * Chaining, redirection, substitution or quoting turns one line into more than
+ * the program it starts with, so only the line itself may match it.
+ */
+const COMPOUND_LINE = /[;&|<>`$()'"\n]/;
+
+/**
  * The class a host command belongs to, for an "allow similar" consent.
  *
  * A direct-host consent used to be keyed on the exact command string, so the
- * answer could only ever re-match itself and the button promised something it
- * could not do (#2136). The class is the program plus the first token that is
- * not a flag — its subcommand or, for a command without one, its first operand:
- * `gh issue edit 1` and `gh issue close 2` share `gh issue`; `rm -rf build`
- * keys on `rm build`; `curl https://a` and `curl https://b` stay in one class.
- * Flags, later operands and their values are left out on purpose, so what a
- * grant covers is one shape of command, not one exact line.
+ * answer could not even re-match itself in a later run and the button promised
+ * something it could not do (#2136). One shape is worth generalizing: a tool
+ * whose second token is a documented subcommand, where the subcommand names the
+ * operation — `gh issue edit 1` and `gh issue close 2` share `gh issue`.
  *
- * The value goes into the same grant table as every other matcher, so it keeps
- * the same scope, the same revocation and the same "clear everything" path.
+ * Every other line is its own class. For a single-purpose command an operand
+ * decides the target (`rm -rf build` must not cover `rm -rf build /etc`, nor
+ * `chmod 777 notes.txt` cover `chmod 777 /etc/shadow`), and a flag changes what
+ * the same verb does (`git push --force` must not ride on `git push`). Lines
+ * that chain, redirect, substitute or quote are one line of several commands,
+ * and wrapped lines (`sudo …`, `env …`, `sh -c …`) hide the program that runs,
+ * so those are kept whole as well.
+ *
+ * A class therefore covers exactly what its name says: the operation, or the
+ * line. It still reaches later runs and child Agents of the same Session, which
+ * is what makes the answer worth more than 「仅允许一次」; it is revoked through
+ * the same grant table as every other matcher, so it keeps the same scope,
+ * revocation and "clear everything" path.
  */
 export function directCommandClass(command: string): string {
-  const tokens = command.trim().split(/\s+/).filter(Boolean);
-  const program = (tokens[0] ?? "").split("/").pop() ?? "";
-  const operand = tokens.slice(1).find((token) => !token.startsWith("-")) ?? "";
-  return `direct-class:${program}${operand ? ` ${operand}` : ""}`;
+  const line = command.trim().replace(/\s+/g, " ");
+  const exact = `direct-class:${line}`;
+  const tokens = line ? line.split(" ") : [];
+  const program = tokens[0] ?? "";
+  const name = program.split(/[\\/]/).pop() ?? "";
+  if (!program || program.includes("=")) return exact;
+  if (COMPOUND_LINE.test(line) || WRAPPER_PROGRAMS.has(name)) return exact;
+  // A flag is part of what the command does, so it pins the line to itself.
+  if (tokens.some((token) => token.startsWith("-"))) return exact;
+  const subcommand = tokens[1];
+  if (SUBCOMMAND_PROGRAMS.has(name) && subcommand !== undefined) {
+    return `direct-class:${program} ${subcommand}`;
+  }
+  return exact;
 }
 
 export function permissionMatcherResource(action: PermissionAction, resource: string): string {
