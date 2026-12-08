@@ -105,7 +105,7 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
   const workspaceId = store.workspaceIdentity(sessionId, `subagent:${subagentId}`).id;
   const versions = new VersionStore(store.dataDir);
   if (await isExternalWorkspaceRoot(store.dataDir, workspaceRoot)) {
-    throw new Error("Subagent handoff is not available for a Project whose workspace is a local folder: the folder is not versioned, so input files cannot be captured. Use a managed Project or pass the files explicitly.");
+    throw new Error("Subagent handoff is not available for a Project whose workspace is a local folder: the folder is not versioned, so input files cannot be captured. Use a managed Project.");
   }
   const sourceSnapshot = await committedWorkspaceSnapshot(versions, workspaceRoot);
   const sourceFiles = await workspaceSnapshotFiles(versions, sourceSnapshot);
