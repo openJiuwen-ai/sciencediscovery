@@ -1366,6 +1366,10 @@ async function executeAgentRun(
   let mainExecution: ReturnType<typeof runMainRequestExecution> | undefined;
   const externalWaitByExecution = new Map<string, () => () => void>();
   const approvalsByJiuwenSwarm = Boolean(jiuwenSwarmConfigFromEnv());
+  // Hyperbot also needs the same bridge: native write tools (propose_bot_memory)
+  // pause in waiting_user and SD must show a permission card, then resolve the
+  // Hyperbot action with a human owner token.
+  const bridgeExternalApprovals = approvalsByJiuwenSwarm || process.env.SCIENCE_AGENT_EXECUTOR?.trim() === "hyperbot";
   // A call JiuwenSwarm's permission engine stopped, put to the user as one of ours.
   const requestApproval: NonNullable<WorkspaceAgentOptions["requestApproval"]> = async ({ description, resource, summary, toolCallId }, signal) => {
     // With the run as its execution: an approval given before the run (a preflight) must not answer this question.
@@ -1562,7 +1566,7 @@ async function executeAgentRun(
     enabledConnectorIds: settingsSnapshot.enabledConnectorIds,
     // A disclosure an earlier run of this Session already paid for stays paid.
     toolDisclosure: disclosureLedger(sessionId),
-    ...(approvalsByJiuwenSwarm ? { requestApproval } : {}),
+    ...(bridgeExternalApprovals ? { requestApproval } : {}),
     memoryGraphEnabled: memoryGraphSink.enabled,
     seedModelContext: Boolean(session.researchSnapshot && promptHistory.length),
     ...createArtifactBindings(store.workspacePath(sessionId), runId),
@@ -2114,7 +2118,7 @@ async function executeAgentRun(
             // rotation as the run that started them.
             resolveModelToken: () => store.getModelApiToken(selectedModel.id),
             enabledConnectorIds: subagentConnectorIds,
-            ...(approvalsByJiuwenSwarm ? { requestApproval } : {}),
+            ...(bridgeExternalApprovals ? { requestApproval } : {}),
             ...(scientificEnvironments ? { environments: scientificEnvironments } : {}),
             ...createArtifactBindings(subagentWorkspaceRoot, childExecution.identity.executionId, handoff.privateWorkspacePath, subagent.id,
               memoryGraphSink.enabled && specialist?.enabledSkillIds?.includes("report-writer") === true),

@@ -33,6 +33,7 @@ export const HYPERBOT_CONNECTION_ENV = {
   modelRoute: "SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE",
   model: "SCIENCE_AGENT_HYPERBOT_MODEL",
   gatewayToken: "SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN",
+  ownerToken: "SCIENCE_AGENT_HYPERBOT_OWNER_TOKEN",
   botId: "SCIENCE_AGENT_HYPERBOT_BOT_ID",
 };
 
@@ -44,7 +45,7 @@ export const HYPERBOT_CONNECTION_ENV_NAMES = [
   "SCIENCE_AGENT_HYPERBOT_UNLIMITED_MODEL_TURNS",
 ];
 
-const STRING_FIELDS = ["url", "token", "modelRoute", "model", "gatewayToken", "botId"];
+const STRING_FIELDS = ["url", "token", "modelRoute", "model", "gatewayToken", "ownerToken", "botId"];
 const CONNECTION_FILE_DIRECTORY = "hyperbot";
 const CONNECTION_FILE_NAME = "connection.json";
 

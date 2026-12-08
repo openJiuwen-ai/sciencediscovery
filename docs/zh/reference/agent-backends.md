@@ -28,7 +28,7 @@ adapter 把运行请求转给 JiuwenSwarm，其余 HTTP 路由代理到 API。Pr
 
 #### Hyperbot 原生记忆 / Skills 与产品工具
 
-- **记忆。** Hyperbot 后端以 Bot memory（`propose_bot_memory` / `revise_bot_memory` / `search_bot_memory`，以及自动抽取与召回）为准。propose/revise 仍需 Hyperbot owner 审批；ScienceDiscovery 尚未接好该审批 UI，无头/CI 更适合用 `remember:`、capture 或预置笔记验证记忆。
+- **记忆。** Hyperbot 后端以 Bot memory（`propose_bot_memory` / `revise_bot_memory` / `search_bot_memory`，以及自动抽取与召回）为准。propose/revise 仍需 Hyperbot owner 审批。打包版 ScienceDiscovery 会签发 human owner 凭证（`SCIENCE_AGENT_HYPERBOT_OWNER_TOKEN`）并以权限卡展示审批；无该凭证的无头/CI 更适合用 `remember:`、capture 或预置笔记验证记忆。
 - **Skills。** profile 通过 `nativeSkillsPlugin` 把捆绑 Skills 贡献为 Hyperbot `skillSources`；平台 `skillCatalogPlugin` 再按需暴露 `read_skill`（目录较大时还有 `search_skills`）。超大 Skill 会拆成 `references/part-NN.md`。Hyperbot 主机目录会**去掉**产品侧 `read_skill` / `read_skill_resource`，避免与原生工具重名导致运行期 Duplicate scoped tool。非 Hyperbot 执行器仍使用产品 Skill 工具。
 - **Specialists。** 上游 Hyperbot `#95` 私有 specialist（`spawn_agent` / `fork_agent` / `list_agents` / `wait_agent` / `send_message` / `interrupt_agent`）需要开启 `subagents`。产品 profile 使用 `personal`（不用会关掉 specialist 的 `minimal`），并继续关闭 schedules/webhooks/desktop/app-connections 与 handoff/steering。ScienceDiscovery 的研究委派仍走产品 `task`；Hyperbot 私有 run 内可使用原生 specialist。
 

@@ -38,11 +38,16 @@ const transientStatuses = new Set([408, 429, 502, 503, 504]);
 const requestTimeoutMs = 10_000;
 const reconnectWindowMs = 25_000;
 const reference = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+/** Hyperbot write/user-input tools SD can surface through its permission cards. */
+const bridgedApprovalTools = new Set(["propose_bot_memory", "revise_bot_memory"]);
+const bridgedClarificationTools = new Set(["ask_user"]);
 const sha256 = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 export type HyperbotAgentConfig = {
   url: URL;
   token: string;
+  /** Human principal token for GET/POST /v1/actions (memory / ask_user approvals). */
+  ownerToken?: string;
   modelRoute: string;
   botId?: string;
   unlimitedModelTurns?: boolean;
@@ -53,6 +58,7 @@ export function hyperbotConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Hyp
   if (env.SCIENCE_AGENT_EXECUTOR?.trim() !== "hyperbot") return undefined;
   const configuredUrl = env.SCIENCE_AGENT_HYPERBOT_URL?.trim();
   const token = env.SCIENCE_AGENT_HYPERBOT_TOKEN?.trim();
+  const ownerToken = env.SCIENCE_AGENT_HYPERBOT_OWNER_TOKEN?.trim();
   const modelRoute = env.SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE?.trim();
   const botId = env.SCIENCE_AGENT_HYPERBOT_BOT_ID?.trim();
   const model = env.SCIENCE_AGENT_HYPERBOT_MODEL?.trim();
@@ -73,7 +79,8 @@ export function hyperbotConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Hyp
     throw new Error("SCIENCE_AGENT_HYPERBOT_URL must be an HTTPS or loopback HTTP URL without credentials");
   }
   if (!reference.test(modelRoute) || !/^[\x21-\x7e]{24,}$/.test(token)
-    || (gatewayToken && (!/^[\x21-\x7e]{24,}$/.test(gatewayToken) || gatewayToken === token))) {
+    || (gatewayToken && (!/^[\x21-\x7e]{24,}$/.test(gatewayToken) || gatewayToken === token))
+    || (ownerToken && (!/^[\x21-\x7e]{24,}$/.test(ownerToken) || ownerToken === token || ownerToken === gatewayToken))) {
     throw new Error("Invalid Hyperbot model route or application token");
   }
   url.pathname = url.pathname.replace(/\/*$/, "/");
@@ -81,7 +88,7 @@ export function hyperbotConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Hyp
     throw new Error("Invalid Hyperbot tool catalog reference");
   }
   if (botId && !reference.test(botId)) throw new Error("Invalid Hyperbot bot ID");
-  const shared = { url, token, modelRoute, ...(botId && { botId }), ...(unlimitedModelTurns === "1" && { unlimitedModelTurns: true }), ...(toolCatalogId && { toolCatalog: { id: toolCatalogId, version: catalogVersion } }) };
+  const shared = { url, token, modelRoute, ...(ownerToken && { ownerToken }), ...(botId && { botId }), ...(unlimitedModelTurns === "1" && { unlimitedModelTurns: true }), ...(toolCatalogId && { toolCatalog: { id: toolCatalogId, version: catalogVersion } }) };
   return gatewayToken ? { ...shared, mode: "gateway", gatewayToken } : { ...shared, mode: "fixed", model: model! };
 }
 
@@ -215,6 +222,33 @@ async function* readEvents(response: Response): AsyncGenerator<JsonObject> {
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
+}
+
+function unsupportedPauseMessage(state: string): string {
+  if (state === "waiting_computer") {
+    return "Hyperbot paused for desktop computer use (waiting_computer), which ScienceDiscovery disables. Enable desktop-cua in Hyperbot or continue without computer tools.";
+  }
+  if (state === "waiting_child") {
+    return "Hyperbot paused for a child bot handoff (waiting_child), which ScienceDiscovery disables. Disable bot-handoff waits or continue without handoff tools.";
+  }
+  return `Hyperbot paused in ${state}, which ScienceDiscovery cannot bridge`;
+}
+
+type HyperbotAction = {
+  id: string;
+  kind: string;
+  toolName: string;
+  status: string;
+  parameters: JsonObject;
+};
+
+function decodeAction(value: unknown): HyperbotAction {
+  const row = object(value);
+  if (typeof row.id !== "string" || !reference.test(row.id)
+    || typeof row.kind !== "string" || typeof row.toolName !== "string" || typeof row.status !== "string") {
+    throw new Error("Invalid Hyperbot action");
+  }
+  return { id: row.id, kind: row.kind, toolName: row.toolName, status: row.status, parameters: object(row.parameters ?? {}) };
 }
 
 function decodeExecution(value: unknown, externalId: string): { id: string; state: string; attempt: number; output: string | null; error?: string } {
@@ -542,8 +576,12 @@ class HyperbotAgent implements NativeAgentHandle {
         }
         if (settled.id !== submitted.id || settled.attempt !== submitted.attempt) throw new Error("Hyperbot returned a different execution attempt");
         if (sawTerminal && terminalStates.has(settled.state)) { terminal = true; break; }
-        if (["waiting_user", "waiting_child", "waiting_computer"].includes(settled.state)) {
-          throw new Error("Hyperbot paused for a capability ScienceDiscovery cannot handle");
+        if (settled.state === "waiting_user") {
+          await this.bridgeWaitingUser(settled.id, signal);
+          continue;
+        }
+        if (settled.state === "waiting_child" || settled.state === "waiting_computer") {
+          throw new Error(unsupportedPauseMessage(settled.state));
         }
         await delay(120, undefined, { signal });
       }
@@ -652,9 +690,66 @@ class HyperbotAgent implements NativeAgentHandle {
     }
   }
 
-  private async request(path: string, init: RequestInit, stream = false): Promise<Response> {
+  /** Bridge Hyperbot waiting_user approvals (memory / ask_user) through SD permission cards. */
+  private async bridgeWaitingUser(runId: string, signal: AbortSignal): Promise<void> {
+    const ownerToken = this.config.ownerToken;
+    if (!ownerToken) {
+      throw new Error("Hyperbot is waiting for owner approval, but SCIENCE_AGENT_HYPERBOT_OWNER_TOKEN is not configured");
+    }
+    const ask = this.options.requestApproval;
+    if (!ask) {
+      throw new Error("Hyperbot is waiting for owner approval, but ScienceDiscovery has no approval bridge for this run");
+    }
+    const response = await this.request(`v1/actions?runId=${encodeURIComponent(runId)}`, { signal }, false, ownerToken);
+    const listed = await response.json();
+    if (!Array.isArray(listed)) throw new Error("Invalid Hyperbot action list");
+    const pending = listed.map(decodeAction).filter((action) => action.status === "pending");
+    if (!pending.length) {
+      // The projection can lag the action inbox by a tick; wait briefly then retry the outer loop.
+      await delay(120, undefined, { signal });
+      return;
+    }
+    const endWait = this.deadlines.beginWait();
+    try {
+      for (const action of pending) {
+        signal.throwIfAborted();
+        if (action.kind === "approval" && bridgedApprovalTools.has(action.toolName)) {
+          const text = typeof action.parameters.text === "string" ? action.parameters.text : undefined;
+          const summary = action.toolName === "revise_bot_memory"
+            ? "Approve revising Hyperbot Bot memory"
+            : "Approve saving Hyperbot Bot memory";
+          const decision = await ask({
+            description: { kind: "tool-call", toolName: action.toolName, ...(text ? { detail: text } : {}) },
+            resource: `hyperbot:${action.toolName}`,
+            summary,
+            toolCallId: action.id,
+          }, signal);
+          const resolution = decision === "deny" ? "deny" : "approve";
+          const resolved = await this.request(`v1/actions/${encodeURIComponent(action.id)}/resolve`, {
+            method: "POST", signal, body: JSON.stringify({ decision: resolution }),
+          }, false, ownerToken);
+          await resolved.body?.cancel();
+          continue;
+        }
+        if (action.kind === "clarification" && bridgedClarificationTools.has(action.toolName)) {
+          const question = typeof action.parameters.question === "string" ? action.parameters.question : "Hyperbot asked a question";
+          throw new Error(
+            `Hyperbot asked the user a question via ask_user ("${question.slice(0, 200)}"). `
+            + "ScienceDiscovery cannot collect a free-text answer on this card yet — reply in chat instead, or disable ask_user on the Bot.",
+          );
+        }
+        throw new Error(
+          `Hyperbot paused for ${action.toolName} (${action.kind}), which ScienceDiscovery cannot bridge`,
+        );
+      }
+    } finally {
+      endWait();
+    }
+  }
+
+  private async request(path: string, init: RequestInit, stream = false, bearer = this.config.token): Promise<Response> {
     const headers = new Headers(init.headers);
-    headers.set("authorization", `Bearer ${this.config.token}`);
+    headers.set("authorization", `Bearer ${bearer}`);
     if (init.body) headers.set("content-type", "application/json");
     const timeout = new AbortController();
     const timer = stream ? setTimeout(() => timeout.abort(new DOMException("Hyperbot connection timed out", "TimeoutError")), requestTimeoutMs) : undefined;

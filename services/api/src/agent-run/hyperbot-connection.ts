@@ -41,6 +41,8 @@ export type HyperbotConnectionSource = "env" | "file" | "preset";
 export interface HyperbotConnectionValues {
   botId?: string;
   gatewayToken?: string;
+  /** Human principal credential used to resolve Hyperbot action approvals. */
+  ownerToken?: string;
   model?: string;
   modelRoute?: string;
   token?: string;
@@ -53,6 +55,7 @@ export interface HyperbotConnectionValues {
 export interface HyperbotConnectionPatch {
   botId?: string | null;
   gatewayToken?: string | null;
+  ownerToken?: string | null;
   model?: string | null;
   modelRoute?: string | null;
   token?: string | null;
@@ -68,6 +71,7 @@ export interface HyperbotConnectionStatus {
   source: HyperbotConnectionSource | null;
   hasToken: boolean;
   hasGatewayToken: boolean;
+  hasOwnerToken: boolean;
   url?: string;
   modelRoute?: string;
   model?: string;
@@ -97,6 +101,7 @@ const ENV_BY_FIELD = {
   modelRoute: "SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE",
   model: "SCIENCE_AGENT_HYPERBOT_MODEL",
   gatewayToken: "SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN",
+  ownerToken: "SCIENCE_AGENT_HYPERBOT_OWNER_TOKEN",
   botId: "SCIENCE_AGENT_HYPERBOT_BOT_ID",
 } as const;
 
@@ -136,7 +141,7 @@ export function parseHyperbotConnectionFile(path: string, text: string): Hyperbo
   }
   const record = parsed as Record<string, unknown>;
   const values: HyperbotConnectionValues = {};
-  for (const field of ["url", "token", "modelRoute", "model", "gatewayToken", "botId"] as const) {
+  for (const field of ["url", "token", "modelRoute", "model", "gatewayToken", "ownerToken", "botId"] as const) {
     const value = record[field];
     if (value === undefined || value === null || value === "") continue;
     if (typeof value !== "string") throw malformed(path, `"${field}" must be a string`);
@@ -299,6 +304,7 @@ export function hyperbotConnectionStatus(
     source: resolved.source,
     hasToken: Boolean(token),
     hasGatewayToken: Boolean(gatewayToken),
+    hasOwnerToken: Boolean(env.SCIENCE_AGENT_HYPERBOT_OWNER_TOKEN?.trim()),
     ...(url ? { url } : {}),
     ...(modelRoute ? { modelRoute } : {}),
     ...(model ? { model } : {}),
@@ -362,7 +368,7 @@ export async function writeHyperbotConnection(options: {
   let existing: HyperbotConnectionValues = {};
   try { existing = readHyperbotConnectionFile(path) ?? {}; } catch { /* replace a malformed file with the validated patch */ }
   const values: HyperbotConnectionValues = { ...existing };
-  const stringFields = ["url", "token", "modelRoute", "model", "gatewayToken", "botId"] as const;
+  const stringFields = ["url", "token", "modelRoute", "model", "gatewayToken", "ownerToken", "botId"] as const;
   for (const field of stringFields) {
     if (!(field in options.patch)) continue;
     const value = options.patch[field];

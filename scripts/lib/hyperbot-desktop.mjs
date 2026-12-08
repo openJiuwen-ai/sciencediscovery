@@ -15,9 +15,13 @@ export async function startBundledHyperbot({ home, repositoryRoot, directory, py
   const node = join(home, "bin", process.platform === "win32" ? "node.exe" : "node");
   const provision = fileURLToPath(new URL("./hyperbot-identity.mjs", import.meta.url));
   const { stdout } = await exec(node, [provision, home, directory], { timeout: 15_000, windowsHide: true });
-  const { botId, token, gatewayToken, bindingFile, database } = JSON.parse(stdout);
+  const { botId, token, gatewayToken, ownerToken, bindingFile, database } = JSON.parse(stdout);
+  if (typeof ownerToken !== "string" || !ownerToken) {
+    throw new Error("Bundled Hyperbot binding is missing the owner credential");
+  }
   const bridge = {
     SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN: gatewayToken,
+    SCIENCE_AGENT_HYPERBOT_OWNER_TOKEN: ownerToken,
     SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE: "science-gateway",
     SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG: "science-tools",
     SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION: "1",

@@ -1022,3 +1022,153 @@ test("Hyperbot omits a model-turn budget unless the caller sets one", () => {
   assert.equal(unlimited({ ...baseOptions, maxModelTurns: 40 }).enforcedMaxModelTurns, undefined,
     "SCIENCE_AGENT_HYPERBOT_UNLIMITED_MODEL_TURNS still clears any budget");
 });
+
+test("bridges propose_bot_memory waiting_user through the owner token and resumes", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-mem-approval-"));
+  const ownerToken = "science-hyperbot-owner-fixture-token";
+  const approvals: Array<{ resource: string; summary: string; toolCallId?: string; description?: unknown }> = [];
+  const resolves: string[] = [];
+  let state = "queued";
+  let actionStatus = "pending";
+  let submitted: Record<string, unknown> | undefined;
+  const runView = () => ({ externalId: submitted?.externalId, run: {
+    id: "host-run", state, attempt: 0,
+    output: state === "succeeded" ? "Preference saved." : null,
+  } });
+  const server = createServer(async (request, response) => {
+    const auth = request.headers.authorization;
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    if (url.pathname === "/v1/host-executions") {
+      if (auth !== `Bearer ${token}`) { response.writeHead(401).end(); return; }
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      submitted = JSON.parse(Buffer.concat(chunks).toString());
+      state = "waiting_user";
+      response.writeHead(202, { "content-type": "application/json" }).end(JSON.stringify(runView()));
+      return;
+    }
+    if (url.pathname.endsWith("/events")) {
+      if (auth !== `Bearer ${token}`) { response.writeHead(401).end(); return; }
+      response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+      if (state === "succeeded") {
+        const event = (id: number, entry: Record<string, unknown>) =>
+          `id: ${id}\ndata: ${JSON.stringify({ id, runId: "host-run", attempt: 0, ...entry })}\n\n`;
+        response.end(event(1, { type: "model.call_started", callId: "model-1", purpose: "agent", modelId: "fixture" })
+          + event(2, { type: "run.state_changed", state: "succeeded" }));
+      } else {
+        // Parked in waiting_user with no claimable host-tool wait.
+        response.end();
+      }
+      return;
+    }
+    if (url.pathname === "/v1/actions") {
+      if (auth !== `Bearer ${ownerToken}`) { response.writeHead(403).end(JSON.stringify({ error: "human_action_required" })); return; }
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(actionStatus === "pending" ? [{
+        id: "action-memory-1",
+        runId: "host-run",
+        botId: "bot-1",
+        toolName: "propose_bot_memory",
+        kind: "approval",
+        status: "pending",
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        parameters: { text: "Prefer Japanese replies." },
+        resolution: null,
+      }] : []));
+      return;
+    }
+    if (url.pathname === "/v1/actions/action-memory-1/resolve") {
+      if (auth !== `Bearer ${ownerToken}`) { response.writeHead(403).end(JSON.stringify({ error: "human_action_required" })); return; }
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      resolves.push(body.decision);
+      actionStatus = body.decision === "approve" ? "approved" : "denied";
+      state = "succeeded";
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+        id: "action-memory-1", kind: "approval", toolName: "propose_bot_memory", status: actionStatus,
+        parameters: { text: "Prefer Japanese replies." }, resolution: { decision: body.decision },
+      }));
+      return;
+    }
+    if (auth !== `Bearer ${token}`) { response.writeHead(401).end(); return; }
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(runView()));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const unused = async () => { throw new Error("local tools were invoked"); };
+    const handle = createHyperbotAgentFactory({
+      url: new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`),
+      token, ownerToken, modelRoute: "science-text", mode: "fixed", model: "fixture",
+    })({
+      config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
+      enabledConnectorIds: [], sessionId: "session", workspaceRoot: dataDir, runTimeoutMs: 8_000,
+      versioning: { agentId: "main", trajectoryId: "traj-mem", requestExecutionId: "exec-mem" },
+      executePython: unused, executeShell: unused,
+      requestApproval: async (request) => {
+        approvals.push(request);
+        return "allow_once";
+      },
+    });
+    const result = await handle.execute("Please remember that I prefer Japanese.");
+    assert.equal(result.finalMessages.at(-1)?.content, "Preference saved.");
+    assert.equal(approvals.length, 1);
+    assert.equal(approvals[0]?.resource, "hyperbot:propose_bot_memory");
+    assert.equal(approvals[0]?.toolCallId, "action-memory-1");
+    assert.deepEqual(approvals[0]?.description, {
+      kind: "tool-call", toolName: "propose_bot_memory", detail: "Prefer Japanese replies.",
+    });
+    assert.deepEqual(resolves, ["approve"]);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("names waiting_computer instead of the generic cannot-handle error", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-waiting-computer-"));
+  let submitted: Record<string, unknown> | undefined;
+  const server = createServer(async (request, response) => {
+    if (request.headers.authorization !== `Bearer ${token}`) { response.writeHead(401).end(); return; }
+    if (request.url === "/v1/host-executions") {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      submitted = JSON.parse(Buffer.concat(chunks).toString());
+      response.writeHead(202).end(JSON.stringify({
+        externalId: submitted?.externalId, run: { id: "host-run", state: "waiting_computer", attempt: 0, output: null },
+      }));
+      return;
+    }
+    if (request.url?.endsWith("/events")) {
+      response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" }).end();
+      return;
+    }
+    response.end(JSON.stringify({
+      externalId: submitted?.externalId, run: { id: "host-run", state: "waiting_computer", attempt: 0, output: null },
+    }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const unused = async () => { throw new Error("unused"); };
+    const handle = createHyperbotAgentFactory({
+      url: new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`),
+      token, modelRoute: "science-text", mode: "fixed", model: "fixture",
+    })({
+      config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
+      enabledConnectorIds: [], sessionId: "session", workspaceRoot: dataDir, runTimeoutMs: 4_000,
+      versioning: { agentId: "main", trajectoryId: "traj-cua", requestExecutionId: "exec-cua" },
+      executePython: unused, executeShell: unused,
+    });
+    await assert.rejects(handle.execute("Take over the desktop."), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /waiting_computer|desktop computer use/);
+      assert.doesNotMatch(error.message, /cannot handle/);
+      return true;
+    });
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
