@@ -1369,7 +1369,7 @@ export const EN: Text = {
     // A pass proves only that the provider answered one minimal request. One
     // visible line says what it does not cover; the full sentence stays in the
     // row's title. #1535 supersedes #824's "Basic check passed" verdict.
-    basicCheckNotice: "Connectivity only; it does not verify thinking or tool use.",
+    basicCheckNotice: "Connectivity only; no session run, thinking or tool use.",
     missingKey: "Enter an API key first.",
     missingModel: "Choose or enter a model name first.",
     testCategories: {
@@ -1460,7 +1460,7 @@ export const EN: Text = {
       testFailed: (message: string) => `✕ ${message}`,
       testOk: (latency: number) => `✓ Connected (${latency} ms)`,
       testOkNotice: "Connectivity only: it does not verify the full session run path, thinking, or tool use.",
-      testOkShort: "Connectivity only; it does not verify thinking or tool use.",
+      testOkShort: "Connectivity only; no session run, thinking or tool use.",
       timeout: "Test timeout (seconds)",
       timeoutHint: "How long one test may wait: a whole number of seconds from 1 to 60. It applies to this model only; without a value of its own, a model uses the default.",
       timeoutInvalid: "The test timeout must be a whole number of seconds from 1 to 60.",
