@@ -878,7 +878,7 @@ export function WorkspacePanel({
             }).panelProps(tabs.activeTabId)}
             className="doc-body"
             ref={body}
-            style={textual ? readerFontStyle(readerFont) : undefined}
+            style={fullscreen && textual ? readerFontStyle(readerFont) : undefined}
           >
             {active === undefined ? (
               <div className="doc-placeholder">{TEXT.workspace.open}</div>

@@ -39,6 +39,11 @@ test("a bare F, Ctrl+F, and Alt variants are not the reading shortcut", () => {
   assert.equal(isReaderShortcut(key({ ctrlKey: true, shiftKey: true, key: "g" })), false);
 });
 
+test("a held key is one press, so its auto-repeat is not the shortcut again", () => {
+  assert.equal(isReaderShortcut(key({ ctrlKey: true, shiftKey: true, key: "F", repeat: true })), false);
+  assert.equal(isReaderShortcut(key({ metaKey: true, shiftKey: true, key: "f", repeat: true })), false);
+});
+
 test("a press inside a field is typed, not a shortcut", () => {
   const target = (tagName: string): EventTarget => ({ tagName } as unknown as EventTarget);
   assert.equal(isTypingTarget(target("INPUT")), true);
