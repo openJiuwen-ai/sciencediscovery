@@ -51,6 +51,21 @@ export function unconnectedConnectorNotice(sourceId: string, name: string): stri
 }
 
 /**
+ * Rejecting a deferred tool the model never saw, but handing over the schema with
+ * the rejection. A search would only have produced this same text one request
+ * later; disclosing it here is what the execution gate was waiting for, so the
+ * retry runs instead of being rejected twice.
+ */
+export function deferredSchemaRejection(spec: { description: string; name: string; parameters: unknown }): string {
+  return [
+    `Error: Tool '${spec.name}' is deferred and had not been promoted yet.`,
+    "Its schema is included below, so retrying the same call with matching arguments runs it without a tool_search.",
+    "",
+    JSON.stringify({ description: spec.description, name: spec.name, parameters: spec.parameters }),
+  ].join("\n");
+}
+
+/**
  * Enabled-but-unauthorized connectors: searchable, never runnable.
  *
  * A source the user enabled but never authorized still declares its tools in its
@@ -172,6 +187,8 @@ export async function prepareHyperbotTools(
       options.runContract && formatRunContract(options.runContract),
     ].filter(Boolean).join("\n\n");
     const transcript: AgentHistoryMessage[] = [];
+    /** Deferred tools whose schema this run already handed to the model. */
+    const disclosed = new Set<string>();
     return {
       catalog: submitted, transcript, systemPrompt,
       /** The deferred catalog this run submitted, for the run's model-input
@@ -194,7 +211,24 @@ export async function prepareHyperbotTools(
             result: { content: [{ type: "text", text: content }], details: { connector: unconnected, connected: false } } });
           return { ok: false, content };
         }
-        if (!deferredNames.has(call.name) || !isModelVisible || isModelVisible(call.name)) registry.promoteTools([call.name]);
+        // A deferred tool the model was never offered: reject once, with the schema
+        // attached. That disclosure is what the gate was waiting for, so the retry
+        // runs — and the model never has to guess a tool_search query.
+        if (deferredNames.has(call.name) && isModelVisible && !isModelVisible(call.name) && !disclosed.has(call.name)) {
+          disclosed.add(call.name);
+          const content = deferredSchemaRejection(submitted.find((item) => item.name === call.name)
+            ?? { description: "", name: call.name, parameters: {} });
+          emit({ type: "tool_execution_start", toolCallId: call.callId, toolName: call.name, args: call.parameters });
+          transcript.push({ role: "assistant", content: "", tool_calls: [{
+            id: call.callId, type: "function", function: { name: call.name, arguments: JSON.stringify(call.parameters) },
+          }] }, { role: "tool", tool_call_id: call.callId, name: call.name, content });
+          emit({ type: "tool_execution_end", toolCallId: call.callId, toolName: call.name, isError: true,
+            result: { content: [{ type: "text", text: content }], details: { deferred: true, schemaDisclosed: true } } });
+          return { ok: false, content };
+        }
+        if (!deferredNames.has(call.name) || !isModelVisible || isModelVisible(call.name) || disclosed.has(call.name)) {
+          registry.promoteTools([call.name]);
+        }
         emit({ type: "tool_execution_start", toolCallId: call.callId, toolName: call.name, args: call.parameters });
         const result = await registry.execute({ id: call.callId, name: call.name, args: call.parameters }, signal);
         if (trajectory) {

@@ -211,7 +211,7 @@ test("a mounted connector stays first-turn visible while an unauthorized one is 
   }
 });
 
-test("Hyperbot runs a deferred tool only after a model request offered it", async () => {
+test("Hyperbot rejects a deferred tool before it is offered, then runs it", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-model-visible-"));
   const visible = new Set<string>();
   const unused = async () => { throw new Error("this test only assembles tools"); };
@@ -233,6 +233,34 @@ test("Hyperbot runs a deferred tool only after a model request offered it", asyn
       const allowed = await tools.execute({ callId: "a1", modelToolCallId: "a1", name: "read_tool_output", parameters: { ref: "unknown" } });
       // The gate is open: an unknown ref fails as a tool result, not as a deferred tool.
       assert.doesNotMatch(allowed.content, /deferred and has not been promoted/);
+    } finally {
+      await tools.dispose();
+    }
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("Hyperbot rejects a deferred tool the model never saw, attaching the schema so the retry runs", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-schema-disclosure-"));
+  const unused = async () => { throw new Error("this test only assembles tools"); };
+  try {
+    const tools = await prepareHyperbotTools({
+      config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
+      enabledConnectorIds: [], sessionId: "disclosure", workspaceRoot: dataDir,
+      executeShell: unused, executePython: unused,
+    }, new AbortController().signal, () => {}, undefined, undefined, () => false);
+    try {
+      const rejected = await tools.execute({ callId: "d1", modelToolCallId: "d1", name: "read_tool_output", parameters: { ref: "unknown" } });
+      assert.equal(rejected.ok, false);
+      assert.match(rejected.content, /deferred and had not been promoted/);
+      assert.match(rejected.content, /schema is included below/);
+      // The rejection carries the parameter schema a search would have returned.
+      assert.match(rejected.content, /"parameters":\{/);
+      assert.match(rejected.content, /"charLimit":\{/);
+      // That disclosure is the offer the gate needs: the same call now runs.
+      const retried = await tools.execute({ callId: "d2", modelToolCallId: "d2", name: "read_tool_output", parameters: { ref: "unknown" } });
+      assert.doesNotMatch(retried.content, /deferred and had not been promoted/);
     } finally {
       await tools.dispose();
     }
