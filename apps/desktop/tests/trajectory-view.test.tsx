@@ -736,7 +736,7 @@ describe("trajectory board", () => {
   });
 
   it("shows a tool's arguments, result, schema and timing", async () => {
-    const toolEntry = index.entries[1]!;
+    const toolEntry = { ...index.entries[1]!, label: "bash · turn 1" };
     const detail = {
       entry: toolEntry,
       value: { trace: { id: "c1", name: "bash", args: { command: "ls" } } },
@@ -747,7 +747,9 @@ describe("trajectory board", () => {
       value: { trace: { id: "c1", name: "bash", output: "a.txt" } },
       context: { input: { systemPrompt: "", history: [], tools: [] }, blocks: [], assembly: {}, state: {} },
     };
-    const stub = new StubClient().reply(index).reply(inputs).reply(detail).reply(resultDetail);
+    // The completion read fails here; the row's own recorded preview is still
+    // the result, so the tab must not claim nothing was recorded.
+    const stub = new StubClient().reply(index).reply(inputs).reply(detail).fail(new Error("missing"));
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
@@ -762,7 +764,8 @@ describe("trajectory board", () => {
       assert.match(markup(view), /ls/);
       await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.result)[0]!.props.onClick(); });
       await settle();
-      assert.match(markup(view), /a\.txt/);
+      assert.match(markup(view), /ok/);
+      assert.equal(markup(view).includes(TEXT.trajectoryView.inspector.noResult), false, "the recorded preview is the fallback");
       await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.schema)[0]!.props.onClick(); });
       assert.match(markup(view), /Run bash\./);
       await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.timing)[0]!.props.onClick(); });

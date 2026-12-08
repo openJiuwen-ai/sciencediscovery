@@ -363,7 +363,8 @@ export function buildLedger(
           time,
         });
       }
-      const reply = value.entries.find((entry) => entry.kind === "output" && entry.eventType === "model.completed");
+      const reply = value.entries.find((entry) => entry.contextId === request.id
+        && entry.kind === "output" && entry.eventType === "model.completed");
       rows.push({
         key: `request:${request.id}`,
         kind: "request",
