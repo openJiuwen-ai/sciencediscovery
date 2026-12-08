@@ -205,3 +205,71 @@ test("an unanswered authorization is not reported as a refusal", async () => {
     );
   }
 });
+
+
+test("a refusal is remembered for the rest of the turn (#1599)", async () => {
+  let asked = 0;
+  let emitted = 0;
+  const runtime = createAgentPermissionRuntime(epoch("epoch-1"), {
+    emitRequired: () => { emitted += 1; },
+    readAuthorization: () => undefined,
+    readEpoch: () => epoch("epoch-1"),
+    requestPermission: async () => {
+      asked += 1;
+      return { allowed: false, request: request("permission-" + asked) };
+    },
+    waitForDecision: async (pending) => ({ ...pending, state: "denied" }),
+  });
+
+  await assert.rejects(
+    () => runtime.requirePrivilege({ action: "code", resource: "workspace-code", summary: "Run code" }),
+    /denied/i,
+  );
+  assert.equal(asked, 1, "the first request asks");
+  assert.equal(emitted, 1, "and shows one card");
+
+  // The same capability again: no second card, and the result says the answer
+  // still stands so the agent stops shopping for another tool.
+  await assert.rejects(
+    () => runtime.requirePrivilege({ action: "code", resource: "workspace-code", summary: "Run code" }),
+    /rest of this turn/,
+  );
+  assert.equal(asked, 1, "a refused capability is not asked twice in one turn");
+  assert.equal(emitted, 1, "and raises no second card");
+
+  // A different capability of the same action is a different question.
+  await assert.rejects(
+    () => runtime.requirePrivilege({ action: "code", resource: "workspace-other", summary: "Other work" }),
+    /denied/i,
+  );
+  assert.equal(asked, 2, "another capability still asks");
+});
+
+test("a new Permission Epoch starts clean", async () => {
+  let asked = 0;
+  let current = epoch("epoch-1");
+  const runtime = createAgentPermissionRuntime(current, {
+    emitRequired: () => {},
+    readAuthorization: (id) => authorization(id),
+    readEpoch: () => current,
+    requestPermission: async () => {
+      asked += 1;
+      return asked === 1
+        ? { allowed: false, request: request("permission-1") }
+        : { allowed: true, authorization: authorization("authorization-1") };
+    },
+    waitForDecision: async (pending) => ({ ...pending, state: "denied" }),
+  });
+
+  await assert.rejects(
+    () => runtime.requirePrivilege({ action: "code", resource: "workspace-code", summary: "Run code" }),
+    /denied/i,
+  );
+
+  // The reader granted something, which rotated the epoch: the refusal of the
+  // earlier epoch no longer applies, so the capability is asked about again.
+  current = epoch("epoch-2");
+  const granted = await runtime.requirePrivilege({ action: "code", resource: "workspace-code", summary: "Run code" });
+  assert.equal(granted.id, "authorization-1");
+  assert.equal(asked, 2, "the new epoch asks instead of replaying the old refusal");
+});

@@ -79,15 +79,43 @@ export function createAgentPermissionRuntime(
   bindings: AgentPermissionRuntimeBindings,
 ): AgentPermissionRuntime {
   let epoch = initialEpoch;
+  // A refusal is a state of this turn, not of one tool call (#1599). The reader
+  // said no to `action`+`resource`; another tool reaching the same capability in
+  // the same turn must not raise a second card, and the agent must be told that
+  // the answer still stands so it stops shopping for a substitute. The map is
+  // keyed by the capability the request is expressed in, so a new Permission
+  // Epoch (the reader granted something) starts clean.
+  const refused = new Map<string, { summary: string; times: number }>();
+  const capabilityKey = (action: string, resource: string) => action + "\u0000" + resource;
   return {
     getEpoch: () => epoch,
     async requirePrivilege({ action, description, executionId, resource, signal, summary, toolCallId }) {
+      // A grant rotates the epoch, and a new epoch starts clean: the refusal of
+      // the epoch before it must not outlive the decision that replaced it.
+      const rotated = bindings.readEpoch();
+      if (rotated && rotated.id !== epoch.id) {
+        refused.clear();
+        epoch = rotated;
+      }
+      const key = capabilityKey(action, resource);
+      const prior = refused.get(key);
+      if (prior) {
+        const times = prior.times + 1;
+        refused.set(key, { summary: prior.summary, times });
+        throw new Error(
+          "Permission denied for the rest of this turn: " + prior.summary + " (asked " + times + " times). "
+          + "Do not retry this capability with another tool; stop and tell the user what is blocked, or wait for a new turn.",
+        );
+      }
       const check = await bindings.requestPermission(action, resource, summary, {
         ...(description ? { description } : {}), ...(executionId ? { executionId } : {}), ...(toolCallId ? { toolCallId } : {}),
       });
       if (check.allowed) {
         const currentEpoch = bindings.readEpoch();
-        if (currentEpoch) epoch = currentEpoch;
+        if (currentEpoch && currentEpoch.id !== epoch.id) {
+          refused.clear();
+          epoch = currentEpoch;
+        }
         return check.authorization;
       }
 
@@ -100,7 +128,11 @@ export function createAgentPermissionRuntime(
         releaseExternalWait?.();
       }
       if (decision.state !== "allowed") {
-        throw new Error(`Permission ${decisionOutcome(decision)}: ${check.request.summary}`);
+        refused.set(key, { summary: check.request.summary, times: (refused.get(key)?.times ?? 0) + 1 });
+        throw new Error(
+          `Permission ${decisionOutcome(decision)}: ${check.request.summary}. `
+          + "This capability is refused for the rest of this turn; do not retry it with another tool — stop and ask the user.",
+        );
       }
       if (!decision.permissionAuthorizationId) throw new Error("Permission decision has no authorization record");
       const authorization = bindings.readAuthorization(decision.permissionAuthorizationId);
