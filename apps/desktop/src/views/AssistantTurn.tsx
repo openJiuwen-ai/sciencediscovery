@@ -24,7 +24,7 @@ import { waitSeconds } from "../permission-summary.js";
 import { TEXT } from "../text.js";
 import { isTerminalRunStatus } from "../run-stream/model.js";
 import type { AssistantTurn as Turn, PermissionEntry, RunStreamState } from "../run-stream/model.js";
-import { permissionMatchingKey, visiblePermissions } from "../run-stream/permission.js";
+import { permissionAskIndex, permissionMatchingKey, refusedPermissions, visiblePermissions } from "../run-stream/permission.js";
 import { subagentTask } from "../run-stream/subagent.js";
 import type {
   ComposerReference,
@@ -964,12 +964,12 @@ export const AssistantTurns = memo(function AssistantTurns({
     sessionId,
   };
   const pending = visiblePermissions(run.permissions);
-  // The turn’s own order, so a repeated ask can say it is the second one:
-  // `run.permissions` is arrival order, and the count is the ask index (#1599).
-  const asked = new Map(run.permissions.map((entry, index) => [entry.request.id, index + 1]));
-  // The refusals already made in this turn, kept as one line instead of cards that
-  // vanish as soon as they are answered.
-  const refused = run.permissions.map((entry) => entry.request).filter((request) => request.state === "denied");
+  // The turn's own order, so a repeated ask can say it is the second one, and the
+  // refusals already made, kept as one line instead of cards that vanish as soon
+  // as they are answered. Both derivations are tested beside the filters they
+  // belong to (`run-stream/permission.ts`), so this view has no second copy.
+  const asked = permissionAskIndex(run.permissions);
+  const refused = refusedPermissions(run.permissions);
   // A continuation that actually happened is one visible line, deliberately
   // outside the fold: folding it with the tools would hide both the extra cost
   // and the fact that the first turn produced no result (#1583).

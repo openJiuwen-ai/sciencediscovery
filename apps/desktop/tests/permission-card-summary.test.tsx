@@ -254,6 +254,10 @@ test("the refusals of a turn are one folded line, not three buttons again", () =
   // Each refusal still names the ask it was about.
   assert.match(html, /Shell/u);
   assert.match(html, /workspace-code/u);
+  // A direct-host refusal is a sentence plus a command: the newline the sentence
+  // introduces it with has to survive the row, or a multi-line script reads as one
+  // command (#1599 review F3).
+  assert.match(html, /命令：\n/);
   // The row is a record: it offers no decision.
   assert.doesNotMatch(html, /<button/u);
 
