@@ -62,14 +62,21 @@ test("the replace form of the failure is recognized too", () => {
 });
 
 test("a sandbox write denial outside the shim cache names the path and the way out", () => {
-  assert.deepEqual(
-    shellFailureDiagnostic(1, "bash: /var/folders/qk/x/T/report.csv: Operation not permitted\n", "seatbelt"),
-    {
-      code: "SANDBOX_WRITE_DENIED",
-      path: "/var/folders/qk/x/T/report.csv",
-      instruction: "The sandbox allows writes only inside the workspace and its private temp directory, and \"/var/folders/qk/x/T/report.csv\" is outside both. Write the result under the workspace (the agent sees it as /workspace) instead of a system location, and do not retry the same command unchanged.",
-    },
-  );
+  const stderr = "bash: /var/folders/qk/x/T/report.csv: Operation not permitted\n";
+  // Seatbelt mounts nothing, so there is no /workspace to point the model at
+  // (#2071): the workspace is the directory the Shell starts in.
+  assert.deepEqual(shellFailureDiagnostic(1, stderr, "seatbelt"), {
+    code: "SANDBOX_WRITE_DENIED",
+    path: "/var/folders/qk/x/T/report.csv",
+    instruction: "The sandbox allows writes only inside the workspace and its private temp directory, and \"/var/folders/qk/x/T/report.csv\" is outside both. Write the result under the workspace (the directory the shell already starts in) instead of a system location, and do not retry the same command unchanged.",
+  });
+  // Where the sandbox does mount the workspace, the logical path is still the
+  // name the model is given.
+  assert.deepEqual(shellFailureDiagnostic(1, stderr, "bubblewrap"), {
+    code: "SANDBOX_WRITE_DENIED",
+    path: "/var/folders/qk/x/T/report.csv",
+    instruction: "The sandbox allows writes only inside the workspace and its private temp directory, and \"/var/folders/qk/x/T/report.csv\" is outside both. Write the result under the workspace (the agent sees it as /workspace) instead of a system location, and do not retry the same command unchanged.",
+  });
 });
 
 test("Bash's own name and position are not mistaken for the denied path", () => {
