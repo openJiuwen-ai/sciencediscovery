@@ -33,10 +33,32 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { genericPublishBlock, replacePublishBlock } from "../scripts/build-win.mjs";
+import { electronBuilderCommand, genericPublishBlock, replacePublishBlock } from "../scripts/build-win.mjs";
+import { spawnSync } from "node:child_process";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const real = readFileSync(join(here, "..", "electron-builder.yml"), "utf8");
+
+test("W43: the command runs electron-builder through this Node, not npx", () => {
+  // npx is npx.cmd on Windows, and Node refuses to spawn a .cmd file without
+  // a shell (spawnSync npx.cmd EINVAL), so the script died before the build
+  // began. The command is now one executable and one argument vector.
+  const { file, args } = electronBuilderCommand(["--config", "x.yml", "--win"]);
+  assert.equal(file, process.execPath, "the interpreter running the script runs the builder");
+  assert.ok(args[0].endsWith(join("electron-builder", "cli.js")), `the builder's own entry: ${args[0]}`);
+  assert.deepEqual(args.slice(1), ["--config", "x.yml", "--win"], "passthrough arguments are passed through untouched");
+  assert.ok(!args.some((arg) => /npx/i.test(arg)), "npx is not on the command line");
+});
+
+test("W43: that command actually starts electron-builder", () => {
+  // The shape of the command is worth nothing if it does not run. This is the
+  // real spawn, on whichever host runs the suite.
+  const { file, args } = electronBuilderCommand(["--version"]);
+  const result = spawnSync(file, args, { encoding: "utf8" });
+  assert.equal(result.error, undefined, `electron-builder did not start: ${result.error}`);
+  assert.equal(result.status, 0, `electron-builder exited ${result.status}: ${result.stderr}`);
+  assert.match(result.stdout, /^\d+\.\d+\.\d+/, "it printed a version");
+});
 
 test("W43: the generated block is a generic feed with a trailing-slash URL", () => {
   assert.deepEqual(genericPublishBlock("https://dl.example.com/sd"), [

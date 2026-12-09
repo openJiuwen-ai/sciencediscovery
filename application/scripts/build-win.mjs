@@ -92,12 +92,39 @@
 
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const configPath = join(root, "electron-builder.yml");
+
+/**
+ * The command line that runs electron-builder: this Node, its cli.js, the
+ * arguments. No `npx`, and no shell.
+ *
+ * `npx` arrives as `npx.cmd` on Windows, and Node refuses to spawn a `.cmd`
+ * file without a shell (measured: `spawnSync npx.cmd EINVAL`), so the script
+ * died before electron-builder ever started. Opening a shell would fix that
+ * but would also hand every passthrough argument to cmd.exe to reinterpret.
+ * Resolving the CLI's own entry file avoids both: one executable, one
+ * argument vector, nothing in between. Resolved from this package so it is
+ * the electron-builder the lockfile pinned, not whatever is on PATH.
+ */
+function electronBuilderCommand(passthrough) {
+  const electronBuilderRequire = createRequire(join(root, "package.json"));
+  const manifestDir = dirname(electronBuilderRequire.resolve("electron-builder/package.json"));
+  // The entry file is read from the package's own `bin` map rather than
+  // guessed, so a renamed cli.js in a future version fails loudly here
+  // instead of at the spawn.
+  const pkg = electronBuilderRequire("electron-builder/package.json");
+  const entry = pkg && typeof pkg.bin === "object" && pkg.bin !== null && typeof pkg.bin["electron-builder"] === "string"
+    ? pkg.bin["electron-builder"]
+    : null;
+  if (!entry) throw new Error("electron-builder's package.json declares no electron-builder bin");
+  return { file: process.execPath, args: [join(manifestDir, entry), ...passthrough] };
+}
 
 /** Parse `--feed <url>` / `--feed=<url>`; everything else is passed through. */
 function parseArgs(argv) {
@@ -181,26 +208,28 @@ function main() {
   const yamlText = readFileSync(configPath, "utf8");
   const patched = replacePublishBlock(yamlText, genericPublishBlock(feedUrl));
   const dir = mkdtempSync(join(tmpdir(), "sd-selfhosted-"));
-  const out = join(dir, "electron-builder.yml");
-  writeFileSync(out, patched, "utf8");
-
-  console.log(`self-hosted update feed: ${feedUrl}`);
-  console.log(`  config: ${out} (publish block replaced; everything else from electron-builder.yml)`);
-  console.log("  publish these three from release/ together: latest.yml, the .exe, the .exe.blockmap");
-
+  let status;
   try {
-    const result = spawnSync(
-      process.platform === "win32" ? "npx.cmd" : "npx",
-      ["electron-builder", "--config", out, ...passthrough],
-      { cwd: root, stdio: "inherit" },
-    );
+    const out = join(dir, "electron-builder.yml");
+    writeFileSync(out, patched, "utf8");
+
+    console.log(`self-hosted update feed: ${feedUrl}`);
+    console.log(`  config: ${out} (publish block replaced; everything else from electron-builder.yml)`);
+    console.log("  publish these three from release/ together: latest.yml, the .exe, the .exe.blockmap");
+
+    // No process.exit() here: it does not run `finally`, so the temp dir
+    // below would be left in %TEMP% on every build. The code is recorded and
+    // applied after the cleanup.
+    const command = electronBuilderCommand(["--config", out, ...passthrough]);
+    const result = spawnSync(command.file, command.args, { cwd: root, stdio: "inherit" });
     if (result.error !== undefined) throw result.error;
-    process.exit(result.status ?? 1);
+    status = result.status ?? 1;
   } finally {
     // The temp dir holds nothing worth keeping once the child has exited, and
     // a leaked one per build is noise in %TEMP%.
     rmSync(dir, { force: true, recursive: true });
   }
+  process.exitCode = status;
 }
 
 // Run only when invoked directly. The test suite imports this module to pin
@@ -212,4 +241,4 @@ const invokedDirectly =
 
 if (invokedDirectly) main();
 
-export { genericPublishBlock, main, parseArgs, replacePublishBlock };
+export { electronBuilderCommand, genericPublishBlock, main, parseArgs, replacePublishBlock };
