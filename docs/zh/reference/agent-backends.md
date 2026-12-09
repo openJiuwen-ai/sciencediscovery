@@ -32,7 +32,7 @@ adapter 把运行请求转给 JiuwenSwarm，其余 HTTP 路由代理到 API。Pr
 - **产物。** 使用 Hyperbot 后端时，`download_public_file` 等原生工具返回的任务附件 ID 用 `read_artifact` 读取。ScienceDiscovery 项目产物及其版本用 `read_project_artifact` 读取。
 
 - **记忆。** Hyperbot 后端以 Bot memory（`propose_bot_memory` / `revise_bot_memory` / `search_bot_memory`，以及自动抽取与召回）为准。propose/revise 仍需 Hyperbot owner 审批。打包版 ScienceDiscovery 会签发 human owner 凭证（`SCIENCE_AGENT_HYPERBOT_OWNER_TOKEN`）并以权限卡展示审批；无该凭证的无头/CI 更适合用 `remember:`、capture 或预置笔记验证记忆。
-- **Skills。** profile 通过 `nativeSkillsPlugin` 把捆绑 Skills 贡献为 Hyperbot `skillSources`；平台 `skillCatalogPlugin` 再按需暴露 `read_skill`（目录较大时还有 `search_skills`）。超大 Skill 会拆成 `references/part-NN.md`。Hyperbot 主机目录会**去掉**产品侧 `read_skill` / `read_skill_resource`，避免与原生工具重名导致运行期 Duplicate scoped tool。非 Hyperbot 执行器仍使用产品 Skill 工具。
+- **Skills。** profile 通过 `nativeSkillsPlugin` 把捆绑 Skills 贡献为 Hyperbot `skillSources`；平台 `skillCatalogPlugin` 再按需暴露 `read_skill`（目录较大时还有 `search_skills`）。超大 Skill 会拆成 `references/part-NN.md`。包内 `references/`、`assets/`、`scripts/` 资源在剩余槽位内按原包路径附加，上游每个 Skill 最多 8 个资源、每个不超过 4096 字节；超限的 Markdown 资源拆成 `references/x.part-NN.md`，首段保留原路径，后续段在文末给出下一段路径；其余超限资源不附加，脚本仍按正文给出的包路径执行。Hyperbot 主机目录会**去掉**产品侧 `read_skill` / `read_skill_resource`，避免与原生工具重名导致运行期 Duplicate scoped tool。非 Hyperbot 执行器仍使用产品 Skill 工具。
 - **Specialists。** 上游 Hyperbot `#95` 私有 specialist（`spawn_agent` / `fork_agent` / `list_agents` / `wait_agent` / `send_message` / `interrupt_agent`）需要开启 `subagents`。产品 profile 使用 `personal`（不用会关掉 specialist 的 `minimal`），并继续关闭 schedules/webhooks/desktop/app-connections 与 handoff/steering。ScienceDiscovery 的研究委派仍走产品 `task`；Hyperbot 私有 run 内可使用原生 specialist。
 
 ### 2. 配置两个服务
@@ -141,7 +141,7 @@ Hyperbot 路径使用执行器自己的 `tool_search`：ScienceDiscovery 提交�
 
 ## Skill 校验与回退记录
 
-保留 Specialist 与 Skill 两种载体：前者承载调度、连接器和运行配置，后者承载方法及资源。`enabledSkillIds` 是对技能目录的引用，运行时由该目录解析冻结版本，不另存一份专家专属技能正文。`pnpm skills:check` 校验全部内置目录和专家映射，并通过 `docs:check` 接入 L1；它直接读取源码和资源，不要求先构建 workspace 包。
+保留 Specialist 与 Skill 两种载体：前者承载调度、连接器和运行配置，后者承载方法及资源。`enabledSkillIds` 是对技能目录的引用，运行时由该目录解析冻结版本，不另存一份专家专属技能正文。`pnpm skills:check` 校验全部内置目录和专家映射，并通过 `docs:check` 接入 L1；它直接读取源码和资源，不要求先构建 workspace 包。同一命令按 Hyperbot 原生目录预算校验每个内置包：声明的资源必须满足上游限制（否则整个技能会被上游目录静默丢弃），被服务的 Markdown 里的包内链接必须能由原生 `read_skill` 读到。已知放不下的链接以显式例外记录（当前是 `evolve-design` 的 `references/custom-script.md`：拆分后的正文占满 7 个槽位），例外一旦可被服务即报错。
 
 新导入／编辑的技能包校验 frontmatter 名称与目录、非空且最多 1024 字符的描述、Markdown 相对资源引用与围栏闭合，以及 Markdown/JSON/YAML 的 UTF-8 和结构。外部 URL、锚点和显式 URL 模板不当作文件；代码示例中的链接不解析。已持久化旧修订保留兼容读取，下一次编辑仍须通过新校验。内置包始终执行严格检查。
 
