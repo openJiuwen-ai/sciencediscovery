@@ -30,6 +30,10 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
 class Blocked extends Error {}
+// Expected lifecycle/outcome values shared with the unit-level regression guard
+// packages/schema/src/recovery-journey-contract.test.ts, so a #2058 contract
+// change cannot desync this daily-only driver unnoticed.
+const contract = JSON.parse(await readFile(new URL("./fixtures/recovery-runner-contract.json", import.meta.url), "utf8"));
 const external = Boolean(process.env.E2E_BASE_URL);
 const phase = process.env.E2E_PHASE ?? "all";
 const root = process.env.E2E_REPORT_DIR ? resolve(process.env.E2E_REPORT_DIR) : await mkdtemp(resolve(tmpdir(), "sd-recovery-journey-"));
@@ -190,22 +194,29 @@ try {
 
   if (phase !== "resume") {
     state.bootId = bootId;
-    await step("Submit the representative workload through signed HTTP", "Two units complete; a real sandboxed Python process fails with a checkpoint and partial diagnostic.", async () => {
+    await step("Submit the representative workload through signed HTTP", "Two units complete; the sandboxed Python command exits 7 with a checkpoint and partial diagnostic.", async () => {
       await upload(state.workspace);
       const input = execution(`${state.runId}-initial`, "initial");
       await client.startShellExecution(input, AbortSignal.timeout(10_000));
       state.original = await finished(input.executionId);
-      assert.equal(state.original.state, "failed", state.original.error ?? "");
-      assert.equal(state.original.result.exitCode, 7);
+      // #2058: the process ran and produced a result, so the lifecycle state is
+      // `completed`; the command's own verdict is `command-failed`.
+      assert.equal(state.original.state, contract.originalWorkload.state, state.original.error ?? "");
+      assert.equal(state.original.outcome, contract.originalWorkload.outcome);
+      assert.equal(state.original.result.exitCode, contract.originalWorkload.exitCode);
       assert.equal(state.original.result.sandbox, "bubblewrap");
       assert.equal(state.original.recovery.capability, "supported");
       assert.ok(state.original.recovery.manifestRef);
       assert.equal(state.original.recovery.manifest.objects.find(item => item.id === "partial-unit").integrity, "unverified");
       return { id: state.original.id, state: state.original.state, manifest: state.original.recovery.manifestRef.objectId };
     });
-    await step("Inspect evidence without executing or crossing owner scope", "Repeated status reads preserve failure and work count; a different Agent cannot read the execution.", async () => {
+    await step("Inspect evidence without executing or crossing owner scope", "Repeated status reads preserve the command-failed outcome and work count; a different Agent cannot read the execution.", async () => {
       const before = await client.readRemoteWorkspaceFile(state.workspace, "executed-units.jsonl");
-      for (let index = 0; index < 3; index++) assert.equal((await client.getShellExecution(state.original.id, ownerQuery())).state, "failed");
+      for (let index = 0; index < 3; index++) {
+        const record = await client.getShellExecution(state.original.id, ownerQuery());
+        assert.equal(record.state, contract.originalWorkload.state);
+        assert.equal(record.outcome, contract.originalWorkload.outcome);
+      }
       await assert.rejects(client.getShellExecution(state.original.id, { ...ownerQuery(), agentId: "other" }), {
         statusCode: 404, message: "Runner request failed (404)",
       }); // The client preserves status while never exposing the remote error body.
@@ -224,10 +235,11 @@ try {
   }
 
   if (outcome !== "PREPARED") {
-    await step("Read the original evidence after restart", "The boot changed but the failed execution and manifest identities are unchanged.", async () => {
+    await step("Read the original evidence after restart", "The boot changed but the command-failed execution and manifest identities are unchanged.", async () => {
       assert.notEqual((await client.health()).execution.instanceId, state.bootId, "restart the external Runner before the resume phase");
       const record = await client.getShellExecution(state.original.id, ownerQuery());
-      assert.equal(record.state, "failed");
+      assert.equal(record.state, contract.originalWorkload.state);
+      assert.equal(record.outcome, contract.originalWorkload.outcome);
       assert.deepEqual(record.recovery, state.original.recovery);
       return { id: record.id, manifest: record.recovery.manifestRef.objectId };
     });
@@ -239,7 +251,9 @@ try {
       assert.equal(record.recoveryContext.parentExecutionId, state.original.id);
       const events = (await client.readRemoteWorkspaceFile(state.workspace, "executed-units.jsonl")).toString().trim().split("\n").map(JSON.parse);
       assert.deepEqual(events, ["prepare", "unit-1", "unit-2", "unit-3", "unit-4"]);
-      assert.equal((await client.getShellExecution(state.original.id, ownerQuery())).state, "failed");
+      const parent = await client.getShellExecution(state.original.id, ownerQuery());
+      assert.equal(parent.state, contract.originalWorkload.state);
+      assert.equal(parent.outcome, contract.originalWorkload.outcome);
       return { child: record.id, parent: state.original.id, events };
     });
     await step("Compare with an independent clean calculation", "Resumed output is byte-for-byte identical to a fresh four-unit result.", async () => {
@@ -257,7 +271,8 @@ try {
       const input = resumeRequest(`${state.runId}-changed-input`);
       await client.startShellExecution(input);
       const record = await finished(input.executionId);
-      assert.equal(record.state, "failed");
+      // Nothing launched and no result exists, so this record stays `failed`.
+      assert.equal(record.state, contract.rejectedBeforeLaunch.state);
       assert.match(record.error, /RECOVERY_PRECONDITION_CHANGED/);
       assert.equal(record.startedAt, undefined);
       assert.deepEqual(await client.readRemoteWorkspaceFile(state.workspace, "executed-units.jsonl"), before);
