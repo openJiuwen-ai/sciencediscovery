@@ -174,6 +174,7 @@ for (const name of VENV_NAMES) {
 // wrong-ABI compiled extensions and dies off-machine (SRE module
 // mismatch / DLL load failure). Gate on pyvenv.cfg version_info.
 let PYTHON_MINOR;
+let PYTHON_CACHE_TAG;
 {
   const venvPython = (venvDir) =>
     /^version_info\s*=\s*(\d+\.\d+)/m.exec(readFileSync(join(venvDir, "pyvenv.cfg"), "utf8"))?.[1];
@@ -196,6 +197,11 @@ let PYTHON_MINOR;
   // downstream (site-packages paths, compileall targets) — never hardcoded,
   // so a Python bump is a venv re-provision, not a script edit.
   PYTHON_MINOR = base.split(".")[1];
+  // CPython's `cache_tag` is f"{major}{minor}" -> "312" for 3.12, NOT "12".
+  // The pyc file name is `<stem>.cpython-312.pyc`; using PYTHON_MINOR here
+  // would under-count the name by one character and quietly let one file
+  // through the path gate that then kills the whole compileall run.
+  PYTHON_CACHE_TAG = base.split(".").slice(0, 2).join("");
 }
 
 say("sanity checks passed");
@@ -1238,18 +1244,107 @@ const compileEnv = payloadCompileEnv(process.env, { warn: say });
 const compileAll = (pythonExe, target, exclude) =>
   execFileSync(pythonExe, ["-m", "compileall", "-q", "--invalidation-mode", "checked-hash",
     ...(exclude ? ["-x", exclude] : []), target], { env: compileEnv, windowsHide: true, stdio: "pipe", maxBuffer: 64 * 1024 * 1024 });
+
+/** Byte length cost of turning a source path into its `__pycache__` pyc path.
+ *
+ *  `cache_from_source` swaps `<dir>/<stem>.py` for
+ *  `<dir>/__pycache__/<stem>.cpython-312.pyc`. The directory part is shared,
+ *  so the delta is fixed: len("__pycache__/") + len(".cpython-312.pyc") -
+ *  len(".py") — independent of depth and of how the name splits between
+ *  directory and stem. Verified against importlib.util.cache_from_source.
+ *  Hardcoding the arithmetic instead of recomputing per file keeps the
+ *  predicate below honest about what it is measuring. */
+const PYC_PATH_DELTA = "__pycache__/".length + `.cpython-${PYTHON_CACHE_TAG}.pyc`.length - ".py".length;
+
+/** Upper bound on the temporary name suffix `py_compile` appends.
+ *
+ *  py_compile calls `importlib._bootstrap_external._write_atomic`, which writes
+ *  `f"{path}.{id(path)}"` and renames it afterwards. That temp name is what
+ *  actually breaks the 260-char ceiling, not the final pyc path. `id()` is a
+ *  pointer, so on 64-bit CPython it prints at most 20 decimal digits; add the
+ *  separator dot. The earlier over-long exclusion budgeted 40 digits and
+ *  therefore over-reported the affected set by ~4x — harmless for
+ *  correctness, but it also inflated the generated regex far past the
+ *  32,767-character Windows command line, which is what nearly sank the fix. */
+const PYC_TEMP_SUFFIX_MAX = 1 + 20;
+
+/** A `compileall -x` pattern covering the .py files whose bytecode cannot be
+ *  written, or null when every file fits.
+ *
+ *  Why one bad file takes down the whole tree: `compileall` exits 1 if ANY
+ *  file fails. The 0.4.2 build died with "bytecode precompile FAILED for
+ *  jiuwenswarm venv" on 13 files out of 30,400 — `FileNotFoundError` from a
+ *  262-character temp path while the shipped tree stayed under 260. The src
+ *  target (the parent of that same tree) has 31 over-long files out of 34,478;
+ *  the 13 are a subset of the 31, since site-packages lives inside the payload.
+ *  That failure is fatal by design (a silent skip ships a multi-minute
+ *  first-run compile in the field), so the fix must be to not request
+ *  impossible work rather than to swallow the error.
+ *
+ *  The affected files are skill/tool assets under `.../skills/<name>/scripts/`
+ *  plus deep SDK model trees (lark_oapi, anthropic types); nothing imports them
+ *  as modules — they are read as files — so shipping them without bytecode
+ *  costs nothing at runtime.
+ *
+ *  The pattern is per FILE, not per directory. 7 of the 8 affected
+ *  directories also hold short-named neighbours that compile fine (~190 files
+ *  in the payload target), and a directory exclusion would drop those too.
+ *  `compile_file` applies `-x` as `rx.search(fullname)` against the SOURCE
+ *  path (not the directory), so anchoring `^...$` on that exact path is the
+ *  only precise form — a `[/\\]name$` suffix match was tried first and
+ *  excluded nothing, because `search` still has to find the pattern somewhere
+ *  in the full path and the files live many levels below the directory being
+ *  named.
+ *
+ *  Length is load-bearing: the assembled alternation is passed as a single
+ *  command line argument. Measured worst case here is ~9.5 KB for the payload
+ *  target, inside the 32,767 Windows limit but not by orders of magnitude, so
+ *  the size is asserted rather than assumed. */
+function uncompilablePattern(target, limit = 260) {
+  const overlong = [];
+  const walk = (current) => {
+    let entries;
+    try { entries = readdirSync(current, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      const full = join(current, entry.name);
+      if (entry.isDirectory()) { walk(full); continue; }
+      if (!entry.name.endsWith(".py")) continue;
+      if (full.length + PYC_PATH_DELTA + PYC_TEMP_SUFFIX_MAX >= limit) overlong.push(full);
+    }
+  };
+  walk(target);
+  if (overlong.length === 0) return null;
+  say(`skipping bytecode for ${overlong.length} file(s) whose .pyc temp path would exceed ${limit} characters`);
+  // Separators first, then escape what is still a regex metacharacter. Doing
+  // it the other way round turns `\` into `\\` and then splits that into two
+  // empty separator classes, which silently matches nothing.
+  const asPattern = (path) => path.replaceAll("\\", "\u0000").replaceAll("/", "\u0000")
+    .split("\u0000").map((segment) => segment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[/\\\\]");
+  const pattern = `^(?:${overlong.map(asPattern).join("|")})$`;
+  if (pattern.length > 30000) {
+    fail(`compileall exclusion pattern is ${pattern.length} characters for ${target}; `
+      + `that will not survive a Windows command line (32,767 limit). `
+      + `The payload has grown past what a single -x can name — switch this target to a short --out path (lesson L29) instead of extending the pattern.`);
+  }
+  return pattern;
+}
+
 const basePythonExe = join(out, "python", ...dialect.bundledBasePythonPath.split("/"));
 const jwVenvPython = join(jwPayload, ".venv", dialect.venvBin, dialect.venvPythonName);
 // sd-services venv interpreter as staged in the payload (envs-template):
 // the A1b+ probe collection's --env services run uses it. Same dialect
 // resolution as jwVenvPython above.
 const sdServicesVenvPython = join(out, "envs-template", "sd-services", dialect.venvBin, dialect.venvPythonName);
+const jwSitePackages = join(jwPayload, ".venv", ...dialect.sitePackages(PYTHON_MINOR).split("/"));
 const compileTargets = [
   { label: "python stdlib", python: basePythonExe, path: join(out, "python", ...dialect.stdlibCompileTarget(PYTHON_MINOR)) },
   ...VENV_NAMES.map(name => ({ label: `venv ${name}`, python: basePythonExe, path: join(out, "envs-template", name, ...dialect.sitePackages(PYTHON_MINOR).split("/")) })),
   // jw's venv compiles with ITS OWN interpreter (site-packages + the editable
   // src mount both resolve through it; the base python failed on this pair).
-  { label: "jiuwenswarm venv", python: jwVenvPython, path: join(jwPayload, ".venv", ...dialect.sitePackages(PYTHON_MINOR).split("/")) },
+  // `exclude` is computed, not literal: the deep skill/asset trees inside
+  // site-packages are what pushed the 0.4.2 build over the Windows path
+  // limit. See uncompilablePattern above.
+  { label: "jiuwenswarm venv", python: jwVenvPython, path: jwSitePackages, exclude: uncompilablePattern(jwSitePackages) },
   // Lesson: compiling the WHOLE src tree also compiles tests/**, which
   // resurrects the very __pycache__ the post-copy sweep removed (~40 dirs of
   // dead weight that shipped in every installer). -x skips path
@@ -1263,7 +1358,12 @@ const compileTargets = [
   // silently invalidating the manifest we just wrote. The frozen onedirs
   // need NO precompile anyway (bytecode lives in the PYZ archives; the
   // comment above this section says exactly that) — keep compileall out.
-  { label: "jiuwenswarm src", python: jwVenvPython, path: jwPayload, exclude: "[/\\\\](?:tests|frozen)[/\\\\]" },
+  // The computed over-long exclusions are appended for the same reason as the
+  // venv target above: the src mount carries the same deep skill trees.
+  { label: "jiuwenswarm src", python: jwVenvPython, path: jwPayload, exclude: [
+    "[/\\\\](?:tests|frozen)[/\\\\]",
+    uncompilablePattern(jwPayload),
+  ].filter(Boolean).join("|") },
 ];
 for (const { label, python, path: target, exclude } of compileTargets) {
   if (!existsSync(target)) continue;
