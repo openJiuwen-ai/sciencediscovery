@@ -98,6 +98,30 @@ describe("the feedback history row", () => {
     assert.match(html, /aria-label="刷新进展"/);
   });
 
+  it("hides the stored result when the caller marks the lookup as failed", () => {
+    const upstream = {
+      kind: "bug",
+      receipt: "FB-FFFF-6789",
+      result: "这条结果来自上一次成功的查询。",
+      status: "resolved",
+      submittedAt: "2026-12-02T03:34:53.398Z",
+      title: "导出流程卡住",
+    } as FeedbackRecord;
+    const html = renderToStaticMarkup(
+      <FeedbackHistoryRow
+        record={upstream}
+        deleteLabel="删除"
+        kindLabel="遇到问题"
+        statusLabel="查询失败"
+        showResult={false}
+        onDelete={noop}
+      />,
+    );
+
+    assert.match(html, /查询失败/);
+    assert.doesNotMatch(html, /这条结果来自上一次成功的查询/);
+  });
+
   it("does not repeat a one-line description as both title and excerpt", () => {
     const html = render({
       excerpt: "导出流程卡住",

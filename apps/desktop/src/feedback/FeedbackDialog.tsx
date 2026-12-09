@@ -464,7 +464,7 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
                 deleteLabel={fb.history.delete}
                 refreshLabel={fb.history.refresh}
                 resultLabel={fb.history.result}
-                result={statusNote[record.receipt] ? undefined : record.result}
+                showResult={!statusNote[record.receipt]}
                 checking={checking.includes(record.receipt)}
                 onDelete={deleteRecord}
                 onRefresh={checkStatus}

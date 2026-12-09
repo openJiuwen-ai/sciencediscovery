@@ -172,4 +172,5 @@
 .feedback-history-result span { color: var(--text-faint); margin-right: 4px; }
 .feedback-refresh:disabled { opacity: .5; cursor: default; }
 .feedback-history-item .icon-button { flex: 0 0 auto; color: var(--muted-light); }
-.feedback-history-item .icon-button:hover { color: var(--danger); }
+.feedback-history-item .feedback-delete:hover { color: var(--danger); }
+.feedback-history-item .feedback-refresh:hover:not(:disabled) { color: var(--text-strong); }
