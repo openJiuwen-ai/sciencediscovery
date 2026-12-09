@@ -5,93 +5,97 @@
   <img src="docs/images/readme/logo-horizontal-light.png" width="420" alt="ScienceDiscovery">
 </picture>
 
-**The all-in-one AI research workspace built for science.** · [Visit the official website →](https://sciencediscovery-ai.com/) · [ScienceDiscovery Hub →](https://agentichub.sciencediscovery-ai.com/)
+**Your all-in-one AI research workspace.**
 
-Read the literature, form hypotheses, write and run code, conduct experiments, and tune parameters — all in one place. Every step leaves a record, and every result is traceable.
+Papers, code, experiments, and conclusions in one local workspace — every step leaves a record, and every result is traceable.
 
+[![Website](https://img.shields.io/badge/Website-sciencediscovery--ai.com-1f6feb?style=flat-square)](https://sciencediscovery-ai.com/)
 [![Release](https://img.shields.io/github/v/release/openJiuwen-ai/sciencediscovery?label=Release&style=flat-square)](https://github.com/openJiuwen-ai/sciencediscovery/releases)
-[![License](https://img.shields.io/badge/License-Apache%202.0-1f6feb?style=flat-square)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-6e7781?style=flat-square)](#requirements)
+[![License](https://img.shields.io/badge/License-Apache%202.0-6e7781?style=flat-square)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-6e7781?style=flat-square)](#requirements)
 [![Docs](https://img.shields.io/badge/Docs-EN%20%7C%20ZH-6e7781?style=flat-square)](https://sciencediscovery-ai.com/docs/)
 
 English · [简体中文](README_zh.md)
 
-[Download](#quick-start) · [Product tour](#product-tour) · [Documentation](https://sciencediscovery-ai.com/docs/) · [Contributing](CONTRIBUTING.md) · [Get slides](https://github.com/ScienceDiscovery/sciencediscovery.github.io/blob/main/site/src/media/ScienceDiscovery-Slides.pdf)
+[Download](https://sciencediscovery-ai.com/) · [Quick Start](#quick-start) · [Product Tour](#product-tour) · [Documentation](https://sciencediscovery-ai.com/docs/) · [ScienceDiscovery Hub](https://agentichub.sciencediscovery-ai.com/) · [Slides](https://github.com/ScienceDiscovery/sciencediscovery.github.io/blob/main/site/src/media/ScienceDiscovery-Slides.pdf)
 
-<a href="https://github.com/ScienceDiscovery/sciencediscovery.github.io/blob/main/site/src/media/demo.gif"><img src="https://raw.githubusercontent.com/ScienceDiscovery/sciencediscovery.github.io/main/site/src/media/demo.gif" width="720" alt="ScienceDiscovery product demo: scientific MCP, protein 3D viewer, artifact evolution and provenance"></a>
+<a href="https://sciencediscovery-ai.com/"><img src="https://raw.githubusercontent.com/ScienceDiscovery/sciencediscovery.github.io/main/site/src/media/demo.gif" width="720" alt="ScienceDiscovery product demo: scientific MCP, protein 3D viewer, artifact evolution and provenance"></a>
 
 </div>
 
+## News
+
+- **[2026-12]** 🎁 **Free Tokens for New Users** — Sign in with **HUAWEI ID** in the desktop app to claim **600 credits (~24M tokens)** on Day 1, **+100 credits (~4M tokens)** for each daily check-in, and a **+50 credits** bonus for a 7-day streak — start running research tasks immediately with no API key required.
+- **[2026-12]** 🌐 **Official Website & macOS Support** — Visit [sciencediscovery-ai.com](https://sciencediscovery-ai.com/) for one-click downloads (**Windows x64**, **macOS ARM64**, **Linux x64/ARM64**) and full documentation.
+
 ## Why ScienceDiscovery
 
-ScienceDiscovery runs locally: the agent reads the literature, writes and runs code, and delivers reports, tables, and figures, while the workspace keeps every result together with the evidence behind it.
+ScienceDiscovery runs locally on your machine: the agent reads literature, writes and runs sandboxed Python/R/shell code, and delivers traceable reports, tables, and figures alongside your own files and model keys.
 
-- **Scientific MCP: one place for your scattered research tools.** Papers and data are retrieved and downloaded through Scientific MCP — no code to write, no API keys to wire up, no hopping between a dozen websites. Say what you need and the files land in your workspace.
-- **Protein 3D structures, one click away.** Drop a PDB file into the workspace and the artifact preview opens an interactive 3D structure: rotate, zoom, a sequence panel, and protein, pocket and ligand atoms colored automatically by layer (the built-in Mol* viewer).
-- **Self-evolving artifacts (RSI): auto-tune with fewer tokens.** Hand over something measurable — a program, a parameter table, even a prompt — and it generates variants, scores each one, validates the winner on held-out data and returns the best version. Every variant keeps its code, score and run record, so you can roll back.
-- **Result provenance: trace any result back to its source.** Runs, artifacts and claims all carry their version and provenance: open a claim and see which run, which dataset and which code produced it, along with the inputs and outputs from that moment.
-- **A research environment that runs locally.** ScienceDiscovery runs locally against your own files, and model keys stay on your machine. Python, R, and shell run inside a sandbox, scientific environments are provisioned and pinned for you, and long analyses keep running in the background. Connect a preset provider or any compatible endpoint — requests go only to the provider you configure.
+- **Scientific MCP** — Retrieve papers and datasets from PubMed, arXiv, PDB, UniProt, and more without glue code or manual API setup.
+- **Built-in Protein 3D Viewer** — Inspect PDB structures interactively in place with automatic protein, pocket, and ligand coloring (Mol*).
+- **Self-Evolving Artifacts (Evolve / RSI)** — Auto-tune code, parameters, or prompts with search algorithms and held-out validation using fewer tokens.
+- **End-to-End Provenance (Science Memory)** — Trace any claim or number back to the exact run, dataset, code, inputs, and outputs.
+- **Local-First & Sandboxed** — Files and API keys stay on your machine; pinned scientific environments (`micromamba`) and background runs work out of the box.
 
-## Product Tour
+### Proven on Scientific Benchmarks
 
-### 1. Flexible MCP selection: plug in what you need
-
-Enable scientific MCP connectors on demand in System settings — PubMed, arXiv, Europe PMC, PDB, UniProt, Reactome and more — or add your own MCP servers. Tools join the same session, with permissions and governance applied.
-
-![Scientific MCP settings: enabling PubMed, bioRxiv, PDB, UniProt and other research connectors](docs/images/connector-en.png)
-
-### 2. View protein 3D structures in place
-
-Drop a PDB file into the workspace and the artifact preview opens an interactive 3D structure: rotate, zoom, a sequence panel, with protein, pocket and ligand atoms colored automatically by layer.
-
-![The protein 3D structure viewer showing 1ATP with sequence and structure panels](docs/images/readme/tour-protein.jpg)
-
-### 3. Self-evolving artifacts: auto-tune and keep the trail
-
-Hand over something measurable — a program, a parameter table, even a prompt — and it generates variants, scores each one, validates the winner on held-out data and returns the best version; every variant keeps its code, score and run record, so you can roll back.
-
-![The Evolve run panel: score curve, candidate stream and search tree](docs/images/evolve/live-panel-en.png)
-
-### 4. Trace every artifact: click to inspect
-
-Runs, artifacts and claims all carry their version and provenance: open the artifact's Provenance tab to see which run, dataset and code produced the result, along with the inputs and outputs from that run.
-
-![The artifact Provenance view showing version history, preview and provenance tabs](docs/images/evidence1.jpg)
-
-## Evaluation Results
-
-**BiomniBench-DA — 77.4 with GLM-5.2 (August 2026).** In this biomedical data-analysis benchmark, ScienceDiscovery scored 77.4. In the same media-reported comparison, Claude Code with Opus 4.7 scored 73.3 — the configuration the report labels as the previous industry SOTA — and Claude Code with GLM-5.2 scored 69.
+**BiomniBench-DA — 77.4 with GLM-5.2 (August 2026).** In this biomedical data-analysis benchmark, ScienceDiscovery scored **77.4**, outperforming Claude Code + Opus 4.7 (**73.3**, labelled the previous industry SOTA in the report) and Claude Code + GLM-5.2 (**69**).
 
 | Configuration | BiomniBench-DA score |
 | --- | --- |
-| ScienceDiscovery + GLM-5.2 | **77.4** |
-| Claude Code + Opus 4.7 (labelled the previous industry SOTA in the report) | 73.3 |
+| **ScienceDiscovery + GLM-5.2** | **77.4** |
+| Claude Code + Opus 4.7 (previous industry SOTA in the report) | 73.3 |
 | Claude Code + GLM-5.2 | 69 |
 
 ![BiomniBench-DA comparison: ScienceDiscovery with GLM-5.2 scores 77.4, Claude Code with Opus 4.7 scores 73.3, and Claude Code with GLM-5.2 scores 69](docs/images/readme/benchmark-biomnibench-da.png)
 
-The chart and scores come from the [published report](https://mp.weixin.qq.com/s/XSaX6oyok9qqZmwBUiQCFg) (Machine Heart, 2026-08-16).
+Source: [published report](https://mp.weixin.qq.com/s/XSaX6oyok9qqZmwBUiQCFg) (Machine Heart, 2026-08-16).
 
 ## Quick Start
 
-ScienceDiscovery is available for Windows and Linux. Download the Windows installer `ScienceDiscovery-<version>-win-x64-setup.exe`, or the Linux executable `ScienceDiscovery-<version>-linux-x86_64` (x86_64) / `ScienceDiscovery-<version>-linux-aarch64` (arm64), from the [Releases page](https://github.com/openJiuwen-ai/sciencediscovery/releases). See the [official installation guide](https://sciencediscovery-ai.com/docs/getting-started/deployment.html) for detailed installation and startup steps.
+1. **Download & install** — Get the installer for **Windows (x64)**, **macOS (Apple Silicon / ARM64)**, or **Linux (x64 / ARM64)** from the [official website](https://sciencediscovery-ai.com/) (see [GitHub Releases](https://github.com/openJiuwen-ai/sciencediscovery/releases) for release notes).
+2. **Start with free tokens or connect your own model** — Sign in with **HUAWEI ID** in the desktop app to use your free credits right away, or configure any preset/custom model provider in **Settings → Model registry** ([API compatibility](docs/en/model-api-compatibility.md)).
+3. **Run your first task** — Create a Project and Session, drop in a CSV, PDF, or PDB file, and describe the analysis you want.
 
-### Connect a model
-
-ScienceDiscovery does not bundle a model; you connect your own model API. On Linux, open **System settings → Model registry**, select a preset provider or add one manually, and enter its details and API key. Wait for the model listing, then tick the models to register — or type an exact model ID when the listing does not include it — and click **Add provider**. The first registered model also becomes the default task model; change it later under **Global defaults → Task model**. Protocol support and connection-check costs are documented in [Model API compatibility](docs/en/model-api-compatibility.md).
-
-### Run your first task
-
-Create a Project and a Session, drop a CSV or a PDF into the workspace, and describe the analysis you want. Approve the first execution when the permission card appears, follow tool calls and their results in the timeline, and open the files the task declares as **Artifacts** from the workspace panel.
+> Full setup steps and walkthrough: [Installation Guide](https://sciencediscovery-ai.com/docs/getting-started/deployment.html) · [Quick Start Walkthrough](https://sciencediscovery-ai.com/docs/getting-started/quick-start.html)
 
 ## Requirements
 
-| Path | System requirements |
-| --- | --- |
-| **Windows desktop app** | Windows 10 or later on x64; about 5 GB of free disk space; no Node.js, Python, or WSL required |
-| **Linux binary** | glibc-based Linux x86_64 or aarch64, including WSL 2; Bubblewrap 0.6+ with unprivileged user namespaces; no system Python, R, or conda required |
+<details>
+<summary>View platform requirements</summary>
 
-Managed scientific environments run on a pinned micromamba, so Python and R dependencies are prepared for you.
+| Platform | Requirements |
+| --- | --- |
+| **Windows** | Windows 10+ (x64); ~5 GB free disk space; no Node.js, Python, or WSL required |
+| **macOS** | Packaged desktop app: Apple Silicon (ARM64); source development: macOS x64/arm64 (see [CONTRIBUTING.md](CONTRIBUTING.md)) |
+| **Linux** | glibc-based x86_64 or aarch64 (incl. WSL 2); Bubblewrap 0.6+ with unprivileged user namespaces; no system Python, R, or conda required |
+
+Managed scientific environments are provisioned automatically via pinned `micromamba`.
+
+</details>
+
+## Product Tour
+
+### 1. Flexible Scientific MCP
+Enable research connectors on demand — PubMed, arXiv, Europe PMC, PDB, UniProt, Reactome, and custom MCP servers — with permissions and governance in one session. [Learn more →](https://sciencediscovery-ai.com/docs/core/mcp-skills.html)
+
+![Scientific MCP settings: enabling PubMed, bioRxiv, PDB, UniProt and other research connectors](docs/images/connector-en.png)
+
+### 2. Interactive Protein 3D Structures
+Drop a PDB file into the workspace to rotate, zoom, inspect the sequence panel, and view auto-layered protein, pocket, and ligand atoms. [Learn more →](https://sciencediscovery-ai.com/docs/domains/antibody-design.html)
+
+![The protein 3D structure viewer showing 1ATP with sequence and structure panels](docs/images/readme/tour-protein.jpg)
+
+### 3. Self-Evolving Artifacts (Evolve)
+Hand over a measurable program, parameter table, or prompt — ScienceDiscovery generates variants, scores each candidate, validates the winner on held-out data, and keeps every version for rollback. [Learn more →](https://sciencediscovery-ai.com/docs/core/evolve.html)
+
+![The Evolve run panel: score curve, candidate stream and search tree](docs/images/evolve/live-panel-en.png)
+
+### 4. Instant Artifact Provenance
+Open any artifact's **Provenance** tab to verify which run, dataset, code, and inputs/outputs produced a result. [Learn more →](https://sciencediscovery-ai.com/docs/core/science-memory-reviewer.html)
+
+![The artifact Provenance view showing version history, preview and provenance tabs](docs/images/evidence1.jpg)
 
 ## Community
 
