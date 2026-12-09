@@ -264,7 +264,6 @@ export async function createIssue(
   return { number: data.number, htmlUrl: data.html_url };
 }
 
-
 export interface CreateIssueCommentRequest {
   token: string;
   owner: string;
@@ -290,7 +289,6 @@ export async function createIssueComment(
     createdAt: data.created_at ?? new Date().toISOString(),
   };
 }
-
 
 /** Comment body for a user's follow-up. The marker is what the bot keys on. */
 export function followUpCommentBody(
@@ -328,4 +326,52 @@ export function followUpCommentBody(
     `| install Id | ${installId} |`,
     "",
   ].join("\n");
+}
+
+export interface IssueCommentSnapshot {
+  id: string;
+  body: string;
+  author: string;
+  authorAssociation: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ListIssueCommentsRequest {
+  token: string;
+  owner: string;
+  repo: string;
+  number: number;
+  /** PENDING CONTRACT: incremental reads will pass the last seen timestamp. */
+  since?: string;
+}
+
+/** Comments are read for the status route, which then keeps only the marked
+ *  public notes; the caller never serializes this list as-is. */
+export async function listIssueComments(
+  fetchImpl: typeof fetch,
+  request: ListIssueCommentsRequest,
+): Promise<IssueCommentSnapshot[]> {
+  const params = new URLSearchParams({ per_page: "100" });
+  if (request.since) params.set("since", request.since);
+  const url = `${GITHUB_API}/repos/${request.owner}/${request.repo}/issues/${request.number}/comments?${params.toString()}`;
+  const response = await fetchImpl(url, { headers: githubHeaders(request.token) });
+  if (!response.ok) throw new Error(`GitHub issue comments read failed: ${response.status}`);
+  const data = (await response.json()) as Array<{
+    id?: number | string;
+    body?: string | null;
+    user?: { login?: string };
+    author_association?: string;
+    created_at?: string;
+    updated_at?: string;
+  }>;
+  if (!Array.isArray(data)) return [];
+  return data.map((comment) => ({
+    id: String(comment.id ?? ""),
+    body: comment.body ?? "",
+    author: (comment.user?.login ?? "").toLowerCase(),
+    authorAssociation: (comment.author_association ?? "").toUpperCase(),
+    createdAt: comment.created_at ?? new Date(0).toISOString(),
+    updatedAt: comment.updated_at ?? comment.created_at ?? new Date(0).toISOString(),
+  })).filter((comment) => comment.id.length > 0);
 }
