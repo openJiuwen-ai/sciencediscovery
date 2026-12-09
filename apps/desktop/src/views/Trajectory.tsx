@@ -1232,7 +1232,9 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
                       </span>
                       {row.kind === "request" ? (
                         <span className="trajectory-meta">
-                          {TEXT.trajectoryView.requestMeta(row.messageCount ?? 0, row.toolCount ?? 0)}
+                          <span className="trajectory-meta-text">
+                            {TEXT.trajectoryView.requestMeta(row.messageCount ?? 0, row.toolCount ?? 0)}
+                          </span>
                           {row.first === true ? <span className="trajectory-badge">{TEXT.trajectoryView.firstBadge}</span> : null}
                           {row.retry === true ? <span className="trajectory-badge trajectory-badge-retry">{TEXT.trajectoryView.retryBadge}</span> : null}
                         </span>
@@ -1255,9 +1257,9 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
                         the three cells empty so the reported numbers stand out. */}
                     {row.kind === "assistant" ? (
                       <>
-                        <span className="trajectory-tokens">{tokens(row.usage?.input)}</span>
-                        <span className="trajectory-tokens">{tokens(row.usage?.output)}</span>
-                        <span className="trajectory-tokens">{tokens(row.usage?.reasoning)}</span>
+                        <span className="trajectory-tokens" title={tokens(row.usage?.input)}>{tokens(row.usage?.input)}</span>
+                        <span className="trajectory-tokens" title={tokens(row.usage?.output)}>{tokens(row.usage?.output)}</span>
+                        <span className="trajectory-tokens" title={tokens(row.usage?.reasoning)}>{tokens(row.usage?.reasoning)}</span>
                       </>
                     ) : (
                       <span className="trajectory-tokens trajectory-tokens-empty" aria-hidden="true" />

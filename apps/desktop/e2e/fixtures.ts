@@ -399,7 +399,7 @@ export function trajectoryFixture(sessionId: string) {
   const base = { agentId, contextId: "context:one", timestamp: CREATED_AT, turn: 1, runId: "run-1" };
   const answer = {
     id: "entry-1", kind: "output", eventType: "model.completed", label: "model.completed", ...base,
-    preview: "结构已读取，晶格为立方。", usage: { input: 9216, output: 184, reasoning: 180 },
+    preview: "结构已读取，晶格为立方。", usage: { input: 104857, output: 1048576, reasoning: 180 },
   };
   const call = { id: "entry-2", kind: "tool", eventType: "tool.started", label: "run_shell", ...base, callId: "call-shell", preview: 'run_shell {"command":"cat a.cif"}' };
   const result = { id: "entry-3", kind: "tool", eventType: "tool.completed", label: "run_shell", endTime: UPDATED_AT, ...base, callId: "call-shell", resultPreview: "lattice" };
@@ -419,7 +419,7 @@ export function trajectoryFixture(sessionId: string) {
     },
     requests: [{
       id: "context:one", agentId, turn: 1, first: true,
-      systemPrompt: "你是科研助手。", toolCount: 1, messageCount: 3,
+      systemPrompt: "你是科研助手。", toolCount: 1, messageCount: 123456,
       rows: [{ kind: "user", text: "读取结构文件", position: 0 }],
     }, {
       id: "context:sub", agentId: childId, turn: 1, first: true,
