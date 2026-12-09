@@ -15,13 +15,21 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, readdirSync, realpathSync, statSync, mkdirSync, existsSync, rmSync } from 'node:fs';
 import { resolve, relative, join, isAbsolute, delimiter } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { validatePlan, verifyResults, digest, canonical, subplan } from './plan.mjs';
 import { preflight, hostPlatform, hostArch } from './environment.mjs';
 import { invokeWorker } from './process.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const ignored = new Set(['.git', 'node_modules', '.venv', 'venv', '.e2e', 'dist', '.test-runs', '__pycache__', '.pytest_cache']);
+// Node 22's native merger dereferences an empty range when remapping coverage
+// of API code loaded by these subprocesses. Convert their raw V8 coverage to
+// LCOV with c8, retaining the same Node test events and exit status.
+const subprocessCoverageSources = new Set([
+  'services/api/src/store-startup.st.test.ts',
+  'services/launcher/src/cli-system.test.ts',
+  'services/launcher/src/payload-system.test.ts',
+]);
 export function inside(root, path) {
   const absolute = realpathSync(resolve(root, path));
   const rel = relative(realpathSync(root), absolute);
@@ -120,11 +128,12 @@ export function collect({ root, files, outputDir, python = 'python3', pytestPlug
  * not a result.
  */
 export function nodeResults({ reportPath, entries, label }) {
-  const results = [], errors = [];
+  const results = [], errors = [], diagnostics = [];
   const tokens = new Map(entries.map(e => [digest(e.key), e]));
   if (existsSync(reportPath)) for (const line of readFileSync(reportPath, 'utf8').split('\n').filter(Boolean)) {
     let event;
     try { event = JSON.parse(line); } catch { errors.push(`MALFORMED_EVENT: ${label}`); continue; }
+    if (event.type === 'diagnostic') { diagnostics.push(event.message); continue; }
     const token = event.name?.match(/\[science:([0-9a-f]{64})\]$/)?.[1];
     if (token) {
       const entry = tokens.get(token);
@@ -134,7 +143,7 @@ export function nodeResults({ reportPath, entries, label }) {
     } else if (event.type === 'test:fail') errors.push(`NODE_HOOK_OR_COLLECTION_FAILED: ${event.name}`);
     else if (event.type === 'test:pass' && event.kind !== 'suite') errors.push(`UNPLANNED_NODE_TEST: ${event.name}`);
   }
-  return { results, errors };
+  return { results, errors, diagnostics };
 }
 
 /**
@@ -189,18 +198,42 @@ export async function execute({ root, cwd = root, plan, outputDir, python = 'pyt
         // file, which artifact uploads leave out without a word.
         const lcov = coverageDir && join(coverageDir, `${(coverageName ?? files[0]).replaceAll('/', '__').replace(/^\./, '_')}.lcov`);
         if (lcov) { mkdirSync(coverageDir, { recursive: true }); rmSync(lcov, { force: true }); }
+        const rawCoverage = lcov && subprocessCoverageSources.has(files[0]) ? join(outputDir, `${name}-v8`) : undefined;
+        const workerEnv = { ...env, SCIENCE_TAG_RUN_REQUEST: request };
+        if (rawCoverage) {
+          rmSync(rawCoverage, { recursive: true, force: true });
+          mkdirSync(rawCoverage);
+          workerEnv.NODE_V8_COVERAGE = rawCoverage;
+        }
+        const nativeCoverage = lcov && !rawCoverage;
         const completed = await invokeWorker(process.execPath, [...nodeImports.flatMap(p => ['--import', p]),
           // Source maps let records from built output a test reaches — another
           // package's dist/, a child started from dist/server.js — resolve to
           // the TypeScript they were compiled from.
-          ...(lcov ? ['--enable-source-maps', '--experimental-test-coverage'] : []), '--test',
-          '--test-reporter', join(here, 'node-reporter.mjs'), '--test-reporter-destination', nativeReport,
-          ...(lcov ? ['--test-reporter', 'lcov', '--test-reporter-destination', lcov] : []),
+          ...(lcov ? ['--enable-source-maps'] : []), ...(nativeCoverage ? ['--experimental-test-coverage'] : []), '--test',
+          '--test-reporter', pathToFileURL(join(here, 'node-reporter.mjs')).href, '--test-reporter-destination', nativeReport,
+          ...(nativeCoverage ? ['--test-reporter', 'lcov', '--test-reporter-destination', lcov] : []),
           join(here, 'node-worker.mjs')],
-        { root: cwd, env: { ...env, SCIENCE_TAG_RUN_REQUEST: request }, outputDir, name, timeoutMs, signal });
-        if (completed.status !== 0) errors.push(`NODE_WORKER_FAILED: ${name}`);
-        if (lcov && existsSync(lcov)) writeFileSync(lcov, relocateLcov(readFileSync(lcov, 'utf8'), { root, cwd, source: files[0] }));
+        { root: cwd, env: workerEnv, outputDir, name, timeoutMs, signal });
+        if (nativeCoverage && existsSync(lcov)) writeFileSync(lcov, relocateLcov(readFileSync(lcov, 'utf8'), { root, cwd, source: files[0] }));
+        if (rawCoverage && completed.status === 0) {
+          const reportDir = join(rawCoverage, 'report');
+          const reportPath = join(reportDir, 'lcov.info');
+          const report = await invokeWorker(process.execPath, [fileURLToPath(import.meta.resolve('c8/bin/c8.js')), 'report',
+            '--cwd', root, '--temp-directory', rawCoverage, '--reports-dir', reportDir, '--reporter', 'lcovonly'],
+          { root, env, outputDir, name: `${name}-coverage`, timeoutMs, signal });
+          if (report.status !== 0 || !statSync(reportPath, { throwIfNoEntry: false })?.size) {
+            errors.push(`NODE_COVERAGE_FAILED: ${files[0]} (inspect ${name}-coverage.log)`);
+          } else {
+            writeFileSync(lcov, relocateLcov(readFileSync(reportPath, 'utf8'), { root, cwd: root, source: files[0] }));
+          }
+        }
+        if (rawCoverage) rmSync(rawCoverage, { recursive: true, force: true });
         const reported = nodeResults({ reportPath: nativeReport, entries, label: name });
+        if (completed.status !== 0) {
+          errors.push(`NODE_WORKER_FAILED: ${files[0]} (${name}, exit=${completed.status ?? completed.signal ?? completed.error ?? 'unknown'})`);
+          errors.push(...reported.diagnostics.map(message => `${files[0]}: ${message}`));
+        }
         results.push(...reported.results); errors.push(...reported.errors);
       } else {
         writeJSON(request, part);

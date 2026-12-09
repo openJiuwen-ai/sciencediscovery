@@ -25,6 +25,7 @@
     "packages/*/src/**/*.test.ts",
     "packages/*/src/**/*.test.tsx",
     "services/*/src/**/*.test.ts",
-    "services/*/src/**/*.test.tsx"
+    "services/*/src/**/*.test.tsx",
+    "test/api/ssh-system.test.ts"
   ]
 }

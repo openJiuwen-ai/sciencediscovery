@@ -79,6 +79,16 @@ test('undeclared groups overlap up to the worker count; declared ones never over
   assert.deepEqual(results.map(result => result.value), groups.map((_, index) => index));
 });
 
+test('SDK process cases stay within bounded serial workers without losing identities', () => {
+  const source = '.ci/swarm-process.test.mjs';
+  const cases = Array.from({ length: 19 }, (_, index) => entry(source, `sdk-${index}`, ['fixture:sdk', 'swarm:required']));
+  const groups = planGroups(cases);
+  assert.deepEqual(groups.map(group => group.entries.length), [8, 8, 3]);
+  assert.deepEqual(groups.flatMap(group => group.entries), cases);
+  assert.ok(groups.every(group => group.resource === SWARM));
+  assert.equal(new Set(groups.map(group => group.name)).size, groups.length);
+});
+
 test('bounded workers overlap while the declared lane and result order stay stable', async () => {
   for (const workers of [1, 2, UT_WORKERS]) {
     let active = 0, peak = 0;

@@ -549,7 +549,7 @@ export function createPlatformServices(
       const wanted = runId?.trim().replace(/^subtask:evolve:/, "");
       const runs = await evolutionStore.listRuns(turn.sessionId);
       const run = wanted
-        ? await evolutionStore.readRun(wanted)
+        ? runs.find((candidate) => candidate.id === wanted)
         : runs.sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
       if (!run) {
         // The reader is a model deciding what to call next; a bare "not found"

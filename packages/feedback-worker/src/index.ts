@@ -22,7 +22,9 @@ import {
   type FeedbackStatus,
   type FeedbackSubmission,
 } from "@sciencediscovery/operational-logging/feedback";
-import { createIssue, deleteFeedbackImage, getIssue, uploadFeedbackImage } from "./github.js";
+import { createIssue, deleteFeedbackImage, getIssue, uploadFeedbackImage, GitHubIssueError } from "./github.js";
+import type { CoordinationNamespace, CoordinatedSubmission } from "./coordinator.js";
+export { FeedbackCoordinator } from "./coordinator.js";
 
 // ---------------------------------------------------------------------------
 // The Worker shares every wire constant and validation rule with the client
@@ -68,6 +70,8 @@ export interface KVNamespaceLike {
  */
 export interface WorkerEnv {
   FEEDBACK_KV?: KVNamespaceLike;
+  FEEDBACK_COORDINATOR?: CoordinationNamespace;
+  FEEDBACK_LEGACY_DRAINED_BEFORE?: string;
   GITHUB_TOKEN?: string;
   REPO_OWNER?: string;
   REPO_NAME?: string;
@@ -90,6 +94,7 @@ export interface WorkerConfig {
   receiptTtlSeconds: number;
   dailyIssueLimit: number;
   dedupTtlSeconds: number;
+  legacyDrainedBefore: string;
 }
 
 export interface FeedbackDeps {
@@ -167,7 +172,7 @@ function readLimit(env: WorkerEnv, name: keyof WorkerEnv, fallback: number): num
  * `wrangler tail` is the only place an operator can see why a deployment
  * answers 503, and the client intentionally gets no detail.
  */
-function readConfig(env: WorkerEnv): WorkerConfig | undefined {
+export function readConfig(env: WorkerEnv): WorkerConfig | undefined {
   const missing: string[] = [];
   const token = readString(env, "GITHUB_TOKEN");
   const repoOwner = readString(env, "REPO_OWNER");
@@ -178,8 +183,13 @@ function readConfig(env: WorkerEnv): WorkerConfig | undefined {
   const receiptTtlSeconds = readLimit(env, "RECEIPT_TTL_SECONDS", DEFAULT_RECEIPT_TTL_SECONDS);
   const dailyIssueLimit = readPositiveInteger(env, "DAILY_ISSUE_LIMIT");
   const dedupTtlSeconds = readLimit(env, "DEDUP_TTL_SECONDS", DEFAULT_DEDUP_TTL_SECONDS);
+  const legacyDrainedBefore = readString(env, "FEEDBACK_LEGACY_DRAINED_BEFORE");
 
   if (!env.FEEDBACK_KV) missing.push("FEEDBACK_KV binding");
+  if (!env.FEEDBACK_COORDINATOR) missing.push("FEEDBACK_COORDINATOR binding");
+  if (!legacyDrainedBefore || !/^\d{4}-\d{2}-\d{2}$/.test(legacyDrainedBefore)
+    || !Number.isFinite(Date.parse(`${legacyDrainedBefore}T00:00:00Z`))
+    || new Date(`${legacyDrainedBefore}T00:00:00Z`).toISOString().slice(0, 10) !== legacyDrainedBefore) missing.push("FEEDBACK_LEGACY_DRAINED_BEFORE");
   if (!token) missing.push("GITHUB_TOKEN");
   if (!repoOwner) missing.push("REPO_OWNER");
   if (!repoName) missing.push("REPO_NAME");
@@ -205,6 +215,7 @@ function readConfig(env: WorkerEnv): WorkerConfig | undefined {
     receiptTtlSeconds: receiptTtlSeconds!,
     dailyIssueLimit: dailyIssueLimit!,
     dedupTtlSeconds: dedupTtlSeconds!,
+    legacyDrainedBefore: legacyDrainedBefore!,
   };
 }
 
@@ -357,6 +368,9 @@ export async function handleRequest(request: Request, env: WorkerEnv, deps: Feed
 
   const config = readConfig(env);
   if (!config) return json({ error: "misconfigured" }, 503, corsOrigin);
+  if (now().getTime() < Date.parse(`${config.legacyDrainedBefore}T00:00:00Z`)) {
+    return json({ error: "unavailable" }, 503, corsOrigin, { "Retry-After": "3600" });
+  }
   const kv = env.FEEDBACK_KV!;
 
   // Reject an oversized upload before buffering it. The header is advisory, so
@@ -412,25 +426,30 @@ export async function handleRequest(request: Request, env: WorkerEnv, deps: Feed
     return json({ error: "duplicate", receipt: existingReceipt }, 409, corsOrigin);
   }
 
-  if (installId) {
-    const count = await increment(kv, `rl:install:${dayKey(now())}:${installId}`, DAY_SECONDS);
-    if (count > config.installDailyLimit) return json({ error: "rate_limited" }, 429, corsOrigin);
-  }
-
   const ip = clientIp(request);
-  if (ip) {
-    // Store only a hash of the IP, never the raw address (AC-30), with a short TTL.
-    const ipHash = await sha256Hex(ip);
-    const count = await increment(kv, `rl:ip:${hourKey(now())}:${ipHash}`, HOUR_SECONDS);
-    if (count > config.ipHourlyLimit) return json({ error: "rate_limited" }, 429, corsOrigin);
-  }
-
-  const guardrailKey = `quota:issues:${dayKey(now())}`;
-  if (Number(await kv.get(guardrailKey) ?? "0") >= config.dailyIssueLimit) {
+  const instant = now(), day = dayKey(instant);
+  const counters = [
+    { key: `quota:issues:${day}`, limit: config.dailyIssueLimit, expiresAt: instant.getTime() + DAY_SECONDS * 1000, kind: "quota" as const },
+    ...(installId ? [{ key: `rl:install:${day}:${installId}`, limit: config.installDailyLimit, expiresAt: instant.getTime() + DAY_SECONDS * 1000, kind: "rate" as const }] : []),
+    ...(ip ? [{ key: `rl:ip:${hourKey(instant)}:${await sha256Hex(ip)}`, limit: config.ipHourlyLimit, expiresAt: instant.getTime() + HOUR_SECONDS * 1000, kind: "rate" as const }] : []),
+  ];
+  const coordinated: CoordinatedSubmission = { submission, dedupKey, receipt: generateReceipt(deps.randomBytes), createdAt: instant.toISOString(),
+    counters: await Promise.all(counters.map(async counter => ({ ...counter, legacyCount: Number(await kv.get(counter.key) ?? "0") }))) };
+  try {
+    const namespace = env.FEEDBACK_COORDINATOR!;
+    const id = namespace.idFromName(`${config.repoOwner.toLowerCase()}/${config.repoName.toLowerCase()}`);
+    const result = await namespace.get(id).fetch("https://feedback-coordinator/submit", { method: "POST", body: JSON.stringify(coordinated) });
+    return json(await result.json(), result.status, corsOrigin, result.status === 503 ? { "Retry-After": "5" } : {});
+  } catch {
+    // A lost coordinator response must never fall back to an uncoordinated POST.
     return json({ error: "unavailable" }, 503, corsOrigin);
   }
+}
 
-  const receipt = generateReceipt(deps.randomBytes);
+export interface DeliveryResult { status: number; body: Record<string, unknown>; definitiveFailure?: boolean }
+export async function deliverFeedback(submission: FeedbackSubmission, config: WorkerConfig, receipt: string,
+  createdAt: string, fetchImpl: typeof fetch, kv: KVNamespaceLike): Promise<DeliveryResult> {
+  const installId = (submission.meta?.installId ?? "").slice(0, 64);
 
   // Screenshots go into the repository first, because the issue body needs
   // their URLs. Uploads run one at a time: eight 2 MiB images in parallel would
@@ -483,16 +502,16 @@ export async function handleRequest(request: Request, env: WorkerEnv, deps: Feed
       "feedback: github issue create failed —",
       error instanceof Error ? error.message : String(error),
     );
-    const cleanup = await Promise.allSettled(
-      uploadedPaths.map((path) =>
+    const definitiveFailure = error instanceof GitHubIssueError && error.status >= 400 && error.status < 500 && error.status !== 408;
+    // A lost response or a 5xx may follow an actual committed issue. Keep its
+    // images and reservation until operators reconcile the receipt.
+    const cleanup = await Promise.allSettled((definitiveFailure ? uploadedPaths : []).map((path) =>
         deleteFeedbackImage(fetchImpl, {
           token: config.token,
           owner: config.repoOwner,
           repo: config.repoName,
           path,
-        }),
-      ),
-    );
+        })));
     for (const result of cleanup) {
       if (result.status === "rejected") {
         console.error(
@@ -501,7 +520,7 @@ export async function handleRequest(request: Request, env: WorkerEnv, deps: Feed
         );
       }
     }
-    return json({ error: "upstream_failed" }, 502, corsOrigin);
+    return { status: 502, body: { error: "upstream_failed", receipt }, definitiveFailure };
   }
 
   // The dedupe record expires in days; the receipt mapping lives for a quarter
@@ -512,7 +531,7 @@ export async function handleRequest(request: Request, env: WorkerEnv, deps: Feed
     await kv.put(`receipt:${receipt}`, JSON.stringify({
       issueNumber,
       installIdHash: await sha256Hex(installId),
-      createdAt: now().toISOString(),
+      createdAt,
     }), { expirationTtl: config.receiptTtlSeconds });
   } catch (error) {
     console.error(
@@ -520,9 +539,7 @@ export async function handleRequest(request: Request, env: WorkerEnv, deps: Feed
       error instanceof Error ? error.message : String(error),
     );
   }
-  await kv.put(dedupKey, receipt, { expirationTtl: config.dedupTtlSeconds });
-  await increment(kv, guardrailKey, DAY_SECONDS);
-  return json({ receipt, createdAt: now().toISOString() }, 201, corsOrigin);
+  return { status: 201, body: { receipt, createdAt } };
 }
 
 export default {

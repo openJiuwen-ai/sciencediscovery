@@ -97,8 +97,7 @@ export interface MenuState {
  * A submenu panel is a descendant of the menu, so a press inside it is kept
  * alive by the same rule.
  *
- * Only pointer and scroll targets reach this, and both are Nodes, so the cast
- * inside `contains` is the real shape of the argument.
+ * Callers pass a DOM node or null to this containment check.
  */
 export function leavesMenu(
   target: EventTarget | null,
@@ -112,6 +111,12 @@ export function leavesMenu(
   if (anchor != null && anchor.contains(target as Node)) return false;
   if (menu === null) return true;
   return !menu.contains(target as Node);
+}
+
+/** A scroll outside the menu matters only if it can move the trigger, when
+ *  the menu has one. Context menus without a trigger close on outside scroll. */
+export function scrollDismissesMenu(target: Node, menu: Element | null, anchor?: Element | null): boolean {
+  return leavesMenu(target, menu, anchor) && (anchor == null || target.contains(anchor));
 }
 
 /** How long the pointer rests on a row before its submenu opens. Resting is
@@ -182,21 +187,25 @@ export function RowMenu({ menu, onClose }: { menu?: MenuState; onClose: () => vo
     // Nothing to listen to where there is no document — the same case the portal
     // below already branches on.
     if (typeof document === "undefined") return;
-    const dismiss = (event: Event) => {
+    const dismissOnPointerDown = (event: PointerEvent) => {
       if (leavesMenu(event.target, ref.current, menu.anchor)) onClose();
+    };
+    const dismissOnScroll = ({ target }: Event) => {
+      if (target === window || target === document ||
+          (target instanceof Node && scrollDismissesMenu(target, ref.current, menu.anchor))) {
+        onClose();
+      }
     };
     // Capture phase: a pointerdown that also activates something underneath
     // would otherwise leave the menu open on top of the new screen. `leavesMenu`
     // is what keeps this from eating the menu's own items.
-    document.addEventListener("pointerdown", dismiss, true);
-    // A resize reports the window as its target, which is not a Node — the one
-    // case that closes without asking.
+    document.addEventListener("pointerdown", dismissOnPointerDown, true);
     window.addEventListener("resize", onClose);
-    window.addEventListener("scroll", dismiss, true);
+    window.addEventListener("scroll", dismissOnScroll, true);
     return () => {
-      document.removeEventListener("pointerdown", dismiss, true);
+      document.removeEventListener("pointerdown", dismissOnPointerDown, true);
       window.removeEventListener("resize", onClose);
-      window.removeEventListener("scroll", dismiss, true);
+      window.removeEventListener("scroll", dismissOnScroll, true);
     };
   }, [menu, onClose]);
 

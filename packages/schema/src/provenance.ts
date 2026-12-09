@@ -24,6 +24,8 @@ export interface CasObjectRef {
 }
 
 export interface ExecutionRun {
+  /** Immutable file tree in the API's local VersionStore. Historical runs may omit it. */
+  workspaceSnapshot?: import("./environment.js").ScientificExecutionResult["workspaceSnapshot"];
   /** Canonical immutable shell context/result digest; rejects conflicting recovery commits. */
   resultDigest?: string;
   /** Historical runs recorded the accelerator device used, if any. */

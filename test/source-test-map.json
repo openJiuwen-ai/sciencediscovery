@@ -2,6 +2,23 @@
   "version": 1,
   "entries": [
     {
+      "source": "packages/feedback-worker/src/coordinator.ts",
+      "risk": "P1",
+      "owner": "feedback-worker",
+      "tests": [
+        {
+          "source": "packages/feedback-worker/src/feedback-concurrency.st.test.ts",
+          "layer": "st",
+          "complexity": "C4"
+        },
+        {
+          "source": "packages/feedback-worker/src/feedback-delivery.st.test.ts",
+          "layer": "st",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
       "source": "apps/web/src/MemoryGraphCanvas.tsx",
       "risk": "P1",
       "owner": "web",

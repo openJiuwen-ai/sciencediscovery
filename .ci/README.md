@@ -620,15 +620,16 @@ visible without changing the final gate semantics for cases that remain failed.
 
 For a full L5 CI run, open **Actions → Release → Run workflow** and select
 the branch to validate. The workflow uses `application/package.json` from
-that branch to stamp the binary artifacts. **Actions → CI → Run workflow**
-with `profile=release` runs the same L5 test plan. Version tag pushes also create a
+that branch to stamp the binary artifacts. Both the Nightly and Release
+workflows require the `standard`, `sdk`, and `privileged` Linux external ST groups.
+Version tag pushes also create a
 draft Release after the gate passes. Release validation uses its own
 concurrency group, independent of the branch's ordinary CI.
 
 The release profile runs the cumulative CI gates and complete real E2E suite,
 including the L3/L4 cases and all 45 active public BiomniBench-DA tasks.
 The shared real E2E workflow defaults to two concurrent workers across the
-whole matrix. Both manual entries accept `max-parallel` values of 1, 2 or 4.
+whole matrix. The Release dispatch accepts `max-parallel` values of 1, 2 or 4.
 Invalid reusable-workflow inputs fail planning before any worker starts.
 Merge queue, nightly and release-tag runs use two workers.
 

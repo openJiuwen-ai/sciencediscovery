@@ -18,10 +18,9 @@ import { spawnSync } from 'node:child_process';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import reporter from '../node-reporter.mjs';
 
-const reporterPath = fileURLToPath(new URL('../node-reporter.mjs', import.meta.url));
+const reporterUrl = new URL('../node-reporter.mjs', import.meta.url).href;
 
 test('a real node:test after hook failure retains its original filesystem error', async () => {
   const root = await mkdtemp(join(tmpdir(), 'node-reporter-hook-'));
@@ -32,7 +31,7 @@ test('a real node:test after hook failure retains its original filesystem error'
         context.after(() => { throw Object.assign(new Error('directory still has pending writes'), { code: 'ENOTEMPTY' }); });
       });`);
     const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
-    const result = spawnSync(process.execPath, ['--test', '--test-reporter', reporterPath, fixture], { encoding: 'utf8', timeout: 10_000, env });
+    const result = spawnSync(process.execPath, ['--test', '--test-reporter', reporterUrl, fixture], { encoding: 'utf8', timeout: 10_000, env });
     assert.equal(result.status, 1, result.stderr);
     const failure = result.stdout.trim().split('\n').map(line => JSON.parse(line)).find(event => event.type === 'test:fail' && event.name === 'cleanup fixture');
     assert.equal(failure.message, 'failed running after hook');

@@ -640,9 +640,9 @@ function deepCoverage(quickReview: ArtifactReviewRun,
   );
   const gaps = (quickReview.notChecked ?? [])
     .filter((gap) => gap.check !== "claim_support" || !comparedAClaim);
-  // An empty object, not `{ notChecked: undefined }`: the spread must drop the
-  // Quick pass's field entirely, not leave a key holding nothing.
-  return gaps.length ? { notChecked: gaps } : {};
+  // This result is spread over the Quick review. An empty object would retain
+  // its stale gap; explicitly override it. JSON persistence omits undefined.
+  return { notChecked: gaps.length ? gaps : undefined };
 }
 
 async function reviewArtifactQuick(checkpoint: ReviewCheckpoint,

@@ -1,7 +1,7 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 import { createResearchPackage, importResearchPackage, sha256 } from "../../packages/research-package/src/index.js";
-import { contextBlocks, type TrajectoryDetail } from "../../packages/trajectory/src/index.js";
+import { contextBlocks, type TrajectoryDetail, type TrajectoryIndex } from "../../packages/trajectory/src/index.js";
 import type { RunStreamEvent } from "../../packages/schema/src/index.js";
 
 /** Historical research, with independently linked execution, file and graph records. */
@@ -70,7 +70,8 @@ export function researchTrajectoryFixture(extraFiles: Array<{ path: string; byte
     { entry: { id: "input-source", agentId: "main:fixture-session", kind: "input", label: "context.captured", eventType: "context.captured", timestamp: base.date, runId: "run-source", contextId: "context-source" }, value: { type: "context.captured" }, context },
     { entry: { id: "thinking-source", agentId: "main:fixture-session", kind: "thinking", label: "assistant.thinking.delta", eventType: "assistant.thinking.delta", timestamp: base.date, runId: "run-source", contextId: "context-source" }, value: { type: "assistant.thinking.delta", packets: [{ event: { delta: thinking.slice(0, 10000) } }, { event: { delta: thinking.slice(10000) } }] }, context },
   ];
-  const trajectory = { index: { schemaVersion: 1 as const, sessionId: "fixture-session", capturedAt: base.date, agents: [{ id: "main:fixture-session", label: "Main Agent" }], entries: details.map((detail) => detail.entry), untimedEntries: [], historicalEntries: [], warnings: [] }, details, runIds: ["run-source"] };
+  const index: TrajectoryIndex = { schemaVersion: 1, sessionId: "fixture-session", capturedAt: base.date, agents: [{ id: "main:fixture-session", label: "Main Agent" }], entries: details.map((detail) => detail.entry), untimedEntries: [], historicalEntries: [], warnings: [] };
+  const trajectory = { index, details, runIds: ["run-source"] };
   const records = { ...base.records, sessions: base.records.sessions.map((session) => ({ ...session, trajectory })) };
   const imported = importResearchPackage(base.bytes);
   const bytes = createResearchPackage({ source: imported.manifest.source, records, objects: [...imported.objects].map(([path, bytes]) => ({ path, bytes })) }).bytes;
