@@ -1376,9 +1376,11 @@ test("a stop the coordinator refuses puts 立即审查 back and re-reads the que
     (call) => call.method === "GET" && call.path === `/api/sessions/${SESSION}/reviewer-audit-tasks`,
   ).length;
   const before = queueReads();
+  // The 409 says the run ended between the click and the cancel. Make the
+  // fixture's queue agree, so the fresh read no longer returns a running task.
+  mock.state.reviewer.tasks = [];
 
-  // Between the click and the cancel the run ends, which is what the service's
-  // 409 says. The row must not keep offering a stop it cannot perform.
+  // The row must not keep offering a stop it cannot perform.
   await running.getByRole("button", { name: "停止审查" }).click();
 
   await expect(page.locator(".toast.toast-error"))
@@ -1541,7 +1543,9 @@ test("an uploaded seed is not reviewed, and only the declared copy gets a verdic
   await page.getByRole("button", { name: "会话设置" }).click();
   const menu = page.locator(".session-menu");
   await expect(menu.getByRole("button", { name: "停止审查" })).toBeVisible();
-  await page.keyboard.press("Escape");
+  // The session menu closes on an outside pointerdown; Escape only closes the
+  // skill palette. Click an unobstructed point outside the menu.
+  await page.mouse.click(10, 10);
   await expect(menu).toHaveCount(0);
 
   // The coordinator finishes on the declared copy: its checkpoint and verdict
