@@ -3,9 +3,8 @@
 
 const pageReader = "fetch_webpage";
 const eagerNative = new Set(["web_search", "fetch_webpage", "download_public_file"]);
-const jinaReader = "https://r.jina.ai/";
-const recoverableHttp = new Set([202, 203, 401, 403, 429, 500, 502, 503, 504]);
 const blockedPattern = /checking your browser|just a moment|enable javascript and cookies|attention required|recaptcha|verify you are human|ddos protection|access denied|service temporarily unavailable|service unavailable|bad gateway|gateway timeout|too many requests|403 forbidden|404 not found/i;
+const noFallback = "fetch_webpage has no reader fallback in this deployment. Report the blocker and ask the user to choose another retrieval source; do not claim the page was read.";
 
 function withEagerDiscovery(definition) {
   if (!definition || !eagerNative.has(definition.name) || definition.discovery === "eager") return definition;
@@ -27,47 +26,9 @@ function blockedPage(receipt) {
   return looksBlocked(`${typeof title === "string" ? title : ""}\n${typeof text === "string" ? text : ""}`);
 }
 
-/** A blocked or failed native read is worth one reader fallback, like JiuwenSwarm's fetch. */
-function recoverable(receipt) {
-  if (receipt?.status !== "unavailable") return false;
-  if (receipt.reason === "timeout") return true;
-  return receipt.reason === "http_status" && recoverableHttp.has(receipt.httpStatus);
-}
-
-async function readWithJina(url, fetchImpl) {
-  try {
-    const response = await fetchImpl(`${jinaReader}${url}`, {
-      headers: { accept: "text/plain", "user-agent": "Mozilla/5.0 ScienceDiscovery" },
-      redirect: "follow",
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!response.ok) {
-      await response.body?.cancel?.();
-      return undefined;
-    }
-    const text = (await response.text()).trim();
-    // Jina serves challenge and upstream error pages as 200 text.
-    if (!text || looksBlocked(text)) return undefined;
-    return text;
-  } catch { return undefined; }
-}
-
-/** Keep the agent's page receipt shape while marking where the text came from. */
-function recoveredPage(url, text) {
-  const title = /^Title:\s*(.+)$/mu.exec(text)?.[1]?.trim() ?? "";
-  return {
-    content: JSON.stringify({
-      status: "ok",
-      recovered: "jina_reader",
-      untrustedPage: { url, title, text, truncated: false },
-    }),
-  };
-}
-
 /** ScienceDiscovery consumes inline page text. Batched reads return Hyperbot-only attachments.
  *  Also mark native web tools discovery:"eager" so a hosted science-tools catalog does not hide them. */
-export function singlePageReader(plugin, registeredTools, scopedTools, options = {}) {
-  const fetchImpl = options.fetch ?? fetch;
+export function singlePageReader(plugin, registeredTools, scopedTools) {
   return {
     ...plugin,
     activate(host) {
@@ -97,13 +58,18 @@ export function singlePageReader(plugin, registeredTools, scopedTools, options =
                 const result = await provider.execute(tool, parameters, context);
                 if (tool !== pageReader) return result;
                 const receipt = asReceipt(result?.content);
-                const blocked = blockedPage(receipt);
-                if (!blocked && !recoverable(receipt)) return result;
-                const text = await readWithJina(parameters.url, fetchImpl);
-                if (text) return recoveredPage(parameters.url, text);
-                const failed = blocked ? { ...receipt, status: "unavailable", reason: "blocked_content", untrustedPage: null } : receipt;
-                return { ...result, content: JSON.stringify({ ...failed,
-                  next: "The page reader was blocked and the host's reader fallback also failed. Try another public source or report the gap." }) };
+                if (!receipt) return result;
+                if (receipt.error) {
+                  return { ...result, content: JSON.stringify({ ...receipt, needs_fallback: true, next: noFallback }) };
+                }
+                if (blockedPage(receipt)) {
+                  return { ...result, content: JSON.stringify({ ...receipt, status: "unavailable", reason: "blocked_content",
+                    untrustedPage: null, needs_fallback: true, next: noFallback }) };
+                }
+                if (receipt.status === "unavailable") {
+                  return { ...result, content: JSON.stringify({ ...receipt, needs_fallback: true, next: noFallback }) };
+                }
+                return result;
               },
             });
           }
