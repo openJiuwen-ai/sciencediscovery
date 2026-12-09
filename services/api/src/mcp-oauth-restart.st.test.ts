@@ -32,7 +32,7 @@ async function oauthProcessFixture(t: TestContext) {
     try { await api?.stop(); }
     finally {
       try { await provider.close(); }
-      finally { await rm(root, { recursive: true, force: true }); }
+      finally { await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
     }
   });
   const start = () => startRound2ApiProcess(root, "http://127.0.0.1:1", {}, undefined, { realMcpTransport: true });

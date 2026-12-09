@@ -47,7 +47,7 @@ test("R2-SAPI-001 rejected settings preserve the old actual Python research snap
     const closed = new Promise<void>(done => sidecar.once("exit", () => done())); sidecar.kill("SIGTERM");
     await Promise.race([closed, new Promise(done => setTimeout(done, 5000))]);
     if (sidecar.exitCode === null) { sidecar.kill("SIGKILL"); await closed; }
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   await until(async () => origin || undefined, 90_000);
 

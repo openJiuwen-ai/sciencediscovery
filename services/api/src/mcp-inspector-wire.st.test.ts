@@ -38,7 +38,7 @@ async function setup(t: TestContext) {
   t.after(async () => {
     if (savedConfig === undefined) delete process.env.SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH;
     else process.env.SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH = savedConfig;
-    await rm(configRoot, { recursive: true, force: true });
+    await rm(configRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const calls: Wire[] = [];
   let connections = 0;

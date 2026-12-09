@@ -39,6 +39,6 @@ test("R2-SVC-011 independent restarted API processes resume partial PDF bytes th
       const versions = await (await processApi.request(`/api/sessions/${seeded.session.id}/artifacts/${artifacts[0]!.id}/versions`)).json() as ScientificArtifactVersion[]; assert.equal(versions.length, 1); assert.deepEqual(await new CasStore(root).read(versions[0]!.content.hash), bytes);
       await processApi.stop(); processApi = await startRound2ApiProcess(root, http.url);
       assert.equal((await (await processApi.request(path)).json() as ArtifactJob).state, "completed"); assert.equal(seen.length, range ? 1 : 2);
-    } finally { await processApi?.stop(); await http.close(); await rm(root, { recursive: true, force: true }); }
+    } finally { await processApi?.stop(); await http.close(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
   }
 });

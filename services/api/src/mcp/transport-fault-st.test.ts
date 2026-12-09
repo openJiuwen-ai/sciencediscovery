@@ -127,8 +127,9 @@ async function fixture(context: { after: (fn: () => Promise<void>) => void }) {
   context.after(async () => {
     fault.release();
     await closeApiServer(server);
+    fault.server.closeAllConnections();
     await new Promise<void>((done) => fault.server.close(() => done()));
-    await rm(root, { force: true, recursive: true });
+    await rm(root, { force: true, recursive: true, maxRetries: 10, retryDelay: 100 });
   });
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const call = async (path: string, init: RequestInit = {}) => {
