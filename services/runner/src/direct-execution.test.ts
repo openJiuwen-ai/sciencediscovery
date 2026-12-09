@@ -15,15 +15,19 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { mkdtemp, mkdir, rm, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { promisify } from "node:util";
 import type { TestContext } from "node:test";
 import type { ShellExecutionRequest, DirectExecutionCapability, ManagedExecution, ExecutionLogPage, ExecutionOwner, RunnerExecutionCapability } from "@sciencediscovery/schema";
 import { createExecutionSignature, EXECUTION_SIGNATURE_HEADER, EXECUTION_TIMESTAMP_HEADER } from "./request-auth.js";
 import type { AddressInfo } from "node:net";
 import { startRunnerServer } from "./server.js";
 import { directExecutionCapability, directExecutionWorkspace, executeDirectShell, type ExecutorConfig } from "./executor.js";
+
+const execFileAsync = promisify(execFile);
 
 async function fixture(t: TestContext) {
   const dataDir = await mkdtemp(resolve(tmpdir(), "direct-shell-"));
@@ -37,6 +41,33 @@ async function fixture(t: TestContext) {
     directAuthorization: { authorizationId: "consent", runId: "run", agentId: "main", target: capability.target, account: capability.account, cwd: ".", workspaceRoot } };
   return { config, request, workspaceRoot };
 }
+
+test("direct execution reports a same-size edit whose mtime was restored by touch -r", async t => {
+  const { config, request, workspaceRoot } = await fixture(t);
+  const edited = resolve(workspaceRoot, "edited.txt");
+  const stamp = resolve(workspaceRoot, "stamp");
+  await writeFile(edited, "AAAA");
+  await writeFile(stamp, "");
+  await execFileAsync("touch", ["-r", edited, stamp]);
+  request.code = "printf BBBB > edited.txt; touch -r stamp edited.txt";
+
+  const result = await executeDirectShell(config, request, new AbortController().signal);
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(await readFile(edited, "utf8"), "BBBB");
+  assert.deepEqual(result.modifiedFiles, ["edited.txt"]);
+});
+
+test("direct execution reports a symlink created by the run without dereferencing its target", async t => {
+  const { config, request, workspaceRoot } = await fixture(t);
+  await writeFile(resolve(workspaceRoot, "target.txt"), "0123456789");
+  request.code = "ln -s target.txt linkfile";
+
+  const result = await executeDirectShell(config, request, new AbortController().signal);
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.deepEqual(result.createdFiles, ["linkfile"]);
+  assert.deepEqual(result.modifiedFiles, []);
+  assert.equal(await readFile(resolve(workspaceRoot, "linkfile"), "utf8"), "0123456789");
+});
 
 test("explicit direct shell and Python work with missing sandbox and retain output/artifacts/scope", async t => {
   const { config, request, workspaceRoot } = await fixture(t);

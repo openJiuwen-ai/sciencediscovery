@@ -6,16 +6,19 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { promisify } from "node:util";
 import type { TestContext } from "node:test";
 
 import { workspaceSnapshot, workspaceUsageBytes } from "./executor.js";
 
+const execFileAsync = promisify(execFile);
 const originalReaddir = fs.readdir;
-const originalStat = fs.stat;
+const originalLstat = fs.lstat;
 
 async function workspace(context: TestContext): Promise<string> {
   const root = await fs.mkdtemp(resolve(tmpdir(), "runner-workspace-scan-"));
@@ -28,10 +31,10 @@ async function workspace(context: TestContext): Promise<string> {
   return root;
 }
 
-function beforeStat(context: TestContext, action: (path: string) => Promise<void>): void {
-  context.mock.method(fs, "stat", async (...args: Parameters<typeof fs.stat>) => {
+function beforeLstat(context: TestContext, action: (path: string) => Promise<void>): void {
+  context.mock.method(fs, "lstat", async (...args: Parameters<typeof fs.lstat>) => {
     await action(String(args[0]));
-    return originalStat(...args);
+    return originalLstat(...args);
   });
   syncBuiltinESMExports();
 }
@@ -53,7 +56,7 @@ function snapshotBytes(snapshot: Map<string, string>): number {
 // race behavior because snapshots and the live quota watcher share traversal.
 const scannerNames = ["workspaceSnapshot", "workspaceUsageBytes"] as const;
 
-test("workspace scans count stable files, dotfiles and nested files without following symlinks", async (context) => {
+test("workspace scans fingerprint files by size and ctime and record symlinks without following them", async (context) => {
   const root = await workspace(context);
   const files = new Map([
     ["weights.bin", Buffer.from([0, 255, 7, 128])],
@@ -71,11 +74,57 @@ test("workspace scans count stable files, dotfiles and nested files without foll
 
   const expected = new Map<string, string>();
   for (const path of files.keys()) {
-    const metadata = await originalStat(resolve(root, path));
-    expected.set(path, `${metadata.size}:${metadata.mtimeMs}`);
+    const metadata = await originalLstat(resolve(root, path));
+    expected.set(path, `${metadata.size}:${metadata.ctimeMs}`);
+  }
+  for (const [path, target] of [
+    ["weight-link", resolve(root, "weights.bin")],
+    ["directory-link", resolve(root, "nested")],
+    ["broken-link", resolve(root, "absent")],
+  ] as const) {
+    const metadata = await originalLstat(resolve(root, path));
+    expected.set(path, `0:${metadata.ctimeMs}:link:${Buffer.from(target).toString("base64url")}`);
   }
   assert.deepEqual(await workspaceSnapshot(root), expected);
   assert.equal(await workspaceUsageBytes(root), [...files.values()].reduce((sum, value) => sum + value.length, 0));
+});
+
+test("a same-size edit whose mtime is restored by touch -r still changes the fingerprint", async (context) => {
+  const root = await workspace(context);
+  const edited = resolve(root, "edited.txt");
+  const stamp = resolve(root, "stamp");
+  await fs.writeFile(edited, "AAAA");
+  await fs.writeFile(stamp, "");
+  await execFileAsync("touch", ["-r", edited, stamp]);
+  const before = await workspaceSnapshot(root);
+
+  await fs.writeFile(edited, "BBBB");
+  await execFileAsync("touch", ["-r", stamp, edited]);
+  const metadata = await fs.stat(edited);
+  assert.equal(metadata.size, 4);
+  assert.equal(metadata.mtimeMs, (await fs.stat(stamp)).mtimeMs, "the fixture must restore the original mtime");
+
+  const after = await workspaceSnapshot(root);
+  assert.notEqual(after.get("edited.txt"), before.get("edited.txt"), "a restored mtime must not hide a content change");
+});
+
+test("symlink entries carry only the link target and never add the target's bytes to quota usage", async (context) => {
+  const root = await workspace(context);
+  const target = resolve(root, "weights.bin");
+  await fs.writeFile(target, Buffer.alloc(4096, 7));
+  const usageBefore = await workspaceUsageBytes(root);
+
+  await fs.symlink("weights.bin", resolve(root, "weight-link"));
+  await fs.symlink("absent", resolve(root, "broken-link"));
+
+  assert.equal(await workspaceUsageBytes(root), usageBefore, "a link must not count its target's bytes");
+  const snapshot = await workspaceSnapshot(root);
+  for (const [path, linkTarget] of [["weight-link", "weights.bin"], ["broken-link", "absent"]] as const) {
+    const [size, , kind, encoded] = snapshot.get(path)?.split(":") ?? [];
+    assert.equal(size, "0", `${path} must use the numeric zero size prefix`);
+    assert.equal(kind, "link", `${path} must be recorded as a metadata-only link entry`);
+    assert.equal(Buffer.from(encoded!, "base64url").toString(), linkTarget);
+  }
 });
 
 for (const name of scannerNames) {
@@ -88,7 +137,7 @@ for (const name of scannerNames) {
     await fs.writeFile(resolve(root, "stable.txt"), "stable");
     await fs.writeFile(temporary, "new checkpoint");
     let publishes = 0;
-    beforeStat(context, async (path) => {
+    beforeLstat(context, async (path) => {
       if (path === temporary && publishes === 0) {
         publishes += 1;
         await fs.rename(temporary, published);
@@ -163,12 +212,12 @@ for (const name of scannerNames) {
   });
 
   for (const code of ["EACCES", "EPERM", "EIO", "ENOTDIR"]) {
-    test(`${name} propagates ${code} from an enumerated file stat`, async (context) => {
+    test(`${name} propagates ${code} from an enumerated file lstat`, async (context) => {
       const root = await workspace(context);
       const path = resolve(root, "checkpoint");
       await fs.writeFile(path, "data");
-      const failure = Object.assign(new Error(`injected ${code} during stat`), { code, path });
-      beforeStat(context, async (candidate) => {
+      const failure = Object.assign(new Error(`injected ${code} during lstat`), { code, path });
+      beforeLstat(context, async (candidate) => {
         if (candidate === path) { throw failure; }
       });
 
@@ -199,7 +248,7 @@ test("repeated live quota scans survive atomic publishes while retaining meaning
   let temporary: string | undefined;
   let published: string | undefined;
   let publishes = 0;
-  beforeStat(context, async (path) => {
+  beforeLstat(context, async (path) => {
     if (path === temporary && published !== undefined) {
       await fs.rename(temporary, published);
       temporary = undefined;
