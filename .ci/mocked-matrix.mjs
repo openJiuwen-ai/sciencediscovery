@@ -9,9 +9,10 @@ import {
   PARALLEL_MOCKED_SHARDS,
   SELF_HOSTED_MOCKED_LOCAL_CONCURRENCY,
 } from '../test/support/tagged/execution.mjs';
-import { SELF_HOSTED_RUNNER } from './tier-policy.mjs';
+import { SELF_HOSTED_PR_RUNNER, SELF_HOSTED_RUNNER } from './tier-policy.mjs';
 
-// Every mocked shard runs on the self-hosted pool once merge-queue routing is on. The
+// Every mocked shard runs on the self-hosted pool once merge-queue routing is on,
+// and on the separate PR pool for a trusted pull request. The
 // short `governed` and `literature` shards were the ones still waiting for hosted
 // capacity at the end of L2. A new shard stays hosted until it is listed here.
 export const SELF_HOSTED_MOCKED_SHARDS = Object.freeze(new Set([
@@ -30,12 +31,14 @@ export const SELF_HOSTED_MOCKED_SHARDS = Object.freeze(new Set([
 // longer saw `read_skill_resource` offered.
 export const SELF_HOSTED_FOUR_STACK_SHARDS = Object.freeze(new Set(['standard-journeys']));
 
-export function buildMockedMatrix(plan, { selfHostedMergeQueue = false } = {}) {
+export function buildMockedMatrix(plan, { selfHostedMergeQueue = false, selfHostedPr = false } = {}) {
+  const pool = selfHostedMergeQueue === true ? SELF_HOSTED_RUNNER
+    : selfHostedPr === true ? SELF_HOSTED_PR_RUNNER : null;
   const include = mockedShards(plan).map(({ name }) => {
-    const selfHosted = selfHostedMergeQueue === true && SELF_HOSTED_MOCKED_SHARDS.has(name);
+    const selfHosted = pool !== null && SELF_HOSTED_MOCKED_SHARDS.has(name);
     return {
       shard: name,
-      runner: selfHosted ? [...SELF_HOSTED_RUNNER] : 'ubuntu-latest',
+      runner: selfHosted ? [...pool] : 'ubuntu-latest',
       self_hosted: selfHosted,
       local_concurrency: PARALLEL_MOCKED_SHARDS.has(name)
         ? (selfHosted && SELF_HOSTED_FOUR_STACK_SHARDS.has(name)
@@ -55,6 +58,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const plan = validatePlan(JSON.parse(readFileSync(process.argv[2], 'utf8')));
   const matrix = buildMockedMatrix(plan, {
     selfHostedMergeQueue: process.env.CI_SELF_HOSTED_MERGE_QUEUE === 'true',
+    selfHostedPr: process.env.CI_SELF_HOSTED_PR === 'true',
   });
   appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify(matrix)}\n`);
   const selfHostedCount = matrix.include.filter(entry => entry.self_hosted).length;

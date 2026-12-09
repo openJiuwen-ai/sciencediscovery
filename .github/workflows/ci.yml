@@ -116,7 +116,13 @@ jobs:
       macos_signed: ${{ steps.policy.outputs.macos_signed }}
       docs_only: ${{ steps.policy.outputs.docs_only }}
       self_hosted_merge_queue: ${{ steps.policy.outputs.self_hosted_merge_queue }}
+      self_hosted_pr: ${{ steps.policy.outputs.self_hosted_pr }}
+      # Either of the two above: the job runs on a self-hosted runner and uses
+      # its local /ci-cache instead of the remote GitHub Actions caches.
+      self_hosted: ${{ steps.policy.outputs.self_hosted }}
       ut_runner: ${{ steps.policy.outputs.ut_runner }}
+      light_runner: ${{ steps.policy.outputs.light_runner }}
+      build_runner: ${{ steps.policy.outputs.build_runner }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -130,6 +136,10 @@ jobs:
           CI_REQUESTED_PACKAGE_PLATFORM: ${{ inputs['package-platform'] }}
           CI_REQUESTED_BACKEND: ${{ inputs.backend || vars.CI_E2E_BACKEND || 'jiuwenswarm' }}
           CI_SELF_HOSTED_MERGE_QUEUE: ${{ vars.CI_SELF_HOSTED_MERGE_QUEUE }}
+          # Trusted pull requests only; the policy reads the author, head fork
+          # and actor from the event itself. This job stays GitHub-hosted for
+          # pull requests, so the routing decision never runs on PR runners.
+          CI_SELF_HOSTED_PR: ${{ vars.CI_SELF_HOSTED_PR }}
           # Dispatch/call always have a profile input, even if explicitly empty.
           # A called workflow retains its caller's event_name (for example push).
           CI_DIFF_ENABLED: ${{ !contains(toJSON(inputs), '"profile"') }}
@@ -138,7 +148,7 @@ jobs:
   l1:
     name: L1 (static checks)
     needs: policy
-    runs-on: ${{ fromJSON(needs.policy.outputs.self_hosted_merge_queue == 'true' && '["self-hosted","Linux","X64","sciencediscovery-light"]' || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(needs.policy.outputs.light_runner || '"ubuntu-latest"') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -148,7 +158,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' && 'pnpm' || '' }}
+          cache: ${{ needs.policy.outputs.self_hosted != 'true' && 'pnpm' || '' }}
       - name: Run the frozen L1 slice
         if: ${{ needs.policy.outputs.docs_only != 'true' }}
         env:
@@ -186,7 +196,7 @@ jobs:
     name: Freeze mocked E2E matrix
     needs: [policy, l1]
     if: ${{ success() && needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.mocked == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-    runs-on: ${{ fromJSON(needs.policy.outputs.self_hosted_merge_queue == 'true' && '["self-hosted","Linux","X64","sciencediscovery-light"]' || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(needs.policy.outputs.light_runner || '"ubuntu-latest"') }}
     timeout-minutes: 10
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
@@ -195,13 +205,14 @@ jobs:
       CI_PROFILE: ${{ needs.policy.outputs.profile }}
       CI_E2E_BACKEND: ${{ needs.policy.outputs.backend }}
       CI_SELF_HOSTED_MERGE_QUEUE: ${{ needs.policy.outputs.self_hosted_merge_queue }}
+      CI_SELF_HOSTED_PR: ${{ needs.policy.outputs.self_hosted_pr }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' && 'pnpm' || '' }}
+          cache: ${{ needs.policy.outputs.self_hosted != 'true' && 'pnpm' || '' }}
       - run: pnpm install --frozen-lockfile
       - run: node test/sync-e2e.mjs --write
       - run: npm ci --prefix .e2e
@@ -268,11 +279,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' && 'pnpm' || '' }}
+          cache: ${{ needs.policy.outputs.self_hosted != 'true' && 'pnpm' || '' }}
 
       - uses: astral-sh/setup-uv@v6
         with:
-          enable-cache: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' }}
+          enable-cache: ${{ needs.policy.outputs.self_hosted != 'true' }}
 
       # ut-runner executes real bubblewrap. Ubuntu 24.04 runners ship an
       # AppArmor policy that denies unprivileged user namespaces, which the
@@ -295,7 +306,7 @@ jobs:
       # missing (about 1.5 GB with its virtualenv), starts one instance and one
       # adapter for those tests, and stops them afterwards.
       - name: Cache the JiuwenSwarm install
-        if: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' }}
+        if: ${{ needs.policy.outputs.self_hosted != 'true' }}
         uses: actions/cache@v4
         with:
           path: |
@@ -304,7 +315,7 @@ jobs:
           key: jiuwenswarm-${{ runner.os }}-${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
 
       - name: Use local JiuwenSwarm cache
-        if: ${{ needs.policy.outputs.self_hosted_merge_queue == 'true' }}
+        if: ${{ needs.policy.outputs.self_hosted == 'true' }}
         env:
           CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
         run: bash .ci/use-local-swarm-cache.sh
@@ -401,7 +412,7 @@ jobs:
     # nothing to report. Version tag pushes opt out of coverage.
     needs: [policy, ut, st]
     if: ${{ !cancelled() && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && !inputs['skip-coverage'] }}
-    runs-on: ${{ fromJSON(needs.policy.outputs.self_hosted_merge_queue == 'true' && '["self-hosted","Linux","X64","sciencediscovery-light"]' || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(needs.policy.outputs.light_runner || '"ubuntu-latest"') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -478,7 +489,8 @@ jobs:
     needs: [policy, l1]
     name: ST
     if: ${{ success() && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-    # Same pool as UT: self-hosted only for opted-in merge_group runs.
+    # Same pool as UT: self-hosted only for opted-in merge_group runs and
+    # trusted pull requests (CI_SELF_HOSTED_PR, see .ci/tier-policy.mjs).
     runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
     timeout-minutes: 30
     steps:
@@ -489,11 +501,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' && 'pnpm' || '' }}
+          cache: ${{ needs.policy.outputs.self_hosted != 'true' && 'pnpm' || '' }}
 
       - uses: astral-sh/setup-uv@v6
         with:
-          enable-cache: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' }}
+          enable-cache: ${{ needs.policy.outputs.self_hosted != 'true' }}
 
       - name: Provision sandbox for the installed Evolve task journey
         run: |
@@ -522,7 +534,7 @@ jobs:
       # Self-hosted runners keep the verified archive in their persistent local
       # cache instead (BINARY_CACHE_DIR below), so no cross-region transfer.
       - name: Cache the pinned CPython archive
-        if: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' }}
+        if: ${{ needs.policy.outputs.self_hosted != 'true' }}
         uses: actions/cache@v4
         with:
           # Same path as BINARY_CACHE_DIR on Run ST.
@@ -543,7 +555,7 @@ jobs:
           # Where the cache step above restores the verified archive, and where
           # fetch-runtime.mjs looks for it before touching the network. Self-hosted
           # runners use their persistent /ci-cache volume instead.
-          BINARY_CACHE_DIR: ${{ needs.policy.outputs.self_hosted_merge_queue == 'true' && '/ci-cache/binary-cache' || format('{0}/binary-cache', runner.temp) }}
+          BINARY_CACHE_DIR: ${{ needs.policy.outputs.self_hosted == 'true' && '/ci-cache/binary-cache' || format('{0}/binary-cache', runner.temp) }}
           # A cache miss must not sit on a trickle: 128 KB/s is the floor at
           # which the pinned 34 MB archive finishes inside this job's budget,
           # and a slower read now fails in seconds with one readable line
@@ -715,7 +727,8 @@ jobs:
     name: Desktop UI-ST and mocked E2E
     needs: [policy, l1]
     if: ${{ success() && needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.desktop_specs != 'none' }}
-    # Same pool as UT: self-hosted only for opted-in merge_group runs.
+    # Same pool as UT: self-hosted only for opted-in merge_group runs and
+    # trusted pull requests (CI_SELF_HOSTED_PR, see .ci/tier-policy.mjs).
     runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
     timeout-minutes: 60
     env:
@@ -726,7 +739,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: ${{ needs.policy.outputs.self_hosted_merge_queue != 'true' && 'pnpm' || '' }}
+          cache: ${{ needs.policy.outputs.self_hosted != 'true' && 'pnpm' || '' }}
       - run: pnpm install --frozen-lockfile
       - run: node test/sync-e2e.mjs --write
       - run: npm ci --prefix .e2e
@@ -735,7 +748,7 @@ jobs:
         run: pnpm --filter "@sciencediscovery/desktop^..." build
       - name: Install Chromium
         env:
-          SELF_HOSTED: ${{ needs.policy.outputs.self_hosted_merge_queue }}
+          SELF_HOSTED: ${{ needs.policy.outputs.self_hosted }}
         run: |
           # Self-hosted runner images already carry Chromium's system libraries
           # and grant no sudo; they only need the pinned browser, which their
@@ -777,7 +790,10 @@ jobs:
     needs: [policy, l1]
     if: ${{ needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.policy.outputs.binary == 'true' }}
     name: Binary release (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
+    # x86_64 follows the policy's build runner (the self-hosted PR pool for a
+    # trusted pull request). aarch64 always stays on GitHub's native ARM runner:
+    # the self-hosted pools are x64 only.
+    runs-on: ${{ matrix.arch == 'x86_64' && fromJSON(needs.policy.outputs.build_runner || '"ubuntu-latest"') || matrix.runner }}
     timeout-minutes: 90
     env:
       # Vite inlines import.meta.env at build time; without it the bundled UI
@@ -805,21 +821,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: pnpm
+          cache: ${{ !(matrix.arch == 'x86_64' && needs.policy.outputs.self_hosted_pr == 'true') && 'pnpm' || '' }}
 
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.13.7"
-          enable-cache: true
+          enable-cache: ${{ !(matrix.arch == 'x86_64' && needs.policy.outputs.self_hosted_pr == 'true') }}
 
       # zstd compresses the payload; the script checks for it before starting.
       # bubblewrap is what the smoke gate needs, on the same AppArmor terms as
       # the UT job.
+      # Pre-provisioned self-hosted containers pass both probes without sudo.
       - name: Provision the packaging tools and the sandbox
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends zstd bubblewrap
-          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 || true
+          if ! command -v zstd >/dev/null || ! bwrap --unshare-user --ro-bind / / --dev /dev true 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends zstd bubblewrap
+            sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 || true
+          fi
           bwrap --ro-bind / / --dev /dev true
           zstd --version
 
@@ -900,6 +919,9 @@ jobs:
     needs: [policy, l1]
     if: ${{ needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.policy.outputs.distribution == 'true' }}
     name: Docker image
+    # Always GitHub-hosted, also for trusted pull requests: the job needs the
+    # Docker daemon, sudo sysctl and a fixed host port, and handing PR code a
+    # Docker socket on a self-hosted machine is root on that machine.
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -1714,7 +1736,7 @@ jobs:
     name: ${{ inputs.profile == 'package' && github.event_name != 'pull_request' && github.event_name != 'merge_group' && 'package-gate' || 'merge-gate' }}
     needs: [policy, l1, ut, st, e2e-plan, e2e, desktop-mocked, real-merge, real-scheduled, binary, docker, windows-desktop, macos-desktop]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-    runs-on: ${{ fromJSON(needs.policy.outputs.self_hosted_merge_queue == 'true' && '["self-hosted","Linux","X64","sciencediscovery-light"]' || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(needs.policy.outputs.light_runner || '"ubuntu-latest"') }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
