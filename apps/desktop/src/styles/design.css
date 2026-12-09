@@ -1390,6 +1390,24 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   flex: none;
 }
 
+.msg-collapse.run-fold > summary .run-spinner {
+  border-color: #dedede;
+  border-top-color: #8c8c8c;
+}
+
+.msg-collapse.run-fold > summary > .collapse-chev {
+  display: inline-flex;
+  width: 14px;
+  height: 14px;
+  align-items: center;
+  justify-content: center;
+  color: #8c8c8c;
+}
+
+.msg-collapse.run-fold[open] > summary > .collapse-chev {
+  transform: rotate(-90deg);
+}
+
 /* The hint is still in the markup for the language switch, but the handoff's
  *  line says it with the chevron instead of printing 展开 beside it. */
 .msg-collapse .collapse-meta {
@@ -1417,13 +1435,11 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   border-left: 0;
 }
 
-/* The one line the run draws: a hairline under the summary, so the folded
- *  line and the work it stands for are two things rather than one paragraph.
- *  Everything inside is a single stream, so nothing down there draws a line. */
+/* The run summary and its expanded stream share the white page surface. */
 .run-fold > .collapse-body {
   margin-top: 12px;
-  padding-top: 4px;
-  border-top: 1px solid var(--border-soft);
+  padding-top: 18px;
+  border-top: 0;
 }
 
 /* One rhythm for the run's parts. The model's prose, every tool call, every
