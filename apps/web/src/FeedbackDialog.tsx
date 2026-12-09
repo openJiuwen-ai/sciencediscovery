@@ -256,15 +256,16 @@ export function FeedbackDialog() {
 
   function fullText(): string {
     const lines: string[] = [];
-    lines.push(`${t("feedback.kind.label")}: ${t(KIND_LABEL_KEYS[kind])}`);
-    if (showTriage && reproducibility) lines.push(`${t("feedback.reproducibility.label")}: ${optionLabel(REPRODUCIBILITY_LABEL_KEYS, reproducibility)}`);
-    if (showTriage && impact) lines.push(`${t("feedback.impact.label")}: ${optionLabel(IMPACT_LABEL_KEYS, impact)}`);
-    // Diagnostics come before the free text: the GitHub issue URL is capped,
-    // and a long pasted error would otherwise push the identifying header and
-    // request id past the cap.
-    if (includeDiagnostics && diagnostics) lines.push("", `${t("feedback.diagnostics.label")}:`, diagnostics);
+    // Follow-up mode hides the compose-only fields, so its GitHub fallback
+    // must not publish them either.
+    if (!followUpReceipt) {
+      lines.push(`${t("feedback.kind.label")}: ${t(KIND_LABEL_KEYS[kind])}`);
+      if (showTriage && reproducibility) lines.push(`${t("feedback.reproducibility.label")}: ${optionLabel(REPRODUCIBILITY_LABEL_KEYS, reproducibility)}`);
+      if (showTriage && impact) lines.push(`${t("feedback.impact.label")}: ${optionLabel(IMPACT_LABEL_KEYS, impact)}`);
+      if (includeDiagnostics && diagnostics) lines.push("", `${t("feedback.diagnostics.label")}:`, diagnostics);
+    }
     lines.push("", body);
-    if (contact.trim()) lines.push("", `${t("feedback.contact.label")}: ${contact.trim()}`);
+    if (!followUpReceipt && contact.trim()) lines.push("", `${t("feedback.contact.label")}: ${contact.trim()}`);
     return lines.join("\n");
   }
 
@@ -483,7 +484,7 @@ export function FeedbackDialog() {
         <div className="config-header">
           <div><span className="eyebrow">{t("feedback.entry")}</span><h2>{followUpReceipt ? t("feedback.followUp.title") : t("feedback.dialogTitle")}</h2></div>
           <div className="feedback-header-actions">
-            {tab === "compose" && submitState.state === "idle" ? (
+            {!followUpReceipt && tab === "compose" && submitState.state === "idle" ? (
               <button className="feedback-issue-link" onClick={openIssue} type="button">{t("feedback.openIssue")}</button>
             ) : null}
             <button className="icon-button" onClick={close} aria-label={t("feedback.close")} title={t("feedback.close")}><CloseIcon size={20} /></button>
@@ -563,13 +564,13 @@ export function FeedbackDialog() {
           </div>
         ) : (
           <div className="feedback-form">
-            <div className="feedback-kind" role="radiogroup" aria-label={t("feedback.kind.label")}>
+            {followUpReceipt ? null : <div className="feedback-kind" role="radiogroup" aria-label={t("feedback.kind.label")}>
               {FEEDBACK_KINDS.map((option) => (
                 <button className={kind === option ? "active" : undefined} key={option} role="radio" aria-checked={kind === option} type="button" onClick={() => setKind(option)}>
                   {t(KIND_LABEL_KEYS[option])}
                 </button>
               ))}
-            </div>
+            </div>}
 
             <label>
               <span>{t("feedback.body.label")}</span>

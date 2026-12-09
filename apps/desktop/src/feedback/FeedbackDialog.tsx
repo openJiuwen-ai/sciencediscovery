@@ -278,14 +278,16 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
 
   function fullText(): string {
     const lines: string[] = [];
-    lines.push(`${fb.kind.label}: ${KIND_LABELS[kind]}`);
-    if (showTriage && reproducibility) lines.push(`${fb.reproducibility.label}: ${optionLabel(REPRODUCIBILITY_LABELS, reproducibility)}`);
-    if (showTriage && impact) lines.push(`${fb.impact.label}: ${optionLabel(IMPACT_LABELS, impact)}`);
-    // The GitHub issue URL is capped; keep the diagnostics header and request
-    // id ahead of a long pasted error so they cannot be truncated away.
-    if (includeDiagnostics && diagnostics) lines.push("", `${fb.diagnostics.label}:`, diagnostics);
+    // Follow-up mode hides the compose-only fields, so its GitHub fallback
+    // must not publish them either.
+    if (!followUpReceipt) {
+      lines.push(`${fb.kind.label}: ${KIND_LABELS[kind]}`);
+      if (showTriage && reproducibility) lines.push(`${fb.reproducibility.label}: ${optionLabel(REPRODUCIBILITY_LABELS, reproducibility)}`);
+      if (showTriage && impact) lines.push(`${fb.impact.label}: ${optionLabel(IMPACT_LABELS, impact)}`);
+      if (includeDiagnostics && diagnostics) lines.push("", `${fb.diagnostics.label}:`, diagnostics);
+    }
     lines.push("", body);
-    if (contact.trim()) lines.push("", `${fb.contact.label}: ${contact.trim()}`);
+    if (!followUpReceipt && contact.trim()) lines.push("", `${fb.contact.label}: ${contact.trim()}`);
     return lines.join("\n");
   }
 
