@@ -22,6 +22,7 @@ import {
   BASE_WORKSPACE_SYSTEM_PROMPT,
   MAIN_AGENT_FILE_REFERENCE_GUIDANCE,
   WORKSPACE_SYSTEM_PROMPT,
+  WORKSPACE_SYSTEM_PROMPT_VERSION,
   buildSkillSystemSection,
   buildWorkspacePromptParts,
   buildWorkspaceSystemPrompt,
@@ -55,7 +56,10 @@ test("system prompt shows produced images by path and links produced files", () 
   assert.match(prompt, /!\[description\]\(figures\/result\.png\)/);
   assert.match(prompt, /\[results\.csv\]\(results\/results\.csv\)/);
   assert.match(prompt, /fill description with one sentence/);
+  assert.match(prompt, /save it as an image file such as PNG/);
+  assert.match(prompt, /Declare the useful ones as artifacts/);
   assert.ok(prompt.includes(MAIN_AGENT_FILE_REFERENCE_GUIDANCE));
+  assert.equal(WORKSPACE_SYSTEM_PROMPT_VERSION, "m8.9.5");
 });
 
 test("the file-reference guidance reaches the main agent, not a subagent", () => {
@@ -330,7 +334,8 @@ test("system prompt preserves MCP importance and separate direct execution conse
   assert.match(prompt, /even while the sandbox is ready/);
   assert.match(prompt, /Chat text alone is not consent/);
   assert.match(prompt, /Only a NEW run_direct_shell call with the returned scope can submit that operation/);
-  assert.match(prompt, /Direct consent never inherits sandbox Always Allow/);
+  assert.match(prompt, /Always Allow authorizes a direct host command like any other action/);
+  assert.match(prompt, /covers later runs and child Agents of the same Session until revoked/);
 });
 
 test("network consent guidance prevents alternating single-host retries without accumulating grants", () => {

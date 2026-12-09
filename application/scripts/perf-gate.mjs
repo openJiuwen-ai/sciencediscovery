@@ -52,8 +52,8 @@
 import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parsePerfTimeline, splitSessions } from "./lib/parse-perf-timeline.mjs";
-import { judgeSession, exitCode, BUDGETS, TOLERANCE_RATIO } from "./lib/perf-verdict.mjs";
+import { parsePerfTimeline, splitSessions, firstChatAccounting } from "./lib/parse-perf-timeline.mjs";
+import { judgeSession, exitCode, accountingVerdict, BUDGETS, TOLERANCE_RATIO } from "./lib/perf-verdict.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -87,10 +87,34 @@ const sessions = splitSessions(parsePerfTimeline(logText));
 if (sessions.length === 0) {
   failUsage(`no perf sessions found in ${logPath} (no [perf] module-load line?)`);
 }
-const judged = sessions.map((s) => judgeSession(s, undefined, { hangOnly }));
+const judged = sessions.map((s, i) => ({
+  ...judgeSession(s, undefined, { hangOnly }),
+  // The first-chat accounting travels with its session: it is the checkable
+  // form of "end-to-end equals the parts" (a disjoint partition, residual
+  // 0). Emitted only when the session saw a chat — a launch-only session
+  // has no window to account for, and a fabricated all-null ledger would
+  // read as a measurement that failed instead of one that never applied.
+  ...(s.some((e) => e.domain === "api" && e.event === "run-enqueue-enter")
+    ? { firstChat: firstChatAccounting(s) }
+    : {}),
+}));
 const code = exitCode(judged);
-const escalated =
-  failOnRegression && judged.some((j) => j.summary.regression > 0) ? 1 : code;
+// The accounting is a judgement, not a printout. `perf-budget.json` and
+// README-perf-budget both state that a non-zero residual is a failure; until
+// now the residual was computed and printed here and never reached the exit
+// code, so the gate would pass a ledger whose parts do not add up and the only
+// enforcement left was the standalone first-chat-timeline.mjs. Two shapes fail:
+// a COMPLETE ledger whose residual is not 0 (the partition table no longer
+// describes the chain), and an INCOMPLETE ledger (a chat started and the window
+// never closed -- that is the hang the partition exists to catch, and it cannot
+// be called "not judged" when the run did happen).
+const accountingFailures = accountingVerdict(judged);
+const accountingCode = accountingFailures.length === 0 ? 0 : 1;
+const escalated = Math.max(
+  code,
+  failOnRegression && judged.some((j) => j.summary.regression > 0) ? 1 : 0,
+  accountingCode,
+);
 
 // --- report ------------------------------------------------------------------
 // The D3 JSON document is built once; --json prints it, SD_PERF_JSON_DIR
@@ -106,6 +130,11 @@ const doc = {
     ...j,
     rows: j.rows.map((r) => ({ ...r, sessionKind: j.kind })),
   })),
+  accounting: {
+    // Named so a reader of the JSON sees WHY the run is red without re-deriving
+    // it from the ledger: session index plus the two failing shapes spelled out.
+    failed: accountingFailures,
+  },
   exitCode: escalated,
 };
 if (jsonOut) {
@@ -134,8 +163,37 @@ if (jsonOut) {
       else if (r.verdict === "blocked") console.log(`  BLK ${line}  <- blocked by ${r.blockedBy}`);
       else console.log(`  HANG ${line}${r.missing ? `  <- ${r.missing}` : ""}`);
     }
+    // The reconciliation, printed where a human reads the numbers: the
+    // window, its disjoint parts, and the residual. A non-zero residual
+    // means the partition table no longer describes the chain — worth
+    // seeing in the log rather than discovering in a report discrepancy.
+    if (j.firstChat) {
+      const a = j.firstChat;
+      if (a.complete) {
+        console.log(`      first-chat window: ${a.windowMs}ms = parts ${a.sumMs}ms (residual ${a.residualMs}ms)`);
+        for (const p of a.parts) {
+          console.log(`        ${p.kind === "gap" ? "gap " : "seg "} ${p.key.padEnd(28)} ${String(p.ms).padStart(8)}ms`);
+        }
+        for (const n of a.nested) {
+          console.log(`        nest ${n.key.padEnd(28)} ${String(n.ms).padStart(8)}ms  (inside ${n.inside})`);
+        }
+      } else {
+        console.log(`      first-chat window: INCOMPLETE — ${a.missing.join("; ")}`);
+      }
+    }
   }
-  if (escalated === 1 && code === 0) {
+  if (accountingFailures.length > 0) {
+    // Spelled out, because the exit code alone does not say which session or
+    // which of the two shapes reddened the run.
+    for (const f of accountingFailures) {
+      console.log(
+        f.reason === "residual"
+          ? `  FAIL session ${f.session}: the first-chat parts do not reconcile (residual ${f.residualMs}ms, must be 0)`
+          : `  FAIL session ${f.session}: the first-chat window never closed — ${f.missing.join("; ")}`,
+      );
+    }
+  }
+  if (escalated === 1 && code === 0 && accountingCode === 0) {
     console.log("  (escalated: --fail-on-regression and regressions present)");
   }
 }

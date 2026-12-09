@@ -87,15 +87,42 @@ const MACH_O_PATHS: [string, string][] = [
 
 test("signIgnore: patterns parse out of electron-builder.yml", () => {
   // W23's original entry plus the 14 W23a cohort patterns plus the W23b
-  // \.py$ entry (2026-12-01, transformers modeling_*.py TSA death) = 16
-  // today. The exact count asserts neither a pattern was lost in a merge
-  // nor a stray one added without widening this test's tables.
+  // \.py$ entry (2026-12-01, transformers modeling_*.py TSA death) = 16.
+  // The two [P3-5/W39] frozen-onedir entries were REMOVED (2026-12-08
+  // notary failure): the notary requires nested Mach-O to carry a
+  // Developer ID signature, and the manifest tension is now resolved by
+  // the afterSign re-snapshot hook instead of by skipping the signer.
+  // The exact count asserts neither a pattern was lost in a merge nor a
+  // stray one added without widening this test's tables.
   assert.equal(patterns.length, 16);
   assert.ok(patterns.includes(PYC), "the W23 \\.pyc$ entry must stay");
 });
 
+/** [P3-5/W39 → F1-fix] The frozen onedirs must be PER-FILE SIGNED.
+ *
+ * History: the two /frozen/ signIgnore entries (2026-12-08 head) traded a
+ * valid pre-sign manifest for notarization failure — Apple's notary
+ * rejected every signIgnore'd Mach-O ("not signed with a valid Developer
+ * certificate", submission 5f84fb3b). The resolution keeps BOTH gates:
+ * sign everything, then re-snapshot frozen-manifest.json against the
+ * signed tree in the afterSign hook (scripts/after-sign-refreeze.cjs).
+ * The frozen Mach-O paths below are therefore folded into MACH_O_PATHS —
+ * they must match NO pattern, like every other real Mach-O.
+ */
+const FROZEN_MACH_O: [string, string][] = [
+  ["frozen jw launcher", `${APP_ROOT}/Contents/Resources/backend/jw/frozen/sd-jw/sd-jw/sd-jw`],
+  [
+    "frozen jw native payload",
+    `${APP_ROOT}/Contents/Resources/backend/jw/frozen/sd-jw/sd-jw/_internal/libpython3.12.dylib`,
+  ],
+  [
+    "frozen services launcher",
+    `${APP_ROOT}/Contents/Resources/envs-template/frozen/sd-services/sd-services/sd-services`,
+  ],
+];
+
 test("signIgnore: no pattern matches a representative Mach-O path", () => {
-  for (const [what, path] of MACH_O_PATHS) {
+  for (const [what, path] of [...MACH_O_PATHS, ...FROZEN_MACH_O]) {
     const offender = patterns.find((p) => new RegExp(p).test(path));
     assert.ok(
       !offender,
@@ -154,6 +181,178 @@ test("signIgnore: every pattern is individually load-bearing", () => {
     const re = new RegExp(p);
     const hits = probes.filter(([, probe]) => re.test(probe));
     assert.ok(hits.length >= 1, `pattern ${p} matches no probe — it is either new (add one, in a neutral path) or narrowed past its cohort`);
+  }
+});
+
+test("afterSign: the re-snapshot hook is wired (the F1-fix counterpart)", () => {
+  // The /frozen/ signIgnore entries are gone; the manifest/notary tension
+  // they papered over is resolved by signing everything and re-snapshotting
+  // frozen-manifest.json after the per-file pass. This guard fails when
+  // either half of that contract regresses:
+  //   1. the afterSign hook is unwired from electron-builder.yml, or
+  //   2. the frozen onedirs re-enter signIgnore (papering over a broken
+  //      hook would reintroduce the notary failure this change fixes).
+  const yml = read("electron-builder.yml");
+  assert.match(
+    yml,
+    /^afterSign: scripts\/after-sign-refreeze\.cjs$/m,
+    "electron-builder.yml must wire afterSign: scripts/after-sign-refreeze.cjs — without the re-snapshot hook, a signed build ships a stale pre-sign manifest and every first launch fails the integrity verify",
+  );
+  // F1: electron-builder's notarization runs BEFORE afterSign — it must be
+  // off here. The .app's notarization lives INSIDE the afterSign hook
+  // (after the re-seal, before the DMG/zip carriers are built).
+  assert.match(
+    yml,
+    /^  notarize: false$/m,
+    "mac.notarize must be false — electron-builder's notarize+staple runs before the afterSign re-seal and would pin a ticket to the pre-rewrite CDHash (the hook itself notarizes after re-sealing)",
+  );
+  const hook = read("scripts/after-sign-refreeze.cjs");
+  assert.match(
+    hook,
+    /backend.*jw.*frozen.*sd-jw/,
+    "the afterSign hook must snapshot the jw onedir (backend/jw/frozen/sd-jw/sd-jw)",
+  );
+  assert.match(
+    hook,
+    /envs-template.*frozen.*sd-services/,
+    "the afterSign hook must snapshot the services onedir (envs-template/frozen/sd-services/sd-services)",
+  );
+  assert.match(
+    hook,
+    /codesign/,
+    "the afterSign hook must re-seal the bundle over the rewritten manifest",
+  );
+  for (const p of patterns) {
+    assert.ok(
+      !new RegExp(p).test("/frozen/sd-jw/sd-jw/sd-jw"),
+      `pattern ${p} re-matches the frozen jw onedir — the signIgnore escape hatch is back; use the afterSign hook instead`,
+    );
+  }
+});
+
+test("afterSign: the .app notarization chain runs INSIDE the hook (review P1, round 3)", () => {
+  // The signed zip is the electron-updater carrier; updater.ts reads the
+  // app's embedded app-update.yml (PublishManager writes it in afterPack,
+  // which requires dmg/zip targets). The two-stage `--mac dir` +
+  // `--prepackaged` layout never wrote it — stage 1's afterPack saw
+  // targets:[] (PublishManager returns without writing), stage 2's doPack
+  // returns before afterPack on prepackaged builds. The single-stage
+  // layout + in-hook notarization is what keeps BOTH the ticket and the
+  // publish config inside the carriers. These greps pin the load-bearing
+  // halves of that chain:
+  const hook = read("scripts/after-sign-refreeze.cjs");
+  assert.match(
+    hook,
+    /notarytool", "submit/,
+    "the afterSign hook must submit the .app to the notary (ditto zip + notarytool submit --wait) — without it the carriers embed an un-notarized app",
+  );
+  assert.match(
+    hook,
+    /stapler", "staple/,
+    "the afterSign hook must staple the ticket onto the .app before the carriers are built",
+  );
+  assert.match(
+    hook,
+    /ditto/,
+    "the afterSign hook must ditto-zip the .app before submitting — notarytool rejects a bare .app directory",
+  );
+  // The build script must NOT rebuild the carriers from the notarized app
+  // (the abandoned two-stage layout) and must gate the staple + the
+  // embedded app-update.yml on the source app AND inside both carriers.
+  // (--prepackaged only counts on an electron-builder invocation line;
+  // the comments above explain the history and must stay greppable.)
+  const build = read("scripts/build-mac.sh");
+  const ebInvocations = build.split("\n").filter((l) => /electron-builder/.test(l) && !/^\s*#/.test(l));
+  assert.ok(
+    ebInvocations.every((l) => !/--prepackaged/.test(l)),
+    "build-mac.sh must not run electron-builder with --prepackaged (the two-stage layout dropped app-update.yml: stage-2 doPack never emits afterPack) — the afterSign hook notarizes before the carriers are built instead",
+  );
+  assert.ok(
+    ebInvocations.every((l) => !/--mac dir\b/.test(l)),
+    "build-mac.sh must not package with `--mac dir` in sign mode (stage-1 afterPack sees targets:[] and PublishManager writes no app-update.yml)",
+  );
+  assert.match(
+    build,
+    /app-update\.yml/,
+    "build-mac.sh must gate the embedded app-update.yml (source .app + both carriers) — the P1 regression this chain fixed",
+  );
+});
+
+test("afterSign: the re-snapshot logic itself (review F6)", async () => {
+  // Direct coverage of the exported snapshot/verify functions — the parts
+  // that decide whether first launch passes. A wiring grep cannot catch a
+  // wrong join depth or a skipped subtree; this can. Runs anywhere (a
+  // throwaway tree in mkdtemp), no signing material needed.
+  const hook = await import(join(appDir, "scripts", "after-sign-refreeze.cjs"));
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+
+  const base = mkdtempSync(join(tmpdir(), "sd-aftersign-"));
+  try {
+    // The staging shape under a Resources root: backend/jw/frozen/sd-jw/sd-jw
+    // and envs-template/frozen/sd-services/sd-services, plus the manifest
+    // marker file (snapshotResources keys off its presence).
+    const jwDir = join(base, "backend", "jw", "frozen", "sd-jw", "sd-jw");
+    const svcsDir = join(base, "envs-template", "frozen", "sd-services", "sd-services");
+    mkdirSync(join(jwDir, "_internal"), { recursive: true });
+    mkdirSync(svcsDir, { recursive: true });
+    writeFileSync(join(jwDir, "sd-jw"), "JW-EXE");
+    writeFileSync(join(jwDir, "_internal", "libpython3.12.dylib"), "DYLIB");
+    writeFileSync(join(svcsDir, "sd-services"), "SVCS-EXE");
+    writeFileSync(join(base, "frozen-manifest.json"), "{}");
+
+    // 1. snapshotResources: entry paths use the rootKey spelling that
+    //    frozen-verify.ts resolveEntry maps back to the same dirs.
+    const manifest = await hook.snapshotResources(base);
+    assert.ok(manifest, "a Resources root with a manifest marker must snapshot");
+    assert.deepEqual(
+      manifest.files.map((f: { path: string }) => f.path).sort(),
+      ["jw/_internal/libpython3.12.dylib", "jw/sd-jw", "services/sd-services"],
+      "entry paths must be <rootKey>/<rel> — frozen-verify.ts resolves exactly this shape",
+    );
+    assert.equal(manifest.onedirs.jw.fileCount, 2);
+    assert.equal(manifest.onedirs.services.fileCount, 1);
+    assert.equal(manifest.onedirs.jw.totalBytes, 6 + 5); // "JW-EXE" + "DYLIB"
+
+    // 2. verifyManifest on the untouched tree: clean.
+    assert.deepEqual(await hook.verifyManifest(manifest, base), []);
+
+    // 3. Mutation coverage: same-size content change -> hash; truncation
+    //    -> size; deletion -> missing.
+    writeFileSync(join(jwDir, "sd-jw"), "JW-EXZ"); // same length, last byte flipped
+    writeFileSync(join(svcsDir, "sd-services"), "SV"); // truncated
+    rmSync(join(jwDir, "_internal", "libpython3.12.dylib"));
+    const problems = await hook.verifyManifest(manifest, base);
+    const kinds = Object.fromEntries(problems.map((p: { path: string; kind: string }) => [p.path, p.kind]));
+    assert.equal(kinds["jw/sd-jw"], "hash", "a same-size flip must surface as a hash problem");
+    assert.equal(kinds["services/sd-services"], "size", "a truncation must surface as a size problem");
+    assert.equal(kinds["jw/_internal/libpython3.12.dylib"], "missing", "a deletion must surface as a missing problem");
+
+    // 4. A Resources root WITHOUT the manifest marker: no snapshot (the
+    //    Windows / non-frozen staging shapes must no-op, not throw).
+    const bare = mkdtempSync(join(tmpdir(), "sd-aftersign-bare-"));
+    try {
+      mkdirSync(join(bare, "backend", "jw", "frozen", "sd-jw", "sd-jw"), { recursive: true });
+      writeFileSync(join(bare, "backend", "jw", "frozen", "sd-jw", "sd-jw", "sd-jw"), "X");
+      assert.equal(await hook.snapshotResources(bare), null, "no manifest marker -> no snapshot (non-frozen staging)");
+    } finally {
+      rmSync(bare, { recursive: true, force: true });
+    }
+
+    // 5. ONEDIR_MAP stays in lockstep with frozen-verify.ts's resolver —
+    //    the two ends of the first-launch contract must never drift. The
+    //    resolver spells the dirs as join(resourcesPath, "backend", "jw",
+    //    "frozen", "sd-jw", "sd-jw") etc.; match the path components.
+    const verifySrc = read("src/frozen-verify.ts");
+    for (const m of hook.ONEDIR_MAP) {
+      const components = m.dir.split(/[\\/]/);
+      assert.ok(
+        components.every((c: string) => verifySrc.includes(`"${c}"`)),
+        `frozen-verify.ts no longer resolves the ${m.key} onedir (components ${JSON.stringify(components)}) — the manifest entry paths and the bootstrap resolver have drifted`,
+      );
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
   }
 });
 

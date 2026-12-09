@@ -17,27 +17,50 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 
 import { FEEDBACK_MAX_BYTES, RECEIPT_PATTERN } from "@sciencediscovery/operational-logging/feedback";
-import { handleRequest, type KVNamespaceLike, type WorkerEnv, type FeedbackDeps } from "./index.js";
+import { handleRequest as productionHandleRequest, publicResultFromBody, statusFromIssue, type KVNamespaceLike, type WorkerEnv, type FeedbackDeps } from "./index.js";
+import { FeedbackCoordinator, type AtomicStore, type CoordinationStorage } from "./coordinator.js";
 
 const NOW = new Date("2026-11-03T10:00:00Z");
 
 class MemoryKV implements KVNamespaceLike {
   readonly store = new Map<string, string>();
+  readonly writes: Array<{ key: string; value: string; expirationTtl?: number }> = [];
   async get(key: string): Promise<string | null> {
     return this.store.get(key) ?? null;
   }
-  async put(key: string, value: string): Promise<void> {
+  async put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void> {
     this.store.set(key, value);
+    this.writes.push({ key, value, expirationTtl: options?.expirationTtl });
   }
 }
 
 /** The Worker treats the binding as optional (a missing one is a 503); tests
  *  always supply it, so they use a narrower type and can call it directly. */
-type TestEnv = WorkerEnv & { FEEDBACK_KV: MemoryKV };
+class UnitStorage implements CoordinationStorage {
+  readonly values = new Map<string, unknown>();
+  alarmAt: number | null = null;
+  async get<T>(key: string): Promise<T | undefined> { return this.values.get(key) as T | undefined; }
+  async put<T>(key: string, value: T): Promise<void> { this.values.set(key, structuredClone(value)); }
+  async delete(key: string) { return this.values.delete(key); }
+  async list<T>(options: { startAfter?: string; limit: number }): Promise<Map<string, T>> {
+    return new Map([...this.values].sort(([left], [right]) => left.localeCompare(right)).filter(([key]) => !options.startAfter || key > options.startAfter).slice(0, options.limit) as Array<[string, T]>);
+  }
+  async getAlarm() { return this.alarmAt; }
+  async setAlarm(time: number) { this.alarmAt = time; }
+  async transaction<T>(callback: (storage: AtomicStore) => Promise<T>): Promise<T> { return callback(this); }
+}
+type TestEnv = WorkerEnv & { FEEDBACK_KV: MemoryKV; coordinatorStorage: UnitStorage };
+const unitDependencies = new WeakMap<object, { env: WorkerEnv; dependencies: FeedbackDeps }>();
+function handleRequest(request: Request, env: WorkerEnv, dependencies: FeedbackDeps = {}): Promise<Response> {
+  if (env.FEEDBACK_COORDINATOR) unitDependencies.set(env.FEEDBACK_COORDINATOR, { env, dependencies });
+  return productionHandleRequest(request, env, dependencies);
+}
 
 function makeEnv(): TestEnv {
-  return {
+  const env: TestEnv = {
     FEEDBACK_KV: new MemoryKV(),
+    coordinatorStorage: new UnitStorage(),
+    FEEDBACK_LEGACY_DRAINED_BEFORE: "2026-11-03",
     GITHUB_TOKEN: "secret-token",
     REPO_OWNER: "owner",
     REPO_NAME: "repo",
@@ -46,6 +69,12 @@ function makeEnv(): TestEnv {
     DAILY_ISSUE_LIMIT: "200",
     DEDUP_TTL_SECONDS: String(7 * 24 * 60 * 60),
   };
+  const namespace = { idFromName: (name: string) => name, get: () => ({ fetch: (input: string, init: RequestInit) => {
+    const selected = unitDependencies.get(namespace)!;
+    return new FeedbackCoordinator({ storage: env.coordinatorStorage }, selected.env, selected.dependencies).fetch(new Request(input, init));
+  } }) };
+  env.FEEDBACK_COORDINATOR = namespace;
+  return env;
 }
 
 function makeFetch(status = 201): { fetchImpl: typeof fetch; calls: { url: string; init: RequestInit }[] } {
@@ -57,6 +86,52 @@ function makeFetch(status = 201): { fetchImpl: typeof fetch; calls: { url: strin
   }) as typeof fetch;
   return { fetchImpl, calls };
 }
+
+async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** The mapping the Worker writes on creation, under a receipt the tests own. */
+async function seedMapping(env: TestEnv, receipt = "FB-AAAA-2345", installId = "inst-1"): Promise<void> {
+  await env.FEEDBACK_KV.put(`receipt:${receipt}`, JSON.stringify({
+    issueNumber: 7,
+    installIdHash: await sha256Hex(installId),
+    createdAt: NOW.toISOString(),
+  }));
+}
+
+function statusRequest(
+  receipt = "FB-AAAA-2345",
+  installId = "inst-1",
+  opts: { origin?: string | null; ip?: string } = {},
+): Request {
+  const url = new URL("https://feedback.science.test/api/feedback/status");
+  url.searchParams.set("receipt", receipt);
+  url.searchParams.set("installId", installId);
+  const headers = new Headers();
+  if (opts.origin != null) headers.set("Origin", opts.origin);
+  if (opts.ip) headers.set("CF-Connecting-IP", opts.ip);
+  return new Request(url, { method: "GET", headers });
+}
+
+/** Answers the status route's issue read, and nothing else. */
+function makeIssueFetch(issue: unknown, status = 200): { fetchImpl: typeof fetch; calls: { url: string; init: RequestInit }[] } {
+  const calls: { url: string; init: RequestInit }[] = [];
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    calls.push({ url: String(input), init: init! });
+    return new Response(JSON.stringify(issue), { status });
+  }) as typeof fetch;
+  return { fetchImpl, calls };
+}
+
+const issueOpen = {
+  number: 7,
+  state: "open",
+  labels: [{ name: "feedback:in-progress" }],
+  body: "用户描述：这里写着只有维护者才会看的内容。\n联系方式：private@example.com",
+  updated_at: "2026-11-03T10:00:00Z",
+};
 
 const validSubmission = {
   v: 1,
@@ -98,7 +173,7 @@ test("CORS preflight echoes the allowed origin and rejects the rest", async () =
   const ok = await handleRequest(new Request("https://feedback.science.test/api/feedback", { method: "OPTIONS", headers: { Origin: "http://127.0.0.1:4310" } }), env);
   assert.equal(ok.status, 204);
   assert.equal(ok.headers.get("Access-Control-Allow-Origin"), "http://127.0.0.1:4310");
-  assert.equal(ok.headers.get("Access-Control-Allow-Methods"), "POST, OPTIONS");
+  assert.equal(ok.headers.get("Access-Control-Allow-Methods"), "GET, POST, OPTIONS");
 
   const forbidden = await handleRequest(new Request("https://feedback.science.test/api/feedback", { method: "OPTIONS", headers: { Origin: "https://evil.example" } }), env);
   assert.equal(forbidden.status, 403);
@@ -178,7 +253,7 @@ test("a duplicate retry is rejected before it spends the install quota", async (
     const retry = await handleRequest(post(validSubmission), env, { fetchImpl, now: () => NOW });
     assert.equal(retry.status, 409);
   }
-  assert.equal(await env.FEEDBACK_KV.get("rl:install:2026-11-03:inst-1"), "1");
+  assert.equal((await env.coordinatorStorage.get<{ count: number }>("rl:install:2026-11-03:inst-1"))!.count, 1);
 
   // The allowance is intact, so a genuinely different report still goes through.
   const different = await handleRequest(
@@ -331,7 +406,7 @@ test("a failed screenshot upload still creates the issue and marks the image", a
   assert.ok(!issueBodyText.includes("![shot.png]"));
 });
 
-test("an issue that cannot be created removes the screenshots it uploaded", async () => {
+test("a definitively rejected issue removes the screenshots it uploaded", async () => {
   const calls: { url: string; init: RequestInit }[] = [];
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
@@ -343,7 +418,7 @@ test("an issue that cannot be created removes the screenshots it uploaded", asyn
     }
     if (init?.method === "DELETE") return new Response(null, { status: 200 });
     if (url.includes("/contents/")) return new Response(JSON.stringify({ sha: "blob-sha" }), { status: 200 });
-    return new Response(JSON.stringify({ message: "boom" }), { status: 500 });
+    return new Response(JSON.stringify({ message: "unauthorized" }), { status: 401 });
   }) as typeof fetch;
 
   const res = await handleRequest(
@@ -381,4 +456,105 @@ test("dedupe treats a different screenshot as a different report", async () => {
   assert.equal(first.status, 201);
   assert.equal(same.status, 409);
   assert.equal(other.status, 201);
+});
+test("a successful submission stores the receipt-to-issue mapping for the status route", async () => {
+  const env = makeEnv();
+  const { fetchImpl } = makeFetch();
+  const response = await handleRequest(post(validSubmission), env, { fetchImpl, now: () => NOW });
+  assert.equal(response.status, 201);
+  const { receipt } = (await response.json()) as { receipt: string };
+
+  const mapping = env.FEEDBACK_KV.store.get(`receipt:${receipt}`);
+  assert.ok(mapping, "the receipt key has to survive the dedupe window");
+  assert.deepEqual(JSON.parse(mapping!), {
+    issueNumber: 1,
+    installIdHash: await sha256Hex("inst-1"),
+    createdAt: NOW.toISOString(),
+  });
+  const write = env.FEEDBACK_KV.writes.find((entry) => entry.key === `receipt:${receipt}`);
+  assert.equal(write?.expirationTtl, 90 * 24 * 60 * 60);
+});
+
+test("the status route maps labels to a status and extracts only the public result", async () => {
+  const env = makeEnv();
+  await seedMapping(env);
+  const body = [
+    "用户描述",
+    "",
+    "这一段绝不能出现在响应里。",
+    "",
+    "<!-- sd-feedback:public-result:start -->",
+    "已经在最新版本修复，请更新后重试。",
+    "<!-- sd-feedback:public-result:end -->",
+  ].join("\n");
+  const { fetchImpl } = makeIssueFetch({ ...issueOpen, body, labels: [{ name: "feedback:resolved" }], state: "closed" });
+
+  const response = await handleRequest(statusRequest("FB-AAAA-2345", "inst-1", { origin: "http://127.0.0.1:4310" }), env, { fetchImpl, now: () => NOW });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("Access-Control-Allow-Origin"), "http://127.0.0.1:4310");
+  assert.equal(response.headers.get("Cache-Control"), "no-store");
+  const data = (await response.json()) as Record<string, unknown>;
+  assert.deepEqual(data, {
+    receipt: "FB-AAAA-2345",
+    status: "resolved",
+    result: "已经在最新版本修复，请更新后重试。",
+    updatedAt: "2026-11-03T10:00:00Z",
+  });
+  const serialized = JSON.stringify(data);
+  assert.ok(!serialized.includes("这一段绝不能出现在响应里"), "the report body must not leak");
+  assert.ok(!serialized.includes("private@example.com"), "contact details must not leak");
+});
+
+test("status mapping does not turn a closed issue without an outcome label into progress", async () => {
+  assert.equal(statusFromIssue("closed", []), "closed");
+  assert.equal(statusFromIssue("open", []), "received");
+  assert.equal(statusFromIssue("open", ["feedback:in-progress"]), "in-progress");
+  assert.equal(statusFromIssue("closed", ["feedback:declined"]), "declined");
+  assert.equal(statusFromIssue("closed", ["feedback:resolved"]), "resolved");
+  assert.equal(publicResultFromBody("no markers"), undefined);
+});
+
+test("unknown receipts and a different install id both answer 404", async () => {
+  const env = makeEnv();
+  const { fetchImpl } = makeIssueFetch(issueOpen);
+
+  const unknown = await handleRequest(statusRequest("FB-BBBB-3456"), env, { fetchImpl, now: () => NOW });
+  assert.equal(unknown.status, 404);
+
+  await seedMapping(env);
+  const foreign = await handleRequest(statusRequest("FB-AAAA-2345", "another-install"), env, { fetchImpl, now: () => NOW });
+  assert.equal(foreign.status, 404);
+  assert.equal(await foreign.text(), await unknown.text(), "a valid receipt must look the same as an unknown one");
+});
+
+test("a malformed receipt or a missing install id is rejected before KV or GitHub", async () => {
+  const env = makeEnv();
+  const { fetchImpl, calls } = makeIssueFetch(issueOpen);
+  const badReceipt = await handleRequest(statusRequest("FB-1234-5678"), env, { fetchImpl, now: () => NOW });
+  assert.equal(badReceipt.status, 400);
+  const noInstall = await handleRequest(statusRequest("FB-AAAA-2345", ""), env, { fetchImpl, now: () => NOW });
+  assert.equal(noInstall.status, 400);
+  assert.equal(calls.length, 0);
+});
+
+test("the status route is rate limited per IP", async () => {
+  const env = makeEnv();
+  env.STATUS_IP_HOURLY_LIMIT = "1";
+  await seedMapping(env);
+  const { fetchImpl } = makeIssueFetch(issueOpen);
+  const first = await handleRequest(statusRequest("FB-AAAA-2345", "inst-1", { ip: "203.0.113.9" }), env, { fetchImpl, now: () => NOW });
+  assert.equal(first.status, 200);
+  const second = await handleRequest(statusRequest("FB-AAAA-2345", "inst-1", { ip: "203.0.113.9" }), env, { fetchImpl, now: () => NOW });
+  assert.equal(second.status, 429);
+});
+
+test("an upstream issue read failure is a 502 without the token", async () => {
+  const env = makeEnv();
+  await seedMapping(env);
+  const { fetchImpl } = makeIssueFetch({ message: "Bad credentials" }, 401);
+  const response = await handleRequest(statusRequest(), env, { fetchImpl, now: () => NOW });
+  assert.equal(response.status, 502);
+  const text = await response.text();
+  assert.ok(!text.includes("secret-token"));
+  assert.deepEqual(JSON.parse(text), { error: "upstream_failed" });
 });

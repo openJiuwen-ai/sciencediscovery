@@ -312,14 +312,24 @@ Bare `python3` only searches the minimal PATH; on macOS it may select the system
 stub or fail instead of using the intended installation. Changing the interpreter
 changes the command and requires matching direct-execution consent.
 
-Sandbox Always Allow and JiuwenSwarm's normal tool authorization cannot grant this
-permission. Allow matching covers only the exact command, target instance,
-account, workspace/cwd, Session, Agent and run. There is no fixed TTL. Grants can
-be revoked through the existing permission controls; they cannot authorize a
-later run or a child Agent. Each returned authorization is consumed before
-submission, including unsuccessful submissions. Run completion/cancellation
-invalidates unused consent. A Runner restart changes its target instance identity
-and requires new consent. Direct execution uses the existing OS account without elevation.
+Always Allow authorizes host execution like any other action, and switching to it
+settles a host request that is already waiting. Allow matching keeps a
+Session-scoped grant on the command's class: the program plus the subcommands
+its CLI declares — `gh issue edit …` shares `gh issue edit`, `kubectl get pods …`
+shares `kubectl get pods`, while `gh issue close …` is its own class. A program
+with no declared subcommand is matched by its exact line, so `rm -rf build` does
+not cover `rm -rf build /etc`, and every `git` line is its own class (git declares
+none, because its destructive power sits in flags and later operands). A flag before the subcommand is complete
+(`gh --repo x issue edit …`), a line that chains commands, redirects,
+substitutes or quotes, or runs under a wrapper (`sudo`, `env`, `sh -c`), is
+matched only as itself. The grant is bound to the Runner, target,
+account, workspace and cwd the command was approved on — the same words on
+another Builder or workspace ask again — and covers later runs and child Agents
+of that Session until it is revoked through the existing permission controls,
+with no fixed TTL. Each returned authorization is consumed before submission,
+including unsuccessful submissions. Run completion/cancellation invalidates
+unused consent. A Runner restart changes its target instance identity and
+requires new consent. Direct execution uses the existing OS account without elevation.
 
 The normal Execution ID, logs, cancellation, timeout, workspace publication and
 artifact provenance remain available. Execution records identify `sandbox: none`,

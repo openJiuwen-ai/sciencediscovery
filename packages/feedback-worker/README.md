@@ -10,7 +10,7 @@
 | 组件 | 作用 |
 | --- | --- |
 | `packages/operational-logging` | 共享契约：payload 构建、脱敏、回执码、端点常量、校验、图片校验；`feedback-client` 子路径还共享两端的草稿/历史存储、打开钩子和提交请求 |
-| `packages/feedback-worker` | Cloudflare Worker：KV 去重/限流/护栏、Origin 白名单、CORS，中转成私有 GitHub issue，并把截图写入仓库 |
+| `packages/feedback-worker` | Cloudflare Worker：每仓库一个 SQLite Durable Object 原子预留去重/限流/配额，保留旧 KV 回执，Origin 白名单、CORS，中转成私有 GitHub issue，并把截图写入仓库 |
 | `apps/web` | **Linux Web 端**（旧界面，改指 `apps/web/dist` 时加载） |
 | `apps/desktop` | **桌面端**新工作台（默认根路径 `apps/desktop/dist`，也是打包 renderer 载荷） |
 | `application`（sd-shell） | Electron 外壳，拉起后端栈并加载 UI |
@@ -18,7 +18,11 @@
 
 > `apps/desktop` 是默认前端：API 的 `SCIENCE_AGENT_WEB_DIR` 默认 `apps/desktop/dist`，打包后的桌面端也在 `application/src/bootstrap.ts` 显式指向它；改指 `apps/web/dist` 仍可加载旧 Web 界面。两端反馈功能均已实现。
 
-> **限额是近似值。** 去重、IP 小时限流、installId 日限流和每日 issue 配额都建立在 KV 的 `get` → 判断 → `put` 之上，KV 没有原子的条件写入，并发请求可能同时通过检查而略微超出阈值。当前量级下可以接受；若将来需要严格限额，应改用 Durable Object 承载计数。
+> **并发额度由持久协调器预留。** 同一仓库的所有 Worker 都使用同一个命名的 SQLite Durable Object。短事务先写 pending 回执并预留日配额、installId 日额度和 IP 小时额度，再执行 GitHub HTTP 请求；重复请求不会再次扣额度或上传截图。已完成的重复提交返回 `409` 和原回执，正在处理的重复提交返回 `503 processing` 和同一回执。计数包含已创建及尚未确认结果的预留。
+
+> **不能将未知结果当作安全重试。** GitHub 响应丢失、5xx 或协调器提交结果失败时，上游可能已经创建 issue。保留原回执、截图和额度，后续相同报告不再次 POST；已标记未知的回执返回 `503 delivery_unverified`。这些预留不会随普通去重 TTL 自动释放，也不会因 Worker 重启而消失。明确拒绝创建的 4xx（408 除外）会清理本次截图并退回预留。该协议不承诺 GitHub 一般意义上的 exactly-once。
+
+已完成回执到达去重 TTL 后，由 Durable Object 原生 alarm 清理；计数到达原有窗口 TTL 且没有未确认预留时才可清理。每次 alarm 最多扫描 128 条持久记录，分页游标与扫描期间新完成请求的清理通知都保存在 SQLite 中。pending/unverified 回执及它们引用的计数不因时间过期而删除，避免清理动作重新放出未知 issue 所占的额度。
 
 ---
 
@@ -33,9 +37,19 @@
   - `Contents → Read and write`（把截图写入 `feedback-images/`）
 - 该仓库已建好以下 issue 标签：`kind:bug`、`kind:idea`、`kind:other`、`needs-triage`，以及联系方式会用到的 `contact:email`、`contact:github`。创建 issue 时一并附带标签，**缺任何一个 GitHub 都会返回 422**；Worker 遇到 422 会自动去掉标签重试一次，反馈不会丢，但 issue 会缺标签、需要人工补。仓库 Settings → Labels 里逐个新建即可。
 
+### 从旧 KV 写入实现升级
+
+先停止旧版本所有入口接收新反馈，等待已接收的 GitHub 请求结束。对结果未知的旧请求先按原回执核对 issue 和截图；不能只确认旧 Worker 不在运行就假设请求从未创建 issue。选择停写之后的下一个 UTC 日期，写入 `FEEDBACK_LEGACY_DRAINED_BEFORE`。在该日期开始前，新版本保持 503，避免在旧 KV 尚未收敛或旧配额日仍有写入时清零计数。
+
+部署时一并创建 `FEEDBACK_COORDINATOR` 绑定和 `feedback-coordinator-v1` 的 `new_sqlite_classes` migration；保留原 `FEEDBACK_KV` namespace。不能把绑定省略后降级成无协调的旧写入逻辑，缺绑定会返回 503。首次全新仓库、确认没有旧写入方时，可设置当天 UTC 日期。上线过的 migration tag 不应改写，后续变更添加新 tag。
+
+旧 KV 仍提供历史回执查询，以及首次预留某个计数键时的保守下限；新回执和计数写入 Durable Object，不再回写 KV。不要在历史回执保留期内删除旧 namespace，也不要让旧版本与新版本并行写入。
+
+对 `processing` 长期不结束或 `delivery_unverified` 的回执，应在受控维护流程里按回执核对 GitHub issue 与 `feedback-images/<回执>/`。确认已经创建时，将原记录完成为 committed，并原子扣除其 `counterKeys` 对应计数的 `unresolvedCount`，保留已创建的 `count`；确认没有创建时，才可原子退还其预留并清除该记录。维护完成后应安排清理 alarm。当前没有公开的 HTTP 重置接口；禁止仅凭超时删除预留或直接重发 POST。
+
 ### 所有可配置项都在 Cloudflare 控制台
 
-仓库里的 `wrangler.toml` **只保留 Worker 名称、入口、兼容日期、可观测性和 KV 绑定**，不再包含任何限额或仓库地址。限额与目标仓库必须配置在：
+仓库里的 `wrangler.toml` 保留 Worker 名称、入口、兼容日期、可观测性、旧 KV 绑定，以及 `FEEDBACK_COORDINATOR` Durable Object 绑定和首次 SQLite migration。限额与目标仓库必须配置在：
 
 > Cloudflare Dashboard → Workers & Pages → `sciencediscovery-feedback` → Settings → Variables and Secrets
 
@@ -47,6 +61,9 @@
 | `IP_HOURLY_LIMIT` | 文本（正整数） | 否 | 同一 IP 每小时最多提交次数，缺省 `10` |
 | `DAILY_ISSUE_LIMIT` | 文本（正整数） | 是 | 所有来源每日最多创建 issue 数（总护栏），例如 `200` |
 | `DEDUP_TTL_SECONDS` | 文本（正整数，≥60） | 否 | 去重记录保留秒数（KV 要求 ≥60），缺省 `604800`（7 天） |
+| `RECEIPT_TTL_SECONDS` | 文本（正整数，≥60） | 否 | 回执→issue 映射保留秒数，缺省 `7776000`（90 天）；去重记录过期后，状态查询仍靠它 |
+| `STATUS_IP_HOURLY_LIMIT` | 文本（正整数） | 否 | 同一 IP 每小时状态查询次数，缺省 `60` |
+| `FEEDBACK_LEGACY_DRAINED_BEFORE` | 文本（UTC `YYYY-MM-DD`） | 是 | 运营确认旧 KV 写入方已在该 UTC 日开始前停写且请求已排空；该日期前新入口返回 503 |
 | `ALLOWED_ORIGINS` | 文本 | 否 | 追加放行的 Origin，逗号分隔；本地 5173/5174/4310 已内置 |
 | `GITHUB_TOKEN` | Secret | 是 | 上面的 fine-grained PAT，**只能**放 Secret |
 
@@ -201,3 +218,35 @@ http://127.0.0.1:5174   http://localhost:5174
 | 503 + `{"error":"unavailable"}` | 每日 issue 配额耗尽 | `DAILY_ISSUE_LIMIT` 已达上限 |
 | 413 | 体积超限 | 请求体超过 `FEEDBACK_MAX_BYTES`（24 MiB）；单图 ≤2 MB 由共享校验拦截 |
 | 400 | 字段校验失败 | `body` 需 ≥10 字符，`title` ≤120，`kind` 合法，图片 MIME/Base64 合法等 |
+
+---
+
+## 处理进展查询（`GET /api/feedback/status`）
+
+提交成功后 Worker 会在 KV 写入 `receipt:<回执码>` → `{ issueNumber, installIdHash, createdAt }`，保留 `RECEIPT_TTL_SECONDS`（缺省 90 天）。客户端查询时同时带上回执码与本机 `installId`；两者匹配才返回状态，否则一律 404，不区分“不存在”和“不是你的”。
+
+```text
+GET /api/feedback/status?receipt=FB-XXXX-XXXX&installId=<本机 id>
+200 { receipt, status, result?, updatedAt }
+400 invalid (fields.receipt / fields.installId) / 404 no_record / 429 rate_limited / 502 upstream_failed / 503 misconfigured
+```
+
+`status` 取值与工单标签的对应关系：
+
+| 私有仓 issue 的标签/状态 | 返回值 |
+| --- | --- |
+| `feedback:resolved` | `resolved` |
+| `feedback:declined` | `declined` |
+| `feedback:in-progress` | `in-progress` |
+| open，无上述标签 | `received` |
+| closed，无上述标签 | `closed`（只表示已关闭，不等于已完成） |
+
+**对外处理结果**只从 issue body 里这一段读取，且上限 500 字；正文、评论、截图、联系方式永远不会出现在响应里：
+
+```text
+<!-- sd-feedback:public-result:start -->
+已修复，请更新到最新版本后重试。
+<!-- sd-feedback:public-result:end -->
+```
+
+维护者在私有仓维护 `feedback:in-progress` / `feedback:resolved` / `feedback:declined` 三个标签即可；标签不存在时 Worker 不报错，按表回退。隐私边界：回执码 40 bit 可被转发，所以查询必须匹配 `installId`，并按 `STATUS_IP_HOURLY_LIMIT` 限流；不要把工单正文复制进结果块。

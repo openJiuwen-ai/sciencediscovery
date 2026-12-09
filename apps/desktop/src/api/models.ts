@@ -239,6 +239,11 @@ export function testModel(
   );
 }
 
+/** Forget the last probe result without running another one. */
+export function clearModelTestResult(client: ApiClient, modelId: string): Promise<{ cleared: boolean }> {
+  return client.request(`/api/models/${encodeURIComponent(modelId)}/test-result`, { method: "DELETE" });
+}
+
 export function getSettings(client: ApiClient): Promise<GlobalSettings> {
   return client.request<GlobalSettings>("/api/settings");
 }

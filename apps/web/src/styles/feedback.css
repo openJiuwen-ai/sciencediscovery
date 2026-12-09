@@ -155,7 +155,22 @@
 .feedback-history { display: grid; gap: 8px; }
 .feedback-history-item { display: flex; align-items: center; gap: 10px; border: 1px solid var(--border); border-radius: var(--radius-m); background: var(--surface); padding: 10px 12px; }
 .feedback-history-copy { flex: 1; min-width: 0; display: grid; gap: 2px; }
-.feedback-receipt { font-family: monospace; font-size: 13px; color: var(--text-strong); }
+.feedback-history-title { color: var(--text-strong); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.feedback-history-excerpt {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 .feedback-history-copy small { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.feedback-history-status { color: var(--text-secondary); }
+.feedback-history-result { margin: 0; color: var(--text-secondary); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
+.feedback-history-result span { color: var(--text-faint); margin-right: 4px; }
+.feedback-refresh:disabled { opacity: .5; cursor: default; }
 .feedback-history-item .icon-button { flex: 0 0 auto; color: var(--muted-light); }
-.feedback-history-item .icon-button:hover { color: var(--danger); }
+.feedback-history-item .feedback-delete:hover { color: var(--danger); }
+.feedback-history-item .feedback-refresh:hover:not(:disabled) { color: var(--text-strong); }

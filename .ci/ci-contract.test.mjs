@@ -207,6 +207,21 @@ test("no wrapper may hand JiuwenSwarm to every process of a layer", async () => 
   assert.match((await utContractProblems(copy)).join("\n"), /some-other-wrapper\.sh .* is not a slice of the shared plan/);
 });
 
+test("the opt-in NPU layer is a slice of the shared plan, not a fixed script list", async () => {
+  assert.deepEqual(catalog.layers["st-npu"], [
+    ["node", ["test/support/tagged/shared.mjs", "run", "--profile", "npu", "--slice", "st", "--label", "st-npu"]],
+  ]);
+  // The exemption that let this layer run a hand-written script list is gone:
+  // the same mutation is now reported, while `st-real` keeps its own script.
+  const copy = mutableCatalog();
+  copy.layers["st-npu"] = [["python3", ["services/runner/workloads/npu-smoke-test.py"]]];
+  assert.match((await utContractProblems(copy)).join("\n"),
+    /layer st-npu runs python3 services\/runner\/workloads\/npu-smoke-test\.py/);
+  const real = mutableCatalog();
+  real.layers["st-real"] = [["bash", ["test/api/run_real_smoke.sh"]]];
+  assert.deepEqual(await utContractProblems(real), []);
+});
+
 test("a package test file outside the collection scope is rejected", async (t) => {
   // `services/runner/src/**/*.test.ts` is collected; a sibling directory is not.
   const root = await workspaceFixture(t, ["stray.test.mjs"]);
@@ -740,4 +755,307 @@ test("other real workers do not get a PUCT review summary", async (t) => {
   }));
   await prepareRealE2EResults(root, { summaryPath });
   assert.equal(await readFile(summaryPath, "utf8"), "Existing summary\n");
+});
+
+// A freeze build runs PyInstaller from the venv that provisioned it, so every
+// provisioning path must install the same pinned build tool. The mac chain ends
+// in scripts/jiuwenswarm.mjs's `setup` (application/scripts/build-mac-from-
+// scratch.sh step 3): run 47995254953 died in assemble with "No module named
+// PyInstaller" after that twin lost the pinned install its bash twin kept.
+// Comments and the `import PyInstaller` self-heal probes mention the package
+// too, so these helpers read only real `uv pip install` invocations.
+//
+// .github/workflows/ci.yml is a fifth path: the Windows packaging job provisions
+// the sd-services venv itself and starts scripts/package-sd-windows.sh at
+// `dist`, so the script's `data` stage never installs the freeze tool there and
+// package.yml run 48034708234 died at assemble's §5.5b (Issue #2201). Its step
+// packs the pins into `$want`/`$hooksWant` and only references them on the
+// install line, so it needs its own reader.
+const freezeToolPins = ["pyinstaller==6.20.0", "pyinstaller-hooks-contrib==2026.4"];
+
+function shellWords(text) {
+  return [...text.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map(match => match[1] ?? match[2] ?? match[3]);
+}
+
+function withoutShellComment(line) {
+  // A '#' starts a comment only at a word boundary, so a spec may keep one.
+  return line.replace(/(^|\s)#.*$/, "$1");
+}
+
+function shellLogicalLines(source) {
+  return source.replace(/\\\r?\n/g, " ").split(/\r?\n/);
+}
+
+function shellInstallSpecs(source) {
+  return shellLogicalLines(source)
+    .map(withoutShellComment)
+    .filter(line => /\buv pip install\b/.test(line))
+    .flatMap(line => shellWords(line).filter(token => /^pyinstaller/i.test(token)));
+}
+
+// `run("uv", ["pip", "install", ..., "pyinstaller==..."])` — the Node twin
+// writes its argv as an array, so a textual `uv pip install` marker never
+// appears in scripts/jiuwenswarm.mjs. Strip comments and anchor the marker to
+// a statement start first, so a commented-out or string-embedded call cannot
+// stand in for the real install the freeze build needs.
+function mjsUvCalls(source) {
+  const calls = [];
+  const code = source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:\\])\/\/[^\n]*/g, "$1");
+  const marker = /(?:^|\n)\s*(?:await\s+)?run\(\s*["']uv["']\s*,\s*\[/g;
+  for (let match = marker.exec(code); match; match = marker.exec(code)) {
+    const open = match.index + match[0].length - 1;
+    const close = code.indexOf("]", open);
+    assert.notEqual(close, -1, 'unterminated run("uv", [...]) call in scripts/jiuwenswarm.mjs');
+    calls.push([...code.slice(open + 1, close).matchAll(/"([^"]*)"|'([^']*)'/g)].map(match => match[1] ?? match[2]));
+    marker.lastIndex = close + 1;
+  }
+  return calls;
+}
+
+function mjsInstallSpecs(source) {
+  return mjsUvCalls(source)
+    .filter(args => args[0] === "pip" && args[1] === "install")
+    .flatMap(args => args.filter(arg => /^pyinstaller/i.test(arg)));
+}
+
+// The Windows packaging step is YAML around PowerShell, so it is read by step
+// name: dropping or renaming the step must leave no provisioning path behind.
+const ciFreezeStepName = "Install the freeze build tool into the shared Python environment";
+
+function yamlStepRunBlock(source, stepName) {
+  const lines = source.split(/\r?\n/);
+  const header = lines.findIndex(line => {
+    const match = /^(\s*)-\s+name:\s*(.*?)\s*$/.exec(line);
+    return match !== null && match[2] === stepName;
+  });
+  if (header === -1) return null;
+  const stepIndent = lines[header].search(/\S/);
+  let end = header + 1;
+  while (end < lines.length && (lines[end].search(/\S/) === -1 || lines[end].search(/\S/) > stepIndent)) end += 1;
+  const block = lines.slice(header + 1, end);
+  const offset = block.findIndex(line => /^\s*run:\s*\|\s*$/.test(line));
+  if (offset === -1) return null;
+  // A block scalar's lines are indented relative to its key, and the content is
+  // what a shell sees after YAML strips that indentation. Strip the content
+  // indentation, not the key's, so the extracted text keeps its own columns: a
+  // PowerShell here-string terminates only in column 0.
+  const content = block.slice(offset + 1);
+  const indents = content.filter(line => line.search(/\S/) !== -1).map(line => line.search(/\S/));
+  const blockIndent = indents.length === 0 ? 0 : Math.min(...indents);
+  return content.map(line => line.search(/\S/) === -1 ? "" : line.slice(blockIndent)).join("\n");
+}
+
+// A here-string opener is `@` plus a quote that OPENS a string at the end of the
+// line: `@"`, `$text = @"`, `(@'`, `Write-Host @"`. The quote has to open, so
+// `$probe = "a @"` — where the last quote closes the quoted string it belongs
+// to — is not an opener and must not swallow what follows.
+function hereStringOpener(code) {
+  const text = code.trimEnd();
+  const quote = text.at(-1);
+  if ((quote !== '"' && quote !== "'") || text.at(-2) !== "@") return null;
+  let open = null;
+  for (let index = 0; index < text.length; index += 1) {
+    // The final quote decides: it opens a here-string only when no string is
+    // waiting for it to close.
+    if (index === text.length - 1) return open === null ? quote : null;
+    const char = text[index];
+    if (open !== null) {
+      if (char === open) open = null;
+      continue;
+    }
+    if (char === "'" || char === '"') open = char;
+  }
+  return null;
+}
+
+// PowerShell comments hide an install just as JS comments do: `<# ... #>`
+// blocks and `#` to end of line outside a quote. Stripping them before matching
+// keeps a commented-out step body from satisfying the contract. A here-string
+// (`@" … "@`, `@' … '@`) is data for the command that consumes it, so its body
+// is dropped as a whole: an install written inside one runs nothing. Its
+// terminator counts only in column 0, exactly like PowerShell, so an indented
+// `"@` inside the body does not end the string early.
+function withoutPowerShellComment(source) {
+  const code = [];
+  let hereString = null;
+  for (const line of source.replace(/<#[\s\S]*?#>/g, "").split(/\r?\n/)) {
+    if (hereString !== null) {
+      if (line === `${hereString}@`) hereString = null;
+      continue;
+    }
+    let kept = "";
+    let quote = null;
+    for (const char of line) {
+      if (quote !== null) {
+        kept += char;
+        if (char === quote) quote = null;
+        continue;
+      }
+      if (char === "#") break;
+      if (char === "'" || char === '"') quote = char;
+      kept += char;
+    }
+    const opener = hereStringOpener(kept);
+    if (opener !== null) {
+      hereString = opener;
+      continue;
+    }
+    code.push(kept);
+  }
+  return code.join("\n");
+}
+
+// Resolve `$want = '6.20.0'`-style literals in execution order before reading
+// the install line, because the real step interpolates its pins (`"pyinstaller==
+// $want"`) instead of spelling them out. A reference that is assigned nowhere,
+// or only after the line, keeps its `$name` and therefore cannot match a pin.
+function powerShellInstallSpecs(source) {
+  const pins = new Map();
+  const specs = [];
+  for (const line of withoutPowerShellComment(source).split(/\r?\n/)) {
+    const assignment = /^\s*\$(\w+)\s*=\s*(['"])([^'"]*)\2\s*$/.exec(line);
+    if (assignment !== null) {
+      pins.set(assignment[1].toLowerCase(), assignment[3]);
+      continue;
+    }
+    // Anchor the marker to a statement start: an install quoted inside a
+    // Write-Host or probe string is not the provisioning call.
+    if (!/^\s*(?:&\s*)?uv\s+pip\s+install\b/i.test(line)) continue;
+    specs.push(...shellWords(line)
+      .map(word => word.replace(/\$\{(\w+)\}|\$(\w+)/g,
+        (reference, braced, plain) => pins.get((braced ?? plain).toLowerCase()) ?? reference))
+      .filter(word => /^pyinstaller/i.test(word)));
+  }
+  return specs;
+}
+
+function ciWindowsFreezeInstallSpecs(ciYaml) {
+  const run = yamlStepRunBlock(ciYaml, ciFreezeStepName);
+  return run === null ? [] : powerShellInstallSpecs(run);
+}
+
+test("the ci.yml freeze step holds a real pinned install, not a comment or a string", () => {
+  const step = (body, shell = "pwsh") => [
+    "jobs:",
+    "  package:",
+    "    steps:",
+    "      - name: Install a decoy tool",
+    "        run: |",
+    '          uv pip install "pyinstaller==6.19.0"',
+    `      - name: ${ciFreezeStepName}`,
+    `        shell: ${shell}`,
+    "        run: |",
+    ...body.map(line => `          ${line}`),
+    "      - name: After the freeze step",
+    "        run: |",
+    "          echo done",
+  ].join("\n");
+  const body = [
+    '$want = \'6.20.0\'',
+    '$hooksWant = \'2026.4\'',
+    '# uv pip install "pyinstaller==6.19.0"',
+    'uv pip install --python $python "pyinstaller==$want" "pyinstaller-hooks-contrib==$hooksWant"',
+  ];
+  assert.deepEqual(powerShellInstallSpecs(yamlStepRunBlock(step(body), ciFreezeStepName)).sort(), [...freezeToolPins].sort(),
+    "the real step, and only that step, yields both pinned specs");
+  assert.equal(yamlStepRunBlock(step(body), "Install the freeze build tool into another environment"), null,
+    "the contract reads the step by name, not by position");
+  assert.deepEqual(ciWindowsFreezeInstallSpecs(step(body).replace(`- name: ${ciFreezeStepName}`, "- name: Unrelated")), [],
+    "a renamed step must not yield install specs");
+  assert.deepEqual(powerShellInstallSpecs(body.filter(line => !line.startsWith("uv pip install")).join("\n")), [],
+    "a commented-out install line must not count");
+  assert.deepEqual(powerShellInstallSpecs(`<#\n${body.join("\n")}\n#>`), [],
+    "a block-commented install must not count");
+  assert.deepEqual(powerShellInstallSpecs(`Write-Host 'uv pip install "pyinstaller==$want" "pyinstaller-hooks-contrib==$hooksWant"'`), [],
+    "an install quoted inside another statement must not count");
+  // A here-string is a string: the pins are defined above it, so an install
+  // wrapped in one would otherwise resolve and hide a step that installs
+  // nothing — the slow path this guard exists for. The opener takes the usual
+  // shapes (`@"`, `$text = @"`, `(@'`), not only a bare `@"`.
+  const hereString = ['@"', body.at(-1), '"@'];
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), ...hereString].join("\n")), [],
+    "an install wrapped in an expandable here-string must not count");
+  assert.deepEqual(ciWindowsFreezeInstallSpecs(step([...body.slice(0, 2), ...hereString])), [],
+    "a here-string in the ci.yml step is not a provisioning path");
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), "@'", body.at(-1), "'@"].join("\n")), [],
+    "an install wrapped in a literal here-string must not count");
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), '$text = @"', body.at(-1), '"@'].join("\n")), [],
+    "an assignment-prefixed expandable here-string must not count");
+  assert.deepEqual(ciWindowsFreezeInstallSpecs(step([...body.slice(0, 2), '$text = @"', body.at(-1), '"@'])), [],
+    "an assignment-prefixed here-string in the ci.yml step is not a provisioning path");
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), "$text = @'", body.at(-1), "'@"].join("\n")), [],
+    "an assignment-prefixed literal here-string must not count");
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), "$text = ( @'", body.at(-1), "'@"].join("\n")), [],
+    "a parenthesised here-string opener must not count");
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), ...hereString, body.at(-1)].join("\n")), [...freezeToolPins],
+    "a here-string beside the real install leaves exactly the two pinned specs");
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), '$probe = "a @"', body.at(-1)].join("\n")), [...freezeToolPins],
+    "a @\" inside a finished quoted string does not swallow the real install");
+  // PowerShell ends a here-string only on a terminator in column 0, so an
+  // indented one inside the body keeps the following install inside the string.
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), '  @"', '  "@', body.at(-1)].join("\n")), [],
+    "an indented here-string terminator must not end the string early");
+  assert.deepEqual(ciWindowsFreezeInstallSpecs(step([...body.slice(0, 2), '  @"', '  "@', body.at(-1)])), [],
+    "an indented terminator in the ci.yml step is not a provisioning path");
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), '@"', 'swallowed', '"@', body.at(-1)].join("\n")), [...freezeToolPins],
+    "a here-string closed in column 0 leaves the real install after it readable");
+  // The extracted run block keeps its own columns after YAML indentation is
+  // stripped, so a deeper content indent still reads as column 0 code, and a
+  // terminator at that indent is what closes a here-string.
+  const deep = lines => [
+    "jobs:",
+    "  package:",
+    "    steps:",
+    `      - name: ${ciFreezeStepName}`,
+    "        shell: pwsh",
+    "        run: |",
+    ...lines.map(line => line === "" ? "" : `              ${line}`),
+    "      - name: After the freeze step",
+    "        run: |",
+    "          echo done",
+  ].join("\n");
+  assert.deepEqual(ciWindowsFreezeInstallSpecs(deep(body)), [...freezeToolPins],
+    "a deeper YAML content indent is still read");
+  assert.deepEqual(ciWindowsFreezeInstallSpecs(deep([...body.slice(0, 2), '@"', "swallowed", '"@', body.at(-1)])),
+    [...freezeToolPins], "a terminator at the content indent is column 0 once YAML strips it");
+  assert.deepEqual(ciWindowsFreezeInstallSpecs(deep([...body.slice(0, 2), '@"', '  "@', body.at(-1)])), [],
+    "a terminator indented inside the content is not column 0 and keeps the install inside the string");
+  assert.deepEqual(powerShellInstallSpecs('uv pip install --python $python "pyinstaller==$want"'),
+    ["pyinstaller==$want"], "a pin that no literal assignment defines must not resolve to a version");
+});
+
+test("a commented-out or quoted install call is not a provisioning path", () => {
+  // The guard must read code, not text: if mjsUvCalls counted a commented-out
+  // or string-embedded call, the Node twin could drop the real install and this
+  // contract would still pass — the exact failure run 47995254953 exposed.
+  const call = 'run("uv", ["pip", "install", "pyinstaller==6.20.0", "pyinstaller-hooks-contrib==2026.4"]);';
+  assert.deepEqual(mjsInstallSpecs(`// ${call}\n`), [], "a commented-out call must not yield install specs");
+  assert.deepEqual(mjsInstallSpecs(`const example = ${JSON.stringify(call)};\n`), [], "a string-embedded call must not yield install specs");
+  assert.deepEqual(mjsInstallSpecs(`await ${call}\n`), freezeToolPins, "the real call yields both pinned specs");
+});
+
+test("every provisioning path installs the same pinned freeze build tool", async () => {
+  const parsers = new Map([
+    ["scripts/jiuwenswarm.sh", shellInstallSpecs],
+    ["scripts/jiuwenswarm.mjs", mjsInstallSpecs],
+    ["application/scripts/build-mac-from-scratch.sh", shellInstallSpecs],
+    ["scripts/package-sd-windows.sh", shellInstallSpecs],
+    [".github/workflows/ci.yml", ciWindowsFreezeInstallSpecs],
+  ]);
+  const sources = new Map(await Promise.all([...parsers.keys()].map(async path =>
+    [path, await readFile(join(defaultRepositoryRoot, path), "utf8")])));
+  const failure = 'assemble died with "No module named PyInstaller" in run 47995254953';
+  const expected = [...freezeToolPins].sort();
+  for (const [path, installSpecs] of parsers) {
+    assert.deepEqual(installSpecs(sources.get(path)).sort(), expected,
+      `${path} must install exactly ${freezeToolPins.join(" + ")}; a bare name or a >=/~= range resolves another release and ${failure}`);
+  }
+  assert.ok(shellLogicalLines(sources.get("scripts/jiuwenswarm.sh")).some(line =>
+    line.includes("uv sync") && shellWords(withoutShellComment(line)).includes("--no-default-groups")),
+    'scripts/jiuwenswarm.sh must keep --no-default-groups and install PyInstaller explicitly');
+  assert.ok(mjsUvCalls(sources.get("scripts/jiuwenswarm.mjs")).some(args =>
+    args[0] === "sync" && args.includes("--no-default-groups")),
+    'scripts/jiuwenswarm.mjs must keep --no-default-groups and install PyInstaller explicitly');
 });

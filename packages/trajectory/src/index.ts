@@ -15,6 +15,10 @@ export interface TrajectoryEntry {
   eventType?: string; status?: string;
   /** First line of the record's content, at most 300 characters; absent when the record has none. */
   preview?: string;
+  /** Tool events: the id the call and its result share, so the two can be one row. */
+  callId?: string;
+  /** Tool completions and recorded call results: the output text, at most 300 characters. */
+  resultPreview?: string;
   /** Token usage a model request reported; absent when the record reported none. */
   usage?: { input?: number; output?: number; reasoning?: number; cacheRead?: number; cacheWrite?: number };
 }

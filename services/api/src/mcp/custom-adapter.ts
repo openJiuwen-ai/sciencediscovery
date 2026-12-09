@@ -31,6 +31,18 @@ function textAt(entry: Record<string, unknown>, keys: readonly string[]): string
   return undefined;
 }
 
+/** A record identifier may be published as a string or a finite number; both
+ * identify the record, while empty strings, booleans and non-finite numbers do
+ * not. `McpRecord.identifier` and the synthesized citation are strings. */
+function scalarIdentifier(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed ? trimmed : undefined;
+  }
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return undefined;
+}
+
 function absoluteHttpUrl(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
@@ -63,8 +75,9 @@ function customRecords(id: string, structured: unknown): McpRecord[] {
     let identifier: string | undefined;
     let identifierKey: (typeof RECORD_IDENTIFIER_KEYS)[number] | undefined;
     for (const key of RECORD_IDENTIFIER_KEYS) {
-      if (typeof entry[key] === "string" && entry[key].trim()) {
-        identifier = entry[key].trim();
+      const candidate = scalarIdentifier(entry[key]);
+      if (candidate) {
+        identifier = candidate;
         identifierKey = key;
         break;
       }

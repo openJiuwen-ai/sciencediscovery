@@ -108,6 +108,7 @@ export type {
   MemoryGraphSettingsDetails,
   MemoryGraphTraceResult,
   MemorySubgraph,
+  ModelConnectivityTestRecord,
   ModelConnectivityTestResult,
   ModelInputMetrics,
   ModelProfile,

@@ -66,13 +66,15 @@ const SURFACES = [
  *  declare it, and the shipped element is the 13 px `design.css` one.
  *  `.landing-tagline` is painted on the white landing surface, which is lighter
  *  than any sidebar surface, so measuring it against the sidebar's three is the
- *  stricter check rather than a mismatch. */
+ *  stricter check rather than a mismatch. `.model-row-probe-caveat` is painted
+ *  on the settings row's white for the same reason. */
 const HINTS = [
   { sheet: "design.css", selector: ".side-session-time" },
   { sheet: "design.css", selector: ".side-empty" },
   { sheet: "design.css", selector: ".side-project-rule" },
   { sheet: "design.css", selector: ".side-label" },
   { sheet: "design.css", selector: ".side-more" },
+  { sheet: "design.css", selector: ".model-row-probe-caveat" },
   { sheet: "landing.css", selector: ".landing-tagline" },
   { sheet: "shell.css", selector: ".side-empty" },
 ] as const;

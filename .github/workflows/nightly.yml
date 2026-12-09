@@ -127,10 +127,7 @@ jobs:
     secrets: inherit
     with:
       # Includes real-model and judge cases; PR remains credential-free.
-      # This branch defaults to Hyperbot for E2E and packaged artifacts.
       profile: daily
-      backend: hyperbot
-      package-backend: hyperbot
       release-version: ${{ needs.stamp.outputs.version }}
 
   # The nightly build is only useful if a failure is visible without opening

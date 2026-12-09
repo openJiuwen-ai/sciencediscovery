@@ -29,6 +29,9 @@ export const FEEDBACK_KINDS: readonly FeedbackKind[] = ["bug", "idea", "other"];
 export const FEEDBACK_MIN_BODY = 10;
 export const FEEDBACK_MAX_BODY = 2000;
 export const FEEDBACK_MAX_TITLE = 120;
+/** The local history keeps a short copy of the description, not the whole body:
+ *  it lives in `localStorage` beside up to 50 other records (#1752). */
+export const FEEDBACK_MAX_EXCERPT = 200;
 export const FEEDBACK_MAX_DIAGNOSTICS = 4000;
 
 /**
@@ -89,6 +92,51 @@ export function generateReceipt(randomBytes: RandomBytes = cryptoRandomBytes): s
 
 export function isValidReceipt(value: string): boolean {
   return RECEIPT_PATTERN.test(value);
+}
+
+// ---------------------------------------------------------------------------
+// Processing status. The relay owns the mapping from tracker labels to these
+// values; both clients only render what it returns.
+// ---------------------------------------------------------------------------
+
+export const FEEDBACK_STATUS_PATH = "/api/feedback/status";
+/** A status read is one GitHub round trip behind the Worker, so it needs less
+ *  headroom than a submission with screenshots. */
+export const FEEDBACK_STATUS_TIMEOUT_MS = 15_000;
+export const FEEDBACK_STATUS_MAX_RESULT = 500;
+
+export const FEEDBACK_STATUSES = ["received", "in-progress", "resolved", "declined", "closed"] as const;
+export type FeedbackStatus = (typeof FEEDBACK_STATUSES)[number];
+
+export interface FeedbackStatusResponse {
+  receipt: string;
+  status: FeedbackStatus;
+  /** Maintainer-approved text from the tracker; never the report body. */
+  result?: string;
+  updatedAt: string;
+}
+
+export function isFeedbackStatus(value: unknown): value is FeedbackStatus {
+  return typeof value === "string" && (FEEDBACK_STATUSES as readonly string[]).includes(value);
+}
+
+/** Validates the wire response before a client stores or renders it. */
+export function parseFeedbackStatus(value: unknown): FeedbackStatusResponse | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const record = value as Partial<FeedbackStatusResponse>;
+  if (typeof record.receipt !== "string" || !isValidReceipt(record.receipt)) return undefined;
+  if (!isFeedbackStatus(record.status)) return undefined;
+  if (typeof record.updatedAt !== "string" || Number.isNaN(Date.parse(record.updatedAt))) return undefined;
+  if (record.result !== undefined) {
+    if (typeof record.result !== "string" || record.result.length > FEEDBACK_STATUS_MAX_RESULT) return undefined;
+  }
+  const parsed: FeedbackStatusResponse = {
+    receipt: record.receipt,
+    status: record.status,
+    updatedAt: record.updatedAt,
+  };
+  if (record.result) parsed.result = record.result;
+  return parsed;
 }
 
 // ---------------------------------------------------------------------------
@@ -213,6 +261,42 @@ export interface FeedbackSubmission {
 export function deriveFeedbackTitle(body: string): string {
   const firstLine = body.split(/\r?\n/).find((line) => line.trim().length > 0) ?? "";
   return redactFeedbackText(firstLine).replace(/\s+/g, " ").trim().slice(0, FEEDBACK_MAX_TITLE);
+}
+
+/**
+ * The description as one paragraph for the local history row. Redaction runs
+ * before the slice because the result is written to `localStorage`; the cap
+ * includes the ellipsis so a stored excerpt never exceeds `max`.
+ */
+export function deriveFeedbackExcerpt(body: string, max: number = FEEDBACK_MAX_EXCERPT): string {
+  const flattened = redactFeedbackText(body).replace(/\s+/g, " ").trim();
+  if (flattened.length <= max) return flattened;
+  return `${flattened.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
+}
+
+/**
+ * The excerpt with a derived title removed from its front. The title is the
+ * first non-empty line, so the flattened description normally begins with it;
+ * showing both would repeat the same sentence on the history row (#1752).
+ */
+export function deriveFeedbackExcerptAfterTitle(
+  body: string,
+  title: string,
+  max: number = FEEDBACK_MAX_EXCERPT,
+): string {
+  const flattened = redactFeedbackText(body).replace(/\s+/g, " ").trim();
+  const boundary = flattened.charAt(title.length);
+  // The derived title may be the first line truncated at the title cap, so the
+  // character after it is still inside that line. Strip in that case too; the
+  // boundary rule exists for a seeded title the body merely starts with.
+  const derivedTitle = deriveFeedbackTitle(flattened);
+  const startsWithTitle = title.length > 0
+    && flattened.startsWith(title)
+    && (title === derivedTitle || boundary === "" || /^[\s:：·,，.。;；\-]$/u.test(boundary));
+  const rest = startsWithTitle ? flattened.slice(title.length) : flattened;
+  const cleaned = rest.replace(/^[\s:：·,，.。;；\-]+/u, "").trim();
+  if (cleaned.length <= max) return cleaned;
+  return `${cleaned.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
 }
 
 export interface BuildFeedbackOptions {

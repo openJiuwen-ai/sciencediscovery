@@ -20,7 +20,7 @@ import http from "node:http";
 
 
 import { MEMORY_GRAPH_UNAUTHORIZED, MemoryGraphClient, MemoryGraphSink } from "./memory-graph.js";
-import type { ObserveToolCallPayload } from "./memory-graph.js";
+import type { ObserveExecutionPayload, ObserveToolCallPayload } from "./memory-graph.js";
 
 /**
  * A tiny loopback server impersonating the Python memory-graph sidecar, used
@@ -395,10 +395,28 @@ test("declareClaim forwards cites_artifact_versions + artifact_version and parse
       citesEvidenceAliases: {},
       citesArtifactAliases: { fig1: "art-fig" },
       citesArtifactVersions: { fig1: 1 },
+      citesArtifactMetadata: {
+        fig1: {
+          artifactId: "art-fig", version: 1, sessionId: "sess-producer",
+          projectId: "proj-1", path: "fig.svg", logicalName: "fig.svg",
+          mediaType: "image/svg+xml", contentHash: "abc",
+          turnId: "turn-1", executionRunId: "exec-1",
+        },
+      },
       artifactId: "art-report", artifactVersion: 2,
     }, "s1");
     const body = captured!.body as Record<string, unknown>;
     assert.deepEqual(body.cites_artifact_versions, { fig1: 1 });
+    // The version's catalog record travels with the claim so the sidecar can
+    // rebuild an Artifact node the fire-and-forget mirror missed.
+    assert.deepEqual(body.cites_artifact_metadata, {
+      fig1: {
+        artifact_id: "art-fig", version: 1, session_id: "sess-producer",
+        project_id: "proj-1", path: "fig.svg", logical_name: "fig.svg",
+        media_type: "image/svg+xml", content_hash: "abc",
+        turn_id: "turn-1", execution_id: "exec-1",
+      },
+    });
     assert.equal(body.artifact_id, "art-report");
     assert.equal(body.artifact_version, 2);
     assert.equal(result.status, "ok");
@@ -1070,6 +1088,110 @@ test("MemoryGraphSink.cleanup* is a no-op when disabled (no network call)", asyn
     sink.cleanupProject("proj-x", ["s1"]);
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(calls, 0, "a disabled sink must not touch the network");
+  } finally {
+    await close(server);
+  }
+});
+
+function executionPayload(executionId = "exec-retry"): ObserveExecutionPayload {
+  return {
+    executionId,
+    sessionId: "sess-retry",
+    turnId: "turn-retry",
+    tool: "run_python",
+    language: "python",
+    codeHash: "hash",
+    exitCode: 0,
+    status: "succeeded",
+    startedAt: "2026-12-07T00:00:00Z",
+    finishedAt: "2026-12-07T00:00:01Z",
+    toolType: "execution",
+    producedArtifacts: [{
+      artifactId: "art-retry",
+      version: 1,
+      path: "fig.svg",
+      logicalName: "fig.svg",
+      mediaType: "image/svg+xml",
+      projectId: "proj-retry",
+      contentHash: "abc",
+    }],
+  };
+}
+
+async function waitFor(predicate: () => boolean, attempts = 100): Promise<void> {
+  for (let attempt = 0; attempt < attempts && !predicate(); attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+test("MemoryGraphSink.observeExecution retries a transient 5xx so the Artifact node still lands", async () => {
+  // A dropped execution mirror is what made the same version uncitable later:
+  // the claim looks for an Artifact node the fire-and-forget write never wrote.
+  let calls = 0;
+  const server = await startFakeMemoryGraph((path) => {
+    if (path !== "/observe/execution") return { status: 404, json: {} };
+    calls += 1;
+    return calls === 1
+      ? { status: 500, json: { detail: "transient" } }
+      : { status: 200, json: { status: "healthy", written: 2 } };
+  });
+  const url = `http://127.0.0.1:${portOf(server)}`;
+  try {
+    const sink = new MemoryGraphSink(new MemoryGraphClient({ url, token: "t" }), () => true, { retryDelaysMs: [0, 0] });
+    sink.observeExecution(executionPayload());
+    await waitFor(() => calls >= 2);
+    assert.equal(calls, 2, "the mirror retried once and then succeeded");
+  } finally {
+    await close(server);
+  }
+});
+
+test("MemoryGraphSink.observeExecution does not retry a 4xx payload rejection", async () => {
+  let calls = 0;
+  const server = await startFakeMemoryGraph(() => {
+    calls += 1;
+    return { status: 422, json: { detail: { code: "bad_shape", message: "no" } } };
+  });
+  const url = `http://127.0.0.1:${portOf(server)}`;
+  try {
+    const sink = new MemoryGraphSink(new MemoryGraphClient({ url, token: "t" }), () => true, { retryDelaysMs: [0, 0] });
+    sink.observeExecution(executionPayload("exec-4xx"));
+    await waitFor(() => calls >= 1);
+    // A retry would fire immediately with a zero delay; give it a turn to show.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(calls, 1, "a rejected payload cannot heal by retrying");
+  } finally {
+    await close(server);
+  }
+});
+
+test("MemoryGraphSink.reconcileArtifactVersion posts the catalog record and retries", async () => {
+  let calls = 0;
+  let captured: Record<string, unknown> | null = null;
+  const server = await startFakeMemoryGraph((path, body) => {
+    assert.equal(path, "/observe/artifact-version");
+    calls += 1;
+    captured = body as Record<string, unknown>;
+    return calls === 1
+      ? { status: 503, json: { detail: "busy" } }
+      : { status: 200, json: { status: "healthy", created: true } };
+  });
+  const url = `http://127.0.0.1:${portOf(server)}`;
+  try {
+    const sink = new MemoryGraphSink(new MemoryGraphClient({ url, token: "t" }), () => true, { retryDelaysMs: [0, 0] });
+    sink.reconcileArtifactVersion({
+      artifactId: "art-r", version: 3, sessionId: "sess-owner", projectId: "proj-1",
+      path: "report.md", logicalName: "report.md", mediaType: "text/markdown",
+      contentHash: "abc", turnId: "turn-1", executionRunId: "exec-1",
+    });
+    await waitFor(() => calls >= 2);
+    assert.equal(calls, 2);
+    assert.deepEqual(captured, {
+      artifact_id: "art-r", version: 3, session_id: "sess-owner",
+      project_id: "proj-1", path: "report.md", logical_name: "report.md",
+      media_type: "text/markdown", content_hash: "abc",
+      turn_id: "turn-1", execution_id: "exec-1",
+    });
   } finally {
     await close(server);
   }

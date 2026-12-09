@@ -71,7 +71,7 @@ test.describe("@ui-st continuous UI state transitions", () => {
     await page.getByPlaceholder("请输入 API key").fill("sk-ui-st");
     await page.getByPlaceholder("例如 deepseek-chat").fill("ui-st-model");
     await page.getByRole("button", { name: "测试并继续" }).click();
-    await expect(page.getByText("✓ 基础检查通过", { exact: false })).toBeVisible();
+    await expect(page.getByText("✓ 连接成功", { exact: false })).toBeVisible();
     await page.getByRole("button", { name: "保存并进入工作台" }).click();
 
     await expect(page.locator(".app-shell")).toBeVisible();

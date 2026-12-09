@@ -6,7 +6,7 @@
 #
 # Linux desktop (AppImage/dir) is intentionally absent — Package ships a
 # single-file binary instead. First/warm/chat for Linux need a linux target
-# here plus assemble-backend + perf-smoke-linux.sh (skeleton only today).
+# here plus assemble-backend and a desktop smoke test.
 # Do not invent sessions metrics from the single-file binary.
 appId: cn.sciencediscovery.desktop
 productName: ScienceDiscovery
@@ -96,6 +96,17 @@ mac:
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
   artifactName: ScienceDiscovery-${version}-mac-${arch}.${ext}
+  # [F1-fix] electron-builder's MacPackager signs AND notarizes+staples
+  # inside signApp(), BEFORE the afterSign hook fires — a hook that
+  # rewrites the manifest and re-seals the bundle would invalidate the
+  # ticket it just earned (the re-seal changes the outer CDHash; an old
+  # staple does not describe the new bundle). Notarization therefore
+  # lives INSIDE scripts/after-sign-refreeze.cjs (after its re-snapshot +
+  # re-seal, before electron-builder builds the DMG/zip carriers), so the
+  # carriers embed the notarized app AND the app-update.yml that
+  # PublishManager writes in afterPack (which requires dmg/zip targets —
+  # the reason the build is single-stage).
+  notarize: false
   # [mac-desktop] W23 — .pyc files are Python bytecode (DATA files), but
   # isbinaryfile@4's magic sniff classifies them as Mach-O binaries, so the
   # signer walks ~40k .pyc files one-by-one with a --timestamp round-trip to
@@ -127,6 +138,35 @@ mac:
   # ("The timestamp service is not available"). Pure-text sources never
   # need a per-file signature — CodeResources seals them. 0 Mach-O
   # harmed (same story as .pyc).
+  # [P3-5/W39 → F1-fix] The frozen onedirs are hash-pinned by
+  # frozen-manifest.json (assemble 5.5c snapshots them AFTER PyInstaller
+  # builds, BEFORE electron-builder signs). A per-file codesign REWRITES
+  # every Mach-O it touches (embedded signature blob), so the pre-sign
+  # manifest hashes fail first-launch verify on a signed payload. Two
+  # escape hatches were tried on this exact tension:
+  #   1. signIgnore the onedirs (the 2026-12-08 head): the manifest stays
+  #      valid, but Apple's notary REQUIRES nested executables to carry a
+  #      Developer ID signature — the SD_MAC_SIGN=1 run of 2026-12-08
+  #      died at notarization with 1920 errors, every one a signIgnore'd
+  #      Mach-O "not signed with a valid Developer ID certificate"
+  #      (notary submission 5f84fb3b-6b06-4199-bf53-2ea620c79f7e).
+  #   2. signature-aware digesting (hash Mach-O content minus the
+  #      LC_CODE_SIGNATURE blob): measured and rejected — the pre-sign
+  #      and post-sign trees do NOT agree under that normalization
+  #      (codesign rewrites __LINKEDIT beyond the blob itself).
+  # The resolution: sign EVERYTHING (the notary's requirement), then
+  # re-snapshot the manifest against the signed tree in the afterSign
+  # hook (scripts/after-sign-refreeze.cjs) and re-seal the bundle. The
+  # manifest then pins the exact bytes the user receives; first-launch
+  # verify is unchanged. The two /frozen/ signIgnore entries are GONE —
+  # if they ever reappear, mac-sign-ignore.test.ts fails the build.
+  # osx-sign walks ABSOLUTE paths under Contents/ — the patterns cannot
+  # be ^-anchored.
+  #
+  # NOTE: this block is ABOVE the signIgnore key on purpose — the regression
+  # guard (test/mac-sign-ignore.test.ts) parses only contiguous "    - "
+  # lines after the key, so a comment inside the list would truncate what it
+  # sees and hide entries from both the count and the per-pattern probes.
   signIgnore:
     - \.pyc$
     - \.py$
@@ -144,6 +184,15 @@ mac:
     - \.sav$
     - /babel/locale-data/
     - /mpl-data/
+
+# afterSign (runs for every platform that signs — the hook no-ops on
+# non-darwin packagers): re-snapshot frozen-manifest.json AFTER the
+# per-file codesign pass, re-seal the bundle over the rewritten manifest
+# (BOTH signature classes — ad-hoc rewrites the frozen Mach-O too, only
+# the notarization step is Developer-ID-only), then notarize + staple the
+# .app in Developer-ID builds — see scripts/after-sign-refreeze.cjs and
+# the [P3-5/W39 → F1-fix] block above.
+afterSign: scripts/after-sign-refreeze.cjs
 
 dmg:
   # Standard drag-to-Applications layout: app on the left, /Applications alias

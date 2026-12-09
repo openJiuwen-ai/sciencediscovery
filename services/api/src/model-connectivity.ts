@@ -115,14 +115,25 @@ export function draftModelVariant(
     : providerVariant;
 }
 
+/**
+ * The protocol and wire variant a probe for this profile uses.
+ *
+ * Exported because the route stores the tested destination next to the
+ * result: computing it a second time there is how a record ends up naming a
+ * protocol the probe never spoke (#1750).
+ */
+export function resolvedConnectivityEndpoint(profile: ModelProfile): { apiProtocol: ModelApiProtocol; apiVariant: ModelApiVariant } {
+  const apiProtocol = profile.apiProtocol ?? (isAnthropicEndpoint(profile.baseUrl) ? "anthropic-messages" : "openai-chat-completions");
+  return { apiProtocol, apiVariant: profile.apiVariant ?? DEFAULT_MODEL_API_VARIANT[apiProtocol] };
+}
+
 export async function testModelConnectivity(options: ModelConnectivityTestOptions): Promise<ModelConnectivityTestResult> {
   const started = Date.now();
   const wrap = (outcome: ModelCompatibilityOutcome): ModelConnectivityTestResult => ({ ...outcome, latencyMs: Date.now() - started, testedAt: new Date().toISOString() });
   if (!options.apiToken?.trim() && !options.allowMissingToken) return wrap({ category: "missing_token", ok: false, message: "Save an API key before testing" });
   let proxy: ResolvedProxy;
   try { proxy = options.resolveProxy(); } catch { return wrap({ category: "network", ok: false, message: "Could not resolve configured model proxy" }); }
-  const selected = options.profile.apiProtocol ?? (isAnthropicEndpoint(options.profile.baseUrl) ? "anthropic-messages" : "openai-chat-completions");
-  const variant = options.profile.apiVariant ?? DEFAULT_MODEL_API_VARIANT[selected];
+  const { apiProtocol: selected, apiVariant: variant } = resolvedConnectivityEndpoint(options.profile);
   if (!Object.hasOwn(MODEL_API_VARIANTS, selected) || !MODEL_API_VARIANTS[selected].includes(variant)) return wrap({ category: "invalid_response", ok: false, message: "The endpoint protocol or variant is not supported" });
   const timeout = Math.max(1, Math.min(MAX_MODEL_CONNECTIVITY_TIMEOUT_MS, options.timeoutMs ?? DEFAULT_MODEL_CONNECTIVITY_TIMEOUT_MS));
   const protocols: NonNullable<ModelConnectivityTestResult["protocols"]> = [];

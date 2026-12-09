@@ -12,7 +12,7 @@ import { GUIDE_STORAGE_KEY, LOCALE_STORAGE_KEY, RIGHT_PANEL_STORAGE_KEY, SIDEBAR
 const [language, scenario] = process.argv.slice(2);
 assert.ok(language === "zh-CN" || language === "en");
 assert.ok(scenario);
-const initialToken = randomUUID();
+const initialToken = scenario === "auth-callback-failed" ? "" : randomUUID();
 const storage = new Map<string, string>([[GUIDE_STORAGE_KEY, "1"], [LOCALE_STORAGE_KEY, language]]);
 if (scenario === "sidebar-collapsed") storage.set(SIDEBAR_STORAGE_KEY, "0");
 if (scenario === "sidebar-and-panel") storage.set(RIGHT_PANEL_STORAGE_KEY, "1");
@@ -33,6 +33,9 @@ const fakeWindow = Object.assign(new EventTarget(), {
   clearTimeout,
 });
 const fakeDocument = Object.assign(new EventTarget(), { documentElement: { lang: "" }, visibilityState: "visible" });
+// A HUAWEI callback that failed returns to the app as a fresh page load with
+// the error in the fragment, before any local token exists.
+if (scenario === "auth-callback-failed") fakeWindow.location.hash = "#error=access_denied";
 // tsx's classic JSX transform also needs React in modules that use only named
 // hook imports. These globals exist only for this rendering child process.
 Object.assign(globalThis, { React, window: fakeWindow, document: fakeDocument, localStorage, IS_REACT_ACT_ENVIRONMENT: true });
@@ -183,7 +186,7 @@ globalThis.fetch = async (input, init = {}) => {
 const state = url.searchParams.get("state") ?? "active";
     result = method === "POST" ? newSession(projectId) : data.sessions.filter(session => session.projectId === projectId
       && (state === "archived" ? Boolean(session.archivedAt) : !session.archivedAt));
-  } else if (/^\/api\/sessions\/[^/]+\/(artifact-outputs|execution-runs|files|runs)$/u.test(path)) result = [];
+  } else if (/^\/api\/sessions\/[^/]+\/(artifact-outputs|artifacts|execution-runs|files|runs)$/u.test(path)) result = [];
   // Opening a session reads its Idea Tree researches, and asks the legacy graph
   // route when there are none; both are product calls rather than unexpected
   // ones. Starting a research is not expected in these scenarios, so a POST
@@ -519,6 +522,35 @@ try {
     assert.ok(!shellClasses().includes("sidebar-hidden"));
     assert.equal(panel(), 1, "showing the sidebar must not close the panel");
     assert.equal(root().findAllByProps({ className: "side-new" }).length, 1);
+  } else if (scenario === "auth-callback-failed") {
+    // The browser-served Linux build has no Electron shell to hand over the
+    // local credential. A failed HUAWEI callback arrives as a fresh page load,
+    // and this failure panel is what the reader sees; the documented token
+    // path has to be reachable from it without another reload.
+    const entryLinks = () => root().findAllByType("button")
+      .filter(node => text(node) === TEXT.login.localTokenLink);
+    await waitFor(() => entryLinks().length >= 1, "the local token entry on the failure panel");
+    assert.ok(text(root()).includes(TEXT.login.errorBody), "the failure panel is not the page that landed");
+    await click(entryLinks()[0]!);
+    assert.ok(text(root()).includes(TEXT.login.localTokenTitle), "the token form did not open");
+    assert.ok(text(root()).includes(TEXT.login.localTokenBody), "the token form is missing the location hint");
+    // Submitting a valid token has to release the callback latch as well:
+    // otherwise boot becomes ready behind a settling branch that still renders
+    // the sign-in page, with the token form already gone. One configured model
+    // keeps this about the latch rather than the first-run model wizard.
+    data.models = [first];
+    const tokenInput = root().findByType("input");
+    const onChange = tokenInput.props.onChange as ((event: { target: { value: string } }) => void) | undefined;
+    assert.ok(typeof onChange === "function");
+    await act(async () => { onChange({ target: { value: "pasted-local-token" } }); });
+    const onSubmit = root().findByType("form").props.onSubmit as ((event: { preventDefault: () => void }) => void) | undefined;
+    assert.ok(typeof onSubmit === "function");
+    await act(async () => { onSubmit({ preventDefault: () => {} }); });
+    const onWorkspace = () => root().findAllByType("div")
+      .some(node => String(node.props.className ?? "").split(" ").includes("app-shell"));
+    await act(async () => {
+      await waitFor(onWorkspace, "the workspace after a pasted token", 15_000);
+    });
   } else assert.fail(`Unknown scenario: ${scenario}`);
   assert.equal(fakeDocument.documentElement.lang, language);
   assert.deepEqual(unexpected, []);

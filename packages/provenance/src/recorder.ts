@@ -403,6 +403,26 @@ export class ProvenanceRecorder {
       sessionId: options.sessionId,
       version: registered.version,
     });
+    // The execution mirror only runs when this path found a derivation with
+    // an execution run, so uploads, MCP downloads and other run-less versions
+    // never wrote an Artifact node. Reconcile those from the catalog record so
+    // the graph stays a complete index and a later citation can find them;
+    // versions with a run keep the execution mirror (now retried) as their
+    // writer, and a citation can still repair any residual miss inline.
+    // Fire-and-forget with bounded retry.
+    if (registered.version.executionRunIds.length === 0) {
+      this.memoryGraphSink?.reconcileArtifactVersion({
+        artifactId: registered.artifact.id,
+        version: registered.version.version,
+        sessionId: registered.version.sessionId,
+        projectId: registered.version.projectId,
+        path: registered.version.sourcePath ?? registered.artifact.name,
+        logicalName: registered.artifact.logicalName ?? registered.artifact.name,
+        mediaType: registered.version.mediaType,
+        contentHash: registered.version.content.hash,
+        ...(registered.version.turnId ? { turnId: registered.version.turnId } : {}),
+      });
+    }
     return registered;
   }
 

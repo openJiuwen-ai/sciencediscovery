@@ -94,8 +94,11 @@ const TS_PREFIX = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z) /;
 const RELAY_PREFIX = /^\[[\w-]+:[\w.-]+\] /;
 const STACK_JW_RE = /\[SD-PERF\] (stack|jw) ([\w.-]+) \+(\d+)ms/;
 // api-domain operational lines: "INFO [api] event=sd-perf component=<seg>
-// phase=<enter|done> elapsed=<N>ms". Event name becomes "<seg>-<phase>" so
-// PAIRS read like every other domain ("run-enqueue" from/to).
+// phase=<enter|done|mark> elapsed=<N>ms". Event name becomes "<seg>-<phase>"
+// so PAIRS read like every other domain ("run-enqueue" from/to). The "mark"
+// phase is a one-shot instant (services/api/src/agent-run/sd-perf.ts
+// sdPerfApiMark) — it is nobody's pair half and lands in the timeline as
+// "<marker>-mark".
 const API_RE = /\[api\] event=sd-perf component=([\w-]+) phase=(\w+) elapsed=(\d+)ms/;
 // Shell events can be multi-word ("bootstrap unpack-enter",
 // "start-stack pre-API") and carry +Nms / elapsed=Nms / total=Nms.
@@ -261,9 +264,128 @@ const PAIRS = [
   { component: "model-dispatch", from: ["api", "model-dispatch-enter"], to: ["api", "model-dispatch-done"] },
   { component: "first-byte", from: ["api", "first-byte-enter"], to: ["api", "first-byte-done"] },
   { component: "recording-done", from: ["api", "recording-done-enter"], to: ["api", "recording-done-done"] },
+  // First-chat END-TO-END window: run-enqueue's enter (the moment the API
+  // accepted the question) to the run's terminal transition. The end is a
+  // one-shot MARK, not a pair half (see sd-perf.ts sdPerfApiMark): the run
+  // row is written once by the run lifecycle and has no "enter" of its own,
+  // so there is nothing to pair it with except the window's own start.
+  //
+  // This exists because the eight segments above are NOT a partition of the
+  // window: agent-build wraps skills-list and skills-import inside its own
+  // try block, first-byte and model-dispatch share one streamStarted origin
+  // (first-byte ⊇ model-dispatch), and recording-done sits in the tail
+  // after first-byte. Summing them double-counts, so the sum can never equal
+  // the window — the accounting below names the gaps instead, and this row
+  // is the total every gap reconciles against.
+  { component: "first-chat-e2e", from: ["api", "run-enqueue-enter"], to: ["api", "first-chat-run-end-mark"] },
 ];
 
 export const COMPONENT_NAMES = PAIRS.map((p) => p.component);
+
+/** The DISJOINT partition of the first-chat window.
+ *
+ * The eight first-chat segments are not a partition of the window and were
+ * never meant to be: agent-build wraps skills-list and skills-import inside
+ * its own try block, first-byte and model-dispatch share one streamStarted
+ * origin (so first-byte ⊇ model-dispatch), and recording-done sits in the
+ * tail after first-byte. Adding them up double-counts — the sum can never
+ * equal the window, and no amount of budgeting makes it.
+ *
+ * This table is what does add up: every entry owns a half-open interval,
+ * no two overlap, and together they cover run-enqueue-enter ->
+ * first-chat-run-end. `sumMs` therefore equals the window exactly, and the
+ * gate asserts residual 0 rather than trusting the arithmetic.
+ *
+ * The gaps are named parts, not noise: each one is real time the product
+ * spends between two instrumented segments (the scheduler hand-off, the
+ * build-to-first-turn seam). Leaving them unnamed is what made "the
+ * components do not add up" look like a measurement bug instead of the
+ * honest accounting it always was.
+ */
+const FIRST_CHAT_PARTITION = [
+  { key: "run-enqueue", kind: "segment", from: "run-enqueue-enter", to: "run-enqueue-done" },
+  { key: "idle:enqueue->schedule", kind: "gap", from: "run-enqueue-done", to: "run-schedule-enter" },
+  { key: "run-schedule", kind: "segment", from: "run-schedule-enter", to: "run-schedule-done" },
+  { key: "idle:schedule->build", kind: "gap", from: "run-schedule-done", to: "agent-build-enter" },
+  { key: "agent-build", kind: "segment", from: "agent-build-enter", to: "agent-build-done" },
+  { key: "idle:build->first-byte", kind: "gap", from: "agent-build-done", to: "first-byte-enter" },
+  { key: "first-byte", kind: "segment", from: "first-byte-enter", to: "first-byte-done" },
+  // Everything after the first answer byte: remaining turns, recording,
+  // run finalisation. A FIRST-pair read on purpose — turn 2..N are absorbed
+  // here, so the tail is "the run after TTFT", not "one recording".
+  { key: "tail:first-byte->run-end", kind: "segment", from: "first-byte-done", to: "first-chat-run-end-mark" },
+];
+
+/** Segments measured but CONTAINED inside a partition part above.
+ *
+ * Displayed as nesting detail — measured, reported, never added into the
+ * total. Their containment is precisely why the raw eight segments cannot
+ * be summed, so the report has to show the shape rather than hide it.
+ */
+const FIRST_CHAT_NESTED = [
+  { key: "skills-list", inside: "agent-build", from: "skills-list-enter", to: "skills-list-done" },
+  { key: "skills-import", inside: "agent-build", from: "skills-import-enter", to: "skills-import-done" },
+  { key: "model-dispatch", inside: "first-byte", from: "model-dispatch-enter", to: "model-dispatch-done" },
+  { key: "recording-done", inside: "tail:first-byte->run-end", from: "recording-done-enter", to: "recording-done-done" },
+];
+
+export const FIRST_CHAT_PARTITION_KEYS = FIRST_CHAT_PARTITION.map((p) => p.key);
+
+/** Wall-clock ms between two named api events, or null when either is absent. */
+function apiSpanMs(session, from, to) {
+  const fromIdx = session.findIndex((e) => e.domain === "api" && e.event === from);
+  if (fromIdx < 0) return { ms: null, missing: `${from} not in log` };
+  const toIdx = session.findIndex((e, i) => i > fromIdx && e.domain === "api" && e.event === to);
+  if (toIdx < 0) return { ms: null, missing: `${to} not in log` };
+  // api is its own process: wall clock is the only clock both sides share.
+  // The elapsed= field on the line is a same-line informational value
+  // measured from the SEGMENT start, never a pair operand (see duration()).
+  return { ms: session[toIdx].atMs - session[fromIdx].atMs };
+}
+
+/**
+ * The first-chat window, split into parts that provably add up.
+ *
+ * Returns the window total, the disjoint parts (segments and explicitly
+ * named idle gaps), their sum, and the residual between sum and window.
+ * A complete accounting reports residual 0 — that is the claim "the
+ * end-to-end time and the component times reconcile", made checkable
+ * instead of asserted. Anything unmeasured stays null with the missing
+ * event named; nothing is estimated away.
+ *
+ * @param {Array} session - one session's PerfEvent[] (splitSessions output)
+ * @returns {{ windowMs: number|null, parts: Array, nested: Array,
+ *   sumMs: number|null, residualMs: number|null, complete: boolean,
+ *   missing: string[] }}
+ */
+export function firstChatAccounting(session) {
+  const window = apiSpanMs(session, "run-enqueue-enter", "first-chat-run-end-mark");
+  const parts = FIRST_CHAT_PARTITION.map((p) => {
+    const span = apiSpanMs(session, p.from, p.to);
+    return { key: p.key, kind: p.kind, ms: span.ms, ...(span.missing ? { missing: span.missing } : {}) };
+  });
+  const nested = FIRST_CHAT_NESTED.map((p) => {
+    const span = apiSpanMs(session, p.from, p.to);
+    return { key: p.key, inside: p.inside, ms: span.ms, ...(span.missing ? { missing: span.missing } : {}) };
+  });
+  const missing = [];
+  if (window.ms === null) missing.push(`window: ${window.missing}`);
+  for (const p of parts) if (p.missing) missing.push(`${p.key}: ${p.missing}`);
+  // Sum only over a COMPLETE partition: a partial sum silently compared
+  // against the window is the exact "looks measured, means nothing" shape
+  // the verdict layer refuses everywhere else.
+  const complete = window.ms !== null && parts.every((p) => p.ms !== null);
+  const sumMs = complete ? parts.reduce((acc, p) => acc + p.ms, 0) : null;
+  return {
+    windowMs: window.ms,
+    parts,
+    nested,
+    sumMs,
+    residualMs: complete ? window.ms - sumMs : null,
+    complete,
+    missing,
+  };
+}
 
 /** Components whose pair lives in the api domain (first-chat segments).
  * A session with NO api-domain events (a pure launch smoke — no chat was

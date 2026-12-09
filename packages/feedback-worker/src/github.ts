@@ -46,9 +46,55 @@ export interface IssueResult {
   htmlUrl: string;
 }
 
+/** The fields the status route reads; the body is inspected only for the
+ *  maintainer-marked public result block. */
+export interface IssueSnapshot {
+  number: number;
+  state: string;
+  labels: string[];
+  body: string;
+  updatedAt: string;
+}
+
+export interface GetIssueRequest {
+  token: string;
+  owner: string;
+  repo: string;
+  number: number;
+}
+
+export async function getIssue(
+  fetchImpl: typeof fetch,
+  request: GetIssueRequest,
+): Promise<IssueSnapshot> {
+  const url = `${GITHUB_API}/repos/${request.owner}/${request.repo}/issues/${request.number}`;
+  const response = await fetchImpl(url, { headers: githubHeaders(request.token) });
+  if (!response.ok) throw new Error(`GitHub issue read failed: ${response.status}`);
+  const data = (await response.json()) as {
+    number?: number;
+    state?: string;
+    labels?: Array<{ name?: string }>;
+    body?: string | null;
+    updated_at?: string;
+  };
+  return {
+    number: data.number ?? request.number,
+    state: data.state ?? "open",
+    labels: (data.labels ?? []).map((label) => label.name ?? "").filter(Boolean),
+    body: data.body ?? "",
+    updatedAt: data.updated_at ?? new Date(0).toISOString(),
+  };
+}
+
+export class GitHubIssueError extends Error {
+  constructor(readonly status: number) { super(`GitHub issue create failed: ${status}`); }
+}
+
 const GITHUB_API = "https://api.github.com";
 
-/** Title prefix carries the receipt so P2 status lookup can find the issue by code. */
+/** The receipt in the title is a maintainer-facing identifier: support can find
+ *  the report by code, and an export keeps the link. The status route resolves
+ *  the issue through the `receipt:<code>` KV mapping, not through this title. */
 export function issueTitle(receipt: string, title: string): string {
   return `[${receipt}] ${title}`;
 }
@@ -210,7 +256,7 @@ export async function createIssue(
     // report; triage can label it afterwards.
     response = await send(undefined);
   }
-  if (!response.ok) throw new Error(`GitHub issue create failed: ${response.status}`);
+  if (!response.ok) throw new GitHubIssueError(response.status);
   const data = (await response.json()) as { number: number; html_url: string };
   return { number: data.number, htmlUrl: data.html_url };
 }

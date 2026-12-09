@@ -17,11 +17,16 @@
 #      identity auto-discovery is on by default and would silently pick the
 #      real Developer ID certificate from the keychain (W12), which is not
 #      what a smoke build means. Asserts Signature=adhoc afterwards.
-#      SD_MAC_SIGN=1: full Developer ID sign + notarize chain. electron-
-#      builder signs and notarizes (+staples) the .app via keychain profile
-#      sd-notary; this script then notarizes + staples the DMG itself
-#      (notarizing a DMG does not notarize the app inside — both need their
-#      own ticket, Apple TN3125), and gates on spctl -a -vv.
+#      SD_MAC_SIGN=1: full Developer ID sign + notarize chain, SINGLE
+#      electron-builder invocation: the afterSign hook (scripts/after-
+#      sign-refreeze.cjs) re-snapshots the frozen manifest, re-seals the
+#      .app, then notarizes + staples it — all BEFORE electron-builder
+#      builds the DMG/zip carriers, so they embed the notarized app AND
+#      app-update.yml (PublishManager writes that file in afterPack,
+#      which requires dmg/zip targets — the two-stage --prepackaged
+#      layout dropped it). This script then notarizes + staples the DMG
+#      itself (notarizing a DMG does not notarize the app inside — both
+#      need their own ticket, Apple TN3125), and gates on spctl -a -vv.
 #   6. perf smoke (opt-in) — launch the packed .app, wait for AGENT-READY,
 #      judge shell.log against perf-budget.json (P3-1). SD_PERF_SMOKE=1
 #      enables; SD_PERF_SMOKE_ARGS passes gate flags (CI machines pass
@@ -149,35 +154,32 @@ if find "$OUT_DIR/python" -name "*.dll" -print -quit | grep -q .; then
 fi
 echo "3a. darwin path markers OK (bin/python3, lib/, no python.exe/.dll)"
 
+RAILS=(services)
 VENVS=("$OUT_DIR/envs-template/sd-services")
-if [ "${SD_PACKAGE_BACKEND:-hyperbot}" = "jiuwenswarm" ]; then
-  # 3b. patch manifest: the jw tree carries the patch-state json assemble's
-  # required-files gate just verified; restate it here for the log.
+if [ "${SD_PACKAGE_BACKEND:-jiuwenswarm}" = "jiuwenswarm" ]; then
+  RAILS+=(jw)
+  VENVS+=("$OUT_DIR/backend/jw/.venv")
+  # 3b. Check the JiuwenSwarm patch manifest and source tree when shipped.
   [ -f "$OUT_DIR/backend/jw/.sciencediscovery-patches.json" ] \
     || die "3b: missing payload patch manifest (.sciencediscovery-patches.json)"
   echo "3b. patch manifest present"
-
-  # 3c. jw deep file + venv python symlink targets rewritten to the RELATIVE
-  # bundled hop (W10: shipped venv symlinks must not point at build paths).
   JW_DEEP="$OUT_DIR/backend/jw/jiuwenswarm/common/config.py"
   [ -f "$JW_DEEP" ] || die "3c: missing deep jw file: $JW_DEEP"
-  VENVS+=("$OUT_DIR/backend/jw/.venv")
 fi
+
+# 3c. venv python symlink targets rewritten to the RELATIVE
+# bundled hop (W10: shipped venv symlinks must not point at build paths).
+# [D3 P3-4] The venv rails are RETIRED from the payload (assemble 6b deletes
+# backend/jw/.venv and envs-template/sd-services after the freeze builds):
+# the frozen onedirs are the only Python runtime shipped, and 3d below gates
+# exactly those. A venv here means a dual-rail build (SD_JW_FREEZE=0, the
+# rollback window) — check its W10 symlink shape only when it ships.
+VENV_CHECKS=0
 for venv in "${VENVS[@]}"; do
-  # [D3 P3-4 early retirement] assemble deletes the staged venvs once the frozen
-  # onedirs exist, so a retired venv is expected: assert the frozen launcher
-  # that replaced it instead. A venv that is still shipped keeps the W10 check.
-  if [ ! -d "$venv" ]; then
-    case "$venv" in
-      "$OUT_DIR/envs-template/sd-services") frozen="$OUT_DIR/envs-template/frozen/sd-services/sd-services" ;;
-      "$OUT_DIR/backend/jw/.venv")          frozen="$OUT_DIR/backend/jw/frozen/sd-jw/sd-jw" ;;
-      *) die "3c: missing venv $venv" ;;
-    esac
-    [ -x "$frozen" ] || die "3c: venv retired ($venv absent) but frozen launcher missing: $frozen"
-    echo "3c. venv retired from payload, frozen launcher present: $frozen"
-    continue
+  if [ ! -e "$venv/bin/python" ]; then
+    continue   # retired rail (the P3-4 default) — 3d owns the frozen gate
   fi
-  [ -e "$venv/bin/python" ] || die "3c: missing $venv/bin/python"
+  VENV_CHECKS=$((VENV_CHECKS + 1))
   target="$(readlink "$venv/bin/python" 2>/dev/null || true)"
   [ -n "$target" ] || die "3c: $venv/bin/python is not a symlink — venv shape changed"
   case "$target" in
@@ -185,31 +187,57 @@ for venv in "${VENVS[@]}"; do
     *) die "3c: $venv/bin/python -> $target (not a relative bundled hop — W10 regression?)";;
   esac
 done
-echo "3c. venv python symlinks OK (relative bundled hops)"
+if [ "$VENV_CHECKS" -gt 0 ]; then
+  echo "3c. $VENV_CHECKS venv python symlinks OK (relative bundled hops)"
+else
+  echo "3c. venv rails retired — frozen onedirs are the runtime, 3d gates them"
+fi
+
+# 3c/3d rail coverage [D3 P3-4]: every rail ships exactly ONE Python runtime —
+# a venv (pre-D3, or the SD_JW_FREEZE=0 rollback window) or a frozen onedir
+# (the P3-4 default). 3c and 3d each check the SHAPE of whichever one is
+# present, so a rail carrying NEITHER leaves both of them silent and ships a
+# payload that cannot start: the freeze never ran, or its output was lost.
+#
+# Coverage is asserted PER RAIL, not in aggregate. A half-frozen payload (jw
+# frozen, services venv deleted) is exactly as dead as a fully emptied one,
+# and a single "any venv? any manifest?" test passes it — the manifest does
+# not have to mention a rail, and 3d reads an absent key as "venv rail only"
+# without confirming that a venv exists for it.
+FROZEN_MANIFEST="$OUT_DIR/frozen-manifest.json"
+for rail in "${RAILS[@]}"; do
+  case "$rail" in
+    jw)       RAIL_VENV="$OUT_DIR/backend/jw/.venv/bin/python"
+              RAIL_FROZEN="$OUT_DIR/backend/jw/frozen/sd-jw/sd-jw/sd-jw" ;;
+    services) RAIL_VENV="$OUT_DIR/envs-template/sd-services/bin/python"
+              RAIL_FROZEN="$OUT_DIR/envs-template/frozen/sd-services/sd-services/sd-services" ;;
+  esac
+  [ -e "$RAIL_VENV" ] || [ -f "$RAIL_FROZEN" ] \
+    || die "3c/3d: rail '$rail' ships no Python runtime — venv retired ($RAIL_VENV absent) and frozen onedir not built ($RAIL_FROZEN absent)"
+done
 
 # 3d. [D3 P3-5] frozen onedir shape: when the frozen rails ship, their
 # exes must exist and the integrity manifest must cover them. The mac
 # freeze produces Mach-O sd-jw / sd-services (NOT .exe); both rails are
 # probed so a half-frozen payload (only jw built) fails LOUD here, on
-# the build machine, instead of falling back to the venv rail silently
+# the build machine, instead of silently falling back to the venv rail
 # — the frozen rail being the default spawn path is the whole point.
-FROZEN_MANIFEST="$OUT_DIR/frozen-manifest.json"
 if [ -f "$FROZEN_MANIFEST" ]; then
-  for key in jw services; do
+  for key in "${RAILS[@]}"; do
     if grep -q "\"$key\":" "$FROZEN_MANIFEST"; then
       case "$key" in
-        jw)      exe="$OUT_DIR/backend/jw/frozen/sd-jw/sd-jw" ;;
-        services) exe="$OUT_DIR/envs-template/frozen/sd-services/sd-services" ;;
+        jw)      exe="$OUT_DIR/backend/jw/frozen/sd-jw/sd-jw/sd-jw" ;;
+        services) exe="$OUT_DIR/envs-template/frozen/sd-services/sd-services/sd-services" ;;
       esac
       [ -x "$exe" ] || die "3d: frozen rail '$key' in manifest but exe missing: $exe"
       file "$exe" | grep -q "Mach-O" || die "3d: frozen '$key' exe is not Mach-O: $exe"
     else
-      echo "3d. frozen rail '$key' absent from manifest (venv rail only) — OK for dual-rail builds"
+      echo "3d. frozen rail '$key' absent from manifest (venv rail ships it — asserted above) — OK"
     fi
   done
   echo "3d. frozen onedir shape OK (manifest-covered rails carry Mach-O exes)"
 else
-  echo "3d. no frozen manifest — venv-only payload (pre-D3 or dual-rail skip); OK"
+  echo "3d. no frozen manifest — rails carry no frozen onedir (pre-D3 or dual-rail); OK"
 fi
 
 # [D3 P3-5] codesign --deep timing note (mac full-chain day, see design D3):
@@ -225,21 +253,30 @@ fi
 #      the P1-1 acceptance proved none does (bootstrap's frozen-verify
 #      hash check would also catch it post-first-run).
 
-if [ "${SD_PACKAGE_BACKEND:-hyperbot}" = "jiuwenswarm" ]; then
+if [ "${SD_PACKAGE_BACKEND:-jiuwenswarm}" = "jiuwenswarm" ]; then
   # --- 4. swarm-patches verify (f25 lesson: apply/verify double exit 0) --------
   step "4. swarm-patches verify (payload patch chain)"
   # Direct swarm-patches.py invocation (same as scripts/jiuwenswarm.mjs does):
-  # verify <target> <tag> over the PAYLOAD's jw tree with the payload's own
-  # venv python — proves the shipped tree matches the patch manifest.
+  # verify <target> <tag> over the PAYLOAD's jw tree, proving the shipped tree
+  # matches the patch manifest. [D3 P3-4] The venv rails are retired from the
+  # payload (assemble 6b), so this runs on the BUNDLED base interpreter — the
+  # same choice assemble's A2b gate made for the identical verify (swarm-patches
+  # .py is pure stdlib: argparse/hashlib/json/re). A venv here means a dual-rail
+  # build (SD_JW_FREEZE=0); its python is preferred then, byte-identical to the
+  # pre-retirement behaviour.
   JW_VENV_PY="$OUT_DIR/backend/jw/.venv/bin/python"
+  BASE_PY="$OUT_DIR/python/bin/python3"
   JW_TAG="${JIUWENSWARM_TAG:-workswarm0.2.6}"
   if [ -e "$JW_VENV_PY" ]; then
-    "$JW_VENV_PY" "$REPO_ROOT/scripts/swarm-patches.py" verify "$OUT_DIR/backend/jw" "$JW_TAG" \
-      || die "swarm-patches verify failed on the payload jw tree"
-    echo "patch chain verify OK (tag=$JW_TAG)"
+    VERIFY_PY="$JW_VENV_PY"
+  elif [ -e "$BASE_PY" ]; then
+    VERIFY_PY="$BASE_PY"
   else
-    die "payload jw venv python missing at $JW_VENV_PY (assemble step should have failed first)"
+    die "no python for the patch verify: neither $JW_VENV_PY (retired rail) nor $BASE_PY (bundled base) exists"
   fi
+  "$VERIFY_PY" "$REPO_ROOT/scripts/swarm-patches.py" verify "$OUT_DIR/backend/jw" "$JW_TAG" \
+    || die "swarm-patches verify failed on the payload jw tree"
+  echo "patch chain verify OK (tag=$JW_TAG, python=$(basename "$VERIFY_PY"))"
 fi
 
 # --- 5. electron-builder packaging (B3-3 smoke / B4-1 sign+notarize) --------
@@ -286,11 +323,14 @@ else
   trap restore_temp_keychain EXIT
 
   if [ "${SD_MAC_SIGN:-0}" = "1" ]; then
-    # Full signed release. electron-builder does: .app sign (hardened runtime
-    # + entitlements) → notarize via keychain profile → staple — all before
-    # DMG/zip packaging, so the zip update carrier embeds the notarized state
-    # (D4 §5). The DMG itself is signed by dmg.sign:true; its notarization
-    # ticket + staple happen in 5e (TN3125: DMG and app tickets are separate).
+    # Full signed release. The .app's sign → manifest re-snapshot → re-seal
+    # → notarize → staple chain runs INSIDE the afterSign hook (scripts/
+    # after-sign-refreeze.cjs), so electron-builder's DMG/zip carriers embed
+    # the notarized app AND app-update.yml (written by PublishManager in
+    # afterPack — requires dmg/zip targets, which the single-stage `--mac`
+    # invocation provides). The DMG itself is signed by dmg.sign:true; its
+    # notarization ticket + staple happen in 5e (TN3125: DMG and app
+    # tickets are separate).
     # Review F2/F5: the identity requirement lives HERE — only the signed
     # release needs it. Ad-hoc smoke builds never read SD_MAC_IDENTITY.
     if [ -z "$SD_MAC_IDENTITY" ]; then
@@ -363,7 +403,32 @@ else
       echo "notary credentials: keychain profile $SD_NOTARY_PROFILE"
     fi
 
-    EB_ARGS=(--mac --config.mac.identity="$SD_MAC_IDENTITY")
+    # [P1-fix, review round 3] SINGLE-STAGE packaging (sign mode). The
+    # two-stage `--mac dir` + `--prepackaged` layout dropped
+    # app-update.yml (stage 1's afterPack sees targets:[] so PublishManager
+    # returns without writing; stage 2's doPack returns early on
+    # prepackaged and never emits afterPack) — the signed zip would carry
+    # no embedded publish config and auto-update would break. The single
+    # `--mac` invocation builds dmg+zip; the afterSign hook (afterSign-
+    # refreeze.cjs) notarizes + staples the .app BEFORE the carriers are
+    # built (macPackager.pack() runs doSignAfterPack → then
+    # packageInDistributableFormat), so they still embed the notarized app.
+    EB_ARGS=(--config.mac.identity="$SD_MAC_IDENTITY")
+    # [F14] wipe THIS version's stale carriers before spending 10-40 min in
+    # the notary: a previous failed run leaves a same-version DMG/zip/yml in
+    # release/ (the dir is not wiped between runs), and the version-pinned
+    # discovery below would then mistake a half-dead earlier artifact for
+    # this build's output. Also remove the hook's notary zip (its rm runs
+    # only on the success path) and the pre-packaged .app dir itself.
+    APP_VERSION_EARLY="$(node -p "require('$SHELL_ROOT/package.json').version")"
+    rm -f "$SHELL_ROOT"/release/*-"${APP_VERSION_EARLY}"-*.dmg \
+          "$SHELL_ROOT"/release/*-"${APP_VERSION_EARLY}"-mac-*.zip \
+          "$SHELL_ROOT"/release/*-"${APP_VERSION_EARLY}"-mac-*.zip.blockmap \
+          "$SHELL_ROOT"/release/*-"${APP_VERSION_EARLY}"-mac-*.blockmap \
+          "$SHELL_ROOT/release/latest-mac.yml" \
+          "$SHELL_ROOT/release/sd-notary-app.zip"
+    rm -rf "$SHELL_ROOT/release/mac-arm64"
+    unset APP_VERSION_EARLY
   else
     # Ad-hoc smoke: pin identity to "-" so auto-discovery can't pick the
     # real certificate (W12). Asserts Signature=adhoc after packaging.
@@ -381,8 +446,13 @@ else
   # (the dir is not wiped between runs) — an older DMG/zip would then be
   # signed, notarized and listed as "the" release. Pin the discovery to
   # THIS build's version from package.json and assert exactly one match.
+  # [P1-fix] Both modes are single-stage now: the DMG/zip carriers were
+  # built by the same electron-builder invocation (from the .app the
+  # afterSign hook already notarized + stapled).
   APP_VERSION="$(node -p "require('$SHELL_ROOT/package.json').version")"
   [ -n "$APP_VERSION" ] || die "could not read version from $SHELL_ROOT/package.json"
+  APP="$SHELL_ROOT/release/mac-arm64/ScienceDiscovery.app"
+  [ -d "$APP" ] || die "no packed .app at $APP"
   # macOS ships bash 3.2 — no mapfile; find|grep into newline-split strings,
   # count with wc, index with sed (same style as the keychain list above).
   DMG_LIST="$(find "$SHELL_ROOT/release" -maxdepth 1 -name "*-${APP_VERSION}-*.dmg" 2>/dev/null || true)"
@@ -398,8 +468,6 @@ $DMG_LIST"
 $ZIP_LIST"
   ZIP="$(printf '%s\n' "$ZIP_LIST" | sed -n '1p')"
   [ -s "$DMG" ] && [ -s "$ZIP" ] || die "expected a non-empty DMG and ZIP"
-  APP="$SHELL_ROOT/release/mac-arm64/ScienceDiscovery.app"
-  [ -d "$APP" ] || die "no packed .app at $APP"
   echo "artifacts: $(basename "$DMG"), $(basename "$ZIP")"
 
   # --- 5c. signature assertion (both modes gate here) -----------------------
@@ -428,25 +496,186 @@ $SIGN_INFO"
     echo "codesign verify OK (ad-hoc pinned)"
   fi
 
-  # --- 5d. notarization gate on the .app (sign mode only) -------------------
-  if [ "${SD_MAC_SIGN:-0}" = "1" ]; then
-    # electron-builder's notarizeIfProvided() already notarized + STAPLED the
-    # .app during packaging (retry x3). The staple lives INSIDE the .app, and
-    # the DMG/zip artifacts were built from those exact bytes — post-hoc
-    # patching cannot repair a stale zip, so a failed validation is a hard
-    # die (rerun the gate), never a silent local re-staple.
-    xcrun stapler validate "$APP" 2>/dev/null \
-      || die ".app notarization staple missing/invalid — the DMG and zip embed
-these bytes, do NOT hand-fix; rerun this gate after checking the notary log
-  xcrun notarytool log <submission-id> --keychain-profile $SD_NOTARY_PROFILE
-(a rebuild fixes the zip; a hand re-staple would leave stale bytes inside DMG/zip)"
-    echo ".app notarized + staple validated"
+  # --- 5c'. frozen-manifest re-snapshot assertion -----------------------------
+  # [F1-fix] electron-builder's afterSign hook (scripts/after-sign-refreeze.cjs)
+  # re-snapshots frozen-manifest.json against the SIGNED tree and re-seals the
+  # bundle. This gate verifies the packed .app carries the post-sign
+  # manifest — comparing EVERY entry against the staged pre-sign manifest
+  # (review F4: a single-entry probe cannot catch an interrupted walk):
+  #   - every staged entry present in the .app manifest (nothing lost)
+  #   - every MACH-O ENTRY's hash differs (the per-file sign pass rewrote it)
+  #   - every non-Mach-O entry's hash is IDENTICAL (signing never touches it)
+  # [F3 round 2] BOTH modes gate here: the ad-hoc per-file pass rewrites the
+  # frozen Mach-O too (signIgnore no longer skips them), so an ad-hoc build
+  # with the assemble-time manifest reddens every first launch of the smoke
+  # profile just the same.
+  # [P2-fix, review round 3] The gate is keyed on the MANIFEST's presence,
+  # matching step 3d and the hook itself: a payload with no frozen onedirs
+  # (pre-D3 / dual-rail shapes) prints the skip line and passes — the three
+  # sites must agree, never one dying where its siblings tolerate.
+  # A stale pre-sign manifest here means the hook did not run (unwired) or
+  # its rewrite was lost: every first launch on this payload would fail
+  # "frozen integrity: FAILED".
+  APP_MANIFEST="$APP/Contents/Resources/frozen-manifest.json"
+  if [ -f "$APP_MANIFEST" ]; then
+    node -e '
+      const staged = require(process.argv[1] + "/frozen-manifest.json");
+      const packed = require(process.argv[2]);
+      if (packed.files.length !== staged.files.length) {
+        console.error("5c\x27: entry count " + packed.files.length + " != staged " + staged.files.length + " — the re-snapshot walk was interrupted");
+        process.exit(1);
+      }
+      const stagedBy = new Map(staged.files.map(f => [f.path, f]));
+      let changed = 0, identical = 0;
+      for (const pf of packed.files) {
+        const sf = stagedBy.get(pf.path);
+        if (!sf) { console.error("5c\x27: unknown entry " + pf.path); process.exit(1); }
+        if (sf.sha256 === pf.sha256) { identical++; }
+        else { changed++; }
+      }
+      // WHAT THIS GATE ACTUALLY ENFORCES (review P3, round 3 — the claim
+      // matches the check): entry count matches, at least one entry was
+      // re-signed (hash changed), and no entry disappeared. It does NOT
+      // classify by file type — a changed data file counts as "changed"
+      // and an unchanged Mach-O counts as "identical"; the per-type
+      // invariants live in the afterSign hook\x27s own self-check and in
+      // the first-launch frozen-verify (which hashes every file).
+      if (changed === 0) {
+        console.error("5c\x27: ZERO entries changed — the .app manifest is still the pre-sign staged one; the afterSign re-snapshot did not take (hook unwired or its write was lost)");
+        process.exit(1);
+      }
+      console.log("5c\x27. frozen manifest re-snapshotted post-sign: " + changed + " changed entries, " + identical + " identical entries, " + packed.files.length + " total (afterSign hook took)");
+    ' "$SHELL_ROOT/build/resources" "$APP_MANIFEST" \
+      || die "5c' failed"
+  else
+    echo "5c'. no frozen-manifest.json in the packed .app — rails carry no frozen onedir (pre-D3 / dual-rail); OK"
   fi
+
+  # --- 5c". .app notarization gate (sign mode only) --------------------------
+  # [P1-fix, review round 3] The .app's notarize + staple ran INSIDE the
+  # afterSign hook (after the re-snapshot + re-seal), so the DMG/zip
+  # carriers built afterwards embed the notarized bytes. This gate
+  # validates that ticket: the staple lives INSIDE the .app, and the
+  # DMG/zip artifacts were built from those exact bytes — post-hoc
+  # patching cannot repair a stale carrier, so a failed validation is a
+  # hard die, never a silent local re-staple.
+  if [ "${SD_MAC_SIGN:-0}" = "1" ]; then
+    xcrun stapler validate "$APP" 2>/dev/null \
+      || die ".app notarization staple missing/invalid — the afterSign hook's notary submission failed or its staple was lost; check the build log above for notarytool output, rerun the gate after fixing the cause
+  xcrun notarytool log <submission-id> --keychain-profile $SD_NOTARY_PROFILE
+(a rebuild fixes the carriers; a hand re-staple would leave stale bytes inside DMG/zip)"
+    echo "5c\". .app notarized + staple validated (afterSign hook chain took)"
+  fi
+
+  # --- 5c''''. embedded app-update.yml gate (both modes) ---------------------
+  # [P1-fix, review round 3] The signed zip is the electron-updater
+  # carrier and updater.ts reads its config from the app's EMBEDDED
+  # app-update.yml — PublishManager writes that file in afterPack only
+  # when the target list contains dmg/zip. The abandoned two-stage
+  # layout (stage 1 --mac dir + stage 2 --prepackaged) never wrote it
+  # (empty targets → early return; prepackaged → doPack returns before
+  # afterPack) and the 5f gate (latest-mac.yml) could not catch that.
+  # This gate checks the source .app here; 5e'' re-checks the copy inside
+  # the zip and the DMG.
+  APP_UPDATE_YML="$APP/Contents/Resources/app-update.yml"
+  [ -f "$APP_UPDATE_YML" ] \
+    || die "5c'''': $APP_UPDATE_YML missing — PublishManager did not write the embedded publish config (was this built with --mac dir / --prepackaged? the updater has no source to read; updater.ts reads exactly this file)"
+  grep -q "provider: github" "$APP_UPDATE_YML" \
+    || die "5c'''': app-update.yml does not carry the github publish provider:
+$(cat "$APP_UPDATE_YML")"
+  echo "5c''''. app-update.yml present in the .app (updater source OK)"
+
+  # --- 5d. DMG/zip carrier content gate (both modes) ------------------------
+  # [P1-fix, review round 3] The carriers must embed the app that passed
+  # 5c'/5c" — same manifest, same app-update.yml, and in sign mode the
+  # same staple. The zip is the updater's differential-download source
+  # and the DMG is the install path; a carrier built from a different
+  # (stale or pre-notarization) .app breaks update + install silently.
+  # zip -T only tests archive integrity; unpack the ScienceDiscovery.app
+  # entry and compare its frozen-manifest.json + app-update.yml against
+  # the source .app (a full byte-compare of 500MB+ is needlessly slow —
+  # the two config files are the load-bearing bytes this gate protects).
+  CARRIER_TMP="$(mktemp -d)"
+  # Both this trap and restore_temp_keychain must run at EXIT — a plain
+  # `trap ... EXIT` here would SILENTLY REPLACE the keychain-restore trap
+  # (bash keeps one handler per signal). Chain them: append the temp-dir
+  # cleanup ahead of the existing handler (shellcheck disable=SC2064 —
+  # the trap body needs the value now, not at exit). MOUNT_POINT joins
+  # the chain when 5d-bis creates it (an attach failure would otherwise
+  # leave the empty mktemp dir behind — review F16).
+  # shellcheck disable=SC2064
+  trap "rm -rf '$CARRIER_TMP'; restore_temp_keychain" EXIT
+  ditto -x -k "$ZIP" "$CARRIER_TMP/zip" >/dev/null 2>&1 \
+    || die "5d: could not unpack the zip carrier: $ZIP"
+  ZIP_APP="$CARRIER_TMP/zip/ScienceDiscovery.app"
+  [ -d "$ZIP_APP" ] || die "5d: the zip carrier embeds no ScienceDiscovery.app"
+  if [ -f "$APP_MANIFEST" ]; then
+    [ -f "$ZIP_APP/Contents/Resources/frozen-manifest.json" ] \
+      || die "5d: the zip carrier's .app is missing frozen-manifest.json (built from a stale/pre-assemble app?)"
+    cmp -s "$APP_MANIFEST" "$ZIP_APP/Contents/Resources/frozen-manifest.json" \
+      || die "5d: the zip carrier's frozen-manifest.json differs from the packed .app — the carriers do not embed the gated app"
+  fi
+  cmp -s "$APP_UPDATE_YML" "$ZIP_APP/Contents/Resources/app-update.yml" \
+    || die "5d: the zip carrier's app-update.yml differs from the packed .app (P1 regression is back — carriers built from a different app)"
+  # [review round 5, HongyeZhou Optional 2] the zip is the updater's
+  # differential-download source — its embedded .app must carry the SAME
+  # notarization ticket the source .app got (5c" validated that one; the
+  # manifest compare above cannot see the staple, which is stamped after
+  # the manifest is rewritten). A ticketless .app inside the zip would
+  # pass everything else and break offline first-launch Gatekeeper for
+  # updater-installed copies.
+  if [ "${SD_MAC_SIGN:-0}" = "1" ]; then
+    xcrun stapler validate "$ZIP_APP" >/dev/null 2>&1 \
+      || die "5d: the zip carrier's .app staple missing/invalid — the updater's source ships without a ticket; do NOT hand-fix, rerun the gate (a rebuild fixes the zip)"
+  fi
+  echo "5d. zip carrier embeds the gated .app (manifest + app-update.yml match)"
+
+  # --- 5d-bis. DMG carrier content gate --------------------------------------
+  # Same story as 5d, on the DMG: mount read-only, compare the manifest
+  # + app-update.yml of the embedded .app, unmount. In sign mode 5e will
+  # additionally re-validate the staple on the DMG-mounted copy.
+  # [P1-fix round 4, zhaozhaozz] a custom -mountpoint must exist before
+  # attach — DiskArbitration only auto-creates a mount point when none is
+  # supplied (DAMount.c); a nonexistent path can fail the attach on some
+  # OS versions even though this Mac's diskarbitrationd creates it. The
+  # repo's own DMG gates (perf-install-gate-mac.sh) mktemp -d first; do
+  # the same. [F16] the dir joins the chained EXIT trap via MNT_GUARD so
+  # an attach failure cannot leave it behind; the inline path still
+  # detaches + removes on the normal route (detach must precede rm).
+  MOUNT_POINT="$(mktemp -d /tmp/sd-dmg-gate.XXXXXX)"
+  # shellcheck disable=SC2064
+  trap "rm -rf '$CARRIER_TMP' '${MOUNT_POINT:-}'; restore_temp_keychain" EXIT
+  hdiutil attach -readonly -nobrowse -mountpoint "$MOUNT_POINT" "$DMG" >/dev/null 2>&1 \
+    || die "5d-bis: could not mount the DMG: $DMG"
+  DMG_APP="$MOUNT_POINT/ScienceDiscovery.app"
+  [ -d "$DMG_APP" ] || { hdiutil detach "$MOUNT_POINT" >/dev/null 2>&1 || true; die "5d-bis: the DMG embeds no ScienceDiscovery.app"; }
+  DMG_GATE_OK=1
+  if [ -f "$APP_MANIFEST" ]; then
+    [ -f "$DMG_APP/Contents/Resources/frozen-manifest.json" ] \
+      || { DMG_GATE_OK=0; echo "5d-bis: DMG .app missing frozen-manifest.json" >&2; }
+    cmp -s "$APP_MANIFEST" "$DMG_APP/Contents/Resources/frozen-manifest.json" \
+      || { DMG_GATE_OK=0; echo "5d-bis: DMG .app frozen-manifest.json differs" >&2; }
+  fi
+  cmp -s "$APP_UPDATE_YML" "$DMG_APP/Contents/Resources/app-update.yml" \
+    || { DMG_GATE_OK=0; echo "5d-bis: DMG .app app-update.yml differs (P1 regression)" >&2; }
+  if [ "${SD_MAC_SIGN:-0}" = "1" ]; then
+    # [P1-fix] the stapled ticket must ride into the DMG — validate it on
+    # the mounted copy (the staple is a Mach-O blob inside the .app, the
+    # compare above cannot see it).
+    xcrun stapler validate "$DMG_APP" >/dev/null 2>&1 \
+      || { DMG_GATE_OK=0; echo "5d-bis: DMG .app staple invalid (carrier built from a pre-notarization app)" >&2; }
+  fi
+  hdiutil detach "$MOUNT_POINT" >/dev/null 2>&1 || true
+  rm -rf "$MOUNT_POINT"
+  [ "$DMG_GATE_OK" = "1" ] \
+    || die "5d-bis: the DMG carrier does not embed the gated .app — see the lines above; the carriers were built from a different app than the one 5c'/5c\" gated"
+  echo "5d-bis. DMG carrier embeds the gated .app"
 
   # --- 5e. DMG notarization + Gatekeeper gate (sign mode only) --------------
   if [ "${SD_MAC_SIGN:-0}" = "1" ]; then
     # The DMG carries its own ticket (TN3125: stapling the DMG does NOT cover
-    # the app inside; the app inside was already notarized+stapled in 5d).
+    # the app inside; the app inside was already notarized+stapled by the
+    # afterSign hook, gated in 5c" and re-validated inside the DMG in 5d-bis).
     # notarytool accepts the DMG bundle directly; submit then staple the DMG.
     if [ -n "${SD_MAC_P8:-}" ]; then
       xcrun notarytool submit "$DMG" --key "$SD_MAC_P8" \

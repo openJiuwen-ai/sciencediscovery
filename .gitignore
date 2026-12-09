@@ -32,6 +32,13 @@ coverage/
 # MUST ship with the repo — a missing value silently compiles "same origin"
 # into the bundle (W27: the HUAWEI sign-in loop of 2026-11-27).
 !.env.production
+# Local real-model config for perf-real-first-chat.sh. The tracked
+# application/scripts/model.config ships with blank secrets; a `.local` sibling
+# carries the live key instead, so the tracked file can never pick one up.
+application/scripts/model.config.local
+# Pre-rename location of the same file, still ignored in case one is left behind.
+/env.txt
+application/scripts/env.txt
 
 # Temporary files and logs
 .ci-retry/

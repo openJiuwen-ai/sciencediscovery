@@ -21,9 +21,15 @@ import {
   FEEDBACK_API_PATH,
   FEEDBACK_ENDPOINT,
   FEEDBACK_MAX_BYTES,
+  FEEDBACK_STATUS_PATH,
+  FEEDBACK_STATUS_TIMEOUT_MS,
+  deriveFeedbackExcerptAfterTitle,
   isValidReceipt,
+  parseFeedbackStatus,
   type FeedbackKind,
   type FeedbackMeta,
+  type FeedbackStatus,
+  type FeedbackStatusResponse,
   type FeedbackSubmission,
 } from "./feedback.js";
 
@@ -40,12 +46,49 @@ export interface FeedbackDraft {
   includeDiagnostics: boolean;
 }
 
-export interface FeedbackRecord {
+export interface BuildFeedbackRecordOptions {
   receipt: string;
   kind: FeedbackKind;
   title: string;
+  body: string;
   submittedAt: string;
-  status: "submitted";
+}
+
+export interface FeedbackRecord {
+  receipt: string;
+  kind: FeedbackKind;
+  title?: string;
+  /** Truncated copy of the redacted description, added after records already
+   *  existed in users' `localStorage`; older records simply do not carry it. */
+  excerpt?: string;
+  submittedAt: string;
+  /** `submitted` means "not checked yet"; the rest are values the Worker
+   *  returned, kept so the row does not go blank between visits. */
+  status: "submitted" | FeedbackStatus;
+  /** Maintainer-approved result text, already capped by the wire contract. */
+  result?: string;
+  /** When the status above was read, so a refresh can skip fresh rows. */
+  statusCheckedAt?: string;
+}
+
+/**
+ * The record written after a successful submission. Keeping "derive the
+ * excerpt, strip a derived title, drop an empty one" here gives the two
+ * dialogs one implementation and one test surface (#1752).
+ */
+export function buildFeedbackRecord(options: BuildFeedbackRecordOptions): FeedbackRecord {
+  // Strip only when the body actually starts with the title, so a seeded title
+  // that also opens the body (the offline and error-diagnostic paths) is
+  // covered by the same rule as a derived one.
+  const excerpt = deriveFeedbackExcerptAfterTitle(options.body, options.title);
+  return {
+    receipt: options.receipt,
+    kind: options.kind,
+    title: options.title,
+    ...(excerpt ? { excerpt } : {}),
+    submittedAt: options.submittedAt,
+    status: "submitted",
+  };
 }
 
 /** Narrower-than-`Storage` surface, matching the browser-storage conventions. */
@@ -83,6 +126,12 @@ export interface FeedbackStore {
   clearFeedbackDraft(storage: FeedbackStorage): void;
   loadFeedbackHistory(storage: FeedbackStorage): FeedbackRecord[];
   saveFeedbackRecord(storage: FeedbackStorage, record: FeedbackRecord): FeedbackRecord[];
+  /** Patches one record in place, unlike `save`, which prepends a new row. */
+  updateFeedbackRecord(
+    storage: FeedbackStorage,
+    receipt: string,
+    patch: Partial<Omit<FeedbackRecord, "receipt">>,
+  ): FeedbackRecord[];
   removeFeedbackRecord(storage: FeedbackStorage, receipt: string): FeedbackRecord[];
 }
 
@@ -178,6 +227,12 @@ export function createFeedbackStore(prefix: string): FeedbackStore {
 
     saveFeedbackRecord(storage, record) {
       return writeHistory(storage, [record, ...loadHistory(storage)].slice(0, 50));
+    },
+
+    updateFeedbackRecord(storage, receipt, patch) {
+      return writeHistory(storage, loadHistory(storage).map((item) => (
+        item.receipt === receipt ? { ...item, ...patch } : item
+      )));
     },
 
     removeFeedbackRecord(storage, receipt) {
@@ -326,6 +381,75 @@ export async function submitFeedback(
     let body: unknown;
     try { body = await response.json(); } catch { body = undefined; }
     return { ok: false, failure: normalize(response.status, body) };
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Status lookup
+// ---------------------------------------------------------------------------
+
+/** `no_record` is the Worker's way of saying "not found or not yours"; a client
+ *  must not turn it into an error, because a receipt copied by somebody else is
+ *  indistinguishable from one that never existed. */
+export type FeedbackStatusFailure = "invalid" | "no_record" | "network" | "timeout" | "rate_limited" | "http";
+
+export type FetchFeedbackStatusResult =
+  | { ok: true; status: FeedbackStatusResponse }
+  | { ok: false; failure: FeedbackStatusFailure };
+
+export interface FetchFeedbackStatusOptions {
+  fetchImpl?: typeof fetch;
+  signal?: AbortSignal | null;
+}
+
+/**
+ * Reads the processing status for one receipt. The install id is the second
+ * half of the key: a forwarded receipt alone must not reveal somebody else's
+ * report, so the Worker answers 404 unless both match.
+ */
+export async function fetchFeedbackStatus(
+  receipt: string,
+  installId: string,
+  options: FetchFeedbackStatusOptions = {},
+): Promise<FetchFeedbackStatusResult> {
+  if (!isValidReceipt(receipt) || installId.length === 0 || installId.length > 64) {
+    return { ok: false, failure: "invalid" };
+  }
+  const url = new URL(`${FEEDBACK_ENDPOINT}${FEEDBACK_STATUS_PATH}`);
+  url.searchParams.set("receipt", receipt);
+  url.searchParams.set("installId", installId);
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FEEDBACK_STATUS_TIMEOUT_MS);
+  const onAbort = () => controller.abort();
+  options.signal?.addEventListener("abort", onAbort);
+  try {
+    let response: Response;
+    try {
+      response = await fetchImpl(url, {
+        method: "GET",
+        cache: "no-store",
+        signal: controller.signal,
+      });
+    } catch (cause) {
+      const aborted = cause instanceof Error && cause.name === "AbortError";
+      return { ok: false, failure: aborted ? "timeout" : "network" };
+    }
+
+    if (response.status === 200) {
+      let body: unknown;
+      try { body = await response.json(); } catch { body = undefined; }
+      const status = parseFeedbackStatus(body);
+      return status ? { ok: true, status } : { ok: false, failure: "http" };
+    }
+    if (response.status === 400) return { ok: false, failure: "invalid" };
+    if (response.status === 404) return { ok: false, failure: "no_record" };
+    if (response.status === 429) return { ok: false, failure: "rate_limited" };
+    return { ok: false, failure: "http" };
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener("abort", onAbort);

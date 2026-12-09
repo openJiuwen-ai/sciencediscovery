@@ -40,8 +40,8 @@ on:
         default: pr
       backend:
         type: choice
-        options: [hyperbot, jiuwenswarm, legacy]
-        default: hyperbot
+        options: [jiuwenswarm, legacy, hyperbot]
+        default: jiuwenswarm
       max-parallel:
         description: "Real E2E workers for this manual run (allowed: 1, 2, 4)"
         type: choice
@@ -74,7 +74,7 @@ on:
       package-backend:
         description: "Agent backend for distribution packages: jiuwenswarm or hyperbot"
         type: string
-        default: hyperbot
+        default: ""
       backend:
         description: "E2E backend: jiuwenswarm, legacy (native), or hyperbot (requires prepared deployment)"
         type: string
@@ -133,9 +133,7 @@ jobs:
         env:
           CI_REQUESTED_PROFILE: ${{ inputs.profile || 'pr' }}
           CI_REQUESTED_PACKAGE_PLATFORM: ${{ inputs['package-platform'] }}
-          # This branch defaults to Hyperbot. Ignore repo var CI_E2E_BACKEND so a
-          # main-oriented JW setting cannot override the branch default.
-          CI_REQUESTED_BACKEND: ${{ inputs.backend || 'hyperbot' }}
+          CI_REQUESTED_BACKEND: ${{ inputs.backend || vars.CI_E2E_BACKEND || 'jiuwenswarm' }}
           CI_SELF_HOSTED_MERGE_QUEUE: ${{ vars.CI_SELF_HOSTED_MERGE_QUEUE }}
           # Dispatch/call always have a profile input, even if explicitly empty.
           # A called workflow retains its caller's event_name (for example push).
@@ -860,7 +858,7 @@ jobs:
       - name: Build the native Linux binary
         env:
           RELEASE_VERSION: ${{ inputs.release-version }}
-          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'hyperbot' }}
+          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || (needs.policy.outputs.backend == 'hyperbot' && 'hyperbot' || 'jiuwenswarm') }}
         run: |
           arguments=(--backend "$SD_PACKAGE_BACKEND" --arch "${{ matrix.arch }}" --output dist/binary-release)
           if [[ -n "${RELEASE_VERSION}" ]]; then
@@ -888,30 +886,6 @@ jobs:
           path: dist/binary-release
           if-no-files-found: ${{ needs.policy.outputs.profile == 'package' && 'error' || 'warn' }}
           retention-days: 7
-
-      # Linux board metrics (honest subset): single-file binary size + extract
-      # install duration + unpack residue. NOT Electron desktop sessions —
-      # electron-builder has no linux target; do not invent first/warm/chat.
-      # Artifact name matches board ingest: perf-metrics-<platform>-<sha>.
-      - name: Linux binary perf metrics (size + extract + residue)
-        if: success()
-        env:
-          SD_PERF_MACHINE: linux-${{ matrix.sea_dir }}
-          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
-        run: |
-          set -euo pipefail
-          BIN="$(ls -1 dist/binary-release/ScienceDiscovery-*-linux-${{ matrix.arch }} | head -1)"
-          test -x "$BIN"
-          node application/scripts/perf-linux-binary-metrics.mjs --binary "$BIN"
-
-      - name: Upload Linux perf-metrics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: perf-metrics-linux-${{ matrix.sea_dir }}-${{ github.sha }}
-          path: perf-metrics/
-          if-no-files-found: warn
-          retention-days: 14
 
       - name: Stage Runner SEA for the Windows desktop package
         run: |
@@ -1199,6 +1173,56 @@ jobs:
           UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}\.sciencediscovery-data\envs\sd-services
         run: uv sync --locked --extra candidates
 
+      # assemble-backend.mjs §5.5b runs PyInstaller from THIS environment to
+      # build the frozen sd-services onedir, but uv.lock has no PyInstaller
+      # entry (the root workspace is virtual), so the sync above never installs
+      # it. The local packaging script installs it in its `data` stage; this job
+      # provisions the environment itself and starts the script at `dist`, so
+      # that stage never runs here. Without this step the build failed at §5.5b
+      # with "No module named PyInstaller" whenever the packaging cache was
+      # rebuilt (package.yml run 48034708234). Same pinned pair as the script's
+      # `data` stage and as the macOS provisioning (#2156).
+      #
+      # The probe compares VERSIONS, not presence. A restored cache can hold a
+      # different PyInstaller, and "the module imports" would accept it: the
+      # job would then freeze with a version no pin names, changing the payload
+      # without any lock or cache-key change. `uv pip install` with `==` also
+      # replaces a mismatched version, so one install branch covers "absent" and
+      # "wrong version" and the cache stays reusable.
+      - name: Install the freeze build tool into the shared Python environment
+        shell: pwsh
+        run: |
+          $python = Join-Path $env:GITHUB_WORKSPACE '.sciencediscovery-data\envs\sd-services\Scripts\python.exe'
+          $want = '6.20.0'
+          $hooksWant = '2026.4'
+          # `&` returns an ARRAY when the child prints more than one line, and an
+          # array on the left of -eq filters instead of comparing, so keep the
+          # first line only. An empty value matches no pin, so a failed import
+          # falls through to the install branch on its own.
+          $have = (& $python -c 'import PyInstaller; print(PyInstaller.__version__)' 2>$null | Select-Object -First 1)
+          $hooksHave = (& $python -c 'import sys, importlib.metadata as m; print(m.version(sys.argv[1]))' pyinstaller-hooks-contrib 2>$null | Select-Object -First 1)
+          if ("$have" -eq $want -and "$hooksHave" -eq $hooksWant) {
+            Write-Host "PyInstaller $have + hooks-contrib $hooksHave already match the pins"
+          } else {
+            Write-Host "found '$have' / '$hooksHave'; installing pyinstaller==$want pyinstaller-hooks-contrib==$hooksWant"
+            uv pip install --python $python "pyinstaller==$want" "pyinstaller-hooks-contrib==$hooksWant"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          # The build itself must see the pinned pair, whatever the probe said.
+          # The two checks below hand Python its package names and pins as plain
+          # arguments after the code, so the Python code carries no quote at all.
+          # That is deliberate: this shell passes a double quote inside a native
+          # argument differently between Windows PowerShell and pwsh, and a quote
+          # lost on the way surfaces as a Python SyntaxError. (No `--` before the
+          # arguments: python keeps it in sys.argv and shifts everything.)
+          $probe = 'import sys, importlib.metadata as m; sys.exit(0 if (m.version(sys.argv[1]), m.version(sys.argv[2])) == (sys.argv[3], sys.argv[4]) else 1)'
+          & $python -c $probe PyInstaller pyinstaller-hooks-contrib $want $hooksWant 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "the sd-services environment does not hold pyinstaller==$want and pyinstaller-hooks-contrib==$hooksWant after this step"
+            exit 1
+          }
+          Write-Host "verified pyinstaller==$want pyinstaller-hooks-contrib==$hooksWant in the sd-services environment"
+
       # The custom-script per-call deadline is a Windows-shaped defect: no
       # SIGALRM, `direct` execution, and a daemon thread whose wait timeout is
       # not a stop (#1437). No PR gate runs Python on Windows, so the focused
@@ -1212,7 +1236,7 @@ jobs:
 
       # Only the explicit JiuwenSwarm installer needs its runtime staged.
       - name: Install the pinned JiuwenSwarm runtime
-        if: ${{ (inputs['package-backend'] || 'hyperbot') == 'jiuwenswarm' }}
+        if: ${{ (inputs['package-backend'] || (needs.policy.outputs.backend == 'hyperbot' && 'hyperbot' || 'jiuwenswarm')) == 'jiuwenswarm' }}
         run: node scripts/jiuwenswarm.mjs setup
 
       - name: Fetch the pinned Windows micromamba
@@ -1239,7 +1263,7 @@ jobs:
         # Linux-built SEA assets, and uses the same entry point as local builds.
         env:
           SD_LOG: ${{ runner.temp }}/windows-package.log
-          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'hyperbot' }}
+          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || (needs.policy.outputs.backend == 'hyperbot' && 'hyperbot' || 'jiuwenswarm') }}
         shell: bash
         run: bash scripts/package-sd-windows.sh dist --force
 
@@ -1279,7 +1303,7 @@ jobs:
 
       - name: Install duration gate (D5) and verify the installed Hyperbot
         env:
-          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'hyperbot' }}
+          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || (needs.policy.outputs.backend == 'hyperbot' && 'hyperbot' || 'jiuwenswarm') }}
           SD_PERF_MACHINE: windows-latest-x64
           SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
         run: |
@@ -1311,6 +1335,21 @@ jobs:
           pwsh -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-smoke-win.ps1 -GateArgs '--hang-only'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Publication sits BEFORE the residue sweep on purpose: build, verify,
+      # D4 and D5 are the checks that decide whether the installer is
+      # trustworthy, so once they passed the artifact is uploaded and a D7
+      # failure still reds the job without discarding a verified installer
+      # (#2234). Deliberately no `if: always()`: that would also upload when
+      # the build or the verification failed, publishing an unverified exe
+      # under the release-facing artifact name.
+      - name: Upload the Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ needs.policy.outputs.profile == 'package' && format('package-windows-{0}-x64-{1}', inputs['package-backend'], github.sha) || 'windows-desktop-installer' }}
+          path: application/release/ScienceDiscovery-*-win-x64-setup.exe
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Uninstall residue check (D7) — processes, ports, footprint
         env:
           SD_PERF_MACHINE: windows-latest-x64
@@ -1331,10 +1370,26 @@ jobs:
           $uninst = Get-ChildItem -Path $target -Recurse -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($uninst) {
             Start-Process -FilePath $uninst.FullName -ArgumentList '/S' -Wait
-            # NSIS child still deleting after the parent exits: wait for
-            # the dir to actually disappear (bounded — a stuck uninstaller
-            # falls through and the sweep reports the leftovers).
-            for ($i = 0; $i -lt 60 -and (Test-Path -LiteralPath $target); $i++) { Start-Sleep -Seconds 2 }
+            # NSIS relaunches: the parent exits while the child still
+            # deletes. Poll (bounded, 60 x 2 s) until the tree is actually
+            # clean - the dir is gone, OR it holds no entry at all and no
+            # live process still references it. Polling on Test-Path alone
+            # always burned the whole 120 s, because the uninstaller cannot
+            # delete the directory that contains its own exe (#2234); the
+            # live-process half keeps a still-deleting uninstaller from
+            # being read as residue (F16 race half). A stuck uninstaller
+            # falls through the bound and the sweep reports the leftovers.
+            for ($i = 0; $i -lt 60; $i++) {
+              $gone = -not (Test-Path -LiteralPath $target)
+              $entries = 0
+              if (-not $gone) {
+                $entries = @(Get-ChildItem -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue).Count
+              }
+              $live = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+                Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($target) }).Count
+              if ($gone -or ($entries -eq 0 -and $live -eq 0)) { break }
+              Start-Sleep -Seconds 2
+            }
           } else {
             Remove-Item -Recurse -Force $target -ErrorAction SilentlyContinue
           }
@@ -1422,14 +1477,6 @@ jobs:
           path: perf-smoke-shell-win.log
           if-no-files-found: warn
           retention-days: 14
-
-      - name: Upload the Windows installer
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ needs.policy.outputs.profile == 'package' && format('package-windows-{0}-x64-{1}', inputs['package-backend'], github.sha) || 'windows-desktop-installer' }}
-          path: application/release/ScienceDiscovery-*-win-x64-setup.exe
-          if-no-files-found: error
-          retention-days: 7
 
       - name: Upload Windows packaging diagnostics
         if: failure() || cancelled()
@@ -1549,7 +1596,7 @@ jobs:
         # so a blank identity/notary secret dies in the first minute, not
         # after the provisioning spend (F2).
         env:
-          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'hyperbot' }}
+          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || (needs.policy.outputs.backend == 'hyperbot' && 'hyperbot' || 'jiuwenswarm') }}
         # build-mac.sh step 6 (perf smoke, two rounds: first + warm session)
         # and step 7 (size + install gates) run inside, gated by
         # SD_PERF_SMOKE=1 above; a hang anywhere fails this step.

@@ -416,3 +416,36 @@ describe("the session actions' group", () => {
     assert.match(css, /\.side-new-split \{[^}]*display:flex;[^}]*flex-direction:column;[^}]*gap:2px;/);
   });
 });
+
+describe("the 项目 heading's add control", () => {
+  it("is the shared 16px / 1.8 stroke plus, not a text glyph", async () => {
+    const view = await mount({ projects: [project("p1", "默认项目")], sessionsByProject: { p1: [] } });
+    const add = view.root.findByProps({ "aria-label": TEXT.sidebar.newProject });
+
+    // The same control the New Task button and a Project row's `+` draw: a
+    // stroked 16px icon. A `+` left in the font is sized by the type and paints
+    // a smaller mark than those two, which is what the report saw (#2213).
+    assert.equal(add.props.className, "side-mini-button is-add");
+    const children = add.props.children as unknown;
+    const glyph = (Array.isArray(children) ? children.find((child) => child?.type === "svg") : children) as
+      | { props: Record<string, unknown>; type: string }
+      | undefined;
+    assert.equal(glyph?.type, "svg");
+    assert.equal(String(glyph?.props.width), "16");
+    assert.equal(String(glyph?.props.height), "16");
+    assert.equal(String(glyph?.props.strokeWidth), "1.8");
+    assert.equal(glyph?.props.viewBox, "0 0 24 24");
+    const paths = glyph?.props.children as { props: { d: string } } | undefined;
+    assert.equal(paths?.props.d, "M12 5v14M5 12h14");
+  });
+
+  it("still opens 新建项目 when pressed", async () => {
+    const view = await mount({ projects: [], sessionsByProject: {} });
+    const add = view.root.findByProps({ "aria-label": TEXT.sidebar.newProject });
+    await act(async () => {
+      add.props.onClick();
+    });
+    const dialogs = view.root.findAll((node) => node.props.role === "dialog");
+    assert.equal(dialogs.length, 1, "the new-project prompt opened");
+  });
+});

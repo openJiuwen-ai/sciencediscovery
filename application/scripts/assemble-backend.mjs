@@ -39,6 +39,7 @@ import {
 import {
   DISTRIBUTION_SNAPSHOT_PROGRAM, parseDistributionSnapshot, venvPreflightProblem,
 } from "./lib/venv-lock-consistency.mjs";
+import { failureDetail } from "./lib/freeze-build-guards.mjs";
 import { makeJwSrcFilter } from "./lib/jw-src-filter.mjs";
 import { matchJwVenvSweep, isDeadVenvScript, JW_VENV_SWEEP_NESTED, codexVendorDirs, leftoverCodexVendorDirs } from "./lib/payload-slim.mjs";
 import { payloadCompileEnv, pycBudgetVerdict, regionsBelowRatio, PYC_MIN_RATIO } from "./lib/pyc-budget.mjs";
@@ -81,7 +82,7 @@ if (platformError) fail(platformError);
 const dialect = assembleDialect(assemblePlatform);
 say(`platform = ${assemblePlatform} (${dialect.family})`);
 
-const agentBackend = process.env.SD_PACKAGE_BACKEND || "hyperbot";
+const agentBackend = process.env.SD_PACKAGE_BACKEND || "jiuwenswarm";
 if (agentBackend !== "jiuwenswarm" && agentBackend !== "hyperbot") {
   fail("SD_PACKAGE_BACKEND must be jiuwenswarm or hyperbot");
 }
@@ -915,8 +916,7 @@ if (includeSwarm) {
         env: freezeEnv, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024,
       });
     } catch (error) {
-      const detail = (error.stdout?.toString?.() ?? "") + (error.stderr?.toString?.() ?? error.message);
-      fail(`frozen sd-jw build FAILED:\n${detail.slice(0, 4000)}`);
+      fail(`frozen sd-jw build FAILED:\n${failureDetail(error)}`);
     }
     const frozenExe = join(frozenOut, "sd-jw", frozenExeFor("sd-jw"));
     if (!existsSync(frozenExe)) {
@@ -1032,8 +1032,7 @@ for (const name of VENV_NAMES) {
       env: freezeEnv, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024,
     });
   } catch (error) {
-    const detail = (error.stdout?.toString?.() ?? "") + (error.stderr?.toString?.() ?? error.message);
-    fail(`frozen sd-services build FAILED:\n${detail.slice(0, 4000)}`);
+    fail(`frozen sd-services build FAILED:\n${failureDetail(error)}`);
   }
   const frozenServicesExe = join(frozenOut, "sd-services", frozenExeFor("sd-services"));
   if (!existsSync(frozenServicesExe)) {

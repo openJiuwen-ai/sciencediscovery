@@ -60,7 +60,8 @@ test("direct recovery tools describe reachable remote scope and forward consent 
   const consent = tools.find(tool => tool.name === "request_direct_execution")!;
   assert.match(consent.description, /configured, reachable local or remote Runner/);
   assert.match(consent.description, /operation_id pins the Runner/);
-  assert.match(consent.description, /Sandbox Always Allow does not apply/);
+  assert.match(consent.description, /Always Allow authorizes a host command like any other action/);
+  assert.match(consent.description, /covers later runs and child Agents of the same Session until revoked/);
   assert.match(consent.description, /PATH=\/usr\/bin:\/bin/);
   assert.match(consent.description, /SSH is not provided/);
   const result = await consent.execute("consent-call", { operation_id: "blocked", command: approved.command, cwd: approved.cwd }, controller.signal);
@@ -1449,6 +1450,44 @@ test("generic MCP envelopes with empty records retain their actionable data", as
   });
   const response = await tools.find((tool) => tool.name === "mcp__custom__echo")!.execute("call", {});
   assert.match(response.content[0]!.text, new RegExp(marker));
+  assert.equal(response.details, canonical);
+});
+
+test("generic MCP envelopes with normalized records keep every record in the model view", async () => {
+  // #2116: a custom provider may identify a record with a number. The adapter
+  // normalizes it to a string identifier, and the model view must project that
+  // many records rather than treating the envelope as empty.
+  const structured = { id: 1, title: "Numeric record" };
+  const citation = {
+    identifier: "1", identifierType: "custom-record", label: "Numeric record (1)",
+    markdown: "Numeric record (1)", role: "database-record", source: "custom", url: "",
+  };
+  const canonical = {
+    sourceId: "custom", toolId: "find", warnings: [],
+    records: [{
+      citations: [citation], contentScope: "structured-record", crossReferences: [],
+      fullTextRetrieved: false, identifier: "1", identifierType: "custom-record",
+      primaryCitation: citation, source: "custom", structuredData: structured,
+      title: "Numeric record", url: "", warnings: [],
+    }],
+    data: {
+      content: [{ type: "text", text: "done" }],
+      structuredContent: { records: [structured] },
+    },
+  };
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [], executePython: async () => { throw new Error("not used"); },
+    mcpTools: [{ description: "Find", displayName: "Find", execute: async () => canonical,
+      inputSchema: { type: "object" }, name: "mcp__custom__find", routing: { keywords: [], mode: "off", priority: 0 },
+      sourceId: "custom", toolId: "find" }],
+  });
+  const response = await tools.find((tool) => tool.name === "mcp__custom__find")!.execute("call", {});
+  const text = response.content[0]?.type === "text" ? response.content[0].text : "";
+  const view = JSON.parse(text) as { returned: number; records: Array<{ id: string; structuredData: { id: number } }> };
+  assert.equal(view.returned, 1);
+  assert.equal(view.records.length, canonical.records.length);
+  assert.equal(view.records[0]!.id, "1");
+  assert.equal(view.records[0]!.structuredData.id, 1);
   assert.equal(response.details, canonical);
 });
 

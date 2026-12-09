@@ -269,12 +269,36 @@ async function runLineChangesFor(
 }
 
 /**
+ * Whether each path a run's executions wrote is still in the Session
+ * workspace, from the file's live provenance record — the same lookup the
+ * comparison uses. A path whose lookup throws is left out (unknown), not
+ * reported as absent.
+ */
+function existingFilesFor(
+  store: SessionStore,
+  sessionId: string,
+  executions: readonly ExecutionRun[],
+): Record<string, boolean> {
+  const paths = new Set(executions.flatMap((run) => [...run.createdFiles, ...run.modifiedFiles]));
+  const existing: Record<string, boolean> = {};
+  for (const path of paths) {
+    try {
+      existing[path] = store.getWorkspaceFileProvenance(sessionId, path) !== undefined;
+    } catch {
+      // An unreadable history is unknown, not a missing file.
+    }
+  }
+  return existing;
+}
+
+/**
  * The records a client reads, each with the counts of the files it wrote.
  * A failed count leaves its record without counts; the list is never held back
  * by one path.
  *
  * Each record also carries the run's net counts, so a consumer that lists one
- * file per run does not sum writes that the comparison shows as one change.
+ * file per run does not sum writes that the comparison shows as one change,
+ * and whether each written path still exists.
  */
 export async function sessionExecutionRuns(
   store: SessionStore,
@@ -289,16 +313,20 @@ export async function sessionExecutionRuns(
     else group.push(run);
   }
   const runLines = new Map<string, Record<string, ExecutionFileLines> | undefined>();
+  const existing = new Map<string, Record<string, boolean>>();
   await Promise.all([...byTurn].map(async ([turnId, group]) => {
     const first = group[0]!;
     runLines.set(turnId, await runLineChangesFor(store, recorder, first.sessionId, group));
+    existing.set(turnId, existingFilesFor(store, first.sessionId, group));
   }));
   return runs.map((run, index) => {
     const lineChanges = lines[index];
     const runLineChanges = runLines.get(run.turnId);
+    const existingFiles = existing.get(run.turnId);
     return {
       ...run,
       ...(lineChanges === undefined ? {} : { lineChanges }),
+      ...(existingFiles === undefined || Object.keys(existingFiles).length === 0 ? {} : { existingFiles }),
       ...(runLineChanges === undefined ? {} : { runLineChanges }),
     };
   });

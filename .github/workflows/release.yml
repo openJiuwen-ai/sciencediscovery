@@ -45,8 +45,8 @@ on:
       backend:
         description: "Real E2E backend"
         type: choice
-        options: [hyperbot, jiuwenswarm, legacy]
-        default: hyperbot
+        options: [jiuwenswarm, legacy, hyperbot]
+        default: jiuwenswarm
       max-parallel:
         description: "Real E2E workers (allowed: 1, 2, 4)"
         type: choice
@@ -123,9 +123,8 @@ jobs:
       profile: release
       skip-coverage: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
       release-version: ${{ needs.version.outputs.version }}
-      backend: ${{ inputs.backend || 'hyperbot' }}
-      # Package backend follows the E2E backend on this branch; legacy still packs JW.
-      package-backend: ${{ (inputs.backend || 'hyperbot') == 'hyperbot' && 'hyperbot' || 'jiuwenswarm' }}
+      backend: ${{ inputs.backend || '' }}
+      package-backend: ${{ github.event_name == 'push' && 'jiuwenswarm' || '' }}
       max-parallel: ${{ fromJSON(inputs.max-parallel || '2') }}
 
   publish:

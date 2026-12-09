@@ -45,6 +45,38 @@ test("the token gate shows the same notice where no custom-model route exists", 
   assert.ok(!markup.includes(TEXT.login.skipToModel));
 });
 
+test("the token gate offers the local access token entry when the shell could not", () => {
+  // The Linux binary serves this UI without an Electron shell, so nothing has
+  // handed the browser a local credential: the documented secrets/auth-token
+  // path has to be reachable from the gate itself.
+  const markup = renderToStaticMarkup(
+    <LoginPage onAuthenticated={() => {}} offerLocalToken onLocalToken={() => {}} />,
+  );
+
+  assert.match(markup, /class="login-huawei-button login-entry-primary"/);
+  assert.ok(markup.includes(TEXT.login.localTokenLink));
+  // The form only opens once that entry is chosen.
+  assert.ok(!markup.includes(TEXT.login.localTokenTitle));
+});
+
+test("the token gate keeps the local token entry off when the shell supplies it", () => {
+  const markup = renderToStaticMarkup(<LoginPage onAuthenticated={() => {}} onLocalToken={() => {}} />);
+
+  assert.ok(!markup.includes(TEXT.login.localTokenLink));
+});
+
+test("a refused token is reported on the page it lands back on", () => {
+  // acceptToken unmounts the gate while the API checks the token; a 401
+  // remounts it with tokenRejected. The reader has to see the refusal without
+  // re-opening the form themselves.
+  const markup = renderToStaticMarkup(
+    <LoginPage onAuthenticated={() => {}} offerLocalToken onLocalToken={() => {}} tokenRejected />,
+  );
+
+  assert.ok(markup.includes(TEXT.login.localTokenTitle));
+  assert.ok(markup.includes(TEXT.login.localTokenRejected));
+});
+
 test("the account panel shows the notice where its sign-in button would be", () => {
   // The account service is absent in this build, so neither callback can run;
   // they are passed only because the panel now requires them.

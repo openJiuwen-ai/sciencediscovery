@@ -635,6 +635,30 @@ button.memory-dependency:hover {
   .artifact-backdrop.is-split { right: 0; }
   .artifact-dialog.is-split { width: min(960px, calc(100vw - 60px)); }
 }
+
+/* The reading mode: the dialog gives up its frame and the scrim gives up its
+   dimming, so the document is read at the window's size. The measure and the
+   PDF/table rules are shared with the panel's and live in `design.css`, keyed
+   off the same `is-fullscreen`. */
+.artifact-backdrop.is-fullscreen {
+  right: 0;
+  background: var(--surface);
+  backdrop-filter: none;
+}
+
+.artifact-dialog.is-fullscreen {
+  width: 100vw;
+  max-width: none;
+  height: 100vh;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.artifact-dialog.is-fullscreen .artifact-dialog-body {
+  padding-bottom: 0;
+}
 .artifact-dialog-head {
   position: relative;
   display: flex;
@@ -711,6 +735,17 @@ button.memory-dependency:hover {
 }
 .artifact-dialog-download:hover:not(:disabled) { background: var(--surface-soft); }
 .artifact-dialog-download:disabled { color: var(--muted-light); cursor: not-allowed; }
+/* The full-screen control sits with the download and the size group. */
+.artifact-dialog-icon {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+}
+.artifact-dialog-icon:hover { background: var(--surface-soft); color: var(--text-strong); }
 .artifact-dialog-tabs {
   flex: 0 0 auto;
   padding: 0 28px;

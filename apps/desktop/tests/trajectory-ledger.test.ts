@@ -67,9 +67,8 @@ describe("trajectory ledger", () => {
     ]);
     assert.equal(ledger.turns[0]!.rows[0]!.messageCount, 5);
     assert.equal(ledger.turns[0]!.rows[0]!.toolCount, 2);
-    assert.deepEqual(ledger.headerRows.map((row) => row.kind), ["system", "context"]);
+    assert.deepEqual(ledger.headerRows.map((row) => row.kind), ["system"]);
     assert.equal(ledger.headerRows[0]!.text, "rules for the turn");
-    assert.equal(ledger.headerRows[1]!.toolCount, 2);
     assert.equal(ledger.entryCount, 4, "sub-agent, delta and state entries stay out");
   });
 
@@ -107,10 +106,9 @@ describe("trajectory ledger", () => {
       ],
     });
 
-    assert.deepEqual(ledger.headerRows.map((row) => row.kind), ["system", "context"]);
+    assert.deepEqual(ledger.headerRows.map((row) => row.kind), ["system"]);
     assert.equal(ledger.headerRows[0]!.entryId, "e1");
     assert.equal(ledger.headerRows[0]!.requestId, "context:one");
-    assert.equal(ledger.headerRows[1]!.toolCount, 3);
     assert.deepEqual(ledger.turns.map((turn) => turn.turn), [2], "the first request's turn has no loaded rows");
   });
 
@@ -307,5 +305,35 @@ describe("trajectory request windows", () => {
     }
     assert.deepEqual([...loaded].sort(), [...many].sort(), "every request is reachable");
     assert.equal(new Set(pages.flat()).size, pages.flat().length, "no page repeats a request");
+  });
+});
+describe("trajectory updates", () => {
+  it("marks a request whose system prompt or tool definitions changed", () => {
+    const ledger = buildLedger(index([
+      entry("e1", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 1, timestamp: at(1) }),
+    ]), {
+      requests: [request("context:one", 1, { systemChanged: true, toolsChanged: true, rows: [] })],
+    });
+    const rows = ledger.turns[0]!.rows;
+    const update = rows.find((row) => row.kind === "update");
+    assert.equal(update?.systemChanged, true);
+    assert.equal(update?.toolsChanged, true);
+    assert.ok(rows.indexOf(update!) < rows.indexOf(rows.find((row) => row.kind === "request")!));
+  });
+});
+
+describe("trajectory request replies", () => {
+  it("gives each request in one turn its own reply usage and end time", () => {
+    const ledger = buildLedger(index([
+      entry("e1", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 1, timestamp: at(1), usage: { input: 100, output: 10 } }),
+      entry("e2", { kind: "output", eventType: "model.completed", contextId: "context:two", turn: 1, timestamp: at(5), usage: { input: 900, output: 90 } }),
+    ]), { requests: [request("context:one", 1), request("context:two", 1)] });
+    const rows = ledger.turns[0]!.rows.filter((row) => row.kind === "request");
+    const one = rows.find((row) => row.requestId === "context:one");
+    const two = rows.find((row) => row.requestId === "context:two");
+    assert.deepEqual(one?.usage, { input: 100, output: 10 });
+    assert.equal(one?.endTime, at(1));
+    assert.deepEqual(two?.usage, { input: 900, output: 90 });
+    assert.equal(two?.endTime, at(5), "the second request keeps its own reply, not the turn's first");
   });
 });

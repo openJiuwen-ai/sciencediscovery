@@ -33,3 +33,5 @@ allowBuilds:
   cpu-features: false
   esbuild: true
   ssh2: false
+  # Feedback Worker system tests need Miniflare's pinned workerd binary.
+  'workerd@1.20260730.1': true

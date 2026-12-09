@@ -44,6 +44,32 @@ export function sdPerfApi(segment: SdPerfApiSegment, phase: "enter" | "done", el
   apiLog.info("sd-perf", { component: segment, phase, elapsed: `${elapsedMs}ms` });
 }
 
+/** One-shot marker names (frozen contract, same rule as the segments).
+ *
+ * A marker is NOT a pair half: it records a single instant the timeline has
+ * to anchor against an event some OTHER component already emits. The
+ * first-chat window is the only user of this shape today: its end is the
+ * run's terminal transition, which belongs to the run lifecycle (the run
+ * row is written once, in runs/index.ts) and has no "enter" of its own —
+ * the window's start is run-enqueue's enter. Emitting a second enter here
+ * would invent a segment with no boundary of its own, so the marker names
+ * only the closing instant and the parser pairs it with that start.
+ */
+export type SdPerfApiMarker = "first-chat-run-end";
+
+/** Records one instant for the timeline to pair against another event.
+ *
+ * `elapsedMs` is the run row's own duration (startedAt -> terminal), carried
+ * for line-level readability only. The judged first-chat window is the
+ * WALL-CLOCK gap from run-enqueue's enter, which additionally covers the
+ * enqueue work and the scheduler hand-off the run row never spans — the
+ * parser reads the line timestamp, never this field (see sd-perf.ts's api
+ * pairs note in parse-perf-timeline.mjs).
+ */
+export function sdPerfApiMark(marker: SdPerfApiMarker, elapsedMs: number): void {
+  apiLog.info("sd-perf", { component: marker, phase: "mark", elapsed: `${elapsedMs}ms` });
+}
+
 /** Times one await. Zero-behavior-change wrapper: exceptions propagate untouched. */
 export async function sdPerfApiSegment<T>(
   segment: SdPerfApiSegment,

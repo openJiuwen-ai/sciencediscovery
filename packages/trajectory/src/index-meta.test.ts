@@ -4,7 +4,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 
-import { previewOf, previewText, subagentUsageOf, usageOf } from "./index-meta.js";
+import { previewOf, previewText, resultPreviewOf, subagentUsageOf, usageOf } from "./index-meta.js";
 
 test("usage is read from the recorder's field names and only when reported", () => {
   assert.deepEqual(usageOf({ usage: { inputTokens: 120, outputTokens: 30, reasoningTokens: null, cacheReadTokens: 80 } }),
@@ -39,4 +39,22 @@ test("a tool call previews its name and a short summary of its arguments", () =>
 test("thinking previews its joined packets", () => {
   assert.equal(previewOf("thinking", "assistant.thinking.delta", { packets: [{ event: { delta: "con" } }, { event: { delta: "sider" } }] }), "consider");
   assert.equal(previewOf("thinking", "assistant.thinking.delta", { delta: "direct" }), "direct");
+});
+
+test("an assistant message carried in anthropic blocks previews its text, then its thinking, then its tools", () => {
+  const block = (parts: unknown[]) => ({ assistantMessage: { content: "", anthropic_content: parts } });
+  assert.equal(previewOf("output", "model.completed", block([
+    { type: "thinking", thinking: "plan" }, { type: "text", text: "Hello, World!" }, { type: "tool_use", name: "run_shell" },
+  ])), "Hello, World!");
+  assert.equal(previewOf("output", "model.completed", block([{ type: "thinking", thinking: "Simple task: create a file." }])),
+    "Simple task: create a file.");
+  assert.equal(previewOf("output", "model.completed", block([{ type: "tool_use", name: "run_shell" }, { type: "tool_use", name: "write" }])),
+    "run_shell, write");
+});
+
+test("a completed tool previews its output, not only its name", () => {
+  assert.equal(resultPreviewOf("tool.completed", { trace: { id: "c1", name: "run_shell", details: { stdout: "Hello\n---\n" } } }), "Hello");
+  assert.equal(resultPreviewOf("tool_execution_end", { content: "done" }), "done");
+  assert.equal(resultPreviewOf("tool.completed", { call: { id: "c1" }, result: { content: "a.txt" } }), "a.txt");
+  assert.equal(resultPreviewOf("tool.started", { trace: { name: "run_shell" } }), undefined, "a call that has not finished has no result");
 });

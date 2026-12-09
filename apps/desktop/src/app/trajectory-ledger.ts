@@ -52,6 +52,10 @@ export interface LedgerEntry {
   eventType?: string;
   status?: string;
   preview?: string;
+  /** Tool events: the id the call and its result share. */
+  callId?: string;
+  /** Tool completions and recorded call results: the output text. */
+  resultPreview?: string;
   usage?: LedgerUsage;
 }
 
@@ -80,6 +84,8 @@ export interface LedgerInputRequest {
   /** A recorded predecessor exists but its input could not be read. */
   unknownPrevious?: true;
   retry?: true;
+  systemChanged?: boolean;
+  toolsChanged?: boolean;
   systemPrompt?: string;
   toolCount?: number;
   messageCount?: number;
@@ -102,6 +108,7 @@ export type LedgerRowKind =
   | "compacted"
   | "trimmed"
   | "uncompared"
+  | "update"
   | "subagent-group";
 
 export interface LedgerRow {
@@ -138,6 +145,15 @@ export interface LedgerRow {
   toolCount?: number;
   /** First line of the record's content, when it has one. */
   preview?: string;
+  /** Tool rows: the completion's output, when one was recorded. */
+  resultPreview?: string;
+  /** Tool rows: the result entry, for the inspector's result tab. */
+  resultEntryId?: string;
+  /** The first row of a request carries its boundary dot. */
+  requestStart?: boolean;
+  /** Update rows: which part changed. */
+  systemChanged?: boolean;
+  toolsChanged?: boolean;
   /** Token usage the model request reported. */
   usage?: LedgerUsage;
   /** Request rows: user and context rows this request added. */
@@ -188,6 +204,8 @@ const REQUEST_ID_PREFIX = "context:";
 export function isLedgerEntry(entry: LedgerEntry): boolean {
   if (entry.id.startsWith("before:") || entry.kind === "state" || entry.kind === "lifecycle" || entry.kind === "thinking") return false;
   if (entry.kind === "input") return false;
+  // Output chunks are part of the result, not a row of their own.
+  if (entry.eventType === "tool.output") return false;
   if (entry.kind === "output") return entry.eventType === "model.completed";
   return entry.kind === "tool" || entry.kind === "mcp";
 }
@@ -323,6 +341,18 @@ export function buildLedger(
       for (const [index, row] of (request.rows ?? []).entries()) {
         if (row.kind === "compacted" || row.kind === "trimmed") rows.push(markerRow(request.id, turnOfRequest, time, row, index));
       }
+      if (request.systemChanged === true || request.toolsChanged === true) {
+        rows.push({
+          key: `update:${request.id}`,
+          kind: "update",
+          text: "",
+          requestId: request.id,
+          turn: turnOfRequest,
+          time,
+          ...(request.systemChanged === true ? { systemChanged: true } : {}),
+          ...(request.toolsChanged === true ? { toolsChanged: true } : {}),
+        });
+      }
       if (request.unknownPrevious === true) {
         rows.push({
           key: `uncompared:${request.id}`,
@@ -333,6 +363,8 @@ export function buildLedger(
           time,
         });
       }
+      const reply = value.entries.find((entry) => entry.contextId === request.id
+        && entry.kind === "output" && entry.eventType === "model.completed");
       rows.push({
         key: `request:${request.id}`,
         kind: "request",
@@ -341,6 +373,8 @@ export function buildLedger(
         ...(entryRepresentative.get(request.id) === undefined ? {} : { entryId: entryRepresentative.get(request.id) }),
         turn: turnOfRequest,
         time,
+        ...(reply?.usage === undefined ? {} : { usage: reply.usage }),
+        ...(reply?.timestamp === null || reply?.timestamp === undefined ? {} : { endTime: reply.timestamp }),
         ...(request.messageCount === undefined ? {} : { messageCount: request.messageCount }),
         ...(request.toolCount === undefined ? {} : { toolCount: request.toolCount }),
         ...(request.rows === undefined ? {} : {
@@ -364,14 +398,16 @@ export function buildLedger(
           ...(row.position === undefined ? {} : { position: row.position }),
         });
       }
+      const calls = new Map<string, LedgerRow>();
       for (const entry of value.entries.filter((candidate) => candidate.contextId === request.id)) {
         const kind = entryRowKind(entry);
         if (kind === undefined) continue;
-        rows.push({
+        const row: LedgerRow = {
           key: `entry:${entry.id}`,
           kind,
           text: entry.label,
           ...(entry.preview === undefined ? {} : { preview: entry.preview }),
+          ...(entry.resultPreview === undefined ? {} : { resultPreview: entry.resultPreview }),
           ...(entry.usage === undefined ? {} : { usage: entry.usage }),
           entryId: entry.id,
           requestId: request.id,
@@ -381,18 +417,31 @@ export function buildLedger(
           time: entry.timestamp,
           ...(entry.endTime === undefined ? {} : { endTime: entry.endTime }),
           ...(entry.status === undefined ? {} : { status: entry.status }),
-
-        });
+        };
+        // A completion carries the output for the call with the same id; the
+        // call row keeps the result record so its inspector can open it.
+        if (kind === "tool-result" && entry.callId !== undefined) {
+          const call = calls.get(entry.callId);
+          if (call !== undefined) {
+            call.resultPreview = entry.resultPreview ?? entry.preview;
+            call.resultEntryId = entry.id;
+            call.endTime = entry.endTime ?? entry.timestamp ?? call.endTime;
+          }
+        }
+        if (kind === "tool" && entry.callId !== undefined) calls.set(entry.callId, row);
+        rows.push(row);
       }
     }
+    const orphanCalls = new Map<string, LedgerRow>();
     for (const entry of value.orphans) {
       const kind = entryRowKind(entry);
       if (kind === undefined) continue;
-      rows.push({
+      const row: LedgerRow = {
         key: `entry:${entry.id}`,
         kind,
         text: entry.label,
         ...(entry.preview === undefined ? {} : { preview: entry.preview }),
+        ...(entry.resultPreview === undefined ? {} : { resultPreview: entry.resultPreview }),
         ...(entry.usage === undefined ? {} : { usage: entry.usage }),
         entryId: entry.id,
         ...(entry.runId === undefined ? {} : { runId: entry.runId }),
@@ -401,8 +450,17 @@ export function buildLedger(
         time: entry.timestamp,
         ...(entry.endTime === undefined ? {} : { endTime: entry.endTime }),
         ...(entry.status === undefined ? {} : { status: entry.status }),
-
-      });
+      };
+      if (kind === "tool-result" && entry.callId !== undefined) {
+        const call = orphanCalls.get(entry.callId);
+        if (call !== undefined) {
+          call.resultPreview = entry.resultPreview ?? entry.preview;
+          call.resultEntryId = entry.id;
+          call.endTime = entry.endTime ?? entry.timestamp ?? call.endTime;
+        }
+      }
+      if (kind === "tool" && entry.callId !== undefined) orphanCalls.set(entry.callId, row);
+      rows.push(row);
     }
     if (rows.length === 0) continue;
     const times = rows.flatMap((row) => [timestampNumber(row.time), timestampNumber(row.endTime) ?? timestampNumber(row.time)])
@@ -520,15 +578,6 @@ export function buildLedger(
       entryId: entryRepresentative.get(first.id),
       turn: first.turn ?? requestTurn.get(first.id) ?? null,
       time,
-    });
-    headerRows.push({
-      key: `context:${first.id}`,
-      kind: "context",
-      text: "",
-      requestId: first.id,
-      turn: first.turn ?? requestTurn.get(first.id) ?? null,
-      time,
-      ...(first.toolCount === undefined ? {} : { toolCount: first.toolCount }),
     });
   }
 

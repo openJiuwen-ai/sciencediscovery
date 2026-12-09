@@ -139,9 +139,9 @@ describe("the settings rows that keep their explanation painted", () => {
     // The whole allowance, per file: four status rows plus the restart clause in
     // the sandbox block, the prerequisite, and the five inherited rows.
     assert.equal(byFile("SandboxDirectSettings.tsx").length, 5, "the sandbox block's visible rows changed");
-    assert.equal(byFile("WebSearchSettings.tsx").length, 1, "the web-search block's visible rows changed");
+    assert.equal(byFile("WebSearchSettings.tsx").length, 2, "the web-search block's visible rows changed");
     assert.equal(byFile("IdeaTreeOverrideDialog.tsx").length, 5, "the override card's visible rows changed");
-    assert.equal(visible.length, 11, `the always-visible allowance changed: ${visible.map((row) => row.tag).join(" ; ")}`);
+    assert.equal(visible.length, 12, `the always-visible allowance changed: ${visible.map((row) => row.tag).join(" ; ")}`);
   });
 
   it("leaves every other hinted row behind the mark", () => {
@@ -151,11 +151,15 @@ describe("the settings rows that keep their explanation painted", () => {
     // ModelSettings, which is a dialog's one-line purpose, not a row control's
     // explanation — it is not a Row and stays where it is.) 设置 › 关于 adds
     // two hidden `<Row>` tags: the shared value-row helper used by version,
-    // build time and platform, plus the commit row with its link. 设置 › Hyperbot
-    // 连接 adds seven field explanations, each behind the mark because the field
-    // label is the row's content. The 11 above stay painted; the rest must not.
-    assert.equal(rows.length, 46, "a Row gained or lost a hint");
+    // build time and platform, plus the commit row with its link. The native Web
+    // matrix adds two hidden hints: the DeepSeek opt-in and its paid row's
+    // inactive state. Its reader row keeps its line painted when the stored
+    // choice cannot run (a prerequisite) and when DeepSeek fetch costs money
+    // (the answer to "why is this different"), so it counts as a visible row.
+    // Hyperbot connection adds seven field explanations behind the mark.
+    // The 12 above stay painted; the rest must not.
+    assert.equal(rows.length, 49, "a Row gained or lost a hint");
     const hidden = rows.filter((row) => !VISIBLE(row.tag));
-    assert.equal(hidden.length, 35, "a hint escaped the mark without joining the allowance");
+    assert.equal(hidden.length, 37, "a hint escaped the mark without joining the allowance");
   });
 });

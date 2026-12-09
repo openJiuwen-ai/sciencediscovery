@@ -318,7 +318,6 @@ test("matching explanations follow exact-resource and resource-segment matchers"
     ["connector", "pubmed:search:BRCA1", /first 2 colon-separated resource parts equal pubmed:search\./],
     ["artifact_download", "arxiv:download:paper.pdf", /first 2 colon-separated resource parts equal arxiv:download\./],
     ["host", "ssh:compute-1", /exact resource ssh:compute-1 in this Session/],
-    ["direct_code", "direct:run-bound-scope", /exact resource direct:run-bound-scope in this Session/],
     ["connector", "arxiv", /exact resource arxiv in this Session/],
   ];
   for (const [action, resource, help] of cases) {
@@ -329,6 +328,39 @@ test("matching explanations follow exact-resource and resource-segment matchers"
     assert.match(html, help);
     assert.match(html, /pending and future requests for the same action/);
   }
+});
+
+test("a direct-host consent names the command class and host; a specialist consent keeps exact-resource", () => {
+  const directHost: PermissionRequest = {
+    ...networkRequest(),
+    action: "direct_code",
+    description: {
+      account: "user:1000:1000", command: "gh issue edit 2136", cwd: "", kind: "direct-host",
+      runnerId: "local", target: "machine:instance", workspaceRoot: "/workspace",
+    },
+    id: "request-direct",
+    resource: "direct:run-bound-scope",
+  };
+  const directHtml = renderToStaticMarkup(createElement(PermissionCards, {
+    expandedCards: {}, onDecision: async () => undefined, onToggleCard: noopToggle, requests: [directHost],
+  }));
+  assert.match(directHtml, /same program and the same declared subcommand/);
+  assert.match(directHtml, /same Runner, target, account, workspace and cwd/);
+  assert.doesNotMatch(directHtml, /exact resource direct:run-bound-scope/);
+
+  // The same action from the specialist path keys on the specialist and its
+  // workspace root, so its help stays exact-resource.
+  const specialist: PermissionRequest = {
+    ...directHost,
+    description: { kind: "specialist-runtime", runtime: "codex", workspaceRoot: "/srv/codex-1" },
+    id: "request-specialist",
+    resource: "specialist-runtime:sub-1:/srv/codex-1",
+  };
+  const specialistHtml = renderToStaticMarkup(createElement(PermissionCards, {
+    expandedCards: {}, onDecision: async () => undefined, onToggleCard: noopToggle, requests: [specialist],
+  }));
+  assert.match(specialistHtml, /exact resource specialist-runtime:sub-1:\/srv\/codex-1 in this Session/);
+  assert.doesNotMatch(specialistHtml, /same declared subcommand/);
 });
 
 test("approval explanations are localized and network consent keeps its run scope", () => {

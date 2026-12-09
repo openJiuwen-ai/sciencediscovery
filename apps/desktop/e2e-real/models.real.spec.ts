@@ -86,7 +86,7 @@ test("a model profile is tested against the real endpoint", { tag: [...REAL_TAGS
       expect(response.ok(), `Desktop model probe API returned HTTP ${response.status()}`).toBe(true);
       const result: ModelConnectivityTestResult = await response.json();
       if (result.ok === true) {
-        await expect(row.locator(".model-row-probe")).toContainText("✓ 基础检查通过");
+        await expect(row.locator(".model-row-probe")).toContainText("✓ 连接成功");
         return;
       }
 
