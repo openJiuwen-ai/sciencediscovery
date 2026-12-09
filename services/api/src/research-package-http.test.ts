@@ -4,6 +4,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { EventEmitter, once } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -1810,7 +1811,7 @@ test("a tampered archive is refused, leaves the project untouched, and a correct
 
   const good = evidencePackage();
   const tampered = Buffer.from(good);
-  tampered[tampered.length - 20] ^= 0xff;
+  tampered[tampered.length - 20] = (tampered[tampered.length - 20] ?? 0) ^ 0xff;
   const refused = await rawRequest(path, { method: "POST", body: tampered });
   assert.ok(refused.status >= 400 && refused.status < 500, `a tampered archive is refused, got ${refused.status}`);
   assert.equal((await (await rawRequest(`/api/projects/${target.id}/sessions`)).json() as unknown[]).length, sessionsBefore,
@@ -1852,4 +1853,83 @@ test("a selection that references one payload twice imports it once and invents 
   const detail = await (await request(`/api/sessions/${target.firstSession.id}`)).json() as { messages: unknown[]; trajectory?: unknown };
   assert.equal(detail.messages.length, 1, "the message came across");
   assert.equal(detail.trajectory, undefined, "no trajectory was invented");
+});
+
+test("a declared omission imports as documented, while an undeclared corrupt object is refused and imports after a fix (P05)", async (context) => {
+  // P05: the two halves of the object contract on the import side.
+  //  - A package that says an object is not carried (the shape an export produces
+  //    when it reports a missing CAS object) imports, and the receipt repeats the
+  //    declaration instead of inventing the file.
+  //  - A row that still names the absent object is refused by name: the declaration
+  //    does not launder a missing payload.
+  //  - A package that carries bytes which do not hash to their address is refused
+  //    without touching the destination, and the corrected package then imports.
+  // Each step imports into its own target: a successful import locks the receiving
+  // session as an evidence snapshot, so reusing it would answer SESSION_EVIDENCE_LOCKED.
+  const { rawRequest, request, project } = await fixture(context);
+  const fresh = async () => {
+    const target = await project();
+    return { id: target.id, sessionId: target.firstSession.id,
+      path: `/api/projects/${target.id}/research-package/import?sessionId=${target.firstSession.id}` };
+  };
+  const payload = Buffer.from("value\n1\n");
+  const digest = sha256(payload);
+  const declared = "workspace object not carried by this package: a.csv";
+  const session = (workspace: unknown[], suffix: string) => ({
+    sessions: [{
+      messages: [{ content: "你好", id: "m1", role: "user" }],
+      session: { id: `source-p05-${suffix}`, title: "对象缺失" },
+      ...(workspace.length ? { workspace } : {}),
+    }],
+  });
+  const build = (records: unknown, objects: Array<{ bytes: Buffer; path: string }>, omissions: string[]) => createResearchPackage({
+    source: { projectId: "source-project", title: "P05" }, records, objects, omissions,
+  }).bytes;
+  const row = [{ objectPath: digest, path: "a.csv", size: payload.length }];
+
+  // 1) The documented degraded state: the row is gone from the records and the
+  // package declares why, so the import completes and the receipt says so.
+  const first = await fresh();
+  const degraded = await rawRequest(first.path, { method: "POST", body: Buffer.from(build(session([], "omitted"), [], [declared])) });
+  const degradedText = await degraded.clone().text();
+  assert.equal(degraded.status, 201, `a declared omission still imports: ${degradedText}`);
+  const receipt = JSON.parse(degradedText) as { importedSessionIds: string[]; omissions: string[] };
+  assert.ok(receipt.omissions.includes(declared), `the receipt repeats the declaration: ${JSON.stringify(receipt.omissions)}`);
+  const detail = await (await request(`/api/sessions/${receipt.importedSessionIds[0]}`)).json() as { messages: unknown[] };
+  assert.equal(detail.messages.length, 1, "the rest of the session came across");
+
+  // 2) A row that still names the object is refused by name, even with the
+  // declaration present.
+  const second = await fresh();
+  const before = (await (await rawRequest(`/api/projects/${second.id}/sessions`)).json() as unknown[]).length;
+  const named = await rawRequest(second.path, { method: "POST", body: Buffer.from(build(session(row, "named"), [], [declared])) });
+  const namedText = await named.clone().text();
+  assert.equal(named.status, 400, `a row naming an absent object is refused: ${namedText}`);
+  assert.match(namedText, /Missing workspace object: a\.csv/u);
+  assert.equal((await (await rawRequest(`/api/projects/${second.id}/sessions`)).json() as unknown[]).length, before,
+    "and the refusal creates no Session in the destination");
+
+  // 3) Undeclared corruption: the object is carried but does not hash to its address.
+  const third = await fresh();
+  // The exporter refuses to name an object with the wrong address, so the corrupt
+  // package is made by flipping a byte inside the object it already carries: the
+  // tar entry keeps its name and the archive stays valid, only the payload changes.
+  const good = build(session(row, "corrupt"), [{ bytes: payload, path: `objects/${digest}` }], []);
+  const unpacked = gunzipSync(Buffer.from(good));
+  const at = unpacked.indexOf(payload);
+  assert.ok(at > 0, "the object payload is in the archive");
+  unpacked[at] = (unpacked[at] ?? 0) ^ 0x01;
+  const corrupt = gzipSync(unpacked);
+  const refused = await rawRequest(third.path, { method: "POST", body: Buffer.from(corrupt) });
+  const refusedText = await refused.clone().text();
+  assert.equal(refused.status, 400, `a corrupt object is refused: ${refusedText}`);
+  assert.equal((JSON.parse(refusedText) as { code: string }).code, "RESEARCH_PACKAGE_INVALID");
+  assert.deepEqual(await (await rawRequest(`/api/projects/${third.id}/artifacts`)).json(), [],
+    "the refusal leaves no Artifact behind");
+
+  // 4) The corrected package imports into the same destination, so the refusal was
+  // about the bytes and not the target.
+  const fixed = await rawRequest(third.path, { method: "POST", body: Buffer.from(build(session(row, "fixed"),
+    [{ bytes: payload, path: `objects/${digest}` }], [])) });
+  assert.equal(fixed.status, 201, await fixed.clone().text());
 });
