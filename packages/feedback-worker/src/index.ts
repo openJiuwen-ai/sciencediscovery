@@ -18,6 +18,7 @@ import {
   FEEDBACK_MAIN_ISSUE_PATTERN,
   FEEDBACK_MAX_BYTES,
   FEEDBACK_PUBLIC_NOTE_MAX_BYTES,
+  FEEDBACK_PUBLIC_NOTES_MAX_BYTES,
   FEEDBACK_PUBLIC_NOTE_MARKER,
   FEEDBACK_STATUS_MAX_RESULT,
   FEEDBACK_STATUS_PATH,
@@ -400,8 +401,21 @@ async function handleStatusRequest(
         repo: config.repoName,
         number: mapping.issueNumber,
       });
-      const notes = publicNotesFromComments(comments, config.publicNoteAuthors);
-      if (notes.length > 0) body.notes = notes;
+      const allNotes = publicNotesFromComments(comments, config.publicNoteAuthors);
+      const notes: FeedbackPublicNote[] = [];
+      let bytes = 0;
+      let truncated = false;
+      for (const note of allNotes) {
+        const size = new TextEncoder().encode(note.body).length;
+        if (bytes + size > FEEDBACK_PUBLIC_NOTES_MAX_BYTES) {
+          truncated = true;
+          break;
+        }
+        notes.push(note);
+        bytes += size;
+      }
+      body.notes = notes;
+      if (truncated) body.notesTruncated = true;
     } catch (error) {
       console.error(
         "feedback: comment read failed —",
