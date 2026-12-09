@@ -621,8 +621,18 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
     // A pick and a tick can land in one commit; the ref then still names the
     // previous row, and replacing that row would undo the click.
     if (current === undefined || selected?.key !== current.key) return;
-    const fresh = [...ledger.headerRows, ...ledger.turns.flatMap((turn) => turn.rows)]
-      .find((row) => row.key === current.key);
+    const fresh = [
+      ...ledger.headerRows,
+      ...ledger.turns.flatMap((turn) => turn.rows),
+      // A request dot selects a metadata row from `ledger.requests`, which is
+      // outside the turn rows; sub-agent request dots use the sub ledgers.
+      ...ledger.requests,
+      ...[...subLedgers.values()].flatMap((state) => state.ledger === undefined ? [] : [
+        ...state.ledger.headerRows,
+        ...state.ledger.turns.flatMap((turn) => turn.rows),
+        ...state.ledger.requests,
+      ]),
+    ].find((row) => row.key === current.key);
     if (fresh === undefined) return;
     const changed = fresh.endTime !== current.endTime || fresh.status !== current.status
       || fresh.time !== current.time || fresh.preview !== current.preview || fresh.text !== current.text
@@ -638,7 +648,7 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
         if (value !== undefined && !controller.signal.aborted && selectedRef.current?.entryId === entryId) setDetail(value);
       })
       .catch(() => undefined);
-  }, [client, ledger, liveTick, sessionId]);
+  }, [client, ledger, liveTick, sessionId, subLedgers]);
 
   useEffect(() => { selectedRef.current = selected; }, [selected]);
   // A live read lands its records at the end; only a reader already there is
