@@ -297,9 +297,10 @@ export function followUpCommentBody(
   receipt: string,
   submission: FeedbackFollowUpSubmission,
   attachments: FeedbackAttachments = { urls: [], failed: 0 },
+  installIdHash?: string,
 ): string {
   const meta = submission.meta ?? {};
-  const installId = field(meta.installId).slice(0, 8);
+  const installId = installIdHash ?? field(meta.installId).slice(0, 8);
   const images = (submission.images ?? []).map((image, index) => {
     const url = attachments.urls[index];
     return url

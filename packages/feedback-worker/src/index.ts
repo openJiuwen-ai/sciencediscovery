@@ -598,7 +598,10 @@ export async function deliverFollowUp(
       owner: config.repoOwner,
       repo: config.repoName,
       number: issueNumber,
-      body: followUpCommentBody(submission.receipt, submission, { urls, failed }),
+      body: followUpCommentBody(
+        submission.receipt, submission, { urls, failed },
+        (await sha256Hex(installId)).slice(0, 8),
+      ),
     });
     return {
       status: 201,
