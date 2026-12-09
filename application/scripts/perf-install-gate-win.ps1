@@ -80,6 +80,30 @@ $timedOut = $false
 function PayloadStamp([string]$dir) {
   # (fileCount, totalBytes) - only walk the tree once installer processes
   # have exited so the measurement does not compete with extraction.
+  # Enumerate native metadata directly to keep PowerShell pipeline overhead
+  # out of the measured install time. Use the provider's existing behavior
+  # if the tree contains reparse points or the native walk cannot finish.
+  try {
+    $pending = [System.Collections.Generic.Stack[System.IO.DirectoryInfo]]::new()
+    $pending.Push([System.IO.DirectoryInfo]::new($dir))
+    $count = 0
+    [long]$bytes = 0
+    :nativeScan while ($pending.Count -gt 0) {
+      foreach ($entry in $pending.Pop().EnumerateFileSystemInfos()) {
+        if ($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { break nativeScan }
+        if ($entry -is [System.IO.DirectoryInfo]) {
+          $pending.Push($entry)
+        } else {
+          $count++
+          $bytes += $entry.Length
+        }
+      }
+      if ($pending.Count -eq 0) {
+        if ($count -gt 0) { return "${count}:$bytes" }
+        return $null
+      }
+    }
+  } catch { }
   try {
     $files = Get-ChildItem -LiteralPath $dir -Recurse -File -Force -ErrorAction SilentlyContinue
     if (-not $files) { return $null }
