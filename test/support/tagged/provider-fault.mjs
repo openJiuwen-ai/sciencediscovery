@@ -95,7 +95,7 @@ const SERVER_STATUS = [
  * it returns and the wording of a routing failure. These name a provider
  * fault on their own, without a status beside them.
  */
-const ROUTING_FAILURE = /\bno available channel\b|\bmodel_not_found\b|\bnew_api_error\b/i;
+const ROUTING_FAILURE = /\bno available channel\b|\bmodel_not_found\b|\binvalid_model_error\b|\bnew_api_error\b/i;
 
 /**
  * A provider context strong enough to place a server status at the gateway.
@@ -107,6 +107,11 @@ const ROUTING_FAILURE = /\bno available channel\b|\bmodel_not_found\b|\bnew_api_
  * model call, the API it answers on.
  */
 const GATEWAY_CONTEXT = /\b181001\b|\bmodel call failed\b|\bopenai api\b|\bchat\/completions\b/i;
+
+// The local API also says "Model not found" when a saved model is missing.
+const ROUTING_RESPONSE = /\bmodel (?:request failed with status\s+422|http\s+422)\b/i;
+const isRoutingFailure = text => ROUTING_FAILURE.test(text)
+  || (/\bmodel not found\b/i.test(text) && (GATEWAY_CONTEXT.test(text) || ROUTING_RESPONSE.test(text)));
 
 /**
  * Idea Tree's own reporter for the status the model endpoint answered.
@@ -256,7 +261,7 @@ export function detectProviderFault(text) {
   // A delivery miss is the product's own verdict, even when the provider's
   // words were recorded beside it: the product ran and did not deliver.
   if (DELIVERY_MISS.test(text)) return null;
-  const routing = ROUTING_FAILURE.test(text);
+  const routing = isRoutingFailure(text);
   const status = serverStatus(text);
   const gatewayStatus = status !== null && namesProvider(text);
   // The gateway naming its own server status outranks the assertion wrapper
@@ -318,7 +323,7 @@ function vetoesCase(text) {
   if (!TIMED_OUT.test(text)) return false;
   const status = serverStatus(text);
   const gatewayStatus = status !== null && namesProvider(text);
-  return !ROUTING_FAILURE.test(text) && !gatewayStatus;
+  return !isRoutingFailure(text) && !gatewayStatus;
 }
 
 /**

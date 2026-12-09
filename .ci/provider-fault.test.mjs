@@ -94,6 +94,15 @@ test('a gateway 500 with the gateway own codes is a provider fault, not a produc
   assert.equal(detectProviderFault('No available channel for model deepseek-v4-flash').code, 'provider-unavailable');
 });
 
+test('a missing model route requires gateway evidence', () => {
+  const unavailable = { code: 'provider-unavailable', status: null };
+  assert.deepEqual(detectProviderFault('Model request failed with status 422: {"error":{"message":"model not found: deepseek-flash"}}'), unavailable);
+  assert.deepEqual(detectProviderFault('[181001] model call failed: model not found: deepseek-flash'), unavailable);
+  assert.deepEqual(detectProviderFault('Model HTTP 422: {"error":{"type":"invalid_model_error"}}'), unavailable);
+  assert.equal(detectProviderFault('GET /api/models/saved-model -> 404: {"error":"Model not found"}'), null);
+  assert.equal(detectProviderFault('Model request failed with status 422: {"error":"Invalid model message history"}'), null);
+});
+
 test('an unauthorized, rate-limited or semantic failure is never a transient gateway fault', () => {
   assert.equal(detectProviderFault(UNAUTHORIZED), null);
   assert.equal(detectProviderFault(RATE_LIMITED), null);
@@ -314,6 +323,20 @@ test('the reporter records a live-model gateway fault apart from a product failu
   assert.equal(verdict.failed, 0);
   assert.equal(verdict.passed, 0);
   assert.equal(verdict.providerFaults, 1);
+});
+
+test('an unavailable live model route still fails the real E2E gate', t => {
+  const error = 'Model request failed with status 422: {"error":{"message":"model not found: deepseek-flash","type":"invalid_model_error"}}';
+  const { plan, written } = report(t, {
+    title: 'missing provider model route', tags: realCaseTags, status: 'failed', errors: [error], duration: 700,
+  });
+  assert.equal(written.results[0].outcome, PROVIDER_FAULT);
+  assert.deepEqual(written.results[0].errors, [error]);
+  const verdict = verifyResults(plan, written.results);
+  assert.equal(verdict.status, PROVIDER_FAULT);
+  assert.equal(verdict.exitCode, 1);
+  assert.equal(verdict.providerFaults, 1);
+  assert.equal(verdict.passed, 0);
 });
 
 test('a live-model case that carries the assertion block with the 503 counts as a fault', t => {
