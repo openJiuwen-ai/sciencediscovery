@@ -38,7 +38,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import assert from "node:assert/strict";
 
-import { DEFAULT_PROJECT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession } from "./fixtures.js";
+import { DEFAULT_PROJECT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession, makeSessionWithTranscript } from "./fixtures.js";
 
 const SECOND_PROJECT = { ...DEFAULT_PROJECT, id: "project-2", name: "蛋白质组学" };
 
@@ -215,9 +215,11 @@ test("deleting a Project asks first, then removes its fold", async ({ page }) =>
 });
 
 test("deleting the Project of the open Session leaves a draft in the inbox", async ({ page }) => {
+  // The title the delete is about is drawn only for a conversation with content
+  // (#2217).
   const mock = await installMockApi(page, {
     projects: [DEFAULT_PROJECT],
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
 
@@ -234,7 +236,7 @@ test("deleting the Project of the open Session leaves a draft in the inbox", asy
 
   // A draft, not a conversation that no longer exists: the bar is nameless and
   // the column has nothing left to list.
-  await expect(page.locator(".task-head-title")).toHaveText("未命名会话");
+  await expect(page.locator(".task-head")).toHaveCount(0);
   await expect(page.getByText("还没有会话", { exact: true })).toBeVisible();
   await expect.poll(() => mock.state.sessions.length).toBe(0);
 });
@@ -247,7 +249,8 @@ test("a sentence on the welcome page survives choosing another Project", async (
   // the welcome page is drawn over it, so switching Project has to leave that
   // Session behind without taking the sentence with it.
   await page.getByRole("button", { name: "新建会话", exact: true }).click();
-  await expect(page.locator(".task-head-title")).toHaveText("未命名会话");
+  // A fresh draft is the welcome page and has no header at all (#2217).
+  await expect(page.locator(".task-head")).toHaveCount(0);
   const composer = page.locator("#composer-textarea");
   const sentence = "帮我查一下钙钛矿的带隙";
   await composer.fill(sentence);
@@ -271,12 +274,12 @@ test("a sentence on the welcome page survives choosing another Project", async (
 });
 
 test("a new Session's sentence comes back when the reader switches away and returns", async ({ page }) => {
-  const mock = await installMockApi(page, { sessions: [makeSession()] });
+  const mock = await installMockApi(page, { sessions: [makeSessionWithTranscript()] });
   await page.goto("/");
   await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
 
   await page.getByRole("button", { name: "新建会话", exact: true }).click();
-  await expect(page.locator(".task-head-title")).toHaveText("未命名会话");
+  await expect(page.locator(".task-head")).toHaveCount(0);
   const composer = page.locator("#composer-textarea");
   await composer.fill("新会话里的草稿");
   await expectDraftPersisted(page, "新会话里的草稿");
@@ -293,7 +296,7 @@ test("a new Session's sentence comes back when the reader switches away and retu
   await expectDraftPersisted(page, "已有会话里的草稿");
 
   await page.getByRole("button", { name: "新建会话", exact: true }).click();
-  await expect(page.locator(".task-head-title")).toHaveText("未命名会话");
+  await expect(page.locator(".task-head")).toHaveCount(0);
   await expect(composer).toHaveValue("新会话里的草稿");
 
   await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
@@ -305,7 +308,7 @@ test("a new Session's sentence comes back when the reader switches away and retu
 });
 
 test("a sentence saved for a conversation survives a reload", async ({ page }) => {
-  await installMockApi(page, { sessions: [makeSession()] });
+  await installMockApi(page, { sessions: [makeSessionWithTranscript()] });
   await page.goto("/");
   await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
 

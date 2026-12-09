@@ -42,6 +42,7 @@ import { expect, test, type Page } from "@playwright/test";
 import {
   TOKEN,
   TOKEN_STORAGE_KEY,
+  CREATED_AT,
   installMockApi,
   makeSession,
   type Mock,
@@ -77,7 +78,12 @@ test.beforeEach(async ({ page }) => {
 
 test.describe("SessionBar", () => {
   test("the panel control opens the panel and hands over to its own collapse", async ({ page }) => {
-    await installMockApi(page, { sessions: [makeSession()] });
+    // The bar's only entry is this header, and an empty Session is the welcome
+    // page with no header (#2217): the fixture opens a conversation that has one.
+    await installMockApi(page, { sessions: [makeSession({ messages: [
+      { content: "看一下这个晶体结构", createdAt: CREATED_AT, id: "message-user", role: "user" },
+      { content: "晶格常数是 5.43 Å。", createdAt: CREATED_AT, id: "message-assistant", role: "assistant" },
+    ] })] });
     await page.goto("/");
 
     const panel = page.locator(".workspace-panel");
@@ -104,7 +110,12 @@ test.describe("SessionBar", () => {
   });
 
   test("the rename prompt refuses an empty name and Escape keeps the old one", async ({ page }) => {
-    const mock = await installMockApi(page, { sessions: [makeSession()] });
+    // The bar's only entry is this header, and an empty Session is the welcome
+    // page with no header (#2217): the fixture opens a conversation that has one.
+    const mock = await installMockApi(page, { sessions: [makeSession({ messages: [
+      { content: "看一下这个晶体结构", createdAt: CREATED_AT, id: "message-user", role: "user" },
+      { content: "晶格常数是 5.43 Å。", createdAt: CREATED_AT, id: "message-assistant", role: "assistant" },
+    ] })] });
     await page.goto("/");
 
     const title = page.locator(".task-head-title");
@@ -420,6 +431,11 @@ test.describe("sidebar", () => {
 
     // The width the reader asked for is still theirs, like the panel's state.
     await expect(shell).toHaveClass(/sidebar-hidden/u);
+    // The way back is drawn by the header an empty Session still has to keep for
+    // it (#2217 review F1/F3). Wait for the welcome page to be the page first, so
+    // this is asserted in the settled state and not in the frame before it.
+    await expect(page.locator(".landing")).toBeVisible();
+    await expect(page.locator(".task-head-title")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "显示侧栏" })).toBeVisible();
   });
 

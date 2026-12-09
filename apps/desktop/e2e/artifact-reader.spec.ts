@@ -47,6 +47,7 @@ import {
   TOKEN_STORAGE_KEY,
   installMockApi,
   makeSession,
+  makeSessionWithTranscript,
   type JsonRecord,
 } from "./fixtures.js";
 
@@ -164,7 +165,7 @@ function artifactOptions(): Parameters<typeof installMockApi>[1] {
       [`${SESSION}|artifact-summary`]: [SUMMARY_OUTPUT.version],
       [`${SESSION}|artifact-table`]: [TABLE_OUTPUT.version],
     },
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   };
 }
 
@@ -177,7 +178,7 @@ test("zh: the shortcut enters the panel's reading mode, and the size is kept for
   await installMockApi(page, {
     fileContents: { "report.md": { body: REPORT, contentType: "text/markdown" } },
     files: [{ modifiedAt: "2026-10-01T09:30:00.000Z", path: "report.md", size: REPORT.length }],
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
   await openPanelFile(page);
@@ -220,7 +221,7 @@ test("zh: plain text keeps its own size in the column and takes the reader's in 
   await installMockApi(page, {
     fileContents: { "notes.txt": { body: prose, contentType: "text/plain" } },
     files: [{ modifiedAt: "2026-10-01T09:30:00.000Z", path: "notes.txt", size: prose.length }],
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
   await page.getByRole("button", { name: "工作区面板" }).click();
@@ -256,7 +257,7 @@ test("zh: a press inside a field is typed, not the reading shortcut", async ({ p
   await installMockApi(page, {
     fileContents: { "report.md": { body: REPORT, contentType: "text/markdown" } },
     files: [{ modifiedAt: "2026-10-01T09:30:00.000Z", path: "report.md", size: REPORT.length }],
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
   await openPanelFile(page);
