@@ -8,8 +8,8 @@ NDJSON export.
 
 1. After running a task, select **Trajectory** beside the Session title to replace the
    current Session conversation with its read-only trajectory view. It is not a dialog.
-   The session entry becomes **Conversation**; that entry, the viewer's close button, and
-   Escape all return to the conversation. The viewer does not subscribe to streaming
+   The session entry becomes **Conversation**; that entry and Escape both return to the
+   conversation. (The standalone viewer keeps its own close button.) The viewer does not subscribe to streaming
    model output. Refresh reads newly published records, and model output shows only the
    final completed response. The URL path
    `/projects/<id>/sessions/<id>/trajectory` preserves the view across refresh and browser

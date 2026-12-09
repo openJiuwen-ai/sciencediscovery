@@ -147,7 +147,7 @@ export const ZH = {
           hint: { artifact: "这个产物的某个版本没有随包携带。", cas: "包里引用的对象内容缺失。", evolve: "演化检索的候选树、评分或预算没有随包携带。", review: "审阅记录在打包时无法写入或读取。", run: "这次任务运行的记录不完整。", trajectory: "这次会话的轨迹条目读不出。", version: "文件历史版本的原始内容缺失。", workspace: "工作区文件的内容读不出或缺失。", unparsed: "包的清单里有这一条，但它不是可读文本。" },
           unrepresentable: "无法表示的值",
           unparsed: (raw: string) => `${raw}（不是可读文本）`,
-        }, importHint: "恢复会话、文件和研究证据为只读快照。继续研究将创建独立的新会话。原始记录保留不变。", branchHint: "新分支保留所选回复及之前的对话与可恢复研究证据，不包含之后的内容；原会话保持不变。", reply: "分支起点", working: "正在处理…", startExport: "开始导出", cancelAction: "取消", chooseFile: "选择文件", reselect: "重新选择", confirmImport: "导入", importedSuccess: "研究包已导入。", importedSessionCount: (count: number) => `研究包已导入，共 ${count} 个会话。`, importedAlreadyInProject: "该研究包已导入到此项目，已打开原有会话，未重复创建副本。", exportSaving: "正在保存证据包…", exportSaved: "证据包已保存", exportSaveFailed: "保存证据包失败", exportCanceled: "已取消导出", openLocation: "打开文件位置", exportsInProgress: (count: number) => `${count} 个导出进行中`, retrySave: "重新保存", savedExports: "已保存的会话包",
+        }, importHint: "恢复会话、文件和研究证据为只读快照。继续研究将创建独立的新会话。原始记录保留不变。", branchHint: "新分支保留所选回复及之前的对话与可恢复研究证据，不包含之后的内容；原会话保持不变。", reply: "分支起点", working: "正在处理…", startExport: "开始导出", cancelAction: "取消", chooseFile: "选择文件", reselect: "重新选择", confirmImport: "导入", importedSuccess: "研究包已导入。", importedSessionCount: (count: number) => `研究包已导入，共 ${count} 个会话。`, importedAlreadyInProject: "该研究包已导入到此项目，已打开原有会话，未重复创建副本。", exportSaving: "正在保存证据包…", exportSaved: "证据包已保存", exportSaveFailed: "保存证据包失败", exportCanceled: "已取消导出", openLocation: "打开文件位置", exportsInProgress: (count: number) => `${count} 个导出进行中`, exportStageQueued: "排队等待打包", exportStagePackaging: "正在打包…", exportRecords: "导出记录", retrySave: "重新保存",
   },
   /** 导出记录: the study packages this machine has saved, reachable again after
    *  the export dialog closed or the app restarted (#1154). */
@@ -337,6 +337,8 @@ export const ZH = {
   },
   sidebar: {
     title: "科研会话",
+    /** 分隔条的读屏名称；当前宽度由 `aria-valuenow` 播报，不重复写进名称。 */
+    resizeLabel: "调整任务列表宽度",
     githubStar: "在 GitHub 上加星",
     newTask: "新建会话",
     project: "项目",
@@ -434,7 +436,6 @@ export const ZH = {
     title: "轨迹",
     summary: (turns: number, entries: number, agents: number) => `${turns} 轮 · ${entries} 条记录 · ${agents} 个 Agent`,
     refresh: "刷新",
-    back: "返回对话",
     loading: "正在读取轨迹…",
     loadError: "读取轨迹失败",
     retry: "重试",
@@ -460,6 +461,7 @@ export const ZH = {
       update: "更新",
     },
     requestMeta: (messages: number, tools: number) => `${messages} 条消息 · ${tools} 个工具`,
+    requestAria: (number: number) => `请求 ${number}，查看本次调用的完整快照`,
     retryBadge: "重试",
     firstBadge: "首次请求",
     systemPromptRow: "系统提示词",
@@ -484,6 +486,8 @@ export const ZH = {
     searchPlaceholder: "搜索标题、工具、Agent、状态或内容",
     searchEmpty: "没有匹配的记录。",
     searchEarlier: "命中的记录可能在更早的页面里，请加载更早的记录。",
+    clickToLoadEarlier: "点击加载更早的记录",
+    gapRows: (count: number) => `还有 ${count} 个更早的请求未加载`,
     timelineAria: "轨迹时间轴",
     laneMain: "主 Agent",
     subCalls: "子调用",
@@ -541,6 +545,7 @@ export const ZH = {
       noResult: "没有记录结果。",
       noSchema: "没有找到这个工具的定义。",
       noContent: "没有记录内容。",
+      time: "时间",
     },
     contextSource: {
       durable: (channel: string) => `持久状态 · ${channel}`,

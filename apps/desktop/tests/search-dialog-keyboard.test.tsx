@@ -7,6 +7,7 @@ import React from "react";
 
 import { act, create } from "./support/dom-renderer.js";
 import type { ReactTestRenderer } from "./support/dom-renderer.js";
+import { sidebarResize } from "./support/sidebar-resize.js";
 import type { WorkbenchSearchResponse, WorkbenchSearchResult } from "../src/api/types.js";
 import type { WorkspaceActions } from "../src/app/use-workspace.js";
 import { SearchDialog } from "../src/views/SearchDialog.js";
@@ -316,7 +317,7 @@ test("Cmd/Ctrl+K does not open the search over a dialog that is already open", a
   globalThis.fetch = (async () => ({ ok: false })) as unknown as typeof fetch;
   let view: ReactTestRenderer | undefined;
   const sidebar = () => (
-    <Sidebar actions={actions} onSearch={() => {}} projects={[]} recent={[]} sessionsByProject={{}} />
+    <Sidebar actions={actions} onSearch={() => {}} projects={[]} recent={[]} resize={sidebarResize()} sessionsByProject={{}} />
   );
   const press = async () => {
     const event = {

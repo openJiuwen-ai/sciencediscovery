@@ -63,6 +63,8 @@
 | `DEDUP_TTL_SECONDS` | 文本（正整数，≥60） | 否 | 去重记录保留秒数（KV 要求 ≥60），缺省 `604800`（7 天） |
 | `RECEIPT_TTL_SECONDS` | 文本（正整数，≥60） | 否 | 回执→issue 映射保留秒数，缺省 `7776000`（90 天）；去重记录过期后，状态查询仍靠它 |
 | `STATUS_IP_HOURLY_LIMIT` | 文本（正整数） | 否 | 同一 IP 每小时状态查询次数，缺省 `60` |
+| `FOLLOWUP_INSTALL_DAILY_LIMIT` | 文本（正整数） | 否 | 同一 installId 每日补充信息次数，缺省 `10` |
+| `FOLLOWUP_IP_HOURLY_LIMIT` | 文本（正整数） | 否 | 同一 IP 每小时补充信息次数，缺省 `20` |
 | `FEEDBACK_LEGACY_DRAINED_BEFORE` | 文本（UTC `YYYY-MM-DD`） | 是 | 运营确认旧 KV 写入方已在该 UTC 日开始前停写且请求已排空；该日期前新入口返回 503 |
 | `ALLOWED_ORIGINS` | 文本 | 否 | 追加放行的 Origin，逗号分隔；本地 5173/5174/4310 已内置 |
 | `GITHUB_TOKEN` | Secret | 是 | 上面的 fine-grained PAT，**只能**放 Secret |
@@ -250,3 +252,25 @@ GET /api/feedback/status?receipt=FB-XXXX-XXXX&installId=<本机 id>
 ```
 
 维护者在私有仓维护 `feedback:in-progress` / `feedback:resolved` / `feedback:declined` 三个标签即可；标签不存在时 Worker 不报错，按表回退。隐私边界：回执码 40 bit 可被转发，所以查询必须匹配 `installId`，并按 `STATUS_IP_HOURLY_LIMIT` 限流；不要把工单正文复制进结果块。
+
+---
+
+## 补充信息接口（`POST /api/feedback/follow-up`）
+
+用户在「我的反馈」里对同一条反馈追加说明，不会新建 issue，也不会换回执码。
+
+```text
+POST /api/feedback/follow-up
+{ "v": 1, "receipt": "FB-XXXX-XXXX", "installId": "...", "body": "...", "meta": {...}, "images": [...], "clientTs": "..." }
+201 { receipt, commentId, createdAt }
+400 invalid / 404 no_record / 409 duplicate (with commentId when already committed) / 413 too_large / 429 rate_limited / 502 upstream_failed / 503 processing|delivery_unverified|unavailable
+```
+
+- 回执码 + installId 必须匹配；否则 404（和状态查询一样，不区分“不存在”和“不是你的”）。
+- 评论正文以 `<!-- sd-feedback:user-reply -->` 开头，bot 据此识别为用户补充。
+- 图片写到 `feedback-images/<回执码>/followup-<时间>-<install hash 前 8 位>/`，不会覆盖原始截图。
+- 去重键独立于首次提交（`followup:<hash>`，保留 `DEDUP_TTL_SECONDS`），同一内容重复提交返回 409 并带上原 `commentId`；客户端把它当成成功（幂等重放）。
+- 503 的 `misconfigured` 表示还没开始投递；`unavailable`（包括协调器调用失败或响应读不到）是**未知**：评论可能尚未创建，也可能已经提交但 Worker 没读到结果。客户端按 `unavailable` 处理，可以安全重试——重试会返回 409 `commentId`（已提交）或 503 `processing`（仍在处理），不会重复追加评论。
+- 预约、去重和限流都走 `FeedbackCoordinator` 的原子存储：并发双击只会产生一条评论；5xx/丢响应会留下 `unverified` 记录，重试返回 503 `delivery_unverified`，不会追加第二条评论，也不会删除已上传的截图。
+- 限流使用 `FOLLOWUP_INSTALL_DAILY_LIMIT` 与 `FOLLOWUP_IP_HOURLY_LIMIT`，与提交、状态查询分开计数。
+- 评论正文在 Worker 侧再做一次 `redactFeedbackText`，即使调用方漏了脱敏也不会把 key/token/家目录带进仓库。

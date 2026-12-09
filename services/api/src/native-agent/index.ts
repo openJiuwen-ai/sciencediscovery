@@ -1034,6 +1034,7 @@ export function buildTools(options: NativeAgentOptions): AgentTool[] {
     ...(options.remoteRunners ? { remoteRunners: options.remoteRunners } : {}),
     ...(options.workspaceTransfers ? { workspaceTransfers: options.workspaceTransfers } : {}),
     ...(options.shellExecutions ? { shellExecutions: options.shellExecutions } : {}),
+    ...(options.sandboxKindFor ? { sandboxKindFor: options.sandboxKindFor } : {}),
     ...(options.timers ? { timers: options.timers } : {}),
     ...(options.runnerReadiness ? { runnerReadiness: options.runnerReadiness } : {}),
     ...(options.mcpReadiness ? { mcpReadiness: options.mcpReadiness } : {}),

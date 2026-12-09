@@ -895,6 +895,21 @@ jobs:
           if-no-files-found: ${{ needs.policy.outputs.profile == 'package' && 'error' || 'warn' }}
           retention-days: 7
 
+      # The artifact above also holds VERSION and SHA256SUMS. This second copy
+      # is the binary alone, uploaded without zipping, so the Artifacts list
+      # names the binary itself and the download needs no unpacking. archive:
+      # false takes one file only and uses its name as the artifact name; the
+      # name carries the version, or the commit when no version was given, so
+      # it cannot be spelled out here. Same condition as the step above.
+      - name: Upload the binary as a single file
+        if: ${{ always() && (needs.policy.outputs.profile != 'package' || success()) }}
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/binary-release/ScienceDiscovery-*-linux-${{ matrix.arch }}
+          archive: false
+          if-no-files-found: ${{ needs.policy.outputs.profile == 'package' && 'error' || 'warn' }}
+          retention-days: 7
+
       # Linux board metrics (honest subset): single-file binary size + extract
       # install duration + unpack residue. NOT Electron desktop sessions —
       # electron-builder has no linux target; do not invent first/warm/chat.
@@ -1379,6 +1394,21 @@ jobs:
         with:
           name: ${{ needs.policy.outputs.profile == 'package' && format('package-windows-{0}-x64-{1}', inputs['package-backend'], github.sha) || 'windows-desktop-installer' }}
           path: application/release/ScienceDiscovery-*-win-x64-setup.exe
+          if-no-files-found: error
+          retention-days: 7
+
+      # The artifact above is a zip that holds the installer. This second copy
+      # is uploaded without zipping, so the Artifacts list names the setup.exe
+      # itself and the download is the installer, not an archive to unpack.
+      # archive: false takes one file only and uses its name as the artifact
+      # name, so the glob must resolve to the single installer the build made.
+      # The zipped artifact stays: package.yml collects it by the `package-*`
+      # prefix when publishing, and this one must not match that pattern.
+      - name: Upload the Windows installer as a single file
+        uses: actions/upload-artifact@v7
+        with:
+          path: application/release/ScienceDiscovery-*-win-x64-setup.exe
+          archive: false
           if-no-files-found: error
           retention-days: 7
 

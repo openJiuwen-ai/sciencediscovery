@@ -13,17 +13,20 @@
 // limitations under the License.
 
 import {
+  FEEDBACK_FOLLOW_UP_PATH,
   FEEDBACK_MAX_BYTES,
   FEEDBACK_STATUS_MAX_RESULT,
   FEEDBACK_STATUS_PATH,
   generateReceipt,
   isValidReceipt,
+  validateFeedbackFollowUp,
   validateFeedbackSubmission,
+  type FeedbackFollowUpSubmission,
   type FeedbackStatus,
   type FeedbackSubmission,
 } from "@sciencediscovery/operational-logging/feedback";
-import { createIssue, deleteFeedbackImage, getIssue, uploadFeedbackImage, GitHubIssueError } from "./github.js";
-import type { CoordinationNamespace, CoordinatedSubmission } from "./coordinator.js";
+import { createIssue, createIssueComment, deleteFeedbackImage, followUpCommentBody, getIssue, uploadFeedbackImage, GitHubIssueError } from "./github.js";
+import type { CoordinationNamespace, CoordinatedFollowUp, CoordinatedSubmission } from "./coordinator.js";
 export { FeedbackCoordinator } from "./coordinator.js";
 
 // ---------------------------------------------------------------------------
@@ -34,6 +37,7 @@ export { FeedbackCoordinator } from "./coordinator.js";
 
 const API_PATH = "/api/feedback";
 const STATUS_PATH = FEEDBACK_STATUS_PATH;
+const FOLLOW_UP_PATH = FEEDBACK_FOLLOW_UP_PATH;
 const DEFAULT_ALLOWED_ORIGINS = [
   "http://127.0.0.1:4310",
   "http://localhost:4310",
@@ -52,6 +56,8 @@ const DEFAULT_IP_HOURLY_LIMIT = 10;
 const DEFAULT_DEDUP_TTL_SECONDS = 7 * 24 * 60 * 60;
 /** Status reads are cheap but public; the cap is per IP per hour. */
 const DEFAULT_STATUS_IP_HOURLY_LIMIT = 60;
+const DEFAULT_FOLLOWUP_INSTALL_DAILY_LIMIT = 10;
+const DEFAULT_FOLLOWUP_IP_HOURLY_LIMIT = 20;
 /** The receipt mapping outlives dedupe: a report stays followable for a quarter. */
 const DEFAULT_RECEIPT_TTL_SECONDS = 90 * 24 * 60 * 60;
 
@@ -78,6 +84,8 @@ export interface WorkerEnv {
   INSTALL_DAILY_LIMIT?: string;
   IP_HOURLY_LIMIT?: string;
   STATUS_IP_HOURLY_LIMIT?: string;
+  FOLLOWUP_INSTALL_DAILY_LIMIT?: string;
+  FOLLOWUP_IP_HOURLY_LIMIT?: string;
   DAILY_ISSUE_LIMIT?: string;
   DEDUP_TTL_SECONDS?: string;
   RECEIPT_TTL_SECONDS?: string;
@@ -91,6 +99,8 @@ export interface WorkerConfig {
   installDailyLimit: number;
   ipHourlyLimit: number;
   statusIpHourlyLimit: number;
+  followupInstallDailyLimit: number;
+  followupIpHourlyLimit: number;
   receiptTtlSeconds: number;
   dailyIssueLimit: number;
   dedupTtlSeconds: number;
@@ -180,6 +190,8 @@ export function readConfig(env: WorkerEnv): WorkerConfig | undefined {
   const installDailyLimit = readLimit(env, "INSTALL_DAILY_LIMIT", DEFAULT_INSTALL_DAILY_LIMIT);
   const ipHourlyLimit = readLimit(env, "IP_HOURLY_LIMIT", DEFAULT_IP_HOURLY_LIMIT);
   const statusIpHourlyLimit = readLimit(env, "STATUS_IP_HOURLY_LIMIT", DEFAULT_STATUS_IP_HOURLY_LIMIT);
+  const followupInstallDailyLimit = readLimit(env, "FOLLOWUP_INSTALL_DAILY_LIMIT", DEFAULT_FOLLOWUP_INSTALL_DAILY_LIMIT);
+  const followupIpHourlyLimit = readLimit(env, "FOLLOWUP_IP_HOURLY_LIMIT", DEFAULT_FOLLOWUP_IP_HOURLY_LIMIT);
   const receiptTtlSeconds = readLimit(env, "RECEIPT_TTL_SECONDS", DEFAULT_RECEIPT_TTL_SECONDS);
   const dailyIssueLimit = readPositiveInteger(env, "DAILY_ISSUE_LIMIT");
   const dedupTtlSeconds = readLimit(env, "DEDUP_TTL_SECONDS", DEFAULT_DEDUP_TTL_SECONDS);
@@ -196,6 +208,8 @@ export function readConfig(env: WorkerEnv): WorkerConfig | undefined {
   if (!installDailyLimit) missing.push("INSTALL_DAILY_LIMIT");
   if (!ipHourlyLimit) missing.push("IP_HOURLY_LIMIT");
   if (!statusIpHourlyLimit) missing.push("STATUS_IP_HOURLY_LIMIT");
+  if (!followupInstallDailyLimit) missing.push("FOLLOWUP_INSTALL_DAILY_LIMIT");
+  if (!followupIpHourlyLimit) missing.push("FOLLOWUP_IP_HOURLY_LIMIT");
   if (!dailyIssueLimit) missing.push("DAILY_ISSUE_LIMIT");
   // KV rejects an expirationTtl below 60 seconds.
   if (!dedupTtlSeconds || dedupTtlSeconds < 60) missing.push("DEDUP_TTL_SECONDS");
@@ -212,6 +226,8 @@ export function readConfig(env: WorkerEnv): WorkerConfig | undefined {
     installDailyLimit: installDailyLimit!,
     ipHourlyLimit: ipHourlyLimit!,
     statusIpHourlyLimit: statusIpHourlyLimit!,
+    followupInstallDailyLimit: followupInstallDailyLimit!,
+    followupIpHourlyLimit: followupIpHourlyLimit!,
     receiptTtlSeconds: receiptTtlSeconds!,
     dailyIssueLimit: dailyIssueLimit!,
     dedupTtlSeconds: dedupTtlSeconds!,
@@ -321,6 +337,80 @@ async function handleStatusRequest(
   }
 }
 
+/** `POST /api/feedback/follow-up` — append a user comment to the same issue. */
+async function handleFollowUpRequest(
+  request: Request,
+  env: WorkerEnv,
+  deps: FeedbackDeps,
+  corsOrigin: string | null,
+): Promise<Response> {
+  const config = readConfig(env);
+  if (!config) return json({ error: "misconfigured" }, 503, corsOrigin);
+  const kv = env.FEEDBACK_KV!;
+  const now = deps.now ?? (() => new Date());
+  const fetchImpl = deps.fetchImpl ?? fetch;
+
+  const declaredLength = Number(request.headers.get("Content-Length") ?? "");
+  if (Number.isFinite(declaredLength) && declaredLength > FEEDBACK_MAX_BYTES) {
+    return json({ error: "too_large" }, 413, corsOrigin);
+  }
+  let raw = await request.text();
+  if (utf8ByteLength(raw) > FEEDBACK_MAX_BYTES) return json({ error: "too_large" }, 413, corsOrigin);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return json({ error: "invalid_json" }, 400, corsOrigin);
+  }
+  raw = "";
+  if (typeof parsed !== "object" || parsed === null || (parsed as { v?: unknown }).v !== 1) {
+    return json({ error: "invalid", fields: { v: "expected 1" } }, 400, corsOrigin);
+  }
+  const submission = parsed as FeedbackFollowUpSubmission;
+  const errors = validateFeedbackFollowUp(submission);
+  if (errors.length > 0) {
+    return json({ error: "invalid", fields: Object.fromEntries(errors.map((error) => [error.field, error.reason])) }, 400, corsOrigin);
+  }
+
+  const installId = submission.installId;
+  const mappingRaw = await kv.get(`receipt:${submission.receipt}`);
+  let mapping: { issueNumber?: unknown; installIdHash?: unknown } | undefined;
+  try {
+    mapping = mappingRaw ? (JSON.parse(mappingRaw) as typeof mapping) : undefined;
+  } catch {
+    mapping = undefined;
+  }
+  if (!mapping || typeof mapping.issueNumber !== "number" || mapping.installIdHash !== await sha256Hex(installId)) {
+    return json({ error: "no_record" }, 404, corsOrigin);
+  }
+
+  const imageDigests: string[] = [];
+  for (const image of submission.images ?? []) imageDigests.push(await sha256Hex(image.data));
+  const dedupKey = `followup:${await sha256Hex(`${installId}\n${submission.receipt}\n${submission.body}\n${imageDigests.join(",")}`)}`;
+  const instant = now();
+  const ip = clientIp(request);
+  const counters = [
+    { key: `rl:followup:install:${dayKey(instant)}:${installId}`, limit: config.followupInstallDailyLimit, expiresAt: instant.getTime() + DAY_SECONDS * 1000, kind: "rate" as const },
+    ...(ip ? [{ key: `rl:followup:ip:${hourKey(instant)}:${await sha256Hex(ip)}`, limit: config.followupIpHourlyLimit, expiresAt: instant.getTime() + HOUR_SECONDS * 1000, kind: "rate" as const }] : []),
+  ];
+  const coordinated: CoordinatedFollowUp = {
+    submission,
+    issueNumber: mapping.issueNumber,
+    dedupKey,
+    receipt: submission.receipt,
+    createdAt: instant.toISOString(),
+    counters: await Promise.all(counters.map(async (counter) => ({ ...counter, legacyCount: Number(await kv.get(counter.key) ?? "0") }))),
+  };
+  try {
+    const namespace = env.FEEDBACK_COORDINATOR!;
+    const id = namespace.idFromName(`${config.repoOwner.toLowerCase()}/${config.repoName.toLowerCase()}`);
+    const result = await namespace.get(id).fetch("https://feedback-coordinator/follow-up", { method: "POST", body: JSON.stringify(coordinated) });
+    return json(await result.json(), result.status, corsOrigin, result.status === 503 ? { "Retry-After": "5" } : {});
+  } catch {
+    return json({ error: "unavailable" }, 503, corsOrigin);
+  }
+}
+
 export async function handleRequest(request: Request, env: WorkerEnv, deps: FeedbackDeps = {}): Promise<Response> {
   const fetchImpl = deps.fetchImpl ?? fetch;
   const now = deps.now ?? (() => new Date());
@@ -353,6 +443,16 @@ export async function handleRequest(request: Request, env: WorkerEnv, deps: Feed
       return json({ error: "forbidden" }, 403, corsOrigin);
     }
     return handleStatusRequest(request, url, env, deps, corsOrigin);
+  }
+
+  if (url.pathname === FOLLOW_UP_PATH) {
+    if (request.method !== "POST") {
+      return new Response("method not allowed", { status: 405, headers: { Allow: "POST, OPTIONS" } });
+    }
+    if (origin !== null && !originAllowed(origin, allowed)) {
+      return json({ error: "forbidden" }, 403, corsOrigin);
+    }
+    return handleFollowUpRequest(request, env, deps, corsOrigin);
   }
 
   if (url.pathname !== API_PATH) return new Response("not found", { status: 404 });
@@ -447,6 +547,92 @@ export async function handleRequest(request: Request, env: WorkerEnv, deps: Feed
 }
 
 export interface DeliveryResult { status: number; body: Record<string, unknown>; definitiveFailure?: boolean }
+
+export interface FollowUpDeliveryResult extends DeliveryResult {
+  commentId?: string;
+  commentCreatedAt?: string;
+}
+
+/** Uploads the follow-up screenshots and appends the comment. Reservation and
+ *  dedupe live in FeedbackCoordinator, exactly like the report path. */
+export async function deliverFollowUp(
+  submission: FeedbackFollowUpSubmission,
+  issueNumber: number,
+  config: WorkerConfig,
+  createdAt: string,
+  fetchImpl: typeof fetch,
+): Promise<FollowUpDeliveryResult> {
+  const installId = submission.installId;
+  const images = submission.images ?? [];
+  const urls: string[] = [];
+  const uploadedPaths: string[] = [];
+  let failed = 0;
+  const stamp = createdAt.replace(/[:.]/g, "-");
+  const pathPrefix = `${submission.receipt}/followup-${stamp}-${(await sha256Hex(installId)).slice(0, 8)}`;
+  for (let index = 0; index < images.length; index += 1) {
+    try {
+      const uploaded = await uploadFeedbackImage(fetchImpl, {
+        token: config.token,
+        owner: config.repoOwner,
+        repo: config.repoName,
+        receipt: submission.receipt,
+        pathPrefix,
+        index,
+        image: images[index]!,
+      });
+      urls.push(uploaded.url);
+      uploadedPaths.push(uploaded.path);
+    } catch (error) {
+      urls.push("");
+      failed += 1;
+      console.error(
+        `feedback: follow-up image ${index + 1} upload failed —`,
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  }
+
+  try {
+    const comment = await createIssueComment(fetchImpl, {
+      token: config.token,
+      owner: config.repoOwner,
+      repo: config.repoName,
+      number: issueNumber,
+      body: followUpCommentBody(
+        submission.receipt, submission, { urls, failed },
+        (await sha256Hex(installId)).slice(0, 8),
+      ),
+    });
+    return {
+      status: 201,
+      body: { receipt: submission.receipt, commentId: comment.id, createdAt: comment.createdAt },
+      commentId: comment.id,
+      commentCreatedAt: comment.createdAt,
+    };
+  } catch (error) {
+    console.error(
+      "feedback: follow-up comment create failed —",
+      error instanceof Error ? error.message : String(error),
+    );
+    const definitiveFailure = error instanceof GitHubIssueError && error.status >= 400 && error.status < 500 && error.status !== 408;
+    const cleanup = await Promise.allSettled((definitiveFailure ? uploadedPaths : []).map((path) =>
+      deleteFeedbackImage(fetchImpl, {
+        token: config.token,
+        owner: config.repoOwner,
+        repo: config.repoName,
+        path,
+      })));
+    for (const result of cleanup) {
+      if (result.status === "rejected") {
+        console.error(
+          "feedback: orphaned follow-up screenshot cleanup failed —",
+          result.reason instanceof Error ? result.reason.message : String(result.reason),
+        );
+      }
+    }
+    return { status: 502, body: { error: "upstream_failed" }, definitiveFailure };
+  }
+}
 export async function deliverFeedback(submission: FeedbackSubmission, config: WorkerConfig, receipt: string,
   createdAt: string, fetchImpl: typeof fetch, kv: KVNamespaceLike): Promise<DeliveryResult> {
   const installId = (submission.meta?.installId ?? "").slice(0, 64);

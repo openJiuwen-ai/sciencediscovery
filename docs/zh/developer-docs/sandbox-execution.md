@@ -96,6 +96,15 @@ Docker 默认的 readonlyPaths / maskedPaths 会让内核拒绝在沙箱自己�
 
 旧同步端点在客户端断开时 abort。受管理 Shell Execution 不因客户端等待期限或断开而自动停止，取消须走 Execution 管理端点。
 
+macOS 的 Seatbelt 后端没有挂载这一步：它默认拒绝，只对系统目录放行读与执行。其 Shell 的 `PATH` 以
+`/usr/bin:/bin:/sbin` 结尾，由 `sandboxPathEntries`（`services/runner/src/executor.ts`）统一拼装；存在
+Command Line Tools 目录或所选环境时，对应的 `bin` 目录位于这些条目之前。包含 `/sbin` 是因为 macOS 把
+`md5` 等 BSD 校验工具放在该目录，而配置本就允许执行该子树——漏掉它只会把一个能跑的二进制变成
+`command not found`（#2072）。这只改变命令按名称解析的结果：`/sbin` 中依赖沙箱所禁止能力的工具仍会失败，
+例如 `ping` 能被找到，但会以 `ping: sendto: Operation not permitted` 失败。`sysctl` 所在的 `/usr/sbin`
+仍不在 `PATH` 中。Linux 沙箱仍为 `/usr/bin:/bin`，因此依赖 `/sbin` 工具的命令
+在两者之间不可移植；需要在两边都能跑时，用 `cksum`、`shasum` 或 `python3 -c 'import hashlib …'`。
+
 ### 3.1 沙箱网络访问
 
 沙箱网络访问是系统设置里的策略，由 API 在创建 Permission Epoch 时快照进 epoch（`networkPolicy` + `networkAccess`，含内容派生的 `revision`），Runner 按该快照决定沙箱形态。它与「网络代理」设置无关：后者管的是 API / Gateway / MCP 自身的出站，不影响沙箱代码。
@@ -188,6 +197,8 @@ launch 具体做的事：
 与上面那条路径相互独立，Runner 仍然提供按需开启的宿主 NPU Broker，用于不属于普通 Agent 执行的白名单宿主作业：`SCIENCE_AGENT_NPU_BROKER=1` 时才暴露 `run_npu_job`，只接受白名单里的 `workloadId` 并以 `shell: false` 启动固定 entrypoint，作业子进程在宿主 namespace 中运行。设计背景见 [Ascend NPU 宿主 Broker](ascend-npu-runner.md)。
 
 ## 4. 执行模型与配额
+
+工作区路径的写法取决于目标 Runner 的沙箱。bubblewrap 把工作区读写挂载到 `/workspace`，因此 `run_shell` 会把命令中的工作区宿主路径改写为该挂载路径。Seatbelt 与直接执行（`sandbox: "none"`，包括 Windows 桌面 Runner）不做任何挂载：`pwd`、`workingDirectory` 与会话环境 profile 携带工作区的宿主路径，`run_shell` 也原样透传宿主路径而不再改写成 `/workspace`（#2071、#2283）。在这类后端上使用宿主路径或相对于 cwd 的路径；bubblewrap 之外 `/workspace` 既不存在也不会被合成。
 
 - **同一 Workspace 单写**：同一物理 Workspace 的写入跨进程串行，不同 Workspace 可并行。执行进程退出并完成 CAS 快照/ref 提交后才释放租约；状态和日志查询不取写锁。
 - **配额**（可配置）：

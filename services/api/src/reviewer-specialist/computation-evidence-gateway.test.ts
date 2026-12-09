@@ -97,3 +97,132 @@ test("Reviewer computation evidence gateway never accepts failed or unrecorded e
   assert.equal(result.status, "unavailable");
   assert.match(result.message ?? "", /no successful recorded ExecutionRun/u);
 });
+
+test("Reviewer computation evidence gateway locates values in JSON, TSV, and plain text output", async () => {
+  const cases: Array<{
+    content: string;
+    mediaType: string;
+    sourcePath: string;
+    values: string[];
+    expect: Array<Record<string, unknown>>;
+  }> = [
+    {
+      content: JSON.stringify({ nested: { rate: 0.42 }, response: 42 }),
+      expect: [
+        { executionId: "run-1", field: "$.nested.rate", outputPath: "outputs/result.json" },
+        { executionId: "run-1", field: "$.response", outputPath: "outputs/result.json" },
+      ],
+      mediaType: "application/json",
+      sourcePath: "outputs/result.json",
+      values: ["0.42", "42"],
+    },
+    {
+      content: "metric\tvalue\nresponse\t42",
+      expect: [{ column: "value", executionId: "run-1", outputPath: "outputs/result.tsv", row: "2", table: "data" }],
+      mediaType: "text/tab-separated-values",
+      sourcePath: "outputs/result.tsv",
+      values: ["42"],
+    },
+    {
+      content: "42\n7",
+      expect: [{ executionId: "run-1", field: "text", line: 1, outputPath: "outputs/result.txt" }],
+      mediaType: "text/plain",
+      sourcePath: "outputs/result.txt",
+      values: ["42"],
+    },
+  ];
+  for (const { content, expect, mediaType, sourcePath, values } of cases) {
+    const artifact = { createdInSessionId: "session-1", id: "data-artifact" } as ScientificArtifact;
+    const version = {
+      artifactId: artifact.id, content: ref("data", content), executionRunIds: ["run-1"], id: "data-v2",
+      mediaType, sessionId: "session-1", sourcePath, version: 2,
+    } as ScientificArtifactVersion;
+    const run = {
+      code: ref("code", "print('locked')"), finishedAt: "2026-09-10T00:00:00.000Z", id: "run-1",
+      sessionId: "session-1", status: "succeeded", stdout: ref("stdout", "locked\n"),
+    } as ExecutionRun;
+    const gateway = new ReviewerComputationEvidenceGateway({
+      getArtifact: () => artifact,
+      getArtifactVersion: () => undefined,
+      listArtifactVersions: () => [version],
+      listExecutionRuns: async () => [run],
+    } as never, {
+      read: async (hash: string) => Buffer.from(new Map([["data", content], ["code", "print('locked')"], ["stdout", "locked\n"]]).get(hash) ?? ""),
+      verify: async () => true,
+    } as never);
+    const result = await gateway.resolve("session-1", {
+      alias: "artifact1", artifactId: artifact.id, artifactVersion: 2, excerpt: `Reported ${values[0]} [artifact1].`, values,
+    });
+    assert.equal(result.status, "available", `${mediaType} values are located`);
+    assert.deepEqual(result.materials?.filter((item) => item.sourceType === "artifact").map((item) => item.locator), expect);
+  }
+});
+
+test("Reviewer computation evidence gateway refuses an unpinned Artifact version", async () => {
+  const artifact = { createdInSessionId: "session-1", id: "data-artifact" } as ScientificArtifact;
+  let runsListed = 0;
+  const gateway = new ReviewerComputationEvidenceGateway({
+    getArtifact: () => artifact,
+    getArtifactVersion: () => undefined,
+    listArtifactVersions: () => [],
+    listExecutionRuns: async () => { runsListed += 1; return []; },
+  } as never, { read: async () => Buffer.alloc(0), verify: async () => true } as never);
+  const result = await gateway.resolve("session-1", { alias: "artifact1", artifactId: artifact.id, excerpt: "Rate was 42% [artifact1].", values: ["42%"] });
+  assert.equal(result.status, "unavailable");
+  assert.match(result.message ?? "", /not available in this Session/u);
+  assert.equal(runsListed, 0, "an unpinned link is refused before any execution is read");
+});
+
+test("Reviewer computation evidence gateway refuses content that fails its recorded checksum", async () => {
+  const content = "metric,value\nresponse,42";
+  const artifact = { createdInSessionId: "session-1", id: "data-artifact" } as ScientificArtifact;
+  const version = {
+    artifactId: artifact.id, content: ref("data", content), executionRunIds: ["run-1"], id: "data-v2",
+    mediaType: "text/csv", sessionId: "session-1", version: 2,
+  } as ScientificArtifactVersion;
+  const run = {
+    code: ref("code", "print('locked')"), finishedAt: "2026-09-10T00:00:00.000Z", id: "run-1",
+    sessionId: "session-1", status: "succeeded", stdout: ref("stdout", "locked\n"),
+  } as ExecutionRun;
+  const gateway = new ReviewerComputationEvidenceGateway({
+    getArtifact: () => artifact,
+    getArtifactVersion: () => undefined,
+    listArtifactVersions: () => [version],
+    listExecutionRuns: async () => [run],
+  } as never, {
+    read: async (hash: string) => Buffer.from(new Map([["data", content], ["code", "print('locked')"], ["stdout", "locked\n"]]).get(hash) ?? ""),
+    verify: async (hash: string) => hash !== "data",
+  } as never);
+  const result = await gateway.resolve("session-1", { alias: "artifact1", artifactId: artifact.id, artifactVersion: 2, excerpt: "Rate was 42 [artifact1].", values: ["42"] });
+  assert.equal(result.status, "unavailable");
+  assert.match(result.message ?? "", /not readable from the recorded CAS snapshot/u);
+});
+
+test("Reviewer computation evidence gateway reads the latest successful ExecutionRun", async () => {
+  const content = "metric,value\nresponse,42";
+  const artifact = { createdInSessionId: "session-1", id: "data-artifact" } as ScientificArtifact;
+  const version = {
+    artifactId: artifact.id, content: ref("data", content), executionRunIds: ["old-run", "new-run", "failed-run"],
+    id: "data-v2", mediaType: "text/csv", sessionId: "session-1", sourcePath: "outputs/result.csv", version: 2,
+  } as ScientificArtifactVersion;
+  const run = (id: string, finishedAt: string, status: ExecutionRun["status"]) => ({
+    code: ref("code", `print('${id}')`), finishedAt, id, sessionId: "session-1", status, stdout: ref("stdout", `${id}\n`),
+  }) as ExecutionRun;
+  const gateway = new ReviewerComputationEvidenceGateway({
+    getArtifact: () => artifact,
+    getArtifactVersion: () => undefined,
+    listArtifactVersions: () => [version],
+    // Deliberately unsorted and with a newer failed run: the gateway must pick
+    // the newest *successful* one, not the first entry or the newest overall.
+    listExecutionRuns: async () => [run("old-run", "2026-09-09T00:00:00.000Z", "succeeded"), run("failed-run", "2026-09-12T00:00:00.000Z", "failed"), run("new-run", "2026-09-11T00:00:00.000Z", "succeeded")],
+  } as never, {
+    read: async (hash: string) => Buffer.from(new Map([
+      ["data", content], ["code", "print('new-run')"], ["stdout", "new-run\n"],
+    ]).get(hash) ?? ""),
+    verify: async () => true,
+  } as never);
+  const result = await gateway.resolve("session-1", { alias: "artifact1", artifactId: artifact.id, artifactVersion: 2, excerpt: "Rate was 42 [artifact1].", values: ["42"] });
+  assert.equal(result.status, "available");
+  assert.ok(result.materials?.every((item) => item.locator.executionId === "new-run"), "only the latest successful run is cited");
+  assert.equal(result.materials?.find((item) => item.sourceType === "code")?.content, "print('new-run')");
+});

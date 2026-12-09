@@ -121,6 +121,8 @@ export interface LedgerRow {
   /** Index entry this row opens, when it has one. */
   entryId?: string;
   requestId?: string;
+  /** The request's 1-based number in this Agent's ledger. */
+  requestNumber?: number;
   /** Tool rows: the per-Agent run id the event carries. */
   runId?: string;
   /** Tool rows: the Session run id from the event's evidence. */
@@ -158,6 +160,8 @@ export interface LedgerRow {
   usage?: LedgerUsage;
   /** Request rows: user and context rows this request added. */
   inputRows?: number;
+  /** Request rows: tool/MCP calls this request made. */
+  toolCalls?: number;
   retry?: boolean;
   first?: boolean;
 }
@@ -187,6 +191,8 @@ export interface Ledger {
   turns: LedgerTurn[];
   /** Every request the index knows, whether or not its rows are loaded. */
   requestIds: string[];
+  /** Every loaded request's own metadata, for the boundary dot's inspector. */
+  requests: LedgerRow[];
   /** Visible index entries, for the summary line. */
   entryCount: number;
   agentCount: number;
@@ -258,7 +264,7 @@ function markerRow(requestId: string, turn: number | null, time: string | null, 
 export function buildLedger(
   index: LedgerIndex,
   inputs: LedgerInputs | undefined,
-  options: { agentId?: string; includeHeader?: boolean } = {},
+  options: { agentId?: string; includeHeader?: boolean; headerRequest?: LedgerInputRequest } = {},
 ): Ledger {
   const mainId = options.agentId ?? mainAgentId(index);
   const allEntries = [...index.entries, ...(index.untimedEntries ?? index.historicalEntries ?? [])];
@@ -328,6 +334,57 @@ export function buildLedger(
     value.requests.sort((left, right) => (requestNumber.get(left.id) ?? 0) - (requestNumber.get(right.id) ?? 0));
   }
 
+  const entryRow = (entry: LedgerEntry, turnOfEntry: number | null, requestId?: string): LedgerRow => ({
+    key: `entry:${entry.id}`,
+    kind: entryRowKind(entry) ?? "tool",
+    text: entry.label,
+    ...(entry.preview === undefined ? {} : { preview: entry.preview }),
+    ...(entry.resultPreview === undefined ? {} : { resultPreview: entry.resultPreview }),
+    ...(entry.usage === undefined ? {} : { usage: entry.usage }),
+    entryId: entry.id,
+    ...(requestId === undefined ? {} : { requestId }),
+    ...(entry.runId === undefined ? {} : { runId: entry.runId }),
+    ...(entry.requestExecutionId === undefined ? {} : { requestExecutionId: entry.requestExecutionId }),
+    turn: entry.turn ?? turnOfEntry,
+    time: entry.timestamp,
+    ...(entry.endTime === undefined ? {} : { endTime: entry.endTime }),
+    ...(entry.status === undefined ? {} : { status: entry.status }),
+  });
+
+  /**
+   * Draw one row per tool call, with its completion folded into it. The call
+   * and the result share a `callId`; a result with no call stays one row.
+   */
+  const pushEntries = (entries: readonly LedgerEntry[], target: LedgerRow[], turnOfEntry: number | null, requestId?: string): void => {
+    const callRows = new Map<string, LedgerRow>();
+    for (const entry of entries) {
+      const kind = entryRowKind(entry);
+      if (kind === undefined) continue;
+      if (kind === "tool-result") {
+        const call = entry.callId === undefined ? undefined : callRows.get(entry.callId);
+        if (call !== undefined) {
+          call.resultPreview = entry.resultPreview ?? entry.preview;
+          call.resultEntryId = entry.id;
+          call.endTime = entry.endTime ?? entry.timestamp ?? call.endTime;
+          continue;
+        }
+        const resultRow = entryRow(entry, turnOfEntry, requestId);
+        resultRow.kind = "tool";
+        // The completion's own preview is its output; without a call row to
+        // carry the name, the second half would repeat the first.
+        resultRow.preview = entry.label;
+        resultRow.resultPreview = entry.resultPreview ?? entry.preview;
+        resultRow.resultEntryId = entry.id;
+        target.push(resultRow);
+        continue;
+      }
+      const row = entryRow(entry, turnOfEntry, requestId);
+      if (kind === "tool" && entry.callId !== undefined) callRows.set(entry.callId, row);
+      target.push(row);
+    }
+  };
+
+  const requestsOut: LedgerRow[] = [];
   const turnsOut: LedgerTurn[] = [];
   for (const [turn, value] of [...turns.entries()].sort((left, right) => {
     if (left[0] === null) return 1;
@@ -338,6 +395,32 @@ export function buildLedger(
     for (const request of value.requests) {
       const time = requestTime.get(request.id) ?? null;
       const turnOfRequest = request.turn ?? requestTurn.get(request.id) ?? null;
+      const reply = value.entries.find((entry) => entry.contextId === request.id
+        && entry.kind === "output" && entry.eventType === "model.completed");
+      // The boundary is a dot on the request's first row, not a row of its own;
+      // the request itself stays selectable through that dot and its inspector.
+      const numberOfRequest = requestNumber.get(request.id);
+      const requestMeta: LedgerRow = {
+        key: `request:${request.id}`,
+        kind: "request",
+        text: "",
+        requestId: request.id,
+        ...(numberOfRequest === undefined ? {} : { requestNumber: numberOfRequest }),
+        ...(entryRepresentative.get(request.id) === undefined ? {} : { entryId: entryRepresentative.get(request.id) }),
+        turn: turnOfRequest,
+        time,
+        ...(reply === undefined ? {} : { usage: reply.usage }),
+        ...(reply?.timestamp === null || reply?.timestamp === undefined ? {} : { endTime: reply.timestamp }),
+        ...(request.messageCount === undefined ? {} : { messageCount: request.messageCount }),
+        ...(request.toolCount === undefined ? {} : { toolCount: request.toolCount }),
+        ...(request.rows === undefined ? {} : {
+          inputRows: request.rows.filter((row) => row.kind === "user" || row.kind === "context").length,
+        }),
+        ...(request.retry === true ? { retry: true } : {}),
+        ...(request.first === true ? { first: true } : {}),
+      };
+      requestsOut.push(requestMeta);
+      const start = rows.length;
       for (const [index, row] of (request.rows ?? []).entries()) {
         if (row.kind === "compacted" || row.kind === "trimmed") rows.push(markerRow(request.id, turnOfRequest, time, row, index));
       }
@@ -363,105 +446,51 @@ export function buildLedger(
           time,
         });
       }
-      const reply = value.entries.find((entry) => entry.contextId === request.id
-        && entry.kind === "output" && entry.eventType === "model.completed");
-      rows.push({
-        key: `request:${request.id}`,
-        kind: "request",
-        text: "",
-        requestId: request.id,
-        ...(entryRepresentative.get(request.id) === undefined ? {} : { entryId: entryRepresentative.get(request.id) }),
-        turn: turnOfRequest,
-        time,
-        ...(reply?.usage === undefined ? {} : { usage: reply.usage }),
-        ...(reply?.timestamp === null || reply?.timestamp === undefined ? {} : { endTime: reply.timestamp }),
-        ...(request.messageCount === undefined ? {} : { messageCount: request.messageCount }),
-        ...(request.toolCount === undefined ? {} : { toolCount: request.toolCount }),
-        ...(request.rows === undefined ? {} : {
-          inputRows: request.rows.filter((row) => row.kind === "user" || row.kind === "context").length,
-        }),
-        ...(request.retry === true ? { retry: true } : {}),
-        ...(request.first === true ? { first: true } : {}),
-      });
-      if (request.retry === true) continue;
-      for (const [position, row] of (request.rows ?? []).entries()) {
-        if (row.kind !== "user" && row.kind !== "context") continue;
+      if (request.retry !== true) {
+        for (const [position, row] of (request.rows ?? []).entries()) {
+          if (row.kind !== "user" && row.kind !== "context") continue;
+          rows.push({
+            key: `input:${request.id}:${position}`,
+            kind: row.kind,
+            text: row.text ?? "",
+            ...(row.source === undefined ? {} : { source: row.source }),
+            requestId: request.id,
+            ...(entryRepresentative.get(request.id) === undefined ? {} : { entryId: entryRepresentative.get(request.id) }),
+            turn: turnOfRequest,
+            time,
+            ...(row.position === undefined ? {} : { position: row.position }),
+          });
+        }
+        pushEntries(value.entries.filter((entry) => entry.contextId === request.id), rows, turnOfRequest, request.id);
+      }
+      if (numberOfRequest !== undefined) {
+        for (let index = start; index < rows.length; index += 1) {
+          rows[index] = { ...rows[index]!, requestNumber: numberOfRequest };
+        }
+      }
+      // A retried request's superseded rows stay hidden, but the request still
+      // needs a boundary: the dot and its snapshot must remain reachable, and
+      // the retry must not disappear from the numbering.
+      if (rows.length === start && request.retry === true) {
         rows.push({
-          key: `input:${request.id}:${position}`,
-          kind: row.kind,
-          text: row.text ?? "",
-          ...(row.source === undefined ? {} : { source: row.source }),
+          key: `boundary:${request.id}`,
+          kind: "request",
+          text: "",
           requestId: request.id,
-          ...(entryRepresentative.get(request.id) === undefined ? {} : { entryId: entryRepresentative.get(request.id) }),
+          ...(numberOfRequest === undefined ? {} : { requestNumber: numberOfRequest }),
           turn: turnOfRequest,
           time,
-          ...(row.position === undefined ? {} : { position: row.position }),
+          ...(request.messageCount === undefined ? {} : { messageCount: request.messageCount }),
+          ...(request.toolCount === undefined ? {} : { toolCount: request.toolCount }),
+          retry: true,
+          ...(request.first === true ? { first: true } : {}),
         });
       }
-      const calls = new Map<string, LedgerRow>();
-      for (const entry of value.entries.filter((candidate) => candidate.contextId === request.id)) {
-        const kind = entryRowKind(entry);
-        if (kind === undefined) continue;
-        const row: LedgerRow = {
-          key: `entry:${entry.id}`,
-          kind,
-          text: entry.label,
-          ...(entry.preview === undefined ? {} : { preview: entry.preview }),
-          ...(entry.resultPreview === undefined ? {} : { resultPreview: entry.resultPreview }),
-          ...(entry.usage === undefined ? {} : { usage: entry.usage }),
-          entryId: entry.id,
-          requestId: request.id,
-          ...(entry.runId === undefined ? {} : { runId: entry.runId }),
-          ...(entry.requestExecutionId === undefined ? {} : { requestExecutionId: entry.requestExecutionId }),
-          turn: entry.turn ?? turnOfRequest,
-          time: entry.timestamp,
-          ...(entry.endTime === undefined ? {} : { endTime: entry.endTime }),
-          ...(entry.status === undefined ? {} : { status: entry.status }),
-        };
-        // A completion carries the output for the call with the same id; the
-        // call row keeps the result record so its inspector can open it.
-        if (kind === "tool-result" && entry.callId !== undefined) {
-          const call = calls.get(entry.callId);
-          if (call !== undefined) {
-            call.resultPreview = entry.resultPreview ?? entry.preview;
-            call.resultEntryId = entry.id;
-            call.endTime = entry.endTime ?? entry.timestamp ?? call.endTime;
-          }
-        }
-        if (kind === "tool" && entry.callId !== undefined) calls.set(entry.callId, row);
-        rows.push(row);
-      }
+      requestMeta.toolCalls = rows.slice(start)
+        .filter((row) => row.kind === "tool" || row.kind === "mcp").length;
+      if (rows.length > start) rows[start] = { ...rows[start]!, requestStart: true };
     }
-    const orphanCalls = new Map<string, LedgerRow>();
-    for (const entry of value.orphans) {
-      const kind = entryRowKind(entry);
-      if (kind === undefined) continue;
-      const row: LedgerRow = {
-        key: `entry:${entry.id}`,
-        kind,
-        text: entry.label,
-        ...(entry.preview === undefined ? {} : { preview: entry.preview }),
-        ...(entry.resultPreview === undefined ? {} : { resultPreview: entry.resultPreview }),
-        ...(entry.usage === undefined ? {} : { usage: entry.usage }),
-        entryId: entry.id,
-        ...(entry.runId === undefined ? {} : { runId: entry.runId }),
-        ...(entry.requestExecutionId === undefined ? {} : { requestExecutionId: entry.requestExecutionId }),
-        turn: entry.turn ?? turn,
-        time: entry.timestamp,
-        ...(entry.endTime === undefined ? {} : { endTime: entry.endTime }),
-        ...(entry.status === undefined ? {} : { status: entry.status }),
-      };
-      if (kind === "tool-result" && entry.callId !== undefined) {
-        const call = orphanCalls.get(entry.callId);
-        if (call !== undefined) {
-          call.resultPreview = entry.resultPreview ?? entry.preview;
-          call.resultEntryId = entry.id;
-          call.endTime = entry.endTime ?? entry.timestamp ?? call.endTime;
-        }
-      }
-      if (kind === "tool" && entry.callId !== undefined) orphanCalls.set(entry.callId, row);
-      rows.push(row);
-    }
+    pushEntries(value.orphans, rows, turn);
     if (rows.length === 0) continue;
     const times = rows.flatMap((row) => [timestampNumber(row.time), timestampNumber(row.endTime) ?? timestampNumber(row.time)])
       .filter((value): value is number => value !== null);
@@ -565,7 +594,8 @@ export function buildLedger(
 
   // The header shows the first request once, with the prompt and tool catalog
   // it was sent. It is loaded separately from the tail window.
-  const first = [...loaded.values()].find((request) => request.first === true)
+  const first = options.headerRequest
+    ?? [...loaded.values()].find((request) => request.first === true)
     ?? (inputs?.requests ?? []).find((request) => request.first === true);
   const headerRows: LedgerRow[] = [];
   if (options.includeHeader !== false && first !== undefined) {
@@ -584,6 +614,7 @@ export function buildLedger(
   return {
     headerRows,
     turns: turnsOut,
+    requests: requestsOut,
     requestIds,
     entryCount: visible.length,
     agentCount: index.agents.length,
@@ -591,6 +622,11 @@ export function buildLedger(
     warnings: [...(index.warnings ?? [])],
     subagents,
   };
+}
+
+/** The newest page of requests; the header request is fetched separately. */
+export function latestRequestWindow(requestIds: readonly string[], size = 20): string[] {
+  return requestIds.slice(Math.max(0, requestIds.length - size));
 }
 
 /**

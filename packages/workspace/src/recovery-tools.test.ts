@@ -25,11 +25,14 @@ test("run_shell forwards explicit recovery through the existing managed executio
   await shell.execute("resume", { command: "python3 recovery-fixture.py resume", recovery_metadata_path: "recovery.json", recovery_context: context, background: true });
   assert.deepEqual(options, { background: true, environmentId: undefined, cwd: undefined, recoveryMetadataPath: "recovery.json", recoveryContext: context });
   const status = tools.find(tool => tool.name === "execution_status")!;
+  // The child never produced a result, so it is an execution failure rather
+  // than a command's verdict (#2058); the outcome is derived for a record that
+  // carries none.
   assert.deepEqual((await status.execute("inspect", { execution_id: "child" })).details, {
-    executionId: "child", id: "child", recovery: job.recovery, state: "failed",
+    executionId: "child", id: "child", outcome: "infrastructure-failed", recovery: job.recovery, state: "failed",
   });
   assert.deepEqual((await status.execute("list", {})).details, {
-    executions: [{ executionId: "child", recovery: job.recovery, state: "failed" }],
+    executions: [{ executionId: "child", outcome: "infrastructure-failed", recovery: job.recovery, state: "failed" }],
   });
   assert.equal(submissions, 1);
 });

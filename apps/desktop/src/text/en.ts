@@ -149,7 +149,7 @@ export const EN: Text = {
           hint: { artifact: "A version of this artifact was not carried in the package.", cas: "The package references object content that is missing.", evolve: "The evolution search's candidate trees, scores or budgets were not carried.", review: "A review record could not be written or read while packaging.", run: "The record of this run is incomplete.", trajectory: "A trajectory entry of this session could not be read.", version: "The original content of a file version is missing.", workspace: "A workspace file's content could not be read or is missing.", unparsed: "The package manifest carries this entry, but it is not readable text." },
           unrepresentable: "unrepresentable value",
           unparsed: (raw: string) => `${raw} (not readable text)`,
-        }, importHint: "Restore conversation, files and evidence as a read-only snapshot. Continuing research creates an independent new session. The original record is preserved.", branchHint: "Choose a completed reply. The branch inherits the prefix and recoverable evidence, excluding later research.", reply: "Branch starting point", working: "Working…", startExport: "Start export", cancelAction: "Cancel", chooseFile: "Choose a file", reselect: "Choose another", confirmImport: "Import", importedSuccess: "Research package imported.", importedSessionCount: (count: number) => `Research package imported: ${count} sessions.`, importedAlreadyInProject: "This research package is already in this project. The original session was opened and no duplicate copy was created.", exportSaving: "Saving package…", exportSaved: "Package saved", exportSaveFailed: "Failed to save the package", exportCanceled: "Export canceled", openLocation: "Open file location", exportsInProgress: (count: number) => `${count} export${count === 1 ? "" : "s"} in progress`, retrySave: "Retry save", savedExports: "Saved packages",
+        }, importHint: "Restore conversation, files and evidence as a read-only snapshot. Continuing research creates an independent new session. The original record is preserved.", branchHint: "Choose a completed reply. The branch inherits the prefix and recoverable evidence, excluding later research.", reply: "Branch starting point", working: "Working…", startExport: "Start export", cancelAction: "Cancel", chooseFile: "Choose a file", reselect: "Choose another", confirmImport: "Import", importedSuccess: "Research package imported.", importedSessionCount: (count: number) => `Research package imported: ${count} sessions.`, importedAlreadyInProject: "This research package is already in this project. The original session was opened and no duplicate copy was created.", exportSaving: "Saving package…", exportSaved: "Package saved", exportSaveFailed: "Failed to save the package", exportCanceled: "Export canceled", openLocation: "Open file location", exportsInProgress: (count: number) => `${count} export${count === 1 ? "" : "s"} in progress`, exportStageQueued: "Queued to pack", exportStagePackaging: "Packing…", exportRecords: "Export records", retrySave: "Retry save",
   },
   /** Export history: the study packages this machine has saved, reachable again
    *  after the export dialog closed or the app restarted (#1154). */
@@ -339,6 +339,9 @@ export const EN: Text = {
   },
   sidebar: {
     title: "Research sessions",
+    /** The splitter's accessible name; the current width is announced through
+     *  `aria-valuenow`, so it is not repeated here. */
+    resizeLabel: "Resize task list",
     githubStar: "Star this project on GitHub",
     newTask: "New session",
     project: "Projects",
@@ -427,7 +430,6 @@ export const EN: Text = {
     title: "Trajectory",
     summary: (turns: number, entries: number, agents: number) => `${turns} turns · ${entries} records · ${agents} agents`,
     refresh: "Refresh",
-    back: "Back to chat",
     loading: "Reading the trajectory…",
     loadError: "Could not read the trajectory",
     retry: "Retry",
@@ -453,6 +455,7 @@ export const EN: Text = {
       update: "Update",
     },
     requestMeta: (messages: number, tools: number) => `${messages} messages · ${tools} tools`,
+    requestAria: (number: number) => `Request ${number}: open this call's complete snapshot`,
     retryBadge: "Retry",
     firstBadge: "First request",
     systemPromptRow: "System prompt",
@@ -477,6 +480,8 @@ export const EN: Text = {
     searchPlaceholder: "Search titles, tools, agents, status or content",
     searchEmpty: "No matching records.",
     searchEarlier: "The matching record may be on an earlier page; load earlier records.",
+    clickToLoadEarlier: "Click to load earlier records",
+    gapRows: (count: number) => `${count} earlier requests are not loaded`,
     timelineAria: "Trajectory timeline",
     laneMain: "Main Agent",
     subCalls: "Subcalls",
@@ -534,6 +539,7 @@ export const EN: Text = {
       noResult: "No result was recorded.",
       noSchema: "No definition of this tool was found.",
       noContent: "No content was recorded.",
+      time: "Time",
     },
     contextSource: {
       durable: (channel: string) => `Durable state · ${channel}`,

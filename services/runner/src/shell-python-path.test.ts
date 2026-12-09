@@ -16,7 +16,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 
-import { shimFreePythonDirectory, persistentPythonUserBase, shellPathEnv, launchEnvironment } from "./executor.js";
+import { shimFreePythonDirectory, persistentPythonUserBase, sandboxPathEntries, shellPathEnv, launchEnvironment } from "./executor.js";
 
 // `/usr/bin/python3` on macOS is an Xcode shim that caches the developer
 // directory selection under the per-user temp directory. Inside a Seatbelt
@@ -99,22 +99,36 @@ test("the workspace path is not reproduced in the user base name", () => {
 // asserts the composed value rather than only `shimFreePythonDirectory`'s.
 
 test("an absent interpreter directory leaves PATH to the system entries alone", () => {
-  assert.equal(shellPathEnv(undefined), "/usr/bin:/bin");
+  assert.equal(shellPathEnv(undefined, "bubblewrap"), "/usr/bin:/bin");
   // Not merely "does not start with undefined" — the entry is gone entirely.
-  assert.equal(shellPathEnv(undefined).split(":").length, 2);
-  assert.ok(!shellPathEnv(undefined).split(":").includes("undefined"));
+  assert.equal(shellPathEnv(undefined, "bubblewrap").split(":").length, 2);
+  assert.ok(!shellPathEnv(undefined, "bubblewrap").split(":").includes("undefined"));
+});
+
+// macOS keeps the BSD utilities in /sbin, and the Seatbelt profile already
+// allows executing them, so PATH has to resolve them (#2072). Linux keeps the
+// two-entry set: the asymmetry is deliberate, not an oversight.
+test("the system entries differ by sandbox, and only Seatbelt reaches /sbin", () => {
+  assert.equal(shellPathEnv(undefined, "seatbelt"), "/usr/bin:/bin:/sbin");
+  assert.equal(shellPathEnv(undefined, "bubblewrap"), "/usr/bin:/bin");
+  assert.deepEqual(sandboxPathEntries("seatbelt"), ["/usr/bin", "/bin", "/sbin"]);
+  assert.deepEqual(sandboxPathEntries("bubblewrap"), ["/usr/bin", "/bin"]);
 });
 
 test("a real interpreter directory is prepended ahead of the system entries", () => {
   assert.equal(
-    shellPathEnv("/Library/Developer/CommandLineTools/usr/bin"),
+    shellPathEnv("/Library/Developer/CommandLineTools/usr/bin", "seatbelt"),
+    "/Library/Developer/CommandLineTools/usr/bin:/usr/bin:/bin:/sbin",
+  );
+  assert.equal(
+    shellPathEnv("/Library/Developer/CommandLineTools/usr/bin", "bubblewrap"),
     "/Library/Developer/CommandLineTools/usr/bin:/usr/bin:/bin",
   );
 });
 
 test("an empty directory string is dropped rather than becoming a bare entry", () => {
   // "" would otherwise produce a leading ":" — an implicit cwd entry.
-  assert.equal(shellPathEnv(""), "/usr/bin:/bin");
+  assert.equal(shellPathEnv("", "bubblewrap"), "/usr/bin:/bin");
 });
 
 test("a bare interpreter name contributes nothing, so cwd never joins PATH", () => {

@@ -60,7 +60,7 @@ import { resolveExecutionNpu, type SandboxNpu } from "./npu-devices.js";
 import { ensureSeccompFilter, type SeccompVariant } from "./seccomp.js";
 import { profileKeyAllowed, sedimentableCwd, type SessionEnvProfile } from "./session-env-profile.js";
 import type { EnvironmentStore } from "./environment-store.js";
-import { buildSeatbeltProfile, canonicalPath, seatbeltPwdShim, seatbeltWorkspaceMapping, shimsCacheFromHost } from "./seatbelt.js";
+import { buildSeatbeltProfile, canonicalPath, seatbeltHostCwd, shimsCacheFromHost } from "./seatbelt.js";
 // [windows-desktop] Windows has no SIGKILL/process-group semantics; child
 // termination goes through the platform facade (posix: child.kill passthrough,
 // win32: taskkill /T /F). See #482.
@@ -282,10 +282,21 @@ export function truncateToBudget(text: string, roomBytes: number): string {
   return truncateHeadTail(text, roomBytes);
 }
 
+/** Said on a stream that had nothing to show because the other one already
+ *  spent the shared budget. Returning "" there left an empty stderr next to a
+ *  non-zero exit, which reads like an execution that never produced any — the
+ *  shape #2058 spent a whole issue on. */
+const OUTPUT_BUDGET_STARVED_MARKER =
+  "\n...[output dropped: the stdout+stderr budget was spent]...\n";
+
 /**
  * Append to a stream under a shared stdout+stderr byte budget.
  * When the budget is exceeded, truncate with a head/tail marker instead of failing.
  * Config `maxBytes === 0` means unlimited; a computed remaining room of `0` does not.
+ *
+ * A starved stream keeps whatever it already captured — erasing a real error to
+ * honour the last few bytes would be the worse trade — and, if it captured
+ * nothing, carries a bounded notice rather than an empty string (#2058).
  */
 export function appendBounded(
   current: string,
@@ -301,6 +312,10 @@ export function appendBounded(
   const combined = current + addition;
   if (Buffer.byteLength(combined) <= room) {
     return { text: combined, truncated: false };
+  }
+  if (room <= 0) {
+    const notice = OUTPUT_BUDGET_STARVED_MARKER.slice(0, maxBytes);
+    return { text: current.length > 0 ? current : notice, truncated: true };
   }
   return { text: truncateToBudget(combined, room), truncated: true };
 }
@@ -661,14 +676,32 @@ async function shellPythonDirectory(
 }
 
 /**
+ * The system entries every sandboxed `PATH` ends with, in resolution order.
+ *
+ * macOS keeps `md5` and the other BSD checksum tools in `/sbin`, and the
+ * Seatbelt profile already allows reading and executing that subtree
+ * (`seatbelt.ts`), so leaving it off `PATH` protected nothing: it turned a
+ * working binary into `command not found` (#2072). Only resolution changes:
+ * a tool there that needs what the sandbox withholds still fails, as `ping`
+ * does without network access. `/usr/sbin`, where `sysctl` lives, stays off
+ * `PATH`. The Linux sandbox keeps the two-entry set, because `/sbin` there
+ * holds almost nothing the workspace needs and the documented contract stays
+ * as it was. The asymmetry is deliberate and asserted in
+ * `shell-python-path.test.ts`.
+ */
+export function sandboxPathEntries(sandbox: SandboxKind): readonly string[] {
+  return sandbox === "seatbelt" ? ["/usr/bin", "/bin", "/sbin"] : ["/usr/bin", "/bin"];
+}
+
+/**
  * The `PATH` a shell execution gets when no managed runtime owns the
  * interpreter. Exported because the failure it guards is not in
  * `shimFreePythonDirectory` but in the assembly: interpolating an absent
  * directory into a template literal produces the truthy string "undefined",
  * which `filter(Boolean)` then keeps as a relative entry ahead of `/usr/bin`.
  */
-export function shellPathEnv(directory: string | undefined): string {
-  return [directory, "/usr/bin", "/bin"]
+export function shellPathEnv(directory: string | undefined, sandbox: SandboxKind): string {
+  return [directory, ...sandboxPathEntries(sandbox)]
     .filter((entry): entry is string => Boolean(entry))
     .join(":");
 }
@@ -861,10 +894,6 @@ export interface SandboxLaunch {
   commandPrefix: string[];
   env: Record<string, string>;
   sandbox?: SandboxKind;
-  /** Bash text run before user code so `pwd` reports `/workspace` under a native sandbox. */
-  shellPrelude?: string;
-  /** Translate a host cwd observed by a native sandbox back to `/workspace`. */
-  toLogicalPath?: (hostPath: string) => string;
   /** Release per-launch resources such as a private temp directory. */
   cleanup?: () => Promise<void>;
 }
@@ -945,17 +974,27 @@ export async function resolveProfileChdir(
 ): Promise<string> {
   const requested = envProfile ? sedimentableCwd(envProfile.cwd) : undefined;
   if (!requested || requested === workspaceBinds.chdir) return workspaceBinds.chdir;
-  const relativePart = requested === "/workspace" ? "" : requested.slice("/workspace/".length);
-  const segments = relativePart ? relativePart.split("/") : [];
-  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
-    return workspaceBinds.chdir;
-  }
   // In the nested subagent layout the sandbox /workspace root is the read-only parent.
   const hostWorkspace = readOnlyWorkspaceRoot && workspaceBinds.chdir !== "/workspace"
     ? readOnlyWorkspaceRoot
     : workspaceRoot;
+  const logical = requested === "/workspace" || requested.startsWith("/workspace/");
+  const relativePart = logical
+    ? (requested === "/workspace" ? "" : requested.slice("/workspace/".length))
+    : undefined;
+  const segments = relativePart ? relativePart.split("/") : [];
+  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+    return workspaceBinds.chdir;
+  }
+  // A Seatbelt shell reports the real host path, so that carry-over is validated
+  // as a host path rather than rewritten from a logical one (#2071). The prefix
+  // check keeps it from naming a directory outside the workspace, which the
+  // sandbox does not grant.
+  const hostCwd = logical ? resolve(hostWorkspace, ...segments) : resolve(requested);
+  const hostRoot = resolve(hostWorkspace);
+  if (hostCwd !== hostRoot && !hostCwd.startsWith(`${hostRoot}${sep}`)) return workspaceBinds.chdir;
   try {
-    if ((await stat(resolve(hostWorkspace, ...segments))).isDirectory()) return requested;
+    if ((await stat(hostCwd)).isDirectory()) return requested;
   } catch {
     // The captured cwd no longer exists; use the mount default.
   }
@@ -1172,11 +1211,6 @@ async function buildSeatbeltLaunch(
   const tempRoot = resolve(config.dataDir, "runner-runtime", "tmp");
   await mkdir(tempRoot, { recursive: true });
   const privateTemp = await mkdtemp(resolve(tempRoot, "seatbelt-"));
-  const mapping = seatbeltWorkspaceMapping(
-    options.workspaceRoot,
-    options.readOnlyWorkspaceRoot,
-    options.chdir,
-  );
   // Shell commands get a user site that survives the run, so a package
   // installed by one command is importable by the next (#1799). Python and R
   // executions keep their environment managed, so they do not need it. The base
@@ -1214,10 +1248,10 @@ async function buildSeatbeltLaunch(
     commandPrefix: [],
     env,
     executable: config.seatbeltPath ?? "/usr/bin/sandbox-exec",
-    hostCwd: mapping.hostCwd,
+    // Seatbelt mounts nothing, so the process really runs in the host directory
+    // and every path it reports or resolves is a host path (#2071).
+    hostCwd: seatbeltHostCwd(options.workspaceRoot, options.readOnlyWorkspaceRoot, options.chdir),
     sandbox: "seatbelt",
-    shellPrelude: seatbeltPwdShim(await canonicalPath(mapping.toHostPath("/workspace"))),
-    toLogicalPath: mapping.toLogicalPath,
   };
 }
 
@@ -1641,8 +1675,10 @@ export async function executePython(
     hostRuntimeSupport,
     language,
     pathEnv: runtime
-      ? (sandbox === "seatbelt" ? `${resolve(runtime.prefixPath, "bin")}:/usr/bin:/bin` : "/opt/science-env/bin:/usr/bin")
-      : "/usr/bin:/bin",
+      ? (sandbox === "seatbelt"
+        ? [resolve(runtime.prefixPath, "bin"), ...sandboxPathEntries(sandbox)].join(":")
+        : "/opt/science-env/bin:/usr/bin")
+      : sandboxPathEntries(sandbox).join(":"),
     pythonPathEnv: localPythonPackages
       ? (sandbox === "seatbelt" ? localPythonPackages : LOCAL_PYTHON_PACKAGES_MOUNT)
       : undefined,
@@ -1696,6 +1732,10 @@ export async function executePython(
 
   return {
     ...processResult,
+    // `run_python` and `run_r` go through the Xcode shim on macOS just as
+    // `run_shell` does, so they emit the same cache warnings (#2058). Stripping
+    // only the shell path left the noise in the stderr the model reads.
+    stderr: stripShimCacheWarnings(processResult.stderr),
     cgroupMode: RESOURCE_LIMIT_MODE,
     createdFiles,
     environmentRevisionId,
@@ -1712,7 +1752,7 @@ export async function executePython(
     runnerVersion: RUNNER_VERSION,
     sandbox,
     startedAt,
-    workingDirectory: launch.chdir,
+    workingDirectory: launch.hostCwd ?? launch.chdir,
   };
   } finally {
     if (networkAccess.mode !== "none") await gateways?.release(networkAccess.revision);
@@ -1816,14 +1856,16 @@ export async function executeShell(
     hostRuntimeSupport,
     language: "shell",
     pathEnv: runtime
-      ? `${sandbox === "seatbelt" ? resolve(runtime.prefixPath, "bin") : "/opt/science-env/bin"}:/usr/bin:/bin`
+      ? (sandbox === "seatbelt"
+        ? [resolve(runtime.prefixPath, "bin"), ...sandboxPathEntries(sandbox)].join(":")
+        : "/opt/science-env/bin:/usr/bin:/bin")
       // A managed environment owns the interpreter; without one the shell gets
       // the host's, and on macOS that must not be the Xcode shim (#1799). The
       // directory is only prepended when it holds a real binary, so a host
       // without Command Line Tools keeps the previous single-entry PATH.
       // Filter the value, not its string form: `${undefined}` is "undefined",
       // which is truthy and would survive the filter as a relative entry.
-      : shellPathEnv(shellPythonDirectoryPath),
+      : shellPathEnv(shellPythonDirectoryPath, sandbox),
     pythonPathEnv: !runtime && localPythonPackages
       ? (sandbox === "seatbelt" ? localPythonPackages : LOCAL_PYTHON_PACKAGES_MOUNT)
       : undefined,
@@ -1846,7 +1888,7 @@ export async function executeShell(
     config,
     launch,
     commandArguments,
-    `${launch.shellPrelude ?? ""}${request.recoveryMetadataPath ? `export SCIENCEDISCOVERY_EXECUTION_ID='${request.executionId.replaceAll("'", "'\"'\"'")}'\n` : ""}${request.code}`,
+    `${request.recoveryMetadataPath ? `export SCIENCEDISCOVERY_EXECUTION_ID='${request.executionId.replaceAll("'", "'\"'\"'")}'\n` : ""}${request.code}`,
     executionTimeoutMs(request.executionTimeoutMs, config.execTimeoutMs),
     workspaceRoot,
     signal,
@@ -1890,7 +1932,7 @@ export async function executeShell(
     sandbox,
     startedAt,
     stderr: strippedStderr,
-    workingDirectory: launch.chdir,
+    workingDirectory: launch.hostCwd ?? launch.chdir,
   };
   } finally {
     if (networkAccess.mode !== "none") await gateways?.release(networkAccess.revision);
@@ -1964,7 +2006,10 @@ export async function executeDirectShell(
   const diagnostic = shellFailureDiagnostic(result.exitCode, result.stderr, "none");
   await assertWorkspaceWithinQuota(workspaceRoot, maxWorkspaceBytes);
   const after = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
-  return { ...result, ...(diagnostic ? { diagnostic } : {}), cgroupMode: "none", createdFiles: [...after.keys()].filter(path => !before.has(path)).sort(),
+  // The direct host shell reaches the same shims as `runDirectShell`; this
+  // exit builds its own result, so it strips on its own too (#2058).
+  return { ...result, ...(diagnostic ? { diagnostic } : {}), stderr: stripShimCacheWarnings(result.stderr),
+    cgroupMode: "none", createdFiles: [...after.keys()].filter(path => !before.has(path)).sort(),
     modifiedFiles: [...after.keys()].filter(path => before.has(path) && before.get(path) !== after.get(path)).sort(),
     environmentRevisionId: "system-shell-direct-v1", environmentVariables: env, executionId: request.executionId,
     finishedAt: new Date().toISOString(), kernelId: `ephemeral:${request.executionId}`, kernelMode: "ephemeral",
@@ -2128,6 +2173,9 @@ async function runDirectShell(
   return {
     ...processResult,
     ...(diagnostic ? { diagnostic } : {}),
+    // The direct host shell hits the same shims; it was the third path left
+    // unstripped (#2058).
+    stderr: stripShimCacheWarnings(processResult.stderr),
     cgroupMode: RESOURCE_LIMIT_MODE,
     createdFiles,
     environmentRevisionId: source.environmentRevisionId,
@@ -2143,6 +2191,6 @@ async function runDirectShell(
     runnerVersion: RUNNER_VERSION,
     sandbox: "none",
     startedAt,
-    workingDirectory: launch.chdir,
+    workingDirectory: launch.hostCwd ?? launch.chdir,
   };
 }

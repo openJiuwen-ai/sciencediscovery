@@ -15,7 +15,9 @@
 import { useEffect, useState } from "react";
 
 import { commitsOnEnter } from "../app/ime-enter.js";
+import { PANEL_NUDGE_STEP, PANEL_NUDGE_STRIDE, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH } from "../app/panel-width.js";
 import { projectWithName } from "../app/project-name.js";
+import type { SidebarResize } from "../app/use-sidebar-width.js";
 import type { WorkspaceActions } from "../app/use-workspace.js";
 import { byRecency, untitled } from "../app/session-order.js";
 import { formatStars, REPO_URL, useGithubStars } from "../app/use-github-stars.js";
@@ -74,6 +76,10 @@ interface Props {
   searchError?: string;
   /** The query the results belong to; the field is controlled from the workspace. */
   searchQuery?: string;
+  /** The column's width and the splitter's callbacks. The width is owned by the
+   *  shell, because the panel's budget and the full-screen inset read the same
+   *  number; the column only renders the handle that changes it. */
+  resize: SidebarResize;
   sessionsByProject: Record<string, Session[]>;
 }
 
@@ -188,6 +194,7 @@ export function Sidebar({
   onToggleSidebar,
   projects,
   recent,
+  resize,
   running,
   searchError,
   searchQuery = "",
@@ -646,6 +653,39 @@ export function Sidebar({
       ) : null}
 
       <RowMenu menu={menu} onClose={() => setMenu(undefined)} />
+
+      {/* The column's right edge. The handle sits inside the column because
+          `.sidebar` clips its own overflow; six pixels is the hot zone, and
+          the line it draws on hover or focus is two. */}
+      <div
+        aria-label={TEXT.sidebar.resizeLabel}
+        aria-orientation="vertical"
+        aria-valuemax={SIDEBAR_MAX_WIDTH}
+        aria-valuemin={SIDEBAR_MIN_WIDTH}
+        aria-valuenow={resize.width}
+        className="sidebar-splitter"
+        onDoubleClick={resize.reset}
+        onKeyDown={(event) => {
+          if (event.key === "Home" || event.key === "End") {
+            event.preventDefault();
+            resize.jumpTo(event.key === "Home" ? SIDEBAR_MIN_WIDTH : SIDEBAR_MAX_WIDTH);
+            return;
+          }
+          if (event.key === "Enter") {
+            event.preventDefault();
+            resize.reset();
+            return;
+          }
+          const grow = event.key === "ArrowRight";
+          if (!grow && event.key !== "ArrowLeft") return;
+          event.preventDefault();
+          const step = event.shiftKey ? PANEL_NUDGE_STRIDE : PANEL_NUDGE_STEP;
+          resize.nudge(grow ? step : -step);
+        }}
+        onPointerDown={resize.start}
+        role="separator"
+        tabIndex={0}
+      />
       </aside>
 
       {searchOpen && onSearch !== undefined ? (

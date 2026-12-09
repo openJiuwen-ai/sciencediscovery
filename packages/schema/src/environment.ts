@@ -208,9 +208,11 @@ export interface ScientificExecutionResult {
   stderr: string;
   stdout: string;
   /**
-   * Sandbox-internal working directory of this execution (e.g. `/workspace` or
-   * `/workspace/subdir`). Ephemeral runs report the launch directory; persistent
-   * shell sessions report the directory in effect after the evaluation.
+   * Working directory of this execution as the sandbox sees it: `/workspace`
+   * or `/workspace/subdir` where the sandbox mounts the workspace there, and
+   * the workspace's host path under Seatbelt, which mounts nothing (#2071).
+   * Ephemeral runs report the launch directory; persistent shell sessions
+   * report the directory in effect after the evaluation.
    */
   workingDirectory: string;
 }

@@ -27,8 +27,10 @@ import {
   buildLedger,
   earlierRequestWindow,
   initialRequestWindow,
+  latestRequestWindow,
   type Ledger,
   type LedgerEntry,
+  type LedgerInputRequest,
   type LedgerRow,
   type LedgerTurn,
 } from "../app/trajectory-ledger.js";
@@ -40,7 +42,6 @@ import { TrajectoryTimeline } from "./TrajectoryTimeline.js";
 interface Props {
   client: ApiClient;
   sessionId: string;
-  title?: string;
   onClose: () => void;
   /** The Session's model, when the board can name it. */
   model?: string;
@@ -55,15 +56,19 @@ type DetailTab = "overview" | "raw" | "system" | "tools" | "content" | "preview"
 
 interface FlatItem {
   key: string;
-  type: "header" | "turn" | "row" | "subagent-title" | "sub-row" | "sub-state" | "sub-earlier";
+  type: "header" | "turn" | "row" | "gap" | "subagent-title" | "sub-row" | "sub-state" | "sub-earlier";
   row?: LedgerRow;
   turn?: LedgerTurn;
   subagentId?: string;
   requestNumber?: number;
+  /** The sub-agent ledger's own request metadata, for its boundary dots. */
+  requests?: Map<string, LedgerRow>;
   loading?: boolean;
   error?: string;
   /** The earlier-page row says why it is offered while a query is active. */
   reason?: "search";
+  /** The gap row's count of requests that are not loaded. */
+  count?: number;
 }
 
 const ROW_HEIGHT = 30;
@@ -114,10 +119,22 @@ function rowText(row: LedgerRow): string {
   if (row.kind === "subagent-group") return TEXT.trajectoryView.subagentTitle(row.text);
   if (row.kind === "context" && row.source === undefined && row.toolCount !== undefined) return TEXT.trajectoryView.toolsRow(row.toolCount);
   if (row.kind === "context" && row.source !== undefined) return sourceLabel(row.source);
+  // A tool call and its result share one row: name and arguments, then the output.
+  if ((row.kind === "tool" || row.kind === "mcp") && row.resultPreview !== undefined) {
+    const call = row.preview ?? row.text;
+    const result = clipLine(row.resultPreview);
+    return result === "" ? clipLine(call) : `${clipLine(call)} → ${result}`;
+  }
   // A reply's preview is what the model wrote; a tool row's is its name and arguments.
   if (row.preview !== undefined && row.preview !== "") return row.preview;
   if (row.kind === "assistant" && (row.text === "model.completed" || row.text === "Model result")) return "";
   return row.text;
+}
+
+/** One line of text, shortened for a ledger cell. */
+function clipLine(text: string, max = 120): string {
+  const line = text.split(/\r?\n/u).find((candidate) => candidate.trim().length > 0)?.trim() ?? "";
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
 /** A token count, or the dash the table uses for an unreported one. */
@@ -301,9 +318,11 @@ function detailTabs(row: LedgerRow | undefined): { id: DetailTab; label: string 
  * snapshots itself. The first request is loaded with the tail window so the
  * system prompt is on screen, and earlier pages load on demand.
  */
-export function Trajectory({ client, sessionId, title, onClose, model, running = false, pollMs = LIVE_POLL_MS }: Props) {
+export function Trajectory({ client, sessionId, onClose, model, running = false, pollMs = LIVE_POLL_MS }: Props) {
   const [index, setIndex] = useState<TrajectoryIndex>();
   const [inputs, setInputs] = useState<TrajectoryInputRows>();
+  /** The first request's rows, kept apart from the paged history. */
+  const [headerRequest, setHeaderRequest] = useState<LedgerInputRequest>();
   const [loading, setLoading] = useState(true);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [indexError, setIndexError] = useState<string>();
@@ -323,7 +342,7 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [subLedgers, setSubLedgers] = useState<ReadonlyMap<string, { inputs?: TrajectoryInputRows; ledger?: Ledger; loading?: boolean; error?: string }>>(new Map());
   const [taskDetail, setTaskDetail] = useState<TrajectoryDetail>();
-  const [actualDuration, setActualDuration] = useState(true);
+  const [actualDuration, setActualDuration] = useState(false);
   const [timelineSelection, setTimelineSelection] = useState<TimeDomain>();
   const [query, setQuery] = useState("");
   const [callsCollapsed, setCallsCollapsed] = useState(false);
@@ -351,15 +370,25 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
       if (signal.aborted) return;
       setIndex(nextIndex);
       const requestIds = buildLedger(nextIndex, undefined).requestIds;
-      const window = initialRequestWindow(requestIds);
+      const window = latestRequestWindow(requestIds);
       if (window.length === 0) {
+        setHeaderRequest(undefined);
         setInputs({ schemaVersion: 1, sessionId, requests: [] });
         setLoading(false);
         return;
       }
       try {
-        const rows = await fetchTrajectoryInputRows(client, sessionId, window, signal);
-        if (!signal.aborted) setInputs(rows);
+        // The header request is read with the page but kept out of the paged
+        // history, so the system prompt is always visible without pinning a
+        // request into the middle of the window.
+        const ids = [...new Set([...window, requestIds[0]!])];
+        const rows = await fetchTrajectoryInputRows(client, sessionId, ids, signal);
+        if (signal.aborted) return;
+        setHeaderRequest(rows.requests.find((request) => request.id === requestIds[0]));
+        setInputs({
+          ...rows,
+          requests: rows.requests.filter((request) => request.id !== requestIds[0] || window.includes(request.id)),
+        });
       } catch (reason) {
         if (!signal.aborted) setInputsError(messageOf(reason));
       }
@@ -377,7 +406,7 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
     return () => controller.abort();
   }, [reload]);
 
-  const ledger = useMemo(() => (index === undefined ? undefined : buildLedger(index, inputs)), [index, inputs]);
+  const ledger = useMemo(() => (index === undefined ? undefined : buildLedger(index, inputs, { headerRequest })), [headerRequest, index, inputs]);
   const timeline = useMemo(() => {
     const blocks: TimeBlock[] = [];
     const rowByKey = new Map<string, LedgerRow>();
@@ -424,12 +453,22 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
     (ledger?.requestIds ?? []).forEach((id, position) => numbers.set(id, position + 1));
     return numbers;
   }, [ledger]);
+  const requestRows = useMemo(() => {
+    const rows = new Map<string, LedgerRow>();
+    for (const row of ledger?.requests ?? []) {
+      if (row.requestId !== undefined) rows.set(row.requestId, row);
+    }
+    return rows;
+  }, [ledger]);
   const searching = query.trim() !== "";
-  const matchRow = useCallback((row: LedgerRow, agentLabel?: string): boolean =>
-    matchesQuery(searchableText([
-      kindLabel(row, requestNumbers.get(row.requestId ?? "")),
+  const matchRow = useCallback((row: LedgerRow, agentLabel?: string, requestNumber?: number): boolean => {
+    const number = requestNumber ?? requestNumbers.get(row.requestId ?? "");
+    return matchesQuery(searchableText([
+      kindLabel(row, number),
+      ...(row.requestStart === true ? [TEXT.trajectoryView.kind.request(number ?? 0)] : []),
       rowText(row), row.status, row.resultPreview, row.subagentLabel, agentLabel,
-    ]), query), [query, requestNumbers]);
+    ]), query);
+  }, [query, requestNumbers]);
   const entriesByAgent = useMemo(() => {
     const map = new Map<string, LedgerEntry[]>();
     for (const entry of [...(index?.entries ?? []), ...(index?.untimedEntries ?? index?.historicalEntries ?? [])]) {
@@ -457,6 +496,16 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
     .map((request) => request.id)), [inputs]);
   const earlier = useMemo(() => (ledger === undefined ? undefined
     : earlierRequestWindow(ledger.requestIds, loadedIds)), [ledger, loadedIds]);
+  // The history is a contiguous tail. Everything before its first loaded
+  // request is missing, and the boundary sits at the top of the loaded ledger.
+  const gap = useMemo(() => {
+    if (ledger === undefined) return undefined;
+    const ids = ledger.requestIds;
+    const firstLoaded = ids.findIndex((id) => loadedIds.has(id));
+    if (firstLoaded <= 0) return undefined;
+    const missing = ids.slice(0, firstLoaded).filter((id) => !loadedIds.has(id));
+    return missing.length === 0 ? undefined : { count: missing.length };
+  }, [ledger, loadedIds]);
 
   const loadEarlier = useCallback(async () => {
     if (ledger === undefined || earlier === undefined || loadingEarlier) return;
@@ -518,7 +567,7 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
       const loaded = new Set((base.requests ?? [])
         .filter((request) => request.missing !== true)
         .map((request) => request.id));
-      const wanted = initialRequestWindow(requestIds, LIVE_REQUEST_PAGE).filter((id) => !loaded.has(id));
+      const wanted = latestRequestWindow(requestIds, LIVE_REQUEST_PAGE).filter((id) => !loaded.has(id));
       const rows = wanted.length === 0 ? undefined : await fetchTrajectoryInputRows(client, sessionId, wanted, signal);
       if (signal.aborted) return;
       setIndex(next);
@@ -598,11 +647,23 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
     // A pick and a tick can land in one commit; the ref then still names the
     // previous row, and replacing that row would undo the click.
     if (current === undefined || selected?.key !== current.key) return;
-    const fresh = [...ledger.headerRows, ...ledger.turns.flatMap((turn) => turn.rows)]
-      .find((row) => row.key === current.key);
+    const fresh = [
+      ...ledger.headerRows,
+      ...ledger.turns.flatMap((turn) => turn.rows),
+      // A request dot selects a metadata row from `ledger.requests`, which is
+      // outside the turn rows; sub-agent request dots use the sub ledgers.
+      ...ledger.requests,
+      ...[...subLedgers.values()].flatMap((state) => state.ledger === undefined ? [] : [
+        ...state.ledger.headerRows,
+        ...state.ledger.turns.flatMap((turn) => turn.rows),
+        ...state.ledger.requests,
+      ]),
+    ].find((row) => row.key === current.key);
     if (fresh === undefined) return;
     const changed = fresh.endTime !== current.endTime || fresh.status !== current.status
       || fresh.time !== current.time || fresh.preview !== current.preview || fresh.text !== current.text
+      || fresh.toolCalls !== current.toolCalls
+      || fresh.messageCount !== current.messageCount || fresh.toolCount !== current.toolCount
       || JSON.stringify(fresh.usage) !== JSON.stringify(current.usage);
     if (changed) { selectedRef.current = fresh; setSelected(fresh); }
     if (fresh.entryId === undefined || (!changed && fresh.endTime !== undefined)) return;
@@ -615,7 +676,7 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
         if (value !== undefined && !controller.signal.aborted && selectedRef.current?.entryId === entryId) setDetail(value);
       })
       .catch(() => undefined);
-  }, [client, ledger, liveTick, sessionId]);
+  }, [client, ledger, liveTick, sessionId, subLedgers]);
 
   useEffect(() => { selectedRef.current = selected; }, [selected]);
   // A live read lands its records at the end; only a reader already there is
@@ -709,12 +770,12 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
     return () => controller.abort();
   }, [client, selectedKey, sessionId]);
 
-  // A tool row's result lives in a second record; read it when the row first
-  // gets one, including when a live tick pairs it.
+  // A tool row's result lives in a second record. Read it when its tab is
+  // opened, including when a live tick pairs the row while that tab is open.
   useEffect(() => {
     setResultDetail(undefined);
     setResultError(undefined);
-    if (selectedResultEntryId === undefined) { setResultLoading(false); return; }
+    if (tab !== "result" || selectedResultEntryId === undefined) { setResultLoading(false); return; }
     const controller = new AbortController();
     setResultLoading(true);
     void fetchTrajectoryDetail(client, sessionId, selectedResultEntryId, controller.signal)
@@ -723,7 +784,7 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
         if (!controller.signal.aborted) { setResultError(messageOf(reason)); setResultLoading(false); }
       });
     return () => controller.abort();
-  }, [client, selectedResultEntryId, sessionId]);
+  }, [client, selectedResultEntryId, sessionId, tab]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
@@ -766,6 +827,7 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
     for (const row of ledger.headerRows) {
       if (rowShown(row)) flat.push({ key: row.key, type: "header", row });
     }
+    if (gap !== undefined) flat.push({ key: "gap:top", type: "gap", count: gap.count });
     for (const turn of ledger.turns) {
       // A search ignores the folded turn: its hits must be visible.
       if (!searching && collapsed.has(turn.turn)) {
@@ -787,16 +849,21 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
         }
         const numbers = new Map<string, number>();
         state.ledger.requestIds.forEach((id, position) => numbers.set(id, position + 1));
+        const subRequests = new Map<string, LedgerRow>();
+        for (const request of state.ledger.requests) {
+          if (request.requestId !== undefined) subRequests.set(request.requestId, request);
+        }
         const subLabel = ledger.subagents.find((subagent) => subagent.id === subagentId)?.label;
         let matchedRows = 0;
         for (const subTurn of state.ledger.turns) {
           for (const subRow of subTurn.rows) {
             if (folded && foldsWithCall(subRow)) continue;
-            if (searching && !matchRow(subRow, subLabel)) continue;
+            if (searching && !matchRow(subRow, subLabel, numbers.get(subRow.requestId ?? ""))) continue;
             matchedRows += 1;
             flat.push({
               key: `sub:${subRow.key}`, type: "sub-row", row: subRow, subagentId,
               requestNumber: numbers.get(subRow.requestId ?? ""),
+              requests: subRequests,
             });
           }
         }
@@ -814,7 +881,7 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
       }
     }
     return flat;
-  }, [autoOpened, callsCollapsed, collapsed, expanded, ledger, matchRow, searching, subLedgers]);
+  }, [autoOpened, callsCollapsed, collapsed, expanded, gap, ledger, matchRow, searching, subLedgers]);
 
   // Filtering or folding shortens the list; keep the scroll position inside it.
   useEffect(() => {
@@ -911,8 +978,7 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
       );
     }
     if (tab === "options") {
-      const toolCalls = (ledger?.turns ?? []).flatMap((turn) => turn.rows)
-        .filter((row) => row.requestId === selected.requestId && row.kind === "tool").length;
+      const toolCalls = selected.toolCalls ?? 0;
       return (
         <dl className="trajectory-overview">
           <div><dt>{labels.model}</dt><dd>{model ?? "—"}</dd></div>
@@ -941,10 +1007,10 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
     if (tab === "overview") {
       return (
         <dl className="trajectory-overview">
-          <div><dt>{labels.type}</dt><dd>{kindLabel(selected, requestNumbers.get(selected.requestId ?? ""))}</dd></div>
+          <div><dt>{labels.type}</dt><dd>{kindLabel(selected, selected.requestNumber ?? requestNumbers.get(selected.requestId ?? ""))}</dd></div>
           {selected.turn !== null ? <div><dt>{labels.turn}</dt><dd>{selected.turn}</dd></div> : null}
           {selected.requestId !== undefined ? (
-            <div><dt>{labels.request}</dt><dd>{requestNumbers.get(selected.requestId) ?? "—"}</dd></div>
+            <div><dt>{labels.request}</dt><dd>{selected.requestNumber ?? requestNumbers.get(selected.requestId) ?? "—"}</dd></div>
           ) : null}
           {selected.messageCount !== undefined ? <div><dt>{labels.messages}</dt><dd>{selected.messageCount}</dd></div> : null}
           {selected.toolCount !== undefined ? <div><dt>{labels.tools}</dt><dd>{selected.toolCount}</dd></div> : null}
@@ -1002,7 +1068,6 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
   return (
     <section className="trajectory" aria-label={TEXT.trajectoryView.title}>
       <header className="trajectory-toolbar">
-        <h1 className="trajectory-title">{title ?? TEXT.trajectoryView.title}</h1>
         {ledger !== undefined ? (
           <span className="trajectory-summary">
             {TEXT.trajectoryView.summary(ledger.turns.length, ledger.entryCount, ledger.agentCount)}
@@ -1056,16 +1121,8 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
             type="search"
             value={query}
           />
-          {earlier !== undefined ? (
-            <button className="trajectory-button" disabled={loadingEarlier} onClick={() => void loadEarlier()} type="button">
-              {loadingEarlier ? TEXT.trajectoryView.loadingEarlier : TEXT.trajectoryView.loadEarlier}
-            </button>
-          ) : null}
           <button className="trajectory-button" onClick={() => { const controller = new AbortController(); void reload(controller.signal); }} type="button">
             {TEXT.trajectoryView.refresh}
-          </button>
-          <button className="trajectory-button trajectory-back" onClick={onClose} type="button">
-            {TEXT.trajectoryView.back}
           </button>
         </div>
       </header>
@@ -1087,7 +1144,10 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
         <TrajectoryTimeline
           actualDuration={actualDuration}
           blocks={timeline.blocks}
+          hasEarlier={earlier !== undefined}
           lanes={timeline.lanes}
+          loadingEarlier={loadingEarlier}
+          onLoadEarlier={() => void loadEarlier()}
           onSelect={(rowKey) => {
             const row = timeline.rowByKey.get(rowKey);
             if (row !== undefined) setSelected(row);
@@ -1106,7 +1166,7 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
             <span>{TEXT.trajectoryView.inspector.input}</span>
             <span>{TEXT.trajectoryView.inspector.output}</span>
             <span>{TEXT.trajectoryView.inspector.thinking}</span>
-            <span />
+            <span>{TEXT.trajectoryView.inspector.time}</span>
           </div>
         ) : null}
         <div
@@ -1138,6 +1198,18 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
             <div className="trajectory-inner">
               <div style={{ height: start * ROW_HEIGHT }} aria-hidden="true" />
               {items.slice(start, end).map((item) => {
+                if (item.type === "gap") {
+                  return (
+                    <div className="trajectory-row trajectory-status-row trajectory-gap" key={item.key}>
+                      <span className="trajectory-event">
+                        <span className="trajectory-text">{TEXT.trajectoryView.gapRows(item.count ?? 0)}</span>
+                        <button className="trajectory-button" disabled={loadingEarlier} onClick={() => void loadEarlier()} type="button">
+                          {loadingEarlier ? TEXT.trajectoryView.loadingEarlier : TEXT.trajectoryView.loadEarlier}
+                        </button>
+                      </span>
+                    </div>
+                  );
+                }
                 if (item.type === "turn") {
                   return (
                     <div
@@ -1207,6 +1279,9 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
                 }
                 const row = item.row!;
                 const sub = item.type === "sub-row";
+                const requestMap = sub ? item.requests : requestRows;
+                const requestNumber = sub ? item.requestNumber : requestNumbers.get(row.requestId ?? "");
+                const request = requestMap?.get(row.requestId ?? "");
                 return (
                   <div
                     className={sub ? "trajectory-row trajectory-sub-row" : "trajectory-row"}
@@ -1227,6 +1302,37 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
                     }}
                   >
                     <span className="trajectory-event">
+                      {row.requestStart === true ? (
+                        <>
+                          <button
+                            aria-label={TEXT.trajectoryView.requestAria(requestNumber ?? 0)}
+                            className="trajectory-request-dot"
+                            data-selected={selected?.key === `request:${row.requestId}` || undefined}
+                            key="request-dot"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              if (request !== undefined) setSelected(request);
+                            }}
+                            onKeyDown={(event) => {
+                              // Enter and Space are the row's activation keys;
+                              // Escape must reach the window handler that closes
+                              // the inspector and returns to the conversation.
+                              if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+                            }}
+                            title={TEXT.trajectoryView.requestAria(requestNumber ?? 0)}
+                            type="button"
+                          >
+                            <span className="trajectory-request-dot-label">
+                              {TEXT.trajectoryView.kind.request(requestNumber ?? 0)}
+                            </span>
+                          </button>
+                          {row.kind !== "request" && request?.retry === true ? (
+                            <span className="trajectory-badge trajectory-badge-retry">
+                              {TEXT.trajectoryView.retryBadge}
+                            </span>
+                          ) : null}
+                        </>
+                      ) : null}
                       <span className="trajectory-kind" data-kind={row.kind}>
                         {kindLabel(row, sub ? item.requestNumber : requestNumbers.get(row.requestId ?? ""))}
                       </span>
@@ -1278,7 +1384,7 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
           <aside className="trajectory-inspector" aria-label={TEXT.trajectoryView.inspector.raw} data-row-kind={selected.kind}>
             <header className="trajectory-inspector-head">
               <span className="trajectory-kind" data-kind={selected.kind}>
-                {kindLabel(selected, requestNumbers.get(selected.requestId ?? ""))}
+                {kindLabel(selected, selected.requestNumber ?? requestNumbers.get(selected.requestId ?? ""))}
               </span>
               <span className="trajectory-inspector-time">{clock(selected.time)}</span>
               <button className="trajectory-inspector-close" onClick={() => setSelected(undefined)} type="button" aria-label={TEXT.trajectoryView.inspector.close}>

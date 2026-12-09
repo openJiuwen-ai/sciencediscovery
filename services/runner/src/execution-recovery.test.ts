@@ -117,7 +117,10 @@ async function failOriginal(f: Awaited<ReturnType<typeof fixture>>, id = "origin
     return output;
   });
   const original = await finished(f.manager, id);
-  assert.equal(original.state, "failed", original.error ?? "");
+  // The command ran and exited 7: the execution completed, the command failed
+  // (#2058). Recovery keys off the outcome, not the lifecycle state.
+  assert.equal(original.state, "completed", original.error ?? "");
+  assert.equal(original.outcome, "command-failed");
   assert.equal(original.result?.exitCode, 7);
   return original;
 }
@@ -418,7 +421,8 @@ test("publication recovery preserves continuation evidence and same-ID submissio
   f.manager = new ExecutionManager(f.root);
   await f.manager.ready();
   const recovered = f.manager.get(input.executionId, owner);
-  assert.equal(recovered.state, "failed");
+  assert.equal(recovered.state, "completed");
+  assert.equal(recovered.outcome, "command-failed");
   assert.deepEqual(recovered.recovery, journal.execution.recovery);
   assert.equal(recovered.evidence?.workspaceVersionDigest, recovered.version?.digest);
   await f.versions.validateClosure(recovered.version!);

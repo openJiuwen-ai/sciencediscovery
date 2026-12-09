@@ -1508,3 +1508,30 @@ test("a send that can be pressed carries no blocked reason, and a run keeps its 
     "a disabled queue explains the missing model");
   assert.match(blockedQueue, new RegExp(`title="${TEXT.composer.stopHint}"`, "u"), "stop keeps its own hint");
 });
+
+test("a globally disabled reviewer shows a disabled switch and says why", () => {
+  const markup = renderToStaticMarkup(
+    <SessionSettingsMenu
+      automaticReviewEnabled
+      onAutomaticReview={() => {}}
+      onClose={() => {}}
+      onRunReview={() => {}}
+      reviewerEnabled={false}
+    />,
+  );
+  assert.match(markup, new RegExp(TEXT.reviewer.unavailable));
+  // The switch and the level row are both inert: this window cannot switch the
+  // system-wide reviewer back on, so offering a working control would lie.
+  const switchTag = markup.match(/<button[^>]*aria-label="自动审阅"[^>]*>/)?.[0] ?? "";
+  assert.match(switchTag, /disabled/, "the auto-review switch must be inert while the reviewer is off");
+  const enabled = renderToStaticMarkup(
+    <SessionSettingsMenu
+      automaticReviewEnabled
+      onAutomaticReview={() => {}}
+      onClose={() => {}}
+      onRunReview={() => {}}
+      reviewerEnabled
+    />,
+  );
+  assert.doesNotMatch(enabled, new RegExp(TEXT.reviewer.unavailable));
+});

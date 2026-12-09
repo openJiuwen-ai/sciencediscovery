@@ -321,6 +321,27 @@ test.describe("GitHub star", () => {
   });
 });
 
+/** The task column's own width, as the shell lays it out. */
+const SIDEBAR_WIDTH_KEY = "sciencediscovery-desktop:sidebar-width";
+const sidebarSplitter = (page: Page) => page.getByRole("separator", { name: "调整任务列表宽度" });
+
+async function sidebarWidth(page: Page): Promise<number> {
+  const box = await page.locator(".sidebar").boundingBox();
+  if (box === null) throw new Error("the task column is not on screen");
+  return Math.round(box.width);
+}
+
+async function dragSidebar(page: Page, deltaX: number): Promise<void> {
+  const box = await sidebarSplitter(page).boundingBox();
+  if (box === null) throw new Error("the task column's splitter is not on screen");
+  const x = box.x + box.width / 2;
+  const y = box.y + Math.min(box.height / 2, 200);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + deltaX, y, { steps: 8 });
+  await page.mouse.up();
+}
+
 test.describe("sidebar", () => {
   test("a folded sidebar is still folded after a reload", async ({ page }) => {
     await installMockApi(page, { sessions: [makeSession()] });
@@ -337,5 +358,88 @@ test.describe("sidebar", () => {
     // The width the reader asked for is still theirs, like the panel's state.
     await expect(shell).toHaveClass(/sidebar-hidden/u);
     await expect(page.getByRole("button", { name: "显示侧栏" })).toBeVisible();
+  });
+
+  test("dragging the column changes its width, and a reload keeps it", async ({ page }) => {
+    await installMockApi(page, { sessions: [makeSession()] });
+    await page.goto("/");
+    expect(await sidebarWidth(page)).toBe(296);
+
+    await dragSidebar(page, 64);
+    const widened = await sidebarWidth(page);
+    expect(widened).toBeGreaterThan(296);
+    expect(
+      await page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? "null"), SIDEBAR_WIDTH_KEY),
+    ).toBe(widened);
+
+    await page.reload();
+
+    // The width the reader dragged is theirs across a restart, like the
+    // column's folded state above.
+    expect(await sidebarWidth(page)).toBe(widened);
+  });
+
+  test("the splitter follows the arrow keys and resets on double-click", async ({ page }) => {
+    await installMockApi(page, { sessions: [makeSession()] });
+    await page.goto("/");
+
+    const splitter = sidebarSplitter(page);
+    const start = Number(await splitter.getAttribute("aria-valuenow"));
+    expect(start).toBe(296);
+
+    await splitter.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(async () => Number(await splitter.getAttribute("aria-valuenow"))).toBe(start + 16);
+    // The ends are the column's own bounds, not the window's ceiling.
+    await page.keyboard.press("Home");
+    await expect.poll(async () => Number(await splitter.getAttribute("aria-valuenow"))).toBe(240);
+    await page.keyboard.press("End");
+    await expect.poll(async () => Number(await splitter.getAttribute("aria-valuenow"))).toBe(480);
+
+    await splitter.dblclick();
+    await expect.poll(async () => Number(await splitter.getAttribute("aria-valuenow"))).toBe(296);
+  });
+
+  test("a narrow window hides the column without overwriting its width", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 800 });
+    await installMockApi(page, { sessions: [makeSession()] });
+    await page.goto("/");
+    await dragSidebar(page, 64);
+    const widened = await sidebarWidth(page);
+
+    // <820px hides both side columns (#2205); the drag is gone with them.
+    await page.setViewportSize({ width: 800, height: 800 });
+    await expect(page.locator(".sidebar")).toBeHidden();
+    await expect(sidebarSplitter(page)).toBeHidden();
+    expect(
+      await page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? "null"), SIDEBAR_WIDTH_KEY),
+    ).toBe(widened);
+
+    await page.setViewportSize({ width: 1440, height: 800 });
+
+    // What is remembered is the width the reader chose, not the width the
+    // narrow window could show.
+    await expect.poll(() => sidebarWidth(page)).toBe(widened);
+  });
+
+  test("an open panel caps the dragged column instead of folding it away", async ({ page }) => {
+    await page.setViewportSize({ width: 1300, height: 800 });
+    await installMockApi(page, { sessions: [makeSession()] });
+    await page.goto("/");
+    await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+    await page.getByRole("button", { name: "工作区面板" }).click();
+    await expect(page.locator(".workspace-panel")).toBeVisible();
+
+    // 1300 - 76 - 480 - 348 = 396: the column stops where the panel's floor
+    // and the composer's floor still fit, and it does not fold itself away.
+    await dragSidebar(page, 400);
+    expect(await sidebarWidth(page)).toBeLessThanOrEqual(396);
+    await expect(page.locator(".workspace-panel")).toBeVisible();
+    await expect(page.locator(".app-shell")).not.toHaveClass(/sidebar-hidden/u);
+
+    // The drag asked past the cap, so closing the panel gives the whole
+    // request back rather than the clamped width.
+    await page.getByRole("button", { name: "收起面板" }).click();
+    await expect.poll(() => sidebarWidth(page)).toBe(480);
   });
 });

@@ -1637,12 +1637,14 @@ test("lost observation completionStatus reports unconfirmed instead of failed", 
 
 test("reconcile adopts exit-code settled status and clears stale error/finishedAt", async (context) => {
   const f = await fixture(context);
-  const cases: Array<{ exitCode: number; expected: "succeeded" | "failed"; label: string }> = [
-    { exitCode: 0, expected: "succeeded", label: "exit 0" },
-    { exitCode: 1, expected: "failed", label: "exit 1" },
-    { exitCode: 127, expected: "failed", label: "exit 127" },
+  // Provenance still calls a non-zero exit a failed *run* — that is what the run
+  // did. `outcome` is the field that says the runner itself was fine (#2058).
+  const cases: Array<{ exitCode: number; expected: "succeeded" | "failed"; outcome: string; label: string }> = [
+    { exitCode: 0, expected: "succeeded", outcome: "succeeded", label: "exit 0" },
+    { exitCode: 1, expected: "failed", outcome: "command-failed", label: "exit 1" },
+    { exitCode: 127, expected: "failed", outcome: "command-failed", label: "exit 127" },
   ];
-  for (const { exitCode, expected, label } of cases) {
+  for (const { exitCode, expected, outcome, label } of cases) {
     let submitted = 0;
     let observations = 0;
     const runner = {
@@ -1678,6 +1680,7 @@ test("reconcile adopts exit-code settled status and clears stale error/finishedA
     const reconciled = await service.wait(job.id, owner, 0, undefined, () => runner);
     assert.equal(reconciled.state, "completed", label);
     assert.equal(reconciled.provenance, "committed", label);
+    assert.equal(reconciled.outcome, outcome, label);
     assert.equal(reconciled.error, undefined, `${label}: stale observation error must be cleared`);
     assert.equal(reconciled.result?.exitCode, exitCode, label);
     assert.ok(reconciled.finishedAt, label);
@@ -1708,8 +1711,65 @@ test("live observe and reconcile write the same exit-code settled status", async
     const done = await f.service.wait(job.id, owner, 1_000);
     assert.equal(done.state, "completed");
     assert.equal(done.provenance, "committed");
+    assert.equal(done.outcome, exitCode === 0 ? "succeeded" : "command-failed", `live exit ${exitCode}`);
     assert.equal(reported, exitCode === 0 ? "succeeded" : "failed", `live exit ${exitCode}`);
   }
+});
+
+test("a command's own non-zero exit is a completed execution, not a failed one", async (context) => {
+  const f = await fixture(context);
+  // #2058: `find` returning 1 because one directory was unreadable used to be
+  // reported as `state: "failed"` with an empty stderr, which reads exactly like
+  // a sandbox that never started. The two are now separate: the exit code is the
+  // command's verdict, and only a run that produced no result is a failure.
+  const runner = {
+    startShellExecution: async (r: ShellExecutionRequest) => ({ ...owner, id: r.executionId, state: "running", queuedAt: "now" }),
+    getShellExecution: async (id: string) => ({
+      ...owner, id, state: "completed", queuedAt: "now",
+      result: { ...f.result, exitCode: 1 }, version: f.ref,
+    }),
+  } as unknown as RunnerClient;
+  const job = await f.service.start(owner, identity, () => runner, (id, dispatch) => dispatch(request(id)));
+  const done = await f.service.wait(job.id, owner, 1_000);
+  assert.equal(done.state, "completed", "the runner did its job");
+  assert.equal(done.outcome, "command-failed", "the command said no");
+  assert.equal(done.result?.exitCode, 1, "the exit code is still reported truthfully");
+  assert.equal(done.error, undefined, "a non-zero exit is not an execution error");
+});
+
+test("the completion notice names a non-zero exit instead of reporting finished work", async (context) => {
+  const f = await fixture(context);
+  // The notice is what the model reads when the execution wakes it (#2058): a
+  // completed execution whose command failed must not read as done.
+  const runner = {
+    startShellExecution: async (r: ShellExecutionRequest) => ({ ...owner, id: r.executionId, state: "running", queuedAt: "now" }),
+    getShellExecution: async (id: string) => ({
+      ...owner, id, state: "completed", outcome: "command-failed", queuedAt: "now",
+      result: { ...f.result, exitCode: 1 }, version: f.ref,
+    }),
+  } as unknown as RunnerClient;
+  const job = await f.service.start(owner, identity, () => runner, (id, dispatch) => dispatch(request(id)));
+  await f.service.wait(job.id, owner, 1_000);
+  const [notice] = f.notices.unread(owner);
+  assert.match(notice!.message, /: completed; the command exited non-zero; provenance committed\./);
+});
+
+test("an execution that produced no result is still a failed execution", async (context) => {
+  const f = await fixture(context);
+  // The other half of the distinction: nothing ran to completion, so this is
+  // the shape that must keep reading as a failure.
+  const runner = {
+    startShellExecution: async (r: ShellExecutionRequest) => ({ ...owner, id: r.executionId, state: "running", queuedAt: "now" }),
+    getShellExecution: async (id: string) => ({
+      ...owner, id, state: "failed", queuedAt: "now",
+      error: "sandbox setup failed",
+    }),
+  } as unknown as RunnerClient;
+  const job = await f.service.start(owner, identity, () => runner, (id, dispatch) => dispatch(request(id)));
+  const done = await f.service.wait(job.id, owner, 1_000);
+  assert.equal(done.state, "failed");
+  assert.equal(done.outcome, "infrastructure-failed");
+  assert.equal(done.result, undefined, "no result exists to interpret");
 });
 
 test("context recovery uses committed exit status once and never invokes legacy adoption", async context => {

@@ -64,6 +64,8 @@ bind Agent×Runner Workspace read-write at /workspace
 
 Legacy synchronous requests abort on disconnect. Managed Shell Executions survive a client waiting deadline or disconnect; cancellation is explicit through the Execution management endpoint.
 
+The macOS Seatbelt backend has no mount step at all: it denies by default and grants read/execute on the system trees instead. Its Shell `PATH` ends with `/usr/bin:/bin:/sbin`, assembled by `sandboxPathEntries` (`services/runner/src/executor.ts`); the Command Line Tools directory, or a selected environment's `bin`, comes before those entries when present. `/sbin` is included because macOS keeps `md5` and the other BSD checksum tools there and the profile already allows executing that subtree, so omitting it only turned a working binary into `command not found` (#2072). Only name resolution changes: an `/sbin` tool that needs something the sandbox blocks still fails, as `ping` does with `ping: sendto: Operation not permitted`. `/usr/sbin`, where `sysctl` lives, stays off `PATH`. The Linux sandbox keeps `/usr/bin:/bin`, so a command that depends on an `/sbin` tool is not portable between the two; use `cksum`, `shasum` or `python3 -c 'import hashlib …'` when it must run on both.
+
 ### 3.1 Sandbox network access
 
 Sandbox network access is a system setting. API snapshots it into every Permission Epoch (`networkPolicy` plus `networkAccess`, including a content-derived `revision`) and Runner shapes the sandbox from that snapshot. It is unrelated to the Network proxies settings, which govern the API/Gateway/MCP's own outbound calls and never affect sandbox code.
@@ -194,6 +196,8 @@ Separately from the above, Runner still exposes an opt-in Host NPU Broker for al
 The exception is “allowlisted host model job,” not “host shell for the Agent.” NPU deployment variables live in [Configuration reference](../reference/configuration.md#environment-variables-local-mode), and the model-visible tool contract lives in [Built-in tools](../reference/builtin-tools.md#other-conditional-tools).
 
 ## 4. Execution model and quotas
+
+The workspace path contract depends on the target Runner's sandbox. Bubblewrap mounts the workspace read-write at `/workspace`, so `run_shell` rewrites a host workspace path in the command to that mounted spelling. Seatbelt and direct execution (`sandbox: "none"`, including the Windows desktop Runner) mount nothing: `pwd`, `workingDirectory` and the Session env profile carry the workspace's host path, and `run_shell` passes a host path through instead of rewriting it to `/workspace` (#2071, #2283). Use the host path or a path relative to the cwd there; outside bubblewrap `/workspace` neither exists nor is synthesized.
 
 - Writes to the same physical Workspace serialize across processes. Different Workspaces can execute concurrently. The lease remains held until the workload exits and CAS snapshot/ref publication completes; status and logs do not take the write lease.
 - Runner workspace defaults to 10 GiB and is checked before and every 100 ms during execution; `0` is unlimited.

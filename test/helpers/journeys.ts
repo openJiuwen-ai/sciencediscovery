@@ -21,7 +21,7 @@ import { apiBaseUrl, authorizationHeader } from "../e2e-auth.js";
 import { retryRead } from "./read-retry.ts";
 import { deleteOwnedProject } from "./project-cleanup.ts";
 import { RunPollRecovery } from "./run-poll-recovery.js";
-import { RunChainSettler } from "./run-chain.ts";
+import { waitForRunChainSettled } from "./run-chain-poll.ts";
 import { stopAndVerifySession, type SessionActivity, type SessionShutdownResult } from "./session-shutdown.ts";
 import type { ModelApiVariant, ModelThinkingEffort, ModelThinkingMode } from "@sciencediscovery/schema";
 
@@ -283,12 +283,7 @@ export async function waitForRunTerminal(
 }
 
 /** The entire generation budget expired while the main-Agent Run chain was still active. */
-export class RunChainTimeoutError extends Error {
-  constructor(rootRunId: string, timeoutMs: number) {
-    super(`Run chain rooted at ${rootRunId} did not settle within ${timeoutMs} ms`);
-    this.name = "RunChainTimeoutError";
-  }
-}
+export { RunChainTimeoutError } from "./run-chain-poll.ts";
 
 /**
  * Follow one foreground Run through deferred shell work and automatic main-Agent wake Runs.
@@ -322,38 +317,27 @@ export async function waitForRunChainTerminal(
   page: Page,
   sessionId: string,
   rootRunId: string,
-  options: { quietMs?: number; timeout?: number } = {},
+  options: {
+    quietMs?: number;
+    timeout?: number;
+    /** Replaces the wall clock and the poll pause, so a test need not spend the budget. */
+    now?: () => number;
+    sleep?: (ms: number) => Promise<void>;
+  } = {},
 ): Promise<{ run: JourneyRun; runs: JourneyRun[] }> {
-  const timeout = options.timeout ?? 420_000;
-  const quietMs = options.quietMs ?? 3_000;
-  const deadline = Date.now() + timeout;
-  const settler = new RunChainSettler<JourneyRun>();
-  const recovery = new RunPollRecovery();
-  let lastReadError: unknown;
   const prefix = `/api/sessions/${encodeURIComponent(sessionId)}`;
-  while (Date.now() < deadline) {
-    try {
-      const requestTimeout = Math.max(1, Math.min(30_000, deadline - Date.now()));
-      const runs = await apiJson<JourneyRun[]>(page, `${prefix}/runs`, { timeoutMs: requestTimeout });
+  return waitForRunChainSettled<JourneyRun>(rootRunId, {
+    ...options,
+    read: async (timeoutMs) => {
+      const runs = await apiJson<JourneyRun[]>(page, `${prefix}/runs`, { timeoutMs });
       const activity = await apiJson<{ executions?: Array<{ agentId?: string; id?: string; state?: string }>;
         timers?: Array<{ agentId?: string; id?: string; state?: string }> }>(
-        page, `${prefix}/agent-activity`, { timeoutMs: requestTimeout },
+        page, `${prefix}/agent-activity`, { timeoutMs },
       );
-      recovery.succeeded();
-      lastReadError = undefined;
-      await approveAllPendingPermissions(page, sessionId);
-      const settled = settler.observe(runs, activity.executions ?? [], rootRunId, Date.now(), quietMs, activity.timers ?? []);
-      if (settled) return settled;
-    } catch (error) {
-      settler.resetQuiet();
-      lastReadError = error;
-      const failures = recovery.failed(error);
-      console.warn(`[run-chain-poll] root=${rootRunId} transient failure ${failures}/3: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    await new Promise<void>((resolve) => setTimeout(resolve, Math.min(250, Math.max(1, deadline - Date.now()))));
-  }
-  if (lastReadError) throw lastReadError;
-  throw new RunChainTimeoutError(rootRunId, timeout);
+      return { runs, activity };
+    },
+    afterRead: () => approveAllPendingPermissions(page, sessionId),
+  });
 }
 
 /** Stop wake admission first, then cancel and verify all work in this isolated E2E Session. */

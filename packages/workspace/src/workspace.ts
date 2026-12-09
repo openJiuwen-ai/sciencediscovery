@@ -20,8 +20,9 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 
 import type { AgentTool } from "@sciencediscovery/tools";
 import { invalidToolArguments, missingRequiredArguments } from "@sciencediscovery/tools";
-import type { WorkspaceTransfer, WorkspaceTransferInput } from "@sciencediscovery/schema";
+import type { SandboxKind, WorkspaceTransfer, WorkspaceTransferInput } from "@sciencediscovery/schema";
 import {
+  executionOutcome,
   SANDBOX_SKILL_EXTENSIONS_ROOT,
   SANDBOX_SKILL_PACKAGES_ROOT,
   SKILL_EXTENSIONS_WORKSPACE_PATH,
@@ -29,6 +30,7 @@ import {
   SKILL_PACKAGES_ENVIRONMENT_VARIABLE,
   SKILL_PACKAGES_PORTABLE_ROOT,
   skillRootAliases,
+  type ExecutionOutcome,
 } from "@sciencediscovery/schema";
 import { detectBinaryFile, guessMediaType, readTextFilePage } from "./file-page.js";
 import { documentKind, extractDocumentText } from "./document-text.js";
@@ -143,18 +145,27 @@ function sandboxNetworkArgumentRecovery(error: unknown) {
 /** Keep the model-facing Shell result focused on facts it can act on.
  * The execution ledger and provenance store retain the complete record. */
 function shellExecutionModelView(execution: Pick<AgentShellExecution,
-  "error" | "finalization" | "id" | "recovery" | "result" | "state">): Record<string, unknown> {
+  "error" | "finalization" | "id" | "outcome" | "recovery" | "result" | "state">): Record<string, unknown> {
   const result = execution.result;
   const pending = execution.state === "queued" || execution.state === "running";
+  // Records written before `outcome` existed carry none, so derive it from the
+  // same rule the runner used rather than treating a non-zero exit as failure.
+  const outcome = execution.outcome ?? executionOutcome(execution.state, result);
   const instruction = execution.state === "unknown"
     ? "Original execution outcome is unconfirmed. Use execution_status to re-synchronize the same ID and execution_logs for retained output. Do not create a replacement or resume from a checkpoint while its process state is unknown."
     : pending
       ? "Execution is still running or queued. The wait ended, not the command. Use execution_status, execution_logs or execution_cancel; do not resubmit it."
-      : undefined;
+      : outcome === "command-failed"
+        // The distinction #2058 asked for: the runner worked, the command said no.
+        ? "The command ran to completion and exited non-zero. That is the command's own result, not an execution failure: read exitCode, stdout and stderr before deciding what to do next, and do not retry the same command unchanged."
+        : outcome === "network-denied"
+          ? "The command exited 0, but the sandbox refused at least one outbound host, so its output may be incomplete. Inspect networkDeniedHosts and networkPermission before trusting the result."
+          : undefined;
   const networkPermission = result?.networkPermission;
   return {
     executionId: execution.id,
     state: execution.state,
+    ...(outcome ? { outcome } : {}),
     ...(result ? {
       exitCode: result.exitCode,
       ...(result.stdout !== undefined ? { stdout: result.stdout } : {}),
@@ -183,6 +194,21 @@ function shellExecutionModelView(execution: Pick<AgentShellExecution,
       ? { finalization: execution.finalization } : {}),
     ...(instruction ? { instruction } : {}),
   };
+}
+
+/**
+ * Whether a finished execution should be reported to the model as a tool error.
+ *
+ * A command that ran and exited non-zero carries its verdict in `exitCode`, so
+ * it is not a tool failure — reporting it as one made `find` returning 1 look
+ * like a broken sandbox and sent the model into retry loops (#2058). A run that
+ * produced no result, was cancelled, or had part of its network refused is
+ * still reported as an error: in those cases the output cannot be trusted as a
+ * complete answer.
+ */
+function shellExecutionIsError(state: AgentShellExecution["state"], outcome: ExecutionOutcome | undefined): boolean {
+  return state === "unknown" || outcome === "infrastructure-failed" || outcome === "cancelled"
+    || outcome === "network-denied";
 }
 
 /** Keep streams as real lines so the shared output bounder can count, preview,
@@ -487,6 +513,18 @@ export interface WorkspaceToolOptions {
     cancel(id: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
   };
   createSkill?: (input: CreateSkillPackageRequest, signal?: AbortSignal) => Promise<SkillReviewDraftSummary>;
+  /**
+   * The sandbox the target Runner runs. It decides how a path is spelled for
+   * that backend: `/workspace` where the sandbox mounts the workspace there,
+   * the host path where it mounts nothing (#2071). It is asked only for a
+   * dispatch that names the workspace by its host path, because a relative
+   * path is spelled the same everywhere. An absent answer keeps the
+   * mounted-path assumption; only Seatbelt and direct execution (`none`) mount
+   * nothing and keep the host path. The answer only spells a path, so the
+   * callee must give up promptly rather than leave the dispatch waiting, and
+   * must stop waiting when `signal` aborts.
+   */
+  sandboxKindFor?: (runnerId?: string, signal?: AbortSignal) => Promise<SandboxKind | undefined>;
   /** Run-scoped capabilities supplied by the API composition layer. */
   extraTools?: AgentTool[];
   materializeArtifact?: (input: { artifactId: string; version: number; path: string }, signal?: AbortSignal) => Promise<{ artifact_id: string; version: number; version_id: string; path: string; sha256: string; size: number }>;
@@ -762,12 +800,28 @@ export function workspaceRelativeCwd(workspaceRoot: string, cwd: string | undefi
 /**
  * A command written with the Agent Workspace's host path, as the sandbox sees it: mounted at `/workspace`.
  * JiuwenSwarm tells the model its project directory by that host path, which the sandbox does not have.
+ *
+ * Bubblewrap mounts the workspace at `/workspace`; Seatbelt and direct execution (`none`, including the
+ * Windows desktop Shell) mount nothing, so `/workspace` does not exist there: rewriting a host path into
+ * it would produce a spelling no command can resolve, while the host path itself works. Those backends
+ * therefore keep the command as written (#2071, #2283).
  */
-export function sandboxWorkspacePaths(workspaceRoot: string, command: string): string {
+export function sandboxWorkspacePaths(workspaceRoot: string, command: string, sandbox?: SandboxKind): string {
+  if (!sandboxMountsWorkspace(sandbox)) return command;
   const root = resolve(workspaceRoot);
   if (root === "/" || !command.includes(root)) return command;
   const escaped = root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return command.replace(new RegExp(`${escaped}(?=$|[/\\s'"\`;:|&()<>])`, "g"), "/workspace");
+}
+
+/**
+ * Whether this backend mounts the workspace at `/workspace` and spells a host
+ * path that way. Bubblewrap does. Seatbelt and direct execution (`none`) mount
+ * nothing and keep the host path (#2071, #2283). An unknown answer keeps the
+ * mounted-path assumption, because that is the common backend shape.
+ */
+function sandboxMountsWorkspace(sandbox: SandboxKind | undefined): boolean {
+  return sandbox !== "seatbelt" && sandbox !== "none";
 }
 
 function descendantPath(parent: string, child: string): string | undefined {
@@ -781,6 +835,7 @@ async function resolveSandboxScriptPath(
   readOnlyWorkspaceRoot: string | undefined,
   skillPackagesRoot: string | undefined,
   requestedPath: string,
+  sandbox?: SandboxKind,
 ): Promise<{ environmentVariable?: string; path: string }> {
   const mounted = normalizeMountedReadPath(requestedPath);
   const mountedRoot = mounted.root === "skills"
@@ -815,6 +870,11 @@ async function resolveSandboxScriptPath(
   if (mounted.root === "extensions") {
     return { environmentVariable: SKILL_EXTENSIONS_ENVIRONMENT_VARIABLE, path: relativeScriptPath };
   }
+
+  // A backend that mounts nothing addresses the script by the path the file
+  // really has on the host: Seatbelt and direct execution (`none`, including the
+  // Windows desktop Shell) have no `/workspace` to point at (#2071, #2283).
+  if (!sandboxMountsWorkspace(sandbox)) return { path: canonicalScript };
 
   let sandboxRoot = "/workspace";
   if (readOnlyWorkspaceRoot) {
@@ -1862,14 +1922,24 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
             + "Example: command=\"python -c 'print(1)'\" or scriptPath=\"analysis.py\".",
           );
         }
-        let code = sandboxWorkspacePaths(workspaceRoot,
-          [params.command?.trim() ?? "", ...(params.command ? params.arguments ?? [] : []).map(shellQuote)].join(" ").trim());
+        const command = [params.command?.trim() ?? "", ...(params.command ? params.arguments ?? [] : []).map(shellQuote)].join(" ").trim();
+        // Only a dispatch that names the workspace by its host path depends on
+        // the target's sandbox: a relative path is spelled the same everywhere,
+        // so the common call never asks the Runner.
+        const namesWorkspace = Boolean(params.scriptPath) || command.includes(resolve(workspaceRoot));
+        // No answer keeps the mounted-path spelling. That includes a stopped
+        // run, which the dispatch below reports through its own abort handling.
+        const sandboxKind = namesWorkspace && options.sandboxKindFor
+          ? await options.sandboxKindFor(params.runner_id, signal).catch(() => undefined)
+          : undefined;
+        let code = sandboxWorkspacePaths(workspaceRoot, command, sandboxKind);
         if (params.scriptPath) {
           const script = await resolveSandboxScriptPath(
             workspaceRoot,
             options.readOnlyWorkspaceRoot,
             skillPackagesRoot,
             params.scriptPath,
+            sandboxKind,
           );
           const scriptWord = script.environmentVariable
             ? `"\${${script.environmentVariable}}"/${shellQuote(script.path)}`
@@ -1910,7 +1980,11 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
           }
           const modelView = shellExecutionModelView(execution);
           return {
-            isError: ["failed", "cancelled", "unknown"].includes(execution.state) || Boolean(execution.result?.networkDeniedHosts?.length),
+            // A command's own non-zero exit is a result, not a tool failure: the
+            // exit code is already in the payload and the view explains it. Only
+            // an execution that produced no result — or one whose process state
+            // is unknown — is reported as an error (#2058).
+            isError: shellExecutionIsError(execution.state, execution.outcome ?? executionOutcome(execution.state, execution.result)),
             content: [{ type: "text", text: shellExecutionModelText(modelView) }],
             details: shellExecutionAuditView(execution, modelView),
           };
@@ -1919,13 +1993,10 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
         const result = await options.executeShell!(code, "ephemeral", signal, toolCallId, params.runner_id, {
           environmentId: params.environment_id, cwd, ...(params.network_authorization_id !== undefined ? { networkAuthorizationId: params.network_authorization_id } : {}),
         });
-        const modelView = shellExecutionModelView({
-          id: result.executionId,
-          result,
-          state: result.exitCode === 0 && !result.networkDeniedHosts?.length ? "completed" : "failed",
-        });
+        // The command ran and returned; its exit code is the command's verdict.
+        const modelView = shellExecutionModelView({ id: result.executionId, result, state: "completed" });
         return {
-          isError: result.exitCode !== 0 || Boolean(result.networkDeniedHosts?.length),
+          isError: shellExecutionIsError("completed", executionOutcome("completed", result)),
           content: [{ type: "text", text: shellExecutionModelText(modelView) }],
           details: modelView,
         };

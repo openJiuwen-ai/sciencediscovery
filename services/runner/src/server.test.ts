@@ -73,9 +73,11 @@ test("managed execution keeps the stricter of the request and Runner execution l
   assert.throws(() => boundedExecutionTimeoutMs(1.5, 0), /non-negative integer/);
 });
 
-test("appendBounded treats remaining room 0 as empty, not unlimited", () => {
+test("appendBounded treats remaining room 0 as exhausted, not unlimited", () => {
+  // The stream that already holds bytes keeps them: the budget running out is
+  // not a reason to erase an error the caller can still read.
   const exhausted = appendBounded("already-full", Buffer.from("more-stderr"), 10, 10);
-  assert.equal(exhausted.text, "");
+  assert.equal(exhausted.text, "already-full");
   assert.equal(exhausted.truncated, true);
 
   const unlimited = appendBounded("keep", Buffer.from("-going"), 0, 0);
@@ -84,6 +86,21 @@ test("appendBounded treats remaining room 0 as empty, not unlimited", () => {
 
   assert.equal(truncateToBudget("drop-me", 0), "");
   assert.ok(Buffer.byteLength(truncateToBudget("abcdefghij", 8)) <= 8);
+});
+
+test("a starved stream says the budget was spent instead of coming back empty", () => {
+  // #2058: stdout filled maxOutputBytes, so `find`'s "Operation not permitted"
+  // arrived as stderr "" next to exitCode 1 — indistinguishable from a sandbox
+  // that never started.
+  const starved = appendBounded("", Buffer.from("find: /Users: Operation not permitted\n"), 64, 64);
+  assert.equal(starved.truncated, true);
+  assert.notEqual(starved.text, "", "an empty stream hides why the command exited non-zero");
+  assert.match(starved.text, /output dropped: the stdout\+stderr budget was spent/);
+  assert.ok(Buffer.byteLength(starved.text) <= 64, "the notice stays inside the budget");
+
+  // A second chunk must not stack more notices onto the same stream.
+  const again = appendBounded(starved.text, Buffer.from("another line\n"), 64, 64);
+  assert.equal(again.text, starved.text);
 });
 
 function epoch(): PermissionEpoch {

@@ -6,9 +6,9 @@ import type { DatabaseSync } from "node:sqlite";
 import { VersionStore, type AgentStateRef } from "@sciencediscovery/cas";
 import type { ShellExecutionContext } from "@sciencediscovery/provenance";
 import type { RunnerClient } from "@sciencediscovery/executor";
-import { assertRecoveryContext, projectExecutionRecovery, unknownRecovery, type RecoveryContext } from "@sciencediscovery/schema";
+import { assertRecoveryContext, executionOutcome, projectExecutionRecovery, unknownRecovery, type RecoveryContext } from "@sciencediscovery/schema";
 import { shortErrorMessage, type OperationalLogger } from "@sciencediscovery/operational-logging";
-import type { AgentShellExecution, ExecutionOwner, ExecutionRun, ManagedExecution, ShellExecutionResult } from "@sciencediscovery/schema";
+import type { AgentShellExecution, ExecutionOutcome, ExecutionOwner, ExecutionRun, ManagedExecution, ShellExecutionResult } from "@sciencediscovery/schema";
 import type { AgentNotifications } from "./agent-notifications.js";
 import { apiLog } from "./logging.js";
 import { portableShellResult } from "./research-shell-result.js";
@@ -124,6 +124,30 @@ const observedStatus = (observed: ManagedExecution | undefined): ExecutionRun["s
     default: return "unconfirmed";
   }
 };
+
+/**
+ * What the observation says about *how* the run ended, as opposed to whether
+ * provenance calls it a success. A command that exited non-zero is a failed run
+ * in provenance terms; `outcome` is what tells the model and the UI that the
+ * runner did its job, and that the exit code is the command's own verdict
+ * (#2058). Records written before the field existed are derived, not guessed.
+ */
+const observedOutcome = (observed: ManagedExecution) =>
+  observed.outcome ?? executionOutcome(observed.state, observed.result);
+
+/**
+ * Whether an execution can be continued from its checkpoint. The Runner writes
+ * recovery evidence only for a command that ran and exited non-zero, and since
+ * #2058 reports that as `state: "completed"` with `outcome: "command-failed"`.
+ * Reading the lifecycle state alone therefore refused every continuation with
+ * `ORIGINAL_NOT_RECOVERABLE`. Records written before `outcome` existed keep
+ * their `state: "failed"` and are accepted as before; a completed execution is
+ * accepted only when its command failed, never when it succeeded or exited 0
+ * with part of its network refused.
+ */
+const recoverable = (execution: Pick<AgentShellExecution, "outcome" | "result" | "state">): boolean =>
+  execution.state === "failed"
+  || (execution.outcome ?? executionOutcome(execution.state, execution.result)) === "command-failed";
 
 /**
  * A Runner outcome adopted for an execution whose own outcome was never
@@ -441,7 +465,7 @@ export class ShellExecutions {
       this.save(execution);
       await finalizeFailure(execution.originalExecutionContext, execution.candidateFailure);
     }
-    this.finish(execution, { state: observed.state, provenance: "committed", error: observed.error });
+    this.finish(execution, { state: observed.state, provenance: "committed", error: observed.error, outcome: observedOutcome(observed) });
     // Context-backed failures already used the immutable finalizer above.
     // Legacy managed dispatch recorded uncertainty until this verified outcome.
     if (!execution.originalExecutionContext) await this.recordAdoptedOutcome(execution, observed);
@@ -529,7 +553,7 @@ export class ShellExecutions {
     execution.observation = { ...execution.observation, status: "blocked",
       failureCount: (execution.observation?.failureCount ?? 0) + 1,
       lastError: { code, message: detail, retryable: false, ...(httpStatus ? { httpStatus } : {}) } };
-    this.finish(execution, { state: "failed", provenance: "committed", error: detail });
+    this.finish(execution, { state: "failed", provenance: "committed", error: detail, outcome: "infrastructure-failed" });
   }
 
   /** True when the Runner has definitively refused to hand over an execution it
@@ -558,7 +582,7 @@ export class ShellExecutions {
     execution.observation = { ...execution.observation, status: "blocked",
       failureCount: (execution.observation?.failureCount ?? 0) + 1,
       lastError: { code, message: detail, retryable: false, ...(httpStatus ? { httpStatus } : {}) } };
-    this.finish(execution, { state: "failed", provenance: "committed", error: detail });
+    this.finish(execution, { state: "failed", provenance: "committed", error: detail, outcome: "infrastructure-failed" });
   }
 
   /** Observation and existing-result finalization only. This method cannot submit. */
@@ -649,7 +673,7 @@ export class ShellExecutions {
         const result = await handlers.finalize(execution.originalExecutionContext, candidate, guardedClient, status);
         handlers.runner(publicRecord(execution));
         execution.resultRef = await this.versions.put("agent-state", JSON.stringify(result), "application/json");
-        this.finish(execution, { state: observed.state, provenance: "committed" });
+        this.finish(execution, { state: observed.state, provenance: "committed", outcome: observedOutcome(observed) });
       } catch (error) { this.unavailable(execution, error, execution.observation?.lastRunnerState && terminal(execution.observation.lastRunnerState) ? "PROVENANCE_COMMIT_FAILED" : "OBSERVATION_UNAVAILABLE"); }
     }).catch(() => undefined).finally(() => { if (!following) { clearInterval(heartbeat); this.release(id); this.active.delete(id); } });
     this.active.set(id, work);
@@ -758,7 +782,7 @@ export class ShellExecutions {
       }
       const parent = this.record(recoveryAttempt.context.parentExecutionId, owner);
       if (parent.runnerId !== identity.runnerId || parent.workspaceId !== identity.workspaceId) throw new Error("RECOVERY_TARGET_MISMATCH");
-      if (parent.state !== "failed" || parent.provenance !== "committed" || !parent.runnerVersionId
+      if (!recoverable(parent) || parent.provenance !== "committed" || !parent.runnerVersionId
         || parent.recovery?.capability !== "supported" || parent.recovery.manifestRef?.objectId !== recoveryAttempt.context.manifestDigest
         || !parent.recovery.manifest?.continuation.points.some(point => point.id === recoveryAttempt.context.recoveryPointId)) {
         throw new Error("ORIGINAL_NOT_RECOVERABLE");
@@ -886,7 +910,7 @@ export class ShellExecutions {
         execution.recovery = projectExecutionRecovery(observed?.recovery);
         execution.resultRef = await this.versions.put("agent-state", JSON.stringify(result), "application/json");
         execution.runnerVersionId = observed!.version!.digest;
-        this.finish(execution, { state: observed!.state, provenance: "committed" });
+        this.finish(execution, { state: observed!.state, provenance: "committed", outcome: observedOutcome(observed!) });
       } catch (error) {
         // A lost submit response or failed provenance does not prove the command did not run.
         const recorded = error instanceof RecordedRunnerFailure;
@@ -985,14 +1009,14 @@ export class ShellExecutions {
       delete execution.error;
       // Drop the premature "unconfirmed" notice so finish can insert the real outcome.
       this.notifications.reopenExecution(ownerOf(execution), execution.id);
-      this.finish(execution, { state: observed.state, provenance: "committed" });
+      this.finish(execution, { state: observed.state, provenance: "committed", outcome: observedOutcome(observed) });
       await this.recordAdoptedOutcome(execution, observed);
       return;
     }
     if ((observed.state === "failed" || observed.state === "cancelled") && settledObservation(observed)) {
       this.notifications.reopenExecution(ownerOf(execution), execution.id);
       this.finish(execution, { state: observed.state, provenance: "committed",
-        error: observed.error ?? `Execution ${observed.state} before producing a result` });
+        error: observed.error ?? `Execution ${observed.state} before producing a result`, outcome: observedOutcome(observed) });
       await this.recordAdoptedOutcome(execution, observed);
       return;
     }
@@ -1021,16 +1045,22 @@ export class ShellExecutions {
     }
   }
 
-  private finish(execution: Record, patch: Pick<Record, "state" | "provenance"> & { error?: string }): void {
+  private finish(execution: Record, patch: Pick<Record, "state" | "provenance"> & { error?: string; outcome?: ExecutionOutcome }): void {
     const next = { ...execution, ...patch, finalization: "committed" as const, finishedAt: new Date().toISOString() };
     if (!patch.error) delete next.error;
+    if (!next.outcome) delete next.outcome;
     this.db.exec("SAVEPOINT shell_completion");
     try {
       this.save(next);
       this.db.prepare("UPDATE agent_notifications SET source = source || ':legacy-unknown', read_at = coalesce(read_at, ?) WHERE session = ? AND agent = ? AND kind = 'execution' AND source = ? AND message LIKE '%unknown%'")
         .run(Date.now(), execution.sessionId, execution.agentId, execution.id);
+      // The model reads this line when the notice wakes it. A non-zero exit is a
+      // completed execution (#2058), so without the verdict here a command that
+      // failed reads as finished work.
+      const verdict = next.outcome === "command-failed" ? "; the command exited non-zero"
+        : next.outcome === "network-denied" ? "; the sandbox refused at least one outbound host" : "";
       this.notifications.complete(execution, execution.id,
-        `Execution ${execution.id} on Runner ${execution.runnerId}: ${next.state}; provenance ${next.provenance}. Use execution_status / execution_logs to inspect. Do not replay the command.`);
+        `Execution ${execution.id} on Runner ${execution.runnerId}: ${next.state}${verdict}; provenance ${next.provenance}. Use execution_status / execution_logs to inspect. Do not replay the command.`);
       this.db.exec("RELEASE shell_completion");
     } catch (error) {
       this.db.exec("ROLLBACK TO shell_completion; RELEASE shell_completion");
@@ -1133,6 +1163,7 @@ export class ShellExecutions {
           error: `Cancelled before the Runner confirmed the outcome; it may have run. (${reason})`,
           provenance: "unconfirmed",
           state: "cancelled",
+          outcome: "cancelled",
         });
         return;
       } catch (error) {

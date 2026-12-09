@@ -420,6 +420,7 @@ export interface WorkspaceAgentOptions {
   pluginSettings?: import("@sciencediscovery/schema").RuntimeSettingsOverrides["plugins"];
   workspaceTransfers?: WorkspaceToolOptions["workspaceTransfers"];
   shellExecutions?: WorkspaceToolOptions["shellExecutions"];
+  sandboxKindFor?: WorkspaceToolOptions["sandboxKindFor"];
   timers?: WorkspaceToolOptions["timers"];
   runnerReadiness?: WorkspaceToolOptions["runnerReadiness"];
   mcpReadiness?: WorkspaceToolOptions["mcpReadiness"];

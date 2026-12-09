@@ -27,6 +27,7 @@ import { TEXT } from "../src/text.js";
 import { searchShortcutLabel, Sidebar } from "../src/views/Sidebar.js";
 
 import { act, create } from "./support/dom-renderer.js";
+import { sidebarResize } from "./support/sidebar-resize.js";
 import type { ReactTestRenderer } from "./support/dom-renderer.js";
 
 // `act` states its warnings only when the environment says it may be used; the
@@ -45,7 +46,7 @@ function project(id: string, name: string) {
 
 function render(over: Partial<Parameters<typeof Sidebar>[0]> = {}): string {
   return renderToStaticMarkup(
-    <Sidebar actions={actions} projects={[]} recent={[]} sessionsByProject={{}} {...over} />,
+    <Sidebar actions={actions} projects={[]} recent={[]} resize={sidebarResize()} sessionsByProject={{}} {...over} />,
   );
 }
 
@@ -332,6 +333,7 @@ test("pressing a project's name folds and unfolds its sessions, and aria-expande
           actions={actions}
           projects={[project("p1", "脓毒症研究")]}
           recent={[]}
+          resize={sidebarResize()}
           sessionsByProject={{ p1: [session("s1", "文献综述", undefined, "p1")] }}
         />,
       );
@@ -411,4 +413,53 @@ test("the advertised shortcut follows the platform, and both keys really open th
   // naming only one of them is not a lie.
   const source = readFileSync(new URL("../src/views/Sidebar.tsx", import.meta.url), "utf8");
   assert.match(source, /event\.metaKey \|\| event\.ctrlKey/u, "Meta+K still works next to Ctrl+K");
+});
+
+test("the splitter states the bounds it moves between", () => {
+  // The separator is the only control that changes the column's width, so its
+  // accessible values have to describe the same range the drag enforces.
+  const markup = render({ resize: sidebarResize({ width: 360 }) });
+  assert.match(markup, /class="sidebar-splitter"/u);
+  assert.match(markup, /role="separator"/u);
+  assert.match(markup, /aria-orientation="vertical"/u);
+  assert.match(markup, /aria-valuemin="240"/u);
+  assert.match(markup, /aria-valuemax="480"/u);
+  assert.match(markup, /aria-valuenow="360"/u);
+  assert.match(markup, /aria-label="调整任务列表宽度"/u);
+});
+
+test("the splitter's keys ask for the width they name", async () => {
+  const calls: string[] = [];
+  const resize = sidebarResize({
+    jumpTo: (width) => calls.push(`jump:${width}`),
+    nudge: (delta) => calls.push(`nudge:${delta}`),
+    reset: () => calls.push("reset"),
+  });
+  let renderer: ReactTestRenderer | undefined;
+  try {
+    await act(async () => {
+      renderer = create(
+        <Sidebar actions={actions} projects={[]} recent={[]} resize={resize} sessionsByProject={{}} />,
+      );
+    });
+    const splitter = renderer!.root.findAll(
+      (node) => (node.props as { className?: string }).className === "sidebar-splitter",
+    )[0];
+    assert.ok(splitter, "the splitter is not rendered");
+    const press = (key: string, shiftKey = false) => {
+      splitter.props.onKeyDown({ key, preventDefault() {}, shiftKey });
+    };
+    press("ArrowRight");
+    press("ArrowLeft");
+    press("ArrowRight", true);
+    press("Home");
+    press("End");
+    press("Enter");
+    splitter.props.onDoubleClick();
+    assert.deepEqual(calls, [
+      "nudge:16", "nudge:-16", "nudge:64", "jump:240", "jump:480", "reset", "reset",
+    ]);
+  } finally {
+    await act(async () => { renderer?.unmount(); });
+  }
 });

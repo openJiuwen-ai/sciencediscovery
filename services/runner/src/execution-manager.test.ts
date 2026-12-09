@@ -302,8 +302,12 @@ test("a caught HTTP denial still fails the managed execution and commits its par
     await writeFile(resolve(workspace, "partial.txt"), "already wrote");
     return { ...result("caught-denial"), networkDeniedHosts: ["pypi.org:443"] };
   });
-  await until(() => manager.get("caught-denial", owner).state === "failed");
+  // The command succeeded; only part of its network was refused. That is a
+  // completed execution with a denial to report, not an execution failure
+  // (#2058 acceptance: "成功但部分网络被拒").
+  await until(() => manager.get("caught-denial", owner).state === "completed");
   const record = manager.get("caught-denial", owner);
+  assert.equal(record.outcome, "network-denied");
   assert.equal(record.result!.exitCode, 0, "retain actual process exit status rather than falsifying it");
   assert.deepEqual(record.result!.networkDeniedHosts, ["pypi.org:443"]);
   assert.ok(record.version);

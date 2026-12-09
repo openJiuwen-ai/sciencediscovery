@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import type { FeedbackImage, FeedbackSubmission } from "@sciencediscovery/operational-logging/feedback";
-import { sanitizeFeedbackImageName } from "@sciencediscovery/operational-logging/feedback";
+import type { FeedbackFollowUpSubmission, FeedbackImage, FeedbackSubmission } from "@sciencediscovery/operational-logging/feedback";
+import { FEEDBACK_FOLLOW_UP_MARKER, redactFeedbackText, sanitizeFeedbackImageName } from "@sciencediscovery/operational-logging/feedback";
 
 /** URLs for the screenshots that made it into the repository, index-aligned
  *  with `submission.images` (an empty string marks a failed upload), plus the
@@ -39,6 +39,9 @@ export interface ImageUploadRequest {
   receipt: string;
   index: number;
   image: FeedbackImage;
+  /** Defaults to the receipt; a follow-up uses a distinct subdirectory so it
+   *  cannot overwrite the original report's screenshots. */
+  pathPrefix?: string;
 }
 
 export interface IssueResult {
@@ -87,7 +90,7 @@ export async function getIssue(
 }
 
 export class GitHubIssueError extends Error {
-  constructor(readonly status: number) { super(`GitHub issue create failed: ${status}`); }
+  constructor(readonly status: number, message = `GitHub issue create failed: ${status}`) { super(message); }
 }
 
 const GITHUB_API = "https://api.github.com";
@@ -139,7 +142,7 @@ export async function uploadFeedbackImage(
   request: ImageUploadRequest,
 ): Promise<{ url: string; path: string }> {
   const { token, owner, repo, receipt, index, image } = request;
-  const path = `feedback-images/${receipt}/${index + 1}.${imageExtension(image.mime)}`;
+  const path = `feedback-images/${request.pathPrefix ?? receipt}/${index + 1}.${imageExtension(image.mime)}`;
   const response = await fetchImpl(`${GITHUB_API}/repos/${owner}/${repo}/contents/${path}`, {
     method: "PUT",
     headers: githubHeaders(token),
@@ -259,4 +262,70 @@ export async function createIssue(
   if (!response.ok) throw new GitHubIssueError(response.status);
   const data = (await response.json()) as { number: number; html_url: string };
   return { number: data.number, htmlUrl: data.html_url };
+}
+
+
+export interface CreateIssueCommentRequest {
+  token: string;
+  owner: string;
+  repo: string;
+  number: number;
+  body: string;
+}
+
+export async function createIssueComment(
+  fetchImpl: typeof fetch,
+  request: CreateIssueCommentRequest,
+): Promise<{ id: string; createdAt: string }> {
+  const url = `${GITHUB_API}/repos/${request.owner}/${request.repo}/issues/${request.number}/comments`;
+  const response = await fetchImpl(url, {
+    method: "POST",
+    headers: githubHeaders(request.token),
+    body: JSON.stringify({ body: request.body }),
+  });
+  if (!response.ok) throw new GitHubIssueError(response.status, `GitHub issue comment create failed: ${response.status}`);
+  const data = (await response.json()) as { id?: number | string; created_at?: string };
+  return {
+    id: String(data.id ?? ""),
+    createdAt: data.created_at ?? new Date().toISOString(),
+  };
+}
+
+
+/** Comment body for a user's follow-up. The marker is what the bot keys on. */
+export function followUpCommentBody(
+  receipt: string,
+  submission: FeedbackFollowUpSubmission,
+  attachments: FeedbackAttachments = { urls: [], failed: 0 },
+  installIdHash?: string,
+): string {
+  const meta = submission.meta ?? {};
+  const installId = installIdHash ?? field(meta.installId).slice(0, 8);
+  const images = (submission.images ?? []).map((image, index) => {
+    const url = attachments.urls[index];
+    return url
+      ? `![${sanitizeFeedbackImageName(image.name)}](${url})`
+      : `- ${sanitizeFeedbackImageName(image.name)}（上传失败，见 Worker 日志）`;
+  });
+  const imageFailureNote = attachments.failed > 0
+    ? [`> ${attachments.failed} 张截图上传失败，已在下方标注。`, ""]
+    : [];
+  return [
+    FEEDBACK_FOLLOW_UP_MARKER,
+    "",
+    "### 用户补充信息",
+    "",
+    redactFeedbackText(submission.body),
+    "",
+    ...(images.length > 0 ? ["### 截图", "", ...imageFailureNote, ...images, ""] : []),
+    "| 项 | 值 |",
+    "| --- | --- |",
+    `| 回执码 | ${receipt} |`,
+    `| 提交时间 | ${submission.clientTs} |`,
+    `| 版本 | ${field(meta.version)} |`,
+    `| 系统 | ${field(meta.os)} |`,
+    `| 语言 | ${field(meta.locale)} |`,
+    `| install Id | ${installId} |`,
+    "",
+  ].join("\n");
 }

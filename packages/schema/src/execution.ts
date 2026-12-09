@@ -39,6 +39,48 @@ export interface ExecutionObservation {
     cause?: string };
 }
 
+/**
+ * What the end of an execution means, kept apart from whether the process ran.
+ *
+ * `state` answers a lifecycle question — did this execution reach a terminal
+ * point, and did the infrastructure produce a result? A command that ran to
+ * completion and exited 1 answers yes. Whether that exit code means the work
+ * failed is a different question, and conflating the two made `find` returning
+ * 1 for a permission error indistinguishable from a sandbox that never started
+ * (#2058).
+ *
+ * - `succeeded`: the process exited 0 with no denied network target.
+ * - `command-failed`: the process ran and exited non-zero. The command's own
+ *   verdict, not a broken execution; `exitCode` carries the reason.
+ * - `network-denied`: the process exited 0 but the egress gateway refused at
+ *   least one host, so the result is partial rather than clean.
+ * - `infrastructure-failed`: no result exists — spawn, sandbox setup, quota or
+ *   storage failed. This is the only outcome that is an execution failure.
+ * - `cancelled`: the caller aborted it; neither verdict applies.
+ */
+export type ExecutionOutcome = "succeeded" | "command-failed" | "network-denied" | "infrastructure-failed" | "cancelled";
+
+/** Derive the outcome from a terminal state and the result, if one exists.
+ *
+ *  `completed` and `failed` are deliberately treated alike here: `failed` is
+ *  what records written before this distinction called *any* non-zero exit, so
+ *  reading it back through the same rule recovers the command verdict those
+ *  records were trying to express. A record that carries an explicit `outcome`
+ *  is authoritative — this is the fallback for the ones that do not. */
+export function executionOutcome(
+  state: ManagedExecution["state"],
+  result?: Pick<ShellExecutionResult, "exitCode" | "networkDeniedHosts">,
+): ExecutionOutcome | undefined {
+  if (state === "cancelled") return "cancelled";
+  if (state !== "completed" && state !== "failed") return undefined;
+  // A `failed` record with no result is the execution failure proper; a
+  // `completed` one with no result is an inconsistent record, so it gets no
+  // verdict rather than a fabricated one.
+  if (!result) return state === "failed" ? "infrastructure-failed" : undefined;
+  if (result.exitCode !== 0) return "command-failed";
+  return result.networkDeniedHosts?.length ? "network-denied" : "succeeded";
+}
+
 export interface ManagedExecution extends ExecutionOwner {
   receipt?: ExecutionReceipt;
   evidence?: ExecutionEvidence;
@@ -47,6 +89,10 @@ export interface ManagedExecution extends ExecutionOwner {
   npuDevices?: number[];
   id: string;
   state: "queued" | "running" | "completed" | "failed" | "cancelled" | "unknown";
+  /** How the run ended, when a terminal state has settled. Absent while queued
+   *  or running, and on records written before the field existed — read it
+   *  through `executionOutcome()` so both shapes agree. */
+  outcome?: ExecutionOutcome;
   queuedAt: string;
   recovery?: ExecutionRecovery;
   recoveryContext?: RecoveryContext;
@@ -98,6 +144,9 @@ export interface AgentShellExecution extends ExecutionOwner {
   workspaceId: string;
   turnId: string;
   state: ManagedExecution["state"];
+  /** How the run ended. Settled alongside `state`; absent while the execution
+   *  is queued or running, and on records written before the field existed. */
+  outcome?: ExecutionOutcome;
   queuedAt: string;
   recovery?: ExecutionRecovery;
   recoveryContext?: RecoveryContext;

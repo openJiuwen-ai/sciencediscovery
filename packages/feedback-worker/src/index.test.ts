@@ -166,6 +166,23 @@ function post(body: unknown, opts: { origin?: string | null; ip?: string } = {})
   return new Request("https://feedback.science.test/api/feedback", { method: "POST", headers, body: JSON.stringify(body) });
 }
 
+function followUp(body: unknown, opts: { origin?: string | null; ip?: string } = {}): Request {
+  const headers = new Headers({ "Content-Type": "application/json" });
+  if (opts.origin != null) headers.set("Origin", opts.origin);
+  if (opts.ip) headers.set("CF-Connecting-IP", opts.ip);
+  return new Request("https://feedback.science.test/api/feedback/follow-up", { method: "POST", headers, body: JSON.stringify(body) });
+}
+
+function makeFollowUpFetch(): { fetchImpl: typeof fetch } {
+  const fetchImpl = (async (_input: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      return new Response(JSON.stringify({ id: 77, created_at: "2026-12-09T10:00:00Z" }), { status: 201 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  }) as typeof fetch;
+  return { fetchImpl };
+}
+
 const deps: FeedbackDeps = { now: () => NOW };
 
 test("CORS preflight echoes the allowed origin and rejects the rest", async () => {
@@ -557,4 +574,206 @@ test("an upstream issue read failure is a 502 without the token", async () => {
   const text = await response.text();
   assert.ok(!text.includes("secret-token"));
   assert.deepEqual(JSON.parse(text), { error: "upstream_failed" });
+});
+
+
+test("a follow-up appends one marked comment to the existing issue and never creates another", async () => {
+  const env = makeEnv();
+  await seedMapping(env);
+  const calls: Array<{ url: string; method: string; body?: string }> = [];
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, method: init?.method ?? "GET", body: init?.body as string | undefined });
+    if (init?.method === "POST" && url.endsWith("/comments")) {
+      return new Response(JSON.stringify({ id: 77, created_at: "2026-12-09T10:00:00Z" }), { status: 201 });
+    }
+    return new Response(JSON.stringify({ number: 1 }), { status: 201 });
+  }) as typeof fetch;
+
+  const submission = {
+    v: 1,
+    receipt: "FB-AAAA-2345",
+    installId: "inst-1",
+    body: "补充：第三步的日志如下。",
+    clientTs: "2026-12-09T09:00:00Z",
+  };
+  const response = await handleRequest(followUp(submission), env, { fetchImpl, now: () => NOW });
+  assert.equal(response.status, 201);
+  const data = (await response.json()) as { receipt: string; commentId: string };
+  assert.equal(data.receipt, "FB-AAAA-2345");
+  assert.equal(data.commentId, "77");
+
+  const issueCreate = calls.find((call) => call.method === "POST" && call.url.endsWith("/issues"));
+  assert.equal(issueCreate, undefined, "a follow-up must not create a new issue");
+  const comment = calls.find((call) => call.method === "POST" && call.url.endsWith("/comments"));
+  assert.ok(comment);
+  const commentBody = JSON.parse(comment!.body!).body as string;
+  assert.ok(commentBody.startsWith("<!-- sd-feedback:user-reply -->"));
+  assert.match(commentBody, /补充：第三步的日志如下。/);
+  assert.match(commentBody, /FB-AAAA-2345/);
+});
+
+test("a follow-up requires the same install id and does not reveal a foreign receipt", async () => {
+  const env = makeEnv();
+  await seedMapping(env);
+  const { fetchImpl } = makeIssueFetch(issueOpen);
+  const foreign = await handleRequest(followUp({
+    v: 1,
+    receipt: "FB-AAAA-2345",
+    installId: "another-install",
+    body: "补充内容",
+    clientTs: "2026-12-09T09:00:00Z",
+  }), env, { fetchImpl, now: () => NOW });
+  assert.equal(foreign.status, 404);
+  const unknown = await handleRequest(followUp({
+    v: 1,
+    receipt: "FB-BBBB-3456",
+    installId: "inst-1",
+    body: "补充内容",
+    clientTs: "2026-12-09T09:00:00Z",
+  }), env, { fetchImpl, now: () => NOW });
+  assert.equal(unknown.status, 404);
+});
+
+test("a follow-up is validated, deduped and rate limited independently", async () => {
+  const env = makeEnv();
+  env.FOLLOWUP_INSTALL_DAILY_LIMIT = "1";
+  await seedMapping(env);
+  const { fetchImpl } = makeFollowUpFetch();
+  const base = { v: 1, receipt: "FB-AAAA-2345", installId: "inst-1", clientTs: "2026-12-09T09:00:00Z" };
+
+  const invalid = await handleRequest(followUp({ ...base, body: "" }), env, { fetchImpl, now: () => NOW });
+  assert.equal(invalid.status, 400);
+
+  const first = await handleRequest(followUp({ ...base, body: "第一次补充" }), env, { fetchImpl, now: () => NOW });
+  assert.equal(first.status, 201);
+  const same = await handleRequest(followUp({ ...base, body: "第一次补充" }), env, { fetchImpl, now: () => NOW });
+  assert.equal(same.status, 409);
+
+  const second = await handleRequest(followUp({ ...base, body: "第二次补充" }), env, { fetchImpl, now: () => NOW });
+  assert.equal(second.status, 429);
+});
+
+test("a failed follow-up comment is a 502 and leaves no dedupe record", async () => {
+  const env = makeEnv();
+  await seedMapping(env);
+  const fetchImpl = (async () => new Response(JSON.stringify({ message: "boom" }), { status: 500 })) as typeof fetch;
+  const response = await handleRequest(followUp({
+    v: 1,
+    receipt: "FB-AAAA-2345",
+    installId: "inst-1",
+    body: "补充内容",
+    clientTs: "2026-12-09T09:00:00Z",
+  }), env, { fetchImpl, now: () => NOW });
+  assert.equal(response.status, 502);
+  assert.equal([...env.FEEDBACK_KV.store.keys()].some((key) => key.startsWith("followup:")), false);
+});
+
+test("a follow-up comment is redacted before it reaches the tracker", async () => {
+  const env = makeEnv();
+  await seedMapping(env);
+  const bodies: string[] = [];
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === "POST") bodies.push(JSON.parse(String(init.body)).body);
+    return new Response(JSON.stringify({ id: 77, created_at: "2026-12-09T10:00:00Z" }), { status: 201 });
+  }) as typeof fetch;
+  const response = await handleRequest(followUp({
+    v: 1,
+    receipt: "FB-AAAA-2345",
+    installId: "inst-1",
+    body: "日志：api_key=s3cr3t-value /home/alice/private/file.log",
+    clientTs: "2026-12-09T09:00:00Z",
+  }), env, { fetchImpl, now: () => NOW });
+  assert.equal(response.status, 201);
+  assert.equal(bodies.length, 1);
+  assert.ok(!bodies[0]!.includes("s3cr3t-value"));
+  assert.ok(!bodies[0]!.includes("/home/alice/"));
+});
+
+test("an ambiguous follow-up failure keeps the comment reserved and does not invite a duplicate", async () => {
+  const env = makeEnv();
+  await seedMapping(env);
+  let commentCalls = 0;
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      commentCalls += 1;
+      return new Response("boom", { status: 500 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  }) as typeof fetch;
+  const submission = {
+    v: 1 as const,
+    receipt: "FB-AAAA-2345",
+    installId: "inst-1",
+    body: "补充内容",
+    clientTs: "2026-12-09T09:00:00Z",
+  };
+  const first = await handleRequest(followUp(submission), env, { fetchImpl, now: () => NOW });
+  assert.equal(first.status, 502);
+  const retry = await handleRequest(followUp(submission), env, { fetchImpl, now: () => NOW });
+  assert.equal(retry.status, 503);
+  assert.deepEqual(await retry.json(), { error: "delivery_unverified", receipt: "FB-AAAA-2345" });
+  assert.equal(commentCalls, 1, "the retry must not append a second comment");
+});
+
+test("two concurrent identical follow-ups reserve once", async () => {
+  const env = makeEnv();
+  await seedMapping(env);
+  let commentCalls = 0;
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      commentCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return new Response(JSON.stringify({ id: 77, created_at: "2026-12-09T10:00:00Z" }), { status: 201 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  }) as typeof fetch;
+  const submission = {
+    v: 1 as const,
+    receipt: "FB-AAAA-2345",
+    installId: "inst-1",
+    body: "并发补充",
+    clientTs: "2026-12-09T09:00:00Z",
+  };
+  const responses = await Promise.all([
+    handleRequest(followUp(submission), env, { fetchImpl, now: () => NOW }),
+    handleRequest(followUp(submission), env, { fetchImpl, now: () => NOW }),
+  ]);
+  assert.deepEqual(responses.map((response) => response.status).sort(), [201, 503]);
+  assert.equal(commentCalls, 1);
+});
+
+test("a committed follow-up answers a retry with its comment id", async () => {
+  const env = makeEnv();
+  await seedMapping(env);
+  const { fetchImpl } = makeFollowUpFetch();
+  const submission = {
+    v: 1 as const,
+    receipt: "FB-AAAA-2345",
+    installId: "inst-1",
+    body: "一次补充",
+    clientTs: "2026-12-09T09:00:00Z",
+  };
+  const first = await handleRequest(followUp(submission), env, { fetchImpl, now: () => NOW });
+  assert.equal(first.status, 201);
+  const retry = await handleRequest(followUp(submission), env, { fetchImpl, now: () => NOW });
+  assert.equal(retry.status, 409);
+  const body = (await retry.json()) as { error: string; commentId: string; createdAt: string };
+  assert.equal(body.error, "duplicate");
+  assert.equal(body.commentId, "77");
+  assert.equal(body.createdAt, "2026-12-09T10:00:00Z");
+});
+
+test("the coordinator sweep reclaims committed follow-up records", async () => {
+  const env = makeEnv();
+  const coordinator = new FeedbackCoordinator({ storage: env.coordinatorStorage }, env, { now: () => NOW });
+  await env.coordinatorStorage.put("followup:expired", {
+    receipt: "FB-AAAA-2345",
+    createdAt: "2026-11-01T00:00:00Z",
+    expiresAt: Date.now() - 1,
+    state: "committed",
+    counterKeys: [],
+  });
+  await coordinator.alarm();
+  assert.equal(await env.coordinatorStorage.get("followup:expired"), undefined);
 });
