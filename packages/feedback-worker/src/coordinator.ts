@@ -83,7 +83,7 @@ export class FeedbackCoordinator {
       let future = cursor?.nextAt ?? null;
       for (const [key, value] of page) {
         if (key === GC_CURSOR || !value || typeof value !== "object" || typeof value.expiresAt !== "number" || !Number.isFinite(value.expiresAt)) continue;
-        const eligible = key.startsWith("dedup:") ? value.state === "committed"
+        const eligible = key.startsWith("dedup:") || key.startsWith("followup:") ? value.state === "committed"
           : (key.startsWith("quota:") || key.startsWith("rl:")) && value.unresolvedCount === 0;
         if (!eligible) continue;
         if (value.expiresAt <= now) await storage.delete(key);

@@ -472,6 +472,7 @@ export type FeedbackFollowUpFailure =
   | "upstream"
   | "processing"
   | "unverified"
+  | "unavailable"
   | "network"
   | "timeout"
   | "http";
@@ -541,7 +542,8 @@ export async function submitFeedbackFollowUp(
         let body: { error?: unknown } = {};
         try { body = (await response.json()) as typeof body; } catch { body = {}; }
         if (body.error === "processing") return { ok: false, failure: "processing" };
-        return { ok: false, failure: "unverified" };
+        if (body.error === "delivery_unverified") return { ok: false, failure: "unverified" };
+        return { ok: false, failure: "unavailable" };
       }
       case 413: return { ok: false, failure: "too_large" };
       case 429: return { ok: false, failure: "rate_limited" };

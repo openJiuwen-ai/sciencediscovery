@@ -222,6 +222,10 @@ test("a follow-up posts to its own route and maps the plugin failures", async ()
     fetchImpl: (async () => new Response(JSON.stringify({ error: "delivery_unverified" }), { status: 503 })) as typeof fetch,
   });
   assert.deepEqual(unverified, { ok: false, failure: "unverified" });
+  const unavailable = await submitFeedbackFollowUp(base, {
+    fetchImpl: (async () => new Response(JSON.stringify({ error: "unavailable" }), { status: 503 })) as typeof fetch,
+  });
+  assert.deepEqual(unavailable, { ok: false, failure: "unavailable" });
   assert.deepEqual(await submitFeedbackFollowUp(base, { fetchImpl: respond(429) }), { ok: false, failure: "rate_limited" });
   assert.deepEqual(await submitFeedbackFollowUp(base, {
     fetchImpl: (async () => { throw new Error("offline"); }) as typeof fetch,

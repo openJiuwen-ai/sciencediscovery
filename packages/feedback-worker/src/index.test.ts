@@ -763,3 +763,17 @@ test("a committed follow-up answers a retry with its comment id", async () => {
   assert.equal(body.commentId, "77");
   assert.equal(body.createdAt, "2026-12-09T10:00:00Z");
 });
+
+test("the coordinator sweep reclaims committed follow-up records", async () => {
+  const env = makeEnv();
+  const coordinator = new FeedbackCoordinator({ storage: env.coordinatorStorage }, env, { now: () => NOW });
+  await env.coordinatorStorage.put("followup:expired", {
+    receipt: "FB-AAAA-2345",
+    createdAt: "2026-11-01T00:00:00Z",
+    expiresAt: Date.now() - 1,
+    state: "committed",
+    counterKeys: [],
+  });
+  await coordinator.alarm();
+  assert.equal(await env.coordinatorStorage.get("followup:expired"), undefined);
+});
