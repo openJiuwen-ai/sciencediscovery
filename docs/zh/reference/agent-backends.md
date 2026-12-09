@@ -1,10 +1,11 @@
 # Agent 后端
 
-ScienceDiscovery 的本地源码、Docker 和发行包启动器**默认使用 JiuwenSwarm**。需要旧版 Node 原生循环时，使用 `--no-jiuwenswarm`（或 `SCIENCE_AGENT_EXECUTOR=native`）。源码模式第一次启动前先运行 `scripts/jiuwenswarm.sh setup`；Docker 镜像和发行包自带运行环境。若绕过启动器直接启动 API，未设置 `SCIENCE_AGENT_EXECUTOR` 时仍会选择 native。
+本地源码和新版桌面安装包、Linux 二进制包默认使用 Hyperbot。源码模式连接已配置的 Hyperbot Headless 服务。现有 Docker 镜像使用随镜像提供的 JiuwenSwarm 运行时。源码模式如需切到 JiuwenSwarm，先运行一次 `scripts/jiuwenswarm.sh setup`，启动时加 `--jiuwenswarm`。使用 `--no-jiuwenswarm` 或 `SCIENCE_AGENT_EXECUTOR=native` 可选择 Node 原生循环。绕过启动器直接启动 API 时，未设置 `SCIENCE_AGENT_EXECUTOR` 会选择 native。
 
 | 启动方式 | Agent executor | 对外 `:4310` | API |
 | --- | --- | --- | --- |
-| `./scripts/start-stack.sh --mode local` | JiuwenSwarm | adapter | `:4410` |
+| `./scripts/start-stack.sh --mode local` | Hyperbot | API | `:4310` |
+| `./scripts/start-stack.sh --mode local --jiuwenswarm` | JiuwenSwarm | adapter | `:4410` |
 | `./scripts/start-stack.sh --mode docker` | JiuwenSwarm | adapter | `:4410` |
 | `./scripts/start-stack.sh --mode local --no-jiuwenswarm` | native | API | `:4310` |
 
@@ -22,9 +23,9 @@ adapter 把运行请求转给 JiuwenSwarm，其余 HTTP 路由代理到 API。Pr
 
 ### 1. 安装并初始化 Hyperbot
 
-准备支持执行级模型网关、host-submitted tool catalog、原生网页读取、Bot 记忆与 Agent Core Skills 的 Hyperbot headless 构建。可从 [Hyperbot 提交 `bd3d667`](https://github.com/ThinkFlowLab/hyperbot/tree/bd3d667f5f29cac8ded27a73d50d336aba105217) 构建，部署中须包含 `@hyperbot/web-search` 与 `@hyperbot/skills`（ScienceDiscovery 的 macOS Hyperbot 打包会把 Skills 包打进 server deploy）。按照 [headless 安装指南](https://github.com/ThinkFlowLab/hyperbot/blob/bd3d667f5f29cac8ded27a73d50d336aba105217/docs/operations.md#installed-headless-server) 配置 Node 24、Python 3.12、Worker 依赖、`HYPERBOT_HOME`、管理员令牌、数据库路径和默认模型。
+准备支持执行级模型网关、host-submitted tool catalog、原生网页读取、Bot 记忆与 Agent Core Skills 的 Hyperbot headless 构建。可从 [Hyperbot 提交 `e4b6af5`](https://github.com/ThinkFlowLab/hyperbot/tree/e4b6af537c5004fbaf2b94969bd9b08ec8b447b6) 构建，部署中须包含 `@hyperbot/web-search` 与 `@hyperbot/skills`（ScienceDiscovery 的 macOS Hyperbot 打包会把 Skills 包打进 server deploy）。按照 [headless 安装指南](https://github.com/ThinkFlowLab/hyperbot/blob/e4b6af537c5004fbaf2b94969bd9b08ec8b447b6/docs/operations.md#installed-headless-server) 配置 Node 24、Python 3.12、Worker 依赖、`HYPERBOT_HOME`、管理员令牌、数据库路径和默认模型。
 
-首次启动使用 `HYPERBOT_PROFILE=minimal`。按照 [trusted-host provisioning 示例](https://github.com/ThinkFlowLab/hyperbot/tree/bd3d667f5f29cac8ded27a73d50d336aba105217/examples/trusted-host) 创建应用、服务主体及专用 Bot。示例会生成 `binding.json`（含 `appId`、`userId` 和 `botId`）以及应用令牌文件 `token`。将 `web_search`、`fetch_webpage`、`propose_bot_memory` 与 `revise_bot_memory` 加到这个 Bot 的工具列表（ScienceDiscovery 桌面开通脚本会一并打开 memory capture）。`search_bot_memory` 是 scoped 工具，无需 Bot tool grant。停止临时实例，再用同一数据库和 ScienceDiscovery 的 `config/hyperbot/profile.json` 启动（`base: personal` 以保留私有 specialist；schedules/webhooks/desktop/app-connections 与 handoff/steering 关闭）。该 profile 保持 `bot-memory` 与 `local-tools`，通过 `@hyperbot/skills` 贡献 Skills，并启用 Hyperbot 原生 `spawn_agent` / `wait_agent` specialist。
+首次启动使用 `HYPERBOT_PROFILE=minimal`。按照 [trusted-host provisioning 示例](https://github.com/ThinkFlowLab/hyperbot/tree/e4b6af537c5004fbaf2b94969bd9b08ec8b447b6/examples/trusted-host) 创建应用、服务主体及专用 Bot。示例会生成 `binding.json`（含 `appId`、`userId` 和 `botId`）以及应用令牌文件 `token`。将 `web_search`、`fetch_webpage`、`propose_bot_memory` 与 `revise_bot_memory` 加到这个 Bot 的工具列表（ScienceDiscovery 桌面开通脚本会一并打开 memory capture）。`search_bot_memory` 是 scoped 工具，无需 Bot tool grant。停止临时实例，再用同一数据库和 ScienceDiscovery 的 `config/hyperbot/profile.json` 启动（`base: personal` 以保留私有 specialist；schedules/webhooks/desktop/app-connections 与 handoff/steering 关闭）。该 profile 保持 `bot-memory` 与 `local-tools`，通过 `@hyperbot/skills` 贡献 Skills，并启用 Hyperbot 原生 `spawn_agent` / `wait_agent` specialist。
 
 #### Hyperbot 原生记忆 / Skills 与产品工具
 

@@ -156,7 +156,7 @@ echo "3a. darwin path markers OK (bin/python3, lib/, no python.exe/.dll)"
 
 RAILS=(services)
 VENVS=("$OUT_DIR/envs-template/sd-services")
-if [ "${SD_PACKAGE_BACKEND:-jiuwenswarm}" = "jiuwenswarm" ]; then
+if [ "${SD_PACKAGE_BACKEND:-hyperbot}" = "jiuwenswarm" ]; then
   RAILS+=(jw)
   VENVS+=("$OUT_DIR/backend/jw/.venv")
   # 3b. Check the JiuwenSwarm patch manifest and source tree when shipped.
@@ -253,7 +253,7 @@ fi
 #      the P1-1 acceptance proved none does (bootstrap's frozen-verify
 #      hash check would also catch it post-first-run).
 
-if [ "${SD_PACKAGE_BACKEND:-jiuwenswarm}" = "jiuwenswarm" ]; then
+if [ "${SD_PACKAGE_BACKEND:-hyperbot}" = "jiuwenswarm" ]; then
   # --- 4. swarm-patches verify (f25 lesson: apply/verify double exit 0) --------
   step "4. swarm-patches verify (payload patch chain)"
   # Direct swarm-patches.py invocation (same as scripts/jiuwenswarm.mjs does):

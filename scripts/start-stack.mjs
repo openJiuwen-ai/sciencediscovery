@@ -108,10 +108,10 @@ function usage(stream = process.stdout) {
                         docker: not supported by this script; use scripts/start-stack.sh.
   --no-build            reuse the last build and Python environments
   --no-node-build       skip pnpm install/build, still sync Python environments
-  --jiuwenswarm         run agent turns on JiuwenSwarm (default); needs
+  --jiuwenswarm         run agent turns on JiuwenSwarm; needs
                         \`node scripts/jiuwenswarm.mjs setup\` once
   --no-jiuwenswarm      run agent turns on the native loop
-  --hyperbot            use Hyperbot (embedded in Windows, macOS, and Linux Hyperbot packages)
+  --hyperbot            use Hyperbot (default for local source mode and Hyperbot packages)
 
 Environment mirrors start-stack.sh, notably:
   SCIENCE_DISCOVERY_DATA_DIR / SCIENCE_AGENT_EXECUTOR / SCIENCE_AGENT_PORT /
@@ -139,8 +139,9 @@ if (packaged) options.noBuild = true;
 
 await loadDotEnv(join(repositoryRoot, ".env"));
 
-// Executor choice: CLI > SCIENCE_AGENT_EXECUTOR > default jiuwenswarm
-const backend = options.backend || process.env.SCIENCE_AGENT_EXECUTOR || "jiuwenswarm";
+// Older packaged launchers without an executor setting used JiuwenSwarm.
+const defaultBackend = packaged ? "jiuwenswarm" : "hyperbot";
+const backend = options.backend || process.env.SCIENCE_AGENT_EXECUTOR?.trim() || defaultBackend;
 let useJiuwenswarm;
 if (backend === "jiuwenswarm") {
   useJiuwenswarm = true;

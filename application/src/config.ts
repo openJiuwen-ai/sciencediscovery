@@ -45,7 +45,8 @@ export function uiUrl(env: NodeJS.ProcessEnv): string {
 /** Match the executor selected by start-stack and the packaged environment. */
 export function usesJiuwenAdapter(env: NodeJS.ProcessEnv, packagedBackend?: "jiuwenswarm" | "hyperbot"): boolean {
   const executor = env.SCIENCE_AGENT_EXECUTOR?.trim();
-  return packagedBackend !== "hyperbot" && executor !== "hyperbot" && executor !== "native";
+  if (packagedBackend === "hyperbot") return false;
+  return (executor || packagedBackend) === "jiuwenswarm";
 }
 
 /** Control API health endpoint for the selected backend. */

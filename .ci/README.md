@@ -83,7 +83,8 @@ configuration uses one worker and zero retries. Real runs require
 Omitting `CI_E2E_REPEAT_EACH` leaves normal gate execution unchanged.
 
 Use `--backend jiuwenswarm|legacy|hyperbot`, `CI_E2E_BACKEND`, or the workflow's `backend`
-input. `legacy` selects the native loop. JiuwenSwarm is the default. The backend
+input. `legacy` selects the native loop. GitHub Actions defaults to Hyperbot.
+The local test CLI defaults to JiuwenSwarm. The backend
 changes execution identity, not selection. Run each backend explicitly if both
 must gate; one backend's pass never certifies another. An explicit CLI backend
 wins over the environment. No automatic second backend or fallback is added.

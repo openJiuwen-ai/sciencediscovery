@@ -33,7 +33,7 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repository_root="$(cd -- "$script_dir/.." && pwd)"
 
 architecture="all"
-backend="jiuwenswarm"
+backend="hyperbot"
 output_dir=""
 version=""
 keep_payload=0
@@ -45,7 +45,7 @@ Usage: scripts/package-binary-release.sh [options]
 
 Options:
   --arch <all|x86_64|aarch64>  Architectures to build (default: all)
-  --backend <jiuwenswarm|hyperbot>  Agent backend to package (default: jiuwenswarm)
+  --backend <jiuwenswarm|hyperbot>  Agent backend to package (default: hyperbot)
   --output <directory>         Output directory (default: dist/binary-release-<version>)
   --version <version>          Release version label (default: git describe)
   --keep-payload               Keep the uncompressed payload trees for inspection

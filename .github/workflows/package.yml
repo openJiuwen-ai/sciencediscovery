@@ -25,11 +25,11 @@ on:
       package-backend:
         description: Agent backend for the generated packages
         type: choice
-        options: [jiuwenswarm, hyperbot]
-        default: jiuwenswarm
+        options: [hyperbot, jiuwenswarm]
+        default: hyperbot
 
       gitcode-repo:
-        description: "GitCode owner/repo for JiuwenSwarm packages; leave empty to skip publishing"
+        description: "GitCode owner/repo to publish to; leave empty to skip publishing"
         required: false
         default: ""
       gitcode-tag:
@@ -108,9 +108,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ "$GC_BACKEND" != jiuwenswarm ]; then
-            echo "::error::The GitCode mirror only publishes JiuwenSwarm packages. Download the Hyperbot build from the workflow artifacts."
-            exit 1
+          linux_backend_suffix=""
+          if [ "$GC_BACKEND" = hyperbot ]; then
+            linux_backend_suffix="-hyperbot"
           fi
 
           # The gate wrote these sums beside the bytes it smoke-tested; check
@@ -131,7 +131,15 @@ jobs:
           done < <(find artifacts -name VERSION -type f)
           while IFS= read -r f; do
             b=$(basename "$f")
-            v=$(printf '%s\n' "$b" | sed -E 's/^ScienceDiscovery-(.+)-(linux-(x86_64|aarch64)|win-x64-setup\.exe|mac-arm64\.dmg)$/\1/')
+            v=$(printf '%s\n' "$b" | sed -E "s/^ScienceDiscovery-(.+)(${linux_backend_suffix}-linux-(x86_64|aarch64)|-win-x64-setup\.exe|-mac-arm64\.dmg)$/\1/")
+            case "$b" in
+              ScienceDiscovery-*-linux-x86_64|ScienceDiscovery-*-linux-aarch64)
+                if [ "$v" = "$b" ]; then
+                  echo "::error::unexpected Linux package for backend ${GC_BACKEND}: ${b}"
+                  exit 1
+                fi
+                ;;
+            esac
             [ "$v" = "$b" ] || printf '%s\n' "$v" >> versions.txt
           done < <(find artifacts -type f)
           sort -u versions.txt | grep -v '^$' > versions.uniq || true

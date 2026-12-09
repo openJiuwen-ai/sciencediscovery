@@ -56,4 +56,7 @@ test("the packaged Hyperbot executor uses the direct API even with a legacy envi
   assert.equal(usesJiuwenAdapter({ SCIENCE_AGENT_EXECUTOR: "hyperbot" }), false);
   assert.equal(usesJiuwenAdapter({ SCIENCE_AGENT_EXECUTOR: "native" }), false);
   assert.equal(usesJiuwenAdapter({}, "jiuwenswarm"), true);
+  assert.equal(usesJiuwenAdapter({}, "hyperbot"), false);
+  assert.equal(usesJiuwenAdapter({}), false);
+  assert.equal(usesJiuwenAdapter({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" }), true);
 });

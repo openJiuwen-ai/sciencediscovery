@@ -12,6 +12,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync
 import { stat } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { dirname, join, basename } from "node:path";
+import { parseEnv } from "node:util";
 import { bootstrapPackaged, buildIdentity, needsUnpack, packagedEnv, packagedPaths, readBuildManifest, type PackagedPaths } from "./bootstrap.ts";
 import { healthUrl, resolveDataDir, resolveRepoRoot, tokenFilePath, uiUrl, usesJiuwenAdapter } from "./config.ts";
 import {
@@ -59,9 +60,14 @@ const distDir = join(shellDir, "dist");
 // Packaged layout: <install>\resources\{backend,python,envs-template,...}.
 const packagedRoot = app.isPackaged ? process.resourcesPath : null;
 const packaged: PackagedPaths | null = packagedRoot ? packagedPaths(packagedRoot) : null;
-const useJiuwenAdapter = usesJiuwenAdapter(
-  process.env, packagedRoot ? readBuildManifest(packagedRoot)?.agentBackend : undefined,
-);
+const packagedBackend = packagedRoot
+  ? readBuildManifest(packagedRoot)?.agentBackend ?? "jiuwenswarm"
+  : undefined;
+const sourceEnvPath = join(resolveRepoRoot(process.env, shellDir, packagedRoot), ".env");
+const sourceExecutor = !packagedRoot && process.env.SCIENCE_AGENT_EXECUTOR === undefined && existsSync(sourceEnvPath)
+  ? parseEnv(readFileSync(sourceEnvPath, "utf8")).SCIENCE_AGENT_EXECUTOR
+  : process.env.SCIENCE_AGENT_EXECUTOR;
+const useJiuwenAdapter = usesJiuwenAdapter({ SCIENCE_AGENT_EXECUTOR: sourceExecutor }, packagedBackend);
 const log = (line: string): void => {
   console.log(`[sd-shell] ${line}`);
   logToDisk(line);

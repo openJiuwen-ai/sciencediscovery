@@ -40,8 +40,8 @@ on:
         default: pr
       backend:
         type: choice
-        options: [jiuwenswarm, legacy, hyperbot]
-        default: jiuwenswarm
+        options: [hyperbot, jiuwenswarm, legacy]
+        default: hyperbot
       max-parallel:
         description: "Real E2E workers for this manual run (allowed: 1, 2, 4)"
         type: choice
@@ -133,7 +133,7 @@ jobs:
         env:
           CI_REQUESTED_PROFILE: ${{ inputs.profile || 'pr' }}
           CI_REQUESTED_PACKAGE_PLATFORM: ${{ inputs['package-platform'] }}
-          CI_REQUESTED_BACKEND: ${{ inputs.backend || vars.CI_E2E_BACKEND || 'jiuwenswarm' }}
+          CI_REQUESTED_BACKEND: ${{ inputs.backend || 'hyperbot' }}
           CI_SELF_HOSTED_MERGE_QUEUE: ${{ vars.CI_SELF_HOSTED_MERGE_QUEUE }}
           # Dispatch/call always have a profile input, even if explicitly empty.
           # A called workflow retains its caller's event_name (for example push).

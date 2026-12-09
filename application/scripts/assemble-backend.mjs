@@ -82,7 +82,7 @@ if (platformError) fail(platformError);
 const dialect = assembleDialect(assemblePlatform);
 say(`platform = ${assemblePlatform} (${dialect.family})`);
 
-const agentBackend = process.env.SD_PACKAGE_BACKEND || "jiuwenswarm";
+const agentBackend = process.env.SD_PACKAGE_BACKEND || "hyperbot";
 if (agentBackend !== "jiuwenswarm" && agentBackend !== "hyperbot") {
   fail("SD_PACKAGE_BACKEND must be jiuwenswarm or hyperbot");
 }

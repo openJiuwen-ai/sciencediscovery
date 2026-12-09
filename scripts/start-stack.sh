@@ -18,8 +18,8 @@
 # its prebuilt image and bind-mounted runtime paths. Both modes reuse the same
 # process ordering, health waits, and shutdown handling.
 #
-# Agent turns run on JiuwenSwarm by default in every deployment mode. In local
-# mode, install it once with `scripts/jiuwenswarm.sh setup` before starting.
+# Local mode defaults to Hyperbot. The existing Docker image defaults to
+# its bundled JiuwenSwarm runtime.
 set -euo pipefail
 
 usage() {
@@ -28,7 +28,7 @@ Usage: ./scripts/start-stack.sh --mode local [--jiuwenswarm | --no-jiuwenswarm |
        ./scripts/start-stack.sh --mode docker [--no-jiuwenswarm] [--no-build]
 
   --mode local    read .env, optionally install/build, and use data/envs
-                  (JiuwenSwarm by default; --no-jiuwenswarm opts out)
+                  (Hyperbot by default)
   --mode docker   use the prebuilt image environments and container checks
                   (JiuwenSwarm by default, since the image always bakes it
                   in; --no-jiuwenswarm opts out)
@@ -36,7 +36,7 @@ Usage: ./scripts/start-stack.sh --mode local [--jiuwenswarm | --no-jiuwenswarm |
   --no-node-build skip only the Node install/build; still provision the Python
                   service environments, whose editable installs record absolute
                   paths and cannot be prepared elsewhere
-  --jiuwenswarm   run agent turns on JiuwenSwarm (already the default):
+  --jiuwenswarm   run agent turns on JiuwenSwarm:
                   puts the adapter in front of the API
                   (SCIENCE_AGENT_ADAPTER=1), selects the executor
                   (SCIENCE_AGENT_EXECUTOR=jiuwenswarm) and starts the
@@ -48,7 +48,7 @@ Usage: ./scripts/start-stack.sh --mode local [--jiuwenswarm | --no-jiuwenswarm |
   --no-jiuwenswarm
                   run agent turns on the native loop instead in either mode.
                   Also settable as SCIENCE_AGENT_EXECUTOR=native.
-  --hyperbot      run agent turns on an external Hyperbot headless service in local mode.
+  --hyperbot      use an external Hyperbot headless service (local default).
 
 Environment:
   SCIENCE_DISCOVERY_HEALTH_TIMEOUT_SECONDS
@@ -138,7 +138,11 @@ cd "$repository_root"
 
 configure_backend() {
   configure_swarm_environment
-  local selected="${backend_option:-${SCIENCE_AGENT_EXECUTOR:-jiuwenswarm}}"
+  local default_backend=hyperbot
+  if [[ "$mode" == "docker" ]]; then
+    default_backend=jiuwenswarm
+  fi
+  local selected="${backend_option:-${SCIENCE_AGENT_EXECUTOR:-$default_backend}}"
   case "$selected" in
     jiuwenswarm)
       use_jiuwenswarm=1

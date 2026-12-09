@@ -82,8 +82,8 @@ sudo dnf install -y bubblewrap       # Fedora / RHEL / openEuler
 Download the file matching your architecture from the [Releases page](https://github.com/openJiuwen-ai/sciencediscovery/releases):
 
 ```text
-ScienceDiscovery-<version>-linux-x86_64
-ScienceDiscovery-<version>-linux-aarch64
+ScienceDiscovery-<version>-hyperbot-linux-x86_64
+ScienceDiscovery-<version>-hyperbot-linux-aarch64
 ```
 
 Keep it on a local disk in your home directory, not on a network share or inside an archive.
