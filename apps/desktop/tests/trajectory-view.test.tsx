@@ -1026,7 +1026,7 @@ describe("trajectory board", () => {
       .reply({ schemaVersion: 1, sessionId: "s", capturedAt: "2026-12-04T11:00:00.000Z",
         agents: [{ id: "main:s", label: "Main" }], entries, warnings: [] })
       .reply({ schemaVersion: 1, sessionId: "s", requests: [requests[0]!, ...requests.slice(5)] })
-      .reply({ schemaVersion: 1, sessionId: "s", requests: requests.slice(1, 5) });
+      .reply({ schemaVersion: 1, sessionId: "s", requests: requests.slice(0, 5) });
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
@@ -1034,13 +1034,14 @@ describe("trajectory board", () => {
     });
     try {
       await settle();
-      assert.match(markup(view), new RegExp(TEXT.trajectoryView.gapRows(4)));
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.gapRows(5)));
+      assert.equal(rows(view, "system").length, 1, "the header still shows request 1's prompt row");
       const gapRow = view.root.findAll((node) => node.props?.className === "trajectory-row trajectory-status-row trajectory-gap")[0];
-      assert.ok(gapRow, "the gap row stands above the tail's turn");
+      assert.ok(gapRow, "the gap row stands above the loaded history");
       const load = gapRow.findAll((node) => node.type === "button")[0]!;
       await act(async () => { load.props.onClick(); });
       await settle();
-      assert.equal(markup(view).includes(TEXT.trajectoryView.gapRows(4)), false, "loading the page closes the gap");
+      assert.equal(markup(view).includes(TEXT.trajectoryView.gapRows(5)), false, "loading the page closes the gap");
       assert.equal(stub.calls.length, 3);
     } finally {
       await act(async () => { view.unmount(); });

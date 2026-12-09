@@ -469,6 +469,7 @@ export const EN: Text = {
     searchPlaceholder: "Search titles, tools, agents, status or content",
     searchEmpty: "No matching records.",
     searchEarlier: "The matching record may be on an earlier page; load earlier records.",
+    clickToLoadEarlier: "Click to load earlier records",
     gapRows: (count: number) => `${count} earlier requests are not loaded`,
     timelineAria: "Trajectory timeline",
     laneMain: "Main Agent",

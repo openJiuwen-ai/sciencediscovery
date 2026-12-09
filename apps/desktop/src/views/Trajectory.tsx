@@ -27,8 +27,10 @@ import {
   buildLedger,
   earlierRequestWindow,
   initialRequestWindow,
+  latestRequestWindow,
   type Ledger,
   type LedgerEntry,
+  type LedgerInputRequest,
   type LedgerRow,
   type LedgerTurn,
 } from "../app/trajectory-ledger.js";
@@ -319,6 +321,8 @@ function detailTabs(row: LedgerRow | undefined): { id: DetailTab; label: string 
 export function Trajectory({ client, sessionId, onClose, model, running = false, pollMs = LIVE_POLL_MS }: Props) {
   const [index, setIndex] = useState<TrajectoryIndex>();
   const [inputs, setInputs] = useState<TrajectoryInputRows>();
+  /** The first request's rows, kept apart from the paged history. */
+  const [headerRequest, setHeaderRequest] = useState<LedgerInputRequest>();
   const [loading, setLoading] = useState(true);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [indexError, setIndexError] = useState<string>();
@@ -366,15 +370,25 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
       if (signal.aborted) return;
       setIndex(nextIndex);
       const requestIds = buildLedger(nextIndex, undefined).requestIds;
-      const window = initialRequestWindow(requestIds);
+      const window = latestRequestWindow(requestIds);
       if (window.length === 0) {
+        setHeaderRequest(undefined);
         setInputs({ schemaVersion: 1, sessionId, requests: [] });
         setLoading(false);
         return;
       }
       try {
-        const rows = await fetchTrajectoryInputRows(client, sessionId, window, signal);
-        if (!signal.aborted) setInputs(rows);
+        // The header request is read with the page but kept out of the paged
+        // history, so the system prompt is always visible without pinning a
+        // request into the middle of the window.
+        const ids = [...new Set([...window, requestIds[0]!])];
+        const rows = await fetchTrajectoryInputRows(client, sessionId, ids, signal);
+        if (signal.aborted) return;
+        setHeaderRequest(rows.requests.find((request) => request.id === requestIds[0]));
+        setInputs({
+          ...rows,
+          requests: rows.requests.filter((request) => request.id !== requestIds[0] || window.includes(request.id)),
+        });
       } catch (reason) {
         if (!signal.aborted) setInputsError(messageOf(reason));
       }
@@ -392,7 +406,7 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
     return () => controller.abort();
   }, [reload]);
 
-  const ledger = useMemo(() => (index === undefined ? undefined : buildLedger(index, inputs)), [index, inputs]);
+  const ledger = useMemo(() => (index === undefined ? undefined : buildLedger(index, inputs, { headerRequest })), [headerRequest, index, inputs]);
   const timeline = useMemo(() => {
     const blocks: TimeBlock[] = [];
     const rowByKey = new Map<string, LedgerRow>();
@@ -482,21 +496,15 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
     .map((request) => request.id)), [inputs]);
   const earlier = useMemo(() => (ledger === undefined ? undefined
     : earlierRequestWindow(ledger.requestIds, loadedIds)), [ledger, loadedIds]);
-  // Where the loaded tail begins, and how many requests between the pinned
-  // first request and that tail are missing. The gap row sits just above the
-  // turn that holds the tail, so it is not mistaken for lost history.
+  // The history is a contiguous tail. Everything before its first loaded
+  // request is missing, and the boundary sits at the top of the loaded ledger.
   const gap = useMemo(() => {
     if (ledger === undefined) return undefined;
     const ids = ledger.requestIds;
-    let tail = ids.length;
-    while (tail > 0 && loadedIds.has(ids[tail - 1]!)) tail -= 1;
-    const missing = ids.slice(1, tail).filter((id) => !loadedIds.has(id));
-    if (missing.length === 0) return undefined;
-    const firstTurn = ledger.turns.findIndex((turn) => turn.rows.some((row) => row.requestId === ids[0]));
-    const tailTurn = tail < ids.length
-      ? ledger.turns.findIndex((turn) => turn.rows.some((row) => row.requestId === ids[tail])) : -1;
-    if (firstTurn < 0 || tailTurn <= firstTurn) return undefined;
-    return { count: missing.length, beforeTurn: tailTurn };
+    const firstLoaded = ids.findIndex((id) => loadedIds.has(id));
+    if (firstLoaded <= 0) return undefined;
+    const missing = ids.slice(0, firstLoaded).filter((id) => !loadedIds.has(id));
+    return missing.length === 0 ? undefined : { count: missing.length };
   }, [ledger, loadedIds]);
 
   const loadEarlier = useCallback(async () => {
@@ -559,7 +567,7 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
       const loaded = new Set((base.requests ?? [])
         .filter((request) => request.missing !== true)
         .map((request) => request.id));
-      const wanted = initialRequestWindow(requestIds, LIVE_REQUEST_PAGE).filter((id) => !loaded.has(id));
+      const wanted = latestRequestWindow(requestIds, LIVE_REQUEST_PAGE).filter((id) => !loaded.has(id));
       const rows = wanted.length === 0 ? undefined : await fetchTrajectoryInputRows(client, sessionId, wanted, signal);
       if (signal.aborted) return;
       setIndex(next);
@@ -819,10 +827,8 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
     for (const row of ledger.headerRows) {
       if (rowShown(row)) flat.push({ key: row.key, type: "header", row });
     }
-    for (const [turnIndex, turn] of ledger.turns.entries()) {
-      if (gap !== undefined && turnIndex === gap.beforeTurn) {
-        flat.push({ key: `gap:${gap.beforeTurn}`, type: "gap", count: gap.count });
-      }
+    if (gap !== undefined) flat.push({ key: "gap:top", type: "gap", count: gap.count });
+    for (const turn of ledger.turns) {
       // A search ignores the folded turn: its hits must be visible.
       if (!searching && collapsed.has(turn.turn)) {
         flat.push({ key: `turn:${turn.turn ?? "none"}`, type: "turn", turn });
@@ -1115,11 +1121,6 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
             type="search"
             value={query}
           />
-          {earlier !== undefined ? (
-            <button className="trajectory-button" disabled={loadingEarlier} onClick={() => void loadEarlier()} type="button">
-              {loadingEarlier ? TEXT.trajectoryView.loadingEarlier : TEXT.trajectoryView.loadEarlier}
-            </button>
-          ) : null}
           <button className="trajectory-button" onClick={() => { const controller = new AbortController(); void reload(controller.signal); }} type="button">
             {TEXT.trajectoryView.refresh}
           </button>
@@ -1143,7 +1144,10 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
         <TrajectoryTimeline
           actualDuration={actualDuration}
           blocks={timeline.blocks}
+          hasEarlier={earlier !== undefined}
           lanes={timeline.lanes}
+          loadingEarlier={loadingEarlier}
+          onLoadEarlier={() => void loadEarlier()}
           onSelect={(rowKey) => {
             const row = timeline.rowByKey.get(rowKey);
             if (row !== undefined) setSelected(row);

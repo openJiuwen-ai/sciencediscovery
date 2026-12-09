@@ -787,3 +787,27 @@
 .trajectory-request-dot:focus-visible .trajectory-request-dot-label {
   display: block;
 }
+
+.trajectory-timeline {
+  position: relative;
+}
+
+.trajectory-timeline-earlier {
+  position: absolute;
+  left: 8px;
+  top: 4px;
+  z-index: 3;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.trajectory-timeline-earlier:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
