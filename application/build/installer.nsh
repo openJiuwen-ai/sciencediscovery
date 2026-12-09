@@ -35,6 +35,16 @@
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
 
+Var sdArchiveWriteStart
+Var sdArchiveExtractStart
+Var sdArchiveExtractEnd
+Var sdArchiveExtractFallback
+
+!macro sdRecordInstallTick TARGET
+  System::Call 'kernel32::GetTickCount64() l .s'
+  Pop ${TARGET}
+!macroend
+
 ; MUI_WELCOMEPAGE_TEXT removed — the MUI2 language-file default welcome
 ; text is the release form.
 
@@ -558,6 +568,7 @@ FunctionEnd
   ${IfNot} ${Errors}
     ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
     FileWrite $9 "[$3-$2-$1 $5:$6:$7] install section end: extraction+tail done$\r$\n"
+    FileWrite $9 "[$3-$2-$1 $5:$6:$7] install archive: write-start=$sdArchiveWriteStart extract-start=$sdArchiveExtractStart extract-end=$sdArchiveExtractEnd fallback=$sdArchiveExtractFallback$\r$\n"
 
     ; -----------------------------------------------------------------------
     ; [W30] Install-time AV warm-up for the two frozen exes.
