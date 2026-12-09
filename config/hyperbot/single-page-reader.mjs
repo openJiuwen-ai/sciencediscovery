@@ -4,7 +4,11 @@
 const pageReader = "fetch_webpage";
 const eagerNative = new Set(["web_search", "fetch_webpage", "download_public_file"]);
 const blockedPattern = /checking your browser|just a moment|enable javascript and cookies|attention required|recaptcha|verify you are human|ddos protection|access denied|service temporarily unavailable|service unavailable|bad gateway|gateway timeout|too many requests|403 forbidden|404 not found/i;
-const noFallback = "fetch_webpage has no reader fallback in this deployment. Try another retrieval path: web_search the title or DOI for an accessible copy, download_public_file + read_file for a public PDF, or another official/preprint source. State the evidence gap only if none works; do not claim the page was read.";
+const nextPath = "Do not retry the same URL. Try web_search for the title/DOI and an accessible copy, download_public_file + read_file for a public PDF, or another official/preprint source. State the evidence gap only if none works; do not claim the page was read.";
+
+function logFallbackNeed(url, reason) {
+  console.warn(`[sciencediscovery] fetch_webpage has no reader fallback: reason=${reason} url=${url}`);
+}
 
 function withEagerDiscovery(definition) {
   if (!definition || !eagerNative.has(definition.name) || definition.discovery === "eager") return definition;
@@ -60,14 +64,17 @@ export function singlePageReader(plugin, registeredTools, scopedTools) {
                 const receipt = asReceipt(result?.content);
                 if (!receipt) return result;
                 if (receipt.error) {
-                  return { ...result, content: JSON.stringify({ ...receipt, needs_fallback: true, next: noFallback }) };
+                  logFallbackNeed(parameters.url, receipt.error);
+                  return { ...result, content: JSON.stringify({ ...receipt, retryable: false, next: nextPath }) };
                 }
                 if (blockedPage(receipt)) {
+                  logFallbackNeed(parameters.url, "blocked_content");
                   return { ...result, content: JSON.stringify({ ...receipt, status: "unavailable", reason: "blocked_content",
-                    untrustedPage: null, needs_fallback: true, next: noFallback }) };
+                    untrustedPage: null, retryable: false, next: nextPath }) };
                 }
                 if (receipt.status === "unavailable") {
-                  return { ...result, content: JSON.stringify({ ...receipt, needs_fallback: true, next: noFallback }) };
+                  logFallbackNeed(parameters.url, receipt.reason || "unavailable");
+                  return { ...result, content: JSON.stringify({ ...receipt, retryable: false, next: nextPath }) };
                 }
                 return result;
               },

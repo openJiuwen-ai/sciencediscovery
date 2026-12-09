@@ -100,8 +100,10 @@ test("singlePageReader refuses a native challenge page and asks for a reader fal
   const receipt = JSON.parse((await provider.execute("fetch_webpage", { url: "https://example.com/cf" }, {})).content);
   assert.equal(receipt.status, "unavailable");
   assert.equal(receipt.reason, "blocked_content");
-  assert.equal(receipt.needs_fallback, true);
-  assert.match(receipt.next, /no reader fallback/);
+  assert.equal(receipt.retryable, false);
+  assert.equal(receipt.needs_fallback, undefined);
+  assert.match(receipt.next, /Do not retry the same URL/);
+  assert.match(receipt.next, /download_public_file \+ read_file/);
 });
 
 test("singlePageReader reports an unavailable page and a tool-level failure as fallback needed", async () => {
@@ -113,8 +115,9 @@ test("singlePageReader reports an unavailable page and a tool-level failure as f
   const blocked = JSON.parse((await provider.execute("fetch_webpage", { url: "https://example.com/403" }, {})).content);
   assert.equal(blocked.status, "unavailable");
   assert.equal(blocked.reason, "http_status");
-  assert.equal(blocked.needs_fallback, true);
-  assert.match(blocked.next, /no reader fallback/);
+  assert.equal(blocked.retryable, false);
+  assert.equal(blocked.needs_fallback, undefined);
+  assert.match(blocked.next, /Do not retry the same URL/);
   assert.match(blocked.next, /download_public_file \+ read_file/);
 
   const failed = pagePlugin(JSON.stringify({ error: "tool_read_failed", message: "The tool could not complete." }));
@@ -123,6 +126,7 @@ test("singlePageReader reports an unavailable page and a tool-level failure as f
   });
   const failure = JSON.parse((await provider.execute("fetch_webpage", { url: "https://example.com/failed" }, {})).content);
   assert.equal(failure.error, "tool_read_failed");
-  assert.equal(failure.needs_fallback, true);
-  assert.match(failure.next, /no reader fallback/);
+  assert.equal(failure.retryable, false);
+  assert.equal(failure.needs_fallback, undefined);
+  assert.match(failure.next, /Do not retry the same URL/);
 });
