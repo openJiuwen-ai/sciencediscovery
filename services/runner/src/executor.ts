@@ -251,7 +251,10 @@ export async function workspaceSnapshot(workspaceRoot: string): Promise<Map<stri
       if (!metadata.isFile()) continue;
       // ctime catches a same-size rewrite whose mtime was restored (`touch -r`,
       // `cp -p`, `rsync -t`). It can over-report a metadata-only change such as
-      // chmod, which is preferable to silently missing changed content.
+      // chmod, which is preferable to silently missing changed content. On
+      // Windows, Node >=0.12 maps ctime to the NTFS change time (libuv maps
+      // ChangeTime to st_ctim; birthtime is creation time), so this also covers
+      // the Windows direct-execution Runner.
       snapshot.set(path, `${metadata.size}:${metadata.ctimeMs}`);
     }
   }
