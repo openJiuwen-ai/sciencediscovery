@@ -699,7 +699,7 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
                 </>
               ) : null}
             </div>}
-            {contactInvalid ? <p className="feedback-inline-error" role="status">{fb.contact.invalid}</p> : null}
+            {!followUpReceipt && contactInvalid ? <p className="feedback-inline-error" role="status">{fb.contact.invalid}</p> : null}
             {detailsMissing ? <p className="feedback-hint">{fb.requiredHint}</p> : null}
 
             {followUpReceipt ? null : <div className="feedback-diagnostics">
