@@ -1390,7 +1390,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   flex: none;
 }
 
-.msg-collapse.run-fold > summary .run-spinner {
+.msg-collapse.run-fold > summary > .collapse-icon .run-spinner {
   border-color: #dedede;
   border-top-color: #8c8c8c;
 }
