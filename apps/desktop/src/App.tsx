@@ -67,6 +67,7 @@ import { startUpload, uploadBlocked } from "./app/upload.js";
 import { useLanguage } from "./app/use-language.js";
 import { panelCanShow, panelStandsOpen } from "./app/panel-width.js";
 import { usePanelWidth } from "./app/use-panel-width.js";
+import { useSidebarWidth } from "./app/use-sidebar-width.js";
 import { useWorkspace } from "./app/use-workspace.js";
 import { useConfigurationRequests } from "./app/use-configuration-requests.js";
 import { formatByteLimit } from "./app/upload.js";
@@ -384,9 +385,11 @@ export function App({ initialToken }: Props) {
     };
   }, [accountSession]);
 
-  // The panel's ceiling depends on whether the task column shares the window
-  // with it: both are columns in the same row (#1634).
-  const resize = usePanelWidth(sidebarOpen);
+  // The task column is the first column of the shell's flex row, and its width
+  // is a user preference. The panel's ceiling depends on how wide it currently
+  // renders: both are columns in the same row (#1634).
+  const sidebar = useSidebarWidth(workspaceOpen);
+  const resize = usePanelWidth(sidebarOpen, sidebar.width);
 
   /** The runtime and the open Session's searches. The transcript's run cards
    *  read `runs` directly, which is why the hook exists at this level rather
@@ -1476,7 +1479,12 @@ export function App({ initialToken }: Props) {
   // untouched, and the fold stops applying as soon as the panel closes or the
   // window is wide enough again (F5).
   const narrowFoldApplies = workspaceOpen && !resize.fitsThreeColumns && panelCanShow(resize.viewport);
-  const panelOpen = panelStandsOpen(workspaceOpen, sidebarOpen && !narrowFoldApplies, resize.viewport);
+  const panelOpen = panelStandsOpen(
+    workspaceOpen,
+    sidebarOpen && !narrowFoldApplies,
+    resize.viewport,
+    sidebar.width,
+  );
 
   /** The ceiling as a phrase, for the two places that state it: the attach
    *  button's tooltip and the drop overlay. `undefined` means the service never
@@ -1508,13 +1516,19 @@ export function App({ initialToken }: Props) {
     setPanelGroup("artifacts");
   };
 
-  // The column width is published as a custom property rather than written into
-  // the grid here, because two things have to agree on it: the shell's third
-  // track, and the panel that fills it. `--panel-width` inherits, so setting it
-  // once on the shell reaches both, and neither has to be told twice.
+  // The two column widths are published as custom properties rather than
+  // written into the row here, because more than one thing has to agree on
+  // each: the panel's track and the panel itself read `--panel-width`, the task
+  // column's width and the full-screen panel's inset read `--d-sidebar`. Both
+  // inherit, so setting them once on the shell reaches everything that needs
+  // them. `--d-sidebar` carries the rendered width, not the remembered one, so
+  // the inset and the column cannot disagree about what is on screen.
   outputsRef.current = state.outputs;
 
-  const shellStyle = { "--panel-width": `${resize.width}px` } as CSSProperties;
+  const shellStyle = {
+    "--d-sidebar": `${sidebar.width}px`,
+    "--panel-width": `${resize.width}px`,
+  } as CSSProperties;
 
   // The archived row belongs to the Session page in both of its shapes. An
   // archived Session with no messages falls back to the welcome page, and the
@@ -2058,6 +2072,7 @@ export function App({ initialToken }: Props) {
             onToggleSidebar={() => setSidebarOpen(false)}
             projects={state.projects}
             recent={state.recent}
+            resize={sidebar}
             running={state.running}
             searchError={state.searchError}
             searchQuery={state.searchQuery}
