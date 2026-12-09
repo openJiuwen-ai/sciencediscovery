@@ -135,10 +135,6 @@ jobs:
           CI_REQUESTED_PACKAGE_PLATFORM: ${{ inputs['package-platform'] }}
           CI_REQUESTED_BACKEND: ${{ inputs.backend || vars.CI_E2E_BACKEND || 'jiuwenswarm' }}
           CI_SELF_HOSTED_MERGE_QUEUE: ${{ vars.CI_SELF_HOSTED_MERGE_QUEUE }}
-          # Trusted pull requests only; the policy reads the author, head fork
-          # and actor from the event itself. This job stays GitHub-hosted for
-          # pull requests, so the routing decision never runs on PR runners.
-          CI_SELF_HOSTED_PR: ${{ vars.CI_SELF_HOSTED_PR }}
           # Dispatch/call always have a profile input, even if explicitly empty.
           # A called workflow retains its caller's event_name (for example push).
           CI_DIFF_ENABLED: ${{ !contains(toJSON(inputs), '"profile"') }}
@@ -489,7 +485,7 @@ jobs:
     name: ST
     if: ${{ success() && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     # Same pool as UT: self-hosted only for opted-in merge_group runs and
-    # trusted pull requests (CI_SELF_HOSTED_PR, see .ci/tier-policy.mjs).
+    # trusted pull requests (see pullRequestTrust in .ci/tier-policy.mjs).
     runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
     timeout-minutes: 30
     steps:
@@ -727,7 +723,7 @@ jobs:
     needs: [policy, l1]
     if: ${{ success() && needs.policy.outputs.docs_only != 'true' && needs.policy.outputs.desktop_specs != 'none' }}
     # Same pool as UT: self-hosted only for opted-in merge_group runs and
-    # trusted pull requests (CI_SELF_HOSTED_PR, see .ci/tier-policy.mjs).
+    # trusted pull requests (see pullRequestTrust in .ci/tier-policy.mjs).
     runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
     timeout-minutes: 60
     env:

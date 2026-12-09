@@ -425,12 +425,11 @@ affected `merge_group` runs (or re-enqueue any PR ejected by the merge queue).
 
 #### Self-hosted routing for trusted pull requests
 
-An optional repository variable `CI_SELF_HOSTED_PR` (default unset / off)
-routes the PR gate of a **trusted** pull request to the existing self-hosted
-pool labelled `[self-hosted, Linux, X64, sciencediscovery]`. The `policy` job,
-which stays GitHub-hosted for every pull request, decides from the event
-(`pullRequestTrust` in `tier-policy.mjs`). A pull request is trusted only when
-all three hold:
+Because GitHub Actions blanks out `vars.*` on `pull_request` events from fork
+repositories, trusted pull requests route directly in `tier-policy.mjs` without
+a repository variable. The `policy` job, which stays GitHub-hosted for every
+pull request, decides from the event (`pullRequestTrust` in `tier-policy.mjs`).
+A pull request is trusted only when all three hold:
 
 1. its author's `author_association` is `OWNER`, `MEMBER` or `COLLABORATOR`;
 2. its head branch is in the author's own fork (`head.repo.owner.login` is the
@@ -444,7 +443,10 @@ Everything else, including every contributor and first-time contributor pull
 request, stays on GitHub-hosted runners. The `policy` log prints the decision
 and its reason (`self-hosted PR routing: ON|OFF (...)`). An organization member
 whose membership is private may be reported as `CONTRIBUTOR`; that pull request
-simply stays hosted.
+simply stays hosted. Keep the repository's **Settings → Actions → General →
+Fork pull request workflows** set to **Require approval for all outside
+collaborators** so untrusted fork PRs cannot edit the workflow to target
+`self-hosted`.
 
 For a trusted pull request, `l1`, `e2e-plan`, `coverage`, `merge-gate`, `UT`,
 `ST`, `Desktop UI-ST and mocked E2E` and the selected mocked E2E shards use
@@ -453,8 +455,8 @@ no-sudo adaptations as the merge-queue pool. Distribution jobs (`Binary release`
 for `x86_64` and `aarch64`, `Docker image`, and outside the PR profile the
 Windows and macOS installers) always stay on GitHub-hosted runners.
 
-- If the self-hosted pool goes offline or becomes saturated, clear
-  `CI_SELF_HOSTED_PR`, then re-run the affected pull request runs.
+- If the self-hosted pool goes offline or becomes saturated, revert the PR
+  routing in `tier-policy.mjs` or pause the self-hosted runners.
 
 ### Isolated JiuwenSwarm state
 

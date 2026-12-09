@@ -36,9 +36,9 @@ const prEvent = ({ author = 'alice', association = 'MEMBER', headOwner = author 
   },
 });
 
-const policyFor = (event, { flag = true, trusted = true, mergeQueue = false } = {}) =>
+const policyFor = (event, { trusted = true, mergeQueue = false } = {}) =>
   route(event, 'pr', 'jiuwenswarm', null, 'linux-windows', {
-    selfHostedMergeQueue: mergeQueue, selfHostedPr: flag, trustedPr: trusted,
+    selfHostedMergeQueue: mergeQueue, trustedPr: trusted,
   });
 
 // Evaluates a workflow expression against the outputs the policy job would write.
@@ -80,20 +80,17 @@ test('only an owner, member or collaborator pushing to their own fork is a trust
   assert.match(pullRequestTrust(prEvent(), 'mallory').reason, /mallory is not the author alice/);
 });
 
-test('routingOptions reads the CI_SELF_HOSTED_PR toggle and GITHUB_ACTOR', () => {
-  const env = { CI_SELF_HOSTED_PR: 'true', GITHUB_ACTOR: 'alice' };
+test('routingOptions reads CI_SELF_HOSTED_MERGE_QUEUE and GITHUB_ACTOR', () => {
+  const env = { GITHUB_ACTOR: 'alice' };
   assert.deepEqual(
     { ...routingOptions(env, prEvent()), trustReason: undefined },
-    { selfHostedMergeQueue: false, selfHostedPr: true, trustedPr: true, trustReason: undefined },
+    { selfHostedMergeQueue: false, trustedPr: true, trustReason: undefined },
   );
-  for (const flag of [undefined, '', 'false', 'TRUE', '1']) {
-    assert.equal(routingOptions({ ...env, CI_SELF_HOSTED_PR: flag }, prEvent()).selfHostedPr, false, String(flag));
-  }
-  assert.equal(routingOptions({ ...env, GITHUB_ACTOR: 'mallory' }, prEvent()).trustedPr, false);
+  assert.equal(routingOptions({ GITHUB_ACTOR: 'mallory' }, prEvent()).trustedPr, false);
   assert.equal(routingOptions({ CI_SELF_HOSTED_MERGE_QUEUE: 'true' }, {}).selfHostedMergeQueue, true);
 });
 
-test('a trusted pull request uses the self-hosted pool for every Linux pool when CI_SELF_HOSTED_PR is on', () => {
+test('a trusted pull request uses the self-hosted pool without a repo variable', () => {
   const policy = policyFor('pull_request');
   assert.equal(policy.profile, 'pr');
   assert.equal(policy.self_hosted_pr, true);
@@ -103,24 +100,22 @@ test('a trusted pull request uses the self-hosted pool for every Linux pool when
     assert.deepEqual(JSON.parse(policy[key]), [...SELF_HOSTED_RUNNER], key);
   }
 
-  // Flag off, or an untrusted pull request: everything stays GitHub-hosted.
-  for (const options of [{ flag: false }, { trusted: false }, { flag: false, trusted: false }]) {
-    const hosted = policyFor('pull_request', options);
-    assert.equal(hosted.self_hosted_pr, false, JSON.stringify(options));
-    assert.equal(hosted.self_hosted, false, JSON.stringify(options));
-    for (const key of ['ut_runner', 'light_runner']) {
-      assert.equal(JSON.parse(hosted[key]), 'ubuntu-latest', `${key} ${JSON.stringify(options)}`);
-    }
+  // Untrusted pull request: everything stays GitHub-hosted.
+  const hosted = policyFor('pull_request', { trusted: false });
+  assert.equal(hosted.self_hosted_pr, false);
+  assert.equal(hosted.self_hosted, false);
+  for (const key of ['ut_runner', 'light_runner']) {
+    assert.equal(JSON.parse(hosted[key]), 'ubuntu-latest', key);
   }
-  // Defaults keep the PR pool off.
+  // Defaults (no trustedPr) keep the PR pool off.
   assert.equal(route('pull_request').self_hosted_pr, false);
 });
 
-test('the PR toggle never routes other events, and the merge queue keeps its own pools', () => {
+test('trustedPr never routes other events, and the merge queue keeps its own pools', () => {
   for (const event of ['workflow_dispatch', 'workflow_call', 'schedule', 'push']) {
     for (const profile of ['pr', 'merge', 'daily', 'release', 'package']) {
       const policy = route(event, profile, 'jiuwenswarm', null, 'linux-windows', {
-        selfHostedMergeQueue: true, selfHostedPr: true, trustedPr: true,
+        selfHostedMergeQueue: true, trustedPr: true,
       });
       assert.equal(policy.self_hosted_pr, false, `${event}/${profile}`);
       assert.equal(policy.self_hosted, false, `${event}/${profile}`);
@@ -174,10 +169,8 @@ test('ci.yml routes trusted PR jobs to the PR pool and keeps the routing decisio
 
   // The policy job decides; for a pull request it never runs on a self-hosted runner.
   const policyRuns = runsOf(ci.policy);
-  for (const vars of [{}, { CI_SELF_HOSTED_PR: 'true' }, { CI_SELF_HOSTED_PR: 'true', CI_SELF_HOSTED_MERGE_QUEUE: 'true' }]) {
-    assert.equal(evaluate(policyRuns, { policy: trusted, vars }), 'ubuntu-latest', JSON.stringify(vars));
-  }
-  assert.match(ci.policy, /CI_SELF_HOSTED_PR: \$\{\{ vars\.CI_SELF_HOSTED_PR \}\}/);
+  assert.equal(evaluate(policyRuns, { policy: trusted }), 'ubuntu-latest');
+  assert.doesNotMatch(ci.policy, /CI_SELF_HOSTED_PR/);
   for (const output of ['self_hosted_pr', 'self_hosted', 'light_runner']) {
     assert.match(ci.policy, new RegExp(`${output}: \\$\\{\\{ steps\\.policy\\.outputs\\.${output} \\}\\}`), output);
   }
