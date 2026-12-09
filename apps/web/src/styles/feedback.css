@@ -79,6 +79,7 @@
 .feedback-dialog > .config-header h2 { margin-top: 6px; font-size: 22px; letter-spacing: -.02em; }
 .feedback-dialog > .config-header .icon-button { width: 32px; height: 32px; }
 .feedback-dialog > .config-header { flex-wrap: wrap; row-gap: 10px; margin-bottom: 18px; }
+.feedback-followup-banner { margin: 0; padding: 10px 18px; border-bottom: 1px solid var(--border); background: var(--surface-subtle); color: var(--text-secondary); font-size: 12px; }
 .feedback-tabs { display: flex; gap: 4px; margin-bottom: 18px; border-bottom: 1px solid var(--border); }
 .feedback-tabs button { flex: 0 0 auto; border: 0; border-bottom: 2px solid transparent; background: transparent; padding: 8px 14px; color: var(--text-secondary); font-size: 13px; font-weight: 600; cursor: pointer; }
 .feedback-tabs button:hover { color: var(--text-strong); }
@@ -170,6 +171,7 @@
 .feedback-history-status { color: var(--text-secondary); }
 .feedback-history-result { margin: 0; color: var(--text-secondary); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
 .feedback-history-result span { color: var(--text-faint); margin-right: 4px; }
+.feedback-history-item .feedback-followup:hover { color: var(--text-strong); }
 .feedback-refresh:disabled { opacity: .5; cursor: default; }
 .feedback-history-item .icon-button { flex: 0 0 auto; color: var(--muted-light); }
 .feedback-history-item .feedback-delete:hover { color: var(--danger); }

@@ -71,6 +71,8 @@ export interface FeedbackRecord {
   result?: string;
   /** When the status above was read, so a refresh can skip fresh rows. */
   statusCheckedAt?: string;
+  /** When the user last appended a follow-up comment to this report. */
+  lastReplyAt?: string;
 }
 
 /**
@@ -258,6 +260,9 @@ export interface FeedbackSeed {
   body?: string;
   diagnostics?: string;
   meta?: FeedbackMeta;
+  /** When set, the dialog appends this text to the report instead of creating
+   *  a new one; the receipt is the key the Worker verifies. */
+  followUpReceipt?: string;
 }
 
 type OpenFeedbackListener = (seed?: FeedbackSeed) => void;
@@ -308,6 +313,8 @@ export type FeedbackFailure =
   | { code: "unavailable" }
   | { code: "upstream" }
   | { code: "invalid"; fields?: Record<string, string> }
+  /** The receipt no longer resolves to a report the caller may comment on. */
+  | { code: "missing" }
   | { code: "http"; status: number };
 
 export type SubmitFeedbackResult =

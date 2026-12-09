@@ -3319,9 +3319,22 @@ export const EN: Text = {
       openIssue: "Open GitHub issue instead",
     },
     back: "Back",
+    followUp: {
+      title: "Add details",
+      label: "Additional details",
+      placeholder: "Reproduction steps, logs or screenshots you want to add…",
+      banner: (receipt: string) => `This will be added to ${receipt}; it does not create a new report.`,
+      submit: "Send details",
+      submitting: "Sending…",
+      successTitle: "Details sent",
+      successNote: "They were appended to the same report, so the maintainer sees them together.",
+      done: "Done",
+      notFound: "This report no longer exists; it may have been removed.",
+    },
     history: {
       empty: "No feedback submitted yet",
       delete: "Delete",
+      followUp: "Add details",
       refresh: "Refresh progress",
       result: "Result",
       status: {
