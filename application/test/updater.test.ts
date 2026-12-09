@@ -393,6 +393,86 @@ test("the periodic check never narrates, though it shares the HTTP layer", async
     "a background probe is silent by design (F11); narrating it would be noise in a place nobody is looking");
 });
 
+test("checkNow: a check that throws before returning a promise does not leave narration on", async () => {
+  // electron-updater's checkForUpdates() is declared async, so the chain in
+  // the click handler has a promise to attach to. The declaration is not a
+  // guarantee to build on: anything that throws on the way to the first await
+  // inside it still rejects the promise, but a build where the call itself
+  // throws leaves the handler with no promise at all. The flag that makes the
+  // shared HTTP layer speak must not depend on which of the two happened.
+  const results: string[] = [];
+  const verdicts: { kind: string }[] = [];
+  let clickHook: (() => void) | null = null;
+  // A harness wired to record the verdict, with an updater whose check throws
+  // instead of returning anything.
+  const throwing = makeFakeUpdater();
+  (throwing as unknown as { checkForUpdates: () => unknown }).checkForUpdates = () => {
+    throw new Error("Cannot read properties of undefined (reading 'provider')");
+  };
+  setupAutoUpdate({
+    app: { getVersion: () => "0.4.2", on: () => {} } as unknown as Parameters<typeof setupAutoUpdate>[0]["app"],
+    autoUpdater: throwing,
+    log: () => {},
+    onCard: () => {},
+    locale: () => "zh-CN",
+    stackFacts: () => ({ hasHandle: false, stopInFlight: false }),
+    stopStack: async () => {},
+    setTimeout: (() => 0) as unknown as typeof setTimeout,
+    registerCheckNow: fn => { clickHook = fn; },
+    onCheckProgress: step => results.push(step),
+    onCheckResult: r => { verdicts.push(r); },
+  });
+  await flush(2);
+  assert.doesNotThrow(() => clickHook?.(),
+    "the click must survive a check that throws before returning a promise");
+  await flush(2);
+  // The button that asked is told the check failed.
+  assert.deepEqual(verdicts.map(v => v.kind), ["error"],
+    "a failed check reports a failure to the click that asked for it");
+  // A later background probe shares the HTTP layer; it must stay silent.
+  throwing.httpExecutor!.createRequest({ protocol: "https:", hostname: "", path: "https://github.com/o/r/releases.atom" }, () => {});
+  assert.deepEqual(results, ["waiting"],
+    "narration ended with the failed click; the background request is not narrated");
+});
+
+test("the periodic check survives a check that throws before returning a promise", async () => {
+  // The periodic probe runs from a timer callback. An exception out of it
+  // would not just lose one probe: nothing would reschedule the next one, so
+  // automatic checks would stop for the rest of the session.
+  const updater = makeFakeUpdater();
+  const logs: string[] = [];
+  const timers: { fn: () => void; delay: number }[] = [];
+  let calls = 0;
+  (updater as unknown as { checkForUpdates: () => unknown }).checkForUpdates = () => {
+    calls++;
+    throw new Error("Cannot read properties of undefined (reading 'provider')");
+  };
+  setupAutoUpdate({
+    app: { getVersion: () => "0.4.2", on: () => {} } as unknown as Parameters<typeof setupAutoUpdate>[0]["app"],
+    autoUpdater: updater,
+    log: line => logs.push(line),
+    onCard: () => {},
+    locale: () => "zh-CN",
+    stackFacts: () => ({ hasHandle: false, stopInFlight: false }),
+    stopStack: async () => {},
+    setTimeout: ((fn: () => void, delay: number) => { timers.push({ fn, delay }); return 0; }) as unknown as typeof setTimeout,
+  });
+  await flush(2);
+  // The fake timer only records; the first probe is fired by hand, the way
+  // the real timer would.
+  assert.equal(timers.length, 1, "the first periodic check is scheduled");
+  assert.doesNotThrow(() => timers[0].fn(), "a failed check does not throw out of the timer callback");
+  await flush(2);
+  assert.equal(calls, 1, "the first periodic check ran");
+  assert.ok(logs.some(line => line.startsWith("update check failed:")),
+    "the failure is logged as a failed check");
+  // The next scheduled probe runs too, and fails the same calm way.
+  assert.equal(timers.length, 2, "a further probe was scheduled after the failure");
+  assert.doesNotThrow(() => timers[1].fn());
+  await flush(2);
+  assert.equal(calls, 2, "the next probe still runs after a failed one");
+});
+
 test("checkStepForUrl: only the three real provider requests are named, the rest stay honest", () => {
   // URLs taken off the wire by instrumenting electron-updater@6.8.12's
   // httpExecutor; the first is the one it actually requested against v0.4.2.
@@ -426,9 +506,12 @@ test("flow: knobs forced off, first check scheduled after cold-start delay", () 
   assert.equal(h.timers[0].delay, UPDATE_FIRST_CHECK_DELAY_MS);
 });
 
-test("flow: timer fires checkForUpdates, then reschedules on the interval", () => {
+test("flow: timer fires checkForUpdates, then reschedules on the interval", async () => {
   const h = makeSetupHarness();
   h.runTimers();
+  // The check is requested one tick after the timer fires (see runCheck), so
+  // the count is read once that tick has passed.
+  await flush();
   assert.equal(h.updater.checks, 1);
   assert.equal(h.timers.length, 1);
   assert.equal(h.timers[0].delay, UPDATE_CHECK_INTERVAL_MS);
@@ -698,12 +781,14 @@ test("flow (F15): dismissing the drain dialog drops the pending install — peri
   h.clickCard(); // gate blocks → pendingInstall
   // While pending, the next check is suppressed (F8's no-duplicate rule).
   h.runTimers();
+  await flush();
   assert.equal(h.updater.checks, 0);
   // User clicks 暂不安装.
   h.clickDrainDismiss();
   assert.equal(h.drainDismissedEvents.length, 1, "onDrainDismissed fired");
   // Now the next periodic check runs again.
   h.runTimers();
+  await flush();
   assert.equal(h.updater.checks, 1, "checks resume after dismissal");
   assert.equal(h.updater.installs.length, 0, "dismissal must never install");
 });

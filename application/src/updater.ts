@@ -701,7 +701,10 @@ export function setupAutoUpdate(opts: SetupOptions): void {
   const runCheck = (): void => {
     hasCheckedAlready = true;
     if (downloadInFlight || pendingInstall) { scheduleNext(); return; }
-    autoUpdater.checkForUpdates().catch(err => {
+    // Wrapped for the same reason as the manual check below: a
+    // checkForUpdates() that throws before returning a promise must still
+    // count as a failed check, not as an exception out of a timer callback.
+    void Promise.resolve().then(() => autoUpdater.checkForUpdates()).catch(err => {
       // A failed check is normal offline behaviour — log, never nag.
       log(`update check failed: ${String(err)}`);
     });
@@ -740,7 +743,12 @@ export function setupAutoUpdate(opts: SetupOptions): void {
     narrating = true;
     lastStep = null;
     narrate("waiting");
-    autoUpdater.checkForUpdates().then((result) => {
+    // The call sits inside the chain rather than in front of it. As written
+    // before, a checkForUpdates() that threw before returning a promise left
+    // no promise to catch, so the click threw and `narrating` stayed true —
+    // after which every background probe narrated itself into a place nobody
+    // is looking. Wrapping the call turns both outcomes into a rejection.
+    void Promise.resolve().then(() => autoUpdater.checkForUpdates()).then((result) => {
       narrating = false;
       // electron-updater resolves with UpdateCheckResult|null. A null means
       // the updater is inactive (isUpdaterActive() returned false: not a
