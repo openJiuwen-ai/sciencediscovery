@@ -8,16 +8,37 @@ import type { TestContext } from "node:test";
 import { createElement } from "react";
 import { act, create } from "./support/dom-renderer.js";
 import type { ApiClient } from "../src/api/client.js";
+import { LAST_PROJECT_STORAGE_KEY } from "../src/state/storage.js";
 import { useWorkspace } from "../src/app/use-workspace.js";
 
-async function workspace(t: TestContext, initiallyEmpty = false) {
+interface WorkspaceOptions {
+  initiallyEmpty?: boolean;
+  /** localStorage the renderer starts with; the same map is a fresh window's
+   *  storage when a case mounts a second time. */
+  storage?: Map<string, string>;
+}
+
+async function workspace(t: TestContext, options: boolean | WorkspaceOptions = false) {
+  const { initiallyEmpty = false, storage = new Map<string, string>() } =
+    typeof options === "boolean" ? { initiallyEmpty: options } : options;
   const fakeWindow = Object.assign(new EventTarget(), {
     setInterval: () => 1,
     clearInterval: () => {},
   });
   const fakeDocument = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  const fakeStorage = {
+    getItem: (key: string) => storage.get(key) ?? null,
+    removeItem: (key: string) => { storage.delete(key); },
+    setItem: (key: string, value: string) => { storage.set(key, value); },
+  };
   const restoreGlobals: Array<() => void> = [];
-  for (const [key, value] of [["window", fakeWindow], ["document", fakeDocument], ["IS_REACT_ACT_ENVIRONMENT", true]] as const) {
+  const globals: Array<[string, unknown]> = [
+    ["window", fakeWindow],
+    ["document", fakeDocument],
+    ["IS_REACT_ACT_ENVIRONMENT", true],
+    ["localStorage", fakeStorage],
+  ];
+  for (const [key, value] of globals) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
     restoreGlobals.push(() => { if (previous) Object.defineProperty(globalThis, key, previous); else Reflect.deleteProperty(globalThis, key); });
@@ -50,12 +71,17 @@ async function workspace(t: TestContext, initiallyEmpty = false) {
       sessions.set(firstSession.id, firstSession);
       return { project: { id: "new-project", name: String(body?.name ?? "") }, firstSession };
     }
-    if (method === "POST" && path === "/api/projects/inbox/sessions") {
-      counter += 1;
-      const overrides = (body?.settingsOverrides ?? {}) as Record<string, unknown>;
-      const created = { id: `created-${counter}`, projectId: "inbox", modelId: String(overrides.modelId ?? body?.modelId ?? "first"), messages: [] };
-      sessions.set(created.id, created);
-      return created;
+    const projectSessions = /^\/api\/projects\/([^/]+)\/sessions$/u.exec(path);
+    if (projectSessions) {
+      const projectId = decodeURIComponent(projectSessions[1]!);
+      if (method === "GET") return [...sessions.values()].filter((session) => session.projectId === projectId);
+      if (method === "POST") {
+        counter += 1;
+        const overrides = (body?.settingsOverrides ?? {}) as Record<string, unknown>;
+        const created = { id: `created-${counter}`, projectId, modelId: String(overrides.modelId ?? body?.modelId ?? "first"), messages: [] };
+        sessions.set(created.id, created);
+        return created;
+      }
     }
     const sessionMatch = /^\/api\/sessions\/([^/]+)(\/.*)?$/u.exec(path);
     if (sessionMatch) {
@@ -87,7 +113,7 @@ async function workspace(t: TestContext, initiallyEmpty = false) {
     }
   });
   await act(async () => { renderer = create(createElement(Harness)); });
-  return { data, calls, writes, current: () => { assert.ok(handle); return handle; } };
+  return { data, calls, writes, storage, current: () => { assert.ok(handle); return handle; } };
 }
 
 test("an empty model catalog requires setup without reading or exposing history", async t => {
@@ -153,4 +179,70 @@ test("a new project's first conversation is switched to the same task model", as
   const update = writes.filter((w) => w.method === "PATCH" && w.path === "/api/sessions/project-first").at(-1);
   assert.deepEqual(update?.body, { modelId: "second" },
     "the project path changes the task model only, so both paths leave the review model alone");
+});
+
+test("a remembered Project is where a restart's new conversation goes", async t => {
+  const storage = new Map([[LAST_PROJECT_STORAGE_KEY, "old-project"]]);
+  const { current, writes } = await workspace(t, { storage });
+  assert.equal(current().boot, "ready");
+  assert.equal(current().state.activeProjectId, "old-project",
+    "the chip and the composer read the remembered Project, not the inbox");
+  await act(async () => { current().actions.newSession(); });
+  await settle();
+  assert.ok(
+    writes.some((write) => write.method === "POST" && write.path === "/api/projects/old-project/sessions"),
+    "the new conversation is created in the remembered Project",
+  );
+  assert.ok(
+    !writes.some((write) => write.method === "POST" && write.path === "/api/projects/inbox/sessions"),
+    "the first write of the restart no longer lands in the inbox",
+  );
+});
+
+test("a remembered Project that no longer exists falls back to no Project and is dropped", async t => {
+  const storage = new Map([[LAST_PROJECT_STORAGE_KEY, "deleted-project"]]);
+  const { current } = await workspace(t, { storage });
+  assert.equal(current().state.activeProjectId, "inbox");
+  assert.equal(storage.has(LAST_PROJECT_STORAGE_KEY), false,
+    "a stale id is not kept around to fail the next start too");
+});
+
+test("no remembered Project leaves the inbox in effect", async t => {
+  const { current, storage } = await workspace(t);
+  assert.equal(current().state.activeProjectId, "inbox");
+  assert.equal(storage.has(LAST_PROJECT_STORAGE_KEY), false,
+    "a fresh install writes nothing until the user picks a Project");
+});
+
+test("an explicit no-project choice is written as the remembered Project", async t => {
+  const storage = new Map<string, string>();
+  const { current } = await workspace(t, { storage });
+  await act(async () => { current().actions.selectProject("old-project"); });
+  assert.equal(storage.get(LAST_PROJECT_STORAGE_KEY), "old-project");
+  await act(async () => { current().actions.selectProject(undefined); });
+  assert.equal(storage.get(LAST_PROJECT_STORAGE_KEY), "inbox",
+    "choosing 无项目 is a choice like any other, not a forgotten one");
+});
+
+test("a stored explicit no-project is respected on restart", async t => {
+  const storage = new Map([[LAST_PROJECT_STORAGE_KEY, "inbox"]]);
+  const { current } = await workspace(t, { storage });
+  assert.equal(current().state.activeProjectId, "inbox");
+});
+
+test("新增会话 keeps the Project of the session that was open", async t => {
+  const { current, writes } = await workspace(t);
+  await act(async () => { await current().actions.openSession("session-p", "old-project"); });
+  assert.equal(current().state.activeProjectId, "old-project");
+
+  await act(async () => { current().actions.newSession(); });
+  await settle();
+  assert.ok(
+    writes.some((write) => write.method === "POST" && write.path === "/api/projects/old-project/sessions"),
+    "the same-window 新增会话 stays in the Project it was opened from",
+  );
+  assert.ok(
+    !writes.some((write) => write.method === "POST" && write.path === "/api/projects/inbox/sessions"),
+    "it no longer silently moves the view and the conversation to the inbox",
+  );
 });

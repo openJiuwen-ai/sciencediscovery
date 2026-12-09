@@ -78,6 +78,11 @@ export const READER_FONT_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:reader-font`;
  *  from it (#1205). Only an explicit pick writes it. */
 export const REMEMBERED_MODEL_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:last-model`;
 
+/** The Project the last conversation was in, so a conversation created after a
+ *  restart starts there (#2267). The inbox id is stored when the user chose
+ *  无项目, which is a choice; the key being absent means no choice was made. */
+export const LAST_PROJECT_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:last-project`;
+
 function safeRead(storage: ReadableStorage, key: string): string | null {
   try {
     return storage.getItem(key);
