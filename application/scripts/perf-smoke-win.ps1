@@ -310,7 +310,20 @@ try {
   Step "copying install -> $AppDir"
   $installRoot = Split-Path -Parent $ExePath   # exe sits at the NSIS root
   $targetRoot = Join-Path $AppDir (Split-Path -Leaf $installRoot)
-  Copy-Item -Recurse -Force $installRoot $targetRoot
+  $copyTimer = [System.Diagnostics.Stopwatch]::StartNew()
+  if ($env:GITHUB_ACTIONS -eq "true") {
+    # Keep the fresh install clone, including empty directories and links.
+    # Robocopy returns 1 for a successful initial copy, even under pwsh 7.
+    $copyExit = & {
+      $PSNativeCommandUseErrorActionPreference = $false
+      & "$env:SystemRoot\System32\robocopy.exe" $installRoot $targetRoot /E /COPY:DAT /DCOPY:DA /SL /SJ /MT:8 /R:0 /W:0 /NFL /NDL /NJH /NJS /NP | Out-Host
+      $LASTEXITCODE
+    }
+    if ($copyExit -ge 8) { Die "could not clone the install for startup smoke (robocopy exit $copyExit)" 2 }
+  } else {
+    Copy-Item -Recurse -Force $installRoot $targetRoot
+  }
+  Step "install copy completed in $($copyTimer.ElapsedMilliseconds) ms"
   $Bin = Join-Path $targetRoot "ScienceDiscovery.exe"
   if (-not (Test-Path $Bin)) { Die "copied install lost its exe at $Bin" 2 }
 
