@@ -403,8 +403,9 @@ async function handleStatusRequest(
       });
       const allNotes = publicNotesFromComments(comments, config.publicNoteAuthors);
       // Fill from the newest note: the latest maintainer reply is what the
-      // user opens 我的反馈 for. A note that does not fit is skipped, not a
-      // reason to stop looking at older ones.
+      // user opens 我的反馈 for. Stop at the first note that does not fit, so
+      // the response is a contiguous newest prefix and only older notes are
+      // omitted.
       const kept: FeedbackPublicNote[] = [];
       let bytes = 0;
       let truncated = false;
@@ -413,7 +414,7 @@ async function handleStatusRequest(
         const size = new TextEncoder().encode(note.body).length;
         if (bytes + size > FEEDBACK_PUBLIC_NOTES_MAX_BYTES) {
           truncated = true;
-          continue;
+          break;
         }
         kept.push(note);
         bytes += size;
