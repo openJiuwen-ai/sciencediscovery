@@ -1738,7 +1738,12 @@ export function Composer({
           title={sendBlockedReason ?? (running ? TEXT.composer.queue : TEXT.composer.send)}
           type="button"
         >
-          {running ? <span className="send-queue-label">{TEXT.composer.queue}</span> : <span aria-hidden="true" className="send-glyph" />}
+          {running ? (
+            <>
+              <span aria-hidden="true" className="send-glyph send-queue-glyph" />
+              <span className="send-queue-label">{TEXT.composer.queue}</span>
+            </>
+          ) : <span aria-hidden="true" className="send-glyph" />}
         </button>
       </div>
 

@@ -2044,6 +2044,11 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   align-items: center;
   gap: 8px;
   padding: 8px 12px 12px 16px;
+  /* The footer spans exactly the row the queue pill has to fit, so its inline
+     size is the container to query: with the right panel open a 1280px window
+     gives the transcript only 428px, and a viewport `@media` query would still
+     see the wide window (#2271). */
+  container-type: inline-size;
   /* composer.css separates the input from the footer with a rule and fills the
      row with white. Neither belongs on this card: it is one white surface, and a
      child with a square white background paints over the card's own rounded
@@ -2188,24 +2193,69 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 }
 
 /* The send key while a run is going: the act is queueing, so the key says so
-   in words — and the disc must widen to fit them. The icon rules above pin
-   the key to a 32 px square; the queue state relaxes that into a pill so the
-   label ("Add to queue" / 加入队列) stays inside the key instead of drawing
-   over the Stop button beside it. */
+   in words — and the disc must widen to fit them. The icon rules above pin the
+   key to a 32 px square; the queue state relaxes that into a pill so the label
+   ("Add to queue" / 加入队列) stays inside the key instead of drawing over the
+   Stop button beside it.
+
+   The pill does not shrink. `flex: 0 1 auto` with `min-width: 32px` used to let
+   it collapse below its own label, which then painted outside the key and was
+   clipped by `.main-area` (#2271). At 1280 English the footer's flexible width
+   has already collapsed to zero, so there is no width left to borrow: the
+   container query below gives up the words instead. */
 .send-button-icon.is-queue {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   width: auto;
-  min-width: 32px;
   padding: 0 12px;
   border-radius: 999px;
 }
 
+/* The label stays inside the key by construction, even if a future copy change
+   makes it longer than the pill: it is clipped with an ellipsis instead of
+   drawing over the edges. */
 .send-queue-label {
   display: inline-block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 12px;
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
+}
+
+/* The icon-only form of the queue key. Below the footer's measured threshold
+   the words do not fit; the control keeps the sending glyph and its
+   `aria-label`/`title` carry the name. Hidden by default so a pill wide enough
+   for the label is never wider than it needs to be. */
+.send-button-icon.is-queue .send-queue-glyph {
+  display: none;
+}
+
+/* 344px is the footer's content box at the threshold: the review measured the
+   English footer needing about 372px on the border box, which is this content
+   width plus the row's 28px horizontal padding. At the 1280 three-column width
+   the footer's content box is 350px, so the words stay; a narrower column, such
+   as the 348px three-column floor at 1200, shows the icon instead.
+
+   The fallback keeps the idle key's 32px footprint rather than keeping the
+   label pill's 12px side padding, so the narrow row is no wider than it was
+   when the same key was a disc. */
+@container (max-width: 344px) {
+  .send-button-icon.is-queue {
+    flex: 0 0 32px;
+    width: 32px;
+    padding: 0;
+  }
+
+  .send-button-icon.is-queue .send-queue-label {
+    display: none;
+  }
+
+  .send-button-icon.is-queue .send-queue-glyph {
+    display: block;
+  }
 }
 
 /* ── the queue's seat (W3, the WorkBuddy shape) ──────────────────────────── */

@@ -942,3 +942,117 @@ test("研究思路树 seeds nothing and writes nothing when its settings cannot 
   expect(relevant.map((call) => `${call.method} ${call.path}`)).toEqual([]);
   expect(mock.state.sessions.length).toBe(sessionsBefore);
 });
+
+test.describe("运行中的加入队列胶囊", () => {
+  // #2271: with the right panel open the transcript column is narrow, and a
+  // running turn swaps the send disc for the "Add to queue" pill. The pill used
+  // to be a shrinkable flex item, so the label drew past its background and the
+  // right edge of `.main-area` cut it in half. These cases run the real
+  // stylesheets at the two three-column widths the report names, in both
+  // locales, and read the layout back.
+  const LOCALE_KEY = "sciencediscovery-desktop:locale";
+  const toggleName = { en: "Workspace panel", zh: "工作区面板" } as const;
+  const queueLabel = { en: "Add to queue", zh: "加入队列" } as const;
+
+  /** A Session whose run is still going: the mock lists it as `running` and the
+   *  held event stream keeps the page in that state, the way
+   *  `trajectory.spec.ts` starts a live board. */
+  function running(): MockOptions {
+    return {
+      sessions: [makeSession()],
+      runsBySession: {
+        [SESSION]: [{
+          events: [],
+          run: {
+            createdAt: CREATED_AT,
+            id: "run-queue",
+            prompt: "运行一个任务",
+            queueOrder: 0,
+            sessionId: SESSION,
+            status: "running",
+          },
+        }],
+      },
+      hold: { method: "GET", path: /\/api\/sessions\/[^/]+\/runs\/[^/]+\/events$/ },
+    };
+  }
+
+  async function openRunning(page: Page, locale: "en" | "zh", width: number): Promise<Mock> {
+    await page.addInitScript(
+      ([key, value]) => localStorage.setItem(key, value),
+      [LOCALE_KEY, locale === "en" ? "en" : "zh-CN"] as const,
+    );
+    await page.setViewportSize({ width, height: 800 });
+    const mock = await installMockApi(page, running());
+    await page.goto("/");
+    await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+    await page.getByRole("button", { name: toggleName[locale] }).click();
+    await expect(page.locator(".workspace-panel")).toBeVisible();
+    // The composer only swaps in the pill once the run is read as live.
+    await expect(page.locator(".send-button-icon.is-queue")).toBeVisible();
+    return mock;
+  }
+
+  for (const locale of ["zh", "en"] as const) {
+    for (const width of [1280, 1440] as const) {
+      test(`${locale}: at ${width} the running pill keeps its label inside the key`, async ({ page }) => {
+        const mock = await openRunning(page, locale, width);
+        const pill = page.locator(".send-button-icon.is-queue");
+        const label = pill.locator(".send-queue-label");
+        const footer = page.locator(".composer-footer").first();
+
+        await expect(label).toHaveText(queueLabel[locale]);
+
+        const pillBox = await pill.boundingBox();
+        const labelBox = await label.boundingBox();
+        const mainBox = await page.locator(".main-area").boundingBox();
+        expect(pillBox).not.toBeNull();
+        expect(labelBox).not.toBeNull();
+        expect(mainBox).not.toBeNull();
+        // The label sits inside the pill's own background...
+        expect(labelBox!.x).toBeGreaterThanOrEqual(pillBox!.x - 1);
+        expect(labelBox!.x + labelBox!.width).toBeLessThanOrEqual(pillBox!.x + pillBox!.width + 1);
+        expect(labelBox!.y).toBeGreaterThanOrEqual(pillBox!.y - 1);
+        expect(labelBox!.y + labelBox!.height).toBeLessThanOrEqual(pillBox!.y + pillBox!.height + 1);
+        // ...the pill sits inside the column that used to cut it...
+        expect(pillBox!.x).toBeGreaterThanOrEqual(mainBox!.x - 1);
+        expect(pillBox!.x + pillBox!.width).toBeLessThanOrEqual(mainBox!.x + mainBox!.width + 1);
+        // ...and nothing along the row is wider than the box it is drawn in.
+        expect(await footer.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+        expect(await pill.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+        expect(await label.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+        // The pill is no longer a flex item that gives way: the space it needs
+        // is not negotiable, so it cannot become narrower than its label.
+        expect(await pill.evaluate((node) => getComputedStyle(node).flexShrink)).toBe("0");
+        mock.release();
+      });
+    }
+
+    test(`${locale}: at 1200 the running pill falls back to its icon`, async ({ page }) => {
+      // At the three-column floor the footer cannot hold the words even when
+      // the pill refuses to shrink, so the container query drops the label
+      // instead of letting the text draw outside the key. The fallback keeps
+      // the idle key's 32px square: the running row still overflows about 13px
+      // in English at the 348 floor, and that residual belongs to the separate
+      // three-column-floor decision, not to this key.
+      const mock = await openRunning(page, locale, 1200);
+      const pill = page.locator(".send-button-icon.is-queue");
+      await expect(pill.locator(".send-queue-glyph")).toBeVisible();
+      await expect(pill.locator(".send-queue-label")).toBeHidden();
+      // The name the label carried is still on the control for assistive tech.
+      await expect(pill).toHaveAttribute("aria-label", queueLabel[locale]);
+
+      const pillBox = await pill.boundingBox();
+      const mainBox = await page.locator(".main-area").boundingBox();
+      expect(pillBox).not.toBeNull();
+      expect(mainBox).not.toBeNull();
+      // No wider than the idle send disc it replaces.
+      expect(pillBox!.width).toBeLessThanOrEqual(32.5);
+      expect(pillBox!.height).toBeLessThanOrEqual(32.5);
+      expect(pillBox!.x).toBeGreaterThanOrEqual(mainBox!.x - 1);
+      expect(pillBox!.x + pillBox!.width).toBeLessThanOrEqual(mainBox!.x + mainBox!.width + 1);
+      expect(await pill.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+      mock.release();
+    });
+  }
+});
