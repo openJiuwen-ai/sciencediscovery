@@ -460,13 +460,17 @@ export interface WorkspaceToolOptions {
   };
   createSkill?: (input: CreateSkillPackageRequest, signal?: AbortSignal) => Promise<SkillReviewDraftSummary>;
   /**
-   * The sandbox the target Runner runs, asked once per dispatch when the caller
-   * can answer cheaply. It decides how a path is spelled for that backend:
-   * `/workspace` where the sandbox mounts the workspace there, the host path
-   * where it mounts nothing (#2071). An absent answer keeps the mounted-path
-   * assumption, which is what every backend but Seatbelt satisfies.
+   * The sandbox the target Runner runs. It decides how a path is spelled for
+   * that backend: `/workspace` where the sandbox mounts the workspace there,
+   * the host path where it mounts nothing (#2071). It is asked only for a
+   * dispatch that names the workspace by its host path, because a relative
+   * path is spelled the same everywhere. An absent answer keeps the
+   * mounted-path assumption, which is what every backend but Seatbelt
+   * satisfies. The answer only spells a path, so the callee must give up
+   * promptly rather than leave the dispatch waiting, and must stop waiting
+   * when `signal` aborts.
    */
-  sandboxKindFor?: (runnerId?: string) => Promise<SandboxKind | undefined>;
+  sandboxKindFor?: (runnerId?: string, signal?: AbortSignal) => Promise<SandboxKind | undefined>;
   /** Run-scoped capabilities supplied by the API composition layer. */
   extraTools?: AgentTool[];
   materializeArtifact?: (input: { artifactId: string; version: number; path: string }, signal?: AbortSignal) => Promise<{ artifact_id: string; version: number; version_id: string; path: string; sha256: string; size: number }>;
@@ -1808,12 +1812,17 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
             + "Example: command=\"python -c 'print(1)'\" or scriptPath=\"analysis.py\".",
           );
         }
-        const sandboxKind = options.sandboxKindFor === undefined
-          ? undefined
-          : await options.sandboxKindFor(params.runner_id).catch(() => undefined);
-        let code = sandboxWorkspacePaths(workspaceRoot,
-          [params.command?.trim() ?? "", ...(params.command ? params.arguments ?? [] : []).map(shellQuote)].join(" ").trim(),
-          sandboxKind);
+        const command = [params.command?.trim() ?? "", ...(params.command ? params.arguments ?? [] : []).map(shellQuote)].join(" ").trim();
+        // Only a dispatch that names the workspace by its host path depends on
+        // the target's sandbox: a relative path is spelled the same everywhere,
+        // so the common call never asks the Runner.
+        const namesWorkspace = Boolean(params.scriptPath) || command.includes(resolve(workspaceRoot));
+        // No answer keeps the mounted-path spelling. That includes a stopped
+        // run, which the dispatch below reports through its own abort handling.
+        const sandboxKind = namesWorkspace && options.sandboxKindFor
+          ? await options.sandboxKindFor(params.runner_id, signal).catch(() => undefined)
+          : undefined;
+        let code = sandboxWorkspacePaths(workspaceRoot, command, sandboxKind);
         if (params.scriptPath) {
           const script = await resolveSandboxScriptPath(
             workspaceRoot,

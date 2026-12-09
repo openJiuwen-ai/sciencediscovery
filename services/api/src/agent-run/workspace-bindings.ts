@@ -97,6 +97,14 @@ export interface WorkspaceExecutionBindingOptions {
   parentSubagentId?: string;
 }
 
+/**
+ * How long `run_shell` waits to learn a target Runner's sandbox kind (#2071).
+ * The answer only decides how one path is spelled, and the Runner serves it
+ * from its cached capability, so waiting anywhere near the minute a first
+ * capability probe may take would only hold up the Shell's permission card.
+ */
+const SANDBOX_KIND_TIMEOUT_MS = 5_000;
+
 /** Build the shared governed handlers; only identity and observability policy differ. */
 export function createWorkspaceExecutionBindings(
   options: WorkspaceExecutionBindingOptions,
@@ -192,28 +200,33 @@ export function createWorkspaceExecutionBindings(
    */
   // These records describe FAILED calls, not scheduled executions. They only
   // let this agent explicitly ask the user about an operation it attempted.
+  const blockedOperations = new Map<string, { runner: RunnerCheckResult; toolCallId?: string; summary: string;
+    requiresShell?: boolean }>();
+  const waitingOperations = new Set<string>();
   /**
    * Which sandbox the target Runner runs, for the tool layer's path spelling
    * (#2071). The capability probe is a round trip, so the answer is cached per
-   * Runner — it only changes when the machine is replaced. A failure is not
-   * cached: an unreachable Runner answers later, when it is reachable.
+   * Runner for this run; it only changes when the machine is replaced. A
+   * failure is not cached: an unreachable Runner answers later, when it is
+   * reachable. The tool layer asks only for a command that names the workspace
+   * by its host path, and asks before the user's Shell decision, so the wait
+   * ends with the run and is bounded by SANDBOX_KIND_TIMEOUT_MS.
    */
   const sandboxKinds = new Map<string, SandboxKind>();
-  const sandboxKindFor = async (runnerId?: string): Promise<SandboxKind | undefined> => {
+  const sandboxKindFor = async (runnerId?: string, signal?: AbortSignal): Promise<SandboxKind | undefined> => {
     const key = runnerId?.trim() || "local";
     const known = sandboxKinds.get(key);
     if (known) return known;
     try {
-      const capability = await resolveExecutionTarget(key).runnerClient.executionCapability(false);
+      const bounded = AbortSignal.timeout(SANDBOX_KIND_TIMEOUT_MS);
+      const capability = await resolveExecutionTarget(key).runnerClient
+        .executionCapability(false, signal ? AbortSignal.any([signal, bounded]) : bounded);
       sandboxKinds.set(key, capability.sandbox);
       return capability.sandbox;
     } catch {
       return undefined;
     }
   };
-  const blockedOperations = new Map<string, { runner: RunnerCheckResult; toolCallId?: string; summary: string;
-    requiresShell?: boolean }>();
-  const waitingOperations = new Set<string>();
   /**
    * `requiresShell` narrows readiness to the managed Shell as well, so a
    * `wait_for_runner` recheck and its alternative machines answer the same
