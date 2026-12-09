@@ -19,7 +19,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const appDir = dirname(fileURLToPath(import.meta.url)) + "/..";
 const read = (rel: string): string => readFileSync(join(appDir, rel), "utf8");
@@ -283,7 +283,10 @@ test("afterSign: the re-snapshot logic itself (review F6)", async () => {
   // that decide whether first launch passes. A wiring grep cannot catch a
   // wrong join depth or a skipped subtree; this can. Runs anywhere (a
   // throwaway tree in mkdtemp), no signing material needed.
-  const hook = await import(join(appDir, "scripts", "after-sign-refreeze.cjs"));
+  // import() takes a URL: on Windows a bare `D:\...` path is not one, so the
+  // file would fail to load before its first case ran. On macOS and Linux the
+  // URL points at the same file as the path did.
+  const hook = await import(pathToFileURL(join(appDir, "scripts", "after-sign-refreeze.cjs")).href);
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
 
