@@ -28,23 +28,6 @@ jobs:
       - name: Check out ScienceDiscovery
         uses: actions/checkout@v4
 
-      - name: Resolve the official Hyperbot pin
-        id: hyperbot-pin
-        run: |
-          revision="$(sed -n 's/.*HYPERBOT_REVISION = "\([a-f0-9]\{40\}\)".*/\1/p' application/scripts/lib/bundle-hyperbot.mjs | head -n1)"
-          if [[ ! "$revision" =~ ^[a-f0-9]{40}$ ]]; then
-            echo "::error::Could not resolve Hyperbot revision from bundle-hyperbot.mjs" >&2
-            exit 2
-          fi
-          echo "revision=$revision" >> "$GITHUB_OUTPUT"
-
-      - name: Check out pinned Hyperbot backend
-        uses: actions/checkout@v4
-        with:
-          repository: ThinkFlowLab/hyperbot
-          ref: ${{ steps.hyperbot-pin.outputs.revision }}
-          path: hyperbot
-
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
         with:
@@ -55,6 +38,17 @@ jobs:
         with:
           node-version: 24.22.3
           cache: pnpm
+
+      - name: Resolve the official Hyperbot pin
+        id: hyperbot-pin
+        run: revision=$(node .ci/hyperbot-revision.mjs) && echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+      - name: Check out pinned Hyperbot backend
+        uses: actions/checkout@v4
+        with:
+          repository: ThinkFlowLab/hyperbot
+          ref: ${{ steps.hyperbot-pin.outputs.revision }}
+          path: hyperbot
 
       - name: Set up uv and Python
         uses: astral-sh/setup-uv@v6
@@ -202,22 +196,6 @@ jobs:
     steps:
       - name: Check out ScienceDiscovery
         uses: actions/checkout@v4
-      - name: Resolve the official Hyperbot pin
-        id: hyperbot-pin
-        run: |
-          revision="$(sed -n 's/.*HYPERBOT_REVISION = "\([a-f0-9]\{40\}\)".*/\1/p' application/scripts/lib/bundle-hyperbot.mjs | head -n1)"
-          if [[ ! "$revision" =~ ^[a-f0-9]{40}$ ]]; then
-            echo "::error::Could not resolve Hyperbot revision from bundle-hyperbot.mjs" >&2
-            exit 2
-          fi
-          echo "revision=$revision" >> "$GITHUB_OUTPUT"
-
-      - name: Check out pinned Hyperbot backend
-        uses: actions/checkout@v4
-        with:
-          repository: ThinkFlowLab/hyperbot
-          ref: ${{ steps.hyperbot-pin.outputs.revision }}
-          path: hyperbot
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
         with:
@@ -227,6 +205,16 @@ jobs:
         with:
           node-version: 24.22.3
           cache: pnpm
+      - name: Resolve the official Hyperbot pin
+        id: hyperbot-pin
+        run: revision=$(node .ci/hyperbot-revision.mjs) && echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+      - name: Check out pinned Hyperbot backend
+        uses: actions/checkout@v4
+        with:
+          repository: ThinkFlowLab/hyperbot
+          ref: ${{ steps.hyperbot-pin.outputs.revision }}
+          path: hyperbot
       - name: Set up uv and Python
         uses: astral-sh/setup-uv@v6
         with:
