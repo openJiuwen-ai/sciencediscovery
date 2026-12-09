@@ -203,6 +203,21 @@ test("no wrapper may hand JiuwenSwarm to every process of a layer", async () => 
   assert.match((await utContractProblems(copy)).join("\n"), /some-other-wrapper\.sh .* is not a slice of the shared plan/);
 });
 
+test("the opt-in NPU layer is a slice of the shared plan, not a fixed script list", async () => {
+  assert.deepEqual(catalog.layers["st-npu"], [
+    ["node", ["test/support/tagged/shared.mjs", "run", "--profile", "npu", "--slice", "st", "--label", "st-npu"]],
+  ]);
+  // The exemption that let this layer run a hand-written script list is gone:
+  // the same mutation is now reported, while `st-real` keeps its own script.
+  const copy = mutableCatalog();
+  copy.layers["st-npu"] = [["python3", ["services/runner/workloads/npu-smoke-test.py"]]];
+  assert.match((await utContractProblems(copy)).join("\n"),
+    /layer st-npu runs python3 services\/runner\/workloads\/npu-smoke-test\.py/);
+  const real = mutableCatalog();
+  real.layers["st-real"] = [["bash", ["test/api/run_real_smoke.sh"]]];
+  assert.deepEqual(await utContractProblems(real), []);
+});
+
 test("a package test file outside the collection scope is rejected", async (t) => {
   // `services/runner/src/**/*.test.ts` is collected; a sibling directory is not.
   const root = await workspaceFixture(t, ["stray.test.mjs"]);

@@ -864,10 +864,28 @@ pnpm ci:run -- --case e2e.mocked
 `ci:run` requires at least one positive `--tag` or `--case`, verifies the
 native architecture, and preflights every selected case before starting any
 of them. Live cases additionally require `CI_ALLOW_REAL=1` and their documented
-credential variables. The NPU smoke
-requires `CI_ALLOW_NPU=1` and an explicit `SCIENCE_AGENT_NPU_PYTHON` from the
-dedicated NPU environment; it fails closed in this generic image. Its catalog
-entry explains the host requirement.
+credential variables.
+
+The NPU layer is the tagged plan too. `pnpm ci:st:npu` runs
+`node test/support/tagged/shared.mjs run --profile npu --slice st`, the `npu`
+policy of `test/support/tagged/profiles.mjs` (the `npu:required` ST cases on
+Linux/amd64), so the evolve NPU scoring chain and the runner's smoke workload
+are gated together instead of by a hand-written script list. It still fails
+closed: the layer needs `CI_ALLOW_NPU=1` and an explicit
+`SCIENCE_AGENT_NPU_PYTHON` from the dedicated NPU environment, and its
+preflight runs that interpreter to prove MindSpore selects an Ascend target —
+an exported variable cannot answer for a host without a device.
+`services/runner/workloads/npu-smoke-test.py` asserts `device_target=Ascend`
+and `result=[4,4,4]` itself and exits non-zero otherwise, so a CPU build cannot
+leave the layer green. The same tag is selectable without the layer wrapper on
+a prepared host:
+
+```bash
+node test/support/tagged/shared.mjs run --npu required
+```
+
+Its catalog entry (`st.npu-smoke`) explains the host requirement, and the
+generic image has neither dependency, so it remains blocked there.
 
 E2E agent turns run on JiuwenSwarm behind the adapter, `run-e2e.sh`'s
 default and the backend the product ships; after the journeys the layer runs
@@ -1158,7 +1176,7 @@ container cannot safely or reliably provide.
 |---|---|---|
 | `test/api/run_real_smoke.sh` | Live model endpoint, credential, outbound network, billable/rate-limited calls | Separate secret-bearing job with `CI_ALLOW_REAL=1` and `SCIENCE_AGENT_LLM_BASE_URL`, `SCIENCE_AGENT_LLM_MODEL`, `SCIENCE_AGENT_LLM_API_TOKEN`; select `st.agent-loop-real` |
 | `npm --prefix .e2e run test:real` and `journey-real-request.spec.ts` | Live OpenAI-compatible endpoint and `E2E_LLM_*`; the real project is deliberately absent by default | Dedicated job with `CI_ALLOW_REAL=1` and the three `E2E_LLM_*` variables; select `e2e.real`, never add it to `pnpm ci:e2e` |
-| Real NPU workloads such as `services/runner/workloads/npu-smoke-test.py` | Vendor device nodes, drivers, runtime libraries, model/data assets, and usually a native aarch64/NPU host | Hardware-specific runner with explicit device mounts and its own acceptance record |
+| Real NPU workloads such as `services/runner/workloads/npu-smoke-test.py` | Vendor device nodes, drivers, runtime libraries, model/data assets, and usually a native aarch64/NPU host | Hardware-specific runner with explicit device mounts and its own acceptance record; select the opt-in `st-npu` layer (`CI_ALLOW_NPU=1 pnpm ci:st:npu`), which runs the `npu` profile of the tagged plan |
 | Full bubblewrap execution when the host denies unprivileged user namespaces | Docker flags cannot override a host kernel/AppArmor policy that rejects user namespace creation | Run on a Linux worker with user namespaces enabled; record UT/E2E as BLOCKED if the bwrap preflight fails |
 | Host-only sandbox fallback/full-profile validation | A container cannot reproduce every host `/proc/sys`, AppArmor, LXC, and distribution-specific bwrap combination | Keep the existing stubbed capability/unit tests in UT; run real preflight/fallback checks on representative native hosts |
 | Docker Desktop on macOS/Windows | The product runner requires Linux user/mount namespaces and bubblewrap | Use a native Linux CI worker or VM |
@@ -1167,8 +1185,14 @@ The tag catalog keeps unsupported generic-container capabilities discoverable
 instead of silently dropping them. For example,
 `pnpm ci:list -- --tag npu:required` lists `st.npu-smoke` with its limitation.
 On a dedicated amd64 or arm64 NPU environment, set `CI_ALLOW_NPU=1` and point
-`SCIENCE_AGENT_NPU_PYTHON` at the MindSpore-enabled interpreter before running
-that selection. The generic image has neither dependency and remains blocked.
+`SCIENCE_AGENT_NPU_PYTHON` at the MindSpore-enabled interpreter, then run
+`pnpm ci:st:npu`: the layer runs the tagged `npu` policy, and its preflight
+fails the whole run unless that interpreter reports an Ascend device target.
+The plan does not install the Python services, so the host also needs a
+prepared workspace — `pnpm install --frozen-lockfile`, `pnpm build` and a warm
+`uv` cache for the `services/evolve` sidecar the NPU scoring case starts with
+`uv run --frozen`. The generic image has none of these dependencies and remains
+blocked.
 
 The hermetic `test/api/run_m1_smoke.sh` is supported and is the ST entry. A
 missing historical/example command such as `test/gateway/run_m0_smoke.sh` is

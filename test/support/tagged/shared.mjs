@@ -24,7 +24,7 @@ import { collect, execute } from './coordinator.mjs';
 import { createPlan, verifyResults, fileDigest, subplan } from './plan.mjs';
 import { schema } from './tags.mjs';
 import { profiles, slices, nodeSources, nodeExtraSources, pythonProjects, pythonSources, pythonPlugins } from './profiles.mjs';
-import { preflight } from './environment.mjs';
+import { preflightPlan } from './probes.mjs';
 import {
   executionConfig,
   realShards,
@@ -60,6 +60,20 @@ export function coverageSourceMapStep(repositoryRoot=root) {
     .map(file=>file.replace(/[/\\]tsconfig\.json$/,''))
     .filter(directory=>existsSync(join(repositoryRoot,directory,'package.json'))).sort();
   return projects.length ? ['pnpm',['--recursive',...projects.flatMap(directory=>['--filter',`./${directory}`]),'exec','tsc','-p','tsconfig.json','--sourceMap']] : undefined;
+}
+/**
+ * Sources that declare a capability no hermetic profile takes: the runner's NPU
+ * workload and the live-model agent-loop smoke. A profile that selects one of
+ * them — `npu`, or an explicit `--model real` query — executes it, so the
+ * identity it freezes carries the argv as well as the path.
+ */
+export const optInSources=Object.freeze(['test/api/agent_loop_real_smoke.ts','services/runner/workloads/npu-smoke-test.py']);
+
+/** The argv of an opt-in entry point, runnable from the repository root. */
+export function optInCommand(source,env=process.env){
+  if(source==='services/runner/workloads/npu-smoke-test.py')return [env.SCIENCE_AGENT_NPU_PYTHON?.trim()||'python3',source];
+  if(source==='test/api/agent_loop_real_smoke.ts')return ['pnpm','--filter','@sciencediscovery/api','exec','tsx',source];
+  throw new Error(`No command for opt-in entry point: ${source}`);
 }
 const json=(path,value)=>writeFileSync(path,JSON.stringify(value,null,2)+'\n');
 // The log always gets the child's output; `echo` also passes it through as it
@@ -190,6 +204,28 @@ export function resultsLabel(slice, query=false) {
   return query?'query':slice;
 }
 
+/**
+ * The log file one command entry writes, named after its identity. An identity
+ * contains `:` and `/` (`command:services/runner/workloads/…`), so the name is
+ * flattened: the runner must not try to open a nested path that does not exist.
+ */
+export function commandLogPath(outputDir, id) {
+  return join(outputDir, `${id.replaceAll(':','-').replaceAll('/','__')}.log`);
+}
+
+/**
+ * The directory a run reports under: an explicit `--label`, else its slice.
+ * An opt-in layer whose cases belong to another slice (`st-npu` runs ST cases)
+ * names itself here, so its plan, evidence and coverage cannot overwrite — or
+ * be read as — the slice it borrows its selection from.
+ */
+export function runLabel(slice, label, query=false) {
+  const chosen=label?.trim();
+  if(!chosen)return resultsLabel(slice,query);
+  if(!/^[a-z0-9][a-z0-9-]*$/.test(chosen))throw new Error(`Invalid --label ${chosen}; use lower-case letters, digits and dashes`);
+  return chosen;
+}
+
 export function nodeSourcesForCategories(categories, repositoryRoot = root) {
   const files = [...globSync([...nodeSources], { cwd: repositoryRoot }), ...nodeExtraSources].sort();
   // A shared plan combines the same tagged sources as the individual slices.
@@ -201,7 +237,7 @@ export function nodeSourcesForCategories(categories, repositoryRoot = root) {
 }
 
 export async function main(args=process.argv.slice(2)) {
-  const action=args.shift()??'run';let slice,output,profileName='pr',coverage=false,backend,shard,targetArch;const query={};
+  const action=args.shift()??'run';let slice,output,profileName='pr',coverage=false,backend,shard,targetArch,labelName;const query={};
   let webUiSt = process.env.CI_WEB_UI_ST_SPECS;
   let combinationBrowser = false;
   while(args.length){
@@ -212,6 +248,7 @@ export async function main(args=process.argv.slice(2)) {
     if(flag==='--slice')slice=args.shift();
     else if(flag==='--profile')profileName=args.shift();
     else if(flag==='--output')output=args.shift();
+    else if(flag==='--label')labelName=args.shift();
     else if(flag==='--coverage')coverage=true;
     else if(flag==='--web-ui-st')webUiSt='all';
     else if(flag==='--combination-browser')combinationBrowser=true;
@@ -235,10 +272,10 @@ export async function main(args=process.argv.slice(2)) {
   if(!profile)throw new Error(`Unknown profile: ${profileName}; known are ${Object.keys(profiles).join(', ')}`);
   if(dimensions.length&&(slice!==undefined||profileName!=='pr'))throw new Error('--profile and --slice name a part of a CI policy; a tag query builds its own selector. Use one or the other');
   slice??='shared';
-  if(!['run','list','prepare'].includes(action)||!(slice in slices))throw new Error(`Usage: test:run|test:list|policy [--profile ${Object.keys(profiles).join('|')}] [--slice ut|st|e2e] [--${Object.keys(schema.groups).join(' V] [--')} V] [--output DIR] [--coverage]`);
+  if(!['run','list','prepare'].includes(action)||!(slice in slices))throw new Error(`Usage: test:run|test:list|policy [--profile ${Object.keys(profiles).join('|')}] [--slice ut|st|e2e] [--${Object.keys(schema.groups).join(' V] [--')} V] [--output DIR] [--label DIR] [--coverage]`);
   // Under CI the layer entry point owns `<CI_RESULTS_DIR>/<layer>/run.log` and
   // its own summary; the frozen plan and its evidence go beside them, not over them.
-  const label=resultsLabel(slice,dimensions.length>0);
+  const label=runLabel(slice,labelName,dimensions.length>0);
   const outputDir=resolve(output??(process.env.CI_RESULTS_DIR?join(process.env.CI_RESULTS_DIR,label,'tagged'):join(root,'.test-runs',label)));
   mkdirSync(outputDir,{recursive:true});
   // Caches and run data are kept inside the workspace; TMPDIR deliberately is
@@ -304,9 +341,14 @@ export async function main(args=process.argv.slice(2)) {
     if (problems.length) throw new Error(`SOURCE_TEST_IDENTITY_INVALID:\n${problems.join('\n')}`);
   }
   catalog.push(...checks.filter(check=>categories.some(c=>check.tags.includes(`category:${c}`))).map(check=>({...check,source:'test/support/tagged/checks.mjs',sourceHash:fileDigest(readFileSync(join(root,'test/support/tagged/checks.mjs'))),runner:'command'})));
-  // Explicit opt-in entry points are discoverable metadata, never executed by this policy.
-  for(const source of ['test/api/agent_loop_real_smoke.ts','services/runner/workloads/npu-smoke-test.py']){
-    const text=readFileSync(join(root,source),'utf8');catalog.push({id:`command:${source}`,source,sourceHash:fileDigest(text),runner:'command',tags:JSON.parse(text.match(/science-tags: (\[[^\n]+\])/)[1])});
+  // A source that declares `npu:required` or `model:real` is selected by the
+  // policy that asks for that capability, so the identity carries the argv that
+  // runs it: a selected entry without one would only fail when the plan is
+  // executed. The `.py` workload runs on the NPU interpreter the environment
+  // names, the `.ts` smoke through the API workspace's own tsx.
+  for(const source of optInSources){
+    const text=readFileSync(join(root,source),'utf8');
+    catalog.push({id:`command:${source}`,source,sourceHash:fileDigest(text),runner:'command',command:optInCommand(source),tags:JSON.parse(text.match(/science-tags: (\[[^\n]+\])/)[1])});
   }
   const revision=spawnSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).stdout.trim();
   const {os:requestedOs,arch:requestedArch,...predicates}=query;
@@ -347,7 +389,7 @@ export async function main(args=process.argv.slice(2)) {
   console.log(`selector=${selector||'(everything collected)'}; targets=${plan.targets.map(t=>`${t.os}/${t.arch}`).join(' ')}`);
   console.log(`digest=${plan.digest}; plan=${join(outputDir,'plan.json')}`);
   if(action==='list')return 0;
-  const checked=await preflight(plan);
+  const checked=await preflightPlan(plan);
   const requireSandbox=plan.entries.some(e=>e.tags.includes('sandbox:bubblewrap'));
   if(requireSandbox && spawnSync('bwrap',['--ro-bind','/','/','--dev','/dev','true'],{env,encoding:'utf8'}).status!==0)checked.problems.push({code:'BUBBLEWRAP_UNAVAILABLE'});
   if(!light && plan.entries.some(e=>e.tags.includes('category:ut')) && process.getuid?.()===0)checked.problems.push({code:'NON_ROOT_REQUIRED'});
@@ -419,7 +461,10 @@ export async function main(args=process.argv.slice(2)) {
     }
     if(controller.signal.aborted)errors.push('EXECUTION_ABORTED');
     for(const entry of plan.entries.filter(e=>e.runner==='command'&&!controller.signal.aborted)){
-      const [command,...argv]=entry.command;const code=await run(command,argv,isolated,join(outputDir,entry.id.replaceAll(':','-')+'.log'));
+      // A selected command entry must carry the argv that runs it; reporting it
+      // as an error keeps the case unverified instead of throwing mid-run.
+      if(!Array.isArray(entry.command)||!entry.command.length){errors.push(`MISSING_COMMAND: ${entry.key}`);continue;}
+      const [command,...argv]=entry.command;const code=await run(command,argv,isolated,commandLogPath(outputDir,entry.id));
       results.push({key:entry.key,outcome:code?'FAIL':'PASS',actualTarget:entry.target});
     }
     const lanes=[];

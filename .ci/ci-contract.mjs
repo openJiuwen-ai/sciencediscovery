@@ -40,13 +40,12 @@ const layerEntryPoints = {
 };
 
 /**
- * The one runner every hermetic layer calls. `st-real` and `st-npu` are the
- * explicitly opt-in live layers and drive their own scripts; everything the
- * merge gate runs is a slice of the shared plan and nothing else, which is
- * what stops a second, hand-written list of cases from coming back.
+ * The one runner every hermetic layer calls. `st-npu` runs the opt-in `npu`
+ * policy of that same plan, so it obeys the rule below too; only `st-real`
+ * still drives its own script, which is why it alone is exempt.
  */
 const sharedRunner = "test/support/tagged/shared.mjs";
-const optInLayers = new Set(["st-npu", "st-real"]);
+const optInLayers = new Set(["st-real"]);
 const testSourcePattern = /\.test\.(?:mjs|cjs|js|jsx|ts|tsx)$/;
 const skippedDirectories = new Set(["node_modules", "dist", "build", ".venv", "__pycache__"]);
 
