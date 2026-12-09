@@ -1276,7 +1276,7 @@ body.is-resizing {
  *  Everything inside is a single stream, so nothing down there draws a line. */
 .run-fold > .collapse-body {
   margin-top: 12px;
-  padding-top: 18px;
+  padding-top: 4px;
   border-top: 1px solid var(--border-soft);
 }
 
@@ -1298,7 +1298,7 @@ body.is-resizing {
 }
 
 .run-fold > .collapse-body > :not(:first-child) {
-  margin-top: 18px;
+  margin-top: 10px;
 }
 
 .run-fold > .collapse-body > :last-child {
@@ -1308,7 +1308,7 @@ body.is-resizing {
 /* The answer is the run's visible result and lives outside the fold — it is
  *  the next module after the body rather than a separate message. */
 .run-fold + .text {
-  margin-top: 18px;
+  margin-top: 10px;
 }
 
 /* A tool call reads as 查看技能 name ›, the handoff's row. */
@@ -1375,8 +1375,8 @@ body.is-resizing {
 .tool-card > .tool-io-sections {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  margin-top: 10px;
+  gap: 8px;
+  margin-top: 6px;
   padding: 12px 14px 14px;
   border: 1px solid #ececec;
   border-radius: 10px;
