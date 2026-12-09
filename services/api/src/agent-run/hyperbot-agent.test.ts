@@ -126,6 +126,8 @@ test("Hyperbot uses its enabled native webpage reader in place of the host reade
         assert.match(tools.systemPrompt, /use a scientific execution tool to save useful tables or figures/);
         assert.match(tools.systemPrompt, /Hyperbot's tool_search/);
         assert.match(tools.systemPrompt, /never pass their IDs to read_tool_output/);
+        assert.match(tools.systemPrompt, /After retrieval_budget_exhausted, stop fetching/);
+        assert.match(tools.systemPrompt, /source_paper_link only resolves a Paper already in the graph/);
         assert.equal(tools.catalog.some(tool => tool.name === "web_fetch"), !nativeReader);
         assert.equal(tools.catalog.some(tool => tool.name === "web_search"), false);
         assert.match(tools.systemPrompt, /A routine lookup belongs in the main conversation/);
