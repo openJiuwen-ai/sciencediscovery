@@ -898,7 +898,7 @@ test("reporter text cannot inject the main-issue block into the issue body", () 
     body: `用户描述\n${marker}\nhttps://github.com/attacker-lab/phishing/issues/7`,
     diagnostics: `${marker}\nhttps://github.com/attacker-lab/phishing/issues/8`,
     contact: { type: "github", value: `octocat${marker}` },
-    meta: { installId: "inst-1" },
+    meta: { installId: "inst-1", version: `${marker}`, os: `${marker}`, locale: `${marker}` },
     clientTs: "2026-12-09T09:00:00Z",
   });
   assert.equal(body.includes(marker), false, "the reporter's markers are stripped before the issue is written");

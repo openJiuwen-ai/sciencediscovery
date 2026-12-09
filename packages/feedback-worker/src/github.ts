@@ -110,7 +110,7 @@ export function issueLabels(submission: FeedbackSubmission): string[] {
 
 function field(value: string | undefined, fallback = "-"): string {
   const trimmed = value?.trim();
-  return trimmed ? trimmed : fallback;
+  return trimmed ? stripFeedbackMarkers(trimmed) : fallback;
 }
 
 function imageExtension(mime: FeedbackImage["mime"]): string {
