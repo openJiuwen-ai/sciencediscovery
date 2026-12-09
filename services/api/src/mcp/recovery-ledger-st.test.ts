@@ -39,7 +39,6 @@ import { createApiServer, closeApiServer } from "../http/index.js";
 import type { ServerConfig } from "../bootstrap/config.js";
 
 type Mode = "ok" | "delay" | "close" | "typed" | "text" | "http429" | "http500" | "http404";
-  let recordCount = 1;
 
 /** A local MCP server over HTTP: initialize and tools/list always answer, and
  *  `tools/call` behaves as the current case asked. Every arrival is counted, so
@@ -48,6 +47,9 @@ function faultServer() {
   const state = { calls: 0, initializations: 0, lists: 0, releases: [] as Array<() => void> };
   let mode: Mode = "ok";
   let script: Mode[] = [];
+  // Per fixture, like `mode` and `script`: a module-level counter would make
+  // one case's payload depend on another case's order.
+  let recordCount = 1;
   const server = createServer(async (request, response) => {
     if (request.method === "DELETE") { response.writeHead(200); response.end(); return; }
     if (request.method !== "POST") { response.writeHead(405); response.end(); return; }
@@ -236,6 +238,12 @@ test("M04: a retired endpoint is a failure, not an empty success", async (contex
   assert.equal(record.status, "failed");
   assert.equal(record.resultCount, 0);
   assert.equal(record.cache.hit, false, "a failed call is not cached as an answer");
+  // The class matters as much as the failure: a retired endpoint is a
+  // non-retryable semantic error, not one of the retryable outage classes.
+  assert.equal(record.attempts[0]?.status, "semantic-error");
+  assert.equal(record.attempts[0]?.errorCode, "NOT_FOUND");
+  assert.equal(record.error.code, "NOT_FOUND");
+  assert.equal(record.error.retryable, false);
 });
 test("M05: a timed-out endpoint recovers once a probe answers again", async (context) => {
   const f = await fixture(context);
@@ -244,8 +252,14 @@ test("M05: a timed-out endpoint recovers once a probe answers again", async (con
   await ready(f, saved.id);
 
   f.fault.script(["delay"]);
+  const started = Date.now();
   const timedOut = await f.inspect(saved.id, f.project.firstSession.id);
+  const elapsed = Date.now() - started;
   f.fault.release();
+  // The save route defaults to 60 s, so a dropped `timeoutSeconds` would still
+  // end as TIMEOUT with the same assertions — a minute later. The budget is the
+  // thing this case is about, so it is measured, not assumed.
+  assert.ok(elapsed < 15_000, `the stated 1 s budget bounded the call (${elapsed} ms)`);
   const first = await f.ledger(f.project.firstSession.id, timedOut.body.invocationId);
   assert.equal(first.status, "failed");
   assert.equal(first.error.code, "TIMEOUT", "a read timeout is its own class");
