@@ -55,6 +55,11 @@ function run(args, historyRoot) {
   return spawnSync(process.execPath, [SCRIPT, "--history-root", root, ...args], { encoding: "utf8" });
 }
 
+function fixtureHomeEnv(home) {
+  // os.homedir() uses USERPROFILE on Windows and HOME on POSIX.
+  return { ...process.env, HOME: home, USERPROFILE: home };
+}
+
 /** A temp dir holding <root>/app/logs/api.log and <root>/logs/shell.log. */
 function fixture({ api = "", shell = "", appName = "ScienceDiscovery", logsName = "sd-shell" } = {}) {
   const root = mkdtempSync(join(tmpdir(), "sd-real-report-"));
@@ -225,7 +230,7 @@ test("finds the logs under both userData names, biggest tree wins", (t) => {
   writeFileSync(join(shellDir, "shell.log"), launchLog());
 
   // --data-dir/--logs-dir are the "explicit" path; to exercise the default
-  // probe, run with HOME pointing at a tree laid out like macOS's.
+  // probe, point the child's home directory at a tree laid out like macOS's.
   const home = join(root, "home");
   const appSupport = join(home, "Library", "Application Support");
   mkdirSync(join(appSupport, "sd-shell", "logs"), { recursive: true });
@@ -238,7 +243,7 @@ test("finds the logs under both userData names, biggest tree wins", (t) => {
 
   const r = spawnSync(process.execPath, [SCRIPT, "--json"], {
     encoding: "utf8",
-    env: { ...process.env, HOME: home },
+    env: fixtureHomeEnv(home),
   });
   assert.equal(r.status, 0, r.stderr);
   const data = JSON.parse(r.stdout);
@@ -825,7 +830,7 @@ test("F6: a DMG over the hang line fails the run, with no launch or chat overrun
 
   const r = spawnSync(process.execPath, [
     SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--json",
-  ], { encoding: "utf8", env: { ...process.env, HOME: home } });
+  ], { encoding: "utf8", env: fixtureHomeEnv(home) });
 
   assert.equal(r.status, 1, "① over its line is a failing report; exit 0 is the bug this pins");
   const data = JSON.parse(r.stdout);
@@ -855,7 +860,7 @@ test("F6: the card and the exit code cannot disagree about ①", (t) => {
   const out = join(f.root, "r.html");
   const r = spawnSync(process.execPath, [
     SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--out", out,
-  ], { encoding: "utf8", env: { ...process.env, HOME: home } });
+  ], { encoding: "utf8", env: fixtureHomeEnv(home) });
 
   assert.equal(r.status, 1, "the run that renders a red ① must exit non-zero");
   const html = readFileSync(out, "utf8");
@@ -882,7 +887,7 @@ test("F6: the text breakdown accounts for every failure it totals", (t) => {
 
   const r = spawnSync(process.execPath, [
     SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--no-html",
-  ], { encoding: "utf8", env: { ...process.env, HOME: home } });
+  ], { encoding: "utf8", env: fixtureHomeEnv(home) });
   assert.equal(r.status, 1, r.stderr);
   assert.match(r.stdout, /安装包 1/, "the size failure must be named in the breakdown, not only counted");
 });
@@ -923,7 +928,7 @@ test("F6: a regression-sized DMG also fails, and a DMG under the line still pass
 
   const over = spawnSync(process.execPath, [
     SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--json",
-  ], { encoding: "utf8", env: { ...process.env, HOME: home } });
+  ], { encoding: "utf8", env: fixtureHomeEnv(home) });
   assert.equal(over.status, 1, "a regression-sized DMG is a failing report too");
   assert.equal(JSON.parse(over.stdout).failures.size, 1);
 
@@ -933,7 +938,7 @@ test("F6: a regression-sized DMG also fails, and a DMG under the line still pass
   t.after(() => rmSync(under, { recursive: true, force: true }));
   const ok = spawnSync(process.execPath, [
     SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--json",
-  ], { encoding: "utf8", env: { ...process.env, HOME: under } });
+  ], { encoding: "utf8", env: fixtureHomeEnv(under) });
   assert.equal(ok.status, 0, "700MB is under the gate's 776 line, so nothing failed");
   const okData = JSON.parse(ok.stdout);
   assert.equal(okData.failures.size, 0);
@@ -944,7 +949,7 @@ test("F6: a regression-sized DMG also fails, and a DMG under the line still pass
   const okOut = join(f.root, "ok.html");
   const rendered = spawnSync(process.execPath, [
     SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--out", okOut,
-  ], { encoding: "utf8", env: { ...process.env, HOME: under } });
+  ], { encoding: "utf8", env: fixtureHomeEnv(under) });
   assert.equal(rendered.status, 0, rendered.stderr);
   assert.match(installerRow(readFileSync(okOut, "utf8")), /通过/,
     "700MB is under the regression line, so the card must say 通过");
