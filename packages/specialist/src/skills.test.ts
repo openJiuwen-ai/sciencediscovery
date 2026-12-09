@@ -9,7 +9,7 @@ import { resolve } from "node:path";
 import type { SkillHubRelease } from "@sciencediscovery/schema";
 import { sha256 } from "@sciencediscovery/cas";
 import { strToU8, zipSync } from "fflate";
-import { validateSkillSourceMetadata } from "./skill-markdown.js";
+import { markdownResourceTargets, validateSkillSourceMetadata } from "./skill-markdown.js";
 import { packageFromUpload, SkillCatalog, SkillCatalogError, validateSkillPackage } from "./skills.js";
 
 function packageWithDescription(frontmatter: string): Map<string, Buffer> {
@@ -596,4 +596,19 @@ test("L1 source metadata validation rejects invalid names and descriptions witho
   assert.ok(bytes);
   assert.doesNotThrow(() => validateSkillSourceMetadata(bytes, "description-check"));
   assert.throws(() => validateSkillSourceMetadata(bytes, "renamed"), /name must match/);
+});
+
+
+test("Markdown resource targets list package paths in document order and nothing else", () => {
+  const source = [
+    "---", "name: probe", "description: Probe.", "---", "",
+    "[guide](references/guide.md#top) [site](https://example.org/a) [anchor](#x) [template](<record.url>)",
+    "[ref][r] ![plot](assets/plot.png) <a href=\"scripts/run.sh\">run</a>", "",
+    "[r]: ./references/other.md", "",
+  ].join("\n");
+  assert.deepEqual(markdownResourceTargets(source), [
+    "references/guide.md", "references/other.md", "assets/plot.png", "scripts/run.sh",
+  ]);
+  assert.deepEqual(markdownResourceTargets("[sibling](analysis.md)\n", "references/workflow.md"), ["references/analysis.md"]);
+  assert.deepEqual(markdownResourceTargets("[site](https://example.org)\n"), []);
 });
