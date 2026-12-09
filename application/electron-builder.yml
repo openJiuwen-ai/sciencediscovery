@@ -96,9 +96,11 @@ mac:
   # rewrites the manifest and re-seals the bundle would invalidate the
   # ticket it just earned (the re-seal changes the outer CDHash; an old
   # staple does not describe the new bundle). Notarization therefore
-  # moves to build-mac.sh 5c" (after the re-snapshot hook), exactly like
-  # the DMG's notarization in 5e: the bytes that get notarized are the
-  # bytes that ship.
+  # lives INSIDE scripts/after-sign-refreeze.cjs (after its re-snapshot +
+  # re-seal, before electron-builder builds the DMG/zip carriers), so the
+  # carriers embed the notarized app AND the app-update.yml that
+  # PublishManager writes in afterPack (which requires dmg/zip targets —
+  # the reason the build is single-stage).
   notarize: false
   # [mac-desktop] W23 — .pyc files are Python bytecode (DATA files), but
   # isbinaryfile@4's magic sniff classifies them as Mach-O binaries, so the
@@ -180,9 +182,9 @@ mac:
 
 # afterSign (runs for every platform that signs — the hook no-ops on
 # non-darwin and ad-hoc builds): re-snapshot frozen-manifest.json AFTER
-# the per-file codesign pass, then re-seal the bundle over the rewritten
-# manifest — see scripts/after-sign-refreeze.cjs and the [P3-5/W39 →
-# F1-fix] block above.
+# the per-file codesign pass, re-seal the bundle over the rewritten
+# manifest, then notarize + staple the .app — see scripts/after-sign-
+# refreeze.cjs and the [P3-5/W39 → F1-fix] block above.
 afterSign: scripts/after-sign-refreeze.cjs
 
 dmg:

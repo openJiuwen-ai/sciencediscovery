@@ -17,11 +17,16 @@
 #      identity auto-discovery is on by default and would silently pick the
 #      real Developer ID certificate from the keychain (W12), which is not
 #      what a smoke build means. Asserts Signature=adhoc afterwards.
-#      SD_MAC_SIGN=1: full Developer ID sign + notarize chain. electron-
-#      builder signs and notarizes (+staples) the .app via keychain profile
-#      sd-notary; this script then notarizes + staples the DMG itself
-#      (notarizing a DMG does not notarize the app inside — both need their
-#      own ticket, Apple TN3125), and gates on spctl -a -vv.
+#      SD_MAC_SIGN=1: full Developer ID sign + notarize chain, SINGLE
+#      electron-builder invocation: the afterSign hook (scripts/after-
+#      sign-refreeze.cjs) re-snapshots the frozen manifest, re-seals the
+#      .app, then notarizes + staples it — all BEFORE electron-builder
+#      builds the DMG/zip carriers, so they embed the notarized app AND
+#      app-update.yml (PublishManager writes that file in afterPack,
+#      which requires dmg/zip targets — the two-stage --prepackaged
+#      layout dropped it). This script then notarizes + staples the DMG
+#      itself (notarizing a DMG does not notarize the app inside — both
+#      need their own ticket, Apple TN3125), and gates on spctl -a -vv.
 #   6. perf smoke (opt-in) — launch the packed .app, wait for AGENT-READY,
 #      judge shell.log against perf-budget.json (P3-1). SD_PERF_SMOKE=1
 #      enables; SD_PERF_SMOKE_ARGS passes gate flags (CI machines pass
@@ -311,11 +316,14 @@ else
   trap restore_temp_keychain EXIT
 
   if [ "${SD_MAC_SIGN:-0}" = "1" ]; then
-    # Full signed release. electron-builder does: .app sign (hardened runtime
-    # + entitlements) → notarize via keychain profile → staple — all before
-    # DMG/zip packaging, so the zip update carrier embeds the notarized state
-    # (D4 §5). The DMG itself is signed by dmg.sign:true; its notarization
-    # ticket + staple happen in 5e (TN3125: DMG and app tickets are separate).
+    # Full signed release. The .app's sign → manifest re-snapshot → re-seal
+    # → notarize → staple chain runs INSIDE the afterSign hook (scripts/
+    # after-sign-refreeze.cjs), so electron-builder's DMG/zip carriers embed
+    # the notarized app AND app-update.yml (written by PublishManager in
+    # afterPack — requires dmg/zip targets, which the single-stage `--mac`
+    # invocation provides). The DMG itself is signed by dmg.sign:true; its
+    # notarization ticket + staple happen in 5e (TN3125: DMG and app
+    # tickets are separate).
     # Review F2/F5: the identity requirement lives HERE — only the signed
     # release needs it. Ad-hoc smoke builds never read SD_MAC_IDENTITY.
     if [ -z "$SD_MAC_IDENTITY" ]; then
@@ -388,15 +396,17 @@ else
       echo "notary credentials: keychain profile $SD_NOTARY_PROFILE"
     fi
 
-    # [F7-fix] TWO-STAGE packaging (sign mode). electron-builder builds the
-    # dmg+zip targets from the .app inside the SAME invocation that signs —
-    # a notary ticket stapled after that would never reach the artifacts
-    # (they embed the pre-notarization bytes). Stage 1 packages --dir only
-    # (sign + afterSign re-snapshot, no targets); 5c' gates the manifest;
-    # 5c" notarizes + staples the .app; stage 2 rebuilds ONLY the dmg+zip
-    # targets from the now-notarized .app (electron-builder re-signs the
-    # DMG itself; dmg.sign:true — the .app inside is copied as-is).
-    EB_ARGS=(--mac dir --config.mac.identity="$SD_MAC_IDENTITY")
+    # [P1-fix, review round 3] SINGLE-STAGE packaging (sign mode). The
+    # two-stage `--mac dir` + `--prepackaged` layout dropped
+    # app-update.yml (stage 1's afterPack sees targets:[] so PublishManager
+    # returns without writing; stage 2's doPack returns early on
+    # prepackaged and never emits afterPack) — the signed zip would carry
+    # no embedded publish config and auto-update would break. The single
+    # `--mac` invocation builds dmg+zip; the afterSign hook (afterSign-
+    # refreeze.cjs) notarizes + staples the .app BEFORE the carriers are
+    # built (macPackager.pack() runs doSignAfterPack → then
+    # packageInDistributableFormat), so they still embed the notarized app.
+    EB_ARGS=(--config.mac.identity="$SD_MAC_IDENTITY")
   else
     # Ad-hoc smoke: pin identity to "-" so auto-discovery can't pick the
     # real certificate (W12). Asserts Signature=adhoc after packaging.
@@ -414,31 +424,29 @@ else
   # (the dir is not wiped between runs) — an older DMG/zip would then be
   # signed, notarized and listed as "the" release. Pin the discovery to
   # THIS build's version from package.json and assert exactly one match.
-  # [F7-fix] sign mode: stage 1 packaged --dir ONLY (no DMG/zip yet — they
-  # must embed the NOTARIZED .app, built in stage 2 after 5c"). Ad-hoc mode
-  # keeps the single-stage flow: its artifacts need no notary ticket.
+  # [P1-fix] Both modes are single-stage now: the DMG/zip carriers were
+  # built by the same electron-builder invocation (from the .app the
+  # afterSign hook already notarized + stapled).
   APP_VERSION="$(node -p "require('$SHELL_ROOT/package.json').version")"
   [ -n "$APP_VERSION" ] || die "could not read version from $SHELL_ROOT/package.json"
   APP="$SHELL_ROOT/release/mac-arm64/ScienceDiscovery.app"
   [ -d "$APP" ] || die "no packed .app at $APP"
-  if [ "${SD_MAC_SIGN:-0}" != "1" ]; then
-    # macOS ships bash 3.2 — no mapfile; find|grep into newline-split strings,
-    # count with wc, index with sed (same style as the keychain list above).
-    DMG_LIST="$(find "$SHELL_ROOT/release" -maxdepth 1 -name "*-${APP_VERSION}-*.dmg" 2>/dev/null || true)"
-    DMG_COUNT="$(printf '%s' "$DMG_LIST" | grep -c . || true)"
-    [ "$DMG_COUNT" = "1" ] \
-      || die "expected exactly 1 DMG matching *-${APP_VERSION}-*.dmg, found ${DMG_COUNT}:
+  # macOS ships bash 3.2 — no mapfile; find|grep into newline-split strings,
+  # count with wc, index with sed (same style as the keychain list above).
+  DMG_LIST="$(find "$SHELL_ROOT/release" -maxdepth 1 -name "*-${APP_VERSION}-*.dmg" 2>/dev/null || true)"
+  DMG_COUNT="$(printf '%s' "$DMG_LIST" | grep -c . || true)"
+  [ "$DMG_COUNT" = "1" ] \
+    || die "expected exactly 1 DMG matching *-${APP_VERSION}-*.dmg, found ${DMG_COUNT}:
 $DMG_LIST"
-    DMG="$(printf '%s\n' "$DMG_LIST" | sed -n '1p')"
-    ZIP_LIST="$(find "$SHELL_ROOT/release" -maxdepth 1 -name "*-${APP_VERSION}-mac-*.zip" 2>/dev/null | grep -v '\.blockmap$' || true)"
-    ZIP_COUNT="$(printf '%s' "$ZIP_LIST" | grep -c . || true)"
-    [ "$ZIP_COUNT" = "1" ] \
-      || die "expected exactly 1 zip matching *-${APP_VERSION}-mac-*.zip, found ${ZIP_COUNT}:
+  DMG="$(printf '%s\n' "$DMG_LIST" | sed -n '1p')"
+  ZIP_LIST="$(find "$SHELL_ROOT/release" -maxdepth 1 -name "*-${APP_VERSION}-mac-*.zip" 2>/dev/null | grep -v '\.blockmap$' || true)"
+  ZIP_COUNT="$(printf '%s' "$ZIP_LIST" | grep -c . || true)"
+  [ "$ZIP_COUNT" = "1" ] \
+    || die "expected exactly 1 zip matching *-${APP_VERSION}-mac-*.zip, found ${ZIP_COUNT}:
 $ZIP_LIST"
-    ZIP="$(printf '%s\n' "$ZIP_LIST" | sed -n '1p')"
-    [ -s "$DMG" ] && [ -s "$ZIP" ] || die "expected a non-empty DMG and ZIP"
-    echo "artifacts: $(basename "$DMG"), $(basename "$ZIP")"
-  fi
+  ZIP="$(printf '%s\n' "$ZIP_LIST" | sed -n '1p')"
+  [ -s "$DMG" ] && [ -s "$ZIP" ] || die "expected a non-empty DMG and ZIP"
+  echo "artifacts: $(basename "$DMG"), $(basename "$ZIP")"
 
   # --- 5c. signature assertion (both modes gate here) -----------------------
   codesign --verify --deep --strict --verbose=2 "$APP" 2>&1 \
@@ -479,119 +487,149 @@ $SIGN_INFO"
   # frozen Mach-O too (signIgnore no longer skips them), so an ad-hoc build
   # with the assemble-time manifest reddens every first launch of the smoke
   # profile just the same.
+  # [P2-fix, review round 3] The gate is keyed on the MANIFEST's presence,
+  # matching step 3d and the hook itself: a payload with no frozen onedirs
+  # (pre-D3 / dual-rail shapes) prints the skip line and passes — the three
+  # sites must agree, never one dying where its siblings tolerate.
   # A stale pre-sign manifest here means the hook did not run (unwired) or
   # its rewrite was lost: every first launch on this payload would fail
   # "frozen integrity: FAILED".
   APP_MANIFEST="$APP/Contents/Resources/frozen-manifest.json"
-  [ -f "$APP_MANIFEST" ] || die "5c': no frozen-manifest.json in the packed .app"
-  node -e '
-    const staged = require(process.argv[1] + "/frozen-manifest.json");
-    const packed = require(process.argv[2]);
-    if (packed.files.length !== staged.files.length) {
-      console.error("5c\x27: entry count " + packed.files.length + " != staged " + staged.files.length + " — the re-snapshot walk was interrupted");
-      process.exit(1);
-    }
-    const stagedBy = new Map(staged.files.map(f => [f.path, f]));
-    let macho = 0, data = 0;
-    for (const pf of packed.files) {
-      const sf = stagedBy.get(pf.path);
-      if (!sf) { console.error("5c\x27: unknown entry " + pf.path); process.exit(1); }
-      if (sf.sha256 === pf.sha256) { data++; }
-      else { macho++; }
-    }
-    // Mach-O binaries (the .exe launchers + .so/.dylib under the
-    // onedirs) MUST have been re-signed → hash changed. Data files
-    // (.py/.pyc/json/...) MUST be byte-identical.
-    if (macho === 0) {
-      console.error("5c\x27: ZERO Mach-O entries changed — the .app manifest is still the pre-sign staged one; the afterSign re-snapshot did not take (hook unwired or its write was lost)");
-      process.exit(1);
-    }
-    console.log("5c\x27. frozen manifest re-snapshotted post-sign: " + macho + " re-signed entries, " + data + " identical data entries (afterSign hook took)");
-  ' "$SHELL_ROOT/build/resources" "$APP_MANIFEST" \
-    || die "5c' failed"
-
-
-  # --- 5c". notarize the .app (sign mode only) -------------------------------
-  # [F1-fix] electron-builder.yml sets mac.notarize:false because its
-  # notarization runs BEFORE the afterSign re-snapshot hook — the re-seal
-  # would change the outer CDHash and invalidate the ticket. Here, after
-  # 5c' proved the packed manifest is the post-sign one, the .app gets
-  # notarized + stapled by this script, exactly like the DMG in 5e.
-  # notarytool only accepts zip/pkg/dmg — NOT a bare .app directory (same
-  # shape as @electron/notarize's own flow: it ditto-zips the app first,
-  # submits the zip, then staples the ticket onto the .app).
-  if [ "${SD_MAC_SIGN:-0}" = "1" ]; then
-    APP_NOTARY_ZIP="$SHELL_ROOT/release/sd-notary-app.zip"
-    rm -f "$APP_NOTARY_ZIP"
-    ( cd "$(dirname "$APP")" && ditto -c -k --keepParent "$(basename "$APP")" "$APP_NOTARY_ZIP" ) \
-      || die "ditto zip (.app for notarization) failed"
-    if [ -n "${SD_MAC_P8:-}" ]; then
-      xcrun notarytool submit "$APP_NOTARY_ZIP" --key "$SD_MAC_P8" \
-        --key-id "$SD_MAC_KEY_ID" --issuer "$SD_MAC_ISSUER_ID" --wait \
-        || die "notarytool submit (.app) failed"
-    else
-      xcrun notarytool submit "$APP_NOTARY_ZIP" --keychain-profile "$SD_NOTARY_PROFILE" --wait \
-        || die "notarytool submit (.app) failed"
-    fi
-    xcrun stapler staple "$APP" || die "stapler staple (.app) failed"
-    rm -f "$APP_NOTARY_ZIP"
-    echo "5c\". .app notarized + stapled (after the re-snapshot hook)"
+  if [ -f "$APP_MANIFEST" ]; then
+    node -e '
+      const staged = require(process.argv[1] + "/frozen-manifest.json");
+      const packed = require(process.argv[2]);
+      if (packed.files.length !== staged.files.length) {
+        console.error("5c\x27: entry count " + packed.files.length + " != staged " + staged.files.length + " — the re-snapshot walk was interrupted");
+        process.exit(1);
+      }
+      const stagedBy = new Map(staged.files.map(f => [f.path, f]));
+      let changed = 0, identical = 0;
+      for (const pf of packed.files) {
+        const sf = stagedBy.get(pf.path);
+        if (!sf) { console.error("5c\x27: unknown entry " + pf.path); process.exit(1); }
+        if (sf.sha256 === pf.sha256) { identical++; }
+        else { changed++; }
+      }
+      // WHAT THIS GATE ACTUALLY ENFORCES (review P3, round 3 — the claim
+      // matches the check): entry count matches, at least one entry was
+      // re-signed (hash changed), and no entry disappeared. It does NOT
+      // classify by file type — a changed data file counts as "changed"
+      // and an unchanged Mach-O counts as "identical"; the per-type
+      // invariants live in the afterSign hook\x27s own self-check and in
+      // the first-launch frozen-verify (which hashes every file).
+      if (changed === 0) {
+        console.error("5c\x27: ZERO entries changed — the .app manifest is still the pre-sign staged one; the afterSign re-snapshot did not take (hook unwired or its write was lost)");
+        process.exit(1);
+      }
+      console.log("5c\x27. frozen manifest re-snapshotted post-sign: " + changed + " changed entries, " + identical + " identical entries, " + packed.files.length + " total (afterSign hook took)");
+    ' "$SHELL_ROOT/build/resources" "$APP_MANIFEST" \
+      || die "5c' failed"
+  else
+    echo "5c'. no frozen-manifest.json in the packed .app — rails carry no frozen onedir (pre-D3 / dual-rail); OK"
   fi
 
-  # --- 5c'''. stage 2: build DMG/zip FROM the notarized .app (sign only) -----
-  # [F7-fix] stage 1 packaged --dir only, so the DMG/zip targets could not
-  # have embedded the notarized .app (electron-builder builds targets from
-  # the appOutDir inside the same invocation that signs — any artifact it
-  # produced would carry the pre-notarization bytes, and an online-only
-  # Gatekeeper lookup instead of the staple this pipeline pays ~10-40 min
-  # for). Stage 2 uses --prepackaged to point electron-builder at the
-  # NOTARIZED .app: it skips repacking/re-signing entirely (a normal
-  # rerun would re-sign with a fresh TSA timestamp — different CDHash,
-  # and the staple just earned would not describe the shipped app) and
-  # only builds the dmg+zip targets around it, signing the DMG itself
-  # (dmg.sign:true). The .app inside both artifacts is byte-identical to
-  # the one 5c" notarized + stapled.
+  # --- 5c". .app notarization gate (sign mode only) --------------------------
+  # [P1-fix, review round 3] The .app's notarize + staple ran INSIDE the
+  # afterSign hook (after the re-snapshot + re-seal), so the DMG/zip
+  # carriers built afterwards embed the notarized bytes. This gate
+  # validates that ticket: the staple lives INSIDE the .app, and the
+  # DMG/zip artifacts were built from those exact bytes — post-hoc
+  # patching cannot repair a stale carrier, so a failed validation is a
+  # hard die, never a silent local re-staple.
   if [ "${SD_MAC_SIGN:-0}" = "1" ]; then
-    ( cd "$SHELL_ROOT" && npx electron-builder --mac dmg --mac zip \
-        --prepackaged "$APP" --publish never ) \
-      || die "electron-builder stage 2 (dmg+zip from the notarized .app) failed"
-    DMG_LIST="$(find "$SHELL_ROOT/release" -maxdepth 1 -name "*-${APP_VERSION}-*.dmg" 2>/dev/null || true)"
-    DMG_COUNT="$(printf '%s' "$DMG_LIST" | grep -c . || true)"
-    [ "$DMG_COUNT" = "1" ] \
-      || die "stage 2: expected exactly 1 DMG matching *-${APP_VERSION}-*.dmg, found ${DMG_COUNT}:
-$DMG_LIST"
-    DMG="$(printf '%s\n' "$DMG_LIST" | sed -n '1p')"
-    ZIP_LIST="$(find "$SHELL_ROOT/release" -maxdepth 1 -name "*-${APP_VERSION}-mac-*.zip" 2>/dev/null | grep -v '\.blockmap$' || true)"
-    ZIP_COUNT="$(printf '%s' "$ZIP_LIST" | grep -c . || true)"
-    [ "$ZIP_COUNT" = "1" ] \
-      || die "stage 2: expected exactly 1 zip matching *-${APP_VERSION}-mac-*.zip, found ${ZIP_COUNT}:
-$ZIP_LIST"
-    ZIP="$(printf '%s\n' "$ZIP_LIST" | sed -n '1p')"
-    [ -s "$DMG" ] && [ -s "$ZIP" ] || die "stage 2: expected a non-empty DMG and ZIP"
-    echo "artifacts (from the notarized .app): $(basename "$DMG"), $(basename "$ZIP")"
-  fi
-
-  # --- 5d. notarization gate on the .app (sign mode only) -------------------
-  if [ "${SD_MAC_SIGN:-0}" = "1" ]; then
-    # 5c" notarized + STAPLED the .app (electron-builder's own notarization
-    # is off — mac.notarize:false, it would run before the afterSign
-    # re-snapshot and its ticket would not describe the re-sealed bundle).
-    # The staple lives INSIDE the .app, and the DMG/zip artifacts were built
-    # from those exact bytes — post-hoc patching cannot repair a stale zip,
-    # so a failed validation is a hard die (rerun the gate), never a silent
-    # local re-staple.
     xcrun stapler validate "$APP" 2>/dev/null \
-      || die ".app notarization staple missing/invalid — the DMG and zip embed
-these bytes, do NOT hand-fix; rerun this gate after checking the notary log
+      || die ".app notarization staple missing/invalid — the afterSign hook's notary submission failed or its staple was lost; check the build log above for notarytool output, rerun the gate after fixing the cause
   xcrun notarytool log <submission-id> --keychain-profile $SD_NOTARY_PROFILE
-(a rebuild fixes the zip; a hand re-staple would leave stale bytes inside DMG/zip)"
-    echo ".app notarized + staple validated"
+(a rebuild fixes the carriers; a hand re-staple would leave stale bytes inside DMG/zip)"
+    echo "5c\". .app notarized + staple validated (afterSign hook chain took)"
   fi
+
+  # --- 5c''''. embedded app-update.yml gate (both modes) ---------------------
+  # [P1-fix, review round 3] The signed zip is the electron-updater
+  # carrier and updater.ts reads its config from the app's EMBEDDED
+  # app-update.yml — PublishManager writes that file in afterPack only
+  # when the target list contains dmg/zip. The abandoned two-stage
+  # layout (stage 1 --mac dir + stage 2 --prepackaged) never wrote it
+  # (empty targets → early return; prepackaged → doPack returns before
+  # afterPack) and the 5f gate (latest-mac.yml) could not catch that.
+  # This gate checks the source .app here; 5e'' re-checks the copy inside
+  # the zip and the DMG.
+  APP_UPDATE_YML="$APP/Contents/Resources/app-update.yml"
+  [ -f "$APP_UPDATE_YML" ] \
+    || die "5c'''': $APP_UPDATE_YML missing — PublishManager did not write the embedded publish config (was this built with --mac dir / --prepackaged? the updater has no source to read; updater.ts reads exactly this file)"
+  grep -q "provider: github" "$APP_UPDATE_YML" \
+    || die "5c'''': app-update.yml does not carry the github publish provider:
+$(cat "$APP_UPDATE_YML")"
+  echo "5c''''. app-update.yml present in the .app (updater source OK)"
+
+  # --- 5d. DMG/zip carrier content gate (both modes) ------------------------
+  # [P1-fix, review round 3] The carriers must embed the app that passed
+  # 5c'/5c" — same manifest, same app-update.yml, and in sign mode the
+  # same staple. The zip is the updater's differential-download source
+  # and the DMG is the install path; a carrier built from a different
+  # (stale or pre-notarization) .app breaks update + install silently.
+  # zip -T only tests archive integrity; unpack the ScienceDiscovery.app
+  # entry and compare its frozen-manifest.json + app-update.yml against
+  # the source .app (a full byte-compare of 500MB+ is needlessly slow —
+  # the two config files are the load-bearing bytes this gate protects).
+  CARRIER_TMP="$(mktemp -d)"
+  # Both this trap and restore_temp_keychain must run at EXIT — a plain
+  # `trap ... EXIT` here would SILENTLY REPLACE the keychain-restore trap
+  # (bash keeps one handler per signal). Chain them: append the temp-dir
+  # cleanup ahead of the existing handler (shellcheck disable=SC2064 —
+  # the trap body needs the value now, not at exit).
+  # shellcheck disable=SC2064
+  trap "rm -rf '$CARRIER_TMP'; restore_temp_keychain" EXIT
+  ditto -x -k "$ZIP" "$CARRIER_TMP/zip" >/dev/null 2>&1 \
+    || die "5d: could not unpack the zip carrier: $ZIP"
+  ZIP_APP="$CARRIER_TMP/zip/ScienceDiscovery.app"
+  [ -d "$ZIP_APP" ] || die "5d: the zip carrier embeds no ScienceDiscovery.app"
+  if [ -f "$APP_MANIFEST" ]; then
+    [ -f "$ZIP_APP/Contents/Resources/frozen-manifest.json" ] \
+      || die "5d: the zip carrier's .app is missing frozen-manifest.json (built from a stale/pre-assemble app?)"
+    cmp -s "$APP_MANIFEST" "$ZIP_APP/Contents/Resources/frozen-manifest.json" \
+      || die "5d: the zip carrier's frozen-manifest.json differs from the packed .app — the carriers do not embed the gated app"
+  fi
+  cmp -s "$APP_UPDATE_YML" "$ZIP_APP/Contents/Resources/app-update.yml" \
+    || die "5d: the zip carrier's app-update.yml differs from the packed .app (P1 regression is back — carriers built from a different app)"
+  echo "5d. zip carrier embeds the gated .app (manifest + app-update.yml match)"
+
+  # --- 5d-bis. DMG carrier content gate --------------------------------------
+  # Same story as 5d, on the DMG: mount read-only, compare the manifest
+  # + app-update.yml of the embedded .app, unmount. In sign mode 5e will
+  # additionally re-validate the staple on the DMG-mounted copy.
+  MOUNT_POINT="/tmp/sd-dmg-gate-$$"
+  hdiutil attach -readonly -nobrowse -mountpoint "$MOUNT_POINT" "$DMG" >/dev/null 2>&1 \
+    || die "5d-bis: could not mount the DMG: $DMG"
+  DMG_APP="$MOUNT_POINT/ScienceDiscovery.app"
+  [ -d "$DMG_APP" ] || { hdiutil detach "$MOUNT_POINT" >/dev/null 2>&1 || true; die "5d-bis: the DMG embeds no ScienceDiscovery.app"; }
+  DMG_GATE_OK=1
+  if [ -f "$APP_MANIFEST" ]; then
+    [ -f "$DMG_APP/Contents/Resources/frozen-manifest.json" ] \
+      || { DMG_GATE_OK=0; echo "5d-bis: DMG .app missing frozen-manifest.json" >&2; }
+    cmp -s "$APP_MANIFEST" "$DMG_APP/Contents/Resources/frozen-manifest.json" \
+      || { DMG_GATE_OK=0; echo "5d-bis: DMG .app frozen-manifest.json differs" >&2; }
+  fi
+  cmp -s "$APP_UPDATE_YML" "$DMG_APP/Contents/Resources/app-update.yml" \
+    || { DMG_GATE_OK=0; echo "5d-bis: DMG .app app-update.yml differs (P1 regression)" >&2; }
+  if [ "${SD_MAC_SIGN:-0}" = "1" ]; then
+    # [P1-fix] the stapled ticket must ride into the DMG — validate it on
+    # the mounted copy (the staple is a Mach-O blob inside the .app, the
+    # compare above cannot see it).
+    xcrun stapler validate "$DMG_APP" >/dev/null 2>&1 \
+      || { DMG_GATE_OK=0; echo "5d-bis: DMG .app staple invalid (carrier built from a pre-notarization app)" >&2; }
+  fi
+  hdiutil detach "$MOUNT_POINT" >/dev/null 2>&1 || true
+  [ "$DMG_GATE_OK" = "1" ] \
+    || die "5d-bis: the DMG carrier does not embed the gated .app — see the lines above; the carriers were built from a different app than the one 5c'/5c\" gated"
+  echo "5d-bis. DMG carrier embeds the gated .app"
 
   # --- 5e. DMG notarization + Gatekeeper gate (sign mode only) --------------
   if [ "${SD_MAC_SIGN:-0}" = "1" ]; then
     # The DMG carries its own ticket (TN3125: stapling the DMG does NOT cover
-    # the app inside; the app inside was already notarized+stapled in 5d).
+    # the app inside; the app inside was already notarized+stapled by the
+    # afterSign hook, gated in 5c" and re-validated inside the DMG in 5d-bis).
     # notarytool accepts the DMG bundle directly; submit then staple the DMG.
     if [ -n "${SD_MAC_P8:-}" ]; then
       xcrun notarytool submit "$DMG" --key "$SD_MAC_P8" \

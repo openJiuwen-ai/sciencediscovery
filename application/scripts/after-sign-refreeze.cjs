@@ -18,15 +18,22 @@
 // weakened — every file is still pinned byte-for-byte, post-sign.
 //
 // ORDERING (review F1/F2/F3, verified against app-builder-lib@26.15.3):
-// PlatformPackager.doSignAfterPack() runs signApp() and THEN emits
-// afterSign. On darwin, MacPackager.sign() signs per-file and (when
-// mac.notarize is on) notarizes + staples INSIDE signApp() — before this
-// hook could run. The re-seal changes the outer CDHash, which would
-// invalidate that ticket (an old staple does not describe the new bundle).
-// electron-builder.yml therefore sets mac.notarize: false — the .app's
-// notarization moves to build-mac.sh 5c" (after this hook has re-sealed),
-// exactly like the DMG's notarization already lives in 5e. The bytes that
-// get notarized are then the bytes that ship.
+// PlatformPackager.doPack() runs emitAfterPack (PublishManager writes
+// app-update.yml there — requires dmg/zip targets, which is why the build
+// is SINGLE-STAGE `--mac`), then doSignAfterPack() runs signApp() and only
+// THEN emits afterSign; macPackager.pack() calls packageInDistributable
+// Format() (the DMG/zip carriers) after doSignAfterPack returns. The .app's
+// notarization therefore lives INSIDE this hook — after the re-seal, before
+// the carriers are built:
+//   re-snapshot manifest → re-seal → ditto zip → notarytool submit --wait
+//   → stapler staple → (electron-builder builds DMG/zip from the stapled
+//   .app; mac.notarize:false keeps electron-builder's own pre-hook
+//   notarization off — its ticket would pin the pre-rewrite CDHash).
+// This ordering is what keeps the carriers embedding BOTH the re-snapshotted
+// manifest AND the notarization ticket (review P1, round 3): a two-stage
+// `--mac dir` + `--prepackaged` layout drops app-update.yml (stage 1's
+// afterPack sees targets:[] and PublishManager returns without writing;
+// stage 2 never runs afterPack at all), and that is why it was abandoned.
 //
 // PLATFORM GUARD (review F2/F3): this is a TOP-LEVEL hook — electron-
 // builder emits afterSign for every platform that signs, including
@@ -41,10 +48,12 @@
 // is stale on ad-hoc builds exactly as on Developer-ID ones. The hook
 // therefore re-snapshots UNCONDITIONALLY on darwin whenever a manifest
 // ships; the re-seal identity differs:
-//   - Developer-ID builds: CSC_NAME/SD_MAC_IDENTITY + --timestamp +
-//     --options runtime (+ entitlements) — notarization prerequisites.
+//   - Developer-ID builds: identity + --timestamp + --options runtime
+//     (+ entitlements) — notarization prerequisites, followed by the
+//     notarytool submit + stapler staple chain above.
 //   - Ad-hoc builds (identity "-", build-mac.sh's default): re-seal with
-//     "-" and no timestamp/options — the ad-hoc bundle does not notarize.
+//     "-" (no --timestamp: ad-hoc has no TSA identity; notarization is
+//     skipped — an ad-hoc bundle cannot notarize).
 // build-mac.sh 5c' gates BOTH modes (the manifest must describe the
 // post-sign tree, whichever signature class wrote it).
 // The hook MUST fail loud (throw) on darwin builds when any surprise
@@ -227,29 +236,43 @@ exports.default = async function afterSignRefreeze(context) {
   // sealed by CodeResources, not re-signed here; their per-file signatures
   // (Developer-ID or ad-hoc) are untouched.
   //
-  // Identity resolution (review F3 round 2): env-based detection of the
-  // ad-hoc mode is a silent-skip hazard, so BOTH modes re-snapshot and
-  // only the seal differs. build-mac.sh exports CSC_NAME for SD_MAC_SIGN=1
-  // (Developer ID); anything else — including the ad-hoc "-" pinned via
-  // CLI --config.mac.identity without env — re-seals ad-hoc.
-  const identity = process.env.CSC_NAME || process.env.SD_MAC_IDENTITY;
+  // Identity resolution (review F3 round 2 + round 3 P1 follow-up): the
+  // SEAT of TRUTH is electron-builder's own resolved config — what the
+  // per-file pass just signed with is what the re-seal must use. env-only
+  // detection (CSC_NAME/SD_MAC_IDENTITY) silently downgrades to ad-hoc
+  // when a Developer-ID build was invoked as `--config.mac.identity=...`
+  // without those envs. platformSpecificBuildOptions.identity is "-"
+  // for the ad-hoc path and the certificate qualifier otherwise; the envs
+  // stay as a fallback for non-electron-builder invocations of this file.
+  const platformIdentity =
+    context.packager.platformSpecificBuildOptions &&
+    typeof context.packager.platformSpecificBuildOptions === "object"
+      ? context.packager.platformSpecificBuildOptions.identity
+      : undefined;
+  const identity = platformIdentity || process.env.CSC_NAME || process.env.SD_MAC_IDENTITY;
   const isAdhoc = !identity || identity === "-";
-  const signArgs = ["--force", "--sign", isAdhoc ? "-" : identity];
+  // --options runtime + entitlements ride BOTH branches (review round 3,
+  // HongyeZhou optional): the smoke bundle must stay comparable to the
+  // release one — a launch regression that only appears under the
+  // hardened runtime would otherwise stop being caught by ad-hoc smoke
+  // builds, which is the reason that build exists. An ad-hoc seal accepts
+  // both flags (only --timestamp is Developer-ID-only).
+  const signArgs = ["--force", "--sign", isAdhoc ? "-" : identity, "--options", "runtime"];
   if (!isAdhoc) {
-    // Notarization prerequisites — an ad-hoc seal carries none of these.
-    signArgs.push("--timestamp", "--options", "runtime");
-    // The entitlements the main bundle was signed with (electron-
-    // builder.yml mac.entitlements) must ride the re-seal too. electron-
-    // builder runs hooks with the project dir as cwd; fall back to the
-    // script's own ../ (scripts/ -> application/).
-    const projectDir = existsSync(join(process.cwd(), "build", "entitlements.mac.plist"))
-      ? process.cwd()
-      : join(__dirname, "..");
-    const entitlements = join(projectDir, "build", "entitlements.mac.plist");
-    if (existsSync(entitlements)) signArgs.push("--entitlements", entitlements);
-    if (process.env.CSC_KEYCHAIN) {
-      signArgs.push("--keychain", process.env.CSC_KEYCHAIN);
-    }
+    // Notarization prerequisite — an ad-hoc seal has no TSA identity.
+    signArgs.push("--timestamp");
+  }
+  // The entitlements the main bundle was signed with (electron-
+  // builder.yml mac.entitlements) must ride the re-seal too. electron-
+  // builder runs hooks with the project dir as cwd; fall back to the
+  // script's own ../ (scripts/ -> application/).
+  const projectDir = existsSync(join(process.cwd(), "build", "entitlements.mac.plist"))
+    ? process.cwd()
+    : join(__dirname, "..");
+  const entitlements = join(projectDir, "build", "entitlements.mac.plist");
+  if (existsSync(entitlements)) signArgs.push("--entitlements", entitlements);
+  if (!isAdhoc && process.env.CSC_KEYCHAIN) {
+    signArgs.push("--keychain", process.env.CSC_KEYCHAIN);
   }
   execFileSync("codesign", [...signArgs, appPath], { stdio: "inherit" });
 
@@ -258,4 +281,52 @@ exports.default = async function afterSignRefreeze(context) {
     `[afterSign] frozen manifest re-snapshotted post-sign: ${manifest.files.length} files (${faces}); ` +
     `bundle re-sealed (${isAdhoc ? "ad-hoc" : "Developer ID"}) over the rewritten manifest`
   );
+
+  // --- .app notarization (Developer-ID builds only; review P1, round 3) ---
+  // Runs HERE — after the re-seal, before electron-builder builds the
+  // DMG/zip carriers (macPackager.pack() calls packageInDistributable
+  // Format() only after doSignAfterPack returns). The carriers then embed
+  // the stapled bundle. mac.notarize:false keeps electron-builder's own
+  // notarization off (it runs inside signApp(), i.e. BEFORE this hook —
+  // its ticket would pin the pre-rewrite CDHash). notarytool only accepts
+  // zip/pkg/dmg, never a bare .app directory, so ditto-zip first (the
+  // same shape @electron/notarize uses). Credentials: the p8 API key
+  // trio (APPLE_API_*) or the keychain profile (APPLE_KEYCHAIN_PROFILE)
+  // — build-mac.sh exports exactly one of the two before invoking
+  // electron-builder, matching notarytool's own credential priority.
+  if (isAdhoc) {
+    console.log("[afterSign] ad-hoc build — skipping .app notarization (ad-hoc bundles cannot notarize)");
+    return;
+  }
+  const outDir = context.outDir || join(appPath, "..", "..");
+  const notaryZip = join(outDir, "sd-notary-app.zip");
+  const { rmSync } = require("node:fs");
+  rmSync(notaryZip, { force: true });
+  execFileSync(
+    "ditto",
+    ["-c", "-k", "--keepParent", appPath, notaryZip],
+    { stdio: "inherit", cwd: join(appPath, "..") }
+  );
+  try {
+    const submitArgs = ["notarytool", "submit", notaryZip, "--wait"];
+    if (process.env.APPLE_API_KEY && process.env.APPLE_API_KEY_ID && process.env.APPLE_API_ISSUER) {
+      submitArgs.push(
+        "--key", process.env.APPLE_API_KEY,
+        "--key-id", process.env.APPLE_API_KEY_ID,
+        "--issuer", process.env.APPLE_API_ISSUER
+      );
+    } else if (process.env.APPLE_KEYCHAIN_PROFILE) {
+      submitArgs.push("--keychain-profile", process.env.APPLE_KEYCHAIN_PROFILE);
+    } else {
+      throw new Error(
+        "[afterSign] no notary credentials: set APPLE_API_KEY + APPLE_API_KEY_ID + " +
+        "APPLE_API_ISSUER (p8 key) or APPLE_KEYCHAIN_PROFILE (build-mac.sh exports one of these)"
+      );
+    }
+    execFileSync("xcrun", submitArgs, { stdio: "inherit" });
+  } finally {
+    rmSync(notaryZip, { force: true });
+  }
+  execFileSync("xcrun", ["stapler", "staple", appPath], { stdio: "inherit" });
+  console.log("[afterSign] .app notarized + stapled (carriers will embed these bytes)");
 };
