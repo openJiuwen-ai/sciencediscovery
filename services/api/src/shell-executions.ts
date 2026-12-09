@@ -136,6 +136,20 @@ const observedOutcome = (observed: ManagedExecution) =>
   observed.outcome ?? executionOutcome(observed.state, observed.result);
 
 /**
+ * Whether an execution can be continued from its checkpoint. The Runner writes
+ * recovery evidence only for a command that ran and exited non-zero, and since
+ * #2058 reports that as `state: "completed"` with `outcome: "command-failed"`.
+ * Reading the lifecycle state alone therefore refused every continuation with
+ * `ORIGINAL_NOT_RECOVERABLE`. Records written before `outcome` existed keep
+ * their `state: "failed"` and are accepted as before; a completed execution is
+ * accepted only when its command failed, never when it succeeded or exited 0
+ * with part of its network refused.
+ */
+const recoverable = (execution: Pick<AgentShellExecution, "outcome" | "result" | "state">): boolean =>
+  execution.state === "failed"
+  || (execution.outcome ?? executionOutcome(execution.state, execution.result)) === "command-failed";
+
+/**
  * A Runner outcome adopted for an execution whose own outcome was never
  * observed. The command is not replayed: the Runner's committed record for
  * that Execution ID is read and adopted as-is.
@@ -767,7 +781,7 @@ export class ShellExecutions {
       }
       const parent = this.record(recoveryAttempt.context.parentExecutionId, owner);
       if (parent.runnerId !== identity.runnerId || parent.workspaceId !== identity.workspaceId) throw new Error("RECOVERY_TARGET_MISMATCH");
-      if (parent.state !== "failed" || parent.provenance !== "committed" || !parent.runnerVersionId
+      if (!recoverable(parent) || parent.provenance !== "committed" || !parent.runnerVersionId
         || parent.recovery?.capability !== "supported" || parent.recovery.manifestRef?.objectId !== recoveryAttempt.context.manifestDigest
         || !parent.recovery.manifest?.continuation.points.some(point => point.id === recoveryAttempt.context.recoveryPointId)) {
         throw new Error("ORIGINAL_NOT_RECOVERABLE");
