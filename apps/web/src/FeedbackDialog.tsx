@@ -441,7 +441,7 @@ export function FeedbackDialog() {
                 deleteLabel={t("feedback.history.delete")}
                 refreshLabel={t("feedback.history.refresh")}
                 resultLabel={t("feedback.history.result")}
-                result={statusNote[record.receipt] ? undefined : record.result}
+                showResult={!statusNote[record.receipt]}
                 checking={checking.includes(record.receipt)}
                 onDelete={deleteRecord}
                 onRefresh={checkStatus}

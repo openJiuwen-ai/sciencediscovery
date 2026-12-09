@@ -39,6 +39,22 @@ const records = [
     submittedAt: "2026-12-01T11:20:00.000Z",
     title: "批量导入建议",
   },
+  {
+    excerpt: "这条记录在服务端已经找不到。",
+    kind: "bug",
+    receipt: "FB-CCCC-4567",
+    status: "submitted",
+    submittedAt: "2026-11-30T09:00:00.000Z",
+    title: "较早的反馈",
+  },
+  {
+    excerpt: "正在排查中。",
+    kind: "bug",
+    receipt: "FB-DDDD-5678",
+    status: "submitted",
+    submittedAt: "2026-12-03T09:00:00.000Z",
+    title: "科学记忆无法索引",
+  },
 ];
 
 test.beforeEach(async ({ page }) => {
@@ -64,6 +80,19 @@ test("我的反馈 shows the real processing state and reports a failed lookup",
       if (!url.startsWith(endpoint)) return original(input, init);
       calls += 1;
       const receipt = new URL(url).searchParams.get("receipt");
+      if (receipt === "FB-CCCC-4567") {
+        return Promise.resolve(new Response(JSON.stringify({ error: "no_record" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        }));
+      }
+      if (receipt === "FB-DDDD-5678") {
+        return Promise.resolve(new Response(JSON.stringify({
+          receipt,
+          status: "in-progress",
+          updatedAt: "2026-12-08T10:00:00Z",
+        }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      }
       if (receipt !== "FB-AAAA-2345") {
         return Promise.resolve(new Response(JSON.stringify({ error: "upstream_failed" }), {
           status: 502,
@@ -91,7 +120,14 @@ test("我的反馈 shows the real processing state and reports a failed lookup",
   const failedRow = page.locator(".feedback-history-item").filter({ hasText: "批量导入建议" });
   await expect(failedRow).toContainText("查询失败");
 
+  const missingRow = page.locator(".feedback-history-item").filter({ hasText: "较早的反馈" });
+  await expect(missingRow).toContainText("暂无记录");
+
+  const progressRow = page.locator(".feedback-history-item").filter({ hasText: "科学记忆无法索引" });
+  await expect(progressRow).toContainText("处理中");
+
+  const before = await page.evaluate(() => (window as unknown as { __statusCalls: () => number }).__statusCalls());
   await resolvedRow.getByRole("button", { name: "刷新进展" }).click();
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __statusCalls: () => number }).__statusCalls())).toBeGreaterThanOrEqual(2);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __statusCalls: () => number }).__statusCalls())).toBeGreaterThan(before);
   await expect(resolvedRow).toContainText("已完成");
 });
