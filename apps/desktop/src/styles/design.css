@@ -1519,20 +1519,17 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   line-height: 18px;
 }
 
-/* ── a tool call's input and result ────────────────────────────────────────
-   The expanded card is the call's own small sheet: one rounded frame with a
-   quiet label and a gray code tile for the input and for each slice of the
-   result. The tiles are previews — the panel is where the full text is read —
-   so they are clipped to a few lines rather than scrolling inside a column
-   that is already narrow. */
+/* Expanded input/results continue the white transcript behind a left rule.
+   Long previews still open their complete text in the tool panel. */
 .tool-card > .tool-io-sections {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-top: 6px;
-  padding: 12px 14px 14px;
-  border: 1px solid #ececec;
-  border-radius: 10px;
+  gap: 14px;
+  margin-top: 10px;
+  padding: 0 0 0 8px;
+  border: 0;
+  border-left: 2px solid #d0d0d0;
+  border-radius: 0;
   background: #fff;
 }
 
@@ -1622,6 +1619,18 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   line-height: 1.65;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* The inline preview uses the page surface; open/copy actions remain intact. */
+.tool-card .tool-io-code {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.tool-card .tool-io-code.is-openable:hover { background: transparent; }
+.tool-card .tool-io-code.is-clipped::after {
+  border-radius: 0;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0), #fff);
 }
 
 /* In the panel there is nothing to clip and nowhere further to go. */
