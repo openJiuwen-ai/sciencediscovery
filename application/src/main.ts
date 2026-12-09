@@ -2526,6 +2526,14 @@ app.on("window-all-closed", () => {
   if (shouldQuitOnAllWindowsClosed(IS_DARWIN ? "darwin" : "win32", tray !== null)) app.quit();
 });
 
+if (IS_DARWIN) {
+  process.on("SIGTERM", () => {
+    if (quitConfirmed) return;
+    quitConfirmed = true;
+    app.quit();
+  });
+}
+
 app.on("will-quit", event => {
   // An export still streaming when the app quits leaves no one to finish it: drop the
   // partial archives rather than keep a truncated file (#1216 F5).

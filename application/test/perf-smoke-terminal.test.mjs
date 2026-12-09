@@ -17,6 +17,7 @@
 // alongside it. A copy would keep passing after the script was edited back.
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -25,6 +26,33 @@ import { fileURLToPath } from "node:url";
 const here = fileURLToPath(new URL(".", import.meta.url));
 const scriptPath = resolve(here, "..", "scripts", "perf-smoke-mac.sh");
 const script = readFileSync(scriptPath, "utf8");
+
+test("macOS smoke lets the desktop stop its backend before sweeping remaining processes", { skip: process.platform === "win32" }, () => {
+  const stop = script.slice(script.indexOf("kill_app_tree() {"), script.indexOf("\ncleanup() {"));
+  const result = spawnSync("bash", ["-euc", `
+    ${stop}
+    desktop_alive=1
+    backend_alive=1
+    tree_descendants() { printf '%s\\n' 42; }
+    kill() {
+      case "$1 $2" in
+        "-0 41") [ "$desktop_alive" = 1 ] ;;
+        "-0 42") [ "$backend_alive" = 1 ] ;;
+        "-TERM 41") printf 'desktop TERM\\n' ;;
+        *) printf 'unexpected signal %s %s\\n' "$1" "$2"; return 1 ;;
+      esac
+    }
+    sleep() {
+      [ "$1" = 0.2 ]
+      printf 'desktop stopped backend\\n'
+      backend_alive=0
+      desktop_alive=0
+    }
+    kill_app_tree 41
+  `], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "desktop TERM\ndesktop stopped backend\n");
+});
 
 /** Read `name='<value>'` out of the shell script and unescape it for grep. */
 function patternFromScript(name) {
