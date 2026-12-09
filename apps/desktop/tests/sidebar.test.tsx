@@ -83,22 +83,23 @@ test("a project lists its sessions most recently used first", () => {
   assert.ok(markup.indexOf("较新的会话") < markup.indexOf("较早的会话"));
 });
 
-test("the title row carries the 搜索 magnifier, and the column spends no row on it", () => {
+test("Search is a labelled action after New session and retains its dialog shortcut", () => {
   const markup = render({ onSearch: () => {}, recent: [session("s1", "结构比对")] });
-  const button = markup.indexOf('class="side-head-button"');
-  assert.ok(button >= 0, "the magnifier is missing from the title row");
+  const button = markup.indexOf('class="side-new side-search-entry"');
+  assert.ok(button >= 0, "the labelled Search row is missing");
   assert.match(markup.slice(Math.max(0, button - 240), button + 240), /aria-label="搜索"/u, "it is named for a screen reader");
   // #1864: the only global shortcut used to be invisible — no label said it
   // existed, so only people who read the source could find it.
   assert.match(markup.slice(Math.max(0, button - 240), button + 300), /aria-keyshortcuts="Control\+K Meta\+K"/u, "the key is announced to assistive tech");
   assert.ok(markup.includes(`title="${TEXT.sidebar.searchLabelWithShortcut("Ctrl+K")}"`), "and the tooltip names it");
-  assert.doesNotMatch(markup, /side-search-entry/, "the old 搜索 row is gone");
+  assert.ok(markup.indexOf(TEXT.sidebar.newTask) < button);
+  assert.match(markup.slice(button, button + 700), /<span>搜索<\/span>/u);
   assert.doesNotMatch(markup, /type="search"/, "and no field is drawn in the column at all");
   assert.doesNotMatch(markup, /search-panel/, "the dialog is not part of the resting markup");
 
   // A column rendered without a workspace has nothing to search.
   const bare = render({ recent: [session("s1", "结构比对")] });
-  assert.doesNotMatch(bare, /side-head-button/);
+  assert.doesNotMatch(bare, /side-search-entry/);
 });
 
 test("a session row carries the double-click rename as its own tooltip", () => {
