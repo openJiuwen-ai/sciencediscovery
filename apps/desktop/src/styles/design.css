@@ -190,6 +190,12 @@ body.is-resizing {
   min-height: 0;
   padding: 0 16px 18px;
   background: #f5f5f5;
+  /* The column has no line on its right edge. The shell separates it from the
+     white card by a 6px gutter of body background (`.main-area`'s own left
+     margin, `PANEL_SHELL_GUTTER`), so a border here would be drawn inside that
+     gutter with the same colour on both sides. `shell.css`'s
+     `border-right: 1px solid var(--border)` is what used to paint it. */
+  border-right: 0;
 }
 
 /* The two side columns that are not the task column keep the fixed width. */
