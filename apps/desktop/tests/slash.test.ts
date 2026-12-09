@@ -56,9 +56,12 @@ describe("the palette offers the skills the filter names", () => {
     assert.deepEqual(skillChoices(SKILLS, "-"), SKILLS);
   });
 
-  it("shows a bounded list rather than a wall of rows", () => {
+  it("lists every match, so a catalog larger than the fold stays reachable", () => {
     const many = Array.from({ length: 40 }, (_, index) => ({ id: `s${index}`, name: `S${index}` })) as SkillDescriptor[];
-    assert.equal(skillChoices(many, "").length, 8);
+    // The palette scrolls its own list rather than cutting the catalog off: an
+    // arbitrary first eight rows made every later skill unreachable by `↓`.
+    assert.deepEqual(skillChoices(many, "").map((skill) => skill.id), many.map((skill) => skill.id));
+    assert.equal(skillChoices(many, "s1").length, 11);
   });
 
   it("leaves out a bundled skill whose package failed to load", () => {
