@@ -20,12 +20,14 @@
 import {
   FEEDBACK_API_PATH,
   FEEDBACK_ENDPOINT,
+  FEEDBACK_FOLLOW_UP_PATH,
   FEEDBACK_MAX_BYTES,
   FEEDBACK_STATUS_PATH,
   FEEDBACK_STATUS_TIMEOUT_MS,
   deriveFeedbackExcerptAfterTitle,
   isValidReceipt,
   parseFeedbackStatus,
+  type FeedbackFollowUpSubmission,
   type FeedbackKind,
   type FeedbackMeta,
   type FeedbackStatus,
@@ -450,6 +452,80 @@ export async function fetchFeedbackStatus(
     if (response.status === 404) return { ok: false, failure: "no_record" };
     if (response.status === 429) return { ok: false, failure: "rate_limited" };
     return { ok: false, failure: "http" };
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+
+// ---------------------------------------------------------------------------
+// Follow-up comment (append to the same report)
+// ---------------------------------------------------------------------------
+
+export type FeedbackFollowUpFailure =
+  | "invalid"
+  | "not_found"
+  | "duplicate"
+  | "too_large"
+  | "rate_limited"
+  | "upstream"
+  | "network"
+  | "timeout"
+  | "http";
+
+export type SubmitFeedbackFollowUpResult =
+  | { ok: true; commentId: string; createdAt: string }
+  | { ok: false; failure: FeedbackFollowUpFailure };
+
+/** Appends one comment to an existing report; it never creates a new issue or
+ *  receipt. The server checks receipt + install id before accepting it. */
+export async function submitFeedbackFollowUp(
+  submission: FeedbackFollowUpSubmission,
+  options: SubmitFeedbackOptions = {},
+): Promise<SubmitFeedbackFollowUpResult> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FEEDBACK_TIMEOUT_MS);
+  const onAbort = () => controller.abort();
+  options.signal?.addEventListener("abort", onAbort);
+  try {
+    const serialized = JSON.stringify(submission);
+    if (new TextEncoder().encode(serialized).length > FEEDBACK_MAX_BYTES) {
+      return { ok: false, failure: "too_large" };
+    }
+    let response: Response;
+    try {
+      response = await fetchImpl(`${FEEDBACK_ENDPOINT}${FEEDBACK_FOLLOW_UP_PATH}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: serialized,
+        signal: controller.signal,
+      });
+    } catch (cause) {
+      const aborted = cause instanceof Error && cause.name === "AbortError";
+      return { ok: false, failure: aborted ? "timeout" : "network" };
+    }
+    if (response.status === 201) {
+      const data = (await response.json()) as { commentId?: unknown; createdAt?: unknown };
+      if (typeof data.commentId === "string" && data.commentId.length > 0) {
+        return {
+          ok: true,
+          commentId: data.commentId,
+          createdAt: typeof data.createdAt === "string" ? data.createdAt : new Date().toISOString(),
+        };
+      }
+      return { ok: false, failure: "http" };
+    }
+    switch (response.status) {
+      case 400: return { ok: false, failure: "invalid" };
+      case 404: return { ok: false, failure: "not_found" };
+      case 409: return { ok: false, failure: "duplicate" };
+      case 413: return { ok: false, failure: "too_large" };
+      case 429: return { ok: false, failure: "rate_limited" };
+      case 502: return { ok: false, failure: "upstream" };
+      default: return { ok: false, failure: "http" };
+    }
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener("abort", onAbort);

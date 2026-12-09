@@ -335,12 +335,92 @@ export function buildFeedbackPayload(options: BuildFeedbackOptions): FeedbackSub
 
 export interface FeedbackFieldError { field: string; reason: string }
 
+/** PENDING CONTRACT: the follow-up marker is also what the bot will key on. */
+export const FEEDBACK_FOLLOW_UP_PATH = "/api/feedback/follow-up";
+export const FEEDBACK_FOLLOW_UP_MARKER = "<!-- sd-feedback:user-reply -->";
+export const FEEDBACK_FOLLOW_UP_MIN_BODY = 1;
+
+export interface FeedbackFollowUpSubmission {
+  v: 1;
+  receipt: string;
+  installId: string;
+  body: string;
+  meta?: FeedbackMeta;
+  images?: FeedbackImage[];
+  clientTs: string;
+}
+
 function isString(value: unknown): value is string {
   return typeof value === "string";
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : undefined;
+}
+
+/** Screenshots are validated like every other JSON field: shape first, then
+ *  type, then size. Decoding to check the real byte count (rather than the
+ *  Base64 length) keeps the limit identical to what the client compressed to. */
+function validateFeedbackImages(value: unknown): FeedbackFieldError[] {
+  const errors: FeedbackFieldError[] = [];
+  if (value === undefined) return errors;
+  if (!Array.isArray(value)) {
+    errors.push({ field: "images", reason: "expected array" });
+  } else if (value.length > FEEDBACK_MAX_IMAGES) {
+    errors.push({ field: "images", reason: `max ${FEEDBACK_MAX_IMAGES}` });
+  } else {
+    for (let index = 0; index < value.length; index += 1) {
+      const field = `images[${index}]`;
+      const image = asRecord(value[index]);
+      if (!image) {
+        errors.push({ field, reason: "expected object" });
+        continue;
+      }
+      if (!isString(image.name) || image.name.length === 0 || image.name.length > FEEDBACK_MAX_IMAGE_NAME) {
+        errors.push({ field: `${field}.name`, reason: `1..${FEEDBACK_MAX_IMAGE_NAME}` });
+      }
+      if (!isString(image.mime) || !FEEDBACK_IMAGE_MIME_TYPES.includes(image.mime as FeedbackImageMime)) {
+        errors.push({ field: `${field}.mime`, reason: FEEDBACK_IMAGE_MIME_TYPES.join("|") });
+      }
+      if (!isString(image.data)) {
+        errors.push({ field: `${field}.data`, reason: "expected base64 string" });
+        continue;
+      }
+      const bytes = base64DecodedBytes(image.data);
+      if (bytes === undefined) {
+        errors.push({ field: `${field}.data`, reason: "invalid base64" });
+      } else if (bytes > FEEDBACK_MAX_IMAGE_BYTES) {
+        errors.push({ field: `${field}.data`, reason: `max ${FEEDBACK_MAX_IMAGE_BYTES} bytes` });
+      }
+    }
+  }
+  return errors;
+}
+
+export function validateFeedbackFollowUp(input: FeedbackFollowUpSubmission): FeedbackFieldError[] {
+  const errors: FeedbackFieldError[] = [];
+  const raw = asRecord(input) ?? {};
+  if (!isString(raw.receipt) || !isValidReceipt(raw.receipt)) errors.push({ field: "receipt", reason: "expected FB-XXXX-XXXX" });
+  if (!isString(raw.installId) || raw.installId.length === 0 || raw.installId.length > 64) {
+    errors.push({ field: "installId", reason: "1..64" });
+  }
+  if (!isString(raw.body) || raw.body.trim().length < FEEDBACK_FOLLOW_UP_MIN_BODY || raw.body.length > FEEDBACK_MAX_BODY) {
+    errors.push({ field: "body", reason: `1..${FEEDBACK_MAX_BODY}` });
+  }
+  if (raw.meta !== undefined) {
+    const meta = asRecord(raw.meta);
+    if (!meta) {
+      errors.push({ field: "meta", reason: "expected object" });
+    } else {
+      for (const field of ["installId", "version", "os", "locale"] as const) {
+        if (meta[field] !== undefined && !isString(meta[field])) {
+          errors.push({ field: `meta.${field}`, reason: "expected string" });
+        }
+      }
+    }
+  }
+  errors.push(...validateFeedbackImages(raw.images));
+  return errors;
 }
 
 export function validateFeedbackSubmission(input: FeedbackSubmission): FeedbackFieldError[] {
@@ -371,42 +451,7 @@ export function validateFeedbackSubmission(input: FeedbackSubmission): FeedbackF
     }
   }
 
-  // Screenshots are validated like every other JSON field: shape first, then
-  // type, then size. Decoding to check the real byte count (rather than the
-  // Base64 length) keeps the limit identical to what the client compressed to.
-  if (raw.images !== undefined) {
-    const images = raw.images;
-    if (!Array.isArray(images)) {
-      errors.push({ field: "images", reason: "expected array" });
-    } else if (images.length > FEEDBACK_MAX_IMAGES) {
-      errors.push({ field: "images", reason: `max ${FEEDBACK_MAX_IMAGES}` });
-    } else {
-      for (let index = 0; index < images.length; index += 1) {
-        const field = `images[${index}]`;
-        const image = asRecord(images[index]);
-        if (!image) {
-          errors.push({ field, reason: "expected object" });
-          continue;
-        }
-        if (!isString(image.name) || image.name.length === 0 || image.name.length > FEEDBACK_MAX_IMAGE_NAME) {
-          errors.push({ field: `${field}.name`, reason: `1..${FEEDBACK_MAX_IMAGE_NAME}` });
-        }
-        if (!isString(image.mime) || !FEEDBACK_IMAGE_MIME_TYPES.includes(image.mime as FeedbackImageMime)) {
-          errors.push({ field: `${field}.mime`, reason: FEEDBACK_IMAGE_MIME_TYPES.join("|") });
-        }
-        if (!isString(image.data)) {
-          errors.push({ field: `${field}.data`, reason: "expected base64 string" });
-          continue;
-        }
-        const bytes = base64DecodedBytes(image.data);
-        if (bytes === undefined) {
-          errors.push({ field: `${field}.data`, reason: "invalid base64" });
-        } else if (bytes > FEEDBACK_MAX_IMAGE_BYTES) {
-          errors.push({ field: `${field}.data`, reason: `max ${FEEDBACK_MAX_IMAGE_BYTES} bytes` });
-        }
-      }
-    }
-  }
+  errors.push(...validateFeedbackImages(raw.images));
 
   if (raw.meta !== undefined) {
     const meta = asRecord(raw.meta);

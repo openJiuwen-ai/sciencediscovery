@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { buildFeedbackRecord, createFeedbackOpenHook, createFeedbackStore, fetchFeedbackStatus } from "./feedback-client.js";
+import { buildFeedbackRecord, createFeedbackOpenHook, createFeedbackStore, fetchFeedbackStatus, submitFeedbackFollowUp } from "./feedback-client.js";
 import { deriveFeedbackTitle } from "./feedback.js";
 
 const { test } = createTest(import.meta.url, {
@@ -191,4 +191,27 @@ test("updateFeedbackRecord patches one record without moving or duplicating it",
   assert.equal(updated[1]?.status, "resolved");
   assert.equal(updated[1]?.result, "已修复");
   assert.equal(store.loadFeedbackHistory(local)[1]?.status, "resolved");
+});
+
+
+test("a follow-up posts to its own route and maps the plugin failures", async () => {
+  const calls: string[] = [];
+  const okFetch = (async (input: string | URL | Request) => {
+    calls.push(String(input));
+    return new Response(JSON.stringify({ receipt: "FB-AAAA-2345", commentId: "77", createdAt: "2026-12-09T10:00:00Z" }), { status: 201 });
+  }) as typeof fetch;
+  const ok = await submitFeedbackFollowUp({
+    v: 1, receipt: "FB-AAAA-2345", installId: "inst-1", body: "补充", clientTs: "2026-12-09T09:00:00Z",
+  }, { fetchImpl: okFetch });
+  assert.equal(ok.ok, true);
+  assert.ok(calls[0]?.endsWith("/api/feedback/follow-up"));
+
+  const respond = (status: number) => (async () => new Response("{}", { status })) as typeof fetch;
+  const base = { v: 1 as const, receipt: "FB-AAAA-2345", installId: "inst-1", body: "补充", clientTs: "2026-12-09T09:00:00Z" };
+  assert.deepEqual(await submitFeedbackFollowUp(base, { fetchImpl: respond(404) }), { ok: false, failure: "not_found" });
+  assert.deepEqual(await submitFeedbackFollowUp(base, { fetchImpl: respond(409) }), { ok: false, failure: "duplicate" });
+  assert.deepEqual(await submitFeedbackFollowUp(base, { fetchImpl: respond(429) }), { ok: false, failure: "rate_limited" });
+  assert.deepEqual(await submitFeedbackFollowUp(base, {
+    fetchImpl: (async () => { throw new Error("offline"); }) as typeof fetch,
+  }), { ok: false, failure: "network" });
 });
