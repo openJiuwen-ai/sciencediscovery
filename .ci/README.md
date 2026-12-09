@@ -358,8 +358,8 @@ their workspace between jobs, each of them removes what it wrote there
 evidence, and the runner's job-completed hook clears `RUNNER_TEMP` and `/tmp`.
 Real planning and accounting, which hold no credentials, stay on the light
 slots; no credentialed job targets them. `pull_request` runs (except trusted
-pull requests on their own pool, below), `workflow_dispatch`, `schedule`,
-`push`, the long real research shards and
+pull requests on their own `sciencediscovery-pr` pool, below), `workflow_dispatch`,
+`schedule`, `push`, the long real research shards and
 distribution jobs (binaries, Docker, Windows and macOS installers) always stay
 on GitHub-hosted runners. Clearing or
 changing `CI_SELF_HOSTED_MERGE_QUEUE` returns newly created merge-queue runs to
@@ -427,9 +427,11 @@ affected `merge_group` runs (or re-enqueue any PR ejected by the merge queue).
 
 Because GitHub Actions blanks out `vars.*` on `pull_request` events from fork
 repositories, trusted pull requests route directly in `tier-policy.mjs` without
-a repository variable. The `policy` job, which stays GitHub-hosted for every
-pull request, decides from the event (`pullRequestTrust` in `tier-policy.mjs`).
-A pull request is trusted only when all three hold:
+a repository variable, targeting the dedicated PR pool labelled
+`[self-hosted, Linux, X64, sciencediscovery-pr]`. The `policy` job, which
+stays GitHub-hosted for every pull request, decides from the event
+(`pullRequestTrust` in `tier-policy.mjs`). A pull request is trusted only when
+all three hold:
 
 1. its author's `author_association` is `OWNER`, `MEMBER` or `COLLABORATOR`;
 2. its head branch is in the author's own fork (`head.repo.owner.login` is the
@@ -450,13 +452,22 @@ collaborators** so untrusted fork PRs cannot edit the workflow to target
 
 For a trusted pull request, `l1`, `e2e-plan`, `coverage`, `merge-gate`, `UT`,
 `ST`, `Desktop UI-ST and mocked E2E` and the selected mocked E2E shards use
-`[self-hosted, Linux, X64, sciencediscovery]`, with the same local-cache and
-no-sudo adaptations as the merge-queue pool. Distribution jobs (`Binary release`
-for `x86_64` and `aarch64`, `Docker image`, and outside the PR profile the
-Windows and macOS installers) always stay on GitHub-hosted runners.
+`[self-hosted, Linux, X64, sciencediscovery-pr]`, with the same local-cache
+and no-sudo adaptations as the merge-queue pool. Distribution jobs (`Binary
+release` for `x86_64` and `aarch64`, `Docker image`, and outside the PR profile
+the Windows and macOS installers) always stay on GitHub-hosted runners.
 
-- If the self-hosted pool goes offline or becomes saturated, revert the PR
-  routing in `tier-policy.mjs` or pause the self-hosted runners.
+Deployment rules for `sciencediscovery-pr`:
+
+- Register PR runners with `--labels sciencediscovery-pr` only (never
+  `sciencediscovery` or `sciencediscovery-light`).
+- Mount a dedicated `/ci-cache-pr` host directory into `/ci-cache` and dedicated
+  `/runner-state` directories (`docker-runner-pr`) so PR runs never share
+  persistent cache or runner state with the merge-queue pools.
+- Keep `tmpfs` for `_work` and `/tmp` with the `job-completed.sh` hook so
+  per-job workspaces and temporary files are cleared between runs.
+- If the `sciencediscovery-pr` pool goes offline, pause or revert the PR
+  routing in `tier-policy.mjs` and re-run affected PRs.
 
 ### Isolated JiuwenSwarm state
 
