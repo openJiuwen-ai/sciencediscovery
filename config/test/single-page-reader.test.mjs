@@ -115,6 +115,7 @@ test("singlePageReader reports an unavailable page and a tool-level failure as f
   assert.equal(blocked.reason, "http_status");
   assert.equal(blocked.needs_fallback, true);
   assert.match(blocked.next, /no reader fallback/);
+  assert.match(blocked.next, /download_public_file \+ read_file/);
 
   const failed = pagePlugin(JSON.stringify({ error: "tool_read_failed", message: "The tool could not complete." }));
   singlePageReader(failed.plugin, failed.registered, undefined).activate({
