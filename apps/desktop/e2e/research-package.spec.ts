@@ -513,8 +513,15 @@ test("a conversation exported, downloaded, imported and continued survives a rel
     const url = new URL(route.request().url());
     const method = route.request().method();
     if (url.pathname.endsWith("/preview")) {
-      return route.fulfill({ json: { revision: "revision-1", estimatedBytes: 8192,
-        files: [{ path: "results.csv", size: 123, selected: true }], omissions: [] } });
+      // The dialog asks for the scope pair now, so both shapes have to be answered:
+      // a single-object answer leaves the start button disabled (#2174).
+      const files = [{ path: "results.csv", size: 123, selected: true }];
+      const necessary = { revision: "revision-1", estimatedBytes: 4096, files, omissions: [] };
+      const complete = { ...necessary, estimatedBytes: 8192 };
+      return route.fulfill({ json: isPairedPreview(url)
+        ? { revision: "revision-1", necessary, complete, completeWithTrajectory: complete,
+            completeWithMemoryGraph: complete, completeWithTrajectoryAndMemoryGraph: complete }
+        : complete });
     }
     if (url.pathname.endsWith("/exports")) {
       return route.fulfill({ json: { id: "export-1", status: "completed", filename: "conversation.sdresearch" } });
