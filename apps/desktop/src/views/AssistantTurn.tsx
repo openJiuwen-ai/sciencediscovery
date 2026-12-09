@@ -842,7 +842,7 @@ function RunFoldSummary({ run }: { run: RunStreamState }) {
           : label.icon}
       </span>
       <span className="collapse-meta" {...collapseHint()} />
-      <span aria-hidden="true" className="collapse-chev">›</span>
+      <span aria-hidden="true" className="collapse-chev"><svg fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" viewBox="0 0 14 14" width="14"><path d="m5 3 4 4-4 4" /></svg></span>
     </>
   );
 }
