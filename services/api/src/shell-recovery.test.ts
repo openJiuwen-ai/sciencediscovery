@@ -86,12 +86,55 @@ test("unconfirmed, running, cancelled, unsupported and cross-owner/target origin
   for (const state of ["queued", "running", "unknown", "completed", "cancelled"] as const) {
     f.saveParent({ state }); await assert.rejects(start(), /ORIGINAL_NOT_RECOVERABLE/);
   }
+  // A completed execution continues only from a failed command (#2058): one
+  // that succeeded, or exited 0 with part of its network refused, does not.
+  for (const outcome of ["succeeded", "network-denied"] as const) {
+    f.saveParent({ state: "completed", outcome }); await assert.rejects(start(), /ORIGINAL_NOT_RECOVERABLE/);
+  }
   f.saveParent({ provenance: "unconfirmed" }); await assert.rejects(start(), /ORIGINAL_NOT_RECOVERABLE/);
   f.saveParent({ recovery: { schemaVersion: 1, capability: "unsupported", reason: "no checkpoint" } });
   await assert.rejects(start(), /ORIGINAL_NOT_RECOVERABLE/);
   f.saveParent(); await assert.rejects(start({ ...owner, agentId: "other" }), /not found/);
   await assert.rejects(start(owner, { ...identity, runnerId: "different" }), /RECOVERY_TARGET_MISMATCH/);
   assert.equal(submitted, 0);
+});
+
+test("an original the Runner reports as completed with a failed command is recoverable", async t => {
+  const f = await fixture(t); let submitted = 0;
+  // The Runner reports a non-zero exit as a completed execution whose command
+  // failed (#2058). The gate reads that like the `state: "failed"` records
+  // written before the distinction existed; reading the lifecycle state alone
+  // refused every continuation with ORIGINAL_NOT_RECOVERABLE.
+  const continuations = new Set<string>();
+  const settled = (id: string, exitCode: number, outcome: "command-failed" | "succeeded"): ManagedExecution =>
+    ({ ...owner, id, state: "completed", outcome, queuedAt: "now", version: f.ref,
+      ...(exitCode === 1 ? { recovery } : {}),
+      result: { exitCode, workspaceSnapshot: f.ref } as ShellExecutionResult });
+  const runner = {
+    startShellExecution: async (request: ShellExecutionRequest): Promise<ManagedExecution> => {
+      submitted++;
+      if (request.recoveryContext) continuations.add(request.executionId);
+      return { ...owner, id: request.executionId, state: "running", queuedAt: "now" };
+    },
+    getShellExecution: async (id: string): Promise<ManagedExecution> => continuations.has(id)
+      ? settled(id, 0, "succeeded")
+      : settled(id, 1, "command-failed"),
+  } as unknown as RunnerClient;
+  const original = await f.service.start(owner, identity, () => runner, (id, dispatch) => dispatch({ executionId: id } as ShellExecutionRequest));
+  const done = await f.service.wait(original.id, owner, 1000);
+  assert.equal(done.state, "completed"); assert.equal(done.outcome, "command-failed");
+  assert.equal(done.recovery?.capability, "supported");
+  const resumeContext: RecoveryContext = { ...context, parentExecutionId: done.id };
+  const resume = (service: ShellExecutions) => service.start(owner, identity, () => runner,
+    (id, dispatch) => dispatch({ executionId: id, recoveryContext: resumeContext } as ShellExecutionRequest),
+    { context: resumeContext, requestDigest: "b".repeat(64) });
+  const child = await resume(f.service);
+  assert.notEqual(child.id, done.id);
+  assert.equal((await f.service.wait(child.id, owner, 1000)).outcome, "succeeded");
+  assert.equal(submitted, 2, "the original and the continuation are each dispatched once");
+  const restarted = new ShellExecutions(f.db, f.versions, f.notifications, 1);
+  assert.equal((await resume(restarted)).id, child.id);
+  assert.equal(submitted, 2, "a repeated attempt returns the existing child without dispatching");
 });
 
 test("old records explicitly expose unknown recovery without requiring metadata", async t => {
