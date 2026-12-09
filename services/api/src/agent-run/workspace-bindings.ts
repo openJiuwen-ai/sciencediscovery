@@ -14,6 +14,7 @@
 
 import type {
   RunnerCheckResult,
+  SandboxKind,
   AgentShellExecution,
   Environment,
   KernelMode,
@@ -40,7 +41,7 @@ import { readPreparedSkillBundle, readPreparedSkillManifest } from "../skill-san
 
 type ExecutionBindings = Pick<
   WorkspaceAgentOptions,
-  "sandboxNetwork" | "directExecution" | "environmentManagement" | "executePython" | "executeScientific" | "executeShell" | "npuBroker" | "observeNpuJob" | "workspaceTransfers" | "shellExecutions" | "timers" | "runnerReadiness"
+  "sandboxNetwork" | "directExecution" | "environmentManagement" | "executePython" | "executeScientific" | "executeShell" | "npuBroker" | "observeNpuJob" | "workspaceTransfers" | "shellExecutions" | "sandboxKindFor" | "timers" | "runnerReadiness"
 >;
 
 /**
@@ -191,6 +192,25 @@ export function createWorkspaceExecutionBindings(
    */
   // These records describe FAILED calls, not scheduled executions. They only
   // let this agent explicitly ask the user about an operation it attempted.
+  /**
+   * Which sandbox the target Runner runs, for the tool layer's path spelling
+   * (#2071). The capability probe is a round trip, so the answer is cached per
+   * Runner — it only changes when the machine is replaced. A failure is not
+   * cached: an unreachable Runner answers later, when it is reachable.
+   */
+  const sandboxKinds = new Map<string, SandboxKind>();
+  const sandboxKindFor = async (runnerId?: string): Promise<SandboxKind | undefined> => {
+    const key = runnerId?.trim() || "local";
+    const known = sandboxKinds.get(key);
+    if (known) return known;
+    try {
+      const capability = await resolveExecutionTarget(key).runnerClient.executionCapability(false);
+      sandboxKinds.set(key, capability.sandbox);
+      return capability.sandbox;
+    } catch {
+      return undefined;
+    }
+  };
   const blockedOperations = new Map<string, { runner: RunnerCheckResult; toolCallId?: string; summary: string;
     requiresShell?: boolean }>();
   const waitingOperations = new Set<string>();
@@ -733,6 +753,7 @@ export function createWorkspaceExecutionBindings(
       return networkConsent.observe(await options.provenanceRecorder.executeShell(prepared), prepared.runnerId, args[2],
         { code: prepared.code, cwd: prepared.cwd ?? "" }, shellApprovalSource);
     },
+    sandboxKindFor,
     shellExecutions: {
       start: async (code, environment, signal, toolCallId, runnerId) => {
         const { prepared, shellApprovalSource } = await prepareShell(code, "ephemeral", signal, toolCallId, runnerId, environment);

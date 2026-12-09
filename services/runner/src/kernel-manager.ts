@@ -476,9 +476,7 @@ export class KernelManager {
       startedAt,
       stderr: response.stderr,
       stdout: response.stdout,
-      workingDirectory: response.cwd
-        ? (kernel.launch.toLogicalPath?.(response.cwd) ?? response.cwd)
-        : kernel.launch.chdir,
+      workingDirectory: response.cwd ?? kernel.launch.chdir,
     };
   }
 

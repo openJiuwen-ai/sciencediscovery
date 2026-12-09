@@ -19,7 +19,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 
 import type { AgentTool } from "@sciencediscovery/tools";
 import { invalidToolArguments, missingRequiredArguments } from "@sciencediscovery/tools";
-import type { WorkspaceTransfer, WorkspaceTransferInput } from "@sciencediscovery/schema";
+import type { SandboxKind, WorkspaceTransfer, WorkspaceTransferInput } from "@sciencediscovery/schema";
 import {
   SANDBOX_SKILL_EXTENSIONS_ROOT,
   SANDBOX_SKILL_PACKAGES_ROOT,
@@ -459,6 +459,14 @@ export interface WorkspaceToolOptions {
     cancel(id: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
   };
   createSkill?: (input: CreateSkillPackageRequest, signal?: AbortSignal) => Promise<SkillReviewDraftSummary>;
+  /**
+   * The sandbox the target Runner runs, asked once per dispatch when the caller
+   * can answer cheaply. It decides how a path is spelled for that backend:
+   * `/workspace` where the sandbox mounts the workspace there, the host path
+   * where it mounts nothing (#2071). An absent answer keeps the mounted-path
+   * assumption, which is what every backend but Seatbelt satisfies.
+   */
+  sandboxKindFor?: (runnerId?: string) => Promise<SandboxKind | undefined>;
   /** Run-scoped capabilities supplied by the API composition layer. */
   extraTools?: AgentTool[];
   materializeArtifact?: (input: { artifactId: string; version: number; path: string }, signal?: AbortSignal) => Promise<{ artifact_id: string; version: number; version_id: string; path: string; sha256: string; size: number }>;
@@ -734,8 +742,13 @@ export function workspaceRelativeCwd(workspaceRoot: string, cwd: string | undefi
 /**
  * A command written with the Agent Workspace's host path, as the sandbox sees it: mounted at `/workspace`.
  * JiuwenSwarm tells the model its project directory by that host path, which the sandbox does not have.
+ *
+ * Seatbelt mounts nothing, so `/workspace` does not exist there: rewriting a host path into it would
+ * produce a spelling no command can resolve, while the host path itself works. That backend therefore
+ * keeps the command as written (#2071).
  */
-export function sandboxWorkspacePaths(workspaceRoot: string, command: string): string {
+export function sandboxWorkspacePaths(workspaceRoot: string, command: string, sandbox?: SandboxKind): string {
+  if (sandbox === "seatbelt") return command;
   const root = resolve(workspaceRoot);
   if (root === "/" || !command.includes(root)) return command;
   const escaped = root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -753,6 +766,7 @@ async function resolveSandboxScriptPath(
   readOnlyWorkspaceRoot: string | undefined,
   skillPackagesRoot: string | undefined,
   requestedPath: string,
+  sandbox?: SandboxKind,
 ): Promise<{ environmentVariable?: string; path: string }> {
   const mounted = normalizeMountedReadPath(requestedPath);
   const mountedRoot = mounted.root === "skills"
@@ -787,6 +801,10 @@ async function resolveSandboxScriptPath(
   if (mounted.root === "extensions") {
     return { environmentVariable: SKILL_EXTENSIONS_ENVIRONMENT_VARIABLE, path: relativeScriptPath };
   }
+
+  // Seatbelt mounts no `/workspace`, so a script there is addressed by the path
+  // the file really has on the host (#2071).
+  if (sandbox === "seatbelt") return { path: canonicalScript };
 
   let sandboxRoot = "/workspace";
   if (readOnlyWorkspaceRoot) {
@@ -1790,14 +1808,19 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
             + "Example: command=\"python -c 'print(1)'\" or scriptPath=\"analysis.py\".",
           );
         }
+        const sandboxKind = options.sandboxKindFor === undefined
+          ? undefined
+          : await options.sandboxKindFor(params.runner_id).catch(() => undefined);
         let code = sandboxWorkspacePaths(workspaceRoot,
-          [params.command?.trim() ?? "", ...(params.command ? params.arguments ?? [] : []).map(shellQuote)].join(" ").trim());
+          [params.command?.trim() ?? "", ...(params.command ? params.arguments ?? [] : []).map(shellQuote)].join(" ").trim(),
+          sandboxKind);
         if (params.scriptPath) {
           const script = await resolveSandboxScriptPath(
             workspaceRoot,
             options.readOnlyWorkspaceRoot,
             skillPackagesRoot,
             params.scriptPath,
+            sandboxKind,
           );
           const scriptWord = script.environmentVariable
             ? `"\${${script.environmentVariable}}"/${shellQuote(script.path)}`

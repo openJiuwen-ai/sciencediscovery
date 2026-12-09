@@ -60,6 +60,7 @@ bind Agent×Runner Workspace read-write at /workspace
 
 Legacy synchronous requests abort on disconnect. Managed Shell Executions survive a client waiting deadline or disconnect; cancellation is explicit through the Execution management endpoint.
 
+
 ### 3.1 Sandbox network access
 
 Sandbox network access is a system setting. API snapshots it into every Permission Epoch (`networkPolicy` plus `networkAccess`, including a content-derived `revision`) and Runner shapes the sandbox from that snapshot. It is unrelated to the Network proxies settings, which govern the API/Gateway/MCP's own outbound calls and never affect sandbox code.
@@ -190,6 +191,8 @@ Separately from the above, Runner still exposes an opt-in Host NPU Broker for al
 The exception is “allowlisted host model job,” not “host shell for the Agent.” NPU deployment variables live in [Configuration reference](../reference/configuration.md#environment-variables-local-mode), and the model-visible tool contract lives in [Built-in tools](../reference/builtin-tools.md#other-conditional-tools).
 
 ## 4. Execution model and quotas
+
+Seatbelt mounts nothing, so a macOS execution reports the workspace's host path: `pwd`, `workingDirectory` and the Session env profile carry the host path, and `run_shell` passes a host path through instead of rewriting it to `/workspace` (#2071). Use the host path or a path relative to the cwd there; `/workspace` is a Linux bubblewrap convention.
 
 - Writes to the same physical Workspace serialize across processes. Different Workspaces can execute concurrently. The lease remains held until the workload exits and CAS snapshot/ref publication completes; status and logs do not take the write lease.
 - Runner workspace defaults to 10 GiB and is checked before and every 100 ms during execution; `0` is unlimited.

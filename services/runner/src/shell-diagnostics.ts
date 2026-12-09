@@ -110,7 +110,7 @@ function sandboxWriteDenied(
   return {
     code: "SANDBOX_WRITE_DENIED",
     path,
-    instruction: `The sandbox allows writes only inside the workspace and its private temp directory, and "${path}" is outside both. Write the result under the workspace (the agent sees it as /workspace) instead of a system location, and do not retry the same command unchanged.`,
+    instruction: `The sandbox allows writes only inside the workspace and its private temp directory, and "${path}" is outside both. Write the result under the workspace (${sandbox === "seatbelt" ? "the directory the shell already starts in" : "the agent sees it as /workspace"}) instead of a system location, and do not retry the same command unchanged.`,
   };
 }
 
