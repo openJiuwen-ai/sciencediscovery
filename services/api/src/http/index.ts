@@ -147,6 +147,7 @@ import {
 } from "@sciencediscovery/schema";
 import { createMainAgentProfile, createSubagentProfile, resolveSubagentConfig } from "@sciencediscovery/orchestration";
 import { findWindowsReservedDeviceSegment, normalizeWorkspaceRelativePath, resolveWorkspaceFile } from "@sciencediscovery/workspace";
+import { stopEvolveRunsForSessions } from "../evolution/deletion.js";
 import { handleEvolveCompletion } from "../evolution/llm-proxy.js";
 import { handleEvolveRunner } from "../evolution/runner-proxy.js";
 import {
@@ -3841,6 +3842,19 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           }
         }
         const body = await readJson<DeleteResourceRequest>(request);
+        // Refuse a mismatch before the sweep: stopping a search is irreversible,
+        // and a delete that the store will reject must not end one.
+        if ((body.confirmationId ?? "") !== projectMatch[1]!) {
+          return sendError(response, 400, "Project deletion confirmation does not match the target");
+        }
+        // The 409 guard above only sees conversation runs. A live evolution
+        // search under these Sessions would outlive the records it was started
+        // for and keep spending, so stop it before anything is removed. The
+        // memory-graph mirror is fire-and-forget, so records still arriving
+        // from a stopping sidecar can briefly re-create nodes after cleanup;
+        // that residue is known, and the spend is what this sweep ends.
+        await stopEvolveRunsForSessions(evolutionStore, evolveOrchestrator, impact.sessionIds,
+          "the Project was deleted; this search was stopped");
         const health = await runnerClient.health().catch(() => undefined);
         if (health?.scientificEnvs?.available) {
           for (const sessionId of impact.sessionIds) {
@@ -4192,6 +4206,18 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           return sendError(response, 409, "Cannot delete a Session during an active run");
         }
         const body = await readJson<DeleteResourceRequest>(request);
+        // Refuse a mismatch before the sweep: stopping a search is
+        // irreversible, and a delete the store will reject must not end one.
+        if ((body.confirmationId ?? "") !== sessionMatch[1]!) {
+          return sendError(response, 400, "Session deletion confirmation does not match the target");
+        }
+        // The 409 guard only sees conversation runs. A live evolution search
+        // owned by this Session is stopped before the record it belongs to
+        // disappears, or the sidecar keeps spending where nobody can see it.
+        // The graph mirror is fire-and-forget, so a late record can briefly
+        // re-create nodes after cleanup; that residue is known.
+        await stopEvolveRunsForSessions(evolutionStore, evolveOrchestrator, [sessionMatch[1]!],
+          "the Session was deleted; this search was stopped");
         const ideaTreeState = (await store.listSessionRuns(sessionMatch[1]!))
           .some((run) => run.settingsSnapshot.ideaTreeEnabled)
           ? ideaTreeRepository(sessionMatch[1]!)

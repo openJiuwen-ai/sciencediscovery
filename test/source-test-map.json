@@ -373,6 +373,23 @@
         }]
     },
     {
+      "source": "services/api/src/evolution/deletion.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/evolution/deletion.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "test/api/evolve-lifecycle.st.test.ts",
+          "layer": "st",
+          "complexity": "C4"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/trajectory.ts",
       "risk": "P1",
       "owner": "api",
