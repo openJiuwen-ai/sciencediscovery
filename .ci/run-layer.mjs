@@ -53,7 +53,6 @@ function emit(chunk, target) {
 async function run(command, args) {
   const commandStarted = new Date();
   const display = [command, ...args].join(" ");
-  let capturedStdout = "";
   emit(`\n$ ${display}\n`, process.stdout);
   const child = spawn(command, args, {
     cwd: repositoryRoot,
@@ -63,10 +62,7 @@ async function run(command, args) {
     env: { ...process.env, CI: "1", CI_RESULTS_DIR: resultsRoot, SCIENCE_AGENT_DATA_DIR: runtimeRoot },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  child.stdout.on("data", (chunk) => {
-    if (capturedStdout.length < 1_000_000) capturedStdout += chunk.toString();
-    emit(chunk, process.stdout);
-  });
+  child.stdout.on("data", (chunk) => emit(chunk, process.stdout));
   child.stderr.on("data", (chunk) => emit(chunk, process.stderr));
   const exitCode = await new Promise((resolveExit, reject) => {
     child.once("error", reject);
@@ -77,22 +73,7 @@ async function run(command, args) {
     durationMs: Date.now() - commandStarted.getTime(),
     exitCode,
   });
-  return { exitCode, stdout: capturedStdout };
-}
-
-function validNpuSmoke(stdout) {
-  const lines = stdout.trim().split("\n").reverse();
-  for (const line of lines) {
-    try {
-      const value = JSON.parse(line);
-      return value.ok === true
-        && value.device_target === "Ascend"
-        && JSON.stringify(value.result) === "[4,4,4]";
-    } catch {
-      // MindSpore may emit informational lines before the smoke JSON.
-    }
-  }
-  return false;
+  return exitCode;
 }
 
 let exitCode = 0;
@@ -116,14 +97,11 @@ try {
   await mkdir(configuredRuntimeRoot, { recursive: true });
   runtimeRoot = await mkdtemp(join(configuredRuntimeRoot, `${layer}-`));
   await stat(join(repositoryRoot, "package.json"));
+  // A step's exit code is the whole verdict: the workload it runs asserts its
+  // own result, so the layer cannot turn a CPU or misconfigured MindSpore run
+  // green by reading a JSON line out of stdout.
   for (const [command, args] of layers[layer]) {
-    const result = await run(command, stepArguments([command, args], forwarded));
-    exitCode = result.exitCode;
-    if (layer === "st-npu" && exitCode === 0 && !validNpuSmoke(result.stdout)) {
-      exitCode = 1;
-      outcomes.at(-1).exitCode = 1;
-      emit("NPU smoke assertion failed: expected Ascend result [4,4,4].\n", process.stderr);
-    }
+    exitCode = await run(command, stepArguments([command, args], forwarded));
     if (exitCode !== 0) break;
   }
 } catch (error) {

@@ -82,6 +82,7 @@ export const tagDimensions = {
  * second list of cases for CI to run instead.
  */
 const sharedSlice = (slice) => ["node", "test/support/tagged/shared.mjs", "run", "--slice", slice];
+const sharedProfileSlice = (profile, slice) => ["node", "test/support/tagged/shared.mjs", "run", "--profile", profile, "--slice", slice];
 
 const step = (command) => [command[0], command.slice(1)];
 
@@ -90,7 +91,7 @@ const step = (command) => [command[0], command.slice(1)];
  * for (`pnpm ci:ut -- --profile daily --coverage`). They belong to the shared
  * runner, which may sit behind a wrapper that only provides its environment;
  * its own arguments always end the step, so that is where these go. A step
- * that does not run the shared runner — the opt-in layers' install and build —
+ * that does not run the shared runner — `st-real`'s install and build —
  * gets none, since a planner flag would break it.
  */
 export function stepArguments([command, args], forwarded) {
@@ -108,7 +109,9 @@ const buildStep = ["pnpm", ["build"]];
  * prepares exactly what its own slice needs (the workspace build, the four
  * service virtualenvs, the pinned Chromium) before it freezes a plan, so a
  * second preparation here would only be a chance for the two to disagree. The
- * opt-in live layers below still drive their own scripts and keep theirs.
+ * one remaining opt-in live layer, `st-real`, drives its own script and keeps
+ * its install and build; `st-npu` needs neither, because it runs a slice of the
+ * same shared plan and the runner prepares it.
  *
  * `e2e` is deliberately not here. `pnpm ci:e2e` calls the slice directly,
  * because `.ci/run-e2e.sh` already owns `<results>/e2e/run.log` and a layer
@@ -120,9 +123,11 @@ const buildStep = ["pnpm", ["build"]];
  */
 export const layers = {
   st: [step(sharedSlice("st"))],
-  "st-npu": [
-    [process.env.SCIENCE_AGENT_NPU_PYTHON?.trim() || "python3", ["services/runner/workloads/npu-smoke-test.py"]],
-  ],
+  // The opt-in hardware layer: the same frozen plan, restricted to the `npu`
+  // policy (`npu:required` ST cases). CI_ALLOW_NPU and SCIENCE_AGENT_NPU_PYTHON
+  // stay in .ci/run-layer.mjs, and the policy is in no hermetic profile, so this
+  // layer never joins the PR or merge-queue gate.
+  "st-npu": [step([...sharedProfileSlice("npu", "st"), "--label", "st-npu"])],
   "st-real": [installStep, buildStep, ["bash", ["test/api/run_real_smoke.sh"]]],
   ut: [step(sharedSlice("ut"))],
 };
