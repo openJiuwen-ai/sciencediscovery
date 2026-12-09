@@ -9,10 +9,10 @@ import {
   PARALLEL_MOCKED_SHARDS,
   SELF_HOSTED_MOCKED_LOCAL_CONCURRENCY,
 } from '../test/support/tagged/execution.mjs';
-import { SELF_HOSTED_RUNNER } from './tier-policy.mjs';
+import { SELF_HOSTED_PR_RUNNER, SELF_HOSTED_RUNNER } from './tier-policy.mjs';
 
-// Every mocked shard runs on the self-hosted pool once merge-queue routing is on
-// or for a trusted pull request. The
+// Every mocked shard runs on the self-hosted pool once merge-queue routing is on,
+// and on the separate PR pool for a trusted pull request. The
 // short `governed` and `literature` shards were the ones still waiting for hosted
 // capacity at the end of L2. A new shard stays hosted until it is listed here.
 export const SELF_HOSTED_MOCKED_SHARDS = Object.freeze(new Set([
@@ -32,12 +32,13 @@ export const SELF_HOSTED_MOCKED_SHARDS = Object.freeze(new Set([
 export const SELF_HOSTED_FOUR_STACK_SHARDS = Object.freeze(new Set(['standard-journeys']));
 
 export function buildMockedMatrix(plan, { selfHostedMergeQueue = false, selfHostedPr = false } = {}) {
-  const useSelfHosted = selfHostedMergeQueue === true || selfHostedPr === true;
+  const pool = selfHostedMergeQueue === true ? SELF_HOSTED_RUNNER
+    : selfHostedPr === true ? SELF_HOSTED_PR_RUNNER : null;
   const include = mockedShards(plan).map(({ name }) => {
-    const selfHosted = useSelfHosted && SELF_HOSTED_MOCKED_SHARDS.has(name);
+    const selfHosted = pool !== null && SELF_HOSTED_MOCKED_SHARDS.has(name);
     return {
       shard: name,
-      runner: selfHosted ? [...SELF_HOSTED_RUNNER] : 'ubuntu-latest',
+      runner: selfHosted ? [...pool] : 'ubuntu-latest',
       self_hosted: selfHosted,
       local_concurrency: PARALLEL_MOCKED_SHARDS.has(name)
         ? (selfHosted && SELF_HOSTED_FOUR_STACK_SHARDS.has(name)

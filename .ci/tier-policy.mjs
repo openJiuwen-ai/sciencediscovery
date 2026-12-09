@@ -34,6 +34,9 @@ const testJobs = ['ut', 'st', 'e2e-plan', 'e2e', 'desktop-mocked', 'real-merge',
 const distributionJobs = ['binary', 'docker', 'windows-desktop', 'macos-desktop'];
 export const SELF_HOSTED_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery']);
 export const SELF_HOSTED_LIGHT_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery-light']);
+// Trusted pull requests use a disjoint pool so PR runs never share
+// `/runner-state` or `/ci-cache` with the merge-queue pools.
+export const SELF_HOSTED_PR_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery-pr']);
 export const TRUSTED_PR_ASSOCIATIONS = Object.freeze(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
 /**
@@ -81,9 +84,10 @@ export function route(
   // blanks out `vars.*` on pull_request events from forks.
   const self_hosted_pr = event === 'pull_request' && trustedPr === true;
   const self_hosted = self_hosted_merge_queue || self_hosted_pr;
-  const ut_runner = JSON.stringify(self_hosted ? SELF_HOSTED_RUNNER : 'ubuntu-latest');
-  const light_runner = JSON.stringify(
-    self_hosted_merge_queue ? SELF_HOSTED_LIGHT_RUNNER : self_hosted_pr ? SELF_HOSTED_RUNNER : 'ubuntu-latest');
+  const pool = mergeQueueRunner => JSON.stringify(
+    self_hosted_merge_queue ? mergeQueueRunner : self_hosted_pr ? SELF_HOSTED_PR_RUNNER : 'ubuntu-latest');
+  const ut_runner = pool(SELF_HOSTED_RUNNER);
+  const light_runner = pool(SELF_HOSTED_LIGHT_RUNNER);
   const packaging = profile === 'package';
   const selected = packaging ? packageJobs.get(packagePlatform) : [];
   if (!selected) throw new Error(`Unknown package platform: ${packagePlatform}`);
