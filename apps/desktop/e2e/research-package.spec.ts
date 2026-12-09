@@ -1,6 +1,6 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { CREATED_AT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, isPairedPreview, makeSession, previewPair, revealAndClick } from "./fixtures.js";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -456,18 +456,52 @@ test("reply menu branches at the selected reply without its later conversation",
   await info.attach("journey-report", { body: "Selected reply and preceding context restored; later turns absent; original unchanged.", contentType: "text/plain" });
 });
 
-// What the package declared and did not carry. Two shapes the card renders — a
-// sentence the exporter wrote and a reference row — plus one row the importer
-// classifies as an immutable loss: `services/api/src/research-snapshots.ts` keeps
-// only `^(cas|version):.*:(unavailable source object|missing object)$` when it
-// decides the copy is degraded, so these two use the exporter's own spellings and
-// the sentence stays out of the copy's own list.
+// What the package declared and did not carry: one sentence the exporter wrote,
+// plus the two reference rows the exporter itself pushes for immutable payload it
+// could not read — `services/api/src/research-snapshots.ts` writes
+// `cas:<hash>:unavailable source object` and `version:<key>:unavailable source
+// object`. The importer keeps exactly those two spellings when it decides the copy
+// is degraded (`isImmutableEvidenceLoss` matches them verbatim); the other
+// spelling it can synthesise, `version:<pool>:<digest>:missing object`, only
+// appears when a package stays silent about a version, which this one does not.
 const SENTENCE_OMISSION = "未导出的审查反馈";
-const IMMUTABLE_OMISSIONS = [
-  "version:agent-state:sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0:unavailable source object",
-  "cas:sha256:1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809:missing object",
-];
+const CAS_OMISSION = "cas:sha256:1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809:unavailable source object";
+const VERSION_OMISSION = "version:agent-state:sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0:unavailable source object";
+const IMMUTABLE_OMISSIONS = [CAS_OMISSION, VERSION_OMISSION];
 const OMISSIONS = [SENTENCE_OMISSION, ...IMMUTABLE_OMISSIONS];
+// The parts that tell the two rows apart, so a swapped or duplicated row fails
+// instead of passing on the count alone.
+const CAS_ROW = "1a2b3c4d5e6f7081";
+const VERSION_ROW = "agent-state";
+const LOSS_REASON = "unavailable source object";
+
+/** The degraded strip of the copy on screen: exactly the two declared losses, each
+ *  with the text that tells it apart — a swapped or doubled row has to fail here,
+ *  not merely change the count. */
+/** The card's list: the sentence plus the two reference rows, each named as the
+ *  exporter writes it. */
+async function expectDeclaredManifest(scope: Locator): Promise<void> {
+  const rows: Locator = scope.locator(".research-import-omissions-list li");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(0)).toHaveText(SENTENCE_OMISSION);
+  await expect(rows.nth(1)).toContainText(CAS_ROW);
+  await expect(rows.nth(1)).toContainText(LOSS_REASON);
+  await expect(rows.nth(2)).toContainText(VERSION_ROW);
+  await expect(rows.nth(2)).toContainText(LOSS_REASON);
+}
+
+async function expectDeclaredLosses(page: Page): Promise<void> {
+  const strip = page.locator(".research-package-degraded");
+  await expect(strip).toContainText("缺少 2 项不可恢复的证据");
+  const rows: Locator = page.locator(".research-package-degraded-list li");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText(CAS_ROW);
+  await expect(rows.nth(0)).toContainText(LOSS_REASON);
+  await expect(rows.nth(1)).toContainText(VERSION_ROW);
+  await expect(rows.nth(1)).toContainText(LOSS_REASON);
+  // The sentence is manifest text, not an immutable payload: it must not leak in.
+  await expect(strip).not.toContainText(SENTENCE_OMISSION);
+}
 
 // #2090 P11: one package through the whole journey — exported from a
 // conversation, downloaded, imported into a project, reopened after a reload and
@@ -546,8 +580,7 @@ test("a conversation exported, downloaded, imported and continued survives a rel
     // The package declared payload it did not carry: the card names how many rows
     // there are and shows each one before anything is imported.
     await expect(dialog.locator(".research-import-omissions summary")).toContainText("未包含 3 项");
-    await expect(dialog.locator(".research-import-omissions-list li")).toHaveCount(3);
-    await expect(dialog.locator(".research-import-omissions-list")).toContainText("未导出的审查反馈");
+    await expectDeclaredManifest(dialog);
     await dialog.getByRole("button", { name: "导入", exact: true }).click();
     // The imported copy opens read-only, with the conversation it carried and the
     // declared losses still named. Only the two rows the importer classifies as
@@ -555,8 +588,7 @@ test("a conversation exported, downloaded, imported and continued survives a rel
     // three: the sentence is manifest text, not an immutable payload.
     await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
     await expect(page.locator(".research-package-notice").first()).toContainText("只读");
-    await expect(page.locator(".research-package-degraded")).toContainText("缺少 2 项不可恢复的证据");
-    await expect(page.locator(".research-package-degraded-list li")).toHaveCount(2);
+    await expectDeclaredLosses(page);
     await expect(page.locator(".conversation")).toContainText("下文结论");
   });
 
@@ -571,11 +603,11 @@ test("a conversation exported, downloaded, imported and continued survives a rel
     await dialog.locator(".research-package-upload").click();
     await (await chooser).setFiles({ name: "conversation.sdresearch", mimeType: "application/octet-stream", buffer: Buffer.from("package bytes") });
     await expect(dialog.locator(".research-file-card")).toContainText("conversation.sdresearch");
-    await expect(dialog.locator(".research-import-omissions-list li")).toHaveCount(3);
+    await expectDeclaredManifest(dialog);
     await dialog.getByRole("button", { name: "导入", exact: true }).click();
     await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
     await expect(page.locator(".research-package-notice").first()).toContainText("只读");
-    await expect(page.locator(".research-package-degraded")).toContainText("缺少 2 项不可恢复的证据");
+    await expectDeclaredLosses(page);
     await expect(page.locator(".side-session-name", { hasText: "恢复的研究" })).toHaveCount(2);
   });
 
@@ -587,7 +619,7 @@ test("a conversation exported, downloaded, imported and continued survives a rel
     await page.locator(".side-session-name", { hasText: "恢复的研究" }).first().click();
     await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
     await expect(page.locator(".research-package-notice").first()).toContainText("只读");
-    await expect(page.locator(".research-package-degraded")).toContainText("缺少 2 项不可恢复的证据");
+    await expectDeclaredLosses(page);
     await expect(page.locator(".conversation")).toContainText("下文结论");
   });
 
