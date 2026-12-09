@@ -7,13 +7,15 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> application/
 
 // The accounting verdict lives in the verdict library so both the gate and this
 // test drive the SAME function; a copy here could drift from the one CI runs.
-const { accountingVerdict } = await import(join(here, "scripts", "lib", "perf-verdict.mjs"));
+// pathToFileURL: import() takes a URL, and a bare `D:\...` path is not one on
+// Windows, so the file would fail before its first case ran.
+const { accountingVerdict } = await import(pathToFileURL(join(here, "scripts", "lib", "perf-verdict.mjs")).href);
 
 // A minimal warm session: provisioning=false marker + one complete pair
 // (module-load -> stack-spawned) is enough to produce judged rows.
