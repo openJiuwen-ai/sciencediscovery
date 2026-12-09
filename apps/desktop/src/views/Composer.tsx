@@ -380,13 +380,19 @@ function NoneGlyph() {
  * horizontal overflow: opening 专家 scrolled the shell sideways and dragged the
  * whole composer with it, so the flyout was measured against a position the
  * page no longer had. Nothing outside the list may move.
+ *
+ * The menu lists mark their current row with `aria-current`; the `/` palette
+ * marks one with `aria-selected`, a listbox option's own state, so its row is
+ * handed in instead of found by that attribute.
  */
-function scrollRowIntoList(list: HTMLDivElement | null) {
+function scrollRowIntoList(list: HTMLDivElement | null, row?: HTMLElement | null) {
   if (list === null) return;
-  const row = list.querySelector<HTMLElement>('[aria-current="true"]');
-  if (row === null) return;
+  const current = row === undefined
+    ? list.querySelector<HTMLElement>('[aria-current="true"]')
+    : row;
+  if (current === null) return;
   const listRect = list.getBoundingClientRect();
-  const rowRect = row.getBoundingClientRect();
+  const rowRect = current.getBoundingClientRect();
   if (rowRect.top < listRect.top) list.scrollTop += rowRect.top - listRect.top;
   else if (rowRect.bottom > listRect.bottom) list.scrollTop += rowRect.bottom - listRect.bottom;
 }
@@ -1231,6 +1237,16 @@ export function Composer({
   useEffect(() => setDismissed(false), [query]);
   const open = choices.length > 0 && !dismissed;
   const active = Math.min(highlight, Math.max(choices.length - 1, 0));
+  // The list scrolls under the highlight rather than growing past its fold: a
+  // catalog is not bounded by the palette's height, so the row the arrows land
+  // on has to be brought into view. Only the list moves (see
+  // `scrollRowIntoList`) — the composer stays where the reader put it.
+  const palette = useRef<HTMLDivElement>(null);
+  const paletteRows = useRef<Array<HTMLButtonElement | null>>([]);
+  useEffect(() => {
+    if (!open) return;
+    scrollRowIntoList(palette.current, paletteRows.current[active] ?? null);
+  }, [active, open, query]);
 
   const pickSkill = (skill: SkillDescriptor) => {
     // A skill with a setup surface of its own takes the pick: its command
@@ -1458,12 +1474,13 @@ export function Composer({
       data-guide="composer"
     >
       {open ? (
-        <div aria-label={TEXT.composer.skillsPalette} className="composer-skills" role="listbox">
+        <div aria-label={TEXT.composer.skillsPalette} className="composer-skills" ref={palette} role="listbox">
           {choices.map((skill, index) => (
             <button
               aria-selected={index === active}
               className={`expert-row${index === active ? " is-selected" : ""}`}
               key={skill.id}
+              ref={(node) => { paletteRows.current[index] = node; }}
               onMouseDown={(event) => {
                 // The press would otherwise move the caret out of the draft
                 // before the click lands, and choosing a skill is a write to
