@@ -109,7 +109,7 @@ export function issueLabels(submission: FeedbackSubmission): string[] {
 }
 
 function field(value: string | undefined, fallback = "-"): string {
-  const cleaned = stripFeedbackMarkers(value?.trim() ?? "").replace(/\s+/g, " ").trim();
+  const cleaned = stripFeedbackMarkers(value?.trim() ?? "").replace(/\s+/g, " ").replace(/\|/g, "\\|").trim();
   return cleaned ? cleaned : fallback;
 }
 

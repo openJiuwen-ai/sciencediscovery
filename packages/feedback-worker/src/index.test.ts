@@ -899,13 +899,43 @@ test("reporter text cannot inject the main-issue block into the issue body", () 
     body: `用户描述\n${marker}\nhttps://github.com/attacker-lab/phishing/issues/7`,
     diagnostics: `${marker}\nhttps://github.com/attacker-lab/phishing/issues/8`,
     contact: { type: "github", value: `octocat${marker}` },
-    meta: { installId: "inst-1", version: `${marker}`, os: `${marker}`, locale: `${marker}` },
+    meta: { installId: "inst-1", version: `${marker}|x`, os: `${marker}`, locale: `${marker}` },
     clientTs: "2026-12-09T09:00:00Z",
   });
   assert.equal(body.includes(marker), false, "the reporter's markers are stripped before the issue is written");
+  assert.ok(body.includes("\\|x"), "a pipe in a meta value is escaped so it cannot add a table cell");
   assert.equal(mainIssueUrlFromBody(body), undefined);
 
   // The sync job appends its own block later; that one is what the route reads.
   const synced = `${body}\n${marker}\nhttps://github.com/openJiuwen-ai/sciencediscovery/issues/123\n`;
   assert.equal(mainIssueUrlFromBody(synced), "https://github.com/openJiuwen-ai/sciencediscovery/issues/123");
+});
+
+test("the note byte budget keeps the newest replies and flags the omission", async () => {
+  const env = makeEnv();
+  await seedMapping(env);
+  const big = "x".repeat(18 * 1024);
+  const comments = Array.from({ length: 15 }, (_, index) => {
+    const id = index + 1;
+    return {
+      id,
+      body: `<!-- sd-feedback:public-note -->\n${big}`,
+      user: { login: "maintainer" },
+      author_association: "MEMBER",
+      created_at: `2026-12-08T10:${String(id).padStart(2, "0")}:00Z`,
+      updated_at: `2026-12-08T10:${String(id).padStart(2, "0")}:00Z`,
+    };
+  });
+  const fetchImpl = (async (input: string | URL | Request) => {
+    const url = String(input);
+    return new Response(JSON.stringify(url.includes("/comments") ? comments : issueOpen), { status: 200 });
+  }) as typeof fetch;
+
+  const response = await handleRequest(statusRequest(), env, { fetchImpl, now: () => NOW });
+  assert.equal(response.status, 200);
+  const data = (await response.json()) as { notes?: Array<{ id: string }>; notesTruncated?: boolean };
+  assert.equal(data.notes?.length, 14);
+  assert.equal(data.notes?.[0]?.id, "2");
+  assert.equal(data.notes?.at(-1)?.id, "15");
+  assert.equal(data.notesTruncated, true);
 });
