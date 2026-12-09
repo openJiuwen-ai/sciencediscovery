@@ -62,6 +62,17 @@
 #      （精确值由预检按实测数据算出）就会在跑完 40 分钟后以 FileNotFoundError 失败。
 #      预检会提前拦截并提示；解法是把仓库放到短目录（如 D:\sdpkg）。
 #      git 的 core.longpaths 对此无效（它只管 git 检出，不管 Python 写文件）。
+#   9. 产物比源码旧 ≠ 产物缺失，这一条害死过两次发布。code 阶段的 stamp 只认 HEAD，
+#      所以「HEAD 没变但 dist 是上一轮/另一个 checkout 留下的」会静默复用：
+#      2026-12-08 出的包里设置页没有「检查更新」按钮（apps/desktop/dist 停在
+#      12-05），2026-12-09 的包里自定义模型测试连接返回 "Not found"
+#      （services/api/dist 同样停在 12-05，缺 /api/providers/test-connection）。
+#      两次 build 都退出 0、安装包照出，只是内容是旧的。
+#      scripts/check-artifact-freshness.mjs 专管这件事：code 的短路面命中时先查，
+#      陈旧就作废 stamp 重建；dist 阶段再查一次并告警。注意 tsc 是增量的，
+#      重建后 mtime 可能还是旧的（输入未变它不重写文件），所以用 --signature
+#      （只记「哪些包因何陈旧」、不含时间戳）判断是否真的需要再重建，否则会
+#      每轮都全量重建一次却什么也改变不了。
 #
 # 版本号备忘：产物名 = artifactName 模板（electron-builder.yml），其中 ${version} 直接
 # 展开 application/package.json 的 version（含 rc 连字符形式，如 0.5.0-rc1）。
@@ -228,6 +239,50 @@ do_check() {
 }
 
 # --------------------------------------------------------------------------
+# gate_artifact_freshness —— 产物比源码旧就返回 1，并打印两侧的时间戳
+#
+# 与 `ensure-workspace-dist.mjs` 分工：那个只处理 dist **缺失**，这个处理
+# dist **过期**。后者安静得多 —— build 退出 0、安装包照出，只是装的是上一个
+# 版本的行为。2026-12-08/09 一个发布周期内踩了三次，两次进了用户手里：
+#
+#   - apps/desktop/dist 停在 12-05，而 W42（12-07）的「检查更新」按钮根本没进包。
+#     设置页那一行退回「当前环境不支持」的兜底提示，看起来像 shell 的 bug；
+#   - services/api/dist 同样是 12-05，/api/providers/test-connection（0e39bf4db）
+#     不存在，自定义模型「测试连接」只拿到兜底 404，界面上是 "Not found"。
+#
+# 两次都是 code 阶段的 stamp 短路跳过了 pnpm build，复用了上一轮的
+# build/resources/。判定规则、为什么用 mtime 而不是 hash、为什么只统计编译器
+# 产物，全部写在 scripts/check-artifact-freshness.mjs 的文件头里。
+#
+# `--signature` 是这套判断能收敛的关键。tsc 是增量的：产物已经比源码新时它
+# 不重写文件，mtime 原地不动。所以「有陈旧产物」这个布尔值在 rebuild 之后
+# 可能依然是真，那样每轮都会重建一次。签名只记「哪些包因为什么原因陈旧」，
+# 不含时间戳，rebuild 前后相同即说明这一轮什么也改变不了 —— 该跳过。
+artifact_signature() {
+  local checker="$REPO/scripts/check-artifact-freshness.mjs"
+  [[ -f "$checker" ]] || { echo "no-checker"; return 0; }
+  node "$checker" --root "$REPO" --signature 2>/dev/null || true
+}
+
+# 返回 0 = 干净，1 = 有陈旧产物（报告已打到 stderr）。
+gate_artifact_freshness() {
+  local checker="$REPO/scripts/check-artifact-freshness.mjs"
+  if [[ ! -f "$checker" ]]; then
+    # SD_REPO 指向任意 checkout 是支持的用法，老 checkout 里没有这个检查
+    # 不应该让出包失败。
+    warn "产物新鲜度: 跳过（$checker 不存在，该 checkout 还没有这个检查）"
+    return 0
+  fi
+  local out
+  if out="$(node "$checker" --root "$REPO" 2>&1)"; then
+    log "产物新鲜度: OK（各 dist 均不早于 src）"
+    return 0
+  fi
+  printf '%s\n' "$out" >&2
+  return 1
+}
+
+# --------------------------------------------------------------------------
 # code —— 同步代码并全量构建
 do_code() {
   local fp; fp="$(head_fp)"
@@ -237,7 +292,26 @@ do_code() {
            packages/executor/dist/runner-bundle.js; do
     [[ -e "$REPO/$f" ]] || { warn "构建产物缺失: $f（code stamp 作废，重建）"; rm -f "$STAMPS/code"; break; }
   done
-  if stage_done code "$fp"; then log "== code: 跳过（HEAD $fp 已构建） =="; return 0; fi
+  if stage_done code "$fp"; then
+    # stamp 只认 HEAD，不认产物内容。HEAD 相同、dist 却被上一轮或另一个
+    # checkout 留下来（或手工 cp 过）时，短路面会跳过 build 直接出包 —— 这正是
+    # 上面那两次「产物陈旧进用户手里」的入口。
+    if gate_artifact_freshness; then
+      log "== code: 跳过（HEAD $fp 已构建） =="; return 0
+    fi
+    local sig_now sig_built
+    sig_now="$(artifact_signature)"
+    sig_built="$(cat "$STAMPS/code-freshness" 2>/dev/null || echo none)"
+    if [[ -n "$sig_now" && "$sig_now" == "$sig_built" ]]; then
+      # 上一轮已经为同一个陈旧形态重建过，tsc 判定输入未变、没重写产物。
+      # 再重建一次得到的是同样的树，只会白白多花 2-4 分钟。
+      warn "code stamp 保留：产物陈旧形态与上次构建后一致（$sig_now），tsc 判定输入未变。"
+      warn "  若怀疑产物内容有问题，删掉 $STAMPS/code 和 $STAMPS/code-freshness 后重跑，或直接 --force。"
+      log "== code: 跳过（HEAD $fp 已构建，产物陈旧形态未变） =="; return 0
+    fi
+    warn "code stamp 作废：产物比源码旧（时间戳见上），本轮重新 install + build"
+    rm -f "$STAMPS/code"
+  fi
   log "== code: git 同步 =="
   git -C "$REPO" fetch origin
   local st; st="$(git -C "$REPO" status -sb | head -1)"
@@ -260,6 +334,15 @@ do_code() {
            packages/executor/dist/runner-bundle.js; do
     [[ -e "$REPO/$f" ]] || die "构建产物缺失: $f（pnpm build 退出 0 但未产出）"
   done
+  # 记下这一轮 build 之后的陈旧形态。tsc 增量的前提下，某些包的 mtime 可能
+  # 依旧早于 src（它认为输入没变、没重写）；下次进来看到同一个签名就不再重建。
+  mkdir -p "$STAMPS"
+  artifact_signature > "$STAMPS/code-freshness"
+  if ! gate_artifact_freshness; then
+    warn "构建后仍有产物比源码旧（见上）。tsc 增量的正常结果：这些包的输入未变、"
+    warn "产物内容是最新的，只是 mtime 没刷新。之后若这些包的内容确实变了，"
+    warn "重跑即可自动重建（签名会变）；强制刷新 mtime 用 --force。"
+  fi
   mark_done code "$fp"
 }
 
@@ -501,6 +584,15 @@ do_dist() {
     # --force is not passed) is the one path with no check at all (#1873).
     gate_update_feed "$exe"
     log "== dist: 跳过（HEAD $fp 已出包: $(basename "$exe")） =="; return 0
+  fi
+  # 最后一道防线：dist 是唯一真正把产物装进安装包的阶段，所以它自己也检查
+  # 一次。`bash package-sd-windows.sh dist` 是常用入口（CI 走的也是这个），
+  # 那条路径完全绕过 do_code 的 stamp 判断 —— 上游 job 自己 `pnpm build` 过
+  # 就没问题，但如果那一步因为缓存或手改而陈旧，这里能拦住。
+  # 只警告不 die：dist 阶段可能被有意用来快速重打一个包，而失败重来要 40 分钟。
+  if ! gate_artifact_freshness; then
+    warn "产物比源码旧（见上）。这个包会带上旧行为，例如设置页缺「检查更新」、"
+    warn "自定义模型测试连接返回 404。先跑 code 阶段重建，除非你确认要出的就是当前内容。"
   fi
   clean_orphans
   log "== dist: 壳目录（$(basename "$WIN_DESKTOP")）依赖 =="
