@@ -263,7 +263,12 @@ function artifactUploads(workflow) {
     const listed = inline === "|" ? block : [inline];
     return {
       name: step.match(/- name:\s*(.+)/)?.[1] ?? "(unnamed)",
+      // Undefined for an upload without `name:`. archive: false takes a single
+      // file and names the artifact after it, so `name` is left out on purpose
+      // there; lookups by artifact must tolerate that (use ?.).
       artifact: step.match(/^\s+name:\s*(.+)$/m)?.[1],
+      // `false` only when the step uploads one file without zipping it.
+      archive: step.match(/^\s+archive:\s*(\S+)\s*$/m)?.[1] ?? "true",
       always: /^\s*if:\s*always\(\)\s*$/m.test(step),
       condition: step.match(/^\s*if:\s*(.+)$/m)?.[1],
       retention: Number(step.match(/^\s*retention-days:\s*(\d+)/m)?.[1]),
@@ -458,7 +463,8 @@ test("Windows distribution gate builds the native Electron installer", async () 
   // Without the flag, electron-builder may attempt an implicit GitHub publish.
   assert.match(packagingScript, /pnpm -C "\$WIN_DESKTOP" dist --publish never/,
     "the shared installer entry point must build only (#1187)");
-  const installer = artifactUploads(job).find((upload) => upload.artifact.includes("windows-desktop-installer"));
+  // ?. because the two single-file uploads below carry no `name:`.
+  const installer = artifactUploads(job).find((upload) => upload.artifact?.includes("windows-desktop-installer"));
   assert.ok(installer, "Windows installer artifact was not found");
   assert.deepEqual(installer.paths, ["application/release/ScienceDiscovery-*-win-x64-setup.exe"]);
   assert.equal(installer.condition, undefined, "upload must run only when all preceding steps succeed");
@@ -467,7 +473,7 @@ test("Windows distribution gate builds the native Electron installer", async () 
   assert.match(job, /if \(\$installers\[0\]\.Length -le 0\) \{\s+throw/);
   assert.equal(installer.missing, "error");
 
-  const diagnostics = artifactUploads(job).find((upload) => upload.artifact.includes("windows-desktop-diagnostics-"));
+  const diagnostics = artifactUploads(job).find((upload) => upload.artifact?.includes("windows-desktop-diagnostics-"));
   assert.ok(diagnostics, "Windows packaging diagnostics artifact was not found");
   assert.equal(diagnostics.condition, "failure() || cancelled()");
   assert.equal(diagnostics.missing, "warn");
@@ -477,6 +483,46 @@ test("Windows distribution gate builds the native Electron installer", async () 
     "application/build/resources/version.json",
     "application/build/resources/python/BUILD",
   ]);
+
+  // A second copy of the installer, uploaded as the file itself: the zipped
+  // artifact above hides the installer behind an archive name, and this one
+  // makes the Artifacts list show `ScienceDiscovery-<version>-win-x64-setup.exe`.
+  // It has no `name:` on purpose (the artifact is named after the file), so it
+  // is found by its step name instead. Pinned in full, because nothing else
+  // fails if this step silently goes back to a zipped upload, starts running
+  // after a failed build, or points at a different file.
+  const singleFile = artifactUploads(job).find((upload) => upload.name === "Upload the Windows installer as a single file");
+  assert.ok(singleFile, "the single-file Windows installer upload was not found");
+  assert.equal(singleFile.artifact, undefined, "archive: false names the artifact after the file; a name would be ignored");
+  assert.equal(singleFile.archive, "false", "the installer must be uploaded without zipping");
+  assert.deepEqual(singleFile.paths, ["application/release/ScienceDiscovery-*-win-x64-setup.exe"]);
+  assert.equal(singleFile.condition, undefined, "like the zipped upload, it must run only when all preceding steps succeed");
+  assert.equal(singleFile.missing, "error");
+  assert.equal(singleFile.retention, 7, "same retention as the zipped upload");
+  assert.equal(singleFile.overwrite, false);
+});
+
+test("the Linux binary job uploads the binary as a single file next to the zipped release", async () => {
+  // Same purpose as the Windows step above: the zipped `binary-release-*`
+  // artifact also holds VERSION and SHA256SUMS, and this copy is the binary
+  // alone, so the Artifacts list shows `ScienceDiscovery-<version>-linux-<arch>`.
+  const ci = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "ci.yml"), "utf8");
+  const job = workflowJobs(ci)["binary"];
+  const zipped = artifactUploads(job).find((upload) => upload.name === "Upload the release binaries");
+  const singleFile = artifactUploads(job).find((upload) => upload.name === "Upload the binary as a single file");
+  assert.ok(singleFile, "the single-file binary upload was not found");
+
+  assert.equal(singleFile.archive, "false", "the binary must be uploaded without zipping");
+  assert.equal(singleFile.artifact, undefined,
+    "the name carries the version or the commit, so it cannot be spelled out; archive: false names the artifact after the file");
+  assert.deepEqual(singleFile.paths, ["dist/binary-release/ScienceDiscovery-*-linux-${{ matrix.arch }}"]);
+  // Exactly the condition, missing-file rule and retention of the zipped upload:
+  // outside the package profile a failed build must not fail the job here, and
+  // inside it a missing binary must.
+  assert.equal(singleFile.condition, zipped.condition);
+  assert.equal(singleFile.missing, zipped.missing);
+  assert.equal(singleFile.retention, zipped.retention);
+  assert.equal(singleFile.overwrite, false);
 });
 
 async function filesBelow(root, relative = "") {
