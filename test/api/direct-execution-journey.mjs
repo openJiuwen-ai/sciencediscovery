@@ -37,6 +37,7 @@ import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { startHyperbotFaultProxy } from "../helpers/hyperbot-fault-proxy.mjs";
 import { prepareHyperbotRuntime } from "../helpers/hyperbot-runtime.mjs";
+import { replyWithDiscovery, scenarioMessages } from "../helpers/tool-discovery.mjs";
 const ready = process.argv.includes("--ready");
 const seatbelt = process.platform === "darwin";
 const localOnly = process.argv.includes("--local-only");
@@ -67,14 +68,16 @@ const stub = createServer(async (request, response) => {
     const input = JSON.parse(Buffer.concat(chunks).toString()); calls++;
     // Check the actual model-facing catalog, not only the tool factory: the
     // Agent needs interpreter guidance before proposing the consent command.
-    for (const name of ["request_direct_execution", "run_direct_shell"]) {
+    const consentTools = ["request_direct_execution", "run_direct_shell"];
+    if (hyperbot && replyWithDiscovery(input, consentTools, response)) return;
+    for (const name of consentTools) {
       const tool = input.tools?.find(item => item.function?.name === name);
       assert.ok(tool, `Missing model-facing tool: ${name}`);
       assert.match(tool.function.description, /PATH=\/usr\/bin:\/bin/);
       assert.match(tool.function.description, /absolute interpreter path/);
       assert.match(tool.function.description, /new consent/);
     }
-    const messages = input.messages ?? [];
+    const messages = scenarioMessages(input.messages);
     const lastUser = messages.findLastIndex(message => message.role === "user");
     const history = messages.slice(lastUser + 1);
     const toolCalls = history.flatMap(message => message.tool_calls ?? []);
@@ -84,6 +87,7 @@ const stub = createServer(async (request, response) => {
     let call;
     if (!String(messages[lastUser]?.content).includes("[Execution notifications]")) {
       if (!previous) call = ready || fault === "unreachable"
+        || String(messages[lastUser]?.content).startsWith("Skip the sandbox")
         ? { name: "request_direct_execution", arguments: { command, cwd: "", ...(remote ? { runner_id: remoteRunnerId } : {}) } }
         : { name: "run_shell", arguments: { command, ...(remote ? { runner_id: remoteRunnerId } : {}) } };
       else if (previous === "run_shell") call = { name: "request_direct_execution", arguments: { operation_id: field(result, "operationId"), command, cwd: "" } };
@@ -98,6 +102,8 @@ const stub = createServer(async (request, response) => {
       else if (previous === "execution_status" && remote) call = { name: "sync_remote_workspace", arguments: { runner_id: remoteRunnerId, operation: "pull", paths: ["execution-count.txt"] } };
       else if (previous === "run_direct_shell") call = { name: "execution_status", arguments: { execution_id: field(result, "id"), wait_ms: 10000 } };
     }
+    if (call && hyperbot && replyWithDiscovery(input, [call.name], response)) return;
+    if (call) assert.ok(input.tools?.some(item => item.function?.name === call.name), `Missing model-facing tool: ${call.name}`);
     response.writeHead(200, { "content-type": "text/event-stream" });
     const delta = call ? { role: "assistant", tool_calls: [{ index: 0, id: `call-${randomUUID()}`, type: "function",
       function: { name: call.name, arguments: JSON.stringify(call.arguments) } }] }
@@ -171,6 +177,15 @@ async function json(path, body) {
   assert.ok(response.ok, `${path}: ${response.status}: ${redact(text)}`);
   return JSON.parse(text);
 }
+async function pendingDirectConsent(sessionId) {
+  const requests = (await json(`/api/permission-requests?sessionId=${sessionId}`)).filter(item => item.state === "pending");
+  const sandbox = requests.find(item => item.action === "code" && item.description?.kind === "shell");
+  if (sandbox) {
+    assert.ok(sandbox.description?.command === command || sandbox.summary.includes(command));
+    await json(`/api/permission-requests/${sandbox.id}/decision`, { decision: "allow_once" });
+  }
+  return requests.find(item => item.action === "direct_code");
+}
 async function step(name, expected, operation) {
   try { steps.push({ name, expected, actual: await operation(), status: "PASS" }); console.log(`PASS: ${name}`); }
   catch (error) { steps.push({ name, expected, actual: redact(error.stack), status: "FAIL" }); throw error; }
@@ -206,12 +221,12 @@ try {
   }
   const machines = localOnly ? ["local"] : ["local", "remote"];
   for (const machine of machines) for (const decision of ["deny", "allow_once", "allow_matching"]) {
-    await step(`${steps.length + 1}. ${decision} on ${machine} with sandbox ${ready ? "ready (no prior failure)" : "unavailable (recovery)"}`, "Separate direct consent appears despite sandbox Always Allow; only approval plus a new tool submission executes.", async () => {
-      const session = await json(`/api/projects/${project.id}/sessions`, { title: decision, modelId: model.id, runnerIds: machine === "local" ? ["local"] : [remoteRunnerId], remoteRunnerHostIds: machine === "local" ? [] : [remoteRunnerId], approvalMode: "always_allow" });
+    await step(`${steps.length + 1}. ${decision} on ${machine} with sandbox ${ready ? "ready (no prior failure)" : "unavailable (recovery)"}`, "Direct consent pauses the run in Ask for dangerous mode. Approval and a separate tool submission are required for host execution.", async () => {
+      const session = await json(`/api/projects/${project.id}/sessions`, { title: decision, modelId: model.id, runnerIds: machine === "local" ? ["local"] : [remoteRunnerId], remoteRunnerHostIds: machine === "local" ? [] : [remoteRunnerId], approvalMode: "ask_for_dangerous" });
       const initial = await json(`/api/sessions/${session.id}/runs`, { content: `${ready ? (decision === "allow_matching" ? "Choose a suitable execution mode" : "Skip the sandbox") : "Direct recovery"} on ${machine} target: run the harmless calculation, ask me before host execution, then report its result.` });
       let pending;
       await until(async () => {
-        pending = (await json(`/api/permission-requests?sessionId=${session.id}`)).find(item => item.action === "direct_code" && item.state === "pending");
+        pending = await pendingDirectConsent(session.id);
         if (!pending) {
           const run = (await json(`/api/sessions/${session.id}/runs`)).find(item => item.id === initial.id);
           assert.ok(!["completed", "failed", "cancelled"].includes(run.status), `Run ended without direct consent: ${run.status} ${run.error ?? ""}`);
@@ -303,12 +318,12 @@ async function checkHyperbotRecovery(model, project) {
     return events;
   };
   const newRun = async (title) => {
-    const session = await json(`/api/projects/${project.id}/sessions`, { title, modelId: model.id, runnerIds: ["local"], approvalMode: "always_allow" });
+    const session = await json(`/api/projects/${project.id}/sessions`, { title, modelId: model.id, runnerIds: ["local"], approvalMode: "ask_for_dangerous" });
     const initial = await json(`/api/sessions/${session.id}/runs`, { content: "Skip the sandbox on local target; ask before running the harmless calculation." });
     const current = async () => (await json(`/api/sessions/${session.id}/runs`)).find(({ id }) => id === initial.id);
     let pending;
     await until(async () => {
-      pending = (await json(`/api/permission-requests?sessionId=${session.id}`)).find(item => item.action === "direct_code" && item.state === "pending");
+      pending = await pendingDirectConsent(session.id);
       if (!pending) {
         const run = await current();
         assert.ok(!["completed", "failed", "cancelled"].includes(run.status), `Run ended without direct consent: ${run.status} ${run.error ?? ""}`);
@@ -402,10 +417,10 @@ async function checkRemoteFailures(model, project) {
     await step(`${steps.length + 1}. Remote disconnect ${failure} acceptance`, "Lost dispatch outcome stays unknown; further host consent is blocked and side effects are never replayed.", async () => {
       fault = failure; submissions = 0;
       const session = await json(`/api/projects/${project.id}/sessions`, { title: `disconnect-${failure}`, modelId: model.id,
-        runnerIds: [remoteRunnerId], remoteRunnerHostIds: [remoteRunnerId], approvalMode: "always_allow" });
+        runnerIds: [remoteRunnerId], remoteRunnerHostIds: [remoteRunnerId], approvalMode: "ask_for_dangerous" });
       const initial = await json(`/api/sessions/${session.id}/runs`, { content: "Direct recovery on remote target; do the harmless calculation with consent." });
       let pending;
-      await until(async () => (pending = (await json(`/api/permission-requests?sessionId=${session.id}`)).find(item => item.action === "direct_code" && item.state === "pending")));
+      await until(async () => (pending = await pendingDirectConsent(session.id)));
       await json(`/api/permission-requests/${pending.id}/decision`, { decision: "allow_once" });
       await until(async () => {
         const run = (await json(`/api/sessions/${session.id}/runs`)).find(item => item.id === initial.id);
@@ -435,7 +450,7 @@ async function checkRemoteFailures(model, project) {
   }
   await step(`${steps.length + 1}. Request direct on unreachable remote Runner`, "Clear connection failure, no direct consent and no dispatch; no SSH repair.", async () => {
     const session = await json(`/api/projects/${project.id}/sessions`, { title: "unreachable", modelId: model.id,
-      runnerIds: [remoteRunnerId], remoteRunnerHostIds: [remoteRunnerId], approvalMode: "always_allow" });
+      runnerIds: [remoteRunnerId], remoteRunnerHostIds: [remoteRunnerId], approvalMode: "ask_for_dangerous" });
     fault = "unreachable"; submissions = 0;
     const initial = await json(`/api/sessions/${session.id}/runs`, { content: "Skip the sandbox on remote target and ask for direct consent." });
     await until(async () => {

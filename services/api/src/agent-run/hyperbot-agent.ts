@@ -720,16 +720,22 @@ class HyperbotAgent implements NativeAgentHandle {
     }
   }
 
-  private async submit(externalId: string, body: string, signal: AbortSignal) {
+  private async retryIdempotent<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
     const reconnect = new HyperbotReconnect(signal);
     for (;;) {
       signal.throwIfAborted();
       try {
-        // Keep the bytes and idempotency key stable after an ambiguous acknowledgement.
-        const response = await this.request("v1/host-executions", { method: "POST", body });
-        return decodeExecution(await response.json(), externalId);
+        return await operation();
       } catch (error) { await reconnect.wait(error); }
     }
+  }
+
+  private submit(externalId: string, body: string, signal: AbortSignal) {
+    return this.retryIdempotent(signal, async () => {
+      // Keep the bytes and idempotency key stable after an ambiguous acknowledgement.
+      const response = await this.request("v1/host-executions", { method: "POST", body });
+      return decodeExecution(await response.json(), externalId);
+    });
   }
 
   private async runTool(base: string, callId: string, tools: ToolScope): Promise<void> {
@@ -739,8 +745,11 @@ class HyperbotAgent implements NativeAgentHandle {
     try {
       let result = this.receipts.get(callId);
       if (!result) {
-        const response = await this.request(`${url}/claim`, { method: "POST", signal, body: JSON.stringify({ claimant: this.claimant }) });
-        const invocation = object(await response.json());
+        const claim = JSON.stringify({ claimant: this.claimant });
+        const invocation = await this.retryIdempotent(signal, async () => {
+          const response = await this.request(`${url}/claim`, { method: "POST", signal, body: claim });
+          return object(await response.json());
+        });
         if (invocation.callId !== callId || typeof invocation.name !== "string" || typeof invocation.modelToolCallId !== "string") {
           throw new Error("Invalid claimed Hyperbot tool invocation");
         }
@@ -756,9 +765,13 @@ class HyperbotAgent implements NativeAgentHandle {
         }
         this.receipts.set(callId, result);
       }
-      const response = await this.request(`${url}/resolve`, { method: "POST", signal,
-        body: JSON.stringify({ ...result, claimant: this.claimant }) });
-      await response.body?.cancel();
+      // Hyperbot acknowledges the same claimant and result again after a
+      // lost response. Retry only the receipt, outside the tool execution.
+      const receipt = JSON.stringify({ ...result, claimant: this.claimant });
+      await this.retryIdempotent(signal, async () => {
+        const response = await this.request(`${url}/resolve`, { method: "POST", signal, body: receipt });
+        await response.body?.cancel();
+      });
       this.receipts.delete(callId);
     } finally { endWait(); }
   }

@@ -698,6 +698,14 @@ jobs:
           E2E_COMMIT_SHA: ${{ github.sha }}
         run: pnpm ci:e2e -- --profile ${{ needs.policy.outputs.profile }} --shard ${{ matrix.shard }}
 
+      - name: Hyperbot direct execution and recovery
+        if: ${{ needs.policy.outputs.backend == 'hyperbot' && matrix.shard == 'governed' }}
+        run: |
+          set -o pipefail
+          mkdir -p .ci-results
+          node test/api/direct-execution-journey.mjs --hyperbot --hyperbot-recovery --local-only 2>&1 \
+            | tee .ci-results/hyperbot-direct-execution.log
+
       # Playwright exits 0 on skips and produces no results.json at all when
       # the stack never came up, so neither its exit code nor its report can be
       # the verdict here. The frozen plan is: a journey that was planned and
