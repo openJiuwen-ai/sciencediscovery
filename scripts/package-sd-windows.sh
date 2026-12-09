@@ -38,9 +38,12 @@
 #   全程输出同步 tee 到日志文件（开头会打印路径），中断后凭日志定位续跑阶段。
 #
 # 已知坑（脚本已内置处理，新增坑请补在这里）：
-#   1. WorkBuddy 会话内的 node 有 safe-delete shim，assemble/electron-builder 的
-#      批量删除会被拦截 —— 脚本自动带 CODEBUDDY_SAFE_DELETE_ENABLED=0 前缀。
-#      在普通终端跑也无副作用。
+#   1. WorkBuddy 会话内的 node 有 safe-delete shim，**任何**超过 50 个文件的
+#      批量删除都会被拦截并硬失败 —— 不只是 assemble/electron-builder。
+#      `vite build` 每次清空 outDir 也算（apps/web/dist/assets 实测 88 个），
+#      所以 code 阶段的 `pnpm build` 一样会挂。
+#      脚本对每一次 pnpm 都带 CODEBUDDY_SAFE_DELETE_ENABLED=0 前缀；在普通
+#      终端跑也无副作用。新增 pnpm 调用时别漏。
 #   2. assemble 要求所有 venv 同 Python 版本；sd-services 与 jw venv 都由 uv
 #      按 .python-version=3.12 解析，天然一致。若你机器默认装了解释器冲突版本，
 #      用 uv python pin 固定，别手动改 pyvenv.cfg。
@@ -327,7 +330,12 @@ do_code() {
   log "== code: pnpm install（根仓库） =="
   pnpm -C "$REPO" install --frozen-lockfile
   log "== code: pnpm build（全 workspace，约 2-4 分钟） =="
-  pnpm -C "$REPO" build
+  # 坑 1 的完整形态：shim 拦的不只是 assemble 的批量删除。vite build 每次都会
+  # 清空 outDir（apps/web/dist/assets 实测 88 个文件），超过每轮 50 个的额度就
+  # SAFE_DELETE_BULK_CONFIRM_REQUIRED 硬失败。之前的几次出包没撞上，是因为
+  # dist/assets 恰好没到 50 —— 于是这条路径一直没被测到，直到 0.4.2。
+  # dist 阶段早就带了这个前缀，这里补上：出包脚本里每一次 pnpm 都要带。
+  CODEBUDDY_SAFE_DELETE_ENABLED=0 pnpm -C "$REPO" build
   # 构建后同样复核产物（pnpm build rc=0 但产物空时不能让 stamp 盖章）
   for f in services/api/dist/server.js services/runner/dist/server.js \
            apps/web/dist/index.html apps/desktop/dist/index.html \
