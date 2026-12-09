@@ -112,7 +112,7 @@ const IMAGE_ERROR_KEYS: Record<ImagePrepareError, MessageKey> = {
 type SubmitState =
   | { state: "idle" }
   | { state: "success"; receipt: string }
-  | { state: "failure"; failure: FeedbackFailure };
+  | { state: "failure"; failure: FeedbackFailure; message?: string };
 
 function storage(): FeedbackStorage {
   return window.localStorage;
@@ -303,6 +303,11 @@ export function FeedbackDialog() {
           setImageError(undefined);
           setSubmitState({ state: "success", receipt: followUpReceipt });
         } else {
+          const message = outcome.failure === "processing"
+            ? t("feedback.followUp.processing")
+            : outcome.failure === "unverified"
+              ? t("feedback.followUp.unverified")
+              : undefined;
           const failure: FeedbackFailure = outcome.failure === "not_found"
             ? { code: "missing" }
             : outcome.failure === "invalid"
@@ -317,8 +322,8 @@ export function FeedbackDialog() {
                       ? { code: "upstream" }
                       : outcome.failure === "http"
                         ? { code: "http", status: 0 }
-                        : { code: outcome.failure };
-          setSubmitState({ state: "failure", failure });
+                        : { code: "unavailable" };
+          setSubmitState({ state: "failure", failure, ...(message ? { message } : {}) });
         }
       } finally {
         setSubmitting(false);
@@ -520,7 +525,7 @@ export function FeedbackDialog() {
           </div>
         ) : submitState.state === "failure" ? (
           <div className="feedback-result feedback-failure">
-            <h3>{t(FAILURE_MESSAGE_KEYS[submitState.failure.code])}</h3>
+            <h3>{submitState.message ?? t(FAILURE_MESSAGE_KEYS[submitState.failure.code])}</h3>
             {submitState.failure.code === "duplicate" && submitState.failure.receipt ? (
               <div className="feedback-receipt-banner">{submitState.failure.receipt}</div>
             ) : null}
