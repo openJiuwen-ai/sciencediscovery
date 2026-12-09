@@ -181,3 +181,23 @@ export function SessionBar({
     </header>
   );
 }
+
+/**
+ * The header an empty Session draws when the sidebar is folded.
+ *
+ * The only way back to the column is the toggle in this header — `Sidebar` does
+ * not render while the column is hidden, and neither the rail nor the workspace
+ * panel owns one — so removing the whole header on the welcome page would strand
+ * a reader whose fold is persisted (#2217 review F1).
+ *
+ * It carries the toggle and nothing else: no name, no timestamp, no 对话/轨迹
+ * switch, no panel button. There is no conversation to name yet, and the issue's
+ * point is that this page must not look like one.
+ */
+export function LandingHeaderToggle({ onExpandSidebar }: { onExpandSidebar: () => void }) {
+  return (
+    <header className="task-head is-landing">
+      <SidebarToggle onClick={onExpandSidebar} open={false} />
+    </header>
+  );
+}

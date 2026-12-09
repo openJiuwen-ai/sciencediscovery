@@ -120,7 +120,7 @@ import { Landing } from "./views/Landing.js";
 import { MemoryCardDialog } from "./views/MemoryCardDialog.js";
 import { OfflineScreen } from "./views/OfflineScreen.js";
 import { Rail } from "./views/Rail.js";
-import { SessionBar } from "./views/SessionBar.js";
+import { LandingHeaderToggle, SessionBar } from "./views/SessionBar.js";
 import { Trajectory } from "./views/Trajectory.js";
 import { IdeaResearchCards } from "./views/idea/IdeaResearchCard.js";
 import { IdeaResearchPanel } from "./views/idea/IdeaResearchPanel.js";
@@ -2132,6 +2132,11 @@ export function App({ initialToken }: Props) {
               view={sessionView}
               onViewChange={state.sessionId ? setSessionView : undefined}
             />
+          ) : showExpand ? (
+            // The welcome page has no conversation to name, but a folded sidebar
+            // still needs its way back, and that control lives in this header
+            // (#2217 review F1).
+            <LandingHeaderToggle onExpandSidebar={expandSidebar} />
           ) : null}
           {sessionView === "trajectory" && state.sessionId !== undefined ? (
             <Trajectory
