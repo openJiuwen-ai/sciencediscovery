@@ -146,21 +146,22 @@ const stub = createServer(async (request, response) => {
       const data = (index) => JSON.parse(results[index].content);
       const first = results.length ? data(0) : undefined;
       const second = results.length > 3 ? data(3) : undefined;
-      if (first) assert.ok(first.accepted && ["queued", "running"].includes(first.state), "background submission must return before completion");
-      if (second) assert.ok(second.accepted && ["queued", "running"].includes(second.state), "foreground deadline must leave its command alive");
+      if (first) assert.ok(first.executionId && ["queued", "running"].includes(first.state), "background submission must return before completion");
+      if (second) assert.ok(second.executionId && ["queued", "running"].includes(second.state), "foreground deadline must leave its command alive");
       call = [
         { name: "run_shell", arguments: { command: "echo managed-ready; sleep 0.3; printf managed > managed.txt", background: true } },
-        { name: "execution_status", arguments: { execution_id: first?.id, wait_ms: 3000 } },
-        { name: "execution_logs", arguments: { execution_id: first?.id } },
+        { name: "execution_status", arguments: { execution_id: first?.executionId, wait_ms: 3000 } },
+        { name: "execution_logs", arguments: { execution_id: first?.executionId } },
         { name: "run_shell", arguments: { command: "echo waiting-ready; while :; do sleep 1; done", wait_ms: 1 } },
-        { name: "execution_cancel", arguments: { execution_id: second?.id } },
-        { name: "execution_status", arguments: { execution_id: second?.id, wait_ms: 3000 } },
+        { name: "execution_cancel", arguments: { execution_id: second?.executionId } },
+        { name: "execution_status", arguments: { execution_id: second?.executionId, wait_ms: 3000 } },
         { name: "execution_status", arguments: {} },
       ][results.length];
-      if (results.length > 1) { assert.equal(data(1).state, "completed"); assert.equal(data(1).provenance, "committed"); }
+      if (results.length > 1) assert.equal(data(1).state, "completed");
       if (results.length > 2) assert.ok(data(2).chunks.some((chunk) => chunk.text.includes("managed-ready")));
-      if (results.length > 5) { assert.equal(data(5).state, "cancelled"); assert.equal(data(5).provenance, "committed"); }
-      if (results.length > 6) assert.equal(data(6).length, 2);
+      if (results.length > 5) assert.equal(data(5).state, "cancelled");
+      if (results.length > 6) assert.deepEqual(data(6).executions.map((execution) => execution.executionId).sort(),
+        [first.executionId, second.executionId].sort());
     }
     if (latestUser.includes("Wake execution journey") && !wake) call = results.length ? undefined : {
       name: "run_shell", arguments: { command: "sleep 2; printf wake-complete >> wake.txt", background: true },
@@ -424,6 +425,9 @@ try {
     assert.equal(file.status, 200); assert.equal(await file.text(), "managed");
     const managedRequests = requests.filter((input) => input.messages?.some((message) => message.role === "user" && message.content?.includes?.("Managed execution journey")));
     assert.ok(managedRequests.some((input) => input.messages.filter((message) => message.role === "tool").length === 7), "Agent must finish all execution management steps");
+    const { executions } = await json(`/api/sessions/${target.id}/agent-activity`);
+    assert.deepEqual(executions.map((execution) => execution.state).sort(), ["cancelled", "completed"]);
+    for (const execution of executions) assert.equal(execution.provenance, "committed");
     return "Main Agent received live IDs from background and timed foreground calls, read retained logs, cancelled explicitly, and queried committed completion/cancellation without a second Shell for management";
   });
   await step("9. 完成通知真正唤醒主 Agent", "前一回合已结束后，后台完成自动创建新回合并调用模型，不重放命令。", async () => {
