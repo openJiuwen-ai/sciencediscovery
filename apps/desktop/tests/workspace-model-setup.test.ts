@@ -11,15 +11,26 @@ import type { ApiClient } from "../src/api/client.js";
 import { LAST_PROJECT_STORAGE_KEY } from "../src/state/storage.js";
 import { useWorkspace } from "../src/app/use-workspace.js";
 
+interface SeededSession {
+  id: string;
+  projectId: string;
+  title: string;
+  updatedAt: string;
+}
+
 interface WorkspaceOptions {
   initiallyEmpty?: boolean;
   /** localStorage the renderer starts with; the same map is a fresh window's
    *  storage when a case mounts a second time. */
   storage?: Map<string, string>;
+  /** Sessions the first `?state=all` read for their Project answers, so boot
+   *  can resume one. Later reads answer empty, which keeps the bootstrap
+   *  effect from re-running on every render. */
+  firstListing?: SeededSession[];
 }
 
 async function workspace(t: TestContext, options: boolean | WorkspaceOptions = false) {
-  const { initiallyEmpty = false, storage = new Map<string, string>() } =
+  const { initiallyEmpty = false, storage = new Map<string, string>(), firstListing = [] } =
     typeof options === "boolean" ? { initiallyEmpty: options } : options;
   const fakeWindow = Object.assign(new EventTarget(), {
     setInterval: () => 1,
@@ -52,6 +63,7 @@ async function workspace(t: TestContext, options: boolean | WorkspaceOptions = f
   /** Creation and update bodies, so a case can read what actually went on the wire. */
   const writes: Array<{ method: string; path: string; body?: Record<string, unknown> }> = [];
   const sessions = new Map<string, { id: string; projectId: string; modelId: string; messages: unknown[] }>();
+  const servedListings = new Set<string>();
   let counter = 0;
   const client = { token: randomUUID(), request: async (path: string, init: RequestInit = {}) => {
     calls.push(path);
@@ -97,8 +109,18 @@ async function workspace(t: TestContext, options: boolean | WorkspaceOptions = f
       if (rest === "/runs" || rest === "/files" || rest === "/artifact-outputs" || rest === "/artifacts") return [];
     }
     // Unfiltered: the sidebar draws the active set, the read answers with every
-    // Session the Project holds, so membership can be pruned correctly.
-    if (/^\/api\/projects\/[^/]+\/sessions\?state=all$/u.test(path)) return [];
+    // Session the Project holds, so membership can be pruned correctly. The
+    // first answer may carry a seeded Session for the boot resume; later
+    // answers are empty so the bootstrap effect settles.
+    const allSessions = /^\/api\/projects\/([^/]+)\/sessions\?state=all$/u.exec(path);
+    if (allSessions) {
+      const projectId = decodeURIComponent(allSessions[1]!);
+      if (!servedListings.has(projectId)) {
+        servedListings.add(projectId);
+        return firstListing.filter((session) => session.projectId === projectId);
+      }
+      return [];
+    }
     assert.fail(`Unexpected request: ${method} ${path}`);
   } } as unknown as ApiClient;
   let handle: ReturnType<typeof useWorkspace> | undefined;
@@ -228,6 +250,34 @@ test("a stored explicit no-project is respected on restart", async t => {
   const storage = new Map([[LAST_PROJECT_STORAGE_KEY, "inbox"]]);
   const { current } = await workspace(t, { storage });
   assert.equal(current().state.activeProjectId, "inbox");
+});
+
+test("an explicit no-project survives a boot that could resume a Project Session", async t => {
+  const storage = new Map([[LAST_PROJECT_STORAGE_KEY, "inbox"]]);
+  const { current, writes } = await workspace(t, {
+    storage,
+    firstListing: [{
+      id: "session-project",
+      projectId: "old-project",
+      title: "Existing history conversation",
+      updatedAt: "2026-12-09T00:00:00.000Z",
+    }],
+  });
+  assert.equal(current().state.activeProjectId, "inbox",
+    "the explicit 无项目 choice wins over a Project Session the boot could resume");
+  assert.equal(storage.get(LAST_PROJECT_STORAGE_KEY), "inbox",
+    "resuming a Project Session must not rewrite the stored explicit choice");
+
+  await act(async () => { current().actions.newSession(); });
+  await settle();
+  assert.ok(
+    writes.some((write) => write.method === "POST" && write.path === "/api/projects/inbox/sessions"),
+    "新增会话 after that restart lands in 无项目",
+  );
+  assert.ok(
+    !writes.some((write) => write.method === "POST" && write.path === "/api/projects/old-project/sessions"),
+    "it must not move into the Project Session that was skipped",
+  );
 });
 
 test("新增会话 keeps the Project of the session that was open", async t => {
