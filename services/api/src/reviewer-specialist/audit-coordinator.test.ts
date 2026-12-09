@@ -950,7 +950,7 @@ test("a manual review is taken before a waiting automatic batch", async (context
     sessionId: session.id,
   });
   await coordinator.enqueueManual(session.id, "manual-priority");
-  await waitFor(() => origins.length > 0);
+  await waitFor(async () => origins.length > 0);
   assert.equal(origins[0], "manual", "the user's click is not queued behind a quiet-window batch");
   await coordinator.cancelSession(session.id);
 });
