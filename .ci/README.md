@@ -117,7 +117,7 @@ reader still uses `DEEPSEEK_API_KEY`; the Hyperbot CI launcher reuses
 
 The real matrix is generated from the frozen catalog: one serialized worker holds
 all L3 cases; each research case gets a separate job, with at most two workers
-running concurrently by default. Manual runs can explicitly select 1, 2 or 4
+running concurrently by default. Manual runs can explicitly select 1, 2, 4, or 8
 via `max-parallel`; other values fail planning before any worker starts.
 The aggregate compares every shard to the parent plan's
 SHA, configuration and exact identities, then requires
@@ -652,7 +652,7 @@ concurrency group, independent of the branch's ordinary CI.
 The release profile runs the cumulative CI gates and complete real E2E suite,
 including the L3/L4 cases and all 45 active public BiomniBench-DA tasks.
 The shared real E2E workflow defaults to two concurrent workers across the
-whole matrix. Both manual entries accept `max-parallel` values of 1, 2 or 4.
+whole matrix. Manual runs accept `max-parallel` values of 1, 2, 4, or 8.
 Invalid reusable-workflow inputs fail planning before any worker starts.
 Merge queue, nightly and release-tag runs use two workers.
 

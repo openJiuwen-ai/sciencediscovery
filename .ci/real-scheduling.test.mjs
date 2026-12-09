@@ -127,11 +127,11 @@ test('both entry points reuse the same suite, profile, backend and inherited sec
   assert.doesNotMatch(realWorkflow, /^  (push|schedule|workflow_dispatch|pull_request):/m);
 });
 
-test('real concurrency defaults to two and manual CI and Release offer only 1, 2 or 4', () => {
+test('real concurrency defaults to two and manual CI and Release offer 1, 2, 4, or 8', () => {
   const release = readWorkflow('release');
   for (const text of [workflow, release]) {
     const dispatch = text.split('  workflow_dispatch:\n')[1].split(/\n(?:  workflow_call:|permissions:)/)[0];
-    assert.match(dispatch, /max-parallel:\n[^]*?type: choice\n\s+options: \['1', '2', '4'\]\n\s+default: '2'/);
+    assert.match(dispatch, /max-parallel:\n[^]*?type: choice\n\s+options: \['1', '2', '4', '8'\]\n\s+default: '2'/);
   }
   for (const text of [workflow.split('  workflow_call:\n')[1].split('\njobs:\n')[0], realWorkflow]) {
     assert.match(text, /max-parallel:\n\s+description: .*\n\s+type: number\n\s+default: 2\n/);
@@ -167,18 +167,18 @@ test('real plan rejects unsupported concurrency before any setup or worker runs'
   const script = validation.split('        run: |\n')[1].replace(/^          /gm, '');
   const dir = mkdtempSync(join(tmpdir(), 'real-concurrency-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const [i, value] of ['1', '2', '4', '0', '-1', '3', '5', '100', '1.5', '', '1 2', '2\n4'].entries()) {
+  for (const [i, value] of ['1', '2', '4', '8', '0', '-1', '3', '5', '9', '100', '1.5', '', '1 2', '2\n4'].entries()) {
     const output = join(dir, `output-${i}`);
     const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
       env: { ...process.env, CI_REAL_MAX_PARALLEL: value, GITHUB_OUTPUT: output }, encoding: 'utf8',
     });
     assert.ifError(result.error);
-    if (['1', '2', '4'].includes(value)) {
+    if (['1', '2', '4', '8'].includes(value)) {
       assert.equal(result.status, 0, result.stderr);
       assert.equal(readFileSync(output, 'utf8'), `max-parallel=${value}\n`);
     } else {
       assert.equal(result.status, 1, JSON.stringify(value));
-      assert.match(result.stdout, /::error::max-parallel must be 1, 2 or 4/);
+      assert.match(result.stdout, /::error::max-parallel must be 1, 2, 4, or 8/);
     }
   }
   assert.match(jobs['real-plan'], /max-parallel: \$\{\{ steps.concurrency.outputs.max-parallel \}\}/);

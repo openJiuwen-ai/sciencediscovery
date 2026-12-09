@@ -43,9 +43,9 @@ on:
         options: [hyperbot, jiuwenswarm, legacy]
         default: hyperbot
       max-parallel:
-        description: "Real E2E workers for this manual run (allowed: 1, 2, 4)"
+        description: "Real E2E workers for this manual run (allowed: 1, 2, 4, 8)"
         type: choice
-        options: ['1', '2', '4']
+        options: ['1', '2', '4', '8']
         default: '2'
   workflow_call:
     inputs:
@@ -80,7 +80,7 @@ on:
         type: string
         default: ""
       max-parallel:
-        description: "Maximum concurrent isolated real workers (allowed: 1, 2, 4)"
+        description: "Maximum concurrent isolated real workers (allowed: 1, 2, 4, 8)"
         type: number
         default: 2
 
