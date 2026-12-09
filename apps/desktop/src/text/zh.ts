@@ -1561,9 +1561,19 @@ export const ZH = {
         action: "检查更新",
         checking: "检查中…",
         unavailable: "当前环境不支持检查更新",
-        checked: "检查完成，如有新版本左下角会显示提示",
+        // 每个结果都自述结论。旧版只有「检查完成」一句，把「已经是最新」
+        // 和「发现了新版本」说成同一件事，等于按了按钮什么都没告诉用户。
+        upToDate: (current: string) => `已是最新版本（当前 ${current}）`,
+        available: (version: string) => `发现新版本 ${version}，左下角已显示提示`,
         busy: "正在下载或等待安装，请稍候",
-        failed: "检查失败，请检查网络连接",
+        // 失败分四类，因为对策完全不同：网络问题让用户重试，更新源缺文件
+        // 让用户别白试（v0.4.2 的 GitHub release 没有任何资产，所有客户端
+        // 都在报「请检查网络」，而网络是好的）。
+        inactive: "此版本未启用自动更新（开发版），无法检查新版本",
+        feedMissing: "更新源不可用：发布页缺少更新信息（latest.yml）。这不是你的网络问题，请联系发布者重新上传安装包",
+        networkFailed: "检查失败：无法连接更新服务器（网络或代理问题），请联网后重试",
+        timeout: "检查超时：更新服务器没有及时响应，请稍后重试",
+        unknown: "检查失败：更新服务器返回了无法识别的内容，请稍后重试或联系发布者",
       },
     },
     /** 设置 › 关于. Read-only: the values come from the installation's own

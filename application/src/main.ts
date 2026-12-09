@@ -1833,7 +1833,7 @@ ipcMain.handle("sd-shell:update-card-get", () => lastUpdateCard);
 ipcMain.handle("sd-shell:update-check-now", () => {
   if (updateCheckNow === null) {
     // Dev build / updater not armed: answer honestly rather than pretending.
-    return { kind: "error", message: "updater not active in this build" } satisfies CheckResult;
+    return { kind: "error", reason: "inactive" } satisfies CheckResult;
   }
   lastCheckResult = null;
   updateCheckNow();

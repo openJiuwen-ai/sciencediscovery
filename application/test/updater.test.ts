@@ -7,6 +7,9 @@ import assert from "node:assert/strict";
 import {
   UPDATE_CHECK_INTERVAL_MS,
   UPDATE_FIRST_CHECK_DELAY_MS,
+  checkFailureMessage,
+  checkResultMessage,
+  classifyCheckFailure,
   drainGateMessage,
   drainGateVerdict,
   nextCheckDelayMs,
@@ -17,6 +20,7 @@ import {
   updatePolicy,
   setupAutoUpdate,
   type AutoUpdaterLike,
+  type CheckResult,
   type UpdateCardModel,
 } from "../src/updater.ts";
 
@@ -637,4 +641,144 @@ test("flow: check errors are logged, never thrown, schedule continues", async ()
   assert.ok(h.logs.some(l => l.includes("update check failed")));
   assert.equal(h.timers.length, 1, "next check still scheduled");
   assert.equal(h.card.visible, false, "an offline check paints nothing");
+});
+
+// --- W45: a manual check answers with the verdict, not with "done" ------------
+//
+// The settings button used to report every success as "checked" and every
+// failure as "check the network". Both collapsed the information the user
+// pressed the button for. These cases pin the mapping from what
+// electron-updater actually returns or throws onto the reason the UI renders.
+
+test("classify: a missing channel file is a broken release, not a bad network", () => {
+  // ERR_UPDATER_CHANNEL_FILE_NOT_FOUND is what GitHubProvider raises when the
+  // tag exists but its assets do not — exactly the v0.4.2 release, whose
+  // latest.yml was never uploaded. Every client reported a network problem.
+  const absent = Object.assign(new Error("Cannot find latest.yml in the latest release artifacts"), {
+    code: "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND",
+  });
+  assert.equal(classifyCheckFailure(absent), "feed-missing");
+});
+
+test("classify: the other release-side codes also land on feed-missing", () => {
+  for (const code of [
+    "ERR_UPDATER_LATEST_VERSION_NOT_FOUND",
+    "ERR_UPDATER_NO_PUBLISHED_VERSIONS",
+    "ERR_UPDATER_RELEASE_NOT_FOUND",
+    "ERR_UPDATER_ASSET_NOT_FOUND",
+    "ERR_UPDATER_BLOCKMAP_FILE_NOT_FOUND",
+  ]) {
+    assert.equal(classifyCheckFailure(Object.assign(new Error(code), { code })), "feed-missing", code);
+  }
+});
+
+test("classify: transport failures are the network", () => {
+  for (const code of ["ENOTFOUND", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EAI_AGAIN", "CERT_HAS_EXPIRED"]) {
+    assert.equal(classifyCheckFailure(Object.assign(new Error(code), { code })), "network", code);
+  }
+  // Electron's net stack reports a request that never left as "fetch failed",
+  // with no syscall code attached at all.
+  assert.equal(classifyCheckFailure(new Error("net::ERR_INTERNET_DISCONNECTED")), "network");
+  assert.equal(classifyCheckFailure(new TypeError("fetch failed")), "network");
+});
+
+test("classify: a timeout is not blamed on the connection", () => {
+  assert.equal(classifyCheckFailure(new Error("request timed out")), "timeout");
+  assert.equal(classifyCheckFailure(new Error("ETIMEDOUT in prose only")), "timeout");
+});
+
+test("classify: a malformed feed is unknown, not missing", () => {
+  // No re-upload of the same file fixes a parse error, and telling the user
+  // "the release has no latest.yml" would be a false statement.
+  assert.equal(
+    classifyCheckFailure(Object.assign(new Error("Cannot parse releases feed"), { code: "ERR_UPDATER_INVALID_RELEASE_FEED" })),
+    "unknown",
+  );
+});
+
+test("classify: an unrecognised error is reported as unknown, never guessed", () => {
+  assert.equal(classifyCheckFailure(new Error("something new")), "unknown");
+  assert.equal(classifyCheckFailure(undefined), "unknown");
+  assert.equal(classifyCheckFailure("a string"), "unknown");
+});
+
+test("message: every failure reason has its own sentence in both languages", () => {
+  const reasons = ["inactive", "feed-missing", "network", "timeout", "unknown"] as const;
+  for (const locale of ["zh-CN", "en"] as const) {
+    const sentences = reasons.map(r => checkFailureMessage(r, locale));
+    for (const sentence of sentences) assert.ok(sentence.length > 0, `${locale} has a gap`);
+    assert.equal(new Set(sentences).size, reasons.length,
+      `${locale}: two reasons must not share a sentence, or the distinction is invisible`);
+  }
+});
+
+test("message: up-to-date and available are distinguishable, and name the version", () => {
+  const upToDate = checkResultMessage({ kind: "up-to-date", current: "0.4.2" }, "zh-CN")!;
+  const available = checkResultMessage({ kind: "available", version: "0.4.3" }, "zh-CN")!;
+  assert.notEqual(upToDate, available, "finding an update is not the same news as finding none");
+  assert.match(upToDate, /0\.4\.2/);
+  assert.match(available, /0\.4\.3/);
+  assert.equal(checkResultMessage(null, "zh-CN"), null, "no click, nothing to say");
+});
+
+/** Drive the registered checkNow hook with a specific updater behaviour. */
+function checkNowHarness(check: () => Promise<unknown>) {
+  const updater = makeFakeUpdater();
+  updater.checkForUpdates = check as unknown as () => Promise<unknown>;
+  const results: CheckResult[] = [];
+  let hook: (() => void) | null = null;
+  setupAutoUpdate({
+    app: { getVersion: () => "0.4.2", on: () => {} } as unknown as Parameters<typeof setupAutoUpdate>[0]["app"],
+    autoUpdater: updater,
+    log: () => {},
+    onCard: () => {},
+    locale: () => "zh-CN",
+    stackFacts: () => ({ hasHandle: false, stopInFlight: false }),
+    stopStack: async () => {},
+    setTimeout: (() => 0) as unknown as typeof setTimeout,
+    registerCheckNow: (fn) => { hook = fn; },
+    onCheckResult: (result) => results.push(result),
+  });
+  return { results, click: () => hook?.() };
+}
+
+test("checkNow: an available update is reported with its version", async () => {
+  const h = checkNowHarness(async () => ({
+    isUpdateAvailable: true,
+    updateInfo: { version: "0.4.3" },
+  }));
+  h.click();
+  await flush(2);
+  assert.deepEqual(h.results, [{ kind: "available", version: "0.4.3" }],
+    "the button must say WHICH version, not just that the check finished");
+});
+
+test("checkNow: no update is reported as up-to-date with the running version", async () => {
+  const h = checkNowHarness(async () => ({ isUpdateAvailable: false, updateInfo: { version: "0.4.2" } }));
+  h.click();
+  await flush(2);
+  assert.deepEqual(h.results, [{ kind: "up-to-date", current: "0.4.2" }]);
+});
+
+test("checkNow: an inactive updater is reported as inactive, not as a failed connection", async () => {
+  const h = checkNowHarness(async () => null);
+  h.click();
+  await flush(2);
+  assert.equal(h.results.length, 1);
+  assert.equal(h.results[0].kind, "error");
+  if (h.results[0].kind === "error") assert.equal(h.results[0].reason, "inactive");
+});
+
+test("checkNow: a 404 on the feed surfaces as feed-missing, with the error kept for the log", async () => {
+  const h = checkNowHarness(async () => {
+    throw Object.assign(new Error("Cannot find latest.yml"), { code: "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND" });
+  });
+  h.click();
+  await flush(2);
+  const [result] = h.results;
+  assert.equal(result.kind, "error");
+  if (result.kind === "error") {
+    assert.equal(result.reason, "feed-missing");
+    assert.match(result.detail ?? "", /latest\.yml/, "the raw error survives for a bug report");
+  }
 });

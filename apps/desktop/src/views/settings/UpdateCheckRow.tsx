@@ -42,11 +42,18 @@ import { Row } from "./rows.js";
 
 /** Mirror of the shell's CheckResult (application/src/updater.ts). Duplicated
  *  rather than imported: apps/desktop must not depend on the shell's source
- *  tree, and the shape is four fields. */
+ *  tree, and the shape is a handful of fields.
+ *
+ *  The failure case carries a REASON, not a message: the shell classifies the
+ *  rejection and this component owns the wording, so the sentence a user reads
+ *  lives in the same dictionary as every other string on the page. */
+type CheckFailureReason = "inactive" | "feed-missing" | "network" | "timeout" | "unknown";
+
 type CheckResult =
-  | { kind: "checked" }
+  | { kind: "up-to-date"; current: string }
+  | { kind: "available"; version: string }
   | { kind: "busy" }
-  | { kind: "error"; message: string };
+  | { kind: "error"; reason: CheckFailureReason };
 
 interface UpdateBridge {
   checkNow?: () => Promise<CheckResult | null>;
@@ -65,6 +72,32 @@ type Status =
   | { kind: "idle" }
   | { kind: "checking" }
   | { kind: "done"; result: CheckResult };
+
+/** The sentence for one verdict. Pure, so the mapping is testable without a
+ *  renderer — and so there is exactly one place where a new failure reason
+ *  has to be given words. */
+function describe(result: CheckResult, t: typeof TEXT.settings.general.update): string {
+  switch (result.kind) {
+    case "up-to-date": return t.upToDate(result.current);
+    case "available": return t.available(result.version);
+    case "busy": return t.busy;
+    case "error": return describeFailure(result.reason, t);
+  }
+}
+
+/** Failure wording, split out because the reason union is the part that grows. */
+function describeFailure(
+  reason: CheckFailureReason,
+  t: typeof TEXT.settings.general.update,
+): string {
+  switch (reason) {
+    case "inactive": return t.inactive;
+    case "feed-missing": return t.feedMissing;
+    case "network": return t.networkFailed;
+    case "timeout": return t.timeout;
+    case "unknown": return t.unknown;
+  }
+}
 
 export function UpdateCheckRow() {
   const t = TEXT.settings.general.update;
@@ -96,7 +129,10 @@ export function UpdateCheckRow() {
     try {
       immediate = await shell.checkNow();
     } catch {
-      setStatus({ kind: "done", result: { kind: "error", message: "check failed" } });
+      // The IPC call itself failed, so the shell never answered. That is a
+      // transport failure between the two processes, which for the user is
+      // the same situation as an unreachable server: try again.
+      setStatus({ kind: "done", result: { kind: "error", reason: "network" } });
       return;
     }
     // An error right away (updater not armed in this build) is the answer.
@@ -111,14 +147,16 @@ export function UpdateCheckRow() {
       try {
         result = await shell.checkResult!();
       } catch {
-        result = { kind: "error", message: "check failed" };
+        result = { kind: "error", reason: "network" };
       }
       if (result !== null) {
         setStatus({ kind: "done", result });
         return;
       }
       if (Date.now() >= deadline) {
-        setStatus({ kind: "done", result: { kind: "error", message: "timeout" } });
+        // The probe outlived the budget with nothing to report. "timeout" is
+        // the honest verdict: the check did not fail, it did not answer.
+        setStatus({ kind: "done", result: { kind: "error", reason: "timeout" } });
         return;
       }
       timers.current.push(setTimeout(() => void poll(), RESULT_POLL_INTERVAL_MS));
@@ -142,12 +180,13 @@ export function UpdateCheckRow() {
   // behind the "!" like every other row's. Once clicked, the same slot carries
   // the outcome — and an outcome nobody has to hover to read is the whole
   // point of pressing the button, so from then on it is drawn visibly.
+  //
+  // Every outcome says what happened, in its own words. Collapsing them into
+  // "check complete" made a found update indistinguishable from no update;
+  // collapsing every failure into "check your network" sent users to debug a
+  // connection that was fine while the release itself had no assets.
   const outcome = status.kind === "done"
-    ? (status.result.kind === "checked"
-      ? t.checked
-      : status.result.kind === "busy"
-        ? t.busy
-        : t.failed)
+    ? describe(status.result, t)
     : checking
       ? t.checking
       : undefined;

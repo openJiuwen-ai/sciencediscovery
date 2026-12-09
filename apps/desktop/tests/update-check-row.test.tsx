@@ -112,7 +112,7 @@ test("W42: bridge present — the row offers the button", () => {
 test("W42: an immediate error (updater not armed) is reported, not swallowed", async () => {
   let calls = 0;
   withBridge({
-    checkNow: async () => { calls += 1; return { kind: "error", message: "updater not active" }; },
+    checkNow: async () => { calls += 1; return { kind: "error", reason: "inactive" }; },
     checkResult: async () => null,
   });
   const renderer = await act(async () => create(React.createElement(UpdateCheckRow)));
@@ -120,8 +120,62 @@ test("W42: an immediate error (updater not armed) is reported, not swallowed", a
   assert.ok(button, "the action button is on screen before the click");
   await act(async () => { (button.props as { onClick: () => void }).onClick(); });
   assert.equal(calls, 1, "the click must reach the shell exactly once");
-  assert.ok(textOf(renderer.toJSON()).includes(t.failed),
-    "an unarmed updater reads as a failed check, not as silence");
+  assert.ok(textOf(renderer.toJSON()).includes(t.inactive),
+    "an unarmed updater must name its own cause, not read as a network failure");
+});
+
+test("W42: 'no update' and 'update found' are different sentences", async () => {
+  // The two halves of the old single "checked" state. Reporting them
+  // identically was the defect: a user with an update waiting was told
+  // "check complete, if a new version exists the card shows it" — which is
+  // exactly what they already knew before pressing the button.
+  for (const [result, expected] of [
+    [{ kind: "up-to-date", current: "0.4.2" }, t.upToDate("0.4.2")],
+    [{ kind: "available", version: "0.4.3" }, t.available("0.4.3")],
+  ] as const) {
+    withBridge({ checkNow: async () => result, checkResult: async () => null });
+    const renderer = await act(async () => create(React.createElement(UpdateCheckRow)));
+    const [button] = actionButtons(renderer);
+    await act(async () => { (button.props as { onClick: () => void }).onClick(); });
+    const text = textOf(renderer.toJSON());
+    assert.ok(text.includes(expected), `expected the row to say ${JSON.stringify(expected)}, got ${JSON.stringify(text)}`);
+    assert.ok(!text.includes(t.checking), "and the spinner must be gone");
+  }
+});
+
+test("W42: 'up to date' names the version it is talking about", () => {
+  // A bare "you are up to date" is unfalsifiable if the app checked the
+  // wrong feed; the version makes the claim checkable.
+  assert.ok(t.upToDate("0.4.2").includes("0.4.2"));
+  assert.ok(t.available("0.4.3").includes("0.4.3"));
+});
+
+test("W42: each failure reason gets its own wording, and none is the network line", () => {
+  // The reason exists to change what the user does next, so the sentences
+  // must actually differ. A broken release feed (v0.4.2 shipped zero assets)
+  // said "please check the network connection" and sent every reporter to
+  // debug a connection that was fine.
+  const reasons = ["inactive", "feed-missing", "network", "timeout", "unknown"] as const;
+  const sentences = new Map<string, string>([
+    ["inactive", t.inactive],
+    ["feed-missing", t.feedMissing],
+    ["network", t.networkFailed],
+    ["timeout", t.timeout],
+    ["unknown", t.unknown],
+  ]);
+  assert.equal(sentences.size, reasons.length, "every reason needs a sentence");
+  assert.equal(new Set(sentences.values()).size, reasons.length, "and no two reasons may share one");
+  for (const reason of reasons) {
+    const sentence = sentences.get(reason)!;
+    assert.ok(sentence.length > 0, `${reason} must say something`);
+    if (reason !== "network") {
+      assert.ok(!/网络连接/.test(sentence) || /不是你的网络/.test(sentence),
+        `${reason} must not tell the user to check the network: ${sentence}`);
+    }
+  }
+  // The feed-missing line has to release the user from the network theory
+  // explicitly, because that is the one they will otherwise keep chasing.
+  assert.match(t.feedMissing, /不是你的网络/);
 });
 
 test("W42: null means 'probe running' — the verdict is polled until it lands", async (context) => {
@@ -132,7 +186,7 @@ test("W42: null means 'probe running' — the verdict is polled until it lands",
     checkResult: async () => {
       polls += 1;
       // The first poll is before the probe settles, the second has the answer.
-      return polls >= 2 ? { kind: "checked" } : null;
+      return polls >= 2 ? { kind: "up-to-date", current: "0.4.2" } : null;
     },
   });
   const renderer = await act(async () => create(React.createElement(UpdateCheckRow)));
@@ -142,7 +196,7 @@ test("W42: null means 'probe running' — the verdict is polled until it lands",
   await act(async () => { context.mock.timers.tick(500); });
   await act(async () => { context.mock.timers.tick(500); });
   assert.ok(polls >= 2, `expected the row to poll again for a verdict, saw ${polls}`);
-  assert.ok(textOf(renderer.toJSON()).includes(t.checked), "a settled probe reports completion");
+  assert.ok(textOf(renderer.toJSON()).includes(t.upToDate("0.4.2")), "a settled probe reports its verdict");
 });
 
 test("W42: a verdict that never arrives times out instead of spinning forever", async (context) => {
@@ -158,6 +212,6 @@ test("W42: a verdict that never arrives times out instead of spinning forever", 
       await Promise.resolve();
     }
   });
-  assert.ok(textOf(renderer.toJSON()).includes(t.failed),
-    "an endless poll must end in a failure line, not a stuck spinner");
+  assert.ok(textOf(renderer.toJSON()).includes(t.timeout),
+    "an endless poll must end in the timeout line, not a stuck spinner and not a network accusation");
 });

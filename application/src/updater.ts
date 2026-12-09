@@ -84,31 +84,151 @@ export function drainGateVerdict(stackState: "none" | "running" | "stopping"): D
 }
 
 /** [W42] Outcome of a manual「检查更新」, rendered beside the button.
- *  "checked" means the probe ran and its verdict arrived over the events
- *  (update-available / update-not-available) — the settings page does not
- *  need to know which, because the card already shows it when there is
- *  something to offer. "busy" and "error" are the two states the button
- *  itself must explain. Pure. */
+ *
+ *  "up-to-date" and "available" are the two halves of the old "checked": the
+ *  probe reached the feed and answered, and WHICH answer it gave is the whole
+ *  point of pressing the button. Reporting a found update as "check complete,
+ *  the card will tell you" made the most useful outcome the vaguest one.
+ *
+ *  "error" carries a CAUSE rather than a message string. The reason is that
+ *  the three failures users actually hit have nothing in common and lead to
+ *  opposite advice: an unreachable feed is the user's network, a missing
+ *  `latest.yml` is a broken release, and an unarmed updater is a dev build.
+ *  Collapsing them into one sentence ("check failed, check your network")
+ *  sent everyone to debug the one thing that is usually fine — measured on
+ *  the v0.4.2 release, whose GitHub release had no assets at all, so every
+ *  client reported a network problem while the network was fine. Pure. */
 export type CheckResult =
-  | { kind: "checked" }
+  | { kind: "up-to-date"; current: string }
+  | { kind: "available"; version: string }
   | { kind: "busy" }
-  | { kind: "error"; message: string };
+  | { kind: "error"; reason: CheckFailureReason; detail?: string };
+
+/** Why a manual check failed, in the terms the user has to act on. */
+export type CheckFailureReason =
+  /** The feed answered but the file the updater needs is not there: the
+   *  release exists without `latest.yml` / the blockmap, or the tag has no
+   *  assets at all. Nothing the user can fix; re-checking will not help. */
+  | "feed-missing"
+  /** No usable connection: DNS, TLS, proxy, offline, timeout. */
+  | "network"
+  /** The updater is not armed at all — a dev build, or a build whose publish
+   *  configuration was stripped. The button should not have offered itself. */
+  | "inactive"
+  /** The probe outlived the wait budget without answering. */
+  | "timeout"
+  /** Anything else, including a malformed feed. Kept separate so an
+   *  unclassified failure is reported honestly rather than mislabelled. */
+  | "unknown";
+
+/** Map an electron-updater rejection onto the reason the user needs.
+ *
+ *  The classification reads the error `code` when electron-updater set one
+ *  (it prefixes its own with `ERR_UPDATER_`) and falls back to the syscall
+ *  codes Node sets on socket failures. Both are checked because a 404 inside
+ *  `GitHubProvider` is rewritten into `ERR_UPDATER_CHANNEL_FILE_NOT_FOUND`,
+ *  while a refused connection reaches us as a bare `ECONNREFUSED` with no
+ *  `ERR_UPDATER_` code at all. Pure. */
+export function classifyCheckFailure(error: unknown): CheckFailureReason {
+  const record = (error ?? {}) as { code?: unknown; name?: unknown; message?: unknown };
+  const code = typeof record.code === "string" ? record.code : "";
+  const message = typeof record.message === "string" ? record.message : String(error ?? "");
+
+  // Release-side defects: the feed URL resolved, the artifact did not.
+  // ERR_UPDATER_CHANNEL_FILE_NOT_FOUND is the one this repo actually hits —
+  // a release whose assets were never uploaded (v0.4.2), or a tag the client
+  // guesses and the upstream does not have.
+  if (
+    code === "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND"
+    || code === "ERR_UPDATER_LATEST_VERSION_NOT_FOUND"
+    || code === "ERR_UPDATER_NO_PUBLISHED_VERSIONS"
+    || code === "ERR_UPDATER_RELEASE_NOT_FOUND"
+    || code === "ERR_UPDATER_ASSET_NOT_FOUND"
+    || code === "ERR_UPDATER_BLOCKMAP_FILE_NOT_FOUND"
+  ) {
+    return "feed-missing";
+  }
+
+  // A malformed feed is a publisher bug too, but it is NOT "the file is
+  // missing" and no re-release of the same file fixes it.
+  if (code === "ERR_UPDATER_INVALID_RELEASE_FEED" || code === "ERR_UPDATER_INVALID_UPDATE_INFO") {
+    return "unknown";
+  }
+
+  // Transport failures. `fetch failed` is what Electron's net stack surfaces
+  // when the request never left the machine (no route, proxy refused, DNS);
+  // the syscall codes cover the same ground reached through a different path.
+  const transport = new Set([
+    "ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT",
+    "EPIPE", "EHOSTUNREACH", "ENETUNREACH", "CERT_HAS_EXPIRED",
+    "ERR_TLS_CERT_ALTNAME_INVALID", "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+    "SELF_SIGNED_CERT_IN_CHAIN",
+  ]);
+  if (transport.has(code)) return "network";
+  if (/fetch failed|net::ERR_|getaddrinfo|socket hang up/i.test(message)) return "network";
+  // The updater's own timeout wording; a 5xx is also "try again later" from
+  // the user's point of view, but that is a server problem we must not blame
+  // on their connection, so only timeouts land here.
+  if (/timed? ?out/i.test(message)) return "timeout";
+
+  return "unknown";
+}
 
 /** What the settings page should say for a manual-check result. Pure.
- *  `null` means "nothing to say yet" (no click in this session). */
+ *  `null` means "nothing to say yet" (no click in this session).
+ *
+ *  The sentence names the cause, because the cause decides what the user
+ *  does next: retry (network), wait (busy), stop looking (feed broken), or
+ *  nothing at all because the answer is already the good news. */
 export function checkResultMessage(
   result: CheckResult | null,
   locale: "zh-CN" | "en",
 ): string | null {
   if (result === null) return null;
   const zh = locale === "zh-CN";
-  if (result.kind === "checked") {
-    return zh ? "已是最新版本，或已发现新版本（见左下角提示）" : "Up to date, or a new version was found (see the bottom-left card)";
+  switch (result.kind) {
+    case "up-to-date":
+      return zh
+        ? `已是最新版本（当前 ${result.current}）`
+        : `You are on the latest version (${result.current})`;
+    case "available":
+      return zh
+        ? `发现新版本 ${result.version}，左下角已显示提示`
+        : `Version ${result.version} is available — see the card in the bottom-left corner`;
+    case "busy":
+      return zh ? "正在下载或等待安装，请稍候" : "A download or a pending install is in progress";
+    case "error":
+      return checkFailureMessage(result.reason, locale);
   }
-  if (result.kind === "busy") {
-    return zh ? "正在下载或等待安装，请稍候" : "A download or a pending install is in progress";
+}
+
+/** The failure sentence alone. Split out so the SPA's mirror of this wording
+ *  (apps/desktop text/zh.ts, text/en.ts) and this one can be checked against
+ *  the same list of reasons. Pure. */
+export function checkFailureMessage(reason: CheckFailureReason, locale: "zh-CN" | "en"): string {
+  const zh = locale === "zh-CN";
+  switch (reason) {
+    case "inactive":
+      return zh
+        ? "此版本未启用自动更新（开发版），无法检查新版本"
+        : "This build has no update channel (development build), so there is nothing to check against";
+    case "feed-missing":
+      return zh
+        ? "更新源不可用：发布页缺少更新信息（latest.yml）。这不是你的网络问题，请联系发布者重新上传安装包"
+        : "The update feed is unavailable: the release has no latest.yml. This is not a network problem on your side — ask the publisher to re-upload the installer";
+    case "network":
+      return zh
+        ? "检查失败：无法连接更新服务器（网络或代理问题），请联网后重试"
+        : "Check failed: could not reach the update server (network or proxy). Reconnect and try again";
+    case "timeout":
+      return zh
+        ? "检查超时：更新服务器没有及时响应，请稍后重试"
+        : "The check timed out — the update server did not answer in time. Try again later";
+    default:
+      return zh
+        ? "检查失败：更新服务器返回了无法识别的内容，请稍后重试或联系发布者"
+        : "Check failed: the update server returned something unusable. Try again later, or contact the publisher";
   }
-  return zh ? "检查失败，请检查网络连接" : "Check failed — please check the network";
 }
 
 /** The user-facing drain-gate message. Pure. */
@@ -479,17 +599,31 @@ export function setupAutoUpdate(opts: SetupOptions): void {
     // Clear the dismissals so this explicit ask can surface the offer again.
     dismissedVersions.clear();
     autoUpdater.checkForUpdates().then((result) => {
-      // electron-updater resolves with UpdateCheckResult|null; a null means
-      // the updater is inactive. update-available/update-not-available carry
-      // the actual verdict, so "checked" is the honest answer here.
+      // electron-updater resolves with UpdateCheckResult|null. A null means
+      // the updater is inactive (isUpdaterActive() returned false: not a
+      // packaged build), which is a different thing from "no update".
       if (result == null) {
-        opts.onCheckResult?.({ kind: "error", message: "updater inactive in this build" });
+        opts.onCheckResult?.({ kind: "error", reason: "inactive" });
         return;
       }
-      opts.onCheckResult?.({ kind: "checked" });
+      // The resolution carries the verdict — doCheckForUpdates() emits
+      // update-available/update-not-available BEFORE it resolves, so the card
+      // is already handled by its own listener. What the button must report
+      // is which of the two happened; the old code reported "checked" for
+      // both, which told a user with an available update nothing.
+      const verdict = result as { isUpdateAvailable?: unknown; updateInfo?: { version?: unknown } };
+      const version = typeof verdict.updateInfo?.version === "string" ? verdict.updateInfo.version : "";
+      if (verdict.isUpdateAvailable === true && version !== "") {
+        opts.onCheckResult?.({ kind: "available", version });
+        return;
+      }
+      opts.onCheckResult?.({ kind: "up-to-date", current: app.getVersion() });
     }).catch((err: unknown) => {
+      // The reason, not the raw error: main.ts stores this and the settings
+      // page turns it into a sentence that tells the user what to do. The
+      // error text itself stays in the log, where it helps a bug report.
       log(`update: manual check failed: ${String(err)}`);
-      opts.onCheckResult?.({ kind: "error", message: String(err) });
+      opts.onCheckResult?.({ kind: "error", reason: classifyCheckFailure(err), detail: String(err) });
     });
   });
 
