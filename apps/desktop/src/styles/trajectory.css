@@ -310,8 +310,20 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
+  overflow: hidden;
   color: var(--muted);
   font-weight: 400;
+}
+
+.trajectory-meta-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trajectory-meta .trajectory-badge {
+  flex: 0 0 auto;
 }
 
 .trajectory-badge {
@@ -328,9 +340,12 @@
 }
 
 .trajectory-tokens {
+  min-width: 0;
+  overflow: hidden;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
   text-align: right;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -653,7 +668,7 @@
 
 @media (max-width: 900px) {
   .trajectory {
-    --trajectory-columns: minmax(0, 1fr) 44px 44px 44px 72px;
+    --trajectory-columns: minmax(0, 1fr) 50px 50px 50px 72px;
   }
 
   .trajectory-row,

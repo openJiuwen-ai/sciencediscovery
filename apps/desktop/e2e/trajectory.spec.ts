@@ -67,7 +67,7 @@ test("the trajectory board opens from the header, reads a request and returns to
   await expect(columns).toContainText("输出");
   await expect(columns).toContainText("思考");
   const replyRow = board.locator(".trajectory-row[data-kind='assistant']");
-  await expect(replyRow.locator(".trajectory-tokens")).toHaveText(["9,216", "184", "180"]);
+  await expect(replyRow.locator(".trajectory-tokens")).toHaveText(["104,857", "1,048,576", "180"]);
   // A tool call carries no request usage, so its three cells stay empty.
   await expect(board.locator(".trajectory-row[data-kind='tool']").first().locator(".trajectory-tokens:not(.trajectory-tokens-empty)")).toHaveCount(0);
   await expect(board).toContainText("结构已读取，晶格为立方。");
@@ -298,6 +298,27 @@ test("the board stays usable and aligned as the window narrows", async ({ page }
     }
     for (let index = 1; index < boxes.length; index += 1) {
       expect(boxes[index]!.y, `rows overlap at ${width}`).toBeGreaterThanOrEqual(boxes[index - 1]!.y + boxes[index - 1]!.height - 1);
+    }
+    // Long counts and request metadata stay inside their cells: the token and
+    // meta cells clip, and every cell stays within the row.
+    for (const row of rows) {
+      const fit = await row.evaluate((element) => {
+        const clipped = (selector: string): boolean => [...element.querySelectorAll(selector)].every((node) => {
+          const style = getComputedStyle(node);
+          return style.overflow === "hidden" && style.textOverflow === "ellipsis";
+        });
+        const rowBox = element.getBoundingClientRect();
+        const within = [...element.children].every((child) => {
+          const box = child.getBoundingClientRect();
+          // A column hidden at this breakpoint has no box of its own.
+          if (box.width === 0 && box.height === 0) return true;
+          return box.left >= rowBox.left - 1 && box.right <= rowBox.right + 1;
+        });
+        return { clippedMeta: clipped(".trajectory-meta-text"), clippedTokens: clipped(".trajectory-tokens"), within };
+      });
+      expect(fit.within, `cell paints outside its row at ${width}`).toBe(true);
+      expect(fit.clippedMeta, `request meta does not clip at ${width}`).toBe(true);
+      expect(fit.clippedTokens, `token cells do not clip at ${width}`).toBe(true);
     }
     // The header and the rows share one column template: the event column
     // starts at the same x, and while the token columns are shown their header
