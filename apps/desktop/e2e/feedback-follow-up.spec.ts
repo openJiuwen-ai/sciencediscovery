@@ -20,6 +20,7 @@ import { TOKEN, TOKEN_STORAGE_KEY, installMockApi } from "./fixtures.js";
 
 const HISTORY_KEY = "sciencediscovery-desktop:feedback-history";
 const LOCALE_KEY = "sciencediscovery-desktop:locale";
+const DRAFT_KEY = "sciencediscovery-desktop:feedback-draft";
 const ENDPOINT = "https://sciencediscovery-feedback.sciencediscovery.workers.dev/api/feedback/follow-up";
 
 const record = {
@@ -37,6 +38,9 @@ test("补充信息 appends to the same report", { tag: "@ui-st" }, async ({ page
       localStorage.setItem(tokenKey, token);
       localStorage.setItem(historyKey, stored);
       localStorage.setItem(localeKey, "zh-CN");
+      localStorage.setItem("sciencediscovery-desktop:feedback-draft", JSON.stringify({
+        kind: "bug", body: "未发送的草稿", contact: "", reproducibility: "always", impact: "minor", includeDiagnostics: true,
+      }));
     },
     [TOKEN_STORAGE_KEY, TOKEN, HISTORY_KEY, LOCALE_KEY, JSON.stringify([record])] as const,
   );
@@ -74,4 +78,7 @@ test("补充信息 appends to the same report", { tag: "@ui-st" }, async ({ page
 
   await page.getByRole("button", { name: "完成" }).click();
   await expect(page.locator(".feedback-history-item")).toHaveCount(1);
+
+  await page.getByRole("tab", { name: "填写反馈" }).click();
+  await expect(page.locator(".feedback-body")).toHaveValue("未发送的草稿");
 });

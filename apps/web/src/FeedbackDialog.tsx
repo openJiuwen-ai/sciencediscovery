@@ -363,6 +363,19 @@ export function FeedbackDialog() {
     }
   }
 
+  function leaveFollowUp(): void {
+    const draft = loadFeedbackDraft(storage());
+    setKind(draft.kind);
+    setBody(draft.body);
+    setContact(draft.contact);
+    setReproducibility(draft.reproducibility);
+    setImpact(draft.impact);
+    setIncludeDiagnostics(draft.includeDiagnostics);
+    setFollowUpReceipt(undefined);
+    setSubmitState({ state: "idle" });
+    setTab("history");
+  }
+
   function deleteRecord(receipt: string): void {
     setHistory(removeFeedbackRecord(storage(), receipt));
     setChecking((current) => current.filter((item) => item !== receipt));
@@ -468,7 +481,7 @@ export function FeedbackDialog() {
     <div className="config-backdrop feedback-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) close(); }}>
       <section aria-label={t("feedback.dialogTitle")} aria-modal="true" className="config-panel feedback-dialog" role="dialog">
         <div className="config-header">
-          <div><span className="eyebrow">{t("feedback.entry")}</span><h2>{t("feedback.dialogTitle")}</h2></div>
+          <div><span className="eyebrow">{t("feedback.entry")}</span><h2>{followUpReceipt ? t("feedback.followUp.title") : t("feedback.dialogTitle")}</h2></div>
           <div className="feedback-header-actions">
             {tab === "compose" && submitState.state === "idle" ? (
               <button className="feedback-issue-link" onClick={openIssue} type="button">{t("feedback.openIssue")}</button>
@@ -518,7 +531,7 @@ export function FeedbackDialog() {
                 </button>
               )}
               <button className="secondary-button" type="button" onClick={() => {
-                if (followUpReceipt) { setFollowUpReceipt(undefined); setSubmitState({ state: "idle" }); setTab("history"); }
+                if (followUpReceipt) leaveFollowUp();
                 else close();
               }}>{followUpReceipt ? t("feedback.followUp.done") : t("feedback.success.done")}</button>
             </div>
@@ -571,7 +584,7 @@ export function FeedbackDialog() {
               />
               <span className="feedback-counter">{t("feedback.body.counter", { count: trimmedBody.length, max: bodyBudget })}</span>
             </label>
-            {showBodyTooShort ? <p className="feedback-inline-error" role="status">{t("feedback.body.tooShort", { min: FEEDBACK_MIN_BODY })}</p> : null}
+            {showBodyTooShort ? <p className="feedback-inline-error" role="status">{t("feedback.body.tooShort", { min: followUpReceipt ? FEEDBACK_FOLLOW_UP_MIN_BODY : FEEDBACK_MIN_BODY })}</p> : null}
 
             {/* Attachments belong to the description, so they sit right under it
                 instead of trailing the submit button across the dialog. */}
@@ -683,7 +696,7 @@ export function FeedbackDialog() {
 
             <div className="feedback-actions">
               <button className="primary-button" disabled={!canSubmit} type="button" onClick={() => void submit()}>
-                {submitting ? <span className="feedback-button-copy"><SpinnerIcon size={14} />{t("feedback.submitting")}</span> : <span className="feedback-button-copy"><SendIcon size={14} />{t("feedback.submit")}</span>}
+                {submitting ? <span className="feedback-button-copy"><SpinnerIcon size={14} />{followUpReceipt ? t("feedback.followUp.submitting") : t("feedback.submitting")}</span> : <span className="feedback-button-copy"><SendIcon size={14} />{followUpReceipt ? t("feedback.followUp.submit") : t("feedback.submit")}</span>}
               </button>
             </div>
           </div>
