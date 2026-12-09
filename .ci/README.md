@@ -446,9 +446,9 @@ request, stays on GitHub-hosted runners. The `policy` log prints the decision
 and its reason (`self-hosted PR routing: ON|OFF (...)`). An organization member
 whose membership is private may be reported as `CONTRIBUTOR`; that pull request
 simply stays hosted. Keep the repository's **Settings → Actions → General →
-Fork pull request workflows** set to **Require approval for all outside
-collaborators** so untrusted fork PRs cannot edit the workflow to target
-`self-hosted`.
+Fork pull request workflows** set to **Require approval for all external
+contributors** so untrusted fork PRs require maintainer approval before running
+a workflow that edits `.github/workflows/ci.yml` or `.ci/tier-policy.mjs`.
 
 For a trusted pull request, `l1`, `e2e-plan`, `coverage`, `merge-gate`, `UT`,
 `ST`, `Desktop UI-ST and mocked E2E` and the selected mocked E2E shards use
