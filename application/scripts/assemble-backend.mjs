@@ -42,6 +42,7 @@ import {
 import { failureDetail } from "./lib/freeze-build-guards.mjs";
 import { makeJwSrcFilter } from "./lib/jw-src-filter.mjs";
 import { matchJwVenvSweep, isDeadVenvScript, JW_VENV_SWEEP_NESTED, codexVendorDirs, leftoverCodexVendorDirs } from "./lib/payload-slim.mjs";
+import { pycSuffixForVersion, pycSuffixFrom, uncompilablePycFiles } from "./lib/pyc-path.mjs";
 import { payloadCompileEnv, pycBudgetVerdict, regionsBelowRatio, PYC_MIN_RATIO } from "./lib/pyc-budget.mjs";
 import { stagedPatchTag, patchVerifyCommand, patchVerifyFailureDetail } from "./lib/patch-consistency.mjs";
 import { parseAssemblePlatform, assembleDialect, finderAnchorLevel, sitePackagesDepth } from "./lib/assemble-platform.mjs";
@@ -174,7 +175,6 @@ for (const name of VENV_NAMES) {
 // wrong-ABI compiled extensions and dies off-machine (SRE module
 // mismatch / DLL load failure). Gate on pyvenv.cfg version_info.
 let PYTHON_MINOR;
-let PYTHON_CACHE_TAG;
 {
   const venvPython = (venvDir) =>
     /^version_info\s*=\s*(\d+\.\d+)/m.exec(readFileSync(join(venvDir, "pyvenv.cfg"), "utf8"))?.[1];
@@ -197,11 +197,6 @@ let PYTHON_CACHE_TAG;
   // downstream (site-packages paths, compileall targets) — never hardcoded,
   // so a Python bump is a venv re-provision, not a script edit.
   PYTHON_MINOR = base.split(".")[1];
-  // CPython's `cache_tag` is f"{major}{minor}" -> "312" for 3.12, NOT "12".
-  // The pyc file name is `<stem>.cpython-312.pyc`; using PYTHON_MINOR here
-  // would under-count the name by one character and quietly let one file
-  // through the path gate that then kills the whole compileall run.
-  PYTHON_CACHE_TAG = base.split(".").slice(0, 2).join("");
 }
 
 say("sanity checks passed");
@@ -1245,31 +1240,17 @@ const compileAll = (pythonExe, target, exclude) =>
   execFileSync(pythonExe, ["-m", "compileall", "-q", "--invalidation-mode", "checked-hash",
     ...(exclude ? ["-x", exclude] : []), target], { env: compileEnv, windowsHide: true, stdio: "pipe", maxBuffer: 64 * 1024 * 1024 });
 
-/** Byte length cost of turning a source path into its `__pycache__` pyc path.
- *
- *  `cache_from_source` swaps `<dir>/<stem>.py` for
- *  `<dir>/__pycache__/<stem>.cpython-312.pyc`. The directory part is shared,
- *  so the delta is fixed: len("__pycache__/") + len(".cpython-312.pyc") -
- *  len(".py") — independent of depth and of how the name splits between
- *  directory and stem. Verified against importlib.util.cache_from_source.
- *  Hardcoding the arithmetic instead of recomputing per file keeps the
- *  predicate below honest about what it is measuring. */
-const PYC_PATH_DELTA = "__pycache__/".length + `.cpython-${PYTHON_CACHE_TAG}.pyc`.length - ".py".length;
-
-/** Upper bound on the temporary name suffix `py_compile` appends.
- *
- *  py_compile calls `importlib._bootstrap_external._write_atomic`, which writes
- *  `f"{path}.{id(path)}"` and renames it afterwards. That temp name is what
- *  actually breaks the 260-char ceiling, not the final pyc path. `id()` is a
- *  pointer, so on 64-bit CPython it prints at most 20 decimal digits; add the
- *  separator dot. The earlier over-long exclusion budgeted 40 digits and
- *  therefore over-reported the affected set by ~4x — harmless for
- *  correctness, but it also inflated the generated regex far past the
- *  32,767-character Windows command line, which is what nearly sank the fix. */
-const PYC_TEMP_SUFFIX_MAX = 1 + 20;
-
 /** A `compileall -x` pattern covering the .py files whose bytecode cannot be
  *  written, or null when every file fits.
+ *
+ *  Which files those are is decided by lib/pyc-path.mjs, where each rule and
+ *  its exact boundary is under test (test/pyc-path.test.mjs). Two of those
+ *  rules matter for what this build leaves out:
+ *   - the full-path limit is Windows' alone. The same tree on macOS has no
+ *     such ceiling, so a build there must not leave files out for that reason;
+ *   - the bytecode suffix is read from the interpreter (pycSuffix below)
+ *     rather than derived from the version, so an unusual build (free-threaded,
+ *     debug) is measured with the name it really writes.
  *
  *  Why one bad file takes down the whole tree: `compileall` exits 1 if ANY
  *  file fails. The 0.4.2 build died with "bytecode precompile FAILED for
@@ -1300,21 +1281,15 @@ const PYC_TEMP_SUFFIX_MAX = 1 + 20;
  *  command line argument. Measured worst case here is ~9.5 KB for the payload
  *  target, inside the 32,767 Windows limit but not by orders of magnitude, so
  *  the size is asserted rather than assumed. */
-function uncompilablePattern(target, limit = 260) {
-  const overlong = [];
-  const walk = (current) => {
-    let entries;
-    try { entries = readdirSync(current, { withFileTypes: true }); } catch { return; }
-    for (const entry of entries) {
-      const full = join(current, entry.name);
-      if (entry.isDirectory()) { walk(full); continue; }
-      if (!entry.name.endsWith(".py")) continue;
-      if (full.length + PYC_PATH_DELTA + PYC_TEMP_SUFFIX_MAX >= limit) overlong.push(full);
-    }
-  };
-  walk(target);
+function uncompilablePattern(target) {
+  const overlong = uncompilablePycFiles(target, {
+    family: dialect.family,
+    suffix: pycSuffix,
+    list: (directory) => readdirSync(directory, { withFileTypes: true }),
+  });
   if (overlong.length === 0) return null;
-  say(`skipping bytecode for ${overlong.length} file(s) whose .pyc temp path would exceed ${limit} characters`);
+  const limit = dialect.family === "win32" ? "the Windows path limit" : "the file-name limit";
+  say(`skipping bytecode for ${overlong.length} file(s) whose .pyc would exceed ${limit}`);
   // Separators first, then escape what is still a regex metacharacter. Doing
   // it the other way round turns `\` into `\\` and then splits that into two
   // empty separator classes, which silently matches nothing.
@@ -1331,6 +1306,22 @@ function uncompilablePattern(target, limit = 260) {
 
 const basePythonExe = join(out, "python", ...dialect.bundledBasePythonPath.split("/"));
 const jwVenvPython = join(jwPayload, ".venv", dialect.venvBin, dialect.venvPythonName);
+
+/** The bytecode suffix the bundled interpreter writes, read from the
+ *  interpreter itself.
+ *
+ *  `pycSuffixFrom` asks it for the name it would give a compiled file, so the
+ *  answer holds for any build. When the interpreter cannot be run the suffix
+ *  falls back to the one a normal build of that version uses, and the build
+ *  log says so, because the fallback is a guess about a file name. */
+const pycSuffix = (() => {
+  const fromInterpreter = pycSuffixFrom(jwVenvPython, execFileSync);
+  const fallback = pycSuffixForVersion(`3.${PYTHON_MINOR}`);
+  if (fromInterpreter) return fromInterpreter;
+  say(`warning: could not read the bytecode suffix from the interpreter; assuming ${fallback}`);
+  return fallback;
+})();
+
 // sd-services venv interpreter as staged in the payload (envs-template):
 // the A1b+ probe collection's --env services run uses it. Same dialect
 // resolution as jwVenvPython above.
