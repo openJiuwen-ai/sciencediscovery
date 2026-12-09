@@ -68,7 +68,7 @@ export function route(
   backend = 'jiuwenswarm',
   paths = null,
   packagePlatform = 'linux-windows',
-  { selfHostedMergeQueue = false, selfHostedPr = false, trustedPr = false } = {},
+  { selfHostedMergeQueue = false, trustedPr = false } = {},
 ) {
   if (!['pr', 'merge', 'daily', 'release', 'package'].includes(requested)) throw new Error(`Unknown CI profile: ${requested}`);
   // A fork cannot obtain credentials by changing a profile input. Queue
@@ -77,9 +77,9 @@ export function route(
   // Self-hosted Docker runners are strictly limited to trusted merge_group runs
   // when explicitly opted in via the CI_SELF_HOSTED_MERGE_QUEUE repo variable.
   const self_hosted_merge_queue = event === 'merge_group' && selfHostedMergeQueue === true;
-  // Trusted pull requests use the existing self-hosted pool when
-  // CI_SELF_HOSTED_PR opts in; see pullRequestTrust for what makes a PR trusted.
-  const self_hosted_pr = event === 'pull_request' && selfHostedPr === true && trustedPr === true;
+  // Trusted pull requests route directly without a repo variable: GitHub
+  // blanks out `vars.*` on pull_request events from forks.
+  const self_hosted_pr = event === 'pull_request' && trustedPr === true;
   const self_hosted = self_hosted_merge_queue || self_hosted_pr;
   const ut_runner = JSON.stringify(self_hosted ? SELF_HOSTED_RUNNER : 'ubuntu-latest');
   const light_runner = JSON.stringify(
@@ -171,7 +171,6 @@ export function routingOptions(env, payload) {
   const trust = pullRequestTrust(payload, env.GITHUB_ACTOR);
   return {
     selfHostedMergeQueue: env.CI_SELF_HOSTED_MERGE_QUEUE === 'true',
-    selfHostedPr: env.CI_SELF_HOSTED_PR === 'true',
     trustedPr: trust.trusted,
     trustReason: trust.reason,
   };
@@ -256,8 +255,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       routing,
     );
     if (process.env.GITHUB_EVENT_NAME === 'pull_request') {
-      console.log(`self-hosted PR routing: ${result.self_hosted_pr ? 'ON' : 'OFF'} ` +
-        `(CI_SELF_HOSTED_PR=${routing.selfHostedPr}; ${routing.trustReason})`);
+      console.log(`self-hosted PR routing: ${result.self_hosted_pr ? 'ON' : 'OFF'} (${routing.trustReason})`);
     }
     for (const [key,value] of Object.entries(result)) appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
   }
