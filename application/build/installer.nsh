@@ -35,15 +35,17 @@
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
 
-Var sdArchiveWriteStart
-Var sdArchiveExtractStart
-Var sdArchiveExtractEnd
-Var sdArchiveExtractFallback
+!ifndef BUILD_UNINSTALLER
+  Var sdArchiveWriteStart
+  Var sdArchiveExtractStart
+  Var sdArchiveExtractEnd
+  Var sdArchiveExtractFallback
 
-!macro sdRecordInstallTick TARGET
-  System::Call 'kernel32::GetTickCount64() l .s'
-  Pop ${TARGET}
-!macroend
+  !macro sdRecordInstallTick TARGET
+    System::Call 'kernel32::GetTickCount64() l .s'
+    Pop ${TARGET}
+  !macroend
+!endif
 
 ; MUI_WELCOMEPAGE_TEXT removed — the MUI2 language-file default welcome
 ; text is the release form.
