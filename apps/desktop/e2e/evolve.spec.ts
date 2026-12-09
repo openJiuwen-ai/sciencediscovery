@@ -514,6 +514,16 @@ test("the settings row still opens the create dialog while a search runs, and sa
   );
   await dialog.getByLabel("任务描述").fill("让压缩比更高");
   await expect(dialog.getByRole("button", { name: "填入输入框" })).toBeDisabled();
+  // The form stays live while it cannot start: switching the algorithm and the
+  // checkpoint pace keeps the choices, and the reason keeps naming the search.
+  await dialog.getByRole("radio", { name: /OpenEvolve/ }).click();
+  await dialog.getByRole("switch", { name: /检查点需要人工确认/ }).uncheck();
+  await expect(dialog.getByRole("radio", { name: /OpenEvolve/ })).toBeChecked();
+  await expect(dialog.getByRole("switch", { name: /检查点需要人工确认/ })).not.toBeChecked();
+  await expect(dialog.locator(".evolve-create-blocked")).toHaveText(
+    "本会话已有正在运行的实验。请在对话中的卡片里打开它，或等它结束后再开始新的实验。",
+  );
+  await expect(dialog.getByRole("button", { name: "填入输入框" })).toBeDisabled();
 });
 
 test("the create dialog collects the task and hands the whole command to the composer", async ({ page }) => {
@@ -558,6 +568,9 @@ test("the create dialog collects the task and hands the whole command to the com
     mimeType: "application/json",
     buffer: Buffer.from('{"window":8,"capacity":32}'),
   });
+  // A structured starting point with no field selected is still nothing to
+  // search over: the start stays disabled until at least one field is picked.
+  await expect(dialog.getByRole("button", { name: "填入输入框" })).toBeDisabled();
   await dialog.getByRole("checkbox", { name: "参与搜索 window" }).check();
   expect(posts(mock)).toHaveLength(0);
 
@@ -665,11 +678,17 @@ test("a host with no sandbox asks for the no-isolation confirmation before sendi
   await expect(dialog).toBeVisible();
   expect(posts(mock)).toHaveLength(0);
 
+  // The no-isolation warning is asked once, and the checkpoint pace chosen
+  // beside it rides along as its own flag rather than being asked again.
+  await dialog.getByRole("switch", { name: /检查点需要人工确认/ }).uncheck();
   await dialog.getByRole("button", { name: "填入输入框" }).click();
+  await expect(page.getByRole("alertdialog")).toHaveCount(1, "one confirmation, not one per flag");
   await page.getByRole("alertdialog").getByRole("button", { name: "仍然继续" }).click();
   // The answer became the command's flag, and the token carries it into the
   // message the user finally sends.
-  await expect(page.locator(".composer-command")).toHaveText("/evolve-design --algorithm puct --allow-direct");
+  await expect(page.locator(".composer-command")).toHaveText(
+    "/evolve-design --algorithm puct --no-confirm --allow-direct",
+  );
   await expect(page.locator("#composer-textarea")).toHaveValue("让压缩比更高");
   expect(posts(mock)).toHaveLength(0);
 
@@ -679,7 +698,7 @@ test("a host with no sandbox asks for the no-isolation confirmation before sendi
       (call) =>
         call.method === "POST" &&
         call.path === "/api/sessions/session-1/messages" &&
-        call.body?.includes("/evolve-design --algorithm puct --allow-direct 让压缩比更高") === true,
+        call.body?.includes("/evolve-design --algorithm puct --no-confirm --allow-direct 让压缩比更高") === true,
     ),
   ).toBe(true);
 });
@@ -1687,3 +1706,171 @@ test("the English interface carries the whole design from creation to the result
   await expect(page.locator(".evolve-node-row")).toHaveCount(2);
 });
 
+
+/**
+ * E2E-META
+ * Purpose: A candidate whose source was pruned says so, instead of drawing an empty diff as if it were unchanged.
+ * Steps:
+ *   1. Open a live search and select the node whose candidate source answers 404.
+ *   2. Assert the unavailable notice, no diff body, and that the full-window view cannot open.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none; model behavior is deterministic fixture data.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: none
+ * OtherExternal: none
+ * Credentials: fixture token only
+ * CostSideEffects: none
+ */
+test("a pruned candidate source is named as unavailable rather than shown as unchanged", async ({ page }) => {
+  await installMockApi(page, {
+    evolveRunsBySession: { "session-1": [liveRun()] },
+    // The root is still retained; the accepted child's source is not.
+    evolveSources: { "sha256:root": "def fit(x):\n    return x\n" },
+    evolveUnavailableSources: ["sha256:a"],
+    sessions: [sessionWithSearch()],
+  });
+  await page.goto("/");
+  await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+  await page.locator(".evolve-run-open").first().click();
+  await page.locator(".evolve-node-row").filter({ hasText: "Node #1" }).click();
+
+  const drawer = page.locator(".evolve-drawer");
+  // A failed read is not "identical to the parent", and it is not an empty
+  // program either: both would be claims the client cannot make.
+  await expect(drawer.locator(".evolve-inspector-note")).toHaveText("源码不可用（可能已被清理）。");
+  await expect(drawer.locator(".evolve-diff")).toHaveCount(0);
+  await expect(drawer.locator(".evolve-source-hidden")).toHaveCount(0);
+  // There is nothing to expand, so the full-window control is not offered as a
+  // live action over a missing body.
+  await expect(drawer.getByRole("button", { name: "展开代码变更" })).toBeDisabled();
+});
+
+/**
+ * E2E-META
+ * Purpose: A JSON starting point chosen in the setup dialog survives a reload as the composer's draft, direction included.
+ * Steps:
+ *   1. Collect a task and a JSON starting point in the setup dialog and fill the composer.
+ *   2. Reload, assert the token and sentence come back, and send.
+ *   3. Assert the message carries the original JSON baseline and selected field.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none; model behavior is deterministic fixture data.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: none
+ * OtherExternal: none
+ * Credentials: fixture token only
+ * CostSideEffects: none
+ */
+test("a JSON starting point survives a reload with its command and selected field", async ({ page }) => {
+  const mock = await installMockApi(page, { sessions: [makeSession()] });
+  await page.goto("/");
+  await page.waitForLoadState("networkidle");
+  await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
+
+  await openEvolve(page);
+  const dialog = page.getByRole("dialog", { name: "新建程序演进实验" });
+  await dialog.getByLabel("任务描述").fill("让压缩比更高");
+  await dialog.getByRole("switch", { name: "自定义演进参数" }).check();
+  await dialog.getByLabel("上传 JSON").setInputFiles({
+    name: "compression.json",
+    mimeType: "application/json",
+    buffer: Buffer.from('{"window":8,"capacity":32}'),
+  });
+  await dialog.getByRole("checkbox", { name: "参与搜索 window" }).check();
+  await dialog.getByRole("button", { name: "填入输入框" }).click();
+
+  const composer = page.locator("#composer-textarea");
+  await expect(composer).toHaveValue("让压缩比更高");
+  await expect(page.locator(".composer-command")).toHaveText("/evolve-design --algorithm puct");
+  // The parameters ride with the token, so the saved draft has to carry them,
+  // not only the sentence: a reload that restored the text but forgot the
+  // baseline would send a search over the wrong starting values.
+  await expect.poll(() => page.evaluate(() => {
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index);
+      if (!key?.startsWith("sciencediscovery-desktop:composer-draft")) continue;
+      const raw = localStorage.getItem(key) ?? "";
+      if (raw.includes('"baseline"') && raw.includes("window")) return true;
+    }
+    return false;
+  })).toBe(true);
+
+  await page.reload();
+  await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
+  await expect(composer).toHaveValue("让压缩比更高");
+  await expect(page.locator(".composer-command")).toHaveText("/evolve-design --algorithm puct");
+
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await expect.poll(() => mock.calls.some(
+    (call) =>
+      call.method === "POST" &&
+      call.path === "/api/sessions/session-1/messages" &&
+      call.body?.includes("```evolve-input") === true &&
+      call.body?.includes("window") === true &&
+      call.body?.includes("capacity") === true,
+  )).toBe(true);
+});
+
+/**
+ * E2E-META
+ * Purpose: The expand control opens the source as a full-window sheet, and Escape closes that sheet without closing the node drawer.
+ * Steps:
+ *   1. Open an accepted node and count the diff rows drawn in the drawer.
+ *   2. Press the expand control and assert the modal carries the same diff, wider than the drawer.
+ *   3. Press Escape and assert only the sheet closes; the drawer keeps its rows.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none; model behavior is deterministic fixture data.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: none
+ * OtherExternal: none
+ * Credentials: fixture token only
+ * CostSideEffects: none
+ */
+test("the code-change sheet opens over the window, and Escape closes only that sheet", async ({ page }) => {
+  await installMockApi(page, {
+    evolveRunsBySession: { "session-1": [liveRun()] },
+    // The same diff both surfaces read: a reader must not find a line hidden in
+    // one view and shown in the other.
+    evolveSources: {
+      "sha256:a": "def fit(x):\n    cache = {}\n    return cache[x]\n",
+      "sha256:root": "def fit(x):\n    return x\n",
+    },
+    sessions: [sessionWithSearch()],
+  });
+  await page.goto("/");
+  await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+  await page.locator(".evolve-run-open").first().click();
+  await page.locator(".evolve-node-row").filter({ hasText: "Node #1" }).click();
+
+  const drawer = page.locator(".evolve-drawer");
+  const inlineRows = drawer.locator(".evolve-diff-row");
+  await expect(inlineRows.first()).toBeVisible();
+  const inlineCount = await inlineRows.count();
+  expect(inlineCount).toBeGreaterThan(0);
+
+  // The drawer is a 440px column; the sheet is a window-scale surface. The one
+  // source is readable at either size, but only one of them is the place to
+  // read a whole program.
+  const drawerWidth = (await drawer.boundingBox())!.width;
+  await drawer.getByRole("button", { name: "展开代码变更" }).click();
+  const sheet = page.getByRole("dialog");
+  await expect(sheet).toHaveAttribute("aria-modal", "true");
+  await expect(sheet.getByRole("heading", { name: "代码变更" })).toBeVisible();
+  await expect(sheet.locator(".evolve-diff-row")).toHaveCount(inlineCount);
+  // The two views run one diff, so no line is visible in the sheet and absent
+  // in the drawer behind it.
+  expect((await sheet.boundingBox())!.width).toBeGreaterThan(drawerWidth);
+
+  // Escape belongs to the sheet that took the token when it opened. It must
+  // not close the node drawer underneath as well.
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await expect(drawer).toBeVisible();
+  await expect(drawer.locator(".evolve-diff-row")).toHaveCount(inlineCount);
+  await expect(drawer).toContainText("缓存 fit 的结果");
+});
