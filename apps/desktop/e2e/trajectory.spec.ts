@@ -145,6 +145,15 @@ test("the trajectory board opens from the header, reads a request and returns to
   await expect(selection).toHaveCount(1);
   const selectionBox = await selection.boundingBox();
   expect(Math.abs((selectionBox?.width ?? 0) - (trackBox.width - 4))).toBeLessThan(8);
+  // A partial drag in equal-width mode highlights the covered blocks, not a
+  // time span mapped onto an index layout.
+  await page.mouse.move(trackBox.x + trackBox.width * 0.3, trackBox.y + 6);
+  await page.mouse.down();
+  await page.mouse.move(trackBox.x + trackBox.width * 0.55, trackBox.y + 6, { steps: 4 });
+  await page.mouse.up();
+  await expect(selection).toHaveCount(1);
+  const partialBox = await selection.boundingBox();
+  expect(partialBox?.width ?? 0).toBeGreaterThan(trackBox.width * 0.1);
   await page.mouse.click(trackBox.x + 4, trackBox.y + 6, { button: "right" });
   await expect(selection).toHaveCount(0);
 

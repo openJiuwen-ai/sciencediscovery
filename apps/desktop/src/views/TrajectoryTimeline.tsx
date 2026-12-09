@@ -141,16 +141,18 @@ export function TrajectoryTimeline({
   return (
     <section className="trajectory-timeline" aria-label={TEXT.trajectoryView.timelineAria}>
       {hasEarlier ? (
-        <button
-          aria-label={TEXT.trajectoryView.loadEarlier}
-          className="trajectory-timeline-earlier"
-          disabled={loadingEarlier}
-          onClick={onLoadEarlier}
-          title={TEXT.trajectoryView.clickToLoadEarlier}
-          type="button"
-        >
-          …
-        </button>
+        <div className="trajectory-timeline-header">
+          <button
+            aria-label={TEXT.trajectoryView.loadEarlier}
+            className="trajectory-timeline-earlier"
+            disabled={loadingEarlier}
+            onClick={onLoadEarlier}
+            title={TEXT.trajectoryView.clickToLoadEarlier}
+            type="button"
+          >
+            …
+          </button>
+        </div>
       ) : null}
       <div
         className="trajectory-timeline-lanes"
@@ -201,7 +203,25 @@ export function TrajectoryTimeline({
           setDomain(zoomDomain(domain, full, factor, anchor));
         }}
       >
-        {laneViews.map(({ lane, placed }, laneIndex) => (
+        {laneViews.map(({ lane, placed }, laneIndex) => {
+          // Equal width places blocks by index, so the highlight must come
+          // from those blocks, not from mapping the recorded span through the
+          // time scale.
+          const selectionBox = selection === undefined ? undefined
+            : actualDuration
+              ? {
+                left: xOf(selection.start),
+                width: Math.max(1, xOf(selection.end) - xOf(selection.start)),
+              }
+              : (() => {
+                const covered = placed.filter(({ block }) =>
+                  block.end >= selection.start && block.start <= selection.end);
+                if (covered.length === 0) return undefined;
+                const left = Math.min(...covered.map(({ x }) => x));
+                const right = Math.max(...covered.map(({ x, width }) => x + width));
+                return { left, width: Math.max(1, right - left) };
+              })();
+          return (
           <div className="trajectory-timeline-lane" key={lane.id}>
             <span className="trajectory-timeline-label" title={lane.label}>{lane.label}</span>
             <div className="trajectory-timeline-track">
@@ -230,10 +250,10 @@ export function TrajectoryTimeline({
                   title={block.label}
                 />
               ))}
-              {selection === undefined ? null : (
+              {selectionBox === undefined ? null : (
                 <div
                   className="trajectory-timeline-selection"
-                  style={{ left: xOf(selection.start), width: Math.max(1, xOf(selection.end) - xOf(selection.start)) }}
+                  style={{ left: selectionBox.left, width: selectionBox.width }}
                 />
               )}
               {drag === undefined ? null : (
@@ -244,7 +264,8 @@ export function TrajectoryTimeline({
               )}
             </div>
           </div>
-        ))}
+          );
+        })}
         {tooltip === undefined ? null : (
           <div className="trajectory-timeline-tooltip" style={{ left: tooltip.x + LABEL_WIDTH, top: tooltip.y }}>
             {tooltip.text}
