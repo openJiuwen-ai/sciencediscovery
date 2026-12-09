@@ -130,6 +130,7 @@ test("Hyperbot uses its enabled native webpage reader in place of the host reade
         assert.match(tools.systemPrompt, /Hyperbot's tool_search/);
         assert.match(tools.systemPrompt, /never pass their IDs to read_tool_output/);
         assert.match(tools.systemPrompt, /After retrieval_budget_exhausted, stop fetching/);
+        assert.match(tools.systemPrompt, /Each fetch receipt reports remainingPages/);
         assert.match(tools.systemPrompt, /If fetch_webpage returns retryable:false, do not repeat that URL/);
         assert.match(tools.systemPrompt, /download_public_file \+ read_artifact for a public PDF/);
         assert.match(tools.systemPrompt, /source_paper_link only resolves a Paper already in the graph/);
