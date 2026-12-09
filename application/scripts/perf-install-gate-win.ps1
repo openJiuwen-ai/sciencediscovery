@@ -202,6 +202,14 @@ Write-Output "$iso [perf] install-nsis elapsed=${elapsedMs}ms"
 $installerExitPhase = if ($null -eq $installerExitObservedMs) { "unobserved" } else { "${installerExitObservedMs}ms" }
 Write-Output "$iso [perf] install-nsis-phases installer-exit-observed=$installerExitPhase payload-checks=$payloadCheckCount payload-check-time=${payloadCheckMs}ms"
 
+# Collect optional installer markers after timing while the temporary install
+# is still available.
+$installLog = Join-Path $InstallDir "logs\install-diagnostics.log"
+$installMarker = '^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] install (?:start: old-install-present=(?:yes|no)|section end: extraction\+tail done)$'
+Get-Content -LiteralPath $installLog -Tail 16 -ErrorAction SilentlyContinue |
+  Where-Object { $_ -match $installMarker } |
+  ForEach-Object { Write-Output "$iso [perf] install-nsis-marker $_" }
+
 $machine = if ($env:SD_PERF_MACHINE) { $env:SD_PERF_MACHINE } else { "unknown" }
 $doc = [ordered]@{
   machine      = $machine
