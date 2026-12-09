@@ -415,7 +415,7 @@ try:
         _columns = None
     if _records is not None:
         with open('{_RESULT_FILE}', 'w', encoding='utf-8') as _f:
-            _json.dump({'columns': _columns, 'rows': _records}, _f, ensure_ascii=False, default=str)
+            _json.dump({{'columns': _columns, 'rows': _records}}, _f, ensure_ascii=False, default=str)
         print('{_RESULT_MARKER}structured')
 except Exception:
     pass
