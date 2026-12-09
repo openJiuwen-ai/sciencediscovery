@@ -94,7 +94,7 @@ async function openFollowUp(): Promise<ReactTestRenderer> {
       createElement(LocaleProvider, { initialLocale: "zh-CN", children: createElement(FeedbackDialog) }),
     );
   });
-  await act(async () => { openFeedback({ followUpReceipt: "FB-AAAA-2345" }); });
+  await act(async () => { openFeedback({ followUpReceipt: "FB-AAAA-2345", diagnostics: "diag-line /home/alice/secret" }); });
   return view!;
 }
 
@@ -133,6 +133,10 @@ describe("the web feedback dialog in follow-up mode", () => {
       assert.match(url, /补充：第三步的日志显示连接被拒绝/);
       assert.ok(!url.includes("联系方式"));
       assert.ok(!url.includes("反馈类型"));
+      assert.ok(!url.includes("出现频率"));
+      assert.ok(!url.includes("影响程度"));
+      assert.ok(!url.includes("诊断"));
+      assert.ok(!url.includes("diag-line"));
       assert.ok(!url.includes("a b"));
       await act(async () => { view.unmount(); });
     } finally {
