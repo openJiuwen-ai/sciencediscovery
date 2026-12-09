@@ -3344,6 +3344,8 @@ export const EN: Text = {
       successNote: "They were appended to the same report, so the maintainer sees them together.",
       done: "Done",
       notFound: "This report no longer exists; it may have been removed.",
+      processing: "This follow-up is still being submitted; refresh in a moment.",
+      unverified: "The follow-up may already be submitted; refresh before retrying, do not resend it.",
     },
     history: {
       empty: "No feedback submitted yet",

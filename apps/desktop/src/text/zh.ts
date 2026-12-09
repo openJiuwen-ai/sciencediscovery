@@ -3410,6 +3410,8 @@ export const ZH = {
       successNote: "已追加到原反馈，维护者能在同一条记录下看到。",
       done: "完成",
       notFound: "这条反馈已不存在，可能已被清理。",
+      processing: "这条补充正在提交，请稍后刷新。",
+      unverified: "补充可能已经提交，请刷新后再试，不要重复提交。",
     },
     history: {
       empty: "还没有提交过反馈",

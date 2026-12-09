@@ -64,7 +64,7 @@ const IMPACT_OPTIONS = ["blocker", "major", "minor"];
 type SubmitState =
   | { state: "idle" }
   | { state: "success"; receipt: string }
-  | { state: "failure"; failure: FeedbackFailure };
+  | { state: "failure"; failure: FeedbackFailure; message?: string };
 
 /** On opening the history tab, rows checked within this window are trusted;
  *  everything else is refreshed, at most five at a time. */
@@ -325,6 +325,11 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
           setSkippedImages(0);
           setSubmitState({ state: "success", receipt: followUpReceipt });
         } else {
+          const message = outcome.failure === "processing"
+            ? fb.followUp.processing
+            : outcome.failure === "unverified"
+              ? fb.followUp.unverified
+              : undefined;
           const failure: FeedbackFailure = outcome.failure === "not_found"
             ? { code: "missing" }
             : outcome.failure === "invalid"
@@ -339,8 +344,8 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
                       ? { code: "upstream" }
                       : outcome.failure === "http"
                         ? { code: "http", status: 0 }
-                        : { code: outcome.failure };
-          setSubmitState({ state: "failure", failure });
+                        : { code: "unavailable" };
+          setSubmitState({ state: "failure", failure, ...(message ? { message } : {}) });
         }
       } finally {
         setSubmitting(false);
@@ -544,7 +549,7 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
           </div>
         ) : submitState.state === "failure" ? (
           <div {...tabs.panelProps("compose")} className="feedback-result feedback-failure modal-body">
-            <h3>{FAILURE_MESSAGES[submitState.failure.code]}</h3>
+            <h3>{submitState.message ?? FAILURE_MESSAGES[submitState.failure.code]}</h3>
             {submitState.failure.code === "duplicate" && submitState.failure.receipt ? (
               <div className="feedback-receipt-banner">{submitState.failure.receipt}</div>
             ) : null}
