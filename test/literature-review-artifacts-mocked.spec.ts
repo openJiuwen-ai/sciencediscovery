@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { expect } from "@playwright/test";
 import { test } from "./helpers/e2e.ts";
-import { requireTaskDelegation } from "./helpers/task-delegation.ts";
+import { isHyperbotBackend, requireTaskDelegation } from "./helpers/task-delegation.ts";
 import { cleanupJourney, createProjectAndSession, openProjectSession, sendUserMessage,
   waitForRunTerminal, artifactTree, type JourneyFixture } from "./helpers/journeys.ts";
 import { drbArticle } from "./helpers/deepresearchbench.ts";
@@ -36,14 +36,15 @@ test(`${id} ${id === "LR-13" ? "child file names and report versions remain isol
     command: `printf '%s' '${content}' > '${file}'`,
   } }] });
   const declare = (name: string, path = "shared.md"): ResearchStep => ({ tools: [{ name: "declare_artifact", arguments: { path, name } }] });
+  const projectArtifactReadTool = isHyperbotBackend() ? "read_project_artifact" : "read_artifact";
   const main: ResearchStep[] = [];
   if (id === "LR-13") main.push({ tools: ["a", "b"].map(name => ({ name: "task", arguments: {
     description: `Synthetic notes ${name}`, prompt: `LR_CHILD_${name}: Write and declare your own source notes.`, subagent_type: "general-purpose",
     max_turns: 8, timeout_seconds: 90,
   } })) }, { tools: [
-    { name: "read_artifact", arguments: { name: "notes-a.md", version: 1 } },
-    { name: "read_artifact", arguments: { name: "notes-a.md", version: 2 } },
-    { name: "read_artifact", arguments: { name: "notes-b.md", version: 1 } },
+    { name: projectArtifactReadTool, arguments: { name: "notes-a.md", version: 1 } },
+    { name: projectArtifactReadTool, arguments: { name: "notes-a.md", version: 2 } },
+    { name: projectArtifactReadTool, arguments: { name: "notes-b.md", version: 1 } },
   ] });
   main.push(write(report, "fixture-review.md"), declare("fixture-review.md", "fixture-review.md"), { text: "Delivered fixture-review.md. This report contains synthetic fixtures, not scientific evidence." });
   const stub = await researchModel({ main,
