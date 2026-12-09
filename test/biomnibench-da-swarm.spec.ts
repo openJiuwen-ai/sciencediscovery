@@ -138,15 +138,17 @@ for (const sample of cases) {
         memory = await startMemorySampler(env.E2E_BIOMNI_FIXTURE_ROOT!);
         const start = performance.now();
         const runResponse = await page.request.post(`${apiBaseUrl()}${prefix}/runs`, {
-          data: { content: prompt, references: [researchTeamReference] },
+          // Real BiomniBench runs do not attach the science-research-team Skill.
+          data: { content: prompt },
           headers: authorizationHeader(),
         });
         const runBody = await runResponse.text();
         expect(runResponse.status(), runBody).toBe(201);
         const initialRun = JSON.parse(runBody) as { id: string; references: Array<{ id: string; kind: string; label: string }>;
           settingsSnapshot: { enabledSkillIds: string[]; thinkingMode?: string; thinkingEffort?: string } };
-        expect(initialRun.references).toContainEqual(researchTeamReference);
-        expect(initialRun.settingsSnapshot.enabledSkillIds).toContain(researchTeamReference.id);
+        expect(initialRun.references.some(reference => reference.id === researchTeamReference.id)).toBe(false);
+        expect(prompt).not.toContain("skill_invocation_parameters");
+        expect(prompt).not.toContain(researchTeamReference.id);
         const supportsThinking = THINKING_CONTROL_VARIANTS.includes(apiVariant);
         const supportsEffort = THINKING_EFFORT_VARIANTS.includes(apiVariant);
         const actualThinking = { thinkingMode: initialRun.settingsSnapshot.thinkingMode,
