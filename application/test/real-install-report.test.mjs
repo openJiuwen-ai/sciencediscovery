@@ -32,14 +32,11 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { sizeVerdict, sizeRows, sizeFailureCount, worstOf } from "../scripts/real-install-report.mjs";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> application/
 
-// ①'s judgement, imported rather than re-implemented: the card and the exit code
-// run this same function, and a copy here could agree with itself while the
-// script it is supposed to pin drifted away.
-const { sizeVerdict, sizeRows, sizeFailureCount, worstOf } = await import(join(here, "scripts", "real-install-report.mjs"));
 const SCRIPT = join(here, "scripts", "real-install-report.mjs");
 
 /**
@@ -724,8 +721,11 @@ test("F9: reaching the script through a symlink still runs it", (t) => {
   // to /private/..., which this PR's own shell script already had to handle.
   const dir = mkdtempSync(join(tmpdir(), "sd-real-link-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const link = join(dir, "rr-link.mjs");
-  symlinkSync(SCRIPT, link);
+  const linkedApplication = join(dir, "linked-application");
+  // A directory junction exercises the same realpath check on Windows
+  // without requiring the privilege to create file symlinks.
+  symlinkSync(here, linkedApplication, "junction");
+  const link = join(linkedApplication, "scripts", "real-install-report.mjs");
 
   const viaLink = spawnSync(process.execPath, [link, "--help"], { encoding: "utf8" });
   // --help exits 2 (usage is the "you asked for nothing" path here), so the
@@ -737,7 +737,7 @@ test("F9: reaching the script through a symlink still runs it", (t) => {
   const direct = spawnSync(process.execPath, [SCRIPT, "--help"], { encoding: "utf8" });
   assert.match(direct.stdout + direct.stderr, /Usage:/);
   const imported = spawnSync(process.execPath, ["--input-type=module", "-e",
-    `const m = await import(${JSON.stringify(link)}); console.log("exports:" + Object.keys(m).join(","));`], { encoding: "utf8" });
+    `const m = await import(${JSON.stringify(pathToFileURL(link).href)}); console.log("exports:" + Object.keys(m).join(","));`], { encoding: "utf8" });
   assert.equal(imported.status, 0, imported.stderr);
   for (const name of ["sizeVerdict", "sizeRows", "worstOf"]) {
     assert.ok(imported.stdout.includes(name), `importing must still expose ${name}`);

@@ -21,6 +21,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildFrozenManifest } from "../../scripts/lib/frozen-manifest.mjs";
+import * as hook from "../scripts/after-sign-refreeze.cjs";
 
 const appDir = dirname(fileURLToPath(import.meta.url)) + "/..";
 const read = (rel: string): string => readFileSync(join(appDir, rel), "utf8");
@@ -284,7 +285,6 @@ test("afterSign: the re-snapshot logic itself (review F6)", async () => {
   // that decide whether first launch passes. A wiring grep cannot catch a
   // wrong join depth or a skipped subtree; this can. Runs anywhere (a
   // throwaway tree in mkdtemp), no signing material needed.
-  const hook = await import(join(appDir, "scripts", "after-sign-refreeze.cjs"));
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
 
@@ -358,7 +358,6 @@ test("afterSign: the re-snapshot logic itself (review F6)", async () => {
 });
 
 test("afterSign: re-snapshots a Hyperbot bundle and fails if its staged files are missing", async (context) => {
-  const hook = await import(join(appDir, "scripts", "after-sign-refreeze.cjs"));
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const base = mkdtempSync(join(tmpdir(), "sd-aftersign-hyperbot-"));

@@ -65,4 +65,12 @@ async function checkHostContract(env) {
   if (claim.status !== 404 || (await claim.json()).error !== "host_tool_wait_not_found") {
     throw new Error("Hyperbot lacks the required host tool claim contract");
   }
+  const actions = await fetch(`${env.SCIENCE_AGENT_HYPERBOT_URL}/v1/actions`, {
+    headers: { authorization: `Bearer ${env.SCIENCE_AGENT_HYPERBOT_OWNER_TOKEN}` },
+    signal: AbortSignal.timeout(8_000),
+    redirect: "error",
+  });
+  if (!actions.ok || !Array.isArray(await actions.json())) {
+    throw new Error(`Hyperbot owner approval inbox is unavailable (HTTP ${actions.status})`);
+  }
 }

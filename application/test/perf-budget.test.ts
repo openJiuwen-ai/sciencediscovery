@@ -966,6 +966,20 @@ test("a missing interior event names the part it broke", () => {
   assert.ok(acct.missing.some((m) => /run-schedule/.test(m)), "the broken part is named in missing[]");
 });
 
+test("non-Swarm first-chat accounting reconciles without adapter build markers", () => {
+  const events = syntheticFirstSession().filter(({ event }) => !["agent-build-enter", "agent-build-done"].includes(event));
+  const marker = { ...events[0]!, domain: "stack", event: "jw-skipped" };
+  const accounting = firstChatAccounting([...events, marker]);
+  assert.equal(accounting.complete, true);
+  assert.equal(accounting.residualMs, 0);
+  assert.equal(accounting.windowMs, 12000);
+  assert.ok(accounting.parts.find((part) => part.key === "idle:schedule->first-byte")?.ms);
+  assert.equal(firstChatAccounting(events).complete, false);
+  assert.equal(firstChatAccounting([...events.filter(({ event }) => event !== "first-chat-run-end-mark"), marker]).complete, false);
+  const interruptedBuild = syntheticFirstSession().filter(({ event }) => event !== "agent-build-done");
+  assert.equal(firstChatAccounting([...interruptedBuild, marker]).complete, false);
+});
+
 test("the e2e window is judged against its own budget line", () => {
   const judged = judgeSession(syntheticFirstSession());
   const row = judged.rows.find((r) => r.component === "first-chat-e2e");

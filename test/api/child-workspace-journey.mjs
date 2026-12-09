@@ -45,7 +45,13 @@ let releaseChildReply;
 const redact = (value) => String(value).replaceAll(token, "[redacted]").replaceAll(process.cwd(), "<worktree>");
 const stub = createServer(async (request, response) => {
   try {
-    if (request.url === "/evolve/health") return response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "ok" }));
+    if (request.url === "/evolve/health") {
+      return response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "healthy" }));
+    }
+    if (request.method === "POST" && /^\/evolve\/runs\/readiness-[a-f0-9-]+\/stop$/.test(request.url ?? "")) {
+      if (request.headers.authorization !== `Bearer ${token}`) return response.writeHead(401).end();
+      return response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ stopped: false }));
+    }
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const input = JSON.parse(Buffer.concat(chunks).toString());
@@ -318,6 +324,8 @@ try {
     return "Main Agent pushed/pulled through the legacy tool and inspected durable Transfers; local bytes preserved; no implicit Artifact";
   });
   await step("6. 后台写入期间导出 Evolution 输入", "主 Agent 发起搜索；基线代码和测试目录都来自已提交树，不读取后台任务的半成品。", async () => {
+    const evolveStatus = await json("/api/evolve/status");
+    assert.equal(evolveStatus.state, "ready", "The Evolution fixture must pass readiness before submitting a task");
     const target = await json(`/api/projects/${session.projectId}/sessions`, { title: "Evolution export", modelId: session.modelId, approvalMode: "full-auto" });
     for (const [name, content] of [["solver.py", "committed solver"], ["test.py", "committed tests"]]) {
       const form = new FormData(); form.append("files", new Blob([content]), name);
@@ -338,7 +346,13 @@ try {
       const response = await fetch(`${api}/api/sessions/${target.id}/messages`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: JSON.stringify({ content: "Evolution committed export: improve solver against the committed tests." }), signal: AbortSignal.timeout(30_000) });
       assert.equal(response.status, 200); assert.match(await response.text(), /"type":"run.completed"/);
-      await until(async () => (await json(`/api/evolve/runs?sessionId=${target.id}`)).some((run) => run.status === "succeeded"));
+      await until(async () => {
+        const runs = await json(`/api/evolve/runs?sessionId=${target.id}`);
+        assert.equal(runs.length, 2, "The Evolution tools must submit both searches before the Agent turn ends");
+        const failed = runs.find((run) => ["failed", "stopped", "budget_exhausted"].includes(run.status));
+        if (failed) assert.fail(`Evolution search ended with ${failed.status}: ${failed.error ?? failed.id}`);
+        return runs.every((run) => run.status === "succeeded");
+      });
       assert.equal(evolutionExports.length, 4, "test-gated and scripted searches each probe and run");
       assert.deepEqual(evolutionExports.filter((value) => value.solver), Array.from({ length: 2 }, () => ({ baseline: "", solver: "committed solver", test: "committed tests" })));
       assert.deepEqual(evolutionExports.filter((value) => !value.solver), Array.from({ length: 2 }, () => ({ baseline: "committed solver" })));
@@ -381,7 +395,15 @@ try {
         assert.equal(execution.state, "cancelled"); assert.ok(execution.version, "execution receipt committed before deletion completed");
         const missing = await fetch(`${api}/api/sessions/${target.id}`, { headers: { authorization: `Bearer ${token}` } });
         assert.equal(missing.status, 404);
-        await assert.rejects(readFile(resolve(workspaceRoot, "result.txt")), { code: "ENOENT" });
+        await until(async () => {
+          try {
+            await readFile(resolve(workspaceRoot, "result.txt"));
+            return false;
+          } catch (error) {
+            if (error.code !== "ENOENT") throw error;
+            return true;
+          }
+        });
       } finally {
         await runner.cancelShellExecution(executionId, owner).catch(() => {});
         await deletion?.catch(() => {});

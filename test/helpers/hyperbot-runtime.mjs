@@ -53,6 +53,7 @@ export async function prepareHyperbotRuntime(root, { tools = false, webSearch = 
   const { port } = probe.address();
   await new Promise((done, reject) => probe.close((error) => error ? reject(error) : done()));
   const bridgeToken = randomUUID();
+  const ownerToken = randomUUID();
   const modelRoute = "sciencediscovery-gateway";
   const toolCatalog = tools ? { SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG: "science-tools", SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION: "1" } : {};
   const url = `http://127.0.0.1:${port}`;
@@ -61,13 +62,13 @@ export async function prepareHyperbotRuntime(root, { tools = false, webSearch = 
       SCIENCE_AGENT_EXECUTOR: "hyperbot",
       SCIENCE_AGENT_HYPERBOT_URL: url,
       SCIENCE_AGENT_HYPERBOT_TOKEN: token,
+      SCIENCE_AGENT_HYPERBOT_OWNER_TOKEN: ownerToken,
       SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN: bridgeToken,
       SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE: modelRoute,
       SCIENCE_AGENT_HYPERBOT_BOT_ID: botId,
       ...toolCatalog,
     },
     async start(scienceUrl, fixture) {
-      const ownerToken = randomUUID();
       const workerControlTimeout = process.env.HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS;
       const child = spawn(process.execPath, [resolve(home, "server/dist/headless.js"), "serve"], {
         cwd: root,
