@@ -20,7 +20,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
-import { access, mkdir, mkdtemp, open, readdir, realpath, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
+import { access, lstat, mkdir, mkdtemp, open, readdir, readlink, realpath, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
 import { dirname, delimiter, isAbsolute, relative, resolve, sep } from "node:path";
 
 import {
@@ -225,18 +225,34 @@ export async function workspaceSnapshot(workspaceRoot: string): Promise<Map<stri
     });
     for (const entry of entries) {
       const fullPath = resolve(directory, entry.name);
-      if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
         await visit(fullPath);
         continue;
       }
-      if (!entry.isFile()) continue;
-      const metadata = await stat(fullPath).catch((error: NodeJS.ErrnoException) => {
+      const metadata = await lstat(fullPath).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return undefined;
         throw error;
       });
       if (!metadata) continue;
-      snapshot.set(relative(workspaceRoot, fullPath).split(sep).join("/"), `${metadata.size}:${metadata.mtimeMs}`);
+      const path = relative(workspaceRoot, fullPath).split(sep).join("/");
+      if (metadata.isSymbolicLink()) {
+        // A link is part of the committed workspace version, but its bytes are
+        // not workspace bytes. Record the target without dereferencing it and
+        // keep the numeric size prefix at 0 so quota accounting cannot count
+        // the target twice (or at all through the link).
+        const target = await readlink(fullPath, { encoding: "buffer" }).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT" || error.code === "EINVAL") return undefined;
+          throw error;
+        });
+        if (!target) continue;
+        snapshot.set(path, `0:${metadata.ctimeMs}:link:${target.toString("base64url")}`);
+        continue;
+      }
+      if (!metadata.isFile()) continue;
+      // ctime catches a same-size rewrite whose mtime was restored (`touch -r`,
+      // `cp -p`, `rsync -t`). It can over-report a metadata-only change such as
+      // chmod, which is preferable to silently missing changed content.
+      snapshot.set(path, `${metadata.size}:${metadata.ctimeMs}`);
     }
   }
 
