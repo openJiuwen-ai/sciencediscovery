@@ -75,6 +75,11 @@ function deniedPath(stderr: string): string | undefined {
  * `PATH=/usr/bin:/bin` even on macOS (`executeDirectShell`) and a Bubblewrap
  * sandbox has no `/sbin` at all, so for those executions the clause would
  * describe a resolution the command that just failed did not have.
+ *
+ * A direct execution has no sandbox `PATH`, so it is not told which tools are
+ * on one. It does not get the `check_runner shell.utilities` pointer back
+ * either: the direct shell also runs on sandboxed Runners, whose report has no
+ * `shell` field.
  */
 function commandNotFound(
   exitCode: number,
@@ -85,10 +90,13 @@ function commandNotFound(
   const command = /(?:^|\n)(?:[^\r\n]*?: )?(?:line \d+: )?([A-Za-z0-9._+-]+): command not found(?:\r?\n|$)/u
     .exec(stderr)?.[1];
   if (!command) return undefined;
+  const available = sandbox === "none"
+    ? "Use an available command or a Python equivalent instead of retrying the same command unchanged"
+    : `Use an available command instead of retrying unchanged: python3 and cksum are on the sandbox PATH${sandbox === "seatbelt" ? ", and on macOS /sbin tools such as md5 resolve by name" : ""}`;
   return {
     code: "COMMAND_NOT_FOUND",
     command,
-    instruction: `Use an available command instead of retrying unchanged: python3 and cksum are on the sandbox PATH${sandbox === "seatbelt" ? ", and on macOS /sbin tools such as md5 resolve by name" : ""}. On Windows managed Bash only cat, grep, head, sed, tail and wc are guaranteed; check_runner reports the rest.`,
+    instruction: `${available}. On Windows managed Bash only cat, grep, head, sed, tail and wc are guaranteed; check_runner reports the rest.`,
   };
 }
 
