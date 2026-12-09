@@ -72,7 +72,10 @@ export const optInSources=Object.freeze(['test/api/agent_loop_real_smoke.ts','se
 /** The argv of an opt-in entry point, runnable from the repository root. */
 export function optInCommand(source,env=process.env){
   if(source==='services/runner/workloads/npu-smoke-test.py')return [env.SCIENCE_AGENT_NPU_PYTHON?.trim()||'python3',source];
-  if(source==='test/api/agent_loop_real_smoke.ts')return ['pnpm','--filter','@sciencediscovery/api','exec','tsx',source];
+  // `pnpm exec` keeps the repository root as its working directory; a
+  // `--filter` would run from services/api and the repository-relative path
+  // would not resolve.
+  if(source==='test/api/agent_loop_real_smoke.ts')return ['pnpm','exec','tsx',source];
   throw new Error(`No command for opt-in entry point: ${source}`);
 }
 const json=(path,value)=>writeFileSync(path,JSON.stringify(value,null,2)+'\n');
