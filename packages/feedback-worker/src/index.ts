@@ -402,19 +402,24 @@ async function handleStatusRequest(
         number: mapping.issueNumber,
       });
       const allNotes = publicNotesFromComments(comments, config.publicNoteAuthors);
-      const notes: FeedbackPublicNote[] = [];
+      // Fill from the newest note: the latest maintainer reply is what the
+      // user opens 我的反馈 for. A note that does not fit is skipped, not a
+      // reason to stop looking at older ones.
+      const kept: FeedbackPublicNote[] = [];
       let bytes = 0;
       let truncated = false;
-      for (const note of allNotes) {
+      for (let index = allNotes.length - 1; index >= 0; index -= 1) {
+        const note = allNotes[index]!;
         const size = new TextEncoder().encode(note.body).length;
         if (bytes + size > FEEDBACK_PUBLIC_NOTES_MAX_BYTES) {
           truncated = true;
-          break;
+          continue;
         }
-        notes.push(note);
+        kept.push(note);
         bytes += size;
       }
-      body.notes = notes;
+      kept.reverse();
+      body.notes = kept;
       if (truncated) body.notesTruncated = true;
     } catch (error) {
       console.error(
