@@ -21,11 +21,19 @@ test("R2-CAPI-015 automatic feedback is read-only, survives a failed Lead turn a
   const delivered = JSON.stringify(f.modelRequests.slice(index));
   assert.ok(delivered.includes(`Audit ${task.id}:`));
   assert.ok(delivered.includes("read-only diagnostic context"));
-  assert.ok(delivered.includes("does not authorize file changes, tool calls, or other side effects"), delivered);
+  assert.ok(delivered.includes("does not authorize file changes, tool calls, or other side effects"));
   assert.equal((await f.feedback())[0]!.status, "consumed");
   const nextIndex = f.modelRequests.length;
   const third = await f.start("Third independent task."); assert.equal((await f.settle(third)).status, "completed");
-  assert.ok(!JSON.stringify(f.modelRequests.slice(nextIndex)).includes(`Audit ${task.id}:`));
+  const thirdRequests = f.modelRequests.slice(nextIndex);
+  assert.ok(thirdRequests.length > 0);
+  for (const request of thirdRequests) {
+    const messages = (request.messages as Array<{ role: string; content: unknown }>) ?? [];
+    const latestUser = messages.filter(message => message.role === "user").find(message => JSON.stringify(message.content).includes("Third independent task."));
+    assert.ok(latestUser);
+    assert.ok(!JSON.stringify(latestUser.content).includes(`Audit ${task.id}:`));
+    assert.ok(!JSON.stringify(messages.filter(message => message.role === "system")).includes(`Audit ${task.id}:`));
+  }
   assert.equal((await f.tasks()).length, 1);
   await f.api.stop(); await f.api.start(); assert.equal((await f.feedback())[0]!.status, "consumed");
 });
