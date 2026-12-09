@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import type { FeedbackFollowUpSubmission, FeedbackImage, FeedbackSubmission } from "@sciencediscovery/operational-logging/feedback";
-import { FEEDBACK_FOLLOW_UP_MARKER, redactFeedbackText, sanitizeFeedbackImageName } from "@sciencediscovery/operational-logging/feedback";
+import { FEEDBACK_FOLLOW_UP_MARKER, redactFeedbackText, sanitizeFeedbackImageName, stripFeedbackMarkers } from "@sciencediscovery/operational-logging/feedback";
 
 /** URLs for the screenshots that made it into the repository, index-aligned
  *  with `submission.images` (an empty string marks a failed upload), plus the
@@ -99,7 +99,7 @@ const GITHUB_API = "https://api.github.com";
  *  the report by code, and an export keeps the link. The status route resolves
  *  the issue through the `receipt:<code>` KV mapping, not through this title. */
 export function issueTitle(receipt: string, title: string): string {
-  return `[${receipt}] ${title}`;
+  return `[${receipt}] ${stripFeedbackMarkers(title)}`;
 }
 
 export function issueLabels(submission: FeedbackSubmission): string[] {
@@ -195,9 +195,9 @@ export function issueBody(
   const meta = submission.meta ?? {};
   const installId = field(meta.installId).slice(0, 8);
   const contactLines = submission.contact
-    ? `- type: ${submission.contact.type}\n- value: ${submission.contact.value}`
+    ? `- type: ${submission.contact.type}\n- value: ${stripFeedbackMarkers(submission.contact.value)}`
     : "- none";
-  const diagnostics = submission.diagnostics ? `\`\`\`text\n${submission.diagnostics}\n\`\`\`` : "_(not attached)_";
+  const diagnostics = submission.diagnostics ? `\`\`\`text\n${stripFeedbackMarkers(submission.diagnostics)}\n\`\`\`` : "_(not attached)_";
   const images = (submission.images ?? []).map((image, index) => {
     const url = attachments.urls[index];
     // An upload that failed leaves a gap in the array; say which image is
@@ -223,7 +223,7 @@ export function issueBody(
     "",
     "### 用户描述",
     "",
-    submission.body,
+    stripFeedbackMarkers(submission.body),
     "",
     "### 诊断",
     "",

@@ -113,7 +113,13 @@ export const FEEDBACK_STATUS_MAX_RESULT = 500;
 export const FEEDBACK_PUBLIC_NOTE_MARKER = "<!-- sd-feedback:public-note -->";
 export const FEEDBACK_MAIN_ISSUE_MARKER = "<!-- sd-feedback:main-issue -->";
 export const FEEDBACK_PUBLIC_NOTE_MAX_BYTES = 20 * 1024;
-export const FEEDBACK_PUBLIC_NOTES_LIMIT = 5;
+export const FEEDBACK_PUBLIC_NOTES_LIMIT = 100;
+
+/** Removes every internal marker from reporter-controlled text, so only the
+ *  Worker/sync job can write a block the status route will read. */
+export function stripFeedbackMarkers(text: string): string {
+  return text.replace(/<!--\s*sd-feedback:[^>]*-->/giu, "");
+}
 export const FEEDBACK_MAIN_ISSUE_PATTERN = /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/\d+$/;
 
 export interface FeedbackPublicNote {

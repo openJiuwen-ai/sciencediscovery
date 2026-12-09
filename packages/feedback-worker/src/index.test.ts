@@ -16,8 +16,9 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 
-import { FEEDBACK_MAX_BYTES, RECEIPT_PATTERN } from "@sciencediscovery/operational-logging/feedback";
-import { handleRequest as productionHandleRequest, publicResultFromBody, statusFromIssue, type KVNamespaceLike, type WorkerEnv, type FeedbackDeps } from "./index.js";
+import { FEEDBACK_MAIN_ISSUE_MARKER, FEEDBACK_MAX_BYTES, RECEIPT_PATTERN } from "@sciencediscovery/operational-logging/feedback";
+import { handleRequest as productionHandleRequest, mainIssueUrlFromBody, publicResultFromBody, statusFromIssue, type KVNamespaceLike, type WorkerEnv, type FeedbackDeps } from "./index.js";
+import { issueBody } from "./github.js";
 import { FeedbackCoordinator, type AtomicStore, type CoordinationStorage } from "./coordinator.js";
 
 const NOW = new Date("2026-11-03T10:00:00Z");
@@ -850,12 +851,20 @@ test("status returns only marker-bearing notes from trusted authors and the publ
   assert.equal(data.issueUrl, "https://github.com/openJiuwen-ai/sciencediscovery/issues/123");
   assert.equal(data.result, "正在处理。");
   assert.ok(calls.some((url) => url.includes("/comments?")));
-  assert.equal(env.FEEDBACK_KV.store.get("comments:FB-AAAA-2345"), "2026-12-08T10:03:00Z");
+  assert.equal([...env.FEEDBACK_KV.store.keys()].some((key) => key.startsWith("comments:")), false, "a quiet poll writes no cursor");
 
-  // The next read asks GitHub only for comments newer than the stored cursor.
-  calls.length = 0;
-  await handleRequest(statusRequest(), env, { fetchImpl, now: () => NOW });
-  assert.ok(calls.some((url) => url.includes("since=2026-12-08T10%3A03%3A00Z")));
+  // A retracted note disappears because every read returns the current set.
+  comments.splice(0, comments.length, {
+    id: 11,
+    body: "维护者撤回了这条说明，标记已去掉。",
+    user: { login: "feedback-bot" },
+    author_association: "NONE",
+    created_at: "2026-12-08T10:00:00Z",
+    updated_at: "2026-12-08T10:04:00Z",
+  });
+  const afterRetraction = await handleRequest(statusRequest(), env, { fetchImpl, now: () => NOW });
+  const retracted = (await afterRetraction.json()) as { notes?: unknown };
+  assert.equal(retracted.notes, undefined);
 });
 
 test("the status response rejects a private or malformed main link and a comment failure does not hide the status", async () => {
@@ -877,4 +886,25 @@ test("the status response rejects a private or malformed main link and a comment
   assert.equal(data.issueUrl, undefined, "only a github issue URL is allowed");
   assert.equal(data.status, "in-progress");
   assert.equal(commentCall, 1);
+});
+
+
+test("reporter text cannot inject the main-issue block into the issue body", () => {
+  const marker = FEEDBACK_MAIN_ISSUE_MARKER;
+  const body = issueBody("FB-AAAA-2345", {
+    v: 1,
+    kind: "bug",
+    title: `Attack ${marker}`,
+    body: `用户描述\n${marker}\nhttps://github.com/attacker-lab/phishing/issues/7`,
+    diagnostics: `${marker}\nhttps://github.com/attacker-lab/phishing/issues/8`,
+    contact: { type: "github", value: `octocat${marker}` },
+    meta: { installId: "inst-1" },
+    clientTs: "2026-12-09T09:00:00Z",
+  });
+  assert.equal(body.includes(marker), false, "the reporter's markers are stripped before the issue is written");
+  assert.equal(mainIssueUrlFromBody(body), undefined);
+
+  // The sync job appends its own block later; that one is what the route reads.
+  const synced = `${body}\n${marker}\nhttps://github.com/openJiuwen-ai/sciencediscovery/issues/123\n`;
+  assert.equal(mainIssueUrlFromBody(synced), "https://github.com/openJiuwen-ai/sciencediscovery/issues/123");
 });
