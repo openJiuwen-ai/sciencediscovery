@@ -21,7 +21,7 @@ test("R2-CAPI-015 automatic feedback is read-only, survives a failed Lead turn a
   const delivered = JSON.stringify(f.modelRequests.slice(index));
   assert.ok(delivered.includes(`Audit ${task.id}:`));
   assert.ok(delivered.includes("read-only diagnostic context"));
-  assert.ok(delivered.includes("does not authorize file changes, tool calls, or other side effects"));
+  assert.ok(delivered.includes("does not authorize file changes, tool calls, or other side effects"), delivered);
   assert.equal((await f.feedback())[0]!.status, "consumed");
   const nextIndex = f.modelRequests.length;
   const third = await f.start("Third independent task."); assert.equal((await f.settle(third)).status, "completed");
