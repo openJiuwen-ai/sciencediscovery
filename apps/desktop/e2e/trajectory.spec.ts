@@ -147,9 +147,12 @@ test("the trajectory board opens from the header, reads a request and returns to
   expect(Math.abs((selectionBox?.width ?? 0) - (trackBox.width - 4))).toBeLessThan(8);
   // A partial drag in equal-width mode highlights the covered blocks, not a
   // time span mapped onto an index layout.
-  await page.mouse.move(trackBox.x + trackBox.width * 0.3, trackBox.y + 6);
+  // Keep the drag inside the first point block: its recorded span is narrow
+  // relative to the domain, which is where the time-mapped highlight collapsed
+  // while the covered-block highlight fills the lane.
+  await page.mouse.move(trackBox.x + trackBox.width * 0.1, trackBox.y + 6);
   await page.mouse.down();
-  await page.mouse.move(trackBox.x + trackBox.width * 0.55, trackBox.y + 6, { steps: 4 });
+  await page.mouse.move(trackBox.x + trackBox.width * 0.22, trackBox.y + 6, { steps: 4 });
   await page.mouse.up();
   await expect(selection).toHaveCount(1);
   const partialBox = await selection.boundingBox();
