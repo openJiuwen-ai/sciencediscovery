@@ -17,6 +17,8 @@ export type CopyOperation = ResearchContinuationOperation;
 export interface ExportOperation {
   id: string; status: "queued" | "running" | "completed" | "failed" | "canceled";
   filename: string; error?: string;
+  /** Compressed bytes the server has written to the archive so far (#2174). */
+  bytesWritten?: number;
 }
 const projectPath = (id: string) => `/api/projects/${encodeURIComponent(id)}/research-package`;
 const sessionPath = (id: string) => `/api/sessions/${encodeURIComponent(id)}`;

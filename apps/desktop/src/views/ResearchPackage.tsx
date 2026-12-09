@@ -87,6 +87,49 @@ interface ExportRecord {
    *  exporting session by the time the write lands. */
   sessionId?: string;
   sessionTitle?: string;
+  /** The preview's compressed download estimate, kept so a polled byte count can
+   *  become a fraction while the writer is still packing (#2174). */
+  expectedBytes?: number;
+}
+
+/** What the running row says. The task itself only knows "queued"/"running";
+ *  a record that has left packaging is saving the finished archive. */
+export function exportStageLabel(record: Pick<ExportRecord, "phase" | "task">, t: typeof TEXT.researchPackage): string {
+  if (record.phase === "saving") return t.exportSaving;
+  if (record.task.status === "queued") return t.exportStageQueued;
+  return t.exportStagePackaging;
+}
+
+/** Determinate only when both halves exist. A missing estimate leaves the
+ *  indicator indeterminate instead of inventing a denominator. */
+export function exportPercent(record: Pick<ExportRecord, "phase" | "task" | "expectedBytes">): number | undefined {
+  if (record.phase === "saving") return 100;
+  const total = record.expectedBytes;
+  if (total === undefined || total <= 0) return undefined;
+  const written = record.task.bytesWritten;
+  if (written === undefined) return undefined;
+  // The estimate is not the final size, so the bar must not claim completion
+  // while the server still reports the task as running.
+  return Math.min(99, Math.max(0, Math.round((written / total) * 100)));
+}
+
+/** The one determinate indicator, shared by the toast and the dialog's list so
+ *  both read the same fraction (#2174). */
+function ExportProgressBar({ record }: { record: Pick<ExportRecord, "phase" | "task" | "expectedBytes"> }) {
+  const percent = exportPercent(record);
+  if (percent === undefined) return null;
+  const stage = exportStageLabel(record, TEXT.researchPackage);
+  return <div
+    aria-label={record.task.filename}
+    aria-valuemax={100}
+    aria-valuemin={0}
+    aria-valuenow={percent}
+    aria-valuetext={`${percent}% · ${stage}`}
+    className="research-export-progress-track"
+    role="progressbar"
+  >
+    <div className="research-export-progress-fill" style={{ width: `${percent}%` }} />
+  </div>;
 }
 
 const EXPORT_STATUS_REQUEST_TIMEOUT_MS = 15_000;
@@ -702,7 +745,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
     {branch ? <div className="research-package-source">{t.contextFrom} <button aria-label={t.source} onClick={() => onOpen(branch.sourceSessionId)} type="button">{sourceTitle ?? t.source}</button></div> : null}
     {copyStatusLine(copy, t) !== undefined ? <div className="research-package-status" role="status">{copyStatusLine(copy, t)}</div> : null}
     {activeExports.length > 0 || flashQueue.length ? <div className="research-toast-stack">
-      {activeExports.length > 0 ? <div className="research-toast is-neutral research-export-progress" role="status"><span aria-hidden="true" className="spinner" /><button className="research-package-progress-toggle" onClick={() => setProgressExpanded(value => !value)} type="button">{t.exportsInProgress(activeExports.length)}</button>{progressExpanded ? <ul className="research-package-progress-list">{activeExports.map(record => <li key={record.id}><span>{record.task.filename}</span>{canCancel(record) ? <button onClick={() => void cancelOne(record)} type="button">{TEXT.menu.cancel}</button> : null}</li>)}</ul> : null}</div> : null}
+      {activeExports.length > 0 ? <div className="research-toast is-neutral research-export-progress" role="status"><span aria-hidden="true" className="spinner" /><div className="research-export-summary"><button className="research-package-progress-toggle" onClick={() => setProgressExpanded(value => !value)} type="button">{t.exportsInProgress(activeExports.length)}</button>{activeExports.length === 1 ? <><span className="research-export-stage">{exportStageLabel(activeExports[0]!, t)}</span><ExportProgressBar record={activeExports[0]!} /></> : null}</div>{progressExpanded ? <ul className="research-package-progress-list">{activeExports.map(record => <li key={record.id}><span>{record.task.filename}</span><span className="research-export-stage">{exportPercent(record) !== undefined ? `${exportPercent(record)}% · ${exportStageLabel(record, t)}` : exportStageLabel(record, t)}</span>{canCancel(record) ? <button onClick={() => void cancelOne(record)} type="button">{TEXT.menu.cancel}</button> : null}</li>)}</ul> : null}</div> : null}
       {flashQueue.map(flash => <div className={`research-toast is-${flash.tone}`} key={flash.id} role="status">
       <span aria-hidden="true" className="research-toast-icon">{flash.tone === "success" ? <svg fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="14"><path d="M4 12.5l5 5L20 6.5" /></svg> : flash.tone === "error" ? <svg fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="14"><path d="M6 6l12 12M18 6L6 18" /></svg> : <svg fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="14"><circle cx="12" cy="12" r="9" /><path d="M12 8v5M12 16.5v.5" /></svg>}</span>
       <span className="research-toast-text">{flash.message}</span>
@@ -749,7 +792,13 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
             <div className="research-file-grid">{preview.files.map(item => <label key={item.path} title={item.path}><input type="checkbox" checked={files ? files.includes(item.path) : item.selected !== false} onChange={event => { const selected = files ?? preview.files.filter(row => row.selected !== false).map(row => row.path); setFiles(event.target.checked ? [...selected, item.path] : selected.filter(path => path !== item.path)); }} /><span title={item.path}>{item.path}</span></label>)}</div>
           </details> : null}
           {excludedWorkspaceFiles > 0 ? <p className="research-package-notice">{t.omissionsSummary(excludedWorkspaceFiles)}</p> : null}
-          {sessionHistory.length > 0 || finishedExports.some(record => record.phase !== "saved") ? <div className="research-package-saved"><h3>{t.savedExports}</h3>
+          {sessionHistory.length > 0 || activeExports.length > 0 || finishedExports.some(record => record.phase !== "saved") ? <div className="research-package-saved"><h3>{t.exportRecords}</h3>
+            {activeExports.map(record => <div className="research-package-saved-row is-active" key={record.id}>
+              <span>{record.task.filename}</span>
+              <span className="research-export-stage">{exportPercent(record) !== undefined ? `${exportPercent(record)}% · ${exportStageLabel(record, t)}` : exportStageLabel(record, t)}</span>
+              {canCancel(record) ? <button onClick={() => void cancelOne(record)} type="button">{TEXT.menu.cancel}</button> : null}
+              <ExportProgressBar record={record} />
+            </div>)}
             {historyBridge ? <ExportHistoryList locale={TEXT.languageTag} onForget={record => void forgetHistory(record)} onReveal={record => void revealHistory(record)} rows={sessionHistory} /> : null}
             {finishedExports.filter(record => record.phase !== "saved").map(record => <div className="research-package-saved-row" key={record.id}><span>{record.filename}</span>{record.phase === "save-failed" ? <><span className="is-error">{record.error ?? t.exportSaveFailed}</span>{record.rawError ? <details className="research-package-raw"><summary>{t.detailsRaw}</summary><code>{record.rawError}</code></details> : null}<button onClick={() => retrySave(record)} type="button">{t.retrySave}</button></> : null}{record.phase === "pack-failed" ? <><span className="is-error">{record.error ?? t.failed}</span>{record.rawError && record.rawError !== record.error ? <details className="research-package-raw"><summary>{t.detailsRaw}</summary><code>{record.rawError}</code></details> : null}</> : null}</div>)}
             {historyBridge ? null : finishedExports.filter(record => record.phase === "saved" && record.savedToken).map(record => <div className="research-package-saved-row" key={record.id}><span>{record.filename}</span><button onClick={() => void openLocation(record.savedToken!)} type="button">{t.openLocation}</button></div>)}
@@ -806,7 +855,7 @@ export function ResearchPackage({ client, request, projects, detail: activeDetai
             destinationToken = picked.token;
           }
           const task = await startExport(client, projectId, { sessionId: detail.id, revision: preview.revision!, level, includeFullTrajectory: false, includeFullMemoryGraph: level === "complete" && graph, filePaths: files, allowOverCap: overLimitAcknowledged });
-          const record: ExportRecord = { id: task.id, project: projectId, filename: task.filename, destinationToken, phase: "packaging", task, failures: 0, error: taskErrorMessage(task.error), level: level as "necessary" | "complete", sessionId: request?.sessionId ?? detail?.id, sessionTitle: detail?.title };
+          const record: ExportRecord = { id: task.id, project: projectId, filename: task.filename, destinationToken, phase: "packaging", task, failures: 0, error: taskErrorMessage(task.error), level: level as "necessary" | "complete", sessionId: request?.sessionId ?? detail?.id, sessionTitle: detail?.title, expectedBytes: preview?.downloadBytes };
           setExports(current => [...current, record]); setDialog(undefined);
           // startExport normally returns `queued`; a terminal answer still has
           // to be settled immediately instead of waiting for a poll that never
