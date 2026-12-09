@@ -5322,6 +5322,30 @@
       ]
     },
     {
+      "source": "services/api/src/agent-run/jiuwenswarm-skill-catalog.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/jiuwenswarm-skill-catalog.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/jiuwenswarm-tool-descriptions.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/jiuwenswarm-tool-descriptions.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/native-agent/index.ts",
       "risk": "P1",
       "owner": "api",

@@ -403,6 +403,17 @@ export async function main(args=process.argv.slice(2)) {
   if (slice === 'e2e' && webUiSt && webUiSt !== 'none') {
     plan = subplan({ ...plan, suite: 'web-ui-st' }, webUiStEntries(plan.entries, webUiSt));
   }
+  // Manual validation biomni-cases → CI_BIOMNI_CASE_FILTER. Apply before realShards
+  // so research-N indexes the filtered list (same keys/digest the account job expects).
+  // Without this, workers re-slice the full L5 catalog and hit SHARD_IDENTITY_MISMATCH.
+  if (slice === 'e2e-real' && process.env.CI_BIOMNI_CASE_FILTER?.trim()) {
+    const { parseBiomniCaseFilter, applyBiomniCaseFilter } = await import('../../../.ci/real-matrix.mjs');
+    const filterIds = parseBiomniCaseFilter();
+    if (filterIds) {
+      plan = applyBiomniCaseFilter(plan, filterIds);
+      console.log(`Biomni case filter: ${filterIds.join(',')} (${plan.entries.length} identities)`);
+    }
+  }
   let selectedShard;
   if (slice === 'e2e') mockedShards(plan); // Reject unclassified cases even in a serial local run.
   if(shard){

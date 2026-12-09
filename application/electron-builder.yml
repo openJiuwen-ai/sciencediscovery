@@ -6,7 +6,7 @@
 #
 # Linux desktop (AppImage/dir) is intentionally absent — Package ships a
 # single-file binary instead. First/warm/chat for Linux need a linux target
-# here plus assemble-backend and a desktop smoke test.
+# here plus assemble-backend + perf-smoke-linux.sh (skeleton only today).
 # Do not invent sessions metrics from the single-file binary.
 appId: cn.sciencediscovery.desktop
 productName: ScienceDiscovery

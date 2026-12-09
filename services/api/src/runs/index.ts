@@ -2346,6 +2346,9 @@ async function executeAgentRun(
               name: subagentConfig.name,
             },
             skills: subagentSkills,
+            inheritGlobalSdkSkills: settingsSnapshot.skillSelectionMode === "all" && pluginEnabled(settingsSnapshot.plugins, "skill")
+              && (!sessionSpecialist || specialistCapabilityAccess(sessionSpecialist) !== "specific")
+              && (!specialist || specialistCapabilityAccess(specialist) !== "specific"),
             ...(specialist ? { specialist: { description: specialist.description, instructions: specialist.instructions, name: specialist.name } } : {}),
             workspaceRoot: subagentWorkspaceRoot,
           };
@@ -2662,6 +2665,8 @@ async function executeAgentRun(
     history: promptHistory,
     ...(skillPackagesRoot ? { skillPackagesRoot } : {}),
     skills: runtimeSkills,
+    inheritGlobalSdkSkills: settingsSnapshot.skillSelectionMode === "all" && pluginEnabled(settingsSnapshot.plugins, "skill")
+      && (!sessionSpecialist || specialistCapabilityAccess(sessionSpecialist) !== "specific"),
     specialists: store.listSpecialists()
       .filter((specialist) => specialist.enabled !== false)
       .map((specialist) => ({

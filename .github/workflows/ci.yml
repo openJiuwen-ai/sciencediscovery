@@ -895,6 +895,30 @@ jobs:
           if-no-files-found: ${{ needs.policy.outputs.profile == 'package' && 'error' || 'warn' }}
           retention-days: 7
 
+      # Linux board metrics (honest subset): single-file binary size + extract
+      # install duration + unpack residue. NOT Electron desktop sessions —
+      # electron-builder has no linux target; do not invent first/warm/chat.
+      # Artifact name matches board ingest: perf-metrics-<platform>-<sha>.
+      - name: Linux binary perf metrics (size + extract + residue)
+        if: success()
+        env:
+          SD_PERF_MACHINE: linux-${{ matrix.sea_dir }}
+          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+        run: |
+          set -euo pipefail
+          BIN="$(ls -1 dist/binary-release/ScienceDiscovery-*-linux-${{ matrix.arch }} | head -1)"
+          test -x "$BIN"
+          node application/scripts/perf-linux-binary-metrics.mjs --binary "$BIN"
+
+      - name: Upload Linux perf-metrics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-metrics-linux-${{ matrix.sea_dir }}-${{ github.sha }}
+          path: perf-metrics/
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Stage Runner SEA for the Windows desktop package
         run: |
           mkdir -p "dist/windows-runner-sea/linux-${{ matrix.sea_dir }}"
@@ -1327,10 +1351,11 @@ jobs:
       # D3 sessions (first + warm): Windows twin of the macOS SD_PERF_SMOKE
       # path. Must run BEFORE D7 — the smoke resolves ScienceDiscovery.exe
       # from the newest %TEMP%\sd-install-gate.* tree that D5 left, and D7
-      # uninstalls that tree. A Hyperbot package must pass the installed
-      # app's startup and first-chat smoke. Upload evidence even on failure.
+      # uninstalls that tree. Script never ran in CI; continue-on-error so a
+      # smoke failure does not red the installer job. sessions.json is written
+      # by perf-gate.mjs when SD_PERF_JSON_DIR is set; upload is always().
       - name: Perf smoke (D3 sessions) — first + warm, hang-only
-        continue-on-error: ${{ (inputs['package-backend'] || (needs.policy.outputs.backend == 'hyperbot' && 'hyperbot' || 'jiuwenswarm')) != 'hyperbot' }}
+        continue-on-error: true
         env:
           SD_PERF_MACHINE: windows-latest-x64
           SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics

@@ -314,12 +314,14 @@ export interface ModelGatewayLifecycle {
   /** Previous conversation owned by the host, supplied separately from the active Worker conversation. */
   historyPrefix?: readonly HistoryMessage[];
   agentCoreCompaction?: boolean;
+  /** Applied before recording and dispatch; executor registration remains unchanged. */
+  exposeTools?(tools: WireToolSpec[], systemPrompt: string): { tools: WireToolSpec[]; systemPrompt: string; deferredToolNames?: readonly string[] };
   /** Original provider usage, before Swarm can replace unreported fields with zero. Task calls only. */
   onUsage?(usage: ModelUsage | undefined): void;
   /** Synchronous admission, before sending a task model request upstream. */
   beforeTurn?(): void;
   /** Final visible task input for each gateway stream attempt (including retries). */
-  onRequest?(input: { tools: WireToolSpec[]; systemPrompt: string; responseId?: string }): void;
+  onRequest?(input: { tools: WireToolSpec[]; systemPrompt: string; responseId?: string; deferredToolNames: readonly string[] }): void;
   /**
    * Whether every task request comes from a Swarm instance with the output-recovery boundary
    * (default true). JiuwenSwarm's own sub-agents share this gateway without it and would take a
@@ -458,8 +460,10 @@ export function prepareModelGateway(
         error instanceof GatewayRejection ? error.code : undefined);
       return;
     }
-    const { history: requestHistory, systemPrompt, tools } = translated;
+    const { history: requestHistory } = translated;
     const visionHistory = allowImages ? await attachRegisteredVisionImages(requestHistory) : requestHistory;
+    const exposed = lifecycle?.exposeTools?.(translated.tools, translated.systemPrompt);
+    const { systemPrompt, tools } = exposed ?? translated;
     const history = lifecycle?.historyPrefix?.length ? [...lifecycle.historyPrefix, ...visionHistory] : visionHistory;
     const housekeeping = request.headers["x-sciencediscovery-model-purpose"] === "housekeeping";
     const auxiliary = housekeeping || isSwarmCompaction(body) ||
@@ -652,7 +656,7 @@ export function prepareModelGateway(
       });
       for (let attempt = 0; ; attempt += 1) {
         try {
-          if (!auxiliary) lifecycle?.onRequest?.({ tools, systemPrompt, responseId: call?.responseId });
+          if (!auxiliary) lifecycle?.onRequest?.({ tools, systemPrompt, responseId: call?.responseId, deferredToolNames: exposed?.deferredToolNames ?? [] });
           let thinking = "";
           const turn = await streamer(requestEndpoint, systemPrompt, turnHistory, tools, requestPolicy, controller.signal, replay.callbacksFor(attempt, {
             ...callbacks,

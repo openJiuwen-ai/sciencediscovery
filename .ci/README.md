@@ -8,6 +8,10 @@ Evolve distribution journey honor `SCIENCE_AGENT_PYPI_INDEX`; the distribution
 journey also honors `BINARY_CACHE_DIR` for checksum-verified runtime archives
 and `evolve-<pinned-commit>.tar.gz` release sources; the installer verifies the
 source's pinned size and hash before using cached bytes.
+To use package mirrors in disposable real E2E stacks, set `CI_E2E_PIP_SOURCE`
+and/or `CI_E2E_CONDA_SOURCE` to an environment source preset (for example,
+`tsinghua`). The fixture saves and reads back the application settings before
+starting journeys. Omit a setting to keep that package manager's preset.
 Here the `e2e` layer is the mocked browser subset, not the definition of all
 E2E: public API, CLI and local-stack user journeys also qualify when they use
 the real product entry path and assert user outcomes. Their separate driver
@@ -105,7 +109,7 @@ pnpm test:list --profile pr --slice e2e --backend hyperbot
 pnpm ci:e2e -- --backend hyperbot --shard standard-journeys
 ```
 
-Use **Hyperbot mocked E2E** for Linux and macOS mocked journeys, and **CI** with the release profile for full real E2E.
+Use **Full Hyperbot E2E** in Actions to dispatch the full platform journeys.
 Hyperbot Real E2E search uses repository `JINA_API_KEY` through the SD gateway
 (before DeepSeek's process-key relay). Hyperbot's DeepResearchBench citation
 reader still uses `DEEPSEEK_API_KEY`; the Hyperbot CI launcher reuses

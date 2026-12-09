@@ -26,10 +26,13 @@
  */
 
 import { exec } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { writeFileSync } from "node:fs";
 
 import { startStubModel } from "../stub-model.mjs";
+import { runLiveChecks } from "../../helpers/live-checks.mjs";
+import { preferredResponseLanguage } from "../../helpers/response-language.mjs";
 
 const run = promisify(exec);
 const base = process.env.E2E_BASE_URL;
@@ -266,13 +269,26 @@ const checks = {
    * the check loads them by name rather than looking for them in the prompt.
    */
   async skills() {
+    let resourceSkill;
+    const resourcePath = "references/fallback.txt";
+    const resourceMarker = `FALLBACK-RESOURCE-${randomUUID()}`;
     const stub = await startStubModel({ main: [
       { tool: "skill_tool", arguments: { skill_name: "evolve-design" } },
       { tool: "skill_tool", arguments: { skill_name: "sciencediscovery-skill-creator" } },
+      { tool: "tool_search", arguments: { query: "select:read_skill_resource" } },
+      { tool: "read_skill", arguments: () => ({ skillId: resourceSkill.id }) },
+      { tool: "read_skill_resource", arguments: () => ({ skillId: resourceSkill.id, path: resourcePath }) },
       { text: "Loaded." },
     ] });
     const { sessionId, cleanup, modelId } = await setup(stub);
     try {
+      // Own a resource-bearing package: availability must not depend on skills
+      // another UI journey happens to import or remove in the same stack.
+      resourceSkill = await api("POST", "/api/skills", {
+        name: `live-fallback-${randomUUID().slice(0, 8)}`, description: "Local fallback reader fixture",
+        instructions: `Read ${resourcePath} when checking fallback resources.`,
+        resources: [{ path: resourcePath, content: resourceMarker }],
+      });
       // A new project starts with no skills; this session gets all of them. The PUT replaces every override, the model too.
       await api("PUT", `/api/sessions/${sessionId}/settings`, { skillSelectionMode: "all", modelId });
       const run = await runAndWait(sessionId, "Load the evolve-design and skill-creator skills.");
@@ -283,17 +299,23 @@ const checks = {
       const events = await runEvents(sessionId, run.id);
       const loads = events.filter((event) => event.type === "tool.completed" && event.trace?.name === "skill_tool");
       // A long output is kept in its own stream rather than in the event.
-      const outputs = await Promise.all(loads.map(async (event) => JSON.stringify(event.trace) + JSON.stringify(event.trace.outputStream
-        ? await api("GET", `/api/sessions/${sessionId}/runs/${run.id}/streams/${event.trace.outputStream}/events?after=0`) : "")));
+      const output = async (event) => JSON.stringify(event.trace) + JSON.stringify(event.trace.outputStream
+        ? await api("GET", `/api/sessions/${sessionId}/runs/${run.id}/streams/${event.trace.outputStream}/events?after=0`) : "");
+      const outputs = await Promise.all(loads.map(output));
       if (!outputs.some((output) => /create_evolve_run/.test(output))) throw new Error(`skill_tool did not return evolve-design's SKILL.md: ${outputs.join(" ").slice(0, 300)}`);
       if (!outputs.some((output) => /create_skill|reviewable reusable Agent Skill/.test(output))) throw new Error(`skill_tool did not return our skill-creator: ${outputs.join(" ").slice(0, 300)}`);
       const names = new Set(stub.requests.flatMap((request) => request.toolNames ?? []));
       for (const reader of ["read_skill", "read_skill_resource"]) {
         if (!names.has(reader)) throw new Error(`${reader} fallback is missing`);
       }
-      console.log(`skills: ok (evolve-design and sciencediscovery-skill-creator loaded with skill_tool; fallback readers offered without a duplicate catalog; JiuwenSwarm prompt ${system.includes("newly_installed_skills") ? "in search mode" : "lists the skills"})`);
+      const resourceReads = events.filter((event) => event.type === "tool.completed" && event.trace?.name === "read_skill_resource");
+      if (!resourceReads.length || !(await Promise.all(resourceReads.map(output))).some(value => value.includes(resourceMarker))) {
+        throw new Error("read_skill_resource did not return the owned fixture resource after discovery");
+      }
+      console.log(`skills: ok (evolve-design and sciencediscovery-skill-creator loaded with skill_tool; fallback readers discovered and owned resource read without a duplicate catalog; JiuwenSwarm prompt ${system.includes("newly_installed_skills") ? "in search mode" : "lists the skills"})`);
     } finally {
-      await cleanup();
+      try { await cleanup(); }
+      finally { if (resourceSkill) await api("DELETE", `/api/skills/${encodeURIComponent(resourceSkill.id)}`); }
     }
   },
 
@@ -448,38 +470,46 @@ const checks = {
     }
   },
 
-  /** The UI's language is JiuwenSwarm's: after switching, a new session gets JiuwenSwarm's own prompt in it. */
+  /** A new Session's actual user envelope carries the selected response
+   * language in both replacement and prepended SDK prompt modes.
+   */
   async language() {
     const promptIn = async (language) => {
-      await api("PUT", "/api/jiuwenswarm/language", { language });
+      const configured = await api("PUT", "/api/jiuwenswarm/language", { language });
+      const expected = language === "en" ? "en" : "zh";
+      if (!configured.applied || configured.language !== expected) throw new Error(`Language ${language} was not applied`);
       const stub = await startStubModel({ main: [{ text: "Hi." }] });
       const { sessionId, cleanup } = await setup(stub);
       try {
-        await runAndWait(sessionId, "Hello.");
-        return JSON.stringify((stub.lastMessages?.() ?? []).filter((message) => message.role === "system"));
+        const run = await runAndWait(sessionId, "Hello.");
+        if (run.status !== "completed") throw new Error(`run ${run.status}: ${run.error}`);
+        return preferredResponseLanguage(stub.lastMessages?.() ?? [], "Hello.");
       } finally {
         await cleanup();
       }
     };
     try {
       const english = await promptIn("en");
-      if (!english.includes("# Identity")) throw new Error(`with en, JiuwenSwarm's prompt is not English: ${english.slice(0, 200)}`);
+      if (english !== "en") throw new Error(`with en, the model's user turn has response language ${english ?? "missing"}`);
       const chinese = await promptIn("zh-CN");
-      if (!chinese.includes("# 身份")) throw new Error(`with zh-CN, JiuwenSwarm's prompt is not Chinese: ${chinese.slice(0, 200)}`);
-      // Switching in the middle of a session: its next run.
+      if (chinese !== "zh") throw new Error(`with zh-CN, the model's user turn has response language ${chinese ?? "missing"}`);
       const stub = await startStubModel({ main: [{ text: "One." }, { text: "Two." }] });
       const { sessionId, cleanup } = await setup(stub);
       let midSession;
       try {
-        await runAndWait(sessionId, "First.");
+        const first = await runAndWait(sessionId, "First.");
+        if (first.status !== "completed") throw new Error(`first run ${first.status}: ${first.error}`);
+        if (preferredResponseLanguage(stub.lastMessages?.() ?? [], "First.") !== "zh") throw new Error("Initial Session response language was not zh");
         await api("PUT", "/api/jiuwenswarm/language", { language: "en" });
-        await runAndWait(sessionId, "Second.");
-        const system = JSON.stringify((stub.lastMessages?.() ?? []).filter((message) => message.role === "system"));
-        midSession = system.includes("# Identity") ? "switches at the session's next run" : "keeps the language it started with";
+        const second = await runAndWait(sessionId, "Second.");
+        if (second.status !== "completed") throw new Error(`second run ${second.status}: ${second.error}`);
+        const language = preferredResponseLanguage(stub.lastMessages?.() ?? [], "Second.");
+        if (language !== "en" && language !== "zh") throw new Error("Resumed Session has no valid response language");
+        midSession = language === "en" ? "switches at the session's next run" : "keeps the language it started with";
       } finally {
         await cleanup();
       }
-      console.log(`language: ok (en gives JiuwenSwarm's prompt in English, zh-CN in Chinese; a running session ${midSession})`);
+      console.log(`language: ok (new Sessions send en/zh in the actual user envelope; a running session ${midSession})`);
     } finally {
       await api("PUT", "/api/jiuwenswarm/language", { language: process.env.LIVE_LANGUAGE || "zh-CN" }).catch(() => undefined);
     }
@@ -589,20 +619,16 @@ const checks = {
 };
 
 const wanted = process.argv.slice(2);
-const outcomes = [];
-function recordChecks() {
-  if (process.env.CI_SWARM_CHECK_REPORT) writeFileSync(process.env.CI_SWARM_CHECK_REPORT, JSON.stringify(outcomes, null, 2));
-}
-recordChecks();
+const failure = (error) => `${error instanceof Error ? error.message : error}${error?.cause?.message ? ` (${error.cause.message})` : ""}`;
 try {
-  for (const name of wanted.length ? wanted : Object.keys(checks)) {
-    if (!checks[name]) throw new Error(`unknown check ${name}; known: ${Object.keys(checks).join(", ")}`);
-    const result = { name, outcome: 'FAIL' };
-    outcomes.push(result); recordChecks();
-    await checks[name]();
-    result.outcome = 'PASS'; recordChecks();
-  }
+  const outcomes = await runLiveChecks(checks, wanted.length ? wanted : Object.keys(checks), {
+    record: outcomes => {
+      if (process.env.CI_SWARM_CHECK_REPORT) writeFileSync(process.env.CI_SWARM_CHECK_REPORT, JSON.stringify(outcomes, null, 2));
+    },
+    reportFailure: (name, error) => console.error(`FAILED: ${name}: ${failure(error)}`),
+  });
+  if (outcomes.some(result => result.outcome !== "PASS")) process.exitCode = 1;
 } catch (error) {
-  console.error(`FAILED: ${error instanceof Error ? error.message : error}${error?.cause?.message ? ` (${error.cause.message})` : ""}`);
-  process.exit(1);
+  console.error(`FAILED: ${failure(error)}`);
+  process.exitCode = 1;
 }
