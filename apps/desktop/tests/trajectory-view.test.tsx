@@ -903,6 +903,44 @@ describe("trajectory board", () => {
     }
   });
 
+  it("finds a request boundary by its number", async () => {
+    const twoRequests = {
+      ...index,
+      entries: [
+        { ...index.entries[0]!, id: "entry-one", contextId: "context:one" },
+        { ...index.entries[0]!, id: "entry-two", contextId: "context:two", turn: 2, timestamp: "2026-12-04T10:01:00.000Z" },
+      ],
+    };
+    const twoInputs = {
+      schemaVersion: 1, sessionId: "s",
+      requests: [
+        {
+          id: "context:one", agentId: "main:s", turn: 1, first: true, systemPrompt: "rules",
+          toolCount: 1, messageCount: 1, rows: [{ kind: "user", text: "first question", position: 0 }],
+        },
+        {
+          id: "context:two", agentId: "main:s", turn: 2, systemPrompt: "rules",
+          toolCount: 1, messageCount: 1, rows: [{ kind: "user", text: "second question", position: 0 }],
+        },
+      ],
+    };
+    const stub = new StubClient().reply(twoRequests).reply(twoInputs);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      await type(view, "请求 2");
+      assert.match(markup(view), /second question/);
+      assert.equal(markup(view).includes("first question"), false);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
   it("unwraps a native prompt by its payload, not the sentence above it", async () => {
     const envelope = 'A message arrived:\n{"source": "tui", "type": "user input", "content": "run it"}';
     const wrappedInputs = {
