@@ -220,6 +220,23 @@ test("a command written with the workspace's host path uses the sandbox's /works
   assert.equal(sandboxWorkspacePaths(root, "ls /workspace/a"), "ls /workspace/a");
 });
 
+// Seatbelt mounts nothing, so `/workspace` is not a path any command can open
+// there: the host path is the spelling that works, and it is left as written
+// (#2071).
+test("a Seatbelt command keeps the host path, because that backend mounts no /workspace", () => {
+  const root = "/Users/x/Library/Application Support/ScienceDiscovery/workspace";
+  assert.equal(
+    sandboxWorkspacePaths(root, `cat ${root}/notes.md`, "seatbelt"),
+    `cat ${root}/notes.md`,
+  );
+  assert.equal(
+    sandboxWorkspacePaths(root, `ls ${root}`, "seatbelt"),
+    `ls ${root}`,
+  );
+  // The mounted-path backends keep the rewrite.
+  assert.equal(sandboxWorkspacePaths(root, `ls ${root}`, "bubblewrap"), "ls /workspace");
+});
+
 test("workspaceRelativeCwd makes a cwd that names the workspace relative and leaves any other one alone", () => {
   const root = resolve("/data/projects/p/sessions/s/workspace");
   assert.equal(workspaceRelativeCwd(root, undefined), undefined);

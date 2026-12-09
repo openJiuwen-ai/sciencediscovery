@@ -487,7 +487,7 @@ export class ShellSessionManager {
         sessionId,
         request.agentId,
         request.permissionEpoch.id,
-        shellSession.launch.toLogicalPath?.(response.cwd) ?? response.cwd,
+        response.cwd,
         response.env,
       );
     }
@@ -519,7 +519,7 @@ export class ShellSessionManager {
       startedAt,
       stderr: response.stderr,
       stdout: response.stdout,
-      workingDirectory: shellSession.launch.toLogicalPath?.(response.cwd) ?? response.cwd,
+      workingDirectory: response.cwd,
     };
   }
 
@@ -590,7 +590,7 @@ export class ShellSessionManager {
     });
     const commandArguments = [
       sandbox === "seatbelt" ? "/bin/bash" : "/usr/bin/bash",
-      "--noprofile", "--norc", "-c", `${launch.shellPrelude ?? ""}${SHELL_SESSION_WORKER}`,
+      "--noprofile", "--norc", "-c", SHELL_SESSION_WORKER,
     ];
     const child = await spawnSandboxProcess(
       this.config,

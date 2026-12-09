@@ -60,7 +60,7 @@ import { resolveExecutionNpu, type SandboxNpu } from "./npu-devices.js";
 import { ensureSeccompFilter, type SeccompVariant } from "./seccomp.js";
 import { profileKeyAllowed, sedimentableCwd, type SessionEnvProfile } from "./session-env-profile.js";
 import type { EnvironmentStore } from "./environment-store.js";
-import { buildSeatbeltProfile, canonicalPath, seatbeltPwdShim, seatbeltWorkspaceMapping, shimsCacheFromHost } from "./seatbelt.js";
+import { buildSeatbeltProfile, canonicalPath, seatbeltHostCwd, shimsCacheFromHost } from "./seatbelt.js";
 // [windows-desktop] Windows has no SIGKILL/process-group semantics; child
 // termination goes through the platform facade (posix: child.kill passthrough,
 // win32: taskkill /T /F). See #482.
@@ -861,10 +861,6 @@ export interface SandboxLaunch {
   commandPrefix: string[];
   env: Record<string, string>;
   sandbox?: SandboxKind;
-  /** Bash text run before user code so `pwd` reports `/workspace` under a native sandbox. */
-  shellPrelude?: string;
-  /** Translate a host cwd observed by a native sandbox back to `/workspace`. */
-  toLogicalPath?: (hostPath: string) => string;
   /** Release per-launch resources such as a private temp directory. */
   cleanup?: () => Promise<void>;
 }
@@ -945,17 +941,27 @@ export async function resolveProfileChdir(
 ): Promise<string> {
   const requested = envProfile ? sedimentableCwd(envProfile.cwd) : undefined;
   if (!requested || requested === workspaceBinds.chdir) return workspaceBinds.chdir;
-  const relativePart = requested === "/workspace" ? "" : requested.slice("/workspace/".length);
-  const segments = relativePart ? relativePart.split("/") : [];
-  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
-    return workspaceBinds.chdir;
-  }
   // In the nested subagent layout the sandbox /workspace root is the read-only parent.
   const hostWorkspace = readOnlyWorkspaceRoot && workspaceBinds.chdir !== "/workspace"
     ? readOnlyWorkspaceRoot
     : workspaceRoot;
+  const logical = requested === "/workspace" || requested.startsWith("/workspace/");
+  const relativePart = logical
+    ? (requested === "/workspace" ? "" : requested.slice("/workspace/".length))
+    : undefined;
+  const segments = relativePart ? relativePart.split("/") : [];
+  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+    return workspaceBinds.chdir;
+  }
+  // A Seatbelt shell reports the real host path, so that carry-over is validated
+  // as a host path rather than rewritten from a logical one (#2071). The prefix
+  // check keeps it from naming a directory outside the workspace, which the
+  // sandbox does not grant.
+  const hostCwd = logical ? resolve(hostWorkspace, ...segments) : resolve(requested);
+  const hostRoot = resolve(hostWorkspace);
+  if (hostCwd !== hostRoot && !hostCwd.startsWith(`${hostRoot}${sep}`)) return workspaceBinds.chdir;
   try {
-    if ((await stat(resolve(hostWorkspace, ...segments))).isDirectory()) return requested;
+    if ((await stat(hostCwd)).isDirectory()) return requested;
   } catch {
     // The captured cwd no longer exists; use the mount default.
   }
@@ -1171,11 +1177,6 @@ async function buildSeatbeltLaunch(
   const tempRoot = resolve(config.dataDir, "runner-runtime", "tmp");
   await mkdir(tempRoot, { recursive: true });
   const privateTemp = await mkdtemp(resolve(tempRoot, "seatbelt-"));
-  const mapping = seatbeltWorkspaceMapping(
-    options.workspaceRoot,
-    options.readOnlyWorkspaceRoot,
-    options.chdir,
-  );
   // Shell commands get a user site that survives the run, so a package
   // installed by one command is importable by the next (#1799). Python and R
   // executions keep their environment managed, so they do not need it. The base
@@ -1213,10 +1214,10 @@ async function buildSeatbeltLaunch(
     commandPrefix: [],
     env,
     executable: config.seatbeltPath ?? "/usr/bin/sandbox-exec",
-    hostCwd: mapping.hostCwd,
+    // Seatbelt mounts nothing, so the process really runs in the host directory
+    // and every path it reports or resolves is a host path (#2071).
+    hostCwd: seatbeltHostCwd(options.workspaceRoot, options.readOnlyWorkspaceRoot, options.chdir),
     sandbox: "seatbelt",
-    shellPrelude: seatbeltPwdShim(await canonicalPath(mapping.toHostPath("/workspace"))),
-    toLogicalPath: mapping.toLogicalPath,
   };
 }
 
@@ -1711,7 +1712,7 @@ export async function executePython(
     runnerVersion: RUNNER_VERSION,
     sandbox,
     startedAt,
-    workingDirectory: launch.chdir,
+    workingDirectory: launch.hostCwd ?? launch.chdir,
   };
   } finally {
     if (networkAccess.mode !== "none") await gateways?.release(networkAccess.revision);
@@ -1845,7 +1846,7 @@ export async function executeShell(
     config,
     launch,
     commandArguments,
-    `${launch.shellPrelude ?? ""}${request.recoveryMetadataPath ? `export SCIENCEDISCOVERY_EXECUTION_ID='${request.executionId.replaceAll("'", "'\"'\"'")}'\n` : ""}${request.code}`,
+    `${request.recoveryMetadataPath ? `export SCIENCEDISCOVERY_EXECUTION_ID='${request.executionId.replaceAll("'", "'\"'\"'")}'\n` : ""}${request.code}`,
     executionTimeoutMs(request.executionTimeoutMs, config.execTimeoutMs),
     workspaceRoot,
     signal,
@@ -1889,7 +1890,7 @@ export async function executeShell(
     sandbox,
     startedAt,
     stderr: strippedStderr,
-    workingDirectory: launch.chdir,
+    workingDirectory: launch.hostCwd ?? launch.chdir,
   };
   } finally {
     if (networkAccess.mode !== "none") await gateways?.release(networkAccess.revision);
@@ -2142,6 +2143,6 @@ async function runDirectShell(
     runnerVersion: RUNNER_VERSION,
     sandbox: "none",
     startedAt,
-    workingDirectory: launch.chdir,
+    workingDirectory: launch.hostCwd ?? launch.chdir,
   };
 }
