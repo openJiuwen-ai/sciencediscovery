@@ -224,6 +224,7 @@ test("a background run makes that session's archive entry inert and says why", a
           actions={actions}
           projects={[]}
           recent={[session("s1", "后台运行的会话"), session("s2", "正在看的会话")]}
+          resize={sidebarResize()}
           sessionRuns={{ s1: { id: "run-a", status: "running" } }}
           sessionsByProject={{}}
         />,
