@@ -99,7 +99,7 @@ test('a trusted pull request uses the self-hosted pool for every Linux pool when
   assert.equal(policy.self_hosted_pr, true);
   assert.equal(policy.self_hosted, true);
   assert.equal(policy.self_hosted_merge_queue, false);
-  for (const key of ['ut_runner', 'light_runner', 'build_runner']) {
+  for (const key of ['ut_runner', 'light_runner']) {
     assert.deepEqual(JSON.parse(policy[key]), [...SELF_HOSTED_RUNNER], key);
   }
 
@@ -108,7 +108,7 @@ test('a trusted pull request uses the self-hosted pool for every Linux pool when
     const hosted = policyFor('pull_request', options);
     assert.equal(hosted.self_hosted_pr, false, JSON.stringify(options));
     assert.equal(hosted.self_hosted, false, JSON.stringify(options));
-    for (const key of ['ut_runner', 'light_runner', 'build_runner']) {
+    for (const key of ['ut_runner', 'light_runner']) {
       assert.equal(JSON.parse(hosted[key]), 'ubuntu-latest', `${key} ${JSON.stringify(options)}`);
     }
   }
@@ -124,7 +124,7 @@ test('the PR toggle never routes other events, and the merge queue keeps its own
       });
       assert.equal(policy.self_hosted_pr, false, `${event}/${profile}`);
       assert.equal(policy.self_hosted, false, `${event}/${profile}`);
-      for (const key of ['ut_runner', 'light_runner', 'build_runner']) {
+      for (const key of ['ut_runner', 'light_runner']) {
         assert.equal(JSON.parse(policy[key]), 'ubuntu-latest', `${event}/${profile} ${key}`);
       }
     }
@@ -134,7 +134,6 @@ test('the PR toggle never routes other events, and the merge queue keeps its own
   assert.equal(queue.self_hosted, true);
   assert.deepEqual(JSON.parse(queue.ut_runner), [...SELF_HOSTED_RUNNER]);
   assert.deepEqual(JSON.parse(queue.light_runner), [...SELF_HOSTED_LIGHT_RUNNER]);
-  assert.equal(JSON.parse(queue.build_runner), 'ubuntu-latest');
 });
 
 test('mocked E2E shards of a trusted pull request run on the PR pool', () => {
@@ -179,7 +178,7 @@ test('ci.yml routes trusted PR jobs to the PR pool and keeps the routing decisio
     assert.equal(evaluate(policyRuns, { policy: trusted, vars }), 'ubuntu-latest', JSON.stringify(vars));
   }
   assert.match(ci.policy, /CI_SELF_HOSTED_PR: \$\{\{ vars\.CI_SELF_HOSTED_PR \}\}/);
-  for (const output of ['self_hosted_pr', 'self_hosted', 'light_runner', 'build_runner']) {
+  for (const output of ['self_hosted_pr', 'self_hosted', 'light_runner']) {
     assert.match(ci.policy, new RegExp(`${output}: \\$\\{\\{ steps\\.policy\\.outputs\\.${output} \\}\\}`), output);
   }
   assert.match(ci['e2e-plan'], /CI_SELF_HOSTED_PR: \$\{\{ needs\.policy\.outputs\.self_hosted_pr \}\}/);
@@ -201,36 +200,11 @@ test('ci.yml routes trusted PR jobs to the PR pool and keeps the routing decisio
   }
 });
 
-test('the aarch64 binary, Docker and desktop installers never leave GitHub-hosted runners', () => {
-  const runs = runsOf(ci.binary);
-  for (const policy of [policyFor('pull_request'), policyFor('pull_request', { trusted: false })]) {
-    assert.equal(
-      evaluate(runs, { policy, matrix: { arch: 'aarch64', runner: 'ubuntu-24.04-arm' } }),
-      'ubuntu-24.04-arm',
-    );
-  }
-  assert.deepEqual(
-    evaluate(runs, { policy: policyFor('pull_request'), matrix: { arch: 'x86_64', runner: 'ubuntu-latest' } }),
-    [...SELF_HOSTED_RUNNER],
-  );
-  assert.equal(
-    evaluate(runs, { policy: policyFor('pull_request', { trusted: false }), matrix: { arch: 'x86_64', runner: 'ubuntu-latest' } }),
-    'ubuntu-latest',
-  );
-  assert.equal(
-    evaluate(runs, { policy: policyFor('pull_request'), failed: true, matrix: { arch: 'x86_64', runner: 'ubuntu-latest' } }),
-    'ubuntu-latest',
-  );
-  // The x86_64 build provisions without sudo when the container already can,
-  // and disables remote pnpm/uv caches only when routed to the PR pool.
-  assert.match(ci.binary, /if ! command -v zstd >\/dev\/null \|\| ! bwrap --unshare-user --ro-bind \/ \/ --dev \/dev true 2>\/dev\/null; then/);
-  const binNodeCache = ci.binary.match(/^          cache: \$\{\{ (.+) \}\}$/m)[1];
-  const binUvCache = ci.binary.match(/^          enable-cache: \$\{\{ (.+) \}\}$/m)[1];
-  assert.equal(evaluate(binNodeCache, { policy: policyFor('pull_request'), matrix: { arch: 'x86_64' } }), '');
-  assert.equal(evaluate(binNodeCache, { policy: policyFor('pull_request'), matrix: { arch: 'aarch64' } }), 'pnpm');
-  assert.equal(evaluate(binNodeCache, { policy: policyFor('pull_request', { trusted: false }), matrix: { arch: 'x86_64' } }), 'pnpm');
-  assert.equal(evaluate(binUvCache, { policy: policyFor('pull_request'), matrix: { arch: 'x86_64' } }), false);
-  assert.equal(evaluate(binUvCache, { policy: policyFor('pull_request'), matrix: { arch: 'aarch64' } }), true);
+test('binary, Docker and desktop installers never leave GitHub-hosted runners', () => {
+  assert.match(ci.binary, /^    runs-on: \$\{\{ matrix\.runner \}\}$/m);
+  assert.match(ci.binary, /runner: ubuntu-latest/);
+  assert.match(ci.binary, /runner: ubuntu-24\.04-arm/);
+  assert.doesNotMatch(ci.binary, /self-hosted|self_hosted|build_runner/);
 
   assert.match(ci.docker, /^    runs-on: ubuntu-latest$/m);
   assert.match(ci['windows-desktop'], /^    runs-on: windows-latest$/m);
@@ -243,7 +217,7 @@ test('no credentialed job or other workflow can reach the PR pool', () => {
     assert.doesNotMatch(readWorkflow(file), /sciencediscovery-pr/, file);
   }
   // The real (credentialed) suite has no PR routing at all.
-  assert.doesNotMatch(readWorkflow('real-e2e.yml'), /self_hosted_pr|CI_SELF_HOSTED_PR|light_runner|build_runner|ut_runner/);
+  assert.doesNotMatch(readWorkflow('real-e2e.yml'), /self_hosted_pr|CI_SELF_HOSTED_PR|light_runner|ut_runner/);
   // Jobs in ci.yml that read secrets keep fixed GitHub-hosted runners.
   for (const [name, block] of Object.entries(ci)) {
     if (!/\bsecrets\./.test(block)) continue;

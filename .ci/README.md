@@ -447,14 +447,11 @@ whose membership is private may be reported as `CONTRIBUTOR`; that pull request
 simply stays hosted.
 
 For a trusted pull request, `l1`, `e2e-plan`, `coverage`, `merge-gate`, `UT`,
-`ST`, `Desktop UI-ST and mocked E2E`, the selected mocked E2E shards and the
-`Binary release (x86_64)` build use `[self-hosted, Linux, X64, sciencediscovery]`,
-with the same local-cache and no-sudo adaptations as the merge-queue pool (the
-container image for `sciencediscovery` must have `zstd` pre-installed or allow
-`sudo apt-get install zstd` for `Binary release (x86_64)`). Three jobs always
-stay GitHub-hosted: `Binary release (aarch64)` (needs a native ARM runner),
-`Docker image` (needs the Docker daemon) and, outside the PR profile, the
-Windows and macOS installers.
+`ST`, `Desktop UI-ST and mocked E2E` and the selected mocked E2E shards use
+`[self-hosted, Linux, X64, sciencediscovery]`, with the same local-cache and
+no-sudo adaptations as the merge-queue pool. Distribution jobs (`Binary release`
+for `x86_64` and `aarch64`, `Docker image`, and outside the PR profile the
+Windows and macOS installers) always stay on GitHub-hosted runners.
 
 - If the self-hosted pool goes offline or becomes saturated, clear
   `CI_SELF_HOSTED_PR`, then re-run the affected pull request runs.
