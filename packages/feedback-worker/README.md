@@ -274,9 +274,9 @@ POST /api/feedback/follow-up
 - 预约、去重和限流都走 `FeedbackCoordinator` 的原子存储：并发双击只会产生一条评论；5xx/丢响应会留下 `unverified` 记录，重试返回 503 `delivery_unverified`，不会追加第二条评论，也不会删除已上传的截图。
 - 限流使用 `FOLLOWUP_INSTALL_DAILY_LIMIT` 与 `FOLLOWUP_IP_HOURLY_LIMIT`，与提交、状态查询分开计数。
 - 评论正文在 Worker 侧再做一次 `redactFeedbackText`，即使调用方漏了脱敏也不会把 key/token/家目录带进仓库。
-## 对外评论与主仓链接（占位合同，待 bot 接入后确认）
+## 对外评论与主仓链接（合同基线；bot 接入后如需调整走新 PR）
 
-> 这一节的 marker、作者白名单和 20 KB 上限是**占位合同**。feedback 仓的 bot 接入后需要回来核对并更新本节与 `operational-logging/src/feedback.ts` 中的常量。
+> 这一节的 marker、作者白名单和 20 KB 上限是当前基线。feedback 仓的 bot 接入后如格式不符，按新 PR 调整本节与 `operational-logging/src/feedback.ts` 中的常量。
 
 状态响应在原有 `receipt / status / result / updatedAt` 基础上增加：
 
