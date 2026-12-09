@@ -71,7 +71,13 @@ const RESULT_POLL_INTERVAL_MS = 400;
 const RESULT_POLL_TIMEOUT_MS = 30_000;
 
 function bridge(): UpdateBridge | undefined {
-  return (window as typeof window & { sdShell?: { update?: UpdateBridge } }).sdShell?.update;
+  // Read the global through `globalThis`: this row is part of 通用, which
+  // two existing suites render with `renderToStaticMarkup` in Node, where
+  // there is no `window` at all. A bare `window` there is a ReferenceError
+  // that takes the whole settings page down with it. No `window` simply
+  // means "no shell", which the `!available` branch below already answers.
+  const w = (globalThis as { window?: { sdShell?: { update?: UpdateBridge } } }).window;
+  return w?.sdShell?.update;
 }
 
 type Status =

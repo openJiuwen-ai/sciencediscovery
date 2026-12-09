@@ -159,7 +159,10 @@ describe("the settings rows that keep their explanation painted", () => {
     // The external-environment dialog and details add three hidden hints
     // (interpreter path, installed packages and install authorization). The 12
     // above stay painted; the rest must not.
-    assert.equal(rows.length, 45, "a Row gained or lost a hint");
+    // 设置 › 通用 › 检查更新 then adds two hinted `<Row>` tags of its own (the
+    // no-bridge explanation and the row that carries the check's result), which
+    // brings the rows total up by two and leaves the hidden count where it was.
+    assert.equal(rows.length, 47, "a Row gained or lost a hint");
     const hidden = rows.filter((row) => !VISIBLE(row.tag));
     assert.equal(hidden.length, 33, "a hint escaped the mark without joining the allowance");
   });
