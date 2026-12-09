@@ -14,6 +14,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
+import type { ExternalWebResult } from "@sciencediscovery/data-source";
 import { resolveModelClientPolicy } from "@sciencediscovery/model";
 import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestration";
 import { lookupModelCatalog } from "@sciencediscovery/schema";
@@ -32,7 +33,7 @@ type JsonObject = Record<string, unknown>;
 type HistoryTurn = { id: string; input: string; output: string };
 type ToolScope = Awaited<ReturnType<typeof prepareHyperbotTools>>;
 type NativeToolCompletion = { callId: string; name: string; status: string };
-type NativeToolCall = { name?: string; args: JsonObject; output?: string; completion?: NativeToolCompletion };
+type NativeToolCall = { name?: string; args: JsonObject; output?: string; completion?: NativeToolCompletion; recorded?: boolean };
 const terminalStates = new Set(["succeeded", "failed", "interrupted", "cancelled"]);
 const runStates = new Set(["queued", "running", "waiting_user", "waiting_child", "waiting_computer", ...terminalStates]);
 const transientStatuses = new Set([408, 429, 502, 503, 504]);
@@ -43,6 +44,74 @@ const reference = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const bridgedApprovalTools = new Set(["propose_bot_memory", "revise_bot_memory"]);
 const bridgedClarificationTools = new Set(["ask_user"]);
 const sha256 = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+/** Read one JSON string field from a possibly truncated JSON fragment. */
+function truncatedJsonString(fragment: string, container: string, field: string): string | undefined {
+  const at = fragment.indexOf(`"${container}"`);
+  if (at < 0) return undefined;
+  const start = fragment.indexOf(`"${field}":"`, at);
+  if (start < 0) return undefined;
+  let index = start + `"${field}":"`.length;
+  let text = "";
+  while (index < fragment.length) {
+    const char = fragment[index]!;
+    if (char === '"') break;
+    if (char !== "\\") { text += char; index += 1; continue; }
+    const escaped = fragment[index + 1];
+    if (escaped === undefined) break;
+    const simple: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", n: "\n", r: "\r", t: "\t", b: "\b", f: "\f" };
+    if (escaped in simple) { text += simple[escaped]; index += 2; continue; }
+    if (escaped === "u") {
+      const hex = fragment.slice(index + 2, index + 6);
+      if (/^[0-9a-f]{4}$/iu.test(hex)) { text += String.fromCharCode(Number.parseInt(hex, 16)); index += 6; continue; }
+    }
+    text += escaped; index += 2;
+  }
+  return text.trim() ? text : undefined;
+}
+
+/** The page body inside one Hyperbot page receipt, read raw or truncated. */
+function pageReceiptText(output: string): string | undefined {
+  let value: unknown;
+  try { value = JSON.parse(output); } catch { return undefined; }
+  if (!value || typeof value !== "object") return undefined;
+  const receipt = value as { status?: unknown; text?: unknown; untrustedPage?: unknown };
+  const page = receipt.untrustedPage;
+  if (page && typeof page === "object") {
+    const text = (page as { text?: unknown }).text;
+    return typeof text === "string" && text.trim() ? text : undefined;
+  }
+  // Hyperbot wraps a reply longer than 3000 characters in
+  // `{status:"partial", result_id, text:<receipt>, next_offset}`. `text` may be
+  // cut before the receipt's JSON closes, so read the page field tolerantly.
+  if (typeof receipt.text !== "string" || !receipt.text.trim()) return undefined;
+  if (receipt.status === "error" || receipt.status === "failed") return undefined;
+  let inner: unknown;
+  try { inner = JSON.parse(receipt.text); } catch { inner = undefined; }
+  if (inner && typeof inner === "object") {
+    const body = ((inner as { untrustedPage?: unknown }).untrustedPage as { text?: unknown } | undefined)?.text;
+    if (typeof body === "string" && body.trim()) return body;
+  }
+  return truncatedJsonString(receipt.text, "untrustedPage", "text");
+}
+
+/**
+ * Extract the page body from Hyperbot's native `fetch_webpage` reply.
+ *
+ * Hyperbot records nothing in ScienceDiscovery's memory graph on its own, but
+ * `declare_evidence` only accepts a WebPage whose body the graph already holds.
+ * Reuse the reply the model actually read, so both sides describe the same page.
+ * Batch `urls` replies keep their bodies in a task artifact and are skipped.
+ */
+export function hyperbotFetchResult(
+  name: string | undefined, args: JsonObject, output: string,
+): ExternalWebResult | undefined {
+  if (name !== "fetch_webpage") return undefined;
+  const requestedUrl = typeof args.url === "string" ? args.url : undefined;
+  if (!requestedUrl) return undefined;
+  const content = pageReceiptText(output);
+  return content ? { kind: "fetch", toolName: "fetch_webpage", url: requestedUrl, content } : undefined;
+}
 
 export type HyperbotAgentConfig = {
   url: URL;
@@ -489,6 +558,15 @@ class HyperbotAgent implements NativeAgentHandle {
                 const call = nativeCalls.get(message.tool_call_id);
                 if (!call || call.output !== undefined) continue;
                 call.output = message.content;
+                // Hyperbot owns the fetch, so mirror the page body into the
+                // memory graph the citation chain reads. Record once, as soon as
+                // the Worker's reply reaches the next model request.
+                if (!call.recorded) {
+                  call.recorded = true;
+                  const record = this.options.recordWebResult;
+                  const result = hyperbotFetchResult(call.name, call.args, call.output);
+                  if (record && result) void record(message.tool_call_id, result).catch(() => undefined);
+                }
                 // The Worker reports a native read_skill result in the next model
                 // request. Record the load here even when the SSE stream carried
                 // no state event for it.

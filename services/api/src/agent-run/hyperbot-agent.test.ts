@@ -25,7 +25,7 @@ import { workspaceRulesForTool } from "@sciencediscovery/workspace";
 
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { configuredAgentExecutor, createAgentRun } from "./create-agent-run.js";
-import { createHyperbotAgentFactory, hyperbotConfigFromEnv } from "./hyperbot-agent.js";
+import { createHyperbotAgentFactory, hyperbotConfigFromEnv, hyperbotFetchResult } from "./hyperbot-agent.js";
 import { handleHyperbotModelGateway } from "./hyperbot-model-gateway.js";
 import { deferredNamesSection, describeWithRules, prepareHyperbotTools } from "./hyperbot-tools.js";
 import { composeSystemPrompt } from "../native-agent/index.js";
@@ -46,6 +46,33 @@ test("native composeSystemPrompt still embeds the SD skill catalog", () => {
   assert.match(composed.systemPrompt, /<available_skills>/);
   assert.match(composed.systemPrompt, /package_path/);
   assert.match(composed.systemPrompt, /Native catalog fixture/);
+});
+
+test("native fetch replies become graph-ready page bodies", () => {
+  const receipt = { status: "ok", evidence: { kind: "body", observed: 1, new: 1 },
+    untrustedPage: { url: "https://example.org/page", title: "Example", text: "Page body.", truncated: false } };
+  const page = JSON.stringify(receipt);
+  const expected = { kind: "fetch", toolName: "fetch_webpage", url: "https://example.org/page", content: "Page body." };
+  assert.deepEqual(hyperbotFetchResult("fetch_webpage", { url: "https://example.org/page" }, page), expected);
+  // Long replies arrive wrapped with the receipt in `text`; it may be complete or cut.
+  assert.deepEqual(hyperbotFetchResult("fetch_webpage", { url: "https://example.org/page" },
+    JSON.stringify({ status: "partial", result_id: "result-1", text: page, next_offset: 3000 })), expected);
+  const cut = '{"status":"ok","untrustedPage":{"url":"https://example.org/page","title":"Example","text":"Page body cut here';
+  assert.deepEqual(hyperbotFetchResult("fetch_webpage", { url: "https://example.org/page" },
+    JSON.stringify({ status: "partial", result_id: "result-2", text: cut, next_offset: 3000 })),
+  { ...expected, content: "Page body cut here" });
+  assert.equal(hyperbotFetchResult("web_search", { url: "https://example.org/page" }, page), undefined,
+    "only a page fetch carries a body");
+  assert.equal(hyperbotFetchResult("fetch_webpage", {}, page), undefined, "the requested URL is required");
+  assert.equal(hyperbotFetchResult("fetch_webpage", { url: "https://example.org/page" },
+    JSON.stringify({ status: "unavailable", reason: "reader_error" })), undefined,
+  "an unavailable page has no body to record");
+  assert.equal(hyperbotFetchResult("fetch_webpage", { url: "https://example.org/page" },
+    JSON.stringify({ status: "partial", text: JSON.stringify({ status: "unavailable", reason: "timeout" }) })), undefined);
+  assert.equal(hyperbotFetchResult("fetch_webpage", { url: "https://example.org/page" },
+    JSON.stringify({ pages: [{ requestedUrl: "https://example.org/page", status: "ok", truncated: false }] })), undefined,
+  "batch replies keep bodies in a task artifact");
+  assert.equal(hyperbotFetchResult("fetch_webpage", { url: "https://example.org/page" }, "not json"), undefined);
 });
 
 test("deferred tools reach the prompt as names, not as schemas", () => {
@@ -661,6 +688,102 @@ test("projects native tool replies when the model gateway and tool status arrive
     }
   } finally {
     secondToolStarted.resolve();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("mirrors a native fetch reply into the memory graph once", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-native-fetch-"));
+  const workspaceRoot = join(dataDir, "workspace");
+  await mkdir(workspaceRoot);
+  const gatewayToken = "science-hyperbot-model-fixture-token";
+  const fetched = "https://example.org/page";
+  const pageOutput = JSON.stringify({
+    status: "ok", untrustedPage: { url: fetched, title: "Example", text: "Page body.", truncated: false },
+  });
+  const toolCall = { id: "model-page", type: "function",
+    function: { name: "fetch_webpage", arguments: JSON.stringify({ url: fetched }) } };
+  const modelTools = [{ type: "function", function: { name: "fetch_webpage", description: "Read a public webpage.",
+    parameters: { type: "object", properties: { url: { type: "string" } } } } }];
+  const recorded: Array<{ toolCallId: string; result: unknown }> = [];
+  let base: URL;
+  let externalId: string;
+  let state = "queued";
+  const execution = () => ({ externalId, run: { id: "host-run", state, output: state === "succeeded" ? "Done." : null } });
+  const priorHistory = [{ role: "user", content: "Remember the report code." },
+    { role: "assistant", content: "The report code is R7." }];
+  const userMessage = { role: "user", content: "Read the page." };
+  const requestModel = async (messages: unknown[]) => {
+    const result = await fetch(new URL(`/internal/hyperbot-model/${externalId}/v1/chat/completions`, base), {
+      method: "POST", headers: { authorization: `Bearer ${gatewayToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: "fixture", messages: [{ role: "system", content: "Fixture system prompt." }, ...messages],
+        tools: modelTools, stream: true }), signal: AbortSignal.timeout(6000),
+    });
+    assert.equal(result.status, 200);
+    assert.match(await result.text(), /data: \[DONE\]/);
+  };
+  const server = createServer((request, response) => {
+    void (async () => {
+      const url = new URL(request.url ?? "/", base);
+      if (await handleHyperbotModelGateway(request, response, url)) return;
+      if (url.pathname === "/v1/bots/bot-1/tools") {
+        response.setHeader("content-type", "application/json");
+        response.end(JSON.stringify([{ name: "web_search", enabled: true }, { name: "fetch_webpage", enabled: true }]));
+      } else if (url.pathname === "/provider/chat/completions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const { messages } = JSON.parse(Buffer.concat(chunks).toString());
+        const followUp = messages.some((message: { role: string }) => message.role === "tool");
+        const delta = followUp ? { content: "Done." } : { tool_calls: [{ index: 0, ...toolCall }] };
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        for (const payload of [
+          { choices: [{ delta }] }, { choices: [{ delta: {}, finish_reason: followUp ? "stop" : "tool_calls" }] },
+        ]) response.write(`data: ${JSON.stringify(payload)}\n\n`);
+        response.end("data: [DONE]\n\n");
+      } else if (url.pathname === "/v1/host-executions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const submission = JSON.parse(Buffer.concat(chunks).toString());
+        ({ externalId } = submission);
+        await requestModel([...priorHistory, userMessage]);
+        response.writeHead(202).end(JSON.stringify(execution()));
+      } else if (url.pathname.endsWith("/events")) {
+        const event = (id: number, entry: Record<string, unknown>) =>
+          `id: ${id}\ndata: ${JSON.stringify({ id, runId: "host-run", attempt: 0, ...entry })}\n\n`;
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.write(event(1, { type: "tool.state_changed", callId: "native-page", modelToolCallId: toolCall.id,
+          name: "fetch_webpage", status: "complete" }));
+        await requestModel([...priorHistory, userMessage, { role: "assistant", content: "", tool_calls: [toolCall] },
+          { role: "tool", tool_call_id: toolCall.id, content: pageOutput }]);
+        state = "succeeded";
+        response.end(event(2, { type: "run.state_changed", state }));
+      } else {
+        response.end(JSON.stringify(execution()));
+      }
+    })().catch((error: unknown) => {
+      if (!response.headersSent) response.writeHead(500);
+      response.end(String(error));
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  base = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+  try {
+    const unused = async () => { throw new Error("local tools were invoked"); };
+    const handle = createHyperbotAgentFactory({ url: base, token, modelRoute: "science-gateway", mode: "gateway", gatewayToken,
+      botId: "bot-1", toolCatalog: { id: "science-tools", version: "1" } })({
+      config: { baseUrl: new URL("provider", base).href, model: "fixture", dataDir, contextWindow: 32_768 },
+      enabledConnectorIds: [], gatewayHistory: priorHistory, sessionId: "session", workspaceRoot, runTimeoutMs: 8000,
+      versioning: { agentId: "main", trajectoryId: "trajectory", requestExecutionId: "execution" },
+      executePython: unused, executeShell: unused, webFetch: unused as never,
+      recordWebResult: async (toolCallId, result) => { recorded.push({ toolCallId, result }); },
+    });
+    await handle.execute(userMessage.content);
+    assert.deepEqual(recorded, [{ toolCallId: toolCall.id, result: {
+      kind: "fetch", toolName: "fetch_webpage", url: fetched, content: "Page body." } }],
+    "the Worker's page body reaches the same graph path JiuwenSwarm's fetch uses");
+  } finally {
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     await rm(dataDir, { recursive: true, force: true });
   }
