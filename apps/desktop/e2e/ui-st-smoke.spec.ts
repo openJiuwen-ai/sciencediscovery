@@ -27,10 +27,11 @@ test.beforeEach(async ({ page }) => {
 
 test.describe("@ui-st continuous UI state transitions", () => {
   test("GJ-02 session rename survives a reload", async ({ page }) => {
-    const mock = await installMockApi(page, { sessions: [makeSession()] });
+    const session = makeSession();
+    const mock = await installMockApi(page, { sessions: [session] });
     await page.goto("/");
     await expect(page.locator(".app-shell")).toBeVisible();
-    await page.locator(".task-head-title").dblclick();
+    await page.getByRole("button", { name: session.title, exact: true }).dblclick();
     const dialog = page.getByRole("dialog");
     await dialog.getByLabel("会话名称").fill("恢复后的研究");
     await dialog.getByLabel("会话名称").press("Enter");
