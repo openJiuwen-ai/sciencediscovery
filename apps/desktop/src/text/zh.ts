@@ -329,6 +329,8 @@ export const ZH = {
   },
   sidebar: {
     title: "科研会话",
+    /** 分隔条的读屏名称；当前宽度由 `aria-valuenow` 播报，不重复写进名称。 */
+    resizeLabel: "调整任务列表宽度",
     githubStar: "在 GitHub 上加星",
     newTask: "新建会话",
     project: "项目",

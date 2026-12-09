@@ -52,6 +52,10 @@ export const SIDEBAR_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:sidebar`;
 export const LOCALE_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:locale`;
 /** How wide the user dragged the workspace panel, in CSS pixels. */
 export const PANEL_WIDTH_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:panel-width`;
+/** How wide the user dragged the task column, in CSS pixels. Read by
+ *  `use-sidebar-width.ts`; unlike the panel's key, this one has a default the
+ *  first render falls back to when it is absent. */
+export const SIDEBAR_WIDTH_STORAGE_KEY = `${CURRENT_PREFIX}-desktop:sidebar-width`;
 /** The workspace directory recorded in the first-run wizard. This is a note to
  *  self, not a setting: the live data directory is fixed by the launcher, so
  *  writing this never moves existing data. */

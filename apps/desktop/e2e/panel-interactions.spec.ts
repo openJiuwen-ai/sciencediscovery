@@ -773,19 +773,23 @@ test.describe("列表分隔条", () => {
 test.describe("三栏的窄端", () => {
   // #1634 F4/F6/F7: the three-column row needs the middle one to hold the
   // widest composer footer this build draws (English's 273px, plus the 12px the
-  // job measured it over, so a 348 column and a 1200 window). Below that the
-  // panel is *closed*, not hidden, and below 1101
-  // it cannot be on screen at all, so its control is not offered.
+  // job measured it over, so a 348 column). The window needed for that now
+  // depends on the task column's width, which the user can drag: 1200 at the
+  // default 296. Below the width the current column needs, `App` closes the
+  // panel; below 1101 it cannot be on screen at all, so its control is not
+  // offered.
   const LOCALE_KEY = "sciencediscovery-desktop:locale";
   const toggleName = { en: "Workspace panel", zh: "工作区面板" } as const;
 
   for (const locale of ["zh", "en"] as const) {
     const toggle = toggleName[locale];
 
-    test(`${locale}: narrowing into the band keeps the panel and folds the column`, async ({ page }) => {
-      // The fold is derived from what is open, not from how it was opened, so a
-      // panel that is already up keeps the column when the window narrows into
-      // the band and the task column folds instead (F11 on #1634).
+    test(`${locale}: narrowing into the band keeps the panel and narrows the column`, async ({ page }) => {
+      // The constraint is derived from what is open, not from how it was
+      // opened: a panel that is already up keeps the column, and the column
+      // gives back only the pixels the three-column budget needs (F11 on
+      // #1634). The column's width is now the user's, so the budget takes it
+      // from the column rather than folding the column away.
       await page.addInitScript(
         ([key, value]) => localStorage.setItem(key, value),
         [LOCALE_KEY, locale === "en" ? "en" : "zh-CN"] as const,
@@ -799,7 +803,11 @@ test.describe("三栏的窄端", () => {
 
       await page.setViewportSize({ width: 1199, height: 800 });
       await expect(page.locator(".workspace-panel")).toBeVisible();
-      await expect(page.locator(".sidebar")).toBeHidden();
+      await expect(page.locator(".sidebar")).toBeVisible();
+      // 1199 - 76 - 480 - 348 = 295: the column gives back exactly one pixel.
+      const column = await page.locator(".sidebar").boundingBox();
+      expect(column).not.toBeNull();
+      expect(column!.width).toBeLessThan(296);
       await expect(page.locator(".app-shell")).toHaveClass(/panel-open/u);
       // The bar's toggle is gone because the panel is the one on screen.
       await expect(page.getByRole("button", { name: toggle })).toHaveCount(0);
@@ -808,7 +816,7 @@ test.describe("三栏的窄端", () => {
       expect(await footer.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
     });
 
-    test(`${locale}: in the band the toggle takes the sidebar's place`, async ({ page }) => {
+    test(`${locale}: in the band opening the panel narrows the column`, async ({ page }) => {
       await page.addInitScript(
         ([key, value]) => localStorage.setItem(key, value),
         [LOCALE_KEY, locale === "en" ? "en" : "zh-CN"] as const,
@@ -821,7 +829,10 @@ test.describe("三栏的窄端", () => {
 
       await page.getByRole("button", { name: toggle }).click();
       await expect(page.locator(".workspace-panel")).toBeVisible();
-      await expect(page.locator(".sidebar")).toBeHidden();
+      await expect(page.locator(".sidebar")).toBeVisible();
+      const column = await page.locator(".sidebar").boundingBox();
+      expect(column).not.toBeNull();
+      expect(column!.width).toBeLessThan(296);
 
       const footer = page.locator(".composer-footer").first();
       expect(await footer.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);

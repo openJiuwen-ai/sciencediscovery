@@ -177,7 +177,22 @@ body.is-resizing {
 
 /* ── sidebars ─────────────────────────────────────────────────────────────────── */
 
-.sidebar,
+/* The task column's width is the value `App` publishes on the shell, because
+   the panel's budget and the full-screen inset are arithmetic on the same
+   number. `position: relative` is what the splitter inside it is positioned
+   against; the shell does not scroll, so nothing is lost by not being sticky. */
+.sidebar {
+  width: var(--d-sidebar, 296px);
+  flex: 0 0 var(--d-sidebar, 296px);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0 16px 18px;
+  background: #f5f5f5;
+}
+
+/* The two side columns that are not the task column keep the fixed width. */
 .settings-side,
 .artifacts-side {
   width: 296px;
@@ -188,6 +203,39 @@ body.is-resizing {
   padding: 0 16px 18px;
   background: #f5f5f5;
 }
+
+/* The task column's splitter sits inside its own right edge: the column clips
+   its overflow, so a handle hanging into the gutter would be clipped away.
+   Six pixels is the whole hot zone; the line it draws on hover or focus is
+   two. It is a real focus stop, so a keyboard user can reach the width too. */
+.sidebar-splitter {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 6px;
+  z-index: 5;
+  cursor: col-resize;
+  background: transparent;
+}
+
+.sidebar-splitter::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 2px;
+  background: transparent;
+}
+
+.sidebar-splitter:hover::after,
+.sidebar-splitter:focus-visible::after,
+body.is-resizing-sidebar .sidebar-splitter::after {
+  background: var(--primary, #2563eb);
+}
+
+.sidebar-splitter:focus-visible { outline: none; }
 
 .side-head {
   display: flex;
@@ -5228,12 +5276,10 @@ body.is-resizing {
 
 /* ── responsive ───────────────────────────────────────────────────────────────── */
 
-@media (max-width: 1080px) {
-  .sidebar {
-    width: 256px;
-    flex-basis: 256px;
-  }
-}
+/* The task column used to drop to 256px here. It no longer does: its width is
+   now the user's, and the ceiling in `sidebarCeiling` already narrows it
+   whenever the conversation would otherwise be squeezed. A second fixed rule
+   here would disagree with the width the shell published. */
 
 @media (max-width: 820px) {
   .sidebar {

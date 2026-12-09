@@ -28,6 +28,7 @@ import type { WorkspaceActions } from "../src/app/use-workspace.js";
 import { setLanguage, TEXT } from "../src/text.js";
 import { Sidebar, stamp } from "../src/views/Sidebar.js";
 import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
+import { sidebarResize } from "./support/sidebar-resize.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -55,6 +56,7 @@ function render(over: Partial<Parameters<typeof Sidebar>[0]> = {}): string {
       actions={actions}
       projects={[]}
       recent={[]}
+      resize={sidebarResize()}
       sessionsByProject={{}}
       {...over}
     />,
@@ -103,7 +105,7 @@ async function mount(over: Partial<Parameters<typeof Sidebar>[0]> = {}): Promise
   try {
     await act(async () => {
       view = create(
-        <Sidebar actions={actions} projects={[]} recent={[]} sessionsByProject={{}} {...over} />,
+        <Sidebar actions={actions} projects={[]} recent={[]} resize={sidebarResize()} sessionsByProject={{}} {...over} />,
       );
     });
   } finally {

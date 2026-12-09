@@ -331,6 +331,9 @@ export const EN: Text = {
   },
   sidebar: {
     title: "Research sessions",
+    /** The splitter's accessible name; the current width is announced through
+     *  `aria-valuenow`, so it is not repeated here. */
+    resizeLabel: "Resize task list",
     githubStar: "Star this project on GitHub",
     newTask: "New session",
     project: "Projects",
