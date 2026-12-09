@@ -138,10 +138,13 @@ export function PermissionCard({
  *
  * A decided card used to disappear, so the transcript kept no record of how many
  * times the reader had said no, and the next ask looked exactly like the first
- * one (#1599). This line is the record, not another question: a capability
- * refused for the turn is refused by the engine from then on
- * (`packages/governance/src/permission-runtime.ts`), so no card comes back for
- * it and nothing here offers the three buttons again.
+ * one (#1599). This line is the record, not another question: on the native
+ * permission-runtime path a capability refused for the turn is refused by the
+ * engine from then on — until a later allow in the same run starts it clean
+ * (`packages/governance/src/permission-runtime.ts`) — so no card comes back for
+ * it there and nothing here offers the three buttons again. A JiuwenSwarm
+ * approval question reaches the store directly and does not enter that record, so
+ * whether it asks again is JiuwenSwarm's own rule.
  */
 export function RefusedPermissionRow({ requests }: { requests: PermissionRequest[] }) {
   if (requests.length === 0) return null;

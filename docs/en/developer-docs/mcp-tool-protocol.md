@@ -210,11 +210,13 @@ Session approval mode is `always_allow` or default `ask_for_dangerous`. Dangerou
 
 - `allow_once` authorizes only that action and creates no Grant.
 - `allow_matching` creates a Session Grant for normalized action/resource and atomically releases matching pending actions; later matches reuse it.
-- `deny` refuses that capability — the pair of `action` and `resource` — for the rest of the turn. A later request for the same capability is refused without a new card, and the refusal the agent receives says the capability is refused for the turn and not to retry it with another tool (#1599). A different resource of the same action is a separate question, and so is the next turn.
+- `deny` refuses that capability — the pair of `action` and `resource` — for the rest of the turn. A later request for the same capability is refused without a new card, and the refusal the agent receives says the capability is refused for the turn and not to retry it with another tool (#1599). Allowing something later in that run starts the turn clean: the record is dropped and the capability is asked again. A different resource of the same action is a separate question, and so is the next turn.
+
+This record belongs to the native permission runtime (`packages/governance/src/permission-runtime.ts`). A JiuwenSwarm approval question reaches the store directly (`requestApproval` in `services/api/src/runs/index.ts`) and does not enter it, so on that backend whether the same capability is asked again is JiuwenSwarm's own rule rather than this one.
 
 `always_allow` authorizes directly without wildcard/once Grants. Every allow, deny, or existing-grant hit appends a single-use `PermissionAuthorization`; reusable/revocable capability belongs to `PermissionGrant`. ArtifactPlan/Job and McpInvocation reference the authorization. Legacy `permissionGrantId` is read-only compatibility.
 
-Human wait pauses the corresponding main/child run deadline (`beginExternalWait`). A decision answers the request it was made for; refusals additionally stay in force for the turn as described above. Disconnect/run end cancels remaining pending requests. Switching to always-allow rotates the permission epoch and wakes each current pending action; a new turn starts with no refusals in force. Plans are only recorded progress; there is no plan approval API/gate.
+Human wait pauses the corresponding main/child run deadline (`beginExternalWait`). A decision answers the request it was made for; a refusal additionally stays in force for the turn until a later allow in that run starts it clean. Disconnect/run end cancels remaining pending requests. Switching to always-allow rotates the permission epoch and wakes each current pending action; a new turn starts with no refusals in force. Plans are only recorded progress; there is no plan approval API/gate.
 
 ## 9. Lifecycle
 

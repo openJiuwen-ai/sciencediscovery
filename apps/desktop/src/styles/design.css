@@ -6411,7 +6411,10 @@ body.is-resizing {
 /* #1599: the repeated-ask count sits inside the question, and the refusals the
    turn already made are one folded line rather than a card with dead buttons. */
 .permission-count {
-  color: #8a8a8a;
+  /* The count is information, not decoration: --text-hint is the token that
+     clears the 4.5:1 floor this repository documents (tokens.css); #8a8a8a does
+     not (#1599 review F5). */
+  color: var(--text-hint);
   font-weight: 500;
 }
 
@@ -6434,10 +6437,16 @@ body.is-resizing {
   margin: 8px 0 0;
   padding-left: 18px;
   line-height: 1.7;
+  /* A direct-host refusal is a sentence plus a command that may hold several
+     lines (the card renders it with pre-wrap for the same reason); without this
+     the row would flatten the command into one line (#1599 review F3). */
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .permission-refused-list code {
   display: block;
-  color: #8a8a8a;
+  color: var(--text-hint);
   font-size: 11px;
+  overflow-wrap: anywhere;
 }
