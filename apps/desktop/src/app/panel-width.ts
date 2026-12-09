@@ -239,12 +239,12 @@ export function panelCeiling(
  *
  * A window too narrow for the floor keeps the floor. The panel is not on
  * screen that narrow anyway: `shell.css` hides it below
- * `PANEL_THREE_COLUMN_MIN_WIDTH` while the sidebar is up, and at 1100px and
- * below whether or not it is, with `display: none !important`, which no later
- * `design.css` rule can override (`design.css` also hides it, with the sidebar,
- * at 820px). So this is only ever reached on the way down, and a panel that is
- * briefly wider than its column beats one that collapses to nothing while the
- * window is being resized.
+ * `threeColumnMinWidth(SIDEBAR_MIN_WIDTH)` (1144) while the sidebar is up, and
+ * at 1100px and below whether or not it is, with `display: none !important`,
+ * which no later `design.css` rule can override (`design.css` also hides it,
+ * with the sidebar, at 820px). So this is only ever reached on the way down, and
+ * a panel that is briefly wider than its column beats one that collapses to
+ * nothing while the window is being resized.
  *
  * This is applied to what is rendered, not to what is remembered. A window that
  * is narrowed and widened again has to give the panel back, and a width that had
