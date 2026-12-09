@@ -260,13 +260,25 @@ export function Sidebar({
     y: event.clientY,
   });
 
-  const toggleFold = (id: string) =>
+  /** Fold a Project away, or bring it back. Unfolding shows the page a
+   *  Project starts with: asking a list to show past its page is a one-off
+   *  look at that list, not a property of the Project (Issue #2296). The two
+   *  state sets are independent, so they are updated separately — never one
+   *  from inside the other's updater. */
+  const toggleFold = (id: string) => {
     setFolded((current) => {
       const next = new Set(current);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
+    setExpanded((current) => {
+      if (!current.has(id)) return current;
+      const next = new Set(current);
+      next.delete(id);
+      return next;
+    });
+  };
 
   const showAll = (key: string) =>
     setExpanded((current) => {
