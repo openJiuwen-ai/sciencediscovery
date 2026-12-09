@@ -491,10 +491,10 @@ export interface WorkspaceToolOptions {
    * the host path where it mounts nothing (#2071). It is asked only for a
    * dispatch that names the workspace by its host path, because a relative
    * path is spelled the same everywhere. An absent answer keeps the
-   * mounted-path assumption, which is what every backend but Seatbelt
-   * satisfies. The answer only spells a path, so the callee must give up
-   * promptly rather than leave the dispatch waiting, and must stop waiting
-   * when `signal` aborts.
+   * mounted-path assumption; only Seatbelt and direct execution (`none`) mount
+   * nothing and keep the host path. The answer only spells a path, so the
+   * callee must give up promptly rather than leave the dispatch waiting, and
+   * must stop waiting when `signal` aborts.
    */
   sandboxKindFor?: (runnerId?: string, signal?: AbortSignal) => Promise<SandboxKind | undefined>;
   /** Run-scoped capabilities supplied by the API composition layer. */
@@ -773,16 +773,27 @@ export function workspaceRelativeCwd(workspaceRoot: string, cwd: string | undefi
  * A command written with the Agent Workspace's host path, as the sandbox sees it: mounted at `/workspace`.
  * JiuwenSwarm tells the model its project directory by that host path, which the sandbox does not have.
  *
- * Seatbelt mounts nothing, so `/workspace` does not exist there: rewriting a host path into it would
- * produce a spelling no command can resolve, while the host path itself works. That backend therefore
- * keeps the command as written (#2071).
+ * Bubblewrap mounts the workspace at `/workspace`; Seatbelt and direct execution (`none`, including the
+ * Windows desktop Shell) mount nothing, so `/workspace` does not exist there: rewriting a host path into
+ * it would produce a spelling no command can resolve, while the host path itself works. Those backends
+ * therefore keep the command as written (#2071, #2283).
  */
 export function sandboxWorkspacePaths(workspaceRoot: string, command: string, sandbox?: SandboxKind): string {
-  if (sandbox === "seatbelt") return command;
+  if (!sandboxMountsWorkspace(sandbox)) return command;
   const root = resolve(workspaceRoot);
   if (root === "/" || !command.includes(root)) return command;
   const escaped = root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return command.replace(new RegExp(`${escaped}(?=$|[/\\s'"\`;:|&()<>])`, "g"), "/workspace");
+}
+
+/**
+ * Whether this backend mounts the workspace at `/workspace` and spells a host
+ * path that way. Bubblewrap does. Seatbelt and direct execution (`none`) mount
+ * nothing and keep the host path (#2071, #2283). An unknown answer keeps the
+ * mounted-path assumption, because that is the common backend shape.
+ */
+function sandboxMountsWorkspace(sandbox: SandboxKind | undefined): boolean {
+  return sandbox !== "seatbelt" && sandbox !== "none";
 }
 
 function descendantPath(parent: string, child: string): string | undefined {
@@ -832,9 +843,10 @@ async function resolveSandboxScriptPath(
     return { environmentVariable: SKILL_EXTENSIONS_ENVIRONMENT_VARIABLE, path: relativeScriptPath };
   }
 
-  // Seatbelt mounts no `/workspace`, so a script there is addressed by the path
-  // the file really has on the host (#2071).
-  if (sandbox === "seatbelt") return { path: canonicalScript };
+  // A backend that mounts nothing addresses the script by the path the file
+  // really has on the host: Seatbelt and direct execution (`none`, including the
+  // Windows desktop Shell) have no `/workspace` to point at (#2071, #2283).
+  if (!sandboxMountsWorkspace(sandbox)) return { path: canonicalScript };
 
   let sandboxRoot = "/workspace";
   if (readOnlyWorkspaceRoot) {
