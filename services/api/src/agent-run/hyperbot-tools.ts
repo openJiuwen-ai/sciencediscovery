@@ -221,7 +221,7 @@ export async function prepareHyperbotTools(
       names.has("task")
         ? "Use the platform task tool to delegate and collect results."
         : "Delegation is unavailable in this run.",
-      names.has("read_tool_output") && "For a ScienceDiscovery tool-output ref, use read_tool_output.",
+      names.has("read_tool_output") && "For a ScienceDiscovery host tool-output ref (tool-output-<16 hex>), use read_tool_output. Hyperbot native tool results (fetch_webpage, web_search, read_tool_result) are read with read_tool_result using result_id and next_offset; never pass their IDs to read_tool_output.",
     ].filter(Boolean).join("\n\n");
     // Mirror JiuwenSwarm's systemPromptTail: keep protectedInstructions / tools[] stable
     // across turns; the per-turn run contract is a trailing segment (appended to input).
