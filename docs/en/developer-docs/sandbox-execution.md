@@ -193,7 +193,7 @@ The exception is “allowlisted host model job,” not “host shell for the Age
 
 ## 4. Execution model and quotas
 
-Seatbelt mounts nothing, so a macOS execution reports the workspace's host path: `pwd`, `workingDirectory` and the Session env profile carry the host path, and `run_shell` passes a host path through instead of rewriting it to `/workspace` (#2071). Use the host path or a path relative to the cwd there; `/workspace` is a Linux bubblewrap convention.
+The workspace path contract depends on the target Runner's sandbox. Bubblewrap mounts the workspace read-write at `/workspace`, so `run_shell` rewrites a host workspace path in the command to that mounted spelling. Seatbelt and direct execution (`sandbox: "none"`, including the Windows desktop Runner) mount nothing: `pwd`, `workingDirectory` and the Session env profile carry the workspace's host path, and `run_shell` passes a host path through instead of rewriting it to `/workspace` (#2071, #2283). Use the host path or a path relative to the cwd there; outside bubblewrap `/workspace` neither exists nor is synthesized.
 
 - Writes to the same physical Workspace serialize across processes. Different Workspaces can execute concurrently. The lease remains held until the workload exits and CAS snapshot/ref publication completes; status and logs do not take the write lease.
 - Runner workspace defaults to 10 GiB and is checked before and every 100 ms during execution; `0` is unlimited.

@@ -16,7 +16,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { Check } from "typebox/value";
@@ -238,6 +238,24 @@ test("a Seatbelt command keeps the host path, because that backend mounts no /wo
   assert.equal(sandboxWorkspacePaths(root, `ls ${root}`, "bubblewrap"), "ls /workspace");
 });
 
+// Backends that mount nothing keep the host path as written. A Windows
+// direct-execution Runner (`none`) does not create `/workspace` either, so the
+// same rule applies to it (#2071, #2283).
+test("a direct-execution command keeps the host path, because that backend mounts no /workspace", () => {
+  const root = "/data/projects/p/sessions/s/workspace";
+  assert.equal(
+    sandboxWorkspacePaths(root, `cat ${root}/notes.md`, "none"),
+    `cat ${root}/notes.md`,
+  );
+  assert.equal(
+    sandboxWorkspacePaths(root, `ls ${root}`, "none"),
+    `ls ${root}`,
+  );
+  // An unknown answer still assumes the mounted path, and bubblewrap keeps the rewrite.
+  assert.equal(sandboxWorkspacePaths(root, `ls ${root}`), "ls /workspace");
+  assert.equal(sandboxWorkspacePaths(root, `ls ${root}`, "bubblewrap"), "ls /workspace");
+});
+
 // The Runner's sandbox decides only how a host path is spelled, so run_shell
 // asks for it only when the dispatch has one, and a missing answer must not
 // hold the dispatch up (#2071).
@@ -285,6 +303,16 @@ test("run_shell asks the Runner's sandbox only when a path depends on it, and di
   assert.equal(asked.length, 2);
   assert.match(dispatched[2] ?? "", /^\/usr\/bin\/bash '.*\/analysis\.sh'$/u);
 
+  // Direct execution mounts nothing like Seatbelt does: both the command and
+  // the script keep the host path instead of an unresolvable `/workspace`
+  // (#2283).
+  answer = "none";
+  const canonicalScript = await realpath(resolve(root, "analysis.sh"));
+  await run({ command: `cat '${root}/notes.md'` });
+  await run({ scriptPath: "analysis.sh" });
+  assert.equal(dispatched[3], `cat '${root}/notes.md'`);
+  assert.equal(dispatched[4], `/usr/bin/bash '${canonicalScript}'`);
+
   // No answer keeps the mounted-path spelling: a Runner with nothing to say,
   // one that cannot be asked, or a run that was stopped while asking.
   answer = undefined;
@@ -293,8 +321,8 @@ test("run_shell asks the Runner's sandbox only when a path depends on it, and di
   const stopped = new AbortController();
   stopped.abort();
   await run({ command: `cat '${root}/notes.md'` }, stopped.signal);
-  assert.deepEqual(dispatched.slice(3), ["cat '/workspace/notes.md'", "cat '/workspace/notes.md'"]);
-  assert.equal(asked.length, 4);
+  assert.deepEqual(dispatched.slice(5), ["cat '/workspace/notes.md'", "cat '/workspace/notes.md'"]);
+  assert.equal(asked.length, 6);
 });
 
 test("workspaceRelativeCwd makes a cwd that names the workspace relative and leaves any other one alone", () => {

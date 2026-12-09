@@ -194,9 +194,7 @@ launch 具体做的事：
 
 ## 4. 执行模型与配额
 
-Seatbelt 不做任何挂载，因此 macOS 上的执行上报的是工作区的宿主路径：`pwd`、`workingDirectory` 与会话环境 profile
-携带宿主路径，`run_shell` 也原样透传而不再改写成 `/workspace`（#2071）。在 macOS 上使用宿主路径或相对于 cwd 的路径；
-`/workspace` 只是 Linux bubblewrap 的约定。
+工作区路径的写法取决于目标 Runner 的沙箱。bubblewrap 把工作区读写挂载到 `/workspace`，因此 `run_shell` 会把命令中的工作区宿主路径改写为该挂载路径。Seatbelt 与直接执行（`sandbox: "none"`，包括 Windows 桌面 Runner）不做任何挂载：`pwd`、`workingDirectory` 与会话环境 profile 携带工作区的宿主路径，`run_shell` 也原样透传宿主路径而不再改写成 `/workspace`（#2071、#2283）。在这类后端上使用宿主路径或相对于 cwd 的路径；bubblewrap 之外 `/workspace` 既不存在也不会被合成。
 
 - **同一 Workspace 单写**：同一物理 Workspace 的写入跨进程串行，不同 Workspace 可并行。执行进程退出并完成 CAS 快照/ref 提交后才释放租约；状态和日志查询不取写锁。
 - **配额**（可配置）：
