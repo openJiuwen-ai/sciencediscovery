@@ -177,6 +177,27 @@ test("a drag that runs past the floor comes back where the pointer is", async ()
   }
 });
 
+test("a click with no drag does not overwrite the remembered width", async () => {
+  // 900 - 76 - 512 = 312. A press that never moves is not a width the user
+  // chose: writing the ceiling here would replace the 480 picked on a wider
+  // window, and widening the window again could never give it back.
+  const shell = installShell(900, SIDEBAR_MAX_WIDTH);
+  try {
+    const renderer = await mount();
+    assert.equal(latest?.width, 312);
+    const handle = pointerHandle();
+    await act(async () => {
+      latest?.start({ clientX: 1000, currentTarget: handle, pointerId: 1 } as unknown as React.PointerEvent<HTMLElement>);
+    });
+    await act(async () => { handle.fire("pointerup", 1000); });
+    assert.equal(shell.remembered(), SIDEBAR_MAX_WIDTH);
+    assert.equal(latest?.width, 312);
+    await act(async () => { renderer.unmount(); });
+  } finally {
+    shell.restore();
+  }
+});
+
 test("a narrow window clamps what is drawn and leaves the preference alone", async () => {
   const shell = installShell(1800, SIDEBAR_MAX_WIDTH);
   try {

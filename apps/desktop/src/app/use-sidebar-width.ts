@@ -87,7 +87,7 @@ export function useSidebarWidth(workspaceOpen = false): SidebarResize {
   // current width from here rather than from a stale closure.
   const current = useRef(width);
   current.current = width;
-  const drag = useRef<{ last: number; startWidth: number; startX: number } | null>(null);
+  const drag = useRef<{ last: number; moved: boolean; startWidth: number; startX: number } | null>(null);
 
   // A window that shrinks under a wide column would leave the conversation
   // squeezed below its floor. Re-measuring keeps the rendered width in step;
@@ -122,7 +122,12 @@ export function useSidebarWidth(workspaceOpen = false): SidebarResize {
 
   const start = useCallback((event: React.PointerEvent<HTMLElement>) => {
     const handle = event.currentTarget;
-    drag.current = { last: current.current, startWidth: current.current, startX: event.clientX };
+    drag.current = {
+      last: current.current,
+      moved: false,
+      startWidth: current.current,
+      startX: event.clientX,
+    };
     // Capture keeps the moves coming to the splitter after the pointer has left
     // its six pixels — which it does immediately, since the edge moves with the
     // pointer.
@@ -145,10 +150,11 @@ export function useSidebarWidth(workspaceOpen = false): SidebarResize {
       // batch as the last move, and what gets stored has to be the width the
       // user actually stopped at, not the one before it.
       active.last = next;
+      active.moved = true;
       setDesired(next);
     };
     const end = () => {
-      const stopped = drag.current?.last ?? current.current;
+      const active = drag.current;
       drag.current = null;
       document.body.classList.remove("is-resizing");
       document.body.classList.remove("is-resizing-sidebar");
@@ -156,7 +162,10 @@ export function useSidebarWidth(workspaceOpen = false): SidebarResize {
       handle.removeEventListener("pointerup", end);
       handle.removeEventListener("pointercancel", end);
       handle.removeEventListener("lostpointercapture", end);
-      writeStoredJson(localStorage, SIDEBAR_WIDTH_STORAGE_KEY, stopped);
+      // A click with no drag is not a width the user chose. Writing the
+      // rendered width here would replace a width picked on a wider window with
+      // this window's ceiling — the very loss `nudge` refuses to cause.
+      if (active?.moved) writeStoredJson(localStorage, SIDEBAR_WIDTH_STORAGE_KEY, active.last);
     };
 
     handle.addEventListener("pointermove", move);
