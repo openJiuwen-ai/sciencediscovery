@@ -960,6 +960,8 @@ export const EN: Text = {
     toolOutput: "Output",
     toolError: "Error",
     openInPanel: "Open in panel",
+    searchAction: (query: string) => query ? `Search the web: ${query}` : "Search the web",
+    listFilesAction: (path: string) => path && path !== "." ? `List files: ${path}` : "List workspace files",
     toolCompleted: (name: string) => `Called ${name}`,
     toolFailed: (name: string) => `Call failed: ${name}`,
     inputTruncated: "The input was truncated by the retention policy.",
