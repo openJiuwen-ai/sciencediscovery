@@ -501,6 +501,11 @@ fi
 
 # Give journey provenance checks the exact invocation used by this launcher.
 if [[ "$group" == real ]]; then
+  # Runner provisions its Python base before the fixture can save API package settings.
+  if [[ "${GITHUB_ACTIONS:-}" == true && -z "${SCIENCE_AGENT_SCIENTIFIC_CHANNELS:-}" ]]; then
+    SCIENCE_AGENT_SCIENTIFIC_CHANNELS=$(node -p 'require("./config/external-urls.json").package_source_presets.tsinghua.conda_channels.join(",")') || exit 2
+    export SCIENCE_AGENT_SCIENTIFIC_CHANNELS
+  fi
   # Isolated real-test API only. Other Node children and normal product startup
   # do not enable the observers; no prompt, URL or credential is collected.
   export SD_CI_DIAGNOSTICS_DIR="$results_root/api-diagnostics"

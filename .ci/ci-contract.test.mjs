@@ -60,15 +60,25 @@ test("coverage source-map preparation does not run an unfiltered command without
   assert.equal(coverageSourceMapStep(root), undefined);
 });
 
-for (const runtimeKind of ["relative", "absolute"]) {
-  test(`E2E exports one absolute data directory for ${runtimeKind} runtime paths`, async (t) => {
+const tsinghuaCondaChannel = "https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge";
+for (const { name, group, githubActions, channels, expectedChannels, absoluteRuntime } of [
+  { name: "mocked with a relative runtime path", group: "mocked", githubActions: "true", expectedChannels: "" },
+  { name: "mocked with an absolute runtime path", group: "mocked", githubActions: "true", expectedChannels: "", absoluteRuntime: true },
+  { name: "real in GitHub Actions", group: "real", githubActions: "true", expectedChannels: tsinghuaCondaChannel },
+  { name: "real in GitHub Actions with an explicit Conda source", group: "real", githubActions: "true", channels: "conda-forge", expectedChannels: "conda-forge" },
+  { name: "real outside GitHub Actions", group: "real", githubActions: "", expectedChannels: "" },
+]) {
+  test(`E2E passes the isolated data directory and Conda source to the stack for ${name}`, async (t) => {
     await mkdir(testRoot, { recursive: true });
     const root = await mkdtemp(join(testRoot, "e2e runtime "));
     t.after(() => rm(root, { force: true, recursive: true }));
-    for (const directory of [".ci", ".e2e/node_modules/.bin", "scripts", "test", "bin"]) {
+    for (const directory of [".ci", ".e2e/node_modules/.bin", "config", "scripts", "test", "bin"]) {
       await mkdir(join(root, directory), { recursive: true });
     }
     await writeFile(join(root, ".ci/run-e2e.sh"), await readFile(join(defaultRepositoryRoot, ".ci/run-e2e.sh")));
+    await writeFile(join(root, "config/external-urls.json"), await readFile(join(defaultRepositoryRoot, "config/external-urls.json")));
+    await writeFile(join(root, ".ci/api-diagnostics.mjs"), "");
+    await writeFile(join(root, ".ci/configure-real-e2e.mjs"), "");
     for (const name of ["e2e.package.json", "e2e.package-lock.json", "playwright.config.ts", "sync-e2e.mjs"]) {
       await writeFile(join(root, "test", name), await readFile(join(defaultRepositoryRoot, "test", name)));
     }
@@ -82,12 +92,13 @@ for (const runtimeKind of ["relative", "absolute"]) {
 mkdir -p "$SCIENCE_DISCOVERY_DATA_DIR"
 printf started > "$SCIENCE_DISCOVERY_DATA_DIR/started.txt"
 printf '%s' "$SCIENCE_DISCOVERY_DATA_DIR" > "$PROBE_STACK"
+printf '%s' "\${SCIENCE_AGENT_SCIENTIFIC_CHANNELS:-}" > "$PROBE_CONDA_CHANNELS"
 exec sleep 30`);
     await executable("bin/curl", 'test -f "$PROBE_STACK"');
     await executable("bin/ss", "exit 0");
     await executable(".e2e/node_modules/.bin/playwright", `
 test "$1" = test
-test "$2" = --project=mocked
+test "$2" = --project=${group}
 node -e 'const fs = require("node:fs"), path = require("node:path");
 fs.writeFileSync(process.env.PROBE_BROWSER, JSON.stringify({
   startup: process.env.E2E_STARTUP_COMMAND,
@@ -95,15 +106,19 @@ fs.writeFileSync(process.env.PROBE_BROWSER, JSON.stringify({
   reports: process.env.E2E_JOURNEY_REPORTS, output: process.env.E2E_OUTPUT_DIR,
   marker: fs.existsSync(path.resolve(process.env.SCIENCE_DISCOVERY_DATA_DIR, "started.txt"))
 }));'`);
-    const runtime = runtimeKind === "relative" ? ".tmp/runtime with spaces" : join(root, ".tmp/absolute runtime");
-    const result = spawnSync("bash", [join(root, ".ci/run-e2e.sh"), "mocked"], {
+    const runtime = absoluteRuntime ? join(root, ".tmp/absolute runtime") : ".tmp/runtime with spaces";
+    const layer = group === "real" ? "e2e-real-legacy" : "e2e-legacy";
+    const result = spawnSync("bash", [join(root, ".ci/run-e2e.sh"), group], {
       cwd: root,
       env: {
         ...process.env, PATH: `${join(root, "bin")}:${process.env.PATH}`,
         CI_E2E_BACKEND: "legacy", CI_E2E_FIXTURE: "standard", CI_E2E_PREPARED: "1", CI_E2E_PREPARE_ONLY: "0",
         E2E_STARTUP_COMMAND: "", CI_E2E_BROWSERS_DIR: "", CI_E2E_STACK_TIMEOUT_SECONDS: "5",
+        GITHUB_ACTIONS: githubActions, SCIENCE_AGENT_SCIENTIFIC_CHANNELS: channels ?? "",
+        CI_ALLOW_REAL: "1", E2E_LLM_BASE_URL: "http://127.0.0.1", E2E_LLM_MODEL: "test-model", E2E_LLM_TOKEN: "test-token",
         CI_RUNTIME_DIR: runtime, CI_RESULTS_DIR: ".tmp/results with spaces",
         PROBE_STACK: join(root, "stack-data.txt"), PROBE_BROWSER: join(root, "browser-data.json"),
+        PROBE_CONDA_CHANNELS: join(root, "conda-channels.txt"),
       },
       encoding: "utf8", timeout: 15_000,
     });
@@ -114,10 +129,11 @@ fs.writeFileSync(process.env.PROBE_BROWSER, JSON.stringify({
     assert.ok(isAbsolute(browser.data), "Playwright must not receive a relative data directory");
     assert.equal(browser.data, resolve(root, runtime, "data"));
     assert.equal(await readFile(join(root, "stack-data.txt"), "utf8"), browser.data);
+    assert.equal(await readFile(join(root, "conda-channels.txt"), "utf8"), expectedChannels);
     assert.equal(browser.marker, true, "Playwright must see the marker written by the stack");
-    assert.equal(browser.reports, join(root, ".tmp/results with spaces/e2e-legacy/journey-reports"));
+    assert.equal(browser.reports, join(root, ".tmp/results with spaces", layer, "journey-reports"));
     // Written as each test ends, not copied at exit: a cancelled job is killed before its exit trap finishes.
-    assert.equal(browser.output, join(root, ".tmp/results with spaces/e2e-legacy/test-results"));
+    assert.equal(browser.output, join(root, ".tmp/results with spaces", layer, "test-results"));
   });
 }
 
