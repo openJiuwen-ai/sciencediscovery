@@ -9,7 +9,10 @@ import { assertRef, type AgentStateRef, type DataRef, type VersionStore, type Wo
 import { withWorkspaceMutation } from "./workspace-lease.js";
 
 export interface SnapshotFile { path: string; content: DataRef; executable: number }
-export interface WorkspaceSnapshotManifest { files: SnapshotFile[]; excludedPaths: string[] }
+/** A committed link, exposed metadata-only: the target is base64url bytes and is
+ * never dereferenced, so a consumer cannot receive the target's content here. */
+export interface SnapshotLink { path: string; target: string }
+export interface WorkspaceSnapshotManifest { files: SnapshotFile[]; links: SnapshotLink[]; excludedPaths: string[] }
 
 /** An immutable manifest, never a scan of the live Workspace. Symlinks are not
  * traversed; paths must be representable by the public UTF-8 path contract. */
@@ -24,6 +27,7 @@ export async function workspaceSnapshotManifest(store: VersionStore, tree: Agent
     throw new Error("Snapshot paths must be relative Workspace paths");
   }
   const files: SnapshotFile[] = [];
+  const links: SnapshotLink[] = [];
   const excludedPaths: string[] = [];
   const walk = async (ref: AgentStateRef, prefix: string): Promise<void> => {
     const record = await store.readRecord<WorkspaceTree>(ref, "WorkspaceTree");
@@ -37,11 +41,12 @@ export async function workspaceSnapshotManifest(store: VersionStore, tree: Agent
       if (paths?.length && !paths.some((selected) => path === selected || path.startsWith(`${selected}/`) || selected.startsWith(`${path}/`))) continue;
       if (entry.type === "directory") await walk(entry.tree, path);
       else if (entry.type === "excluded") excludedPaths.push(path);
+      else if (entry.type === "symlink") links.push({ path, target: entry.target });
       else if (entry.type === "file") { assertRef(entry.content, "data"); files.push({ path, content: entry.content, executable: entry.executable }); }
     }
   };
   await walk(tree, "");
-  return { files, excludedPaths };
+  return { files, links, excludedPaths };
 }
 
 /** Verify the streamed bytes too: a corrupt store must never publish a target file. */
