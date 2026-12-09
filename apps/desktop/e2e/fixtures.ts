@@ -332,6 +332,10 @@ export interface MockState {
   sandboxNetwork: { allowedDomains: string[]; mode: string };
   sessions: SessionRecord[];
   skills: JsonRecord[];
+  /** Every version of every artifact, by `${sessionId}|${artifactId}`. Mutable
+   *  so a spec can replace a version and watch the earlier verdict become
+   *  history, the way the service computes it on read. */
+  artifactVersions: Record<string, JsonRecord[]>;
   /** The Reviewer Specialist's mutable half: both settings layers, the saved
    *  reviews, and the audit queue a manual request appends to. */
   reviewer: {
@@ -499,6 +503,43 @@ function json(route: Route, status: number, body: unknown): Promise<void> {
   });
 }
 
+/**
+ * Mark a verdict on a version that has since been replaced as history.
+ *
+ * The service computes this marker on read rather than storing it, so a review
+ * that was current when it was written becomes stale as soon as the artifact
+ * has a newer version. The mock does the same from its mutable version
+ * catalog; an explicit `stale` (the shape the service would answer with) is
+ * kept either way, so a fixture can still describe a stale review directly.
+ */
+function annotateReviewStaleness(
+  reviews: readonly JsonRecord[],
+  versionsByArtifact: Record<string, JsonRecord[]>,
+  sessionId: string,
+): JsonRecord[] {
+  const latestVersionByArtifactId = new Map<string, string>();
+  for (const review of reviews) {
+    const artifactId = String(review.artifactId);
+    if (latestVersionByArtifactId.has(artifactId)) continue;
+    const versions = (versionsByArtifact[`${sessionId}|${artifactId}`] ?? [])
+      .filter((candidate) => candidate.sessionId === sessionId)
+      .toSorted((left, right) => Number(left.version) - Number(right.version));
+    const latest = versions.at(-1);
+    if (latest) latestVersionByArtifactId.set(artifactId, String(latest.id));
+  }
+  return reviews.map((review) => {
+    const latestVersionId = latestVersionByArtifactId.get(String(review.artifactId));
+    const stale = review.stale === true
+      || Boolean(latestVersionId && latestVersionId !== review.artifactVersionId);
+    if (!stale) return review;
+    return {
+      ...review,
+      stale: true,
+      ...(latestVersionId === undefined ? {} : { staleSinceVersionId: latestVersionId }),
+    };
+  });
+}
+
 export async function installMockApi(page: Page, options: MockOptions = {}): Promise<Mock> {
   // Seeded before the app's first script runs, which is the only moment the
   // guide's decision is made. A spec that wants the guide passes `guideSeen:
@@ -546,6 +587,7 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
     sandboxNetwork: structuredClone(options.sandboxNetwork ?? { allowedDomains: [], mode: "open" }),
     sessions: [...(options.sessions ?? [])],
     skills: [...(options.skills ?? [])],
+    artifactVersions: structuredClone(options.artifactVersions ?? {}),
     jiuwenSwarmSkills: structuredClone(options.jiuwenSwarmSkills ?? []),
     specialists: [...(options.specialists ?? [])],
     uploadRejects: [...(options.uploadRejects ?? [])],
@@ -1537,7 +1579,13 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
       }
 
       const reviews = /^\/api\/sessions\/([^/]+)\/artifact-reviews$/.exec(path);
-      if (reviews && method === "GET") return json(route, 200, state.reviewer.reviews);
+      if (reviews && method === "GET") {
+        return json(route, 200, annotateReviewStaleness(
+          state.reviewer.reviews,
+          state.artifactVersions,
+          reviews[1]!,
+        ));
+      }
 
       const auditTasks = /^\/api\/sessions\/([^/]+)\/reviewer-audit-tasks$/.exec(path);
       if (auditTasks && method === "GET") return json(route, 200, state.reviewer.tasks);

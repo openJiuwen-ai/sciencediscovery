@@ -36,6 +36,7 @@ import { PermissionWaitExpiredError, resolveModelFacts } from "@sciencediscovery
 import type {
   ApiError,
   ArtifactDerivation,
+  ArtifactReviewRun,
   ArtifactVersionProvenance,
   ArtifactVersionDiff,
   ConfirmSkillReviewDraftResult,
@@ -72,6 +73,8 @@ import type {
   RunStreamEvent,
   PromptManifest,
   Project,
+  ReviewFeedback,
+  ReviewerAuditTask,
   RuntimeSettingsDetails,
   RuntimeStatus,
   RemoteHostTarget,
@@ -11847,4 +11850,132 @@ test("Git Skill review rejects changed refs and duplicate names, and restores dr
   assert.equal(restored.commit, updated);
   assert.equal(restored.drafts[0]?.draftId, result.drafts[0]?.draftId);
   assert.equal((await readDrafts()).length, saved.length + 1);
+});
+
+test("Reviewer HTTP routes refuse invalid starts and expose filtered, stale, and queued records", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `reviewer-http-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+
+  // Seed the same on-disk SessionStore the API will open, so the routes can be
+  // exercised without driving a real run to publish a report.
+  const seed = new SessionStore(tempRoot);
+  await seed.load();
+  const project = await seed.createProject("Reviewer HTTP");
+  const session = await seed.createSession(project.id, "HTTP audit", {}, {}, { allowUnconfiguredModel: true });
+  const first = await seed.createArtifactVersion({
+    content: { hash: "a".repeat(64), size: 1 }, kind: "markdown", logicalName: "report.md", mediaType: "text/markdown",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "report.md",
+  });
+  const second = await seed.createArtifactVersion({
+    artifactId: first.artifact.id,
+    baseVersionId: first.version.id,
+    content: { hash: "b".repeat(64), size: 2 }, kind: "markdown", logicalName: "report.md", mediaType: "text/markdown",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "report.md",
+  });
+  const code = await seed.createArtifactVersion({
+    content: { hash: "c".repeat(64), size: 3 }, kind: "other", logicalName: "analysis.py", mediaType: "text/x-python",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "analysis.py",
+  });
+  const review = (version: typeof first.version, id: string): ArtifactReviewRun => ({
+    artifactContentHash: version.content.hash,
+    artifactId: version.artifactId,
+    artifactLogicalName: version.artifactId === code.artifact.id ? "analysis.py" : "report.md",
+    artifactVersionId: version.id,
+    checkpointId: "checkpoint-http",
+    createdAt: "2026-09-09T00:00:00.000Z",
+    decision: "ACCEPT_AND_PROCEED",
+    findings: [],
+    finishedAt: "2026-09-09T00:00:01.000Z",
+    id,
+    reviewerSpecialistVersion: "test",
+    reviewLevel: "quick",
+    sessionId: session.id,
+    status: "completed",
+  });
+  await seed.appendArtifactReview(review(first.version, "review-report-v1"));
+  await seed.appendArtifactReview(review(code.version, "review-code"));
+  const checkpointMessageId = randomUUID();
+  const task: ReviewerAuditTask = {
+    artifactVersionIds: [second.version.id],
+    checkpointMessageId,
+    createdAt: "2026-09-09T00:00:00.000Z",
+    feedbackPolicy: "record",
+    id: randomUUID(),
+    inputFingerprint: "http-task-fingerprint",
+    origin: "manual",
+    reviewLevel: "quick",
+    sessionId: session.id,
+    status: "queued",
+    toolCallId: `manual-review:${checkpointMessageId}`,
+  };
+  await seed.createReviewerAuditTask(task);
+  const feedback: ReviewFeedback = {
+    artifactVersionIds: [second.version.id],
+    createdAt: "2026-09-09T00:00:00.000Z",
+    feedbackFingerprint: "http-feedback-fingerprint",
+    findings: [],
+    id: randomUUID(),
+    policy: "record",
+    reviewIds: [task.id],
+    sessionId: session.id,
+    status: "ready",
+    summary: { critical: 0, inconclusive: 0, warning: 0 },
+    taskId: task.id,
+  };
+  await seed.appendReviewFeedback(feedback);
+  seed.close();
+
+  const { origin } = await startTestApi(context, tempRoot);
+  const jsonHeaders = { ...authorization, "content-type": "application/json" };
+
+  const invalidMessage = await fetch(`${origin}/api/sessions/${session.id}/reviewer-specialist/review`, {
+    body: JSON.stringify({ messageId: "not-a-uuid" }),
+    headers: jsonHeaders,
+    method: "POST",
+  });
+  assert.equal(invalidMessage.status, 400);
+  assert.match((await invalidMessage.json() as ApiError).error, /valid reviewer message id/u);
+
+  const invalidLevel = await fetch(`${origin}/api/sessions/${session.id}/reviewer-specialist/settings`, {
+    body: JSON.stringify({ automaticReviewEnabled: true, level: "smart" }),
+    headers: jsonHeaders,
+    method: "PUT",
+  });
+  assert.equal(invalidLevel.status, 400);
+  assert.match((await invalidLevel.json() as ApiError).error, /quick or deep/u);
+
+  const disabled = await jsonRequest<{ enabled: boolean }>(`${origin}/api/reviewer-specialist/settings`, {
+    body: JSON.stringify({ enabled: false }),
+    headers: jsonHeaders,
+    method: "PUT",
+  });
+  assert.equal(disabled.response.status, 200);
+  const disabledStart = await fetch(`${origin}/api/sessions/${session.id}/reviewer-specialist/review`, {
+    body: JSON.stringify({ messageId: randomUUID() }),
+    headers: jsonHeaders,
+    method: "POST",
+  });
+  assert.equal(disabledStart.status, 409);
+  assert.match((await disabledStart.json() as ApiError).error, /Reviewer Specialist is off/u);
+
+  const reviews = await jsonRequest<ArtifactReviewRun[]>(`${origin}/api/sessions/${session.id}/artifact-reviews`, {
+    headers: authorization,
+  });
+  assert.equal(reviews.response.status, 200);
+  assert.deepEqual(reviews.body.map((item) => item.id), ["review-report-v1"], "a code Artifact review is not a report verdict");
+  assert.equal(reviews.body[0]?.stale, true);
+  assert.equal(reviews.body[0]?.staleSinceVersionId, second.version.id);
+
+  const tasks = await jsonRequest<ReviewerAuditTask[]>(`${origin}/api/sessions/${session.id}/reviewer-audit-tasks`, {
+    headers: authorization,
+  });
+  assert.equal(tasks.response.status, 200);
+  assert.deepEqual(tasks.body.map((item) => item.id), [task.id]);
+
+  const feedbackList = await jsonRequest<ReviewFeedback[]>(`${origin}/api/sessions/${session.id}/review-feedback`, {
+    headers: authorization,
+  });
+  assert.equal(feedbackList.response.status, 200);
+  assert.deepEqual(feedbackList.body.map((item) => item.id), [feedback.id]);
 });
