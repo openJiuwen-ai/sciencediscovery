@@ -83,7 +83,7 @@ function paperAcquisition(tables: Array<{ csvPath: string; page: number }>): Pap
     extraction: {
       generatedAt: "2026-09-09T00:00:00.000Z", images: [], inputSha256: "a".repeat(64), limits: {}, pageCount: 1,
       pages: [], parser: "test", pdfBytes: 1, schemaVersion: 1,
-      tables, textCharacters: 0, textPath: "fulltext.md", warnings: [],
+      tables: tables.map((table) => ({ ...table, bbox: [0, 0, 1, 1], columns: 1, rows: 1 })), textCharacters: 0, textPath: "fulltext.md", warnings: [],
     },
     id: "paper-1", identifier: "pmid:12345678", license: "test", manifest: { hash: "b".repeat(64), size: 1 },
     manifestPath: "papers/paper-1/analysis/manifest.json", pdf: { hash: "c".repeat(64), size: 1 },
