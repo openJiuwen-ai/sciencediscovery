@@ -822,12 +822,17 @@ test("read_file returns metadata for a binary file and never its bytes", async (
 
   const binary = await read.execute("read-binary", { path: "plot.png" });
   const binaryText = binary.content[0]?.type === "text" ? binary.content[0].text : "";
-  const payload = JSON.parse(binaryText) as { binary: boolean; mediaType: string; size: number };
-  assert.equal(payload.binary, true);
-  assert.equal(payload.mediaType, "image/png");
-  assert.equal(payload.size, png.length);
+  assert.match(binaryText, /attached to the next model request/);
+  assert.match(binaryText, /\[\[sd-vision-image:[0-9a-f-]{36}\]\]/);
   assert.equal(binaryText.includes(png.toString("base64").slice(0, 24)), false, "no base64 body");
   assert.equal(binaryText.includes("ZZZZZZZZ"), false, "no raw body");
+
+  await writeFile(resolve(root, "blob.bin"), Buffer.from([0x00, 0x01, 0x02, 0x03, 0xff, 0xfe]));
+  const opaque = await read.execute("read-opaque", { path: "blob.bin" });
+  const opaqueText = opaque.content[0]?.type === "text" ? opaque.content[0].text : "";
+  const payload = JSON.parse(opaqueText) as { binary: boolean; mediaType: string; size: number };
+  assert.equal(payload.binary, true);
+  assert.equal(payload.size, 6);
 
   const structure = await read.execute("read-pdb", { path: "5FHC.pdb" });
   assert.equal(
@@ -835,6 +840,23 @@ test("read_file returns metadata for a binary file and never its bytes", async (
     "HEADER    HYDROLASE   5FHC\nATOM      1  N   MET A   1\nEND\n",
     "a PDB file is read as text, not rejected as binary",
   );
+});
+
+test("read_file extracts text from a binary PDF instead of sending the model to run_shell", async (context) => {
+  const root = resolve(process.cwd(), ".tmp", `workspace-read-pdf-${process.pid}-${Date.now()}`);
+  await mkdir(root, { recursive: true });
+  context.after(() => rm(root, { force: true, recursive: true }));
+  await writeFile(resolve(root, "paper.pdf"), Buffer.from("JVBERi0xLjQKJeLjz9MKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCAyMDAgMjAwXSAvQ29udGVudHMgNCAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgNSAwIFIgPj4gPj4gPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCA0OCAvRmlsdGVyIC9GbGF0ZURlY29kZSA+PgpzdHJlYW0KeJxzClHQdzNUMDRSCElTMDJQMDQwUAhJUdDwSM3JyVcIcHHTVAjJUnANAQC7Qwm7CmVuZHN0cmVhbQplbmRvYmoKNSAwIG9iago8PCAvVHlwZSAvRm9udCAvU3VidHlwZSAvVHlwZTEgL0Jhc2VGb250IC9IZWx2ZXRpY2EgPj4KZW5kb2JqCnhyZWYKMCA2CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAxNSAwMDAwMCBuIAowMDAwMDAwMDY0IDAwMDAwIG4gCjAwMDAwMDAxMjEgMDAwMDAgbiAKMDAwMDAwMDI0NyAwMDAwMCBuIAowMDAwMDAwMzY2IDAwMDAwIG4gCnRyYWlsZXIKPDwgL1NpemUgNiAvUm9vdCAxIDAgUiA+PgpzdGFydHhyZWYKNDM2CiUlRU9GCg==", "base64"));
+  const tools = createWorkspaceTools(root, {
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("not used"); },
+  });
+  const read = tools.find((candidate) => candidate.name === "read_file");
+  assert.ok(read);
+  const result = await read.execute("read-pdf", { path: "paper.pdf" });
+  const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+  assert.match(text, /Hello PDF/);
+  assert.doesNotMatch(text, /run_shell/);
 });
 
 test("read_artifact forwards pagination and keeps a binary version out of model text", async () => {

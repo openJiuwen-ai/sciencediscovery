@@ -55,7 +55,7 @@ const modelRoute = {
     baseUrl: gatewayUrl,
     apiKey: setting("SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN"),
   } : {
-    model: { id: setting("SCIENCE_AGENT_HYPERBOT_MODEL"), acceptsImages: false },
+    model: { id: setting("SCIENCE_AGENT_HYPERBOT_MODEL"), acceptsImages: true },
     baseUrl: setting("SCIENCE_HYPERBOT_MODEL_URL"),
     apiKey: setting("SCIENCE_HYPERBOT_MODEL_KEY"),
   }),

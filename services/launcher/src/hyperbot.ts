@@ -127,6 +127,8 @@ export async function startBundledHyperbot(options: BundledHyperbotOptions): Pro
       SCIENCE_AGENT_HYPERBOT_URL: address,
       SCIENCE_AGENT_HYPERBOT_TOKEN: token,
       SCIENCE_AGENT_HYPERBOT_BOT_ID: botId,
+      HYPERBOT_HOME: home,
+      HYPERBOT_PYTHON: options.python,
     };
     return {
       child,

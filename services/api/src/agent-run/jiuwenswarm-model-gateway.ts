@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import { randomUUID } from "node:crypto";
+import { stripVisionImageMarkers, visionImageDataUrl, visionImageMarkers } from "@sciencediscovery/workspace";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { recordingStage, waitForRecording } from "./recording-wait.js";
@@ -155,7 +156,39 @@ const turnKey = (message: Record<string, unknown>) => {
   return calls.length ? `calls:${calls.map((call) => String(call.id)).join(",")}` : `text:${textOf(message.content)}`;
 };
 
-export function toModelRequest(body: ChatRequest, restore: ModelGateway["restore"] = (message) => message): { history: HistoryMessage[]; systemPrompt: string; tools: WireToolSpec[] } {
+
+async function attachRegisteredVisionImages(history: HistoryMessage[]): Promise<HistoryMessage[]> {
+  const attached: HistoryMessage[] = [];
+  // Images from a tool result must follow the whole tool-result block. A user
+  // message between two tool results breaks providers that require every tool
+  // result to stay next to the assistant tool call it answers.
+  let pending: Array<Record<string, unknown>> = [];
+  const flush = () => {
+    if (pending.length > 1) attached.push({ role: "user", content: pending });
+    pending = [];
+  };
+  for (const message of history) {
+    if (message.role !== "tool") flush();
+    const text = typeof message.content === "string" ? message.content : textOf(message.content);
+    const tokens = visionImageMarkers(text);
+    if (!tokens.length) {
+      attached.push(message);
+      continue;
+    }
+    const cleaned = stripVisionImageMarkers(text);
+    attached.push({ ...message, content: cleaned || "Image attached for inspection." });
+    if (!pending.length) pending.push({ type: "text", text: "The image from the previous tool result is attached here." });
+    for (const token of tokens) {
+      const url = await visionImageDataUrl(token);
+      if (url) pending.push({ type: "image_url", image_url: { url, detail: "high" } });
+    }
+    if (message.role !== "tool") flush();
+  }
+  flush();
+  return attached;
+}
+
+export function toModelRequest(body: ChatRequest, restore: ModelGateway["restore"] = (message) => message, allowImages = false): { history: HistoryMessage[]; systemPrompt: string; tools: WireToolSpec[] } {
   const messages = body.messages ?? [];
   const nativeFetchCalls = new Set<string>();
   const feedback = (message: Record<string, unknown>) => {
@@ -175,7 +208,7 @@ export function toModelRequest(body: ChatRequest, restore: ModelGateway["restore
   const systemPrompt = messages.filter((message) => message.role === "system").map((message) => textOf(message.content)).join("\n\n");
   const history = messages.filter((message) => message.role !== "system").map(feedback).map((message) => restore({
     ...message,
-    ...(Array.isArray(message.content) ? { content: textOf(message.content) } : {}),
+    ...(Array.isArray(message.content) && !allowImages ? { content: textOf(message.content) } : {}),
   })) as HistoryMessage[];
   const tools = (body.tools ?? []).map((tool) => {
     if (!tool.function?.name) throw new Error("Gateway requires named function tools");
@@ -335,6 +368,7 @@ export function prepareModelGateway(
   token: string = randomUUID(),
   // Resolve the bearer credential for each provider request so rotation reaches in-flight runs.
   resolveToken?: () => string | undefined,
+  allowImages = false,
 ) {
   const produced = new Map<string, Record<string, unknown>>();
   let last: ReturnType<ModelGateway["lastTurn"]>;
@@ -386,7 +420,7 @@ export function prepareModelGateway(
       // text question and the object `reasoning: {"enabled": false}` from
       // `_THINKING_DISABLED_EXTRA_BODY` — passes every check above and reaches this one, which
       // in turn sits before the capability-control checks that refuse that object shape.
-      if (body.messages.some(hasNonText)) throw new GatewayRejection("images are not supported by this gateway", UNSUPPORTED_IMAGE_INPUT);
+      if (!allowImages && body.messages.some(hasNonText)) throw new GatewayRejection("images are not supported by this gateway", UNSUPPORTED_IMAGE_INPUT);
       if ((body.enable_thinking !== undefined && typeof body.enable_thinking !== "boolean")
         || (body.reasoning !== undefined && typeof body.reasoning !== "boolean")) {
         throw new Error("Gateway capability controls must be boolean");
@@ -420,16 +454,17 @@ export function prepareModelGateway(
         ...(currentToken ? { apiToken: currentToken } : {}),
         ...(thinkingMode ? { thinkingMode } : {}),
       };
-      translated = toModelRequest(body, restore);
+      translated = toModelRequest(body, restore, allowImages);
     } catch (error) {
       fail(400, error instanceof Error ? error.message : "Invalid gateway request",
         error instanceof GatewayRejection ? error.code : undefined);
       return;
     }
     const { history: requestHistory } = translated;
+    const visionHistory = allowImages ? await attachRegisteredVisionImages(requestHistory) : requestHistory;
     const exposed = lifecycle?.exposeTools?.(translated.tools, translated.systemPrompt);
     const { systemPrompt, tools } = exposed ?? translated;
-    const history = lifecycle?.historyPrefix?.length ? [...lifecycle.historyPrefix, ...requestHistory] : requestHistory;
+    const history = lifecycle?.historyPrefix?.length ? [...lifecycle.historyPrefix, ...visionHistory] : visionHistory;
     const housekeeping = request.headers["x-sciencediscovery-model-purpose"] === "housekeeping";
     const auxiliary = housekeeping || isSwarmCompaction(body) ||
       (lifecycle?.agentCoreCompaction && request.headers["x-hyperbot-model-purpose"] === "context-compaction");

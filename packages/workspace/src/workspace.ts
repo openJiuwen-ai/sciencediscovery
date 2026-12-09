@@ -31,6 +31,8 @@ import {
   skillRootAliases,
 } from "@sciencediscovery/schema";
 import { detectBinaryFile, guessMediaType, readTextFilePage } from "./file-page.js";
+import { documentKind, extractDocumentText } from "./document-text.js";
+import { imageMediaTypeForPath, registerVisionImage } from "./vision-image.js";
 import type {
   ArtifactDownloadResult,
   ArtifactReadResult,
@@ -1033,8 +1035,8 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
   };
 
   const readWorkspaceFile: AgentTool<typeof readFileParameters> = {
-    description: "Read a page of a text file from the current workspace. Reads start at the first line and return at most 2000 lines or 40 KB; pass offset (1-based line) and limit to page through a larger file. Binary files are not read as text: the result reports the media type and size so you can process the file with run_shell instead.",
-    execute: async (_toolCallId, params) => {
+    description: "Read a page of a text file from the current workspace. Reads start at the first line and return at most 2000 lines or 40 KB; pass offset (1-based line) and limit to page through a larger file. PDF and Office documents (DOCX, XLSX, PPTX) are extracted as text with Hyperbot's attachment reader and returned in this result. PNG, JPEG, GIF, and WebP images are attached to the next model request so a vision model can inspect them. Other binary files are not read as text: the result reports the media type and size.",
+    execute: async (_toolCallId, params, signal) => {
       const requested = normalizeMountedReadPath(params.path);
       const roots = requested.root === "parent"
         ? readOnlyWorkspaceRoot ? [readOnlyWorkspaceRoot] : []
@@ -1061,11 +1063,25 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       }
       if (!metadata.isFile()) throw new Error(`Not a readable file: ${requested.path}`);
 
+      if (imageMediaTypeForPath(path)) {
+        const marker = await registerVisionImage(path);
+        if (marker) {
+          const text = `The image ${requested.path} is attached to the next model request. Inspect that image and answer from what it shows.\n${marker}`;
+          return { bounded: true, content: [{ type: "text", text }], details: { path: requested.path, image: true, mediaType: imageMediaTypeForPath(path), size: metadata.size } };
+        }
+      }
+      if (documentKind(path)) {
+        const extracted = await extractDocumentText(path, signal);
+        if (extracted !== undefined) {
+          const text = extracted.trim() || "No readable text was extracted.";
+          return { bounded: true, content: [{ type: "text", text }], details: { path: requested.path, extracted: true, mediaType: guessMediaType(requested.path), size: metadata.size } };
+        }
+      }
       if (await detectBinaryFile(path)) {
         const details = {
           binary: true,
           mediaType: guessMediaType(requested.path),
-          note: "Binary content is never inlined into the conversation. Process this file in the sandbox with run_shell, or expose it to the user with declare_artifact.",
+          note: "Binary content is never inlined into the conversation. Expose it to the user with declare_artifact.",
           path: requested.path,
           size: metadata.size,
         };

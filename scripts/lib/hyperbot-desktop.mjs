@@ -81,6 +81,8 @@ export async function startBundledHyperbot({ home, repositoryRoot, directory, py
     SCIENCE_AGENT_HYPERBOT_URL: address,
     SCIENCE_AGENT_HYPERBOT_TOKEN: token,
     SCIENCE_AGENT_HYPERBOT_BOT_ID: botId,
+    HYPERBOT_HOME: home,
+    HYPERBOT_PYTHON: python,
   })).finally(() => {
     deadline.removeEventListener("abort", timeout);
     lines.close();

@@ -422,7 +422,7 @@ class HyperbotAgent implements NativeAgentHandle {
     const revision = sha256([history, protectedInstructions, windowTokens]);
     const input = {
       version: 1, externalId, input: submittedInput, modelRoute: this.config.modelRoute,
-      ...(this.config.mode === "gateway" && { model: { id: this.options.config.model, acceptsImages: false } }),
+      ...(this.config.mode === "gateway" && { model: { id: this.options.config.model, acceptsImages: true } }),
       ...(tools && { toolCatalog: this.config.toolCatalog }),
       context: { revision, history, ...(protectedInstructions && { protectedInstructions }), ...(windowTokens && { windowTokens }) },
       ...(this.enforcedMaxModelTurns !== undefined ? { budget: { maxModelCalls: this.enforcedMaxModelTurns } } : {}),

@@ -8,3 +8,4 @@ export * from "./prompt.js";
 export * from "./publication-error.js";
 export * from "./workspace.js";
 export * from "./runner-readiness.js";
+export * from "./vision-image.js";

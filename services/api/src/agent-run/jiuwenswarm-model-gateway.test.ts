@@ -15,14 +15,16 @@
 import assert from "node:assert/strict";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { ModelRequestError, type ModelTurn, type ModelUsage, type ModelWireDiagnostics, type streamModelTurn } from "@sciencediscovery/model";
 
 import { configureApiLogging } from "../logging.js";
-import { isSwarmCompaction, MODEL_RESPONSE_ID_HEADER, startModelGateway, toModelRequest, withoutWithheldNotice, type ModelGatewayLifecycle } from "./jiuwenswarm-model-gateway.js";
+import { isSwarmCompaction, MODEL_RESPONSE_ID_HEADER, prepareModelGateway, startModelGateway, toModelRequest, withoutWithheldNotice, type ModelGatewayLifecycle } from "./jiuwenswarm-model-gateway.js";
+import { registerVisionImage } from "@sciencediscovery/workspace";
+import { createServer } from "node:http";
 
 const POLICY = { maxRetries: 0, maxTokens: 1000, requestTimeoutMs: 1000 };
 
@@ -1711,5 +1713,56 @@ test("sd-perf pairs on a failed first model request: dispatch/first-byte close, 
     if (previousInvalidFile === undefined) delete process.env.SCIENCE_AGENT_INVALID_TOOL_ARGUMENTS_FILE;
     else process.env.SCIENCE_AGENT_INVALID_TOOL_ARGUMENTS_FILE = previousInvalidFile;
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Hyperbot gateway attaches a registered image after the tool-result block", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gateway-vision-"));
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+  await writeFile(join(root, "photo.png"), png);
+  const marker = await registerVisionImage(join(root, "photo.png"));
+  assert.ok(marker);
+  const seen: unknown[][] = [];
+  const streamer = (async (_endpoint: unknown, _system: unknown, history: unknown[]) => {
+    seen.push(history);
+    return { assistantMessage: { role: "assistant", content: "ok" }, toolCalls: [], streamDiagnostics: {} };
+  }) as typeof streamModelTurn;
+  const controller = new AbortController();
+  const token = "tokentokentokentokentoken";
+  const gateway = prepareModelGateway(ENDPOINT, POLICY, controller.signal, streamer, undefined, undefined, token, undefined, true);
+  const server = createServer((request, response) => { void gateway.handle(request, response); });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/chat/completions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "deepseek-flash",
+        messages: [
+          { role: "user", content: "这是啥" },
+          { role: "assistant", content: "", tool_calls: [
+            { id: "c1", type: "function", function: { name: "read_file", arguments: "{}" } },
+            { id: "c2", type: "function", function: { name: "list_files", arguments: "{}" } },
+          ] },
+          { role: "tool", tool_call_id: "c1", content: `The image photo.png is attached.\n${marker}` },
+          { role: "tool", tool_call_id: "c2", content: "photo.png" },
+        ],
+      }),
+    });
+    assert.equal(response.status, 200);
+    await response.text();
+    const history = seen[0] as Array<{ role: string; content: unknown }>;
+    assert.deepEqual(history.map((message) => message.role), ["user", "assistant", "tool", "tool", "user"]);
+    const imageMessage = history[4]!;
+    assert.ok(Array.isArray(imageMessage.content));
+    const parts = imageMessage.content as Array<{ type: string; image_url?: { url?: string } }>;
+    assert.equal(parts.some((part) => part.type === "image_url" && part.image_url?.url?.startsWith("data:image/png;base64,")), true);
+    const toolText = history[2]!.content;
+    assert.equal(typeof toolText === "string" && toolText.includes("sd-vision-image"), false);
+  } finally {
+    server.close();
+    controller.abort();
+    await rm(root, { recursive: true, force: true });
   }
 });

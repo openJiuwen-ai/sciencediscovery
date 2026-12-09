@@ -26,7 +26,7 @@ export function registerHyperbotModelGateway(
 ): () => void {
   signal.throwIfAborted();
   if (registrations.has(externalId)) throw new Error("The Hyperbot model gateway already has this execution");
-  const gateway = prepareModelGateway(endpoint, policy, signal, undefined, observer, lifecycle, token, resolveToken);
+  const gateway = prepareModelGateway(endpoint, policy, signal, undefined, observer, lifecycle, token, resolveToken, true);
   const registration = { authorization: Buffer.from(`Bearer ${token}`), gateway };
   registrations.set(externalId, registration);
   const release = () => {
