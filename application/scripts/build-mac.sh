@@ -614,7 +614,13 @@ $(cat "$APP_UPDATE_YML")"
   # Same story as 5d, on the DMG: mount read-only, compare the manifest
   # + app-update.yml of the embedded .app, unmount. In sign mode 5e will
   # additionally re-validate the staple on the DMG-mounted copy.
-  MOUNT_POINT="/tmp/sd-dmg-gate-$$"
+  # [P1-fix round 4, zhaozhaozz] a custom -mountpoint must exist before
+  # attach — DiskArbitration only auto-creates a mount point when none is
+  # supplied (DAMount.c); a nonexistent path can fail the attach on some
+  # OS versions even though this Mac's diskarbitrationd creates it. The
+  # repo's own DMG gates (perf-install-gate-mac.sh) mktemp -d first; do
+  # the same, and clean it in the chained EXIT trap.
+  MOUNT_POINT="$(mktemp -d /tmp/sd-dmg-gate.XXXXXX)"
   hdiutil attach -readonly -nobrowse -mountpoint "$MOUNT_POINT" "$DMG" >/dev/null 2>&1 \
     || die "5d-bis: could not mount the DMG: $DMG"
   DMG_APP="$MOUNT_POINT/ScienceDiscovery.app"
@@ -636,6 +642,7 @@ $(cat "$APP_UPDATE_YML")"
       || { DMG_GATE_OK=0; echo "5d-bis: DMG .app staple invalid (carrier built from a pre-notarization app)" >&2; }
   fi
   hdiutil detach "$MOUNT_POINT" >/dev/null 2>&1 || true
+  rm -rf "$MOUNT_POINT"
   [ "$DMG_GATE_OK" = "1" ] \
     || die "5d-bis: the DMG carrier does not embed the gated .app — see the lines above; the carriers were built from a different app than the one 5c'/5c\" gated"
   echo "5d-bis. DMG carrier embeds the gated .app"

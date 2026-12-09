@@ -181,10 +181,12 @@ mac:
     - /mpl-data/
 
 # afterSign (runs for every platform that signs — the hook no-ops on
-# non-darwin and ad-hoc builds): re-snapshot frozen-manifest.json AFTER
-# the per-file codesign pass, re-seal the bundle over the rewritten
-# manifest, then notarize + staple the .app — see scripts/after-sign-
-# refreeze.cjs and the [P3-5/W39 → F1-fix] block above.
+# non-darwin packagers): re-snapshot frozen-manifest.json AFTER the
+# per-file codesign pass, re-seal the bundle over the rewritten manifest
+# (BOTH signature classes — ad-hoc rewrites the frozen Mach-O too, only
+# the notarization step is Developer-ID-only), then notarize + staple the
+# .app in Developer-ID builds — see scripts/after-sign-refreeze.cjs and
+# the [P3-5/W39 → F1-fix] block above.
 afterSign: scripts/after-sign-refreeze.cjs
 
 dmg:
