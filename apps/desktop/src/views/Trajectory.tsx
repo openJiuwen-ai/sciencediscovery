@@ -887,11 +887,12 @@ export function Trajectory({ client, sessionId, title, onClose, model, running =
       const source = selected.kind === "tool-result" ? detail : resultDetail ?? detail;
       const text = toolResult(source);
       if (text !== "") return <pre className="trajectory-raw">{text}</pre>;
-      // The call's own record is already here while its completion is still
-      // being read; say so instead of claiming nothing was recorded.
+      // The completion read may still be in flight; wait for it rather than
+      // claiming nothing was recorded.
       if (detailLoading || resultLoading) return notice(labels.loading);
-      if (resultError !== undefined) return notice(`${TEXT.trajectoryView.errors.detail}：${resultError}`);
+      // A failed completion read does not erase what the row itself recorded.
       if (selected.resultPreview !== undefined) return <pre className="trajectory-raw">{selected.resultPreview}</pre>;
+      if (resultError !== undefined) return notice(`${TEXT.trajectoryView.errors.detail}：${resultError}`);
       return notice(labels.noResult);
     }
     if (tab === "schema") {

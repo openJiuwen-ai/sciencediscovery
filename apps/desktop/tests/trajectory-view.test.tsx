@@ -748,7 +748,7 @@ describe("trajectory board", () => {
       context: { input: { systemPrompt: "", history: [], tools: [] }, blocks: [], assembly: {}, state: {} },
     };
     // The completion read fails here; the row's own recorded preview is still
-    // the result, so the tab must not claim nothing was recorded.
+    // the result, so it must be shown instead of an error or "no result".
     const stub = new StubClient().reply(index).reply(inputs).reply(detail).fail(new Error("missing"));
     const host = keyboardHost();
     let view!: ReactTestRenderer;
@@ -764,12 +764,42 @@ describe("trajectory board", () => {
       assert.match(markup(view), /ls/);
       await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.result)[0]!.props.onClick(); });
       await settle();
-      assert.match(markup(view), /ok/);
+      assert.match(markup(view), /"ok"/, "the recorded preview is the result");
       assert.equal(markup(view).includes(TEXT.trajectoryView.inspector.noResult), false, "the recorded preview is the fallback");
+      assert.equal(markup(view).includes(TEXT.trajectoryView.errors.detail), false, "a failed read does not hide the preview");
       await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.schema)[0]!.props.onClick(); });
       assert.match(markup(view), /Run bash\./);
       await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.timing)[0]!.props.onClick(); });
       assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.started));
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("says the result is loading while its completion read is pending", async () => {
+    const toolEntry = { ...index.entries[1]!, label: "bash · turn 1" };
+    const detail = {
+      entry: toolEntry,
+      value: { trace: { id: "c1", name: "bash", args: { command: "ls" } } },
+      context: { input: { systemPrompt: "", history: [], tools: [{ name: "bash", description: "Run bash." }] }, blocks: [], assembly: {}, state: {} },
+    };
+    // The completion read never settles; the tab must keep saying it is
+    // loading instead of claiming nothing was recorded.
+    const stub = new StubClient().reply(index).reply(inputs).reply(detail).reply(new Promise<never>(() => undefined));
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      await act(async () => { rows(view, "tool")[0]!.props.onClick(); });
+      await settle();
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.result)[0]!.props.onClick(); });
+      await settle();
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.loading));
+      assert.equal(markup(view).includes(TEXT.trajectoryView.inspector.noResult), false, "a pending read is not a missing result");
     } finally {
       await act(async () => { view.unmount(); });
       host.restore();
