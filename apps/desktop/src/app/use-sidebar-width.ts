@@ -91,7 +91,14 @@ export function useSidebarWidth(workspaceOpen = false): SidebarResize {
   current.current = width;
   const preferred = useRef(desired);
   preferred.current = desired;
-  const drag = useRef<{ last: number; moved: boolean; startWidth: number; startX: number } | null>(null);
+  const drag = useRef<{
+    last: number;
+    moved: boolean;
+    settled: boolean;
+    startPreferred: number;
+    startWidth: number;
+    startX: number;
+  } | null>(null);
 
   // A window that shrinks under a wide column would leave the conversation
   // squeezed below its floor. Re-measuring keeps the rendered width in step;
@@ -130,6 +137,8 @@ export function useSidebarWidth(workspaceOpen = false): SidebarResize {
     drag.current = {
       last: current.current,
       moved: false,
+      settled: false,
+      startPreferred: preferred.current,
       startWidth: current.current,
       startX: event.clientX,
     };
@@ -147,17 +156,20 @@ export function useSidebarWidth(workspaceOpen = false): SidebarResize {
       const active = drag.current;
       if (active === null) return;
       // Bounds only, not the window ceiling: a drag that the window cuts short
-      // still means the width the user was reaching for. An outward drag from
-      // a column the window has already clamped must not lower the preference,
-      // though: the rendered edge cannot move, so the 20px the pointer gained
-      // is not a width the user saw. Keep the larger of the reached width and
-      // the remembered one; dragging back inward from the rendered edge still
-      // lowers it, because that is a width the user can see.
+      // still means the width the user was reaching for. An outward move from
+      // a column the window already clamped must not lower the preference,
+      // though: the rendered edge cannot move, so the pointer's gain is not a
+      // width the user saw. Keep the pre-drag preference for that case until an
+      // inward move has changed the visible width; after that the drag follows
+      // the pointer, so an outward-then-back drag returns to where it started.
       const asked = boundedSidebarWidth(
         sidebarWidthFromDrag(active.startWidth, active.startX, moveEvent.clientX),
       );
-      const next = moveEvent.clientX >= active.startX
-        ? Math.max(asked, preferred.current)
+      if (asked < active.startWidth) active.settled = true;
+      const next = !active.settled
+          && active.startWidth < active.startPreferred
+          && asked >= active.startWidth
+        ? active.startPreferred
         : asked;
       // Remembered here as well as in state: `pointerup` can arrive in the same
       // batch as the last move, and what gets stored has to be the width the

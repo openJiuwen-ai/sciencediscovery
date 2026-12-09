@@ -198,6 +198,33 @@ test("a click with no drag does not overwrite the remembered width", async () =>
   }
 });
 
+test("an outward-then-back drag returns to where it started", async () => {
+  // 1800px leaves the column unclamped, so the edge follows the pointer in
+  // both directions. Comparing against the previous move instead of the
+  // pre-drag width would ratchet 296 -> 360 and never come back.
+  const shell = installShell(1800, SIDEBAR_DEFAULT_WIDTH);
+  try {
+    const renderer = await mount();
+    const handle = pointerHandle();
+    await act(async () => {
+      latest?.start({ clientX: 1000, currentTarget: handle, pointerId: 1 } as unknown as React.PointerEvent<HTMLElement>);
+    });
+    await act(async () => { handle.fire("pointermove", 1064); });
+    assert.equal(latest?.width, 360);
+    await act(async () => { handle.fire("pointermove", 1000); });
+    assert.equal(latest?.width, SIDEBAR_DEFAULT_WIDTH, "the edge follows the pointer back");
+    // One pixel past the start is one pixel narrower, not a jump past it.
+    await act(async () => { handle.fire("pointermove", 990); });
+    assert.equal(latest?.width, 286);
+    await act(async () => { handle.fire("pointermove", 1000); });
+    await act(async () => { handle.fire("pointerup", 1000); });
+    assert.equal(shell.remembered(), SIDEBAR_DEFAULT_WIDTH);
+    await act(async () => { renderer.unmount(); });
+  } finally {
+    shell.restore();
+  }
+});
+
 test("an outward drag at the ceiling keeps the width chosen on a wider window", async () => {
   // Stored 480 renders 312 at 900px. The edge cannot move outward, so a +20px
   // pointer move the user cannot see must not replace the 480 preference with
