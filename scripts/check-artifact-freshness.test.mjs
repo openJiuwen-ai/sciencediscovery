@@ -27,7 +27,7 @@ import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTest } from "../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:ut"] });
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
 const SCRIPT = new URL("./check-artifact-freshness.mjs", import.meta.url);
 
