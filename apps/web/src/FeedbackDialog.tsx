@@ -669,7 +669,7 @@ export function FeedbackDialog() {
                 </>
               ) : null}
             </div>}
-            {contactInvalid ? <p className="feedback-inline-error" role="status">{t("feedback.contact.invalid")}</p> : null}
+            {!followUpReceipt && contactInvalid ? <p className="feedback-inline-error" role="status">{t("feedback.contact.invalid")}</p> : null}
             {detailsMissing ? <p className="feedback-hint">{t("feedback.requiredHint")}</p> : null}
 
             {followUpReceipt ? null : <div className="feedback-diagnostics">
