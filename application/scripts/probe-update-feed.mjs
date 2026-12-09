@@ -53,13 +53,33 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const electronBin = join(root, "node_modules", "electron", "dist",
   process.platform === "win32" ? "electron.exe" : process.platform === "darwin" ? "Electron.app/Contents/MacOS/Electron" : "electron");
+
+/** The name electron-updater files the downloaded payload under, in the
+ *  user's cache directory. It is fixed, and the generated main process empties
+ *  it before every run (see the comment there). */
+const cacheDirName = "sd-update-probe";
+
+/** The child's own deadlines, in ms. They are written into the generated
+ *  source AND used below to budget the parent, so the two cannot drift apart:
+ *  a parent that gives up first kills the child before it can report the
+ *  timeout it diagnosed. */
+const CHECK_TIMEOUT_MS = 20_000;
+const DOWNLOAD_TIMEOUT_MS = 60_000;
+/** Electron's cold start on a slow machine, plus slack for the loopback server
+ *  teardown and the final line of output. */
+const STARTUP_ALLOWANCE_MS = 20_000;
+
+/** How long the parent waits before killing the child. */
+function parentTimeoutMs({ wantDownload }) {
+  return CHECK_TIMEOUT_MS + (wantDownload ? DOWNLOAD_TIMEOUT_MS : 0) + STARTUP_ALLOWANCE_MS;
+}
 
 function parseArgs(argv) {
   const args = { feed: null, current: "0.4.0", expect: null, github: null, download: false };
@@ -131,6 +151,11 @@ function serve(root) {
   }
 
   const updater = new NsisUpdater(options);
+  // electron-updater's autoDownload defaults to true, and checkForUpdates()
+  // honours it: a check alone would start the transfer, and the --download
+  // branch would merely join it. Off, so that bytes move only through the
+  // explicit downloadUpdate() below, and a check-only run stays read-only.
+  updater.autoDownload = false;
   // A dev run has isPackaged === false, and checkForUpdates() short-circuits to
   // null in that case (isUpdaterActive). This flag is electron-updater's own
   // escape hatch for exactly that: it says "treat this as packaged", which is
@@ -138,13 +163,29 @@ function serve(root) {
   updater.forceDevUpdateConfig = true;
   updater.logger = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
 
+  // A payload left by an earlier run is reused by electron-updater whenever
+  // its hash still matches, and downloadUpdate() then resolves without a
+  // single request — a "downloaded" verdict that says nothing about the wire.
+  // The cache is emptied first so every run has to fetch what it reports.
+  //
+  // The directory is taken from electron-updater itself, not rebuilt here. It
+  // is NOT app.getPath("cache"): on Windows that is %APPDATA% (Roaming), while
+  // the payload lands under %LOCALAPPDATA%. Clearing the wrong one leaves the
+  // cached copy in place, which is how a second run reported "downloaded"
+  // after requesting latest.yml and nothing else.
+  const helper = await updater.getOrCreateDownloadHelper();
+  if (!helper || typeof helper.cacheDir !== "string") {
+    throw new Error("cannot locate electron-updater's download cache; refusing to report a possibly cached download");
+  }
+  fs.rmSync(helper.cacheDir, { recursive: true, force: true });
+
   const done = new Promise((resolve) => {
     updater.on("update-available", (info) => resolve({ kind: "available", version: info.version }));
     updater.on("update-not-available", (info) => resolve({ kind: "none", version: info.version }));
     updater.on("error", (err) => resolve({ kind: "error", code: err.code || String(err.message || err) }));
   });
   updater.checkForUpdates().catch((err) => {});
-  const verdict = await Promise.race([done, new Promise((r) => setTimeout(() => r({ kind: "timeout" }), 20000))]);
+  const verdict = await Promise.race([done, new Promise((r) => setTimeout(() => r({ kind: "timeout" }), ${CHECK_TIMEOUT_MS}))]);
 
   // Optional download half. "available" only proves the announcement was read;
   // an upgrade that cannot fetch the payload is still a broken upgrade, and the
@@ -165,7 +206,7 @@ function serve(root) {
       updater.on("error", (err) => resolve({ outcome: "error:" + (err.code || err.message) }));
     });
     updater.downloadUpdate().catch(() => {});
-    const settled = await Promise.race([progress, new Promise((r) => setTimeout(() => r({ outcome: "timeout" }), 60000))]);
+    const settled = await Promise.race([progress, new Promise((r) => setTimeout(() => r({ outcome: "timeout" }), ${DOWNLOAD_TIMEOUT_MS}))]);
     // The byte count comes from the file that actually landed, not from the
     // progress emitter: for a small payload neither event carries a transfer
     // total, and reporting 0 next to "downloaded" reads like a failure.
@@ -191,16 +232,34 @@ function serve(root) {
 function main() {
   let args;
   try { args = parseArgs(process.argv.slice(2)); }
-  catch (err) { console.error(String(err.message)); process.exit(2); }
+  catch (err) { console.error(String(err.message)); return 2; }
 
   if (args.feed === null && args.github === null) {
-    console.error("usage: node scripts/probe-update-feed.mjs --feed <dir> [--current 0.4.0] [--expect available:0.4.2]");
+    console.error("usage: node scripts/probe-update-feed.mjs --feed <dir> [--current 0.4.0] [--expect available:0.4.2] [--download]");
     console.error("       node scripts/probe-update-feed.mjs --github owner/repo [--current 0.4.1]");
-    process.exit(2);
+    return 2;
   }
   if (!existsSync(electronBin)) {
     console.error(`electron not found at ${electronBin} — install dependencies first`);
-    process.exit(2);
+    return 2;
+  }
+
+  // A path that is not a directory is the operator's mistake, and it must not
+  // be reported as a feed finding. Served from a wrong path, the loopback
+  // server answers 404 for latest.yml and the probe prints the verdict for a
+  // broken release — a real state, but somebody else's, and one that sends
+  // the release owner looking for a file that was never missing.
+  let feedDir = null;
+  if (args.feed !== null) {
+    feedDir = resolve(args.feed);
+    if (!existsSync(feedDir)) {
+      console.error(`--feed directory does not exist: ${feedDir}`);
+      return 2;
+    }
+    if (!statSync(feedDir).isDirectory()) {
+      console.error(`--feed is not a directory: ${feedDir}`);
+      return 2;
+    }
   }
 
   const github = args.github === null ? null : (() => {
@@ -209,18 +268,24 @@ function main() {
     return { owner, repo };
   })();
 
+  // Applied after the cleanup in the finally. process.exit() would skip it and
+  // leave application/.probe-tmp behind on every failing run — which are the
+  // runs somebody is about to re-check.
+  let exitCode = 0;
+  const appDir = join(root, ".probe-tmp");
   try {
     // The probe app lives INSIDE `application/` so that require() resolves
     // electron-updater from this package's own node_modules — the same copy
     // the shipped shell uses, not a second install. Node walks up from
     // application/.probe-tmp/ and finds application/node_modules.
-    const appDir = join(root, ".probe-tmp");
     rmSync(appDir, { force: true, recursive: true });
     mkdirSync(appDir, { recursive: true });
     writeFileSync(join(appDir, "package.json"), JSON.stringify({
       name: "sd-update-probe", version: args.current, main: "main.cjs", private: true,
     }, null, 2));
-    writeFileSync(join(appDir, "main.cjs"), mainProcessSource({ feedDir: args.feed === null ? null : resolve(args.feed), github, wantDownload: args.download }));
+    writeFileSync(join(appDir, "main.cjs"), mainProcessSource({
+      feedDir, github, wantDownload: args.download,
+    }));
     // The DOWNLOAD half needs an app-update.yml on disk: DownloadedUpdateHelper
     // reads `updaterCacheDirName` from it to decide where the payload goes, and
     // without the file the download dies with ENOENT before a single byte moves
@@ -229,9 +294,9 @@ function main() {
     // this file into resources/; here the probe writes the minimum it needs.
     writeFileSync(join(appDir, "dev-app-update.yml"), [
       "provider: generic",
-      `url: ${JSON.stringify(args.feed === null ? "https://example.invalid/" : `file://${resolve(args.feed)}`)}`,
+      `url: ${JSON.stringify(feedDir === null ? "https://example.invalid/" : `file://${feedDir}`)}`,
       "channel: latest",
-      "updaterCacheDirName: sd-update-probe",
+      `updaterCacheDirName: ${cacheDirName}`,
       "",
     ].join("\n"));
 
@@ -241,12 +306,22 @@ function main() {
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
 
-    const run = spawnSync(electronBin, [appDir], { cwd: root, encoding: "utf8", env, timeout: 60_000 });
+    const timeout = parentTimeoutMs({ wantDownload: args.download });
+    const run = spawnSync(electronBin, [appDir], { cwd: root, encoding: "utf8", env, timeout });
     const output = `${run.stdout ?? ""}${run.stderr ?? ""}`;
+    if (run.error !== undefined && run.error.code === "ETIMEDOUT") {
+      // Reported as the timeout it is. Without this the run read "no verdict"
+      // and looked like a fault in the probe rather than a feed that stalled.
+      console.error(`probe timed out after ${Math.round(timeout / 1000)}s (check ${CHECK_TIMEOUT_MS / 1000}s`
+        + (args.download ? ` + download ${DOWNLOAD_TIMEOUT_MS / 1000}s` : "") + ", plus startup)");
+      exitCode = 1;
+      return exitCode;
+    }
     const line = output.split(/\r?\n/).find((l) => l.startsWith("PROBE_RESULT "));
     if (line === undefined) {
       console.error("probe did not report a verdict. Raw output:\n" + output.trim());
-      process.exit(1);
+      exitCode = 1;
+      return exitCode;
     }
 
     const result = JSON.parse(line.slice("PROBE_RESULT ".length));
@@ -259,16 +334,21 @@ function main() {
       console.log(`download=${result.download.outcome}  bytes=${result.download.bytes}`);
     }
 
-    if (args.expect !== null) {
-      if (verdict === args.expect) {
-        console.log(`expectation met (${args.expect})`);
-      } else {
-        console.error(`EXPECTATION FAILED: wanted ${args.expect}, got ${verdict}`);
-        process.exit(1);
-      }
+    if (args.expect !== null && verdict !== args.expect) {
+      console.error(`EXPECTATION FAILED: wanted ${args.expect}, got ${verdict}`);
+      exitCode = 1;
     }
+    // --download asks whether the payload can be fetched. A transfer that
+    // errored or timed out is the answer "no", whatever the check found, and a
+    // release checklist that gates on this exit code must not pass it.
+    if (args.download && result.download?.outcome !== "downloaded") {
+      console.error(`DOWNLOAD FAILED: ${result.download?.outcome ?? "no result"}`);
+      exitCode = 1;
+    }
+    if (exitCode === 0 && args.expect !== null) console.log(`expectation met (${args.expect})`);
+    return exitCode;
   } finally {
-    rmSync(join(root, ".probe-tmp"), { force: true, recursive: true });
+    rmSync(appDir, { force: true, recursive: true });
   }
 }
 
@@ -279,6 +359,8 @@ const invokedDirectly =
   process.argv[1] !== undefined &&
   resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 
-if (invokedDirectly) main();
+// main() returns an exit code rather than calling process.exit(), so the
+// temporary directory is removed before the process ends.
+if (invokedDirectly) process.exitCode = main();
 
-export { parseArgs as parseProbeArgs };
+export { mainProcessSource, parentTimeoutMs, parseArgs as parseProbeArgs };

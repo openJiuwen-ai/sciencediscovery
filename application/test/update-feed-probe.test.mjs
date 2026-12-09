@@ -30,15 +30,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { parseProbeArgs } from "../scripts/probe-update-feed.mjs";
+import { mainProcessSource, parentTimeoutMs, parseProbeArgs } from "../scripts/probe-update-feed.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, "..", "scripts", "probe-update-feed.mjs");
+const probeTmp = join(here, "..", ".probe-tmp");
 
 test("W44: --feed and --current in both spellings", () => {
   assert.deepEqual(parseProbeArgs(["--feed", "/tmp/f", "--current", "0.4.0"]).feed, "/tmp/f");
@@ -72,16 +73,35 @@ test("W44: --github without a slash is rejected", () => {
   assert.match(`${run.stderr}${run.stdout}`, /owner\/repo/);
 });
 
-test("W44: a feed directory that does not exist is reported, not treated as empty", () => {
+test("W44: a feed directory that does not exist is refused before Electron starts", () => {
   // The distinction matters: an empty-but-present directory is a feed that is
   // missing its channel file (a real, diagnosable state), while a wrong path
-  // is the operator's mistake. Only the second is refused before launching.
-  const run = spawnSync(process.execPath, [script, "--feed", "/definitely/not/here", "--current", "0.4.0"], {
-    encoding: "utf8", timeout: 60_000,
+  // is the operator's mistake. Only the second is refused before launching,
+  // with the usage exit code and a message that names the path.
+  const run = spawnSync(process.execPath, [script, "--feed", join(tmpdir(), "sd-not-here-" + process.pid), "--current", "0.4.0"], {
+    encoding: "utf8", timeout: 30_000,
   });
   const output = `${run.stdout}${run.stderr}`;
-  // Either outcome is a failure signal, and neither may claim a verdict:
-  assert.ok(!output.includes("verdict=available"), "a missing directory must never read as an available update");
+  assert.equal(run.status, 2, `a wrong path is a usage error, not a feed finding:\n${output}`);
+  assert.match(output, /--feed directory does not exist/);
+  assert.ok(!output.includes("verdict="), "no verdict may be printed for a directory that was never probed");
+});
+
+test("W44: a --feed path that is a file is refused the same way", () => {
+  const run = spawnSync(process.execPath, [script, "--feed", script, "--current", "0.4.0"], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(run.status, 2);
+  assert.match(`${run.stdout}${run.stderr}`, /--feed is not a directory/);
+});
+
+test("W44: the parent outlives the child's own deadlines, by the phases requested", () => {
+  // The child budgets 20s for the check and 60s more for the transfer. A
+  // parent that gave up sooner killed it mid-transfer, and the run then read
+  // "no verdict" instead of the timeout the child had diagnosed.
+  const checkOnly = parentTimeoutMs({ wantDownload: false });
+  const withDownload = parentTimeoutMs({ wantDownload: true });
+  assert.ok(checkOnly > 20_000, `check-only budget ${checkOnly}ms must exceed the child's 20s check deadline`);
+  assert.ok(withDownload > 80_000, `download budget ${withDownload}ms must exceed the child's 20s + 60s`);
+  assert.equal(withDownload - checkOnly, 60_000, "the transfer adds exactly its own deadline");
 });
 
 test("W44: hand-assembled feed matches the shape electron-builder writes", () => {
@@ -113,6 +133,47 @@ test("W44: --download is a flag, and defaults to off", () => {
   assert.equal(parseProbeArgs(["--feed", "/f"]).download, false,
     "a probe that downloads by default would move 549MB on every check");
   assert.equal(parseProbeArgs(["--feed", "/f", "--download"]).download, true);
+});
+
+test("W44: a check alone moves no bytes — the generated main process turns autoDownload off", () => {
+  // electron-updater's autoDownload defaults to true, and checkForUpdates()
+  // starts the transfer when it is on, so --download would merely join a
+  // download that had already begun. The switch has to precede the check.
+  const source = mainProcessSource({ feedDir: "/f", github: null, wantDownload: false });
+  const switchAt = source.indexOf("updater.autoDownload = false;");
+  assert.notEqual(switchAt, -1, "the main process must set autoDownload = false");
+  const checkAt = source.indexOf("updater.checkForUpdates()");
+  assert.ok(switchAt < checkAt, "and it must be set before the first check");
+});
+
+test("W44: the main process empties the download cache through electron-updater's own path", () => {
+  // A cached payload is reused when its hash matches, and downloadUpdate()
+  // then resolves without a request. The directory is read from the updater
+  // rather than rebuilt: app.getPath("cache") is %APPDATA% on Windows, while
+  // the payload is kept under %LOCALAPPDATA% — clearing the former leaves the
+  // cached copy in place and the second run reports a download nobody made.
+  const source = mainProcessSource({ feedDir: "/f", github: null, wantDownload: true });
+  assert.match(source, /getOrCreateDownloadHelper\(\)/, "the cache directory comes from the updater");
+  assert.match(source, /fs\.rmSync\(helper\.cacheDir, \{ recursive: true, force: true \}\)/, "and it is removed");
+  const clearAt = source.indexOf("fs.rmSync(helper.cacheDir");
+  const checkAt = source.indexOf("updater.checkForUpdates()");
+  assert.ok(clearAt !== -1 && clearAt < checkAt, "the cache is emptied before the first check");
+  // Comments are dropped first: the rationale above the call names the path
+  // it deliberately does not use, and that must not fail the check.
+  const code = source.split("\n").filter((line) => !line.trimStart().startsWith("//")).join("\n");
+  assert.ok(!/app\.getPath\("cache"\)/.test(code), "the Electron cache path is not the download cache");
+});
+
+test("W44: a run leaves no probe directory behind", () => {
+  // Every failing path used to call process.exit() inside the try, which
+  // skips the finally; the directory piled up on exactly the runs — the
+  // failing ones — that somebody was about to re-check.
+  const before = existsSync(probeTmp);
+  const run = spawnSync(process.execPath, [script, "--feed", join(tmpdir(), "sd-not-here-either-" + process.pid)], {
+    encoding: "utf8", timeout: 30_000,
+  });
+  assert.equal(run.status, 2);
+  assert.equal(existsSync(probeTmp), before, "a refused run must not create or leave the probe directory");
 });
 
 test("W44: the nested files[0].sha512 is what a download is checked against", () => {
