@@ -909,9 +909,13 @@ test.describe("三栏的窄端", () => {
 test("研究思路树 seeds nothing and writes nothing when its settings cannot be read", async ({ page }) => {
   const mock = await installMockApi(page, { sessions: [makeSession({ messages: [] })] });
   // The card reads the global settings on open; answer that read as a failure.
-  await page.route("**/api/settings/idea-tree", route => route.fulfill({
-    json: { error: "settings unavailable" }, status: 503,
-  }));
+  // Only the read: a later-registered route wins over installMockApi for this
+  // path, so fulfilling every method here would also swallow the writes this
+  // case exists to prove absent.
+  await page.route("**/api/settings/idea-tree", route => {
+    if (route.request().method() !== "GET") return route.fallback();
+    return route.fulfill({ json: { error: "settings unavailable" }, status: 503 });
+  });
   await page.route("**/api/sessions/*/settings", route => route.fulfill({ json: { settings: {} } }));
 
   await page.goto("/");

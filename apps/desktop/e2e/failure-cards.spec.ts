@@ -557,7 +557,9 @@ test("a stream gap refetches instead of losing nodes and a stale frame cannot re
   ]) {
     await expect(page.locator(`.idea-panel .idea-tree-node-button[title="${title}"]`)).toBeVisible();
   }
-  // The stale frame carried an older title for the third node; the newer one is still on screen.\n  await expect(page.locator('.idea-panel .idea-tree-node-button[title="旧帧里的接枝说明"]')).toHaveCount(0);\n  expect(gets).toBe(2);
+  // The stale frame carried an older title for the third node; the newer one is still on screen.
+  await expect(page.locator('.idea-panel .idea-tree-node-button[title="旧帧里的接枝说明"]')).toHaveCount(0);
+  expect(gets).toBe(2);
 
   // Reload: the stream is gone, so the panel reads the persisted state. It is
   // one revision further on and carries a node the live view never saw.
