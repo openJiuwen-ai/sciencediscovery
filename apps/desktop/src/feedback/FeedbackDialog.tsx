@@ -386,6 +386,19 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
     }
   }
 
+  function leaveFollowUp(): void {
+    const draft = loadFeedbackDraft(storage());
+    setKind(draft.kind);
+    setBody(draft.body);
+    setContact(draft.contact);
+    setReproducibility(draft.reproducibility);
+    setImpact(draft.impact);
+    setIncludeDiagnostics(draft.includeDiagnostics);
+    setFollowUpReceipt(undefined);
+    setSubmitState({ state: "idle" });
+    setTab("history");
+  }
+
   function deleteRecord(receipt: string): void {
     setHistory(removeFeedbackRecord(storage(), receipt));
     setChecking((current) => current.filter((item) => item !== receipt));
@@ -542,7 +555,7 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
                 </button>
               )}
               <button className="secondary-button" type="button" onClick={() => {
-                if (followUpReceipt) { setFollowUpReceipt(undefined); setSubmitState({ state: "idle" }); setTab("history"); }
+                if (followUpReceipt) leaveFollowUp();
                 else close();
               }}>{followUpReceipt ? fb.followUp.done : fb.success.done}</button>
             </div>
