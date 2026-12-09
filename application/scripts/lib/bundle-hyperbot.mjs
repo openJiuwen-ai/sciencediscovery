@@ -212,7 +212,7 @@ async function prepareRuntime(stage, python, distribution) {
   // Leave room for __pycache__ paths under the Windows installer root.
   const packages = join(worker, windows ? "lib" : "site-packages");
   run("uv", ["pip", "install", "--python", python, "--target", packages, "-r", join(worker, "requirements.txt")]);
-  if (windows || distribution.target === "darwin-arm64") await removeWorkerTestFiles(packages);
+  await removeWorkerTestFiles(packages);
   // The headless launcher imports Python modules directly. Console wrappers
   // would retain the build interpreter's absolute path in their shebang.
   for (const name of ["bin", "Scripts"]) {

@@ -745,6 +745,7 @@ try {
   if (packaged && backend === "hyperbot" && !process.env.SCIENCE_AGENT_HYPERBOT_URL
     && (isMac || isWindows || process.platform === "linux")) {
     say("Starting the bundled Hyperbot service...");
+    perf("hyperbot-start");
     try {
       const { startBundledHyperbot } = await import("./lib/hyperbot-desktop.mjs");
       hyperbot = await startBundledHyperbot({
@@ -755,7 +756,9 @@ try {
         publicPort,
       });
       children.push(hyperbot.child);
+      perf("hyperbot-spawn");
       Object.assign(process.env, await hyperbot.ready);
+      perf("hyperbot-ready");
     } catch (error) {
       // macOS keeps the old contract: a bundled runtime that cannot start is a
       // fatal installation fault. Windows and Linux continue without it so the

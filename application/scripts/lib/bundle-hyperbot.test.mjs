@@ -43,7 +43,7 @@ test("isAbsoluteFileDependency detects pnpm-injected absolute file: specs", () =
   assert.equal(isAbsoluteFileDependency(1), false);
 });
 
-test("desktop Worker trim removes scientific wheel test trees and keeps runtime data", async (context) => {
+test("packaged Worker trim removes scientific wheel test trees and keeps runtime data", async (context) => {
   const root = mkdtempSync(join(tmpdir(), "hyperbot-worker-packages-"));
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const discarded = ["numpy/_core/tests/fixture.npy", "pandas/tests/io/sample.csv", "matplotlib/tests/plot.png"];
