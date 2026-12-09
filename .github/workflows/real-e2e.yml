@@ -206,7 +206,10 @@ jobs:
         if: ${{ inputs.backend == 'hyperbot' }}
         run: bash .ci/provision-hyperbot-e2e.sh
       - name: Run the frozen real E2E shard
-        run: pnpm ci:e2e:real -- --profile "$CI_PROFILE" --shard "$CI_REAL_SHARD"
+        run: |
+          # Runner provisions its Python base before the fixture can save API package settings.
+          channels=$(node -p 'require("./config/external-urls.json").package_source_presets.tsinghua.conda_channels.join(",")')
+          SCIENCE_AGENT_SCIENTIFIC_CHANNELS="$channels" pnpm ci:e2e:real -- --profile "$CI_PROFILE" --shard "$CI_REAL_SHARD"
       - name: Summarize actual planned and executed cases
         if: always()
         run: node .ci/tagged-summary.mjs
