@@ -132,7 +132,7 @@ test("Hyperbot uses its enabled native webpage reader in place of the host reade
         assert.match(tools.systemPrompt, /After retrieval_budget_exhausted, stop fetching/);
         assert.match(tools.systemPrompt, /Each fetch receipt reports remainingPages/);
         assert.match(tools.systemPrompt, /If fetch_webpage returns retryable:false, do not repeat that URL/);
-        assert.match(tools.systemPrompt, /download_public_file \+ read_artifact for a public PDF/);
+        assert.doesNotMatch(tools.systemPrompt, /download_public_file/);
         assert.match(tools.systemPrompt, /source_paper_link only resolves a Paper already in the graph/);
         assert.equal(tools.catalog.some(tool => tool.name === "web_fetch"), !nativeReader);
         assert.equal(tools.catalog.some(tool => tool.name === "web_search"), false);

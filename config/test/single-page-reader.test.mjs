@@ -103,7 +103,7 @@ test("singlePageReader refuses a native challenge page and asks for a reader fal
   assert.equal(receipt.retryable, false);
   assert.equal(receipt.needs_fallback, undefined);
   assert.match(receipt.next, /Do not retry the same URL/);
-  assert.match(receipt.next, /download_public_file \+ read_artifact/);
+  assert.doesNotMatch(receipt.next, /download_public_file/);
 });
 
 test("singlePageReader reports an unavailable page and a tool-level failure as fallback needed", async () => {
@@ -118,7 +118,7 @@ test("singlePageReader reports an unavailable page and a tool-level failure as f
   assert.equal(blocked.retryable, false);
   assert.equal(blocked.needs_fallback, undefined);
   assert.match(blocked.next, /Do not retry the same URL/);
-  assert.match(blocked.next, /download_public_file \+ read_artifact/);
+  assert.doesNotMatch(blocked.next, /download_public_file/);
 
   const failed = pagePlugin(JSON.stringify({ error: "tool_read_failed", message: "The tool could not complete." }));
   singlePageReader(failed.plugin, failed.registered, undefined).activate({
