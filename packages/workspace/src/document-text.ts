@@ -5,6 +5,8 @@ import { constants } from "node:fs";
 import { extname, join } from "node:path";
 import { readFile } from "node:fs/promises";
 
+import { extractPdfTextInNode } from "./pdf-text-node.js";
+
 const DOCUMENT_KINDS = new Set(["pdf", "docx", "xlsx", "pptx"]);
 
 export type ExtractedDocument = {
@@ -177,7 +179,9 @@ print(json.dumps({"text": "\\n".join(pages)}))
 /**
  * Extract document text with Hyperbot's attachment_parser.py — the same reader
  * behind native read_artifact — including an optional first-page JPEG preview.
- * Falls back to a pdfplumber one-liner for PDFs when that parser is not visible.
+ * Falls back to a pdfplumber one-liner for PDFs when that parser is not visible,
+ * then to an in-process FlateDecode/text-operator reader (pdf-text-node.ts) so a
+ * text PDF is never reported as opaque binary just because no Python reader exists.
  */
 export async function extractDocumentText(
   path: string,
@@ -199,8 +203,12 @@ export async function extractDocumentText(
   if (kind !== "pdf") return undefined;
   try {
     const stdout = await runPython("python3", ["-c", PDFPLUMBER_TEXT], bytes, signal);
-    return parseExtracted(stdout);
+    const extracted = parseExtracted(stdout);
+    if (extracted?.text.trim()) return extracted;
   } catch {
-    return undefined;
+    // Fall through to the dependency-free reader.
   }
+  // CI unit tests and hosts without Hyperbot or pdfplumber still get PDF text.
+  const text = extractPdfTextInNode(bytes);
+  return text === undefined ? undefined : { text };
 }

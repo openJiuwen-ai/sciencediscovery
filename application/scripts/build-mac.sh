@@ -164,6 +164,19 @@ if [ "${SD_PACKAGE_BACKEND:-hyperbot}" = "jiuwenswarm" ]; then
   VENVS+=("$OUT_DIR/backend/jw/.venv")
 fi
 for venv in "${VENVS[@]}"; do
+  # [D3 P3-4 early retirement] assemble deletes the staged venvs once the frozen
+  # onedirs exist, so a retired venv is expected: assert the frozen launcher
+  # that replaced it instead. A venv that is still shipped keeps the W10 check.
+  if [ ! -d "$venv" ]; then
+    case "$venv" in
+      "$OUT_DIR/envs-template/sd-services") frozen="$OUT_DIR/envs-template/frozen/sd-services/sd-services" ;;
+      "$OUT_DIR/backend/jw/.venv")          frozen="$OUT_DIR/backend/jw/frozen/sd-jw/sd-jw" ;;
+      *) die "3c: missing venv $venv" ;;
+    esac
+    [ -x "$frozen" ] || die "3c: venv retired ($venv absent) but frozen launcher missing: $frozen"
+    echo "3c. venv retired from payload, frozen launcher present: $frozen"
+    continue
+  fi
   [ -e "$venv/bin/python" ] || die "3c: missing $venv/bin/python"
   target="$(readlink "$venv/bin/python" 2>/dev/null || true)"
   [ -n "$target" ] || die "3c: $venv/bin/python is not a symlink — venv shape changed"

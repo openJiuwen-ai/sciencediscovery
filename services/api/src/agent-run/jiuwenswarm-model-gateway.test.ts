@@ -1725,7 +1725,11 @@ test("Hyperbot gateway attaches a registered image after the tool-result block",
   const seen: unknown[][] = [];
   const streamer = (async (_endpoint: unknown, _system: unknown, history: unknown[]) => {
     seen.push(history);
-    return { assistantMessage: { role: "assistant", content: "ok" }, toolCalls: [], streamDiagnostics: {} };
+    return {
+      assistantMessage: { role: "assistant", content: "ok" },
+      toolCalls: [],
+      streamDiagnostics: { protocol: "openai-chat-completions", unparseableSsePayloads: 0 },
+    };
   }) as typeof streamModelTurn;
   const controller = new AbortController();
   const token = "tokentokentokentokentoken";
