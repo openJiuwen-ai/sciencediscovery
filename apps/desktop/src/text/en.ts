@@ -419,7 +419,6 @@ export const EN: Text = {
     title: "Trajectory",
     summary: (turns: number, entries: number, agents: number) => `${turns} turns · ${entries} records · ${agents} agents`,
     refresh: "Refresh",
-    back: "Back to chat",
     loading: "Reading the trajectory…",
     loadError: "Could not read the trajectory",
     retry: "Retry",

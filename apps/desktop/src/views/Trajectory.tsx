@@ -445,11 +445,14 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
     return rows;
   }, [ledger]);
   const searching = query.trim() !== "";
-  const matchRow = useCallback((row: LedgerRow, agentLabel?: string): boolean =>
-    matchesQuery(searchableText([
-      kindLabel(row, requestNumbers.get(row.requestId ?? "")),
+  const matchRow = useCallback((row: LedgerRow, agentLabel?: string, requestNumber?: number): boolean => {
+    const number = requestNumber ?? requestNumbers.get(row.requestId ?? "");
+    return matchesQuery(searchableText([
+      kindLabel(row, number),
+      ...(row.requestStart === true ? [TEXT.trajectoryView.kind.request(number ?? 0)] : []),
       rowText(row), row.status, row.resultPreview, row.subagentLabel, agentLabel,
-    ]), query), [query, requestNumbers]);
+    ]), query);
+  }, [query, requestNumbers]);
   const entriesByAgent = useMemo(() => {
     const map = new Map<string, LedgerEntry[]>();
     for (const entry of [...(index?.entries ?? []), ...(index?.untimedEntries ?? index?.historicalEntries ?? [])]) {
@@ -816,7 +819,7 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
         for (const subTurn of state.ledger.turns) {
           for (const subRow of subTurn.rows) {
             if (folded && foldsWithCall(subRow)) continue;
-            if (searching && !matchRow(subRow, subLabel)) continue;
+            if (searching && !matchRow(subRow, subLabel, numbers.get(subRow.requestId ?? ""))) continue;
             matchedRows += 1;
             flat.push({
               key: `sub:${subRow.key}`, type: "sub-row", row: subRow, subagentId,
@@ -936,8 +939,7 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
       );
     }
     if (tab === "options") {
-      const toolCalls = (ledger?.turns ?? []).flatMap((turn) => turn.rows)
-        .filter((row) => row.requestId === selected.requestId && row.kind === "tool").length;
+      const toolCalls = selected.toolCalls ?? 0;
       return (
         <dl className="trajectory-overview">
           <div><dt>{labels.model}</dt><dd>{model ?? "—"}</dd></div>

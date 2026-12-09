@@ -426,7 +426,6 @@ export const ZH = {
     title: "轨迹",
     summary: (turns: number, entries: number, agents: number) => `${turns} 轮 · ${entries} 条记录 · ${agents} 个 Agent`,
     refresh: "刷新",
-    back: "返回对话",
     loading: "正在读取轨迹…",
     loadError: "读取轨迹失败",
     retry: "重试",
