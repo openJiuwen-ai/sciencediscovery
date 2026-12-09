@@ -66,12 +66,21 @@ function deniedPath(stderr: string): string | undefined {
  * guidance when Bash also names a simple command in its standard failure.
  *
  * The instruction names substitutes that are actually on the sandbox PATH
- * instead of pointing at `check_runner shell.utilities`: a Seatbelt Runner
+ * instead of pointing at `check_runner shell.utilities`: a sandboxed Runner
  * reports no `shell` field at all (`readiness.ts`), so that pointer sent the
  * model to a report that does not exist on the one platform where `/sbin`
  * tools like `md5` are the usual miss (#2072).
+ *
+ * The `/sbin` clause is Seatbelt-only. The direct shell keeps
+ * `PATH=/usr/bin:/bin` even on macOS (`executeDirectShell`) and a Bubblewrap
+ * sandbox has no `/sbin` at all, so for those executions the clause would
+ * describe a resolution the command that just failed did not have.
  */
-function commandNotFound(exitCode: number, stderr: string): ShellExecutionDiagnostic | undefined {
+function commandNotFound(
+  exitCode: number,
+  stderr: string,
+  sandbox: SandboxKind | undefined,
+): ShellExecutionDiagnostic | undefined {
   if (exitCode !== 127) return undefined;
   const command = /(?:^|\n)(?:[^\r\n]*?: )?(?:line \d+: )?([A-Za-z0-9._+-]+): command not found(?:\r?\n|$)/u
     .exec(stderr)?.[1];
@@ -79,7 +88,7 @@ function commandNotFound(exitCode: number, stderr: string): ShellExecutionDiagno
   return {
     code: "COMMAND_NOT_FOUND",
     command,
-    instruction: "Use an available command instead of retrying unchanged: python3 and cksum are on the sandbox PATH, and on macOS /sbin tools such as md5 resolve by name. On Windows managed Bash only cat, grep, head, sed, tail and wc are guaranteed; check_runner reports the rest.",
+    instruction: `Use an available command instead of retrying unchanged: python3 and cksum are on the sandbox PATH${sandbox === "seatbelt" ? ", and on macOS /sbin tools such as md5 resolve by name" : ""}. On Windows managed Bash only cat, grep, head, sed, tail and wc are guaranteed; check_runner reports the rest.`,
   };
 }
 
@@ -129,5 +138,5 @@ export function shellFailureDiagnostic(
   stderr: string,
   sandbox?: SandboxKind,
 ): ShellExecutionDiagnostic | undefined {
-  return commandNotFound(exitCode, stderr) ?? sandboxWriteDenied(exitCode, stderr, sandbox);
+  return commandNotFound(exitCode, stderr, sandbox) ?? sandboxWriteDenied(exitCode, stderr, sandbox);
 }

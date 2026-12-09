@@ -92,10 +92,13 @@ Docker 默认的 readonlyPaths / maskedPaths 会让内核拒绝在沙箱自己�
 
 旧同步端点在客户端断开时 abort。受管理 Shell Execution 不因客户端等待期限或断开而自动停止，取消须走 Execution 管理端点。
 
-macOS 的 Seatbelt 后端没有挂载这一步：它默认拒绝，只对系统目录放行读与执行。其 Shell 的 `PATH` 为
-`/usr/bin:/bin:/sbin`，由 `sandboxPathEntries`（`services/runner/src/executor.ts`）统一拼装。包含 `/sbin`
-是因为 macOS 把 `md5`、`ping`、`sysctl` 放在该目录，而配置本就允许执行该子树——漏掉它只会把一个能跑的
-二进制变成 `command not found`（#2072）。Linux 沙箱仍为 `/usr/bin:/bin`，因此依赖 `/sbin` 工具的命令
+macOS 的 Seatbelt 后端没有挂载这一步：它默认拒绝，只对系统目录放行读与执行。其 Shell 的 `PATH` 以
+`/usr/bin:/bin:/sbin` 结尾，由 `sandboxPathEntries`（`services/runner/src/executor.ts`）统一拼装；存在
+Command Line Tools 目录或所选环境时，对应的 `bin` 目录位于这些条目之前。包含 `/sbin` 是因为 macOS 把
+`md5` 等 BSD 校验工具放在该目录，而配置本就允许执行该子树——漏掉它只会把一个能跑的二进制变成
+`command not found`（#2072）。这只改变命令按名称解析的结果：`/sbin` 中依赖沙箱所禁止能力的工具仍会失败，
+例如 `ping` 能被找到，但会以 `ping: sendto: Operation not permitted` 失败。`sysctl` 所在的 `/usr/sbin`
+仍不在 `PATH` 中。Linux 沙箱仍为 `/usr/bin:/bin`，因此依赖 `/sbin` 工具的命令
 在两者之间不可移植；需要在两边都能跑时，用 `cksum`、`shasum` 或 `python3 -c 'import hashlib …'`。
 
 ### 3.1 沙箱网络访问
