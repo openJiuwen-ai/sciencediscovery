@@ -60,6 +60,17 @@ test("the trajectory board opens from the header, reads a request and returns to
   await expect(board.locator(".trajectory-row[data-kind='request']")).toHaveCount(0);
   const requestDot = board.locator(".trajectory-request-dot").first();
   await expect(requestDot).toHaveAttribute("aria-label", /请求 1/);
+  // The dot sits in the row's left gutter. It must not push the kind badge of
+  // the row it marks away from the badges on the rows around it.
+  const kindOffsets = await board.evaluate((element) => {
+    const rows = [...element.querySelectorAll(".trajectory-row:not(.trajectory-sub-row)")];
+    const start = rows.findIndex((row) => row.querySelector(".trajectory-request-dot") !== null);
+    const x = (row: Element | undefined): number =>
+      row?.querySelector(".trajectory-kind")?.getBoundingClientRect().x ?? -1;
+    return start < 0 ? [] : [x(rows[start]), x(rows[start + 1])];
+  });
+  expect(kindOffsets).toHaveLength(2);
+  expect(kindOffsets[0]).toBeCloseTo(kindOffsets[1]!, 0);
   await expect(board).toContainText("读取结构文件");
   await expect(board).toContainText("run_shell");
   // The reply's recorded usage fills the three token cells; a tool row shows dashes.
