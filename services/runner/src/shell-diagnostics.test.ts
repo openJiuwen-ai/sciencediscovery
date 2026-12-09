@@ -5,15 +5,36 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 import { shellFailureDiagnostic, stripShimCacheWarnings } from "./shell-diagnostics.js";
 
+const AVAILABLE = "Use an available command instead of retrying unchanged: python3 and cksum are on the sandbox PATH";
+const WINDOWS = "On Windows managed Bash only cat, grep, head, sed, tail and wc are guaranteed; check_runner reports the rest.";
+
 test("command-not-found failures carry bounded recovery guidance", () => {
   assert.deepEqual(shellFailureDiagnostic(127, "/usr/bin/bash: line 2: head: command not found\n"), {
     code: "COMMAND_NOT_FOUND",
     command: "head",
-    instruction: "Use an available command instead of retrying unchanged: python3 and cksum are on the sandbox PATH, and on macOS /sbin tools such as md5 resolve by name. On Windows managed Bash only cat, grep, head, sed, tail and wc are guaranteed; check_runner reports the rest.",
+    instruction: `${AVAILABLE}. ${WINDOWS}`,
   });
   assert.equal(shellFailureDiagnostic(1, "head: command not found\n"), undefined);
   assert.equal(shellFailureDiagnostic(127, "script selected exit 127\n"), undefined);
   assert.equal(shellFailureDiagnostic(127, "bad command; rm -rf workspace: command not found\n"), undefined);
+});
+
+test("only a Seatbelt execution is told that /sbin tools resolve by name", () => {
+  // Seatbelt is the only provider whose PATH reaches /sbin (#2072).
+  assert.equal(
+    shellFailureDiagnostic(127, "/bin/bash: line 3: md5: command not found\n", "seatbelt")?.instruction,
+    `${AVAILABLE}, and on macOS /sbin tools such as md5 resolve by name. ${WINDOWS}`,
+  );
+  // The direct shell keeps PATH=/usr/bin:/bin even on macOS, and a Bubblewrap
+  // sandbox has no /sbin. Told that md5 resolves by name, the model would
+  // retry the command that just failed.
+  for (const sandbox of ["bubblewrap", "none", undefined] as const) {
+    assert.equal(
+      shellFailureDiagnostic(127, "/bin/bash: line 3: md5: command not found\n", sandbox)?.instruction,
+      `${AVAILABLE}. ${WINDOWS}`,
+      `sandbox=${String(sandbox)}`,
+    );
+  }
 });
 
 // The exact wording Xcode's shims print inside a Seatbelt sandbox (#1799). Two

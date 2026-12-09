@@ -663,13 +663,16 @@ async function shellPythonDirectory(
 /**
  * The system entries every sandboxed `PATH` ends with, in resolution order.
  *
- * macOS keeps the BSD utilities — `md5`, `ping`, `sysctl` — in `/sbin`, and the
+ * macOS keeps `md5` and the other BSD checksum tools in `/sbin`, and the
  * Seatbelt profile already allows reading and executing that subtree
  * (`seatbelt.ts`), so leaving it off `PATH` protected nothing: it turned a
- * working binary into `command not found` (#2072). The Linux sandbox keeps the
- * two-entry set, because `/sbin` there holds almost nothing the workspace needs
- * and the documented contract stays as it was. The asymmetry is deliberate and
- * asserted in `shell-python-path.test.ts`.
+ * working binary into `command not found` (#2072). Only resolution changes:
+ * a tool there that needs what the sandbox withholds still fails, as `ping`
+ * does without network access. `/usr/sbin`, where `sysctl` lives, stays off
+ * `PATH`. The Linux sandbox keeps the two-entry set, because `/sbin` there
+ * holds almost nothing the workspace needs and the documented contract stays
+ * as it was. The asymmetry is deliberate and asserted in
+ * `shell-python-path.test.ts`.
  */
 export function sandboxPathEntries(sandbox: SandboxKind): readonly string[] {
   return sandbox === "seatbelt" ? ["/usr/bin", "/bin", "/sbin"] : ["/usr/bin", "/bin"];
