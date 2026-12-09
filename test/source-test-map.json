@@ -2692,6 +2692,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/evolve/resume-policy.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/evolve-resume-policy.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/evolve/EvolveDetail.tsx",
       "risk": "P1",
       "owner": "desktop",

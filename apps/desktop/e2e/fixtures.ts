@@ -196,6 +196,10 @@ export interface MockOptions {
   /** Source bodies behind `GET /api/evolve/runs/:id/candidates/:hash`, keyed by
    *  hash. A hash with no entry reads as an empty program. */
   evolveSources?: Record<string, string>;
+  /** Hashes whose candidate read answers 404 instead of an empty body: the
+   *  pruned-run case the inspector has to name rather than showing a diff
+   *  against nothing. */
+  evolveUnavailableSources?: string[];
   /** The run a retry of a failed search starts. The server creates a new run
    *  from the failed record's frozen goal; the fixture appends this one to the
    *  same Session, leaving the failed record beside it. Without it the failed
@@ -1295,6 +1299,11 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
       const evolveCandidate = /^\/api\/evolve\/runs\/([^/]+)\/candidates\/(.+)$/.exec(path);
       if (evolveCandidate && method === "GET") {
         const hash = evolveCandidate[2]!;
+        if (options.evolveUnavailableSources?.includes(hash)) {
+          return json(route, 404, {
+            detail: { code: "candidate_source_unavailable", message: "the candidate source is no longer retained" },
+          });
+        }
         return json(route, 200, { hash, source: options.evolveSources?.[hash] ?? "" });
       }
 

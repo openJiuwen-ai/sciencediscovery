@@ -214,3 +214,19 @@ test("the create tool declares the arguments a proposal cannot be built without"
   const create = createEvolveTools(runtime()).find((tool) => tool.name === "create_evolve_run")!;
   assert.deepEqual(create.requiredArguments, ["mode", "statement", "howScored", "expansions", "workers"]);
 });
+
+
+test("the create tool advertises the same expansion and worker bounds the schema enforces", () => {
+  const create = createEvolveTools(runtime()).find((tool) => tool.name === "create_evolve_run")!;
+  const properties = (create.parameters as { properties: Record<string, { maximum?: number; minimum?: number }> }).properties;
+  assert.deepEqual(
+    { max: properties.expansions?.maximum, min: properties.expansions?.minimum },
+    { max: 40, min: 1 },
+    "the tool schema and the budget schema must not drift on the expansion range",
+  );
+  assert.deepEqual(
+    { max: properties.workers?.maximum, min: properties.workers?.minimum },
+    { max: 8, min: 1 },
+    "workers are bounded where the tool is described, so an impossible request is refused before the engine",
+  );
+});
