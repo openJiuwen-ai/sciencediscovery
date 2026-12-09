@@ -282,6 +282,27 @@ test("a committed symlink output finalizes without content derivation and stays 
   assert.deepEqual([...f.outputs.values()].map((revision) => revision.path), ["report.txt"]);
 });
 
+test("a run that replaces a file with a symlink finalizes through modifiedFiles without deriving the link", async (t) => {
+  const f = await fixture(t);
+  const replaced = join(f.context.workspaceRoot, "replaced.txt");
+  await writeFile(join(f.context.workspaceRoot, "target.txt"), "target");
+  await writeFile(replaced, "old content");
+  await rm(replaced);
+  await symlink("target.txt", replaced);
+  await writeFile(join(f.context.workspaceRoot, "changed.txt"), "changed");
+  const snapshot = await snapshotWorkspace(new VersionStore(f.root), f.context.workspaceRoot);
+  const result = { ...f.result, modifiedFiles: ["replaced.txt", "changed.txt"], createdFiles: [], workspaceSnapshot: snapshot };
+
+  const returned = await f.recorder.commitExistingShellExecutionResult(f.context, result, f.reader);
+
+  assert.deepEqual(returned, result);
+  assert.equal(f.runs.size, 1);
+  assert.deepEqual(f.runs.get(f.context.executionId)!.modifiedFiles, ["replaced.txt", "changed.txt"]);
+  assert.deepEqual([...f.derivations.values()].map((derivation) => derivation.path), ["changed.txt"],
+    "the replaced link has no content to derive, while the regular output must still derive");
+  assert.deepEqual([...f.outputs.values()].map((revision) => revision.path), ["changed.txt"]);
+});
+
 test("a snapshot that retains bytecode still registers it as an ordinary output", async (t) => {
   const f = await fixture(t);
   const path = "__pycache__/retained.pyc";
