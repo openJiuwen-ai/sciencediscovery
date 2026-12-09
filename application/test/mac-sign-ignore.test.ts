@@ -20,6 +20,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildFrozenManifest } from "../../scripts/lib/frozen-manifest.mjs";
 
 const appDir = dirname(fileURLToPath(import.meta.url)) + "/..";
 const read = (rel: string): string => readFileSync(join(appDir, rel), "utf8");
@@ -290,8 +291,7 @@ test("afterSign: the re-snapshot logic itself (review F6)", async () => {
   const base = mkdtempSync(join(tmpdir(), "sd-aftersign-"));
   try {
     // The staging shape under a Resources root: backend/jw/frozen/sd-jw/sd-jw
-    // and envs-template/frozen/sd-services/sd-services, plus the manifest
-    // marker file (snapshotResources keys off its presence).
+    // and envs-template/frozen/sd-services/sd-services, plus the staged manifest.
     const jwDir = join(base, "backend", "jw", "frozen", "sd-jw", "sd-jw");
     const svcsDir = join(base, "envs-template", "frozen", "sd-services", "sd-services");
     mkdirSync(join(jwDir, "_internal"), { recursive: true });
@@ -299,7 +299,8 @@ test("afterSign: the re-snapshot logic itself (review F6)", async () => {
     writeFileSync(join(jwDir, "sd-jw"), "JW-EXE");
     writeFileSync(join(jwDir, "_internal", "libpython3.12.dylib"), "DYLIB");
     writeFileSync(join(svcsDir, "sd-services"), "SVCS-EXE");
-    writeFileSync(join(base, "frozen-manifest.json"), "{}");
+    const staged = await buildFrozenManifest({ jw: jwDir, services: svcsDir });
+    writeFileSync(join(base, "frozen-manifest.json"), JSON.stringify(staged));
 
     // 1. snapshotResources: entry paths use the rootKey spelling that
     //    frozen-verify.ts resolveEntry maps back to the same dirs.
@@ -354,6 +355,33 @@ test("afterSign: the re-snapshot logic itself (review F6)", async () => {
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
+});
+
+test("afterSign: re-snapshots a Hyperbot bundle and fails if its staged files are missing", async (context) => {
+  const hook = await import(join(appDir, "scripts", "after-sign-refreeze.cjs"));
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const base = mkdtempSync(join(tmpdir(), "sd-aftersign-hyperbot-"));
+  context.after(() => rmSync(base, { recursive: true, force: true }));
+
+  const services = join(base, "envs-template", "frozen", "sd-services", "sd-services");
+  mkdirSync(services, { recursive: true });
+  const launcher = join(services, "sd-services");
+  writeFileSync(launcher, "unsigned launcher");
+  const staged = await buildFrozenManifest({ services });
+  writeFileSync(join(base, "frozen-manifest.json"), JSON.stringify(staged));
+  writeFileSync(launcher, "signed launcher");
+
+  const packed = await hook.snapshotResources(base);
+  assert.deepEqual(Object.keys(packed.onedirs), ["services"]);
+  assert.equal(packed.files[0].path, staged.files[0].path);
+  assert.notEqual(packed.files[0].sha256, staged.files[0].sha256);
+  assert.deepEqual(await hook.verifyManifest(packed, base), []);
+
+  rmSync(launcher);
+  await assert.rejects(hook.snapshotResources(base), /frozen file list differs/);
+  rmSync(services, { recursive: true });
+  await assert.rejects(hook.snapshotResources(base), /frozen onedir missing/);
 });
 
 test("signIgnore: .pyc bytecode still matches (W23 regression guard)", () => {
