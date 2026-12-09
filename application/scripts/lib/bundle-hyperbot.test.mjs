@@ -8,9 +8,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   linuxHyperbotPlatform,
+  patchWindowsWorkerShutdown,
   isAbsoluteFileDependency,
   scrubHyperbotBuildMetadata,
 } from "./bundle-hyperbot.mjs";
+
+test("Windows Worker waits for parent stdin closure without add_reader", () => {
+  const source = "    loop = asyncio.get_running_loop()\n    parent_pipe = sys.stdin.fileno()";
+  const patched = patchWindowsWorkerShutdown(source);
+  assert.match(patched, /if os\.name == "nt":\n        .*\n        await asyncio\.to_thread\(sys\.stdin\.buffer\.read, 1\)/);
+  assert.match(patched, /    loop = asyncio\.get_running_loop\(\)\n    parent_pipe = sys\.stdin\.fileno\(\)/);
+  assert.match(patchWindowsWorkerShutdown(source.replaceAll("\n", "\r\n")), /await asyncio\.to_thread\(sys\.stdin\.buffer\.read, 1\)\r\n/);
+  assert.throws(() => patchWindowsWorkerShutdown("changed upstream"), /hook changed/);
+});
 
 test("linuxHyperbotPlatform maps binary-release arches onto Node distribution keys", () => {
   assert.equal(linuxHyperbotPlatform("x86_64"), "linux-x64");

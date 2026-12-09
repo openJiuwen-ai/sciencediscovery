@@ -76,6 +76,12 @@ try {
         signal: AbortSignal.timeout(10_000) });
       assert.equal(response.status, 200, "Installed Hyperbot rejected its application credential");
       assert.equal((await response.json()).id, botId);
+      // The Worker can advertise its port just before a startup exception.
+      // Keep the real installed service alive past that window (#2253).
+      await Promise.race([
+        service.exited.then((status) => { throw new Error(`Installed Hyperbot exited after readiness (${status})`); }),
+        new Promise((resolve) => setTimeout(resolve, 2_000)),
+      ]);
     } finally {
       killTree(service.child);
       const timeout = AbortSignal.timeout(30_000);

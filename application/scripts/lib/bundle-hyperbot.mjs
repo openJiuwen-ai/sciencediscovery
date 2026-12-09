@@ -37,6 +37,18 @@ export function linuxHyperbotPlatform(architecture) {
   throw new Error(`Unsupported Linux Hyperbot architecture: ${architecture}`);
 }
 
+export function patchWindowsWorkerShutdown(source) {
+  const before = /    loop = asyncio\.get_running_loop\(\)\r?\n    parent_pipe = sys\.stdin\.fileno\(\)/;
+  if (!before.test(source)) throw new Error("Hyperbot Worker parent-shutdown hook changed");
+  const newline = source.includes("\r\n") ? "\r\n" : "\n";
+  return source.replace(before, `    if os.name == "nt":
+        # ProactorEventLoop cannot register a reader for stdin on Windows.
+        await asyncio.to_thread(sys.stdin.buffer.read, 1)
+        return
+    loop = asyncio.get_running_loop()
+    parent_pipe = sys.stdin.fileno()`.replaceAll("\n", newline));
+}
+
 function run(command, args, options = {}) {
   execFileSync(command, args, { stdio: "inherit", ...options });
 }
@@ -161,6 +173,10 @@ async function prepareRuntime(stage, python, distribution) {
   const workerSource = join(source, "packages", "agent-core", "worker");
   for (const name of await readdir(workerSource)) {
     if (name.endsWith(".py") || name === "requirements.txt") await copyFile(join(workerSource, name), join(worker, name));
+  }
+  if (windows) {
+    const workerFile = join(worker, "worker.py");
+    await writeFile(workerFile, patchWindowsWorkerShutdown(await readFile(workerFile, "utf8")));
   }
   // Leave room for __pycache__ paths under the Windows installer root.
   const packages = join(worker, windows ? "lib" : "site-packages");
