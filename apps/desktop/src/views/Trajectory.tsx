@@ -59,6 +59,8 @@ interface FlatItem {
   turn?: LedgerTurn;
   subagentId?: string;
   requestNumber?: number;
+  /** The sub-agent ledger's own request metadata, for its boundary dots. */
+  requests?: Map<string, LedgerRow>;
   loading?: boolean;
   error?: string;
   /** The earlier-page row says why it is offered while a query is active. */
@@ -805,6 +807,10 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
         }
         const numbers = new Map<string, number>();
         state.ledger.requestIds.forEach((id, position) => numbers.set(id, position + 1));
+        const subRequests = new Map<string, LedgerRow>();
+        for (const request of state.ledger.requests) {
+          if (request.requestId !== undefined) subRequests.set(request.requestId, request);
+        }
         const subLabel = ledger.subagents.find((subagent) => subagent.id === subagentId)?.label;
         let matchedRows = 0;
         for (const subTurn of state.ledger.turns) {
@@ -815,6 +821,7 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
             flat.push({
               key: `sub:${subRow.key}`, type: "sub-row", row: subRow, subagentId,
               requestNumber: numbers.get(subRow.requestId ?? ""),
+              requests: subRequests,
             });
           }
         }
@@ -959,10 +966,10 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
     if (tab === "overview") {
       return (
         <dl className="trajectory-overview">
-          <div><dt>{labels.type}</dt><dd>{kindLabel(selected, requestNumbers.get(selected.requestId ?? ""))}</dd></div>
+          <div><dt>{labels.type}</dt><dd>{kindLabel(selected, selected.requestNumber ?? requestNumbers.get(selected.requestId ?? ""))}</dd></div>
           {selected.turn !== null ? <div><dt>{labels.turn}</dt><dd>{selected.turn}</dd></div> : null}
           {selected.requestId !== undefined ? (
-            <div><dt>{labels.request}</dt><dd>{requestNumbers.get(selected.requestId) ?? "—"}</dd></div>
+            <div><dt>{labels.request}</dt><dd>{selected.requestNumber ?? requestNumbers.get(selected.requestId) ?? "—"}</dd></div>
           ) : null}
           {selected.messageCount !== undefined ? <div><dt>{labels.messages}</dt><dd>{selected.messageCount}</dd></div> : null}
           {selected.toolCount !== undefined ? <div><dt>{labels.tools}</dt><dd>{selected.toolCount}</dd></div> : null}
@@ -1221,6 +1228,9 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
                 }
                 const row = item.row!;
                 const sub = item.type === "sub-row";
+                const requestMap = sub ? item.requests : requestRows;
+                const requestNumber = sub ? item.requestNumber : requestNumbers.get(row.requestId ?? "");
+                const request = requestMap?.get(row.requestId ?? "");
                 return (
                   <div
                     className={sub ? "trajectory-row trajectory-sub-row" : "trajectory-row"}
@@ -1241,25 +1251,36 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
                     }}
                   >
                     <span className="trajectory-event">
-                      {!sub && row.requestStart === true ? (
-                        <button
-                          aria-label={TEXT.trajectoryView.requestAria(requestNumbers.get(row.requestId ?? "") ?? 0)}
-                          className="trajectory-request-dot"
-                          data-selected={selected?.key === `request:${row.requestId}` || undefined}
-                          key="request-dot"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            const request = requestRows.get(row.requestId ?? "");
-                            if (request !== undefined) setSelected(request);
-                          }}
-                          onKeyDown={(event) => event.stopPropagation()}
-                          title={TEXT.trajectoryView.requestAria(requestNumbers.get(row.requestId ?? "") ?? 0)}
-                          type="button"
-                        >
-                          <span className="trajectory-request-dot-label">
-                            {TEXT.trajectoryView.kind.request(requestNumbers.get(row.requestId ?? "") ?? 0)}
-                          </span>
-                        </button>
+                      {row.requestStart === true ? (
+                        <>
+                          <button
+                            aria-label={TEXT.trajectoryView.requestAria(requestNumber ?? 0)}
+                            className="trajectory-request-dot"
+                            data-selected={selected?.key === `request:${row.requestId}` || undefined}
+                            key="request-dot"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              if (request !== undefined) setSelected(request);
+                            }}
+                            onKeyDown={(event) => {
+                              // Enter and Space are the row's activation keys;
+                              // Escape must reach the window handler that closes
+                              // the inspector and returns to the conversation.
+                              if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+                            }}
+                            title={TEXT.trajectoryView.requestAria(requestNumber ?? 0)}
+                            type="button"
+                          >
+                            <span className="trajectory-request-dot-label">
+                              {TEXT.trajectoryView.kind.request(requestNumber ?? 0)}
+                            </span>
+                          </button>
+                          {row.kind !== "request" && request?.retry === true ? (
+                            <span className="trajectory-badge trajectory-badge-retry">
+                              {TEXT.trajectoryView.retryBadge}
+                            </span>
+                          ) : null}
+                        </>
                       ) : null}
                       <span className="trajectory-kind" data-kind={row.kind}>
                         {kindLabel(row, sub ? item.requestNumber : requestNumbers.get(row.requestId ?? ""))}
@@ -1310,7 +1331,7 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
           <aside className="trajectory-inspector" aria-label={TEXT.trajectoryView.inspector.raw} data-row-kind={selected.kind}>
             <header className="trajectory-inspector-head">
               <span className="trajectory-kind" data-kind={selected.kind}>
-                {kindLabel(selected, requestNumbers.get(selected.requestId ?? ""))}
+                {kindLabel(selected, selected.requestNumber ?? requestNumbers.get(selected.requestId ?? ""))}
               </span>
               <span className="trajectory-inspector-time">{clock(selected.time)}</span>
               <button className="trajectory-inspector-close" onClick={() => setSelected(undefined)} type="button" aria-label={TEXT.trajectoryView.inspector.close}>

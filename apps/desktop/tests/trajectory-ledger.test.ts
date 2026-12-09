@@ -129,7 +129,10 @@ describe("trajectory ledger", () => {
 
     const rows = ledger.turns[0]!.rows;
     assert.equal(ledger.requests.find((row) => row.requestId === "context:one")?.retry, true);
-    assert.equal(rows.some((row) => row.requestId === "context:one"), false, "a retry keeps no rows");
+    const boundary = rows.filter((row) => row.requestId === "context:one");
+    assert.equal(boundary.length, 1, "a retry keeps one boundary");
+    assert.equal(boundary[0]!.requestStart, true);
+    assert.equal(boundary[0]!.retry, true);
     assert.equal(rows.find((row) => row.kind === "user")?.text, "new");
   });
 

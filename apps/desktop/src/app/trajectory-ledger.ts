@@ -121,6 +121,8 @@ export interface LedgerRow {
   /** Index entry this row opens, when it has one. */
   entryId?: string;
   requestId?: string;
+  /** The request's 1-based number in this Agent's ledger. */
+  requestNumber?: number;
   /** Tool rows: the per-Agent run id the event carries. */
   runId?: string;
   /** Tool rows: the Session run id from the event's evidence. */
@@ -366,6 +368,10 @@ export function buildLedger(
         }
         const resultRow = entryRow(entry, turnOfEntry, requestId);
         resultRow.kind = "tool";
+        // The completion's own preview is its output; without a call row to
+        // carry the name, the second half would repeat the first.
+        resultRow.preview = entry.label;
+        resultRow.resultPreview = entry.resultPreview ?? entry.preview;
         resultRow.resultEntryId = entry.id;
         target.push(resultRow);
         continue;
@@ -451,6 +457,30 @@ export function buildLedger(
           });
         }
         pushEntries(value.entries.filter((entry) => entry.contextId === request.id), rows, turnOfRequest, request.id);
+      }
+      const numberOfRequest = requestNumber.get(request.id);
+      if (numberOfRequest !== undefined) {
+        for (let index = start; index < rows.length; index += 1) {
+          rows[index] = { ...rows[index]!, requestNumber: numberOfRequest };
+        }
+      }
+      // A retried request's superseded rows stay hidden, but the request still
+      // needs a boundary: the dot and its snapshot must remain reachable, and
+      // the retry must not disappear from the numbering.
+      if (rows.length === start && request.retry === true) {
+        rows.push({
+          key: `boundary:${request.id}`,
+          kind: "request",
+          text: "",
+          requestId: request.id,
+          ...(numberOfRequest === undefined ? {} : { requestNumber: numberOfRequest }),
+          turn: turnOfRequest,
+          time,
+          ...(request.messageCount === undefined ? {} : { messageCount: request.messageCount }),
+          ...(request.toolCount === undefined ? {} : { toolCount: request.toolCount }),
+          retry: true,
+          ...(request.first === true ? { first: true } : {}),
+        });
       }
       if (rows.length > start) rows[start] = { ...rows[start]!, requestStart: true };
     }
