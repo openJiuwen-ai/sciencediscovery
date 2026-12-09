@@ -140,6 +140,16 @@
 .research-export-progress { flex-wrap: wrap; }
 .research-export-progress .research-package-progress-list { flex-basis: 100%; min-width: 0; }
 .research-export-progress .research-package-progress-list li { overflow-wrap: anywhere; }
+/* The task's own byte count against the preview's estimate (#2174). */
+.research-export-summary { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; }
+.research-export-stage { color: var(--text-secondary); font-size: 11px; }
+.research-export-progress-track {
+  background: var(--border-soft, #e5e7eb); border-radius: 999px;
+  height: 4px; overflow: hidden; width: 100%;
+}
+.research-export-progress-fill { background: var(--primary); border-radius: inherit; height: 100%; transition: width .3s ease; }
+.research-package-saved-row.is-active { flex-wrap: wrap; }
+.research-package-saved-row.is-active .research-export-progress-track { flex: 1 1 100%; }
 
 /* A cancel the user asked for is not a failure: it says what happened without the
    danger colour (#1024). */

@@ -162,8 +162,8 @@ for (const locale of ["zh-CN", "en"]) {
     let fail = false;
     await page.route("**/research-package/**", async route => {
       const path = new URL(route.request().url()).pathname;
-      if (path.endsWith("/preview")) return route.fulfill({ json: { revision: "r", estimatedBytes: 2048, files: [], omissions: [] } });
-      await route.fulfill({ json: { id: "status-export", status: fail ? "failed" : "running", filename: "research.sdresearch", error: en ? "Export failed: storage unavailable (simulated failure)." : "导出失败：存储暂不可用（模拟失败）。" } });
+      if (path.endsWith("/preview")) return route.fulfill({ json: { revision: "r", estimatedBytes: 2048, downloadBytes: 1024, files: [], omissions: [] } });
+      await route.fulfill({ json: { id: "status-export", status: fail ? "failed" : "running", filename: "research.sdresearch", bytesWritten: fail ? undefined : 512, error: en ? "Export failed: storage unavailable (simulated failure)." : "导出失败：存储暂不可用（模拟失败）。" } });
     });
     const capture = async (name: string) => {
       const dir = process.env.REVIEW_SCREENSHOTS_DIR;
@@ -183,6 +183,10 @@ for (const locale of ["zh-CN", "en"]) {
       await page.getByRole("menuitem", { name: en ? "Export conversation" : "导出会话" }).click();
       await page.getByRole("button", { name: en ? "Start export" : "开始导出" }).click();
       await expect(page.locator(".research-export-progress")).toContainText(en ? "export in progress" : "个导出进行中");
+      // #2174: the server's byte count and the preview's estimate become a
+      // determinate fraction in the toast that outlives the dialog.
+      await expect(page.locator(".research-export-progress [role=progressbar]")).toHaveAttribute("aria-valuenow", "50");
+      await expect(page.locator(".research-export-progress")).toContainText(en ? "Packing…" : "正在打包…");
       await capture("11-export-preparing");
       fail = true;
       await expect(page.locator(".research-toast.is-error")).toContainText(en ? "Operation failed" : "操作失败");
