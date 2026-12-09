@@ -175,6 +175,21 @@ test("card model: ready offers 「重启并安装」", () => {
   assert.equal(en.actionLabel, "Restart and install");
 });
 
+test("card model: an install in progress is busy and says so in both languages", () => {
+  // F12: the button must not keep reading as an offer once the install has
+  // begun — that is what invites the second click the guard now ignores.
+  const zh = updateCardModel("ready", "0.4.1", 100, "zh-CN", true);
+  assert.equal(zh.visible, true);
+  assert.equal(zh.busy, true, "the button is inert while installing");
+  assert.equal(zh.actionLabel, "正在安装…");
+  assert.equal(zh.version, "0.4.1", "the version stays on the card");
+  const en = updateCardModel("ready", "0.4.1", 100, "en", true);
+  assert.equal(en.busy, true);
+  assert.equal(en.actionLabel, "Installing…");
+  // The flag only has meaning for a ready card; elsewhere it changes nothing.
+  assert.equal(updateCardModel("available", "0.4.1", null, "zh-CN", true).busy, false);
+});
+
 // --- setupAutoUpdate flow (fake updater, injected timers) ----------------------
 
 interface ScheduledFn { fn: () => void; delay: number }
@@ -489,6 +504,50 @@ test("flow (W41): clicking ready runs the drain gate, stops the stack, installs 
   assert.equal(h.updater.installs.length, 1);
   assert.equal(h.updater.installs[0].silent, false, "never a silent install");
   assert.equal(h.updater.installs[0].forceRunAfter, true);
+});
+
+test("flow (W41): a second click on a ready card never jumps ahead of the stop in flight", async () => {
+  // F12. The drain gate reads the stack facts at click time, and main.ts's
+  // stopStack clears the handle on entry — so once the stop begins, a later
+  // click reads "nothing running", passes the gate and starts a second stop,
+  // which finds nothing left to stop and resolves at once. That installs
+  // while the first stop is still tearing the backend down. The fake below
+  // mirrors main.ts exactly (handle cleared on entry, stop flag raised for
+  // the duration) and holds the stop open to keep that window open.
+  let stack: { stop: () => Promise<void> } | null = null;
+  let stopInFlight = false;
+  let finishStop: () => void = () => {};
+  const stopping = new Promise<void>(resolve => { finishStop = resolve; });
+  stack = { stop: () => stopping };
+  let stopCalls = 0;
+  const h = makeSetupHarness({
+    stackFacts: () => ({ hasHandle: stack !== null, stopInFlight }),
+    stopStack: async () => {
+      const s = stack;
+      if (!s) return; // the second call: nothing left to stop
+      stack = null;
+      stopInFlight = true;
+      try { stopCalls++; await s.stop(); } finally { stopInFlight = false; }
+    },
+  });
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  assert.equal(h.card.busy, false, "a ready card offers the install until it is clicked");
+  h.clickCard(); // gate blocks: the backend is running
+  assert.equal(h.drainBlockedMessages.length, 1);
+  h.clickDrainRetry(); // "stop and install": the stop starts and stays in flight
+  assert.equal(stopCalls, 1, "the stop starts with the retry click");
+  assert.equal(h.card.busy, true, "the card is busy from the moment the stop starts");
+  h.clickCard(); // reads "nothing running" now — must not start a second stop
+  h.clickCard();
+  await flush(2);
+  assert.equal(stopCalls, 1, "the backend is stopped once, not once per click");
+  assert.equal(h.updater.installs.length, 0, "nothing installs while the stop is in flight");
+  finishStop();
+  await flush(3);
+  assert.equal(h.updater.installs.length, 1, "the install happens once, after the stop resolves");
+  assert.equal(h.updater.installs[0].silent, false);
 });
 
 test("flow (W41): clicking the card while idle does nothing", () => {

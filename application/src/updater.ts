@@ -323,6 +323,10 @@ export function updateCardModel(
   version: string,
   progress: number | null,
   locale: "zh-CN" | "en",
+  /** F12: true once the install has begun — the backend is stopping and the
+   *  app is about to quit. The button goes inert and says so, because a
+   *  ready-looking button is what invites a second click. */
+  installing = false,
 ): UpdateCardModel {
   const zh = locale === "zh-CN";
   if (phase === "idle") {
@@ -358,9 +362,11 @@ export function updateCardModel(
     visible: true,
     title: zh ? "更新已下载，可以安装" : "Update downloaded",
     version,
-    actionLabel: zh ? "重启并安装" : "Restart and install",
+    actionLabel: installing
+      ? (zh ? "正在安装…" : "Installing…")
+      : (zh ? "重启并安装" : "Restart and install"),
     dismissLabel: zh ? "关闭" : "Close",
-    busy: false,
+    busy: installing,
     progress: null,
   };
 }
@@ -514,6 +520,13 @@ export function setupAutoUpdate(opts: SetupOptions): void {
   // F8: a downloaded update that the drain gate blocked stays pending —
   // "blocked" must mean "install after the backend stops", not "never".
   let pendingInstall = false;
+  /** True from the moment an install begins (the stop starts) until the app
+   *  quits. F12: the drain gate reads the stack facts at click time, and the
+   *  first stop clears the handle on entry, so a later click would find
+   *  "nothing running", pass the gate and start a SECOND stop — which finds
+   *  nothing left to stop and resolves at once, installing while the first
+   *  stop is still tearing the backend down. One install per session. */
+  let installing = false;
 
   // [W41] Card state. `phase` is the single source the renderer paints;
   // `offeredVersion` survives a dismiss so the next check can re-offer
@@ -527,7 +540,7 @@ export function setupAutoUpdate(opts: SetupOptions): void {
   const dismissedVersions = new Set<string>();
 
   const pushCard = (): void => {
-    opts.onCard(updateCardModel(phase, offeredVersion, downloadProgress, opts.locale()));
+    opts.onCard(updateCardModel(phase, offeredVersion, downloadProgress, opts.locale(), installing));
   };
 
   const setPhase = (next: UpdatePhase): void => {
@@ -546,6 +559,12 @@ export function setupAutoUpdate(opts: SetupOptions): void {
   };
 
   const stopStackThenInstall = (): void => {
+    if (installing) return;
+    installing = true;
+    // The card must say so the moment the stop starts, not when the app
+    // quits: stopping the backend takes seconds, and a button that still
+    // looks idle through them is what invites the second click.
+    pushCard();
     void opts.stopStack().then(() => {
       // Non-silent install: visible restart, per "never silent". The drain
       // gate already passed (or the user just chose to stop the backend);
