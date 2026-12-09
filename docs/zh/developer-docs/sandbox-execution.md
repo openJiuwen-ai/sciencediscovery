@@ -92,6 +92,12 @@ Docker 默认的 readonlyPaths / maskedPaths 会让内核拒绝在沙箱自己�
 
 旧同步端点在客户端断开时 abort。受管理 Shell Execution 不因客户端等待期限或断开而自动停止，取消须走 Execution 管理端点。
 
+macOS 的 Seatbelt 后端没有挂载这一步：它默认拒绝，只对系统目录放行读与执行。其 Shell 的 `PATH` 为
+`/usr/bin:/bin:/sbin`，由 `sandboxPathEntries`（`services/runner/src/executor.ts`）统一拼装。包含 `/sbin`
+是因为 macOS 把 `md5`、`ping`、`sysctl` 放在该目录，而配置本就允许执行该子树——漏掉它只会把一个能跑的
+二进制变成 `command not found`（#2072）。Linux 沙箱仍为 `/usr/bin:/bin`，因此依赖 `/sbin` 工具的命令
+在两者之间不可移植；需要在两边都能跑时，用 `cksum`、`shasum` 或 `python3 -c 'import hashlib …'`。
+
 ### 3.1 沙箱网络访问
 
 沙箱网络访问是系统设置里的策略，由 API 在创建 Permission Epoch 时快照进 epoch（`networkPolicy` + `networkAccess`，含内容派生的 `revision`），Runner 按该快照决定沙箱形态。它与「网络代理」设置无关：后者管的是 API / Gateway / MCP 自身的出站，不影响沙箱代码。

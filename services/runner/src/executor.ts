@@ -661,14 +661,29 @@ async function shellPythonDirectory(
 }
 
 /**
+ * The system entries every sandboxed `PATH` ends with, in resolution order.
+ *
+ * macOS keeps the BSD utilities — `md5`, `ping`, `sysctl` — in `/sbin`, and the
+ * Seatbelt profile already allows reading and executing that subtree
+ * (`seatbelt.ts`), so leaving it off `PATH` protected nothing: it turned a
+ * working binary into `command not found` (#2072). The Linux sandbox keeps the
+ * two-entry set, because `/sbin` there holds almost nothing the workspace needs
+ * and the documented contract stays as it was. The asymmetry is deliberate and
+ * asserted in `shell-python-path.test.ts`.
+ */
+export function sandboxPathEntries(sandbox: SandboxKind): readonly string[] {
+  return sandbox === "seatbelt" ? ["/usr/bin", "/bin", "/sbin"] : ["/usr/bin", "/bin"];
+}
+
+/**
  * The `PATH` a shell execution gets when no managed runtime owns the
  * interpreter. Exported because the failure it guards is not in
  * `shimFreePythonDirectory` but in the assembly: interpolating an absent
  * directory into a template literal produces the truthy string "undefined",
  * which `filter(Boolean)` then keeps as a relative entry ahead of `/usr/bin`.
  */
-export function shellPathEnv(directory: string | undefined): string {
-  return [directory, "/usr/bin", "/bin"]
+export function shellPathEnv(directory: string | undefined, sandbox: SandboxKind): string {
+  return [directory, ...sandboxPathEntries(sandbox)]
     .filter((entry): entry is string => Boolean(entry))
     .join(":");
 }
@@ -1641,8 +1656,10 @@ export async function executePython(
     hostRuntimeSupport,
     language,
     pathEnv: runtime
-      ? (sandbox === "seatbelt" ? `${resolve(runtime.prefixPath, "bin")}:/usr/bin:/bin` : "/opt/science-env/bin:/usr/bin")
-      : "/usr/bin:/bin",
+      ? (sandbox === "seatbelt"
+        ? [resolve(runtime.prefixPath, "bin"), ...sandboxPathEntries(sandbox)].join(":")
+        : "/opt/science-env/bin:/usr/bin")
+      : sandboxPathEntries(sandbox).join(":"),
     pythonPathEnv: localPythonPackages
       ? (sandbox === "seatbelt" ? localPythonPackages : LOCAL_PYTHON_PACKAGES_MOUNT)
       : undefined,
@@ -1816,14 +1833,16 @@ export async function executeShell(
     hostRuntimeSupport,
     language: "shell",
     pathEnv: runtime
-      ? `${sandbox === "seatbelt" ? resolve(runtime.prefixPath, "bin") : "/opt/science-env/bin"}:/usr/bin:/bin`
+      ? (sandbox === "seatbelt"
+        ? [resolve(runtime.prefixPath, "bin"), ...sandboxPathEntries(sandbox)].join(":")
+        : "/opt/science-env/bin:/usr/bin:/bin")
       // A managed environment owns the interpreter; without one the shell gets
       // the host's, and on macOS that must not be the Xcode shim (#1799). The
       // directory is only prepended when it holds a real binary, so a host
       // without Command Line Tools keeps the previous single-entry PATH.
       // Filter the value, not its string form: `${undefined}` is "undefined",
       // which is truthy and would survive the filter as a relative entry.
-      : shellPathEnv(shellPythonDirectoryPath),
+      : shellPathEnv(shellPythonDirectoryPath, sandbox),
     pythonPathEnv: !runtime && localPythonPackages
       ? (sandbox === "seatbelt" ? localPythonPackages : LOCAL_PYTHON_PACKAGES_MOUNT)
       : undefined,
