@@ -210,6 +210,18 @@ test("a follow-up posts to its own route and maps the plugin failures", async ()
   const base = { v: 1 as const, receipt: "FB-AAAA-2345", installId: "inst-1", body: "补充", clientTs: "2026-12-09T09:00:00Z" };
   assert.deepEqual(await submitFeedbackFollowUp(base, { fetchImpl: respond(404) }), { ok: false, failure: "not_found" });
   assert.deepEqual(await submitFeedbackFollowUp(base, { fetchImpl: respond(409) }), { ok: false, failure: "duplicate" });
+  const replay = await submitFeedbackFollowUp(base, {
+    fetchImpl: (async () => new Response(JSON.stringify({ error: "duplicate", commentId: "77", createdAt: "2026-12-09T10:00:00Z" }), { status: 409 })) as typeof fetch,
+  });
+  assert.deepEqual(replay, { ok: true, commentId: "77", createdAt: "2026-12-09T10:00:00Z", replayed: true });
+  const processing = await submitFeedbackFollowUp(base, {
+    fetchImpl: (async () => new Response(JSON.stringify({ error: "processing" }), { status: 503 })) as typeof fetch,
+  });
+  assert.deepEqual(processing, { ok: false, failure: "processing" });
+  const unverified = await submitFeedbackFollowUp(base, {
+    fetchImpl: (async () => new Response(JSON.stringify({ error: "delivery_unverified" }), { status: 503 })) as typeof fetch,
+  });
+  assert.deepEqual(unverified, { ok: false, failure: "unverified" });
   assert.deepEqual(await submitFeedbackFollowUp(base, { fetchImpl: respond(429) }), { ok: false, failure: "rate_limited" });
   assert.deepEqual(await submitFeedbackFollowUp(base, {
     fetchImpl: (async () => { throw new Error("offline"); }) as typeof fetch,

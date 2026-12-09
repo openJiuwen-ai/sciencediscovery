@@ -668,3 +668,98 @@ test("a failed follow-up comment is a 502 and leaves no dedupe record", async ()
   assert.equal(response.status, 502);
   assert.equal([...env.FEEDBACK_KV.store.keys()].some((key) => key.startsWith("followup:")), false);
 });
+
+test("a follow-up comment is redacted before it reaches the tracker", async () => {
+  const env = makeEnv();
+  await seedMapping(env);
+  const bodies: string[] = [];
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === "POST") bodies.push(JSON.parse(String(init.body)).body);
+    return new Response(JSON.stringify({ id: 77, created_at: "2026-12-09T10:00:00Z" }), { status: 201 });
+  }) as typeof fetch;
+  const response = await handleRequest(followUp({
+    v: 1,
+    receipt: "FB-AAAA-2345",
+    installId: "inst-1",
+    body: "日志：api_key=s3cr3t-value /home/alice/private/file.log",
+    clientTs: "2026-12-09T09:00:00Z",
+  }), env, { fetchImpl, now: () => NOW });
+  assert.equal(response.status, 201);
+  assert.equal(bodies.length, 1);
+  assert.ok(!bodies[0]!.includes("s3cr3t-value"));
+  assert.ok(!bodies[0]!.includes("/home/alice/"));
+});
+
+test("an ambiguous follow-up failure keeps the comment reserved and does not invite a duplicate", async () => {
+  const env = makeEnv();
+  await seedMapping(env);
+  let commentCalls = 0;
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      commentCalls += 1;
+      return new Response("boom", { status: 500 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  }) as typeof fetch;
+  const submission = {
+    v: 1 as const,
+    receipt: "FB-AAAA-2345",
+    installId: "inst-1",
+    body: "补充内容",
+    clientTs: "2026-12-09T09:00:00Z",
+  };
+  const first = await handleRequest(followUp(submission), env, { fetchImpl, now: () => NOW });
+  assert.equal(first.status, 502);
+  const retry = await handleRequest(followUp(submission), env, { fetchImpl, now: () => NOW });
+  assert.equal(retry.status, 503);
+  assert.deepEqual(await retry.json(), { error: "delivery_unverified", receipt: "FB-AAAA-2345" });
+  assert.equal(commentCalls, 1, "the retry must not append a second comment");
+});
+
+test("two concurrent identical follow-ups reserve once", async () => {
+  const env = makeEnv();
+  await seedMapping(env);
+  let commentCalls = 0;
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      commentCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return new Response(JSON.stringify({ id: 77, created_at: "2026-12-09T10:00:00Z" }), { status: 201 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  }) as typeof fetch;
+  const submission = {
+    v: 1 as const,
+    receipt: "FB-AAAA-2345",
+    installId: "inst-1",
+    body: "并发补充",
+    clientTs: "2026-12-09T09:00:00Z",
+  };
+  const responses = await Promise.all([
+    handleRequest(followUp(submission), env, { fetchImpl, now: () => NOW }),
+    handleRequest(followUp(submission), env, { fetchImpl, now: () => NOW }),
+  ]);
+  assert.deepEqual(responses.map((response) => response.status).sort(), [201, 503]);
+  assert.equal(commentCalls, 1);
+});
+
+test("a committed follow-up answers a retry with its comment id", async () => {
+  const env = makeEnv();
+  await seedMapping(env);
+  const { fetchImpl } = makeFollowUpFetch();
+  const submission = {
+    v: 1 as const,
+    receipt: "FB-AAAA-2345",
+    installId: "inst-1",
+    body: "一次补充",
+    clientTs: "2026-12-09T09:00:00Z",
+  };
+  const first = await handleRequest(followUp(submission), env, { fetchImpl, now: () => NOW });
+  assert.equal(first.status, 201);
+  const retry = await handleRequest(followUp(submission), env, { fetchImpl, now: () => NOW });
+  assert.equal(retry.status, 409);
+  const body = (await retry.json()) as { error: string; commentId: string; createdAt: string };
+  assert.equal(body.error, "duplicate");
+  assert.equal(body.commentId, "77");
+  assert.equal(body.createdAt, "2026-12-09T10:00:00Z");
+});

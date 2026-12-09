@@ -470,12 +470,14 @@ export type FeedbackFollowUpFailure =
   | "too_large"
   | "rate_limited"
   | "upstream"
+  | "processing"
+  | "unverified"
   | "network"
   | "timeout"
   | "http";
 
 export type SubmitFeedbackFollowUpResult =
-  | { ok: true; commentId: string; createdAt: string }
+  | { ok: true; commentId: string; createdAt: string; replayed?: boolean }
   | { ok: false; failure: FeedbackFollowUpFailure };
 
 /** Appends one comment to an existing report; it never creates a new issue or
@@ -517,10 +519,30 @@ export async function submitFeedbackFollowUp(
       }
       return { ok: false, failure: "http" };
     }
+    if (response.status === 409) {
+      // The comment already landed (a lost 201 or a retry): return the id so
+      // the UI can treat it as success instead of asking the user to resend.
+      let body: { commentId?: unknown; createdAt?: unknown } = {};
+      try { body = (await response.json()) as typeof body; } catch { body = {}; }
+      if (typeof body.commentId === "string" && body.commentId.length > 0) {
+        return {
+          ok: true,
+          commentId: body.commentId,
+          createdAt: typeof body.createdAt === "string" ? body.createdAt : new Date().toISOString(),
+          replayed: true,
+        };
+      }
+      return { ok: false, failure: "duplicate" };
+    }
     switch (response.status) {
       case 400: return { ok: false, failure: "invalid" };
       case 404: return { ok: false, failure: "not_found" };
-      case 409: return { ok: false, failure: "duplicate" };
+      case 503: {
+        let body: { error?: unknown } = {};
+        try { body = (await response.json()) as typeof body; } catch { body = {}; }
+        if (body.error === "processing") return { ok: false, failure: "processing" };
+        return { ok: false, failure: "unverified" };
+      }
       case 413: return { ok: false, failure: "too_large" };
       case 429: return { ok: false, failure: "rate_limited" };
       case 502: return { ok: false, failure: "upstream" };

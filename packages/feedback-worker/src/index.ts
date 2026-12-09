@@ -26,7 +26,7 @@ import {
   type FeedbackSubmission,
 } from "@sciencediscovery/operational-logging/feedback";
 import { createIssue, createIssueComment, deleteFeedbackImage, followUpCommentBody, getIssue, uploadFeedbackImage, GitHubIssueError } from "./github.js";
-import type { CoordinationNamespace, CoordinatedSubmission } from "./coordinator.js";
+import type { CoordinationNamespace, CoordinatedFollowUp, CoordinatedSubmission } from "./coordinator.js";
 export { FeedbackCoordinator } from "./coordinator.js";
 
 // ---------------------------------------------------------------------------
@@ -387,83 +387,28 @@ async function handleFollowUpRequest(
   const imageDigests: string[] = [];
   for (const image of submission.images ?? []) imageDigests.push(await sha256Hex(image.data));
   const dedupKey = `followup:${await sha256Hex(`${installId}\n${submission.receipt}\n${submission.body}\n${imageDigests.join(",")}`)}`;
-  if (await kv.get(dedupKey)) return json({ error: "duplicate" }, 409, corsOrigin);
-
-  const installCount = await increment(kv, `rl:followup:install:${dayKey(now())}:${installId}`, DAY_SECONDS);
-  if (installCount > config.followupInstallDailyLimit) return json({ error: "rate_limited" }, 429, corsOrigin);
+  const instant = now();
   const ip = clientIp(request);
-  if (ip) {
-    const ipCount = await increment(kv, `rl:followup:ip:${hourKey(now())}:${await sha256Hex(ip)}`, HOUR_SECONDS);
-    if (ipCount > config.followupIpHourlyLimit) return json({ error: "rate_limited" }, 429, corsOrigin);
-  }
-
-  const images = submission.images ?? [];
-  const urls: string[] = [];
-  const uploadedPaths: string[] = [];
-  let failed = 0;
-  const stamp = now().toISOString().replace(/[:.]/g, "-");
-  const pathPrefix = `${submission.receipt}/followup-${stamp}-${(await sha256Hex(installId)).slice(0, 8)}`;
-  for (let index = 0; index < images.length; index += 1) {
-    try {
-      const uploaded = await uploadFeedbackImage(fetchImpl, {
-        token: config.token,
-        owner: config.repoOwner,
-        repo: config.repoName,
-        receipt: submission.receipt,
-        pathPrefix,
-        index,
-        image: images[index]!,
-      });
-      urls.push(uploaded.url);
-      uploadedPaths.push(uploaded.path);
-    } catch (error) {
-      urls.push("");
-      failed += 1;
-      console.error(
-        `feedback: follow-up image ${index + 1} upload failed —`,
-        error instanceof Error ? error.message : String(error),
-      );
-    }
-  }
-
-  let commentId: string;
-  let createdAt: string;
+  const counters = [
+    { key: `rl:followup:install:${dayKey(instant)}:${installId}`, limit: config.followupInstallDailyLimit, expiresAt: instant.getTime() + DAY_SECONDS * 1000, kind: "rate" as const },
+    ...(ip ? [{ key: `rl:followup:ip:${hourKey(instant)}:${await sha256Hex(ip)}`, limit: config.followupIpHourlyLimit, expiresAt: instant.getTime() + HOUR_SECONDS * 1000, kind: "rate" as const }] : []),
+  ];
+  const coordinated: CoordinatedFollowUp = {
+    submission,
+    issueNumber: mapping.issueNumber,
+    dedupKey,
+    receipt: submission.receipt,
+    createdAt: instant.toISOString(),
+    counters: await Promise.all(counters.map(async (counter) => ({ ...counter, legacyCount: Number(await kv.get(counter.key) ?? "0") }))),
+  };
   try {
-    const comment = await createIssueComment(fetchImpl, {
-      token: config.token,
-      owner: config.repoOwner,
-      repo: config.repoName,
-      number: mapping.issueNumber,
-      body: followUpCommentBody(submission.receipt, submission, { urls, failed }),
-    });
-    commentId = comment.id;
-    createdAt = comment.createdAt;
-  } catch (error) {
-    console.error(
-      "feedback: follow-up comment create failed —",
-      error instanceof Error ? error.message : String(error),
-    );
-    const cleanup = await Promise.allSettled(
-      uploadedPaths.map((path) => deleteFeedbackImage(fetchImpl, {
-        token: config.token,
-        owner: config.repoOwner,
-        repo: config.repoName,
-        path,
-      })),
-    );
-    for (const result of cleanup) {
-      if (result.status === "rejected") {
-        console.error(
-          "feedback: orphaned follow-up screenshot cleanup failed —",
-          result.reason instanceof Error ? result.reason.message : String(result.reason),
-        );
-      }
-    }
-    return json({ error: "upstream_failed" }, 502, corsOrigin);
+    const namespace = env.FEEDBACK_COORDINATOR!;
+    const id = namespace.idFromName(`${config.repoOwner.toLowerCase()}/${config.repoName.toLowerCase()}`);
+    const result = await namespace.get(id).fetch("https://feedback-coordinator/follow-up", { method: "POST", body: JSON.stringify(coordinated) });
+    return json(await result.json(), result.status, corsOrigin, result.status === 503 ? { "Retry-After": "5" } : {});
+  } catch {
+    return json({ error: "unavailable" }, 503, corsOrigin);
   }
-
-  await kv.put(dedupKey, "1", { expirationTtl: config.dedupTtlSeconds });
-  return json({ receipt: submission.receipt, commentId, createdAt }, 201, corsOrigin);
 }
 
 export async function handleRequest(request: Request, env: WorkerEnv, deps: FeedbackDeps = {}): Promise<Response> {
@@ -602,6 +547,89 @@ export async function handleRequest(request: Request, env: WorkerEnv, deps: Feed
 }
 
 export interface DeliveryResult { status: number; body: Record<string, unknown>; definitiveFailure?: boolean }
+
+export interface FollowUpDeliveryResult extends DeliveryResult {
+  commentId?: string;
+  commentCreatedAt?: string;
+}
+
+/** Uploads the follow-up screenshots and appends the comment. Reservation and
+ *  dedupe live in FeedbackCoordinator, exactly like the report path. */
+export async function deliverFollowUp(
+  submission: FeedbackFollowUpSubmission,
+  issueNumber: number,
+  config: WorkerConfig,
+  createdAt: string,
+  fetchImpl: typeof fetch,
+): Promise<FollowUpDeliveryResult> {
+  const installId = submission.installId;
+  const images = submission.images ?? [];
+  const urls: string[] = [];
+  const uploadedPaths: string[] = [];
+  let failed = 0;
+  const stamp = createdAt.replace(/[:.]/g, "-");
+  const pathPrefix = `${submission.receipt}/followup-${stamp}-${(await sha256Hex(installId)).slice(0, 8)}`;
+  for (let index = 0; index < images.length; index += 1) {
+    try {
+      const uploaded = await uploadFeedbackImage(fetchImpl, {
+        token: config.token,
+        owner: config.repoOwner,
+        repo: config.repoName,
+        receipt: submission.receipt,
+        pathPrefix,
+        index,
+        image: images[index]!,
+      });
+      urls.push(uploaded.url);
+      uploadedPaths.push(uploaded.path);
+    } catch (error) {
+      urls.push("");
+      failed += 1;
+      console.error(
+        `feedback: follow-up image ${index + 1} upload failed —`,
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  }
+
+  try {
+    const comment = await createIssueComment(fetchImpl, {
+      token: config.token,
+      owner: config.repoOwner,
+      repo: config.repoName,
+      number: issueNumber,
+      body: followUpCommentBody(submission.receipt, submission, { urls, failed }),
+    });
+    return {
+      status: 201,
+      body: { receipt: submission.receipt, commentId: comment.id, createdAt: comment.createdAt },
+      commentId: comment.id,
+      commentCreatedAt: comment.createdAt,
+    };
+  } catch (error) {
+    console.error(
+      "feedback: follow-up comment create failed —",
+      error instanceof Error ? error.message : String(error),
+    );
+    const definitiveFailure = error instanceof GitHubIssueError && error.status >= 400 && error.status < 500 && error.status !== 408;
+    const cleanup = await Promise.allSettled((definitiveFailure ? uploadedPaths : []).map((path) =>
+      deleteFeedbackImage(fetchImpl, {
+        token: config.token,
+        owner: config.repoOwner,
+        repo: config.repoName,
+        path,
+      })));
+    for (const result of cleanup) {
+      if (result.status === "rejected") {
+        console.error(
+          "feedback: orphaned follow-up screenshot cleanup failed —",
+          result.reason instanceof Error ? result.reason.message : String(result.reason),
+        );
+      }
+    }
+    return { status: 502, body: { error: "upstream_failed" }, definitiveFailure };
+  }
+}
 export async function deliverFeedback(submission: FeedbackSubmission, config: WorkerConfig, receipt: string,
   createdAt: string, fetchImpl: typeof fetch, kv: KVNamespaceLike): Promise<DeliveryResult> {
   const installId = (submission.meta?.installId ?? "").slice(0, 64);

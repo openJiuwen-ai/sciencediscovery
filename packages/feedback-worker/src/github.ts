@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import type { FeedbackFollowUpSubmission, FeedbackImage, FeedbackSubmission } from "@sciencediscovery/operational-logging/feedback";
-import { FEEDBACK_FOLLOW_UP_MARKER, sanitizeFeedbackImageName } from "@sciencediscovery/operational-logging/feedback";
+import { FEEDBACK_FOLLOW_UP_MARKER, redactFeedbackText, sanitizeFeedbackImageName } from "@sciencediscovery/operational-logging/feedback";
 
 /** URLs for the screenshots that made it into the repository, index-aligned
  *  with `submission.images` (an empty string marks a failed upload), plus the
@@ -90,7 +90,7 @@ export async function getIssue(
 }
 
 export class GitHubIssueError extends Error {
-  constructor(readonly status: number) { super(`GitHub issue create failed: ${status}`); }
+  constructor(readonly status: number, message = `GitHub issue create failed: ${status}`) { super(message); }
 }
 
 const GITHUB_API = "https://api.github.com";
@@ -283,7 +283,7 @@ export async function createIssueComment(
     headers: githubHeaders(request.token),
     body: JSON.stringify({ body: request.body }),
   });
-  if (!response.ok) throw new Error(`GitHub issue comment create failed: ${response.status}`);
+  if (!response.ok) throw new GitHubIssueError(response.status, `GitHub issue comment create failed: ${response.status}`);
   const data = (await response.json()) as { id?: number | string; created_at?: string };
   return {
     id: String(data.id ?? ""),
@@ -314,7 +314,7 @@ export function followUpCommentBody(
     "",
     "### 用户补充信息",
     "",
-    submission.body,
+    redactFeedbackText(submission.body),
     "",
     ...(images.length > 0 ? ["### 截图", "", ...imageFailureNote, ...images, ""] : []),
     "| 项 | 值 |",
