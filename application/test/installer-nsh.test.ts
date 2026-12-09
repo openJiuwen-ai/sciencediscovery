@@ -370,6 +370,7 @@ test("W30 warm-up supports services-only payloads and never judges the exit code
   const body = m![1];
   const codeOnly = body.split("\n").filter(l => !l.trim().startsWith(";")).join("\n");
   assert.match(codeOnly, /\$\{If\} \$\{FileExists\} "[^"\n]+sd-services\.exe"\s+\$\{GetTime\}/);
+  assert.match(codeOnly, /SetOutPath "\$INSTDIR\\resources\\backend"\s+nsExec::ExecToLog [^\n]+sd-services\.exe[^\n]+\s+Pop \$R0\s+SetOutPath "\$INSTDIR"/);
   assert.match(codeOnly, /\$\{If\} \$\{FileExists\} "[^"\n]+sd-jw\.exe"[\s\S]*?warmup sd-jw:[\s\S]*?\$\{EndIf\}/);
   assert.doesNotMatch(codeOnly, /\$\{AndIf\} \$\{FileExists\} "[^"\n]+sd-jw\.exe"/);
   // Usage probes legitimately exit 2; AV blocks/quarantines exit their own

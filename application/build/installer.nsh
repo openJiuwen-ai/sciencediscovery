@@ -628,8 +628,11 @@ FunctionEnd
     ; Pop block itself, mis-read as "zero-babysit proof" at first).
       ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
       FileWrite $9 "[$3-$2-$1 $5:$6:$7] warmup sd-services: bg-start$\r$\n"
+      ; Gateway imports resolve config/external-urls.json from the backend root.
+      SetOutPath "$INSTDIR\resources\backend"
       nsExec::ExecToLog 'cmd /c start /b "" cmd /c ""$INSTDIR\resources\envs-template\frozen\sd-services\sd-services\sd-services.exe" < nul > nul 2>&1"'
       Pop $R0
+      SetOutPath "$INSTDIR"
       ; --- probe 2: only the JiuwenSwarm installer ships sd-jw.exe ---
       ${If} ${FileExists} "$INSTDIR\resources\backend\jw\frozen\sd-jw\sd-jw\sd-jw.exe"
         ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
