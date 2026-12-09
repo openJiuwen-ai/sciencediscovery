@@ -109,8 +109,8 @@ export function issueLabels(submission: FeedbackSubmission): string[] {
 }
 
 function field(value: string | undefined, fallback = "-"): string {
-  const trimmed = value?.trim();
-  return trimmed ? stripFeedbackMarkers(trimmed) : fallback;
+  const cleaned = stripFeedbackMarkers(value?.trim() ?? "").replace(/\s+/g, " ").trim();
+  return cleaned ? cleaned : fallback;
 }
 
 function imageExtension(mime: FeedbackImage["mime"]): string {
