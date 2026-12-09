@@ -24,6 +24,15 @@ import { collapseHint } from "./collapse-hint.js";
 import { ToolIoBlock } from "./ToolIoBlock.js";
 
 function statusLabel(trace: ToolTrace): string {
+  const query = typeof trace.args?.query === "string" ? trace.args.query.trim() : "";
+  const path = typeof trace.args?.path === "string" ? trace.args.path.trim() : "";
+  const name = trace.name.toLowerCase();
+  const action = name === "web_search"
+    ? TEXT.conversation.searchAction(query)
+    : name === "list_files"
+      ? TEXT.conversation.listFilesAction(path)
+      : undefined;
+  if (action !== undefined) return trace.status === "failed" ? TEXT.conversation.toolFailed(action) : action;
   if (trace.status === "running") return trace.name;
   return trace.status === "failed" ? TEXT.conversation.toolFailed(trace.name) : TEXT.conversation.toolCompleted(trace.name);
 }
@@ -132,7 +141,7 @@ export function ToolCard({
     >
       <summary>
         <span className="collapse-icon">{trace.status === "running" ? "◇" : trace.status === "failed" ? "!" : "✓"}</span>
-        <span className="collapse-title">{statusLabel(trace)}</span>
+        <span aria-label={`${statusLabel(trace)} (${trace.name})`} className="collapse-title" title={trace.name}>{statusLabel(trace)}</span>
         <span className="collapse-meta" {...collapseHint()}>{TEXT.conversation.toolCall}</span>
         {authorized ? <span className="tool-authorized">{TEXT.conversation.authorized}</span> : null}
         <span aria-hidden="true" className="collapse-chev">›</span>

@@ -997,6 +997,8 @@ export const ZH = {
     toolOutput: "输出",
     toolError: "错误",
     openInPanel: "在右侧打开",
+    searchAction: (query: string) => query ? `搜索网页：${query}` : "搜索网页",
+    listFilesAction: (path: string) => path && path !== "." ? `列出文件：${path}` : "列出工作区文件",
     toolCompleted: (name: string) => `已调用 ${name}`,
     toolFailed: (name: string) => `调用失败：${name}`,
     inputTruncated: "输入已被保留策略截断。",
