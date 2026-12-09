@@ -278,6 +278,8 @@ test("the payload builder sanitizes image names and keeps the Base64 data verbat
 test("a status response is accepted only with a valid receipt, state and timestamp", () => {
   const valid = { receipt: "FB-AAAA-2345", status: "in-progress", result: "正在处理", updatedAt: "2026-11-03T10:00:00Z" };
   assert.deepEqual(parseFeedbackStatus(valid), valid);
+  assert.deepEqual(parseFeedbackStatus({ ...valid, notes: [] }), { ...valid, notes: [] });
+  assert.deepEqual(parseFeedbackStatus({ ...valid, notesTruncated: true }), { ...valid, notesTruncated: true });
   assert.equal(parseFeedbackStatus({ ...valid, receipt: "FB-1234-5678" }), undefined);
   assert.equal(parseFeedbackStatus({ ...valid, status: "done" }), undefined);
   assert.equal(parseFeedbackStatus({ ...valid, updatedAt: "" }), undefined);
@@ -310,6 +312,8 @@ test("a status response carries marked notes and the public main link only in th
     issueUrl: "https://github.com/openJiuwen-ai/sciencediscovery/issues/123",
   };
   assert.deepEqual(parseFeedbackStatus(valid), valid);
+  assert.deepEqual(parseFeedbackStatus({ ...valid, notes: [] }), { ...valid, notes: [] });
+  assert.deepEqual(parseFeedbackStatus({ ...valid, notesTruncated: true }), { ...valid, notesTruncated: true });
   assert.equal(parseFeedbackStatus({ ...valid, issueUrl: "https://example.com/issues/1" }), undefined);
   assert.equal(parseFeedbackStatus({ ...valid, notes: [{ id: "", body: "x", createdAt: valid.updatedAt }] }), undefined);
   assert.equal(parseFeedbackStatus({

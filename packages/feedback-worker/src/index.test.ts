@@ -516,6 +516,7 @@ test("the status route maps labels to a status and extracts only the public resu
     receipt: "FB-AAAA-2345",
     status: "resolved",
     result: "已经在最新版本修复，请更新后重试。",
+    notes: [],
     updatedAt: "2026-11-03T10:00:00Z",
   });
   const serialized = JSON.stringify(data);
@@ -864,7 +865,7 @@ test("status returns only marker-bearing notes from trusted authors and the publ
   });
   const afterRetraction = await handleRequest(statusRequest(), env, { fetchImpl, now: () => NOW });
   const retracted = (await afterRetraction.json()) as { notes?: unknown };
-  assert.equal(retracted.notes, undefined);
+  assert.deepEqual(retracted.notes, []);
 });
 
 test("the status response rejects a private or malformed main link and a comment failure does not hide the status", async () => {
