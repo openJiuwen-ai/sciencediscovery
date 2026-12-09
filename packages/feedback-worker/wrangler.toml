@@ -32,3 +32,11 @@ enabled = true
 [[kv_namespaces]]
 binding = "FEEDBACK_KV"
 id = "47aee115f6dc4b628e0a85ef13c4bc95"
+
+[[durable_objects.bindings]]
+name = "FEEDBACK_COORDINATOR"
+class_name = "FeedbackCoordinator"
+
+[[migrations]]
+tag = "feedback-coordinator-v1"
+new_sqlite_classes = ["FeedbackCoordinator"]
