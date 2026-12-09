@@ -13,7 +13,11 @@ const IMAGE_TYPES: Record<string, string> = {
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MARKER = /\[\[sd-vision-image:([0-9a-f-]{36})\]\]/g;
 
-const registered = new Map<string, { path: string; mime: string }>();
+type VisionEntry =
+  | { kind: "path"; path: string; mime: string }
+  | { kind: "bytes"; bytes: Buffer; mime: string };
+
+const registered = new Map<string, VisionEntry>();
 
 export function imageMediaTypeForPath(path: string): string | undefined {
   return IMAGE_TYPES[extname(path).toLowerCase()];
@@ -28,6 +32,12 @@ function sniff(bytes: Buffer): string | undefined {
   return undefined;
 }
 
+function store(entry: VisionEntry): string {
+  const token = randomUUID();
+  registered.set(token, entry);
+  return `[[sd-vision-image:${token}]]`;
+}
+
 export async function registerVisionImage(path: string): Promise<string | undefined> {
   const declared = imageMediaTypeForPath(path);
   if (!declared) return undefined;
@@ -36,14 +46,24 @@ export async function registerVisionImage(path: string): Promise<string | undefi
   const bytes = await readFile(path);
   const mime = sniff(bytes);
   if (!mime || mime !== declared) return undefined;
-  const token = randomUUID();
-  registered.set(token, { path, mime });
-  return `[[sd-vision-image:${token}]]`;
+  return store({ kind: "path", path, mime });
+}
+
+/** Register in-memory image bytes (for example a Hyperbot PDF page preview). */
+export function registerVisionImageBytes(bytes: Buffer, mime = "image/jpeg"): string | undefined {
+  if (!bytes.length || bytes.length > MAX_IMAGE_BYTES) return undefined;
+  const sniffed = sniff(bytes);
+  if (!sniffed || sniffed !== mime) return undefined;
+  return store({ kind: "bytes", bytes: Buffer.from(bytes), mime });
 }
 
 export async function visionImageDataUrl(token: string): Promise<string | undefined> {
   const entry = registered.get(token);
   if (!entry) return undefined;
+  if (entry.kind === "bytes") {
+    if (sniff(entry.bytes) !== entry.mime) return undefined;
+    return `data:${entry.mime};base64,${entry.bytes.toString("base64")}`;
+  }
   const info = await stat(entry.path).catch(() => undefined);
   if (!info?.isFile() || info.size > MAX_IMAGE_BYTES) return undefined;
   const bytes = await readFile(entry.path);

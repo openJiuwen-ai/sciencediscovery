@@ -32,7 +32,7 @@ import {
 } from "@sciencediscovery/schema";
 import { detectBinaryFile, guessMediaType, readTextFilePage } from "./file-page.js";
 import { documentKind, extractDocumentText } from "./document-text.js";
-import { imageMediaTypeForPath, registerVisionImage } from "./vision-image.js";
+import { imageMediaTypeForPath, registerVisionImage, registerVisionImageBytes } from "./vision-image.js";
 import type {
   ArtifactDownloadResult,
   ArtifactReadResult,
@@ -1035,7 +1035,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
   };
 
   const readWorkspaceFile: AgentTool<typeof readFileParameters> = {
-    description: "Read a page of a text file from the current workspace. Reads start at the first line and return at most 2000 lines or 40 KB; pass offset (1-based line) and limit to page through a larger file. PDF and Office documents (DOCX, XLSX, PPTX) are extracted as text with Hyperbot's attachment reader and returned in this result. PNG, JPEG, GIF, and WebP images are attached to the next model request so a vision model can inspect them. Other binary files are not read as text: the result reports the media type and size.",
+    description: "Read a page of a text file from the current workspace. Reads start at the first line and return at most 2000 lines or 40 KB; pass offset (1-based line) and limit to page through a larger file. PDF and Office documents (DOCX, XLSX, PPTX) are read with Hyperbot's native attachment reader (the same parser as Hyperbot read_artifact) and returned as extracted text; a PDF may also attach its first-page preview for vision. PNG, JPEG, GIF, and WebP images are attached to the next model request so a vision model can inspect them. Other binary files are not read as text: the result reports the media type and size.",
     execute: async (_toolCallId, params, signal) => {
       const requested = normalizeMountedReadPath(params.path);
       const roots = requested.root === "parent"
@@ -1073,8 +1073,22 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       if (documentKind(path)) {
         const extracted = await extractDocumentText(path, signal);
         if (extracted !== undefined) {
-          const text = extracted.trim() || "No readable text was extracted.";
-          return { bounded: true, content: [{ type: "text", text }], details: { path: requested.path, extracted: true, mediaType: guessMediaType(requested.path), size: metadata.size } };
+          const body = extracted.text.trim() || "No readable text was extracted.";
+          const previewMarker = extracted.preview ? registerVisionImageBytes(extracted.preview) : undefined;
+          const text = previewMarker
+            ? `${body}\n\nThe first PDF page is attached to the next model request for visual inspection.\n${previewMarker}`
+            : body;
+          return {
+            bounded: true,
+            content: [{ type: "text", text }],
+            details: {
+              path: requested.path,
+              extracted: true,
+              mediaType: guessMediaType(requested.path),
+              size: metadata.size,
+              ...(previewMarker ? { preview: true } : {}),
+            },
+          };
         }
       }
       if (await detectBinaryFile(path)) {

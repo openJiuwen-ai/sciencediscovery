@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 
 export * from "./artifact-read.js";
+export * from "./document-text.js";
 export * from "./environment-tool-names.js";
 export * from "./file-page.js";
 export * from "./prompt.js";
