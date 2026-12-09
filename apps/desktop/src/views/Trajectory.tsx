@@ -636,6 +636,8 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
     if (fresh === undefined) return;
     const changed = fresh.endTime !== current.endTime || fresh.status !== current.status
       || fresh.time !== current.time || fresh.preview !== current.preview || fresh.text !== current.text
+      || fresh.toolCalls !== current.toolCalls
+      || fresh.messageCount !== current.messageCount || fresh.toolCount !== current.toolCount
       || JSON.stringify(fresh.usage) !== JSON.stringify(current.usage);
     if (changed) { selectedRef.current = fresh; setSelected(fresh); }
     if (fresh.entryId === undefined || (!changed && fresh.endTime !== undefined)) return;
