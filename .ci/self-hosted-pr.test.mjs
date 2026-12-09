@@ -10,7 +10,6 @@ import { createPlan } from '../test/support/tagged/plan.mjs';
 import { SELF_HOSTED_MOCKED_SHARDS, buildMockedMatrix } from './mocked-matrix.mjs';
 import {
   SELF_HOSTED_LIGHT_RUNNER,
-  SELF_HOSTED_PR_RUNNER,
   SELF_HOSTED_RUNNER,
   pullRequestTrust,
   route,
@@ -94,14 +93,14 @@ test('routingOptions reads the CI_SELF_HOSTED_PR toggle and GITHUB_ACTOR', () =>
   assert.equal(routingOptions({ CI_SELF_HOSTED_MERGE_QUEUE: 'true' }, {}).selfHostedMergeQueue, true);
 });
 
-test('a trusted pull request uses the PR pool for every Linux pool when CI_SELF_HOSTED_PR is on', () => {
+test('a trusted pull request uses the self-hosted pool for every Linux pool when CI_SELF_HOSTED_PR is on', () => {
   const policy = policyFor('pull_request');
   assert.equal(policy.profile, 'pr');
   assert.equal(policy.self_hosted_pr, true);
   assert.equal(policy.self_hosted, true);
   assert.equal(policy.self_hosted_merge_queue, false);
   for (const key of ['ut_runner', 'light_runner', 'build_runner']) {
-    assert.deepEqual(JSON.parse(policy[key]), [...SELF_HOSTED_PR_RUNNER], key);
+    assert.deepEqual(JSON.parse(policy[key]), [...SELF_HOSTED_RUNNER], key);
   }
 
   // Flag off, or an untrusted pull request: everything stays GitHub-hosted.
@@ -136,13 +135,6 @@ test('the PR toggle never routes other events, and the merge queue keeps its own
   assert.deepEqual(JSON.parse(queue.ut_runner), [...SELF_HOSTED_RUNNER]);
   assert.deepEqual(JSON.parse(queue.light_runner), [...SELF_HOSTED_LIGHT_RUNNER]);
   assert.equal(JSON.parse(queue.build_runner), 'ubuntu-latest');
-  // The PR pool shares no pool label with either merge-queue pool, so a PR
-  // runner can never pick up a merge-queue job or the other way round.
-  const poolLabel = runner => runner.filter(label => !['self-hosted', 'Linux', 'X64'].includes(label));
-  assert.deepEqual(poolLabel([...SELF_HOSTED_PR_RUNNER]), ['sciencediscovery-pr']);
-  for (const other of [SELF_HOSTED_RUNNER, SELF_HOSTED_LIGHT_RUNNER]) {
-    assert.ok(!poolLabel([...other]).includes('sciencediscovery-pr'));
-  }
 });
 
 test('mocked E2E shards of a trusted pull request run on the PR pool', () => {
@@ -163,7 +155,7 @@ test('mocked E2E shards of a trusted pull request run on the PR pool', () => {
   assert.ok(pr.include.length > 0);
   for (const entry of pr.include) {
     assert.ok(SELF_HOSTED_MOCKED_SHARDS.has(entry.shard), entry.shard);
-    assert.deepEqual(entry.runner, [...SELF_HOSTED_PR_RUNNER], entry.shard);
+    assert.deepEqual(entry.runner, [...SELF_HOSTED_RUNNER], entry.shard);
     assert.equal(entry.self_hosted, true, entry.shard);
   }
   for (const entry of buildMockedMatrix(plan, {}).include) {
@@ -179,7 +171,7 @@ test('mocked E2E shards of a trusted pull request run on the PR pool', () => {
 test('ci.yml routes trusted PR jobs to the PR pool and keeps the routing decision GitHub-hosted', () => {
   const trusted = policyFor('pull_request');
   const untrusted = policyFor('pull_request', { trusted: false });
-  const pool = [...SELF_HOSTED_PR_RUNNER];
+  const pool = [...SELF_HOSTED_RUNNER];
 
   // The policy job decides; for a pull request it never runs on a self-hosted runner.
   const policyRuns = runsOf(ci.policy);
@@ -219,7 +211,7 @@ test('the aarch64 binary, Docker and desktop installers never leave GitHub-hoste
   }
   assert.deepEqual(
     evaluate(runs, { policy: policyFor('pull_request'), matrix: { arch: 'x86_64', runner: 'ubuntu-latest' } }),
-    [...SELF_HOSTED_PR_RUNNER],
+    [...SELF_HOSTED_RUNNER],
   );
   assert.equal(
     evaluate(runs, { policy: policyFor('pull_request', { trusted: false }), matrix: { arch: 'x86_64', runner: 'ubuntu-latest' } }),

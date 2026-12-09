@@ -34,11 +34,6 @@ const testJobs = ['ut', 'st', 'e2e-plan', 'e2e', 'desktop-mocked', 'real-merge',
 const distributionJobs = ['binary', 'docker', 'windows-desktop', 'macos-desktop'];
 export const SELF_HOSTED_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery']);
 export const SELF_HOSTED_LIGHT_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery-light']);
-// Trusted pull requests get a pool of their own. It must live on a different
-// machine from both merge-queue pools: PR code is unreviewed when it runs, and
-// the merge-queue runners keep workspaces and caches that credentialed jobs
-// read later.
-export const SELF_HOSTED_PR_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery-pr']);
 export const TRUSTED_PR_ASSOCIATIONS = Object.freeze(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
 /**
@@ -82,17 +77,16 @@ export function route(
   // Self-hosted Docker runners are strictly limited to trusted merge_group runs
   // when explicitly opted in via the CI_SELF_HOSTED_MERGE_QUEUE repo variable.
   const self_hosted_merge_queue = event === 'merge_group' && selfHostedMergeQueue === true;
-  // Trusted pull requests use their own pool when CI_SELF_HOSTED_PR opts in;
-  // see pullRequestTrust for what makes a pull request trusted.
+  // Trusted pull requests use the existing self-hosted pool when
+  // CI_SELF_HOSTED_PR opts in; see pullRequestTrust for what makes a PR trusted.
   const self_hosted_pr = event === 'pull_request' && selfHostedPr === true && trustedPr === true;
   const self_hosted = self_hosted_merge_queue || self_hosted_pr;
-  const pool = mergeQueueRunner => JSON.stringify(
-    self_hosted_merge_queue ? mergeQueueRunner : self_hosted_pr ? SELF_HOSTED_PR_RUNNER : 'ubuntu-latest');
-  const ut_runner = pool(SELF_HOSTED_RUNNER);
-  const light_runner = pool(SELF_HOSTED_LIGHT_RUNNER);
+  const ut_runner = JSON.stringify(self_hosted ? SELF_HOSTED_RUNNER : 'ubuntu-latest');
+  const light_runner = JSON.stringify(
+    self_hosted_merge_queue ? SELF_HOSTED_LIGHT_RUNNER : self_hosted_pr ? SELF_HOSTED_RUNNER : 'ubuntu-latest');
   // Linux x86_64 build jobs only. The merge queue builds no distribution, and
   // the aarch64 binary always stays on GitHub's ubuntu-24.04-arm runner.
-  const build_runner = JSON.stringify(self_hosted_pr ? SELF_HOSTED_PR_RUNNER : 'ubuntu-latest');
+  const build_runner = JSON.stringify(self_hosted_pr ? SELF_HOSTED_RUNNER : 'ubuntu-latest');
   const packaging = profile === 'package';
   const selected = packaging ? packageJobs.get(packagePlatform) : [];
   if (!selected) throw new Error(`Unknown package platform: ${packagePlatform}`);

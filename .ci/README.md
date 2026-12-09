@@ -423,11 +423,11 @@ to `ubuntu-latest`, while jobs already queued waiting for
 outage, clear `CI_SELF_HOSTED_MERGE_QUEUE` first, then cancel and re-run the
 affected `merge_group` runs (or re-enqueue any PR ejected by the merge queue).
 
-#### Self-hosted pool for trusted pull requests
+#### Self-hosted routing for trusted pull requests
 
 An optional repository variable `CI_SELF_HOSTED_PR` (default unset / off)
-routes the PR gate of a **trusted** pull request to a separate self-hosted pool
-labelled `[self-hosted, Linux, X64, sciencediscovery-pr]`. The `policy` job,
+routes the PR gate of a **trusted** pull request to the existing self-hosted
+pool labelled `[self-hosted, Linux, X64, sciencediscovery]`. The `policy` job,
 which stays GitHub-hosted for every pull request, decides from the event
 (`pullRequestTrust` in `tier-policy.mjs`). A pull request is trusted only when
 all three hold:
@@ -448,27 +448,15 @@ simply stays hosted.
 
 For a trusted pull request, `l1`, `e2e-plan`, `coverage`, `merge-gate`, `UT`,
 `ST`, `Desktop UI-ST and mocked E2E`, the selected mocked E2E shards and the
-`Binary release (x86_64)` build use the PR pool, with the same local-cache and
-no-sudo adaptations as the merge-queue pools. Three jobs always stay
-GitHub-hosted: `Binary release (aarch64)` (needs a native ARM runner),
-`Docker image` (would need the Docker socket, which is root on the host) and,
-outside the PR profile, the Windows and macOS installers.
+`Binary release (x86_64)` build use `[self-hosted, Linux, X64, sciencediscovery]`,
+with the same local-cache and no-sudo adaptations as the merge-queue pool (the
+container image for `sciencediscovery` must have `zstd` pre-installed or allow
+`sudo apt-get install zstd` for `Binary release (x86_64)`). Three jobs always
+stay GitHub-hosted: `Binary release (aarch64)` (needs a native ARM runner),
+`Docker image` (needs the Docker daemon) and, outside the PR profile, the
+Windows and macOS installers.
 
-Deployment rules for the PR pool:
-
-- Put it on a **different machine** from the merge-queue pools. PR code is
-  unreviewed when it runs; the merge-queue runners keep workspaces and a shared
-  `/ci-cache` that credentialed jobs read later.
-- Register the PR runners with `--labels sciencediscovery-pr` only, never
-  `sciencediscovery` or `sciencediscovery-light`, and preferably with
-  `--ephemeral` in a fresh container per job.
-- Give the machine no credentials and its own `/ci-cache`. A poisoned PR cache
-  can only affect other PR runs; the merge queue re-verifies every candidate on
-  its own pool.
-- Register enough runners for the PR gate's concurrency (up to five mocked
-  shards plus UT, ST, Desktop, the x86_64 binary and the light jobs); jobs queue
-  when every PR runner is busy.
-- `runs-on` has no fallback. If the PR pool goes offline, clear
+- If the self-hosted pool goes offline or becomes saturated, clear
   `CI_SELF_HOSTED_PR`, then re-run the affected pull request runs.
 
 ### Isolated JiuwenSwarm state
