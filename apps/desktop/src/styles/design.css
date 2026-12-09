@@ -2374,7 +2374,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
    always had. */
 .composer-seat {
   flex: 0 0 auto;
-  margin: 10px auto 24px;
+  margin: 10px auto 19px;
   width: 816px;
   max-width: calc(100% - 48px);
 }
@@ -2382,9 +2382,11 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 .composer-seat .composer {
   width: auto;
   max-width: none;
-  min-height: 130px;
+  min-height: 128px;
   margin: 0;
 }
+
+.composer-seat .composer-input { min-height: 72px; }
 
 /* The composer seated in the card keeps its own box — the white input the
    reference nests in the gray — but fills the card's content width, and the
