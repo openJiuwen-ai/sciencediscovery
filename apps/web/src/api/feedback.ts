@@ -18,6 +18,7 @@ export {
   FEEDBACK_TIMEOUT_MS,
   fetchFeedbackStatus,
   submitFeedback,
+  submitFeedbackFollowUp,
 } from "@sciencediscovery/operational-logging/feedback-client";
 
 export type {
@@ -25,6 +26,8 @@ export type {
   FeedbackStatusFailure,
   FetchFeedbackStatusOptions,
   FetchFeedbackStatusResult,
+  FeedbackFollowUpFailure,
+  SubmitFeedbackFollowUpResult,
   SubmitFeedbackOptions,
   SubmitFeedbackResult,
 } from "@sciencediscovery/operational-logging/feedback-client";

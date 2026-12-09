@@ -20,11 +20,13 @@ export interface FeedbackHistoryRowProps {
   statusLabel: string;
   deleteLabel: string;
   refreshLabel?: string;
+  followUpLabel?: string;
   resultLabel?: string;
   showResult?: boolean;
   checking?: boolean;
   onDelete(receipt: string): void;
   onRefresh?(receipt: string): void;
+  onFollowUp?(receipt: string): void;
 }
 
 /**
@@ -39,11 +41,13 @@ export function FeedbackHistoryRow({
   statusLabel,
   deleteLabel,
   refreshLabel,
+  followUpLabel,
   resultLabel,
   showResult = true,
   checking = false,
   onDelete,
   onRefresh,
+  onFollowUp,
 }: FeedbackHistoryRowProps) {
   const title = record.title?.trim() || record.receipt;
   const excerpt = record.excerpt?.trim();
@@ -67,6 +71,9 @@ export function FeedbackHistoryRow({
           </p>
         ) : null}
       </div>
+      {onFollowUp ? (
+        <button className="feedback-followup" onClick={() => onFollowUp(record.receipt)} aria-label={followUpLabel} title={followUpLabel} type="button">✎</button>
+      ) : null}
       {onRefresh ? (
         <button className="feedback-refresh" onClick={() => onRefresh(record.receipt)} disabled={checking} aria-label={refreshLabel} title={refreshLabel} type="button">{checking ? "…" : "↻"}</button>
       ) : null}

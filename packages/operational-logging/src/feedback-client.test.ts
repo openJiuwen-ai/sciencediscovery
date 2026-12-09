@@ -231,3 +231,12 @@ test("a follow-up posts to its own route and maps the plugin failures", async ()
     fetchImpl: (async () => { throw new Error("offline"); }) as typeof fetch,
   }), { ok: false, failure: "network" });
 });
+
+test("a follow-up updates lastReplyAt without adding a record", () => {
+  const store = createFeedbackStore("test-feedback");
+  const local = storage();
+  store.saveFeedbackRecord(local, { receipt: "FB-AAAA-2345", kind: "bug", title: "Title", submittedAt: "1", status: "submitted" });
+  const updated = store.updateFeedbackRecord(local, "FB-AAAA-2345", { lastReplyAt: "2026-12-09T10:00:00Z" });
+  assert.equal(updated.length, 1);
+  assert.equal(updated[0]?.lastReplyAt, "2026-12-09T10:00:00Z");
+});

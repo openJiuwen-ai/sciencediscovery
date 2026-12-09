@@ -15,6 +15,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
+  FEEDBACK_FOLLOW_UP_MIN_BODY,
   FEEDBACK_KINDS,
   FEEDBACK_MAX_BODY,
   FEEDBACK_MAX_IMAGES,
@@ -31,7 +32,7 @@ import {
 } from "@sciencediscovery/operational-logging/feedback";
 import { errorIssueUrl } from "@sciencediscovery/operational-logging/diagnostics";
 
-import { fetchFeedbackStatus, submitFeedback, type FeedbackFailure } from "./api/feedback.js";
+import { fetchFeedbackStatus, submitFeedback, submitFeedbackFollowUp, type FeedbackFailure } from "./api/feedback.js";
 import { FeedbackHistoryRow } from "./FeedbackHistoryRow.js";
 import { FEEDBACK_IMAGE_ACCEPT, prepareFeedbackImages, type ImagePrepareError } from "./feedback-images.js";
 import {
@@ -47,7 +48,7 @@ import {
   type FeedbackRecord,
   type FeedbackStorage,
 } from "./feedback-store.js";
-import { subscribeFeedbackOpen, type FeedbackSeed } from "./feedback-open.js";
+import { openFeedback, subscribeFeedbackOpen, type FeedbackSeed } from "./feedback-open.js";
 import { CloseIcon, ImageIcon, SendIcon, SpinnerIcon, TrashIcon } from "./icons.js";
 import { useLocale, type MessageKey } from "./i18n/index.js";
 
@@ -84,6 +85,7 @@ const FAILURE_MESSAGE_KEYS: Record<FeedbackFailure["code"], MessageKey> = {
   unavailable: "feedback.failure.unavailable",
   upstream: "feedback.failure.unavailable",
   invalid: "feedback.failure.invalid",
+  missing: "feedback.followUp.notFound",
   http: "feedback.failure.network",
 };
 
@@ -142,6 +144,7 @@ export function FeedbackDialog() {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<"compose" | "history">("compose");
   const [seed, setSeed] = useState<FeedbackSeed | undefined>(undefined);
+  const [followUpReceipt, setFollowUpReceipt] = useState<string | undefined>(undefined);
   const [kind, setKind] = useState<FeedbackKind>("bug");
   const [body, setBody] = useState("");
   const [contact, setContact] = useState("");
@@ -169,6 +172,7 @@ export function FeedbackDialog() {
   useEffect(() => subscribeFeedbackOpen((incoming) => {
     const draft = loadFeedbackDraft(storage());
     setSeed(incoming);
+    setFollowUpReceipt(incoming?.followUpReceipt);
     setOpen(true);
     setTab("compose");
     setSubmitState({ state: "idle" });
@@ -179,7 +183,7 @@ export function FeedbackDialog() {
     setImageError(undefined);
     setPreparingImages(false);
     setKind(incoming?.kind ?? draft.kind);
-    setBody(incoming?.body ?? draft.body);
+    setBody(incoming?.body ?? (incoming?.followUpReceipt ? "" : draft.body));
     setContact(draft.contact);
     setReproducibility(draft.reproducibility);
     setImpact(draft.impact);
@@ -190,15 +194,15 @@ export function FeedbackDialog() {
   }), []);
 
   useEffect(() => {
-    if (!open || submitState.state !== "idle") return;
+    if (!open || followUpReceipt || submitState.state !== "idle") return;
     saveFeedbackDraft(storage(), { kind, body, contact, reproducibility, impact, includeDiagnostics });
-  }, [open, submitState, kind, body, contact, reproducibility, impact, includeDiagnostics]);
+  }, [open, followUpReceipt, submitState, kind, body, contact, reproducibility, impact, includeDiagnostics]);
 
   const trimmedBody = useMemo(() => body.trim(), [body]);
   const piiHints = useMemo(() => detectFeedbackPii(body), [body]);
   const contactType = useMemo(() => classifyContact(contact), [contact]);
 
-  const bodyTooShort = trimmedBody.length < FEEDBACK_MIN_BODY;
+  const bodyTooShort = trimmedBody.length < (followUpReceipt ? FEEDBACK_FOLLOW_UP_MIN_BODY : FEEDBACK_MIN_BODY);
   /** Only complain once there is something to complain about: an untouched
    *  field shows the placeholder's range, not a red error on open. */
   const showBodyTooShort = body.length > 0 && bodyTooShort;
@@ -206,9 +210,11 @@ export function FeedbackDialog() {
   const piiBlocking = piiHints.length > 0 && !piiConfirmed;
   // Frequency and impact only make sense for a defect report; an idea or an
   // open-ended note has nothing to reproduce, so those fields stay hidden.
-  const showTriage = kind === "bug";
+  const showTriage = !followUpReceipt && kind === "bug";
   const detailsMissing = showTriage && (reproducibility === "" || impact === "");
-  const canSubmit = !submitting && !preparingImages && !bodyTooShort && !contactInvalid && !piiBlocking && !detailsMissing;
+  const canSubmit = !submitting && !preparingImages && !bodyTooShort
+    && (followUpReceipt ? true : !contactInvalid)
+    && !piiBlocking && !detailsMissing;
 
   /** The triage lines are appended after the description, so the description
    *  must leave room for them; measuring the suffix lets the counter state the
@@ -278,6 +284,47 @@ export function FeedbackDialog() {
       installId: readFeedbackInstallId(storage()),
       ...seed?.meta,
     };
+
+    if (followUpReceipt) {
+      try {
+        const outcome = await submitFeedbackFollowUp({
+          v: 1,
+          receipt: followUpReceipt,
+          installId: meta.installId ?? readFeedbackInstallId(storage()),
+          body: redactedBody.slice(0, FEEDBACK_MAX_BODY),
+          meta,
+          images: images.length > 0 ? images : undefined,
+          clientTs: new Date().toISOString(),
+        });
+        if (outcome.ok) {
+          setHistory(updateFeedbackRecord(storage(), followUpReceipt, { lastReplyAt: outcome.createdAt }));
+          setBody("");
+          setImages([]);
+          setImageError(undefined);
+          setSubmitState({ state: "success", receipt: followUpReceipt });
+        } else {
+          const failure: FeedbackFailure = outcome.failure === "not_found"
+            ? { code: "missing" }
+            : outcome.failure === "invalid"
+              ? { code: "invalid" }
+              : outcome.failure === "duplicate"
+                ? { code: "duplicate" }
+                : outcome.failure === "too_large"
+                  ? { code: "too_large" }
+                  : outcome.failure === "rate_limited"
+                    ? { code: "rate_limited" }
+                    : outcome.failure === "upstream"
+                      ? { code: "upstream" }
+                      : outcome.failure === "http"
+                        ? { code: "http", status: 0 }
+                        : { code: outcome.failure };
+          setSubmitState({ state: "failure", failure });
+        }
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
 
     try {
       const payload = buildFeedbackPayload({
@@ -425,12 +472,16 @@ export function FeedbackDialog() {
           </div>
         </div>
 
-        <div className="feedback-tabs" role="tablist">
-          <button role="tab" aria-selected={tab === "compose"} className={tab === "compose" ? "active" : undefined} type="button" onClick={() => setTab("compose")}>{t("feedback.tab.compose")}</button>
-          <button role="tab" aria-selected={tab === "history"} className={tab === "history" ? "active" : undefined} type="button" onClick={() => setTab("history")}>{t("feedback.tab.history")}</button>
-        </div>
+        {followUpReceipt ? (
+          <p className="feedback-followup-banner">{t("feedback.followUp.banner", { receipt: followUpReceipt })}</p>
+        ) : (
+          <div className="feedback-tabs" role="tablist">
+            <button role="tab" aria-selected={tab === "compose"} className={tab === "compose" ? "active" : undefined} type="button" onClick={() => setTab("compose")}>{t("feedback.tab.compose")}</button>
+            <button role="tab" aria-selected={tab === "history"} className={tab === "history" ? "active" : undefined} type="button" onClick={() => setTab("history")}>{t("feedback.tab.history")}</button>
+          </div>
+        )}
 
-        {tab === "history" ? (
+        {!followUpReceipt && tab === "history" ? (
           <div className="feedback-history">
             {history.length === 0 ? <p className="muted">{t("feedback.history.empty")}</p> : history.map((record) => (
               <FeedbackHistoryRow
@@ -443,21 +494,28 @@ export function FeedbackDialog() {
                 resultLabel={t("feedback.history.result")}
                 showResult={!statusNote[record.receipt]}
                 checking={checking.includes(record.receipt)}
+                followUpLabel={t("feedback.history.followUp")}
                 onDelete={deleteRecord}
                 onRefresh={checkStatus}
+                onFollowUp={(receipt) => openFeedback({ followUpReceipt: receipt })}
               />
             ))}
           </div>
         ) : submitState.state === "success" ? (
           <div className="feedback-result">
-            <h3>{t("feedback.success.title")}</h3>
-            <p>{t("feedback.success.note")}</p>
+            <h3>{followUpReceipt ? t("feedback.followUp.successTitle") : t("feedback.success.title")}</h3>
+            <p>{followUpReceipt ? t("feedback.followUp.successNote") : t("feedback.success.note")}</p>
             <div className="feedback-receipt-banner">{submitState.receipt}</div>
             <div className="feedback-actions">
-              <button className="primary-button" type="button" onClick={() => void copyReceipt(submitState.receipt)}>
-                {copyState === "copied" ? t("feedback.success.copied") : t("feedback.success.copyReceipt")}
-              </button>
-              <button className="secondary-button" type="button" onClick={close}>{t("feedback.success.done")}</button>
+              {followUpReceipt ? null : (
+                <button className="primary-button" type="button" onClick={() => void copyReceipt(submitState.receipt)}>
+                  {copyState === "copied" ? t("feedback.success.copied") : t("feedback.success.copyReceipt")}
+                </button>
+              )}
+              <button className="secondary-button" type="button" onClick={() => {
+                if (followUpReceipt) { setFollowUpReceipt(undefined); setSubmitState({ state: "idle" }); setTab("history"); }
+                else close();
+              }}>{followUpReceipt ? t("feedback.followUp.done") : t("feedback.success.done")}</button>
             </div>
           </div>
         ) : submitState.state === "failure" ? (
@@ -502,7 +560,7 @@ export function FeedbackDialog() {
                 className="feedback-body"
                 maxLength={bodyBudget}
                 onChange={(event) => { setBody(event.target.value); setPiiConfirmed(false); }}
-                placeholder={t("feedback.body.placeholder")}
+                placeholder={followUpReceipt ? t("feedback.followUp.placeholder") : t("feedback.body.placeholder")}
                 rows={6}
                 value={body}
               />
@@ -563,7 +621,7 @@ export function FeedbackDialog() {
 
             {/* The dialog is wide, so contact and the two triage selects share
                 one row while wrapping to fewer columns as the window narrows. */}
-            <div className="feedback-meta-grid">
+            {followUpReceipt ? null : <div className="feedback-meta-grid">
               <label>
                 <span>{t("feedback.contact.label")}</span>
                 <input
@@ -591,11 +649,11 @@ export function FeedbackDialog() {
                   </label>
                 </>
               ) : null}
-            </div>
+            </div>}
             {contactInvalid ? <p className="feedback-inline-error" role="status">{t("feedback.contact.invalid")}</p> : null}
             {detailsMissing ? <p className="feedback-hint">{t("feedback.requiredHint")}</p> : null}
 
-            <div className="feedback-diagnostics">
+            {followUpReceipt ? null : <div className="feedback-diagnostics">
               <label className="feedback-checkbox">
                 <input checked={includeDiagnostics} disabled={!diagnostics} type="checkbox" onChange={(event) => setIncludeDiagnostics(event.target.checked)} />
                 <span>{t("feedback.diagnostics.label")}</span>
@@ -606,7 +664,7 @@ export function FeedbackDialog() {
                   <pre>{diagnostics}</pre>
                 </details>
               ) : <p className="feedback-hint">{t("feedback.diagnostics.none")}</p>}
-            </div>
+            </div>}
 
             {piiBlocking ? (
               <div className="feedback-pii">
