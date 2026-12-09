@@ -68,6 +68,8 @@ describe("a tool call says what happened in its summary", () => {
     setLanguage("zh-CN");
     assert.match(card({ trace: trace({ name: "web_search", args: { query: "免疫细胞图谱" } }) }), /搜索网页：免疫细胞图谱/);
     assert.match(card({ trace: trace({ name: "List_files", args: { path: "data" } }) }), /列出文件：data/);
+    assert.match(card({ trace: trace({ name: "web_search", input: JSON.stringify({ query: "真实参数" }) }) }), /搜索网页：真实参数/);
+    assert.match(card({ trace: trace({ name: "web_search", input: "plain command" }) }), /搜索网页/);
     assert.match(card({ trace: trace({ name: "List_files", args: { path: "." } }) }), /列出工作区文件/);
     assert.match(card({ trace: trace({ name: "List_files" }) }), /title="List_files"/);
     assert.doesNotMatch(card({ trace: trace({ name: "List_files" }) }), /查看技能/);

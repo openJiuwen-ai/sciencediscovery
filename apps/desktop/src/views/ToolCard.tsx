@@ -24,8 +24,15 @@ import { collapseHint } from "./collapse-hint.js";
 import { ToolIoBlock } from "./ToolIoBlock.js";
 
 function statusLabel(trace: ToolTrace): string {
-  const query = typeof trace.args?.query === "string" ? trace.args.query.trim() : "";
-  const path = typeof trace.args?.path === "string" ? trace.args.path.trim() : "";
+  let args = trace.args;
+  if (args === undefined && trace.input) {
+    try {
+      const parsed: unknown = JSON.parse(trace.input);
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
+    } catch { /* Input can also be an unstructured command, not JSON. */ }
+  }
+  const query = typeof args?.query === "string" ? args.query.trim() : "";
+  const path = typeof args?.path === "string" ? args.path.trim() : "";
   const name = trace.name.toLowerCase();
   const action = name === "web_search"
     ? TEXT.conversation.searchAction(query)
@@ -106,6 +113,10 @@ export function ToolCard({
   }, [client, loaded, open, runId, sessionId, streamId, trace.output, trace.status]);
 
   const inputText = formatToolInput(trace);
+  const label = statusLabel(trace);
+  const stateLabel = trace.status === "running"
+    ? TEXT.conversation.toolRunning
+    : trace.status === "failed" ? TEXT.conversation.toolFailed(trace.name) : TEXT.conversation.toolCompleted(trace.name);
   // Only a call that is still running is the thing the run is parked on; a
   // finished call keeps its own result wording.
   const blockedNote = trace.status !== "running" || blockedReason === undefined
@@ -141,7 +152,7 @@ export function ToolCard({
     >
       <summary>
         <span className="collapse-icon">{trace.status === "running" ? "◇" : trace.status === "failed" ? "!" : "✓"}</span>
-        <span aria-label={`${statusLabel(trace)} (${trace.name})`} className="collapse-title" title={trace.name}>{statusLabel(trace)}</span>
+        <span aria-label={`${label} · ${trace.name} · ${stateLabel}`} className="collapse-title" title={trace.name}>{label}</span>
         <span className="collapse-meta" {...collapseHint()}>{TEXT.conversation.toolCall}</span>
         {authorized ? <span className="tool-authorized">{TEXT.conversation.authorized}</span> : null}
         <span aria-hidden="true" className="collapse-chev">›</span>
