@@ -90,9 +90,11 @@ export interface ExecutionRun {
   toolVersion: string;
   turnId: string;
   /**
-   * Sandbox-internal working directory the runner reported (e.g.
-   * `/workspace/subdir`). Historical runs recorded the placeholder
-   * `workspace`; `unavailable` marks runs that failed before execution.
+   * Working directory the runner reported: `/workspace/subdir` where the
+   * sandbox mounts the workspace there, and the workspace's host path under
+   * Seatbelt, which mounts nothing (#2071). Historical runs recorded the
+   * placeholder `workspace`; `unavailable` marks runs that failed before
+   * execution.
    */
   workingDirectory: string;
 }
