@@ -30,6 +30,7 @@ import {
   type NpuJob,
   type PythonExecutionResult,
   type RemoteJob,
+  type SandboxKind,
   type ShellExecutionResult,
   type WorkspaceFileProvenance,
 } from "@sciencediscovery/schema";
@@ -235,6 +236,65 @@ test("a Seatbelt command keeps the host path, because that backend mounts no /wo
   );
   // The mounted-path backends keep the rewrite.
   assert.equal(sandboxWorkspacePaths(root, `ls ${root}`, "bubblewrap"), "ls /workspace");
+});
+
+// The Runner's sandbox decides only how a host path is spelled, so run_shell
+// asks for it only when the dispatch has one, and a missing answer must not
+// hold the dispatch up (#2071).
+test("run_shell asks the Runner's sandbox only when a path depends on it, and dispatches without an answer", async (context) => {
+  const root = resolve(process.cwd(), ".tmp", `workspace-sandbox-kind-${process.pid}-${Date.now()}`);
+  await mkdir(root, { recursive: true });
+  context.after(() => rm(root, { force: true, recursive: true }));
+  await writeFile(resolve(root, "analysis.sh"), "echo analysis\n");
+  const asked: { runnerId?: string; signal?: AbortSignal }[] = [];
+  let answer: SandboxKind | undefined = "seatbelt";
+  let probeFails = false;
+  const dispatched: string[] = [];
+  const tools = createWorkspaceTools(root, {
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("run_shell must dispatch through the Shell"); },
+    executeShell: async (code): Promise<ShellExecutionResult> => {
+      dispatched.push(code);
+      return {} as ShellExecutionResult;
+    },
+    sandboxKindFor: async (runnerId, signal) => {
+      asked.push({ runnerId, signal });
+      if (probeFails) throw new Error("Runner is unreachable");
+      return answer;
+    },
+  });
+  const runShell = tools.find((candidate) => candidate.name === "run_shell");
+  assert.ok(runShell);
+  const run = (params: Record<string, unknown>, signal?: AbortSignal) =>
+    runShell.execute("tool-call", params as never, signal, undefined);
+
+  // A relative path is spelled the same by every sandbox, so the Runner is not asked.
+  await run({ command: "cat notes.md" });
+  assert.deepEqual(asked, []);
+  assert.deepEqual(dispatched, ["cat notes.md"]);
+
+  // A host path is spelled for the Runner that will run it, and the run's
+  // signal travels with the question.
+  const controller = new AbortController();
+  await run({ command: `cat '${root}/notes.md'`, runner_id: "remote" }, controller.signal);
+  assert.deepEqual(asked, [{ runnerId: "remote", signal: controller.signal }]);
+  assert.equal(dispatched[1], `cat '${root}/notes.md'`);
+
+  // A script is addressed by a path as well, so it asks too.
+  await run({ scriptPath: "analysis.sh" });
+  assert.equal(asked.length, 2);
+  assert.match(dispatched[2] ?? "", /^\/usr\/bin\/bash '.*\/analysis\.sh'$/u);
+
+  // No answer keeps the mounted-path spelling: a Runner with nothing to say,
+  // one that cannot be asked, or a run that was stopped while asking.
+  answer = undefined;
+  await run({ command: `cat '${root}/notes.md'` });
+  probeFails = true;
+  const stopped = new AbortController();
+  stopped.abort();
+  await run({ command: `cat '${root}/notes.md'` }, stopped.signal);
+  assert.deepEqual(dispatched.slice(3), ["cat '/workspace/notes.md'", "cat '/workspace/notes.md'"]);
+  assert.equal(asked.length, 4);
 });
 
 test("workspaceRelativeCwd makes a cwd that names the workspace relative and leaves any other one alone", () => {
