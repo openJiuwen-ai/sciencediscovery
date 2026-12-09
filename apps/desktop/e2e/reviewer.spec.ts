@@ -470,7 +470,7 @@ test("a review already under way is stopped from the same row", async ({ page })
   await page.getByRole("button", { name: "会话设置" }).click();
   const menu = page.locator(".session-menu");
   await expect(menu.getByRole("button", { name: "立即审查" })).toHaveCount(0);
-  await running.getByRole("button", { name: "停止审查" }).click();
+  await menu.getByRole("button", { name: "停止审查" }).click();
 
   await expect(page.locator(".toast.toast-info")).toContainText("已停止审查。");
 });
@@ -518,6 +518,7 @@ test("the artifact dialog's 审查 tab shows the version's verdict and can queue
   });
   await page.goto("/");
 
+  await expect(page.locator(".side-session-name", { hasText: "晶体结构分析" })).toBeVisible();
   const panelToggle = page.getByRole("button", { name: "工作区面板" });
   // The panel may already be open; its toggle is only drawn while closed.
   if (await panelToggle.isVisible().catch(() => false)) await panelToggle.click();
@@ -1378,7 +1379,7 @@ test("a stop the coordinator refuses puts 立即审查 back and re-reads the que
 
   // Between the click and the cancel the run ends, which is what the service's
   // 409 says. The row must not keep offering a stop it cannot perform.
-  await menu.getByRole("button", { name: "停止审查" }).click();
+  await running.getByRole("button", { name: "停止审查" }).click();
 
   await expect(page.locator(".toast.toast-error"))
     .toContainText("No Reviewer Specialist review is active for this session");
