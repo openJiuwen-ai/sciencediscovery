@@ -397,11 +397,13 @@ export function buildLedger(
         && entry.kind === "output" && entry.eventType === "model.completed");
       // The boundary is a dot on the request's first row, not a row of its own;
       // the request itself stays selectable through that dot and its inspector.
+      const numberOfRequest = requestNumber.get(request.id);
       requestsOut.push({
         key: `request:${request.id}`,
         kind: "request",
         text: "",
         requestId: request.id,
+        ...(numberOfRequest === undefined ? {} : { requestNumber: numberOfRequest }),
         ...(entryRepresentative.get(request.id) === undefined ? {} : { entryId: entryRepresentative.get(request.id) }),
         turn: turnOfRequest,
         time,
@@ -458,7 +460,6 @@ export function buildLedger(
         }
         pushEntries(value.entries.filter((entry) => entry.contextId === request.id), rows, turnOfRequest, request.id);
       }
-      const numberOfRequest = requestNumber.get(request.id);
       if (numberOfRequest !== undefined) {
         for (let index = start; index < rows.length; index += 1) {
           rows[index] = { ...rows[index]!, requestNumber: numberOfRequest };
