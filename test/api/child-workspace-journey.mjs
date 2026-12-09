@@ -83,11 +83,11 @@ const stub = createServer(async (request, response) => {
       const text = JSON.stringify(results.at(-1)).replaceAll('\\"', '"');
       const artifactDone = text.includes("Independent child result");
       if (!artifactDone) {
-        const id = JSON.stringify(results[2]).replaceAll('\\"', '"').match(/"id"\s*:\s*"([a-f0-9-]{36})"/)?.[1];
-        assert.ok(id, "Transfer submission must return an ID");
+        const { transferId } = JSON.parse(results[2].content);
+        assert.match(transferId, /^[a-f0-9-]{36}$/, "Transfer submission must return a transfer ID");
         call = /"state"\s*:\s*"completed"/.test(text)
           ? { name: "declare_artifact", arguments: { path: "copied-result.txt", name: "Independent child result" } }
-          : { name: "workspace_transfer", arguments: { operation: "status", transfer_id: id } };
+          : { name: "workspace_transfer", arguments: { operation: "status", transfer_id: transferId } };
       }
     }
     if (legacy && !wake) {
