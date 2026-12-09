@@ -660,4 +660,12 @@ test("the running queue key refuses to shrink and falls back to an icon (#2271)"
     /@container \(max-width: 344px\) \{[\s\S]*?\.send-button-icon\.is-queue \{[\s\S]*?flex: 0 0 32px;[\s\S]*?padding: 0;[\s\S]*?\.send-button-icon\.is-queue \.send-queue-label \{[\s\S]*?display: none;[\s\S]*?\.send-button-icon\.is-queue \.send-queue-glyph \{[\s\S]*?display: block;/u,
     "the icon-only fallback is driven by the footer's container query",
   );
+  // On a wide font stack the permission word is what starves the queue pill
+  // first. Its icon-only form must be scoped to the running footer so an idle
+  // composer is unchanged.
+  assert.match(
+    design,
+    /@container \(max-width: 420px\) \{[\s\S]*?\.composer-footer:has\(\.send-button-icon\.is-queue\) \.composer-permission \{[\s\S]*?width: 28px;[\s\S]*?\.composer-footer:has\(\.send-button-icon\.is-queue\) \.composer-permission-label \{[\s\S]*?display: none;/u,
+    "the permission word is dropped first in the narrow running footer",
+  );
 });

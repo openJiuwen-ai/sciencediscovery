@@ -948,8 +948,9 @@ test.describe("运行中的加入队列胶囊", () => {
   // running turn swaps the send disc for the "Add to queue" pill. The pill used
   // to be a shrinkable flex item, so the label drew past its background and the
   // right edge of `.main-area` cut it in half. These cases run the real
-  // stylesheets at the two three-column widths the report names, in both
-  // locales, and read the layout back.
+  // stylesheets at 1280/1440 and the reported 1780 window, in both locales, and
+  // read the layout back. The wide end proves the fix does not only work where
+  // the row is tight.
   const LOCALE_KEY = "sciencediscovery-desktop:locale";
   const toggleName = { en: "Workspace panel", zh: "工作区面板" } as const;
   const queueLabel = { en: "Add to queue", zh: "加入队列" } as const;
@@ -994,29 +995,42 @@ test.describe("运行中的加入队列胶囊", () => {
   }
 
   for (const locale of ["zh", "en"] as const) {
-    for (const width of [1280, 1440] as const) {
+    for (const width of [1280, 1440, 1780] as const) {
       test(`${locale}: at ${width} the running pill keeps its label inside the key`, async ({ page }) => {
         const mock = await openRunning(page, locale, width);
         const pill = page.locator(".send-button-icon.is-queue");
         const label = pill.locator(".send-queue-label");
         const footer = page.locator(".composer-footer").first();
+        const composer = page.locator(".composer").first();
+        const model = page.locator(".composer-model-pill");
+        const permissionLabel = page.locator(".composer-permission-label");
 
         await expect(label).toHaveText(queueLabel[locale]);
 
         const pillBox = await pill.boundingBox();
         const labelBox = await label.boundingBox();
         const mainBox = await page.locator(".main-area").boundingBox();
+        const composerBox = await composer.boundingBox();
+        const modelBox = await model.boundingBox();
         expect(pillBox).not.toBeNull();
         expect(labelBox).not.toBeNull();
         expect(mainBox).not.toBeNull();
+        expect(composerBox).not.toBeNull();
+        expect(modelBox).not.toBeNull();
         // The label sits inside the pill's own background...
         expect(labelBox!.x).toBeGreaterThanOrEqual(pillBox!.x - 1);
         expect(labelBox!.x + labelBox!.width).toBeLessThanOrEqual(pillBox!.x + pillBox!.width + 1);
         expect(labelBox!.y).toBeGreaterThanOrEqual(pillBox!.y - 1);
         expect(labelBox!.y + labelBox!.height).toBeLessThanOrEqual(pillBox!.y + pillBox!.height + 1);
-        // ...the pill sits inside the column that used to cut it...
+        // ...the pill sits inside the composer and the column that used to cut
+        // it...
+        expect(pillBox!.x).toBeGreaterThanOrEqual(composerBox!.x - 1);
+        expect(pillBox!.x + pillBox!.width).toBeLessThanOrEqual(composerBox!.x + composerBox!.width + 1);
         expect(pillBox!.x).toBeGreaterThanOrEqual(mainBox!.x - 1);
         expect(pillBox!.x + pillBox!.width).toBeLessThanOrEqual(mainBox!.x + mainBox!.width + 1);
+        // ...the model selector keeps a readable box instead of absorbing the
+        // whole shortfall...
+        expect(modelBox!.width).toBeGreaterThanOrEqual(24);
         // ...and nothing along the row is wider than the box it is drawn in.
         expect(await footer.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
         expect(await pill.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
@@ -1024,6 +1038,10 @@ test.describe("运行中的加入队列胶囊", () => {
         // The pill is no longer a flex item that gives way: the space it needs
         // is not negotiable, so it cannot become narrower than its label.
         expect(await pill.evaluate((node) => getComputedStyle(node).flexShrink)).toBe("0");
+        // The permission word is the first thing the row gives up: at 1280 it
+        // would starve the pill on wider font stacks; at 1440/1780 it stays.
+        if (width === 1280) await expect(permissionLabel).toBeHidden();
+        else await expect(permissionLabel).toBeVisible();
         mock.release();
       });
     }
@@ -1032,27 +1050,66 @@ test.describe("运行中的加入队列胶囊", () => {
       // At the three-column floor the footer cannot hold the words even when
       // the pill refuses to shrink, so the container query drops the label
       // instead of letting the text draw outside the key. The fallback keeps
-      // the idle key's 32px square: the running row still overflows about 13px
-      // in English at the 348 floor, and that residual belongs to the separate
-      // three-column-floor decision, not to this key.
+      // the idle key's 32px square, and the 420px rule has already dropped the
+      // permission word, so the row itself fits.
       const mock = await openRunning(page, locale, 1200);
       const pill = page.locator(".send-button-icon.is-queue");
+      const footer = page.locator(".composer-footer").first();
+      const model = page.locator(".composer-model-pill");
       await expect(pill.locator(".send-queue-glyph")).toBeVisible();
       await expect(pill.locator(".send-queue-label")).toBeHidden();
+      await expect(page.locator(".composer-permission-label")).toBeHidden();
       // The name the label carried is still on the control for assistive tech.
       await expect(pill).toHaveAttribute("aria-label", queueLabel[locale]);
 
       const pillBox = await pill.boundingBox();
       const mainBox = await page.locator(".main-area").boundingBox();
+      const modelBox = await model.boundingBox();
       expect(pillBox).not.toBeNull();
       expect(mainBox).not.toBeNull();
+      expect(modelBox).not.toBeNull();
       // No wider than the idle send disc it replaces.
       expect(pillBox!.width).toBeLessThanOrEqual(32.5);
       expect(pillBox!.height).toBeLessThanOrEqual(32.5);
       expect(pillBox!.x).toBeGreaterThanOrEqual(mainBox!.x - 1);
       expect(pillBox!.x + pillBox!.width).toBeLessThanOrEqual(mainBox!.x + mainBox!.width + 1);
+      expect(await footer.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
       expect(await pill.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+      expect(modelBox!.width).toBeGreaterThanOrEqual(24);
       mock.release();
     });
+
+    if (locale === "en") {
+      // The CI font stack (DejaVu) makes the English label about a third
+      // wider than the local Nimbus faces (76.36px becomes ~90-103px). This
+      // case proves the row has room for that without weakening any assertion:
+      // a 35% larger label still stays inside the key and the footer at every
+      // column the report and the three-column band use.
+      for (const width of [1200, 1280, 1440, 1780] as const) {
+        test(`en: a 35% wider queue label still fits at ${width}`, async ({ page }) => {
+          const mock = await openRunning(page, "en", width);
+          await page.addStyleTag({ content: ".send-queue-label { font-size: 16.2px; }" });
+          const pill = page.locator(".send-button-icon.is-queue");
+          const label = pill.locator(".send-queue-label");
+          const footer = page.locator(".composer-footer").first();
+          if (width === 1200) {
+            await expect(label).toBeHidden();
+            await expect(pill.locator(".send-queue-glyph")).toBeVisible();
+          } else {
+            await expect(label).toBeVisible();
+            const pillBox = await pill.boundingBox();
+            const labelBox = await label.boundingBox();
+            expect(pillBox).not.toBeNull();
+            expect(labelBox).not.toBeNull();
+            expect(labelBox!.x).toBeGreaterThanOrEqual(pillBox!.x - 1);
+            expect(labelBox!.x + labelBox!.width).toBeLessThanOrEqual(pillBox!.x + pillBox!.width + 1);
+            expect(await label.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+          }
+          expect(await footer.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+          expect(await pill.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+          mock.release();
+        });
+      }
+    }
   }
 });
