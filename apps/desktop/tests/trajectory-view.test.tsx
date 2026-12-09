@@ -332,8 +332,14 @@ describe("trajectory board", () => {
     await settle();
     const inspectors = view.root.findAll((node) => node.props?.className === "trajectory-inspector");
     assert.equal(inspectors.length, 1);
+    const requestDt = inspectors[0]!.findAll((node) =>
+      node.type === "dt" && node.children.join("") === TEXT.trajectoryView.inspector.request);
+    assert.equal(requestDt.length, 1);
+    const requestDd = requestDt[0]!.parent!.findAll((node) => node.type === "dd");
+    assert.deepEqual(requestDd[0]!.children, ["1"], "the sub request keeps its own number");
+    const inspectorTitles = inspectors[0]!.findAll((node) => node.props?.className === "trajectory-kind");
+    assert.deepEqual(inspectorTitles[0]!.children, [TEXT.trajectoryView.kind.request(1)]);
     const inspectorMarkup = markup(view);
-    assert.match(inspectorMarkup, /请求 1/);
     assert.match(inspectorMarkup, new RegExp(TEXT.trajectoryView.inspector.messages));
     assert.match(inspectorMarkup, /"7"/);
   } finally {
