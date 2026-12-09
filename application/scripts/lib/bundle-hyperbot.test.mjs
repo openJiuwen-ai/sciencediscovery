@@ -10,6 +10,7 @@ import {
   linuxHyperbotPlatform,
   patchWindowsWorkerShutdown,
   isAbsoluteFileDependency,
+  removeWorkerTestFiles,
   scrubHyperbotBuildMetadata,
 } from "./bundle-hyperbot.mjs";
 
@@ -40,6 +41,24 @@ test("isAbsoluteFileDependency detects pnpm-injected absolute file: specs", () =
   assert.equal(isAbsoluteFileDependency("workspace:*"), false);
   assert.equal(isAbsoluteFileDependency("0.0.1"), false);
   assert.equal(isAbsoluteFileDependency(1), false);
+});
+
+test("desktop Worker trim removes scientific wheel test trees and keeps runtime data", async (context) => {
+  const root = mkdtempSync(join(tmpdir(), "hyperbot-worker-packages-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const discarded = ["numpy/_core/tests/fixture.npy", "pandas/tests/io/sample.csv", "matplotlib/tests/plot.png"];
+  const retained = ["numpy/testing/__init__.py", "numpy.libs/blas.dll", "pandas/_libs/parser.pyd",
+    "matplotlib/mpl-data/fonts/font.ttf", "numpy-1.0.dist-info/METADATA", "some_plugin/tests/data.json"];
+  for (const path of [...discarded, ...retained]) {
+    const parts = path.split("/");
+    mkdirSync(join(root, ...parts.slice(0, -1)), { recursive: true });
+    writeFileSync(join(root, ...parts), "fixture");
+  }
+
+  await removeWorkerTestFiles(root);
+
+  for (const path of discarded) assert.equal(existsSync(join(root, path)), false, path);
+  for (const path of retained) assert.equal(readFileSync(join(root, path), "utf8"), "fixture", path);
 });
 
 test("scrubHyperbotBuildMetadata rewrites absolute file: deps and drops direct_url.json", async () => {

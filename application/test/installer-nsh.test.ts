@@ -364,24 +364,14 @@ test("W30 warm-up probes BOTH frozen exes with the exact payload paths", () => {
     "sd-jw.exe probe path drifted from the payload onedir shape");
 });
 
-test("W30 warm-up is best-effort: FileExists-gated, never judges the exit code", () => {
-  // The probes sit inside an ${If} ${FileExists}...${AndIf} ${FileExists}
-  // gate (venv-rail payloads no-op) — extract the customInstall macro and
-  // assert the gate wraps both probes.
+test("W30 warm-up supports services-only payloads and never judges the exit code", () => {
   const m = /!macro customInstall([\s\S]*?)!macroend/.exec(installerNsh);
   assert.ok(m, "customInstall macro not found");
   const body = m![1];
-  const gateIdx = body.indexOf("${FileExists}");
-  const probeIdx = body.indexOf("nsExec::ExecToLog");
-  // The W30 comment block inside the macro MENTIONS nsExec::ExecToLog, so a
-  // bare indexOf finds prose before code. Judge the executable lines only.
   const codeOnly = body.split("\n").filter(l => !l.trim().startsWith(";")).join("\n");
-  const gateIdxCode = codeOnly.indexOf("${FileExists}");
-  const probeIdxCode = codeOnly.indexOf("nsExec::ExecToLog");
-  assert.ok(gateIdxCode >= 0 && gateIdxCode < probeIdxCode,
-    "warm-up probes must sit after the FileExists gate (a venv-rail payload "
-    + "with no frozen exes must skip the whole block); got gate="
-    + gateIdxCode + " probe=" + probeIdxCode);
+  assert.match(codeOnly, /\$\{If\} \$\{FileExists\} "[^"\n]+sd-services\.exe"\s+\$\{GetTime\}/);
+  assert.match(codeOnly, /\$\{If\} \$\{FileExists\} "[^"\n]+sd-jw\.exe"[\s\S]*?warmup sd-jw:[\s\S]*?\$\{EndIf\}/);
+  assert.doesNotMatch(codeOnly, /\$\{AndIf\} \$\{FileExists\} "[^"\n]+sd-jw\.exe"/);
   // Usage probes legitimately exit 2; AV blocks/quarantines exit their own
   // ways. The macro must LOG $R0, never branch on it — a judged exit code
   // would turn a moved probe's death into a failed install.
@@ -534,7 +524,7 @@ test("W34 sentinel PS1 is staged to $PLUGINSDIR before launch, never from $INSTD
   const body = init![1];
   const codeOnly = body.split("\n").filter(l => !l.trim().startsWith(";")).join("\n");
   const stageIdx = codeOnly.indexOf("File \"${BUILD_RESOURCES_DIR}\\extra\\install_prewarm_sentinel.ps1\"");
-  const launchIdx = codeOnly.indexOf("nsExec::ExecToLog 'cmd /c start /b \"\" powershell");
+  const launchIdx = codeOnly.indexOf("nsExec::ExecToLog 'cmd /c start /b \"\" cmd /c \"powershell");
   assert.ok(stageIdx >= 0,
     "customInit must stage install_prewarm_sentinel.ps1 via File from ${BUILD_RESOURCES_DIR}");
   assert.ok(launchIdx > stageIdx,
@@ -543,6 +533,7 @@ test("W34 sentinel PS1 is staged to $PLUGINSDIR before launch, never from $INSTD
   assert.ok(codeOnly.includes("-File \"$PLUGINSDIR\\install_prewarm_sentinel.ps1\""),
     "the sentinel must be launched from $PLUGINSDIR — $INSTDIR\\resources is an "
     + "extraction product and does not exist at .onInit");
+  assert.match(codeOnly, /install_prewarm_sentinel\.ps1" < nul > nul 2>&1/);
 });
 
 test("W34 dir marker comes from the NATIVE .onVerifyInstDir callback", () => {
@@ -708,7 +699,7 @@ test("W34R customInit sweeps stale sentinel markers before launching the sentine
   const codeOnly = body.split("\n").filter(l => !l.trim().startsWith(";")).join("\n");
   const dirDel = codeOnly.indexOf('Delete "$TEMP\\sd-sentinel\\dir.txt"');
   const firedDel = codeOnly.indexOf('Delete "$TEMP\\sd-sentinel\\fired.txt"');
-  const launch = codeOnly.indexOf("nsExec::ExecToLog 'cmd /c start /b \"\" powershell");
+  const launch = codeOnly.indexOf("nsExec::ExecToLog 'cmd /c start /b \"\" cmd /c \"powershell");
   assert.ok(dirDel >= 0 && firedDel >= 0,
     "customInit must Delete both stale sd-sentinel markers (dir.txt + fired.txt)");
   assert.ok(launch > dirDel && launch > firedDel,

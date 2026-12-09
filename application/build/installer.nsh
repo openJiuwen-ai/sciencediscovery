@@ -280,7 +280,7 @@
   ;     on a fresh install that never got warmed. Delete both before launch.
   Delete "$TEMP\sd-sentinel\dir.txt"
   Delete "$TEMP\sd-sentinel\fired.txt"
-  nsExec::ExecToLog 'cmd /c start /b "" powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\install_prewarm_sentinel.ps1"'
+  nsExec::ExecToLog 'cmd /c start /b "" cmd /c "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\install_prewarm_sentinel.ps1" < nul > nul 2>&1"'
   Pop $R0
 !macroend
 
@@ -595,7 +595,6 @@ FunctionEnd
     ; interleaving). ${GetTime} clobbers $1-$7; nsExec's exit code
     ; goes to $R0. Both are this file's established scratch registers.
     ${If} ${FileExists} "$INSTDIR\resources\envs-template\frozen\sd-services\sd-services\sd-services.exe"
-    ${AndIf} ${FileExists} "$INSTDIR\resources\backend\jw\frozen\sd-jw\sd-jw\sd-jw.exe"
     ; --- [W34-②] probes run DETACHED; the installer never babysits them ----
     ; The 14th package's real-user install showed the tail as a 12s
     ; "frozen" window: two serial nsExec waits with zero UI feedback
@@ -631,11 +630,13 @@ FunctionEnd
       FileWrite $9 "[$3-$2-$1 $5:$6:$7] warmup sd-services: bg-start$\r$\n"
       nsExec::ExecToLog 'cmd /c start /b "" cmd /c ""$INSTDIR\resources\envs-template\frozen\sd-services\sd-services\sd-services.exe" < nul > nul 2>&1"'
       Pop $R0
-      ; --- probe 2: sd-jw.exe (jiuwenswarm dispatcher, the 90.8MB one) ---
-      ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
-      FileWrite $9 "[$3-$2-$1 $5:$6:$7] warmup sd-jw: bg-start$\r$\n"
-      nsExec::ExecToLog 'cmd /c start /b "" cmd /c ""$INSTDIR\resources\backend\jw\frozen\sd-jw\sd-jw\sd-jw.exe" < nul > nul 2>&1"'
-      Pop $R0
+      ; --- probe 2: only the JiuwenSwarm installer ships sd-jw.exe ---
+      ${If} ${FileExists} "$INSTDIR\resources\backend\jw\frozen\sd-jw\sd-jw\sd-jw.exe"
+        ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
+        FileWrite $9 "[$3-$2-$1 $5:$6:$7] warmup sd-jw: bg-start$\r$\n"
+        nsExec::ExecToLog 'cmd /c start /b "" cmd /c ""$INSTDIR\resources\backend\jw\frozen\sd-jw\sd-jw\sd-jw.exe" < nul > nul 2>&1"'
+        Pop $R0
+      ${EndIf}
       ; --- probe 3: main exe in Node mode (scan warm) unless the sentinel
       ; already fired it during extraction (check the fired marker). ---
       IfFileExists "$TEMP\sd-sentinel\fired.txt" 0 w34_main_exe_probe
@@ -688,13 +689,16 @@ FunctionEnd
       ; KEPT anyway: harmless (1.8s background, fail-open, never touches the
       ; pipe), shape-locked by contract tests; remove in a cleanup pass if
       ; desired — see design/W35 §八 for the full record.
-      SetOutPath "$PLUGINSDIR"
-      File "${BUILD_RESOURCES_DIR}\extra\install_file_warmup.ps1"
-      SetOutPath "$INSTDIR"
-      ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
-      FileWrite $9 "[$3-$2-$1 $5:$6:$7] warmup api-files: bg-start$\r$\n"
-      nsExec::ExecToLog 'cmd /c start /b "" cmd /c "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\install_file_warmup.ps1" "$INSTDIR\resources\backend" < nul > nul 2>&1"'
-      Pop $R0
+      ; Keep this existing cache probe on JiuwenSwarm only.
+      ${If} ${FileExists} "$INSTDIR\resources\backend\jw\frozen\sd-jw\sd-jw\sd-jw.exe"
+        SetOutPath "$PLUGINSDIR"
+        File "${BUILD_RESOURCES_DIR}\extra\install_file_warmup.ps1"
+        SetOutPath "$INSTDIR"
+        ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
+        FileWrite $9 "[$3-$2-$1 $5:$6:$7] warmup api-files: bg-start$\r$\n"
+        nsExec::ExecToLog 'cmd /c start /b "" cmd /c "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\install_file_warmup.ps1" "$INSTDIR\resources\backend" < nul > nul 2>&1"'
+        Pop $R0
+      ${EndIf}
 
       ; --- [W39-L3/L4] probe 5: install-time frozen-verify (the stamp write) ---
       ; The first launch's frozen-verify full pass is a pure RE-hash of what

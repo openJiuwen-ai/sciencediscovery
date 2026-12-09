@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import { spawnService } from "../../../scripts/lib/stack-platform.mjs";
 
@@ -98,6 +98,37 @@ async function deleteDirectUrlJson(root) {
   }
 }
 
+// These wheel directories contain upstream regression tests and fixtures.
+// Keep the importable scientific libraries, their native extensions, runtime
+// data (e.g. matplotlib/mpl-data) and public testing helpers.
+export async function removeWorkerTestFiles(sitePackages) {
+  let files = 0;
+  let bytes = 0;
+  for (const name of ["numpy", "pandas", "matplotlib"]) {
+    const packageDir = join(sitePackages, name);
+    if (!existsSync(packageDir)) continue;
+    const dirs = [packageDir];
+    while (dirs.length) {
+      const dir = dirs.pop();
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const path = join(dir, entry.name);
+        if (entry.name !== "tests") {
+          dirs.push(path);
+          continue;
+        }
+        for (const file of await readdir(path, { recursive: true, withFileTypes: true })) {
+          if (!file.isFile()) continue;
+          bytes += (await stat(join(file.parentPath, file.name))).size;
+          files++;
+        }
+        await rm(path, { recursive: true });
+      }
+    }
+  }
+  console.log(`[hyperbot-bundle] removed ${files} upstream test files (${(bytes / 1024 / 1024).toFixed(1)} MiB)`);
+}
+
 /**
  * Drop relocatable-hostile build metadata from a prepared Hyperbot bundle.
  * pnpm deploy records absolute file: URLs in server/package.json; uv may leave
@@ -181,6 +212,7 @@ async function prepareRuntime(stage, python, distribution) {
   // Leave room for __pycache__ paths under the Windows installer root.
   const packages = join(worker, windows ? "lib" : "site-packages");
   run("uv", ["pip", "install", "--python", python, "--target", packages, "-r", join(worker, "requirements.txt")]);
+  if (windows || distribution.target === "darwin-arm64") await removeWorkerTestFiles(packages);
   // The headless launcher imports Python modules directly. Console wrappers
   // would retain the build interpreter's absolute path in their shebang.
   for (const name of ["bin", "Scripts"]) {

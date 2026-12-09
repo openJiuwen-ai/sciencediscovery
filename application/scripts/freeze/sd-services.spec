@@ -235,6 +235,18 @@ a = Analysis(
     cipher=block_cipher,
     noarchive=False,
 )
+# collect_all and PyInstaller hooks also stage loose upstream test fixtures.
+# Keep scientific runtime assets (including scipy.datasets) and public helpers
+# such as numpy.testing. Filter only the test directories in these wheels.
+def is_scientific_test_data(entry):
+    parts = entry[0].replace("\\", "/").split("/")
+    return parts[0] in ("numpy", "pandas", "scipy", "sklearn") and "tests" in parts[1:-1]
+
+
+_data_count = len(a.datas)
+a.datas = [entry for entry in a.datas if not is_scientific_test_data(entry)]
+print(f"SD-D3: omitted {_data_count - len(a.datas)} upstream scientific test data files")
+
 pyz = PYZ(a.pure)
 
 exe = EXE(

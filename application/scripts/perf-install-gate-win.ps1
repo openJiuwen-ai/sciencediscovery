@@ -75,10 +75,11 @@ $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $swStartUtc = [DateTime]::UtcNow   # anchor for the timeout tree-kill filter
 $procArgs = "/S /D=$InstallDir"
 $proc = Start-Process -FilePath $Installer -ArgumentList $procArgs -PassThru
+$installerName = [System.IO.Path]::GetFileNameWithoutExtension($Installer)
 $timedOut = $false
 function PayloadStamp([string]$dir) {
-  # (fileCount, totalBytes) - cheap enough for a poll: two dir walks per
-  # second over a few-thousand-file install is negligible next to the copy.
+  # (fileCount, totalBytes) - only walk the tree once installer processes
+  # have exited so the measurement does not compete with extraction.
   try {
     $files = Get-ChildItem -LiteralPath $dir -Recurse -File -Force -ErrorAction SilentlyContinue
     if (-not $files) { return $null }
@@ -92,11 +93,23 @@ $completed = $false
 while ($sw.ElapsedMilliseconds -lt $hangMs) {
   $alive = $false
   try { $alive = -not $proc.HasExited } catch { }
+  if (-not $alive) {
+    $alive = $null -ne (Get-Process -Name $installerName -ErrorAction SilentlyContinue |
+      Where-Object {
+        try { $_.StartTime.ToUniversalTime() -ge $swStartUtc } catch { $false }
+      } | Select-Object -First 1)
+  }
+  if ($alive) {
+    $lastStamp = $null
+    $stablePolls = 0
+    Start-Sleep -Milliseconds 1000
+    continue
+  }
   $stamp = PayloadStamp $InstallDir
   if ($null -ne $stamp -and $stamp -eq $lastStamp) { $stablePolls++ } else { $stablePolls = 0 }
   $lastStamp = $stamp
   # complete: installer gone AND payload present AND stable across two polls
-  if (-not $alive -and $null -ne $stamp -and $stablePolls -ge 1) { $completed = $true; break }
+  if ($null -ne $stamp -and $stablePolls -ge 1) { $completed = $true; break }
   Start-Sleep -Milliseconds 1000
 }
 if (-not $completed -and $sw.ElapsedMilliseconds -ge $hangMs) {

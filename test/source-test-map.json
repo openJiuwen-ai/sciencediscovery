@@ -2,6 +2,54 @@
   "version": 1,
   "entries": [
     {
+      "source": "packages/workspace/src/document-text.ts",
+      "risk": "P2",
+      "owner": "workspace",
+      "tests": [
+        {
+          "source": "packages/workspace/src/document-text.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "packages/workspace/src/pdf-text-node.ts",
+      "risk": "P2",
+      "owner": "workspace",
+      "tests": [
+        {
+          "source": "packages/workspace/src/document-text.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "packages/workspace/src/vision-image.ts",
+      "risk": "P2",
+      "owner": "workspace",
+      "tests": [
+        {
+          "source": "packages/workspace/src/workspace.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/usage-reporter.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/hyperbot-agent.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "packages/feedback-worker/src/coordinator.ts",
       "risk": "P1",
       "owner": "feedback-worker",

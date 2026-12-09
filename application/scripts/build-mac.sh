@@ -212,33 +212,23 @@ for rail in "${RAILS[@]}"; do
     services) RAIL_VENV="$OUT_DIR/envs-template/sd-services/bin/python"
               RAIL_FROZEN="$OUT_DIR/envs-template/frozen/sd-services/sd-services/sd-services" ;;
   esac
-  [ -e "$RAIL_VENV" ] || [ -f "$RAIL_FROZEN" ] \
-    || die "3c/3d: rail '$rail' ships no Python runtime — venv retired ($RAIL_VENV absent) and frozen onedir not built ($RAIL_FROZEN absent)"
+  # PyInstaller's COLLECT writes the executable inside the nested onedir.
+  # Require coverage even if the manifest itself is missing.
+  if [ -e "$RAIL_FROZEN" ] || { [ -f "$FROZEN_MANIFEST" ] && grep -q "\"$rail\":" "$FROZEN_MANIFEST"; }; then
+    [ -f "$RAIL_FROZEN" ] && [ -x "$RAIL_FROZEN" ] \
+      || die "3d: frozen rail '$rail' executable missing: $RAIL_FROZEN"
+    [ -f "$FROZEN_MANIFEST" ] && grep -q "\"$rail\":" "$FROZEN_MANIFEST" \
+      || die "3d: frozen rail '$rail' is missing from $FROZEN_MANIFEST"
+    exe_type="$(file -b "$RAIL_FROZEN")"
+    [[ "$exe_type" == *Mach-O* && "$exe_type" == *arm64* ]] \
+      || die "3d: expected an arm64 Mach-O for '$rail': $RAIL_FROZEN ($exe_type)"
+    echo "3d. frozen rail '$rail' has a manifest-covered arm64 executable"
+  elif [ -e "$RAIL_VENV" ]; then
+    echo "3d. rail '$rail' uses the bundled venv"
+  else
+    die "3c/3d: rail '$rail' ships no Python runtime ($RAIL_VENV or $RAIL_FROZEN)"
+  fi
 done
-
-# 3d. [D3 P3-5] frozen onedir shape: when the frozen rails ship, their
-# exes must exist and the integrity manifest must cover them. The mac
-# freeze produces Mach-O sd-jw / sd-services (NOT .exe); both rails are
-# probed so a half-frozen payload (only jw built) fails LOUD here, on
-# the build machine, instead of silently falling back to the venv rail
-# — the frozen rail being the default spawn path is the whole point.
-if [ -f "$FROZEN_MANIFEST" ]; then
-  for key in "${RAILS[@]}"; do
-    if grep -q "\"$key\":" "$FROZEN_MANIFEST"; then
-      case "$key" in
-        jw)      exe="$OUT_DIR/backend/jw/frozen/sd-jw/sd-jw/sd-jw" ;;
-        services) exe="$OUT_DIR/envs-template/frozen/sd-services/sd-services/sd-services" ;;
-      esac
-      [ -x "$exe" ] || die "3d: frozen rail '$key' in manifest but exe missing: $exe"
-      file "$exe" | grep -q "Mach-O" || die "3d: frozen '$key' exe is not Mach-O: $exe"
-    else
-      echo "3d. frozen rail '$key' absent from manifest (venv rail ships it — asserted above) — OK"
-    fi
-  done
-  echo "3d. frozen onedir shape OK (manifest-covered rails carry Mach-O exes)"
-else
-  echo "3d. no frozen manifest — rails carry no frozen onedir (pre-D3 or dual-rail); OK"
-fi
 
 # [D3 P3-5] codesign --deep timing note (mac full-chain day, see design D3):
 # the frozen onedirs are NEW bundle content under Contents/Resources —
