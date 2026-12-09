@@ -725,7 +725,7 @@ export function resolveArtifactCitations(
           message: latest
             ? `artifact ${artifactId} has no version ${suffixVersion ?? version} in this Project`
             : `artifact ${artifactId} has no versions in this Project`,
-          instruction: "list_artifacts and read_artifact address the Project catalog; re-call declare_claim with a version it contains.",
+          instruction: "Use list_artifacts to find the version in the Project catalog, then re-call declare_claim with that version.",
         },
       };
     }

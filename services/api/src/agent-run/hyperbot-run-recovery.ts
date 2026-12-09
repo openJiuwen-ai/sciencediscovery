@@ -6,6 +6,8 @@ import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { HyperbotClient, HyperbotHttpError } from "@hyperbot/sdk";
+
 type Endpoint = { url: URL; token: string };
 const externalIdPattern = /^sd-[0-9a-f]{64}$/;
 const recheckMissingMs = 60_000;
@@ -49,6 +51,7 @@ export async function recoverHyperbotRuns(dataDir: string, endpoint: Endpoint, s
     throw error;
   });
   const pending = new Set(names.filter((entry) => entry.isFile() && externalIdPattern.test(entry.name)).map((entry) => entry.name));
+  const client = new HyperbotClient(endpoint.url.href, endpoint.token, { requestTimeoutMs: 5_000 });
   while (pending.size && !signal.aborted) {
     for (const id of pending) {
       if (signal.aborted) return;
@@ -56,18 +59,16 @@ export async function recoverHyperbotRuns(dataDir: string, endpoint: Endpoint, s
       if (active.has(path)) { pending.delete(id); continue; }
       try {
         const info = await stat(path);
-        const response = await fetch(new URL(`v1/host-executions/${id}/cancel`, endpoint.url), {
-          method: "POST",
-          headers: { authorization: `Bearer ${endpoint.token}`, "content-type": "application/json" },
-          body: JSON.stringify({ expectedAttempt: 0 }),
-          signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]), redirect: "error",
-        });
-        const result = await response.json() as { externalId?: string; run?: { state?: string }; error?: string };
-        const settled = response.ok && result.externalId === id && terminal.has(result.run?.state ?? "");
-        const replaced = response.status === 409 && result.error === "run_attempt_changed";
-        // A sender can die before an accepted submission becomes visible. Recheck a missing run.
-        const absent = response.status === 404 && result.error === "run_not_found" && Date.now() - info.mtimeMs >= recheckMissingMs;
-        if (settled || replaced || absent) {
+        const settled = await client.cancelHostExecution(id, 0, signal).then(
+          result => result.externalId === id && terminal.has(result.run?.state ?? ""),
+          (error: unknown) => {
+            if (!(error instanceof HyperbotHttpError)) throw error;
+            if (error.status === 409 && error.code === "run_attempt_changed") return true;
+            // A sender can die before an accepted submission becomes visible. Recheck a missing run.
+            return error.status === 404 && error.code === "run_not_found" && Date.now() - info.mtimeMs >= recheckMissingMs;
+          },
+        );
+        if (settled) {
           await rm(path, { force: true });
           pending.delete(id);
         }

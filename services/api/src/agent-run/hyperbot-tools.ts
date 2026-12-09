@@ -1,6 +1,7 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 
+import type { HostToolSpec } from "@hyperbot/contracts";
 import { DurableContextStore } from "@sciencediscovery/context";
 import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestration";
 import { isDeferredToolName, type ToolSpec } from "@sciencediscovery/tools";
@@ -12,6 +13,7 @@ import { waitForRecording } from "./recording-wait.js";
 
 /** Hyperbot rejects a description over this length. */
 const DESCRIPTION_LIMIT = 5_000;
+const projectArtifactReadTool = "read_project_artifact";
 
 /**
  * Append a tool's own rules to its description, stopping before Hyperbot's
@@ -140,7 +142,8 @@ export async function prepareHyperbotTools(
     const nativePageReader = Boolean(options.webFetch && nativeWebTools?.has("fetch_webpage"));
     const nativeSearch = nativeWebTools?.has("web_search");
     const registry = createToolRegistry({
-      ...options, loadedSkillIds, webSearch: undefined, ...(nativePageReader && { webFetch: undefined }),
+      ...options, projectArtifactReadTool, loadedSkillIds,
+      webSearch: undefined, ...(nativePageReader && { webFetch: undefined }),
     }, plugins, durable, {
       deferTool: isDeferredToolName,
       onProgress: (call, chunk) => emit({ type: "tool_execution_progress", toolCallId: call.id, toolName: call.name, chunk }),
@@ -181,16 +184,22 @@ export async function prepareHyperbotTools(
     // The system prompt is fixed at submission, so a deferred tool's rules are
     // carried by its own description and reach the model when it is discovered.
     // A placeholder already ends with its own guidance; rules would only bloat it.
-    const submitted = [...mounted.map((spec) => {
+    const submitted: HostToolSpec[] = [...mounted.map((spec) => {
       const withRules = spec.discover
-        ? { ...spec, description: describeWithRules(spec.description, workspaceRulesForTool(spec.name, eagerNames)) }
+        ? { ...spec, description: describeWithRules(spec.description, workspaceRulesForTool(spec.name, eagerNames)
+          .map(rule => rule.replace(/\bread_artifact\b/g, projectArtifactReadTool))) }
         : spec;
       if ((withRules.name === "run_shell" || withRules.name === "read_file") && typeof withRules.description === "string") {
         const description = scrubSkillFilesystemInvites(withRules.description);
         return description === withRules.description ? withRules : { ...withRules, description };
       }
       return withRules;
-    }), ...placeholders.specs];
+    }), ...placeholders.specs].map(({ parameters, ...spec }) => {
+      if (!parameters || typeof parameters !== "object" || Array.isArray(parameters)) {
+        throw new Error(`Invalid Hyperbot tool schema for ${spec.name}`);
+      }
+      return { ...spec, parameters: parameters as Record<string, unknown> };
+    });
     const promptSections = registry.promptSections("executor");
     trajectory?.useStateProviders({
       providers: [
@@ -201,7 +210,8 @@ export async function prepareHyperbotTools(
     });
     const names = new Set(submittedCatalog.map(({ name }) => name));
     const { systemPrompt: workspacePrompt } = composeSystemPrompt(
-      { ...options, runContract: undefined, specialists: undefined, disclosedToolNames: eagerNames },
+      { ...options, projectArtifactReadTool,
+        runContract: undefined, specialists: undefined, disclosedToolNames: eagerNames },
       names,
       [],
       promptSections,
@@ -217,7 +227,8 @@ export async function prepareHyperbotTools(
       nativePageReader && "Use fetch_webpage for public page text. When a page is unavailable, try another public source or report the gap.",
       "Load Skill instructions only with Hyperbot's read_skill (name=<skill name>). Use search_skills when you need to discover a name. For attached resources, call read_skill again with the same name and that path. Never load a Skill via read_file, run_shell, cat, or $SCIENCEDISCOVERY_SKILLS_DIR/…/SKILL.md — those paths are not the Skill loader. Do not call a host read_skill or read_skill_resource tool.",
       "Use read_tool_result only when a response explicitly supplies a result_id and a non-null next_offset. Copy the result_id and pass next_offset as offset.",
-      "After fetch_webpage returns status partial, continue that same result with read_tool_result instead of fetching the URL again. After retrieval_budget_exhausted, stop fetching and use the sources already read. If fetch_webpage returns retryable:false, do not repeat that URL; try web_search for the title/DOI and an accessible copy, download_public_file + read_file for a public PDF, or another official/preprint source. State the evidence gap only if none works; do not claim the page was read.",
+      names.has(projectArtifactReadTool) && `Use ${projectArtifactReadTool} for ScienceDiscovery Project artifact IDs and versions, including artifacts declared by a subagent. Use Hyperbot's read_artifact for native task attachment IDs.`,
+      "After fetch_webpage returns status partial, continue that same result with read_tool_result instead of fetching the URL again. After retrieval_budget_exhausted, stop fetching and use the sources already read. If fetch_webpage returns retryable:false, do not repeat that URL; try web_search for the title/DOI and an accessible copy, download_public_file + read_artifact for a public PDF, or another official/preprint source. Pass the returned attachment ID as artifact_id. State the evidence gap only if none works; do not claim the page was read.",
       "A page you read with fetch_webpage is a WebPage even when its URL is a DOI or publisher link: pass source_webpage_link to declare_evidence. source_paper_link only resolves a Paper already in the graph (for example from a literature connector); otherwise it returns source_paper_not_found.",
       "Keep later turns cache-friendly: prefer paged reads (offset/limit, read_tool_result, execution_logs cursor) over dumping whole files or full stdout into chat; write large working data to workspace files and return paths/summaries; do not re-read the same artifact or report for verification when a short excerpt or checksum already confirms it.",
       names.has("task")

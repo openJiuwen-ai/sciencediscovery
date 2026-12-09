@@ -94,7 +94,7 @@ test("Hyperbot uses its enabled native webpage reader in place of the host reade
   const options = {
     config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
     enabledConnectorIds: ["web"], sessionId: "web", workspaceRoot: dataDir,
-    executeShell: unused, executePython: unused, webFetch: unused, webSearch: unused,
+    executeShell: unused, executePython: unused, webFetch: unused, webSearch: unused, readArtifact: unused,
   };
   try {
     for (const nativeReader of [false, true]) {
@@ -112,11 +112,14 @@ test("Hyperbot uses its enabled native webpage reader in place of the host reade
         }
         assert.ok(tools.catalog.some(tool => tool.discover !== true), "everyday tools omit discover");
         assert.equal(tools.catalog.some(tool => tool.name === "tool_search"), false);
+        assert.ok("read_project_artifact" in byName);
+        assert.ok(!("read_artifact" in byName));
         assert.ok(tools.catalog.every((tool) => tool.description.length <= 5_000), "every description fits Hyperbot's limit");
         const eager = new Set(tools.catalog.filter((tool) => !tool.discover).map((tool) => tool.name));
         for (const spec of tools.catalog.filter((tool) => tool.discover)) {
           for (const rule of workspaceRulesForTool(spec.name, eager)) {
-            assert.ok(spec.description.includes(rule), `${spec.name} carries its rule in the description`);
+            assert.ok(spec.description.includes(rule.replace(/\bread_artifact\b/g, "read_project_artifact")),
+              `${spec.name} carries its rule in the description`);
             assert.ok(!tools.systemPrompt.includes(rule), `${spec.name} rule stays out of the fixed prompt`);
           }
         }
@@ -128,7 +131,7 @@ test("Hyperbot uses its enabled native webpage reader in place of the host reade
         assert.match(tools.systemPrompt, /never pass their IDs to read_tool_output/);
         assert.match(tools.systemPrompt, /After retrieval_budget_exhausted, stop fetching/);
         assert.match(tools.systemPrompt, /If fetch_webpage returns retryable:false, do not repeat that URL/);
-        assert.match(tools.systemPrompt, /download_public_file \+ read_file for a public PDF/);
+        assert.match(tools.systemPrompt, /download_public_file \+ read_artifact for a public PDF/);
         assert.match(tools.systemPrompt, /source_paper_link only resolves a Paper already in the graph/);
         assert.equal(tools.catalog.some(tool => tool.name === "web_fetch"), !nativeReader);
         assert.equal(tools.catalog.some(tool => tool.name === "web_search"), false);
@@ -943,7 +946,9 @@ test("a deferred tool the model calls unoffered is disclosed once, then runs on 
           const index = claimed.indexOf(callId!);
           resolutions[index] = { content: resolution.content, ok: resolution.ok };
           resolved[index]!.resolve();
-          response.writeHead(204).end();
+          response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+            callId, requiresClaim: true, kind: "job", reference: callId, expiresAt: new Date().toISOString(),
+          }));
         }
       } else {
         response.end(JSON.stringify(execution()));

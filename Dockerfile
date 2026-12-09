@@ -132,6 +132,7 @@ WORKDIR /app
 # package.json).
 COPY --from=manifests /manifests/ ./
 COPY pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY vendor/hyperbot/ ./vendor/hyperbot/
 RUN pnpm install --frozen-lockfile --ignore-scripts
 
 # Install managed Python and the third-party Python dependencies before

@@ -116,6 +116,7 @@ export function configuredMaxParallelToolCalls(
 }
 
 export interface NativeAgentOptions extends WorkspaceAgentOptions {
+  projectArtifactReadTool?: import("@sciencediscovery/workspace").WorkspaceToolOptions["projectArtifactReadTool"];
   versioning?: AgentVersioningOptions;
   /** Stable identity for logging/tracing; use the session id. */
   sessionId: string;
@@ -339,6 +340,7 @@ export function composeSystemPrompt(
   visibleToolNames?: ReadonlySet<string>,
 ): { parts: WorkspacePromptPart[]; systemPrompt: string } {
   const governance = {
+    projectArtifactReadTool: options.projectArtifactReadTool,
     ...(visibleToolNames ? { visibleToolNames } : {}),
     ...(options.disclosedToolNames ? { disclosedToolNames: options.disclosedToolNames } : {}),
     localRunnerAllowed: options.localRunnerAllowed,
@@ -997,6 +999,7 @@ function toolOutputStoreFor(options: NativeAgentOptions): ToolOutputStore {
 
 export function buildTools(options: NativeAgentOptions): AgentTool[] {
   return createWorkspaceTools(options.workspaceRoot, {
+    projectArtifactReadTool: options.projectArtifactReadTool,
     // An oversized child result is stored where `read_tool_output` can serve it,
     // so the handoff can publish a ref instead of only a cut body (#1107).
     saveSubagentResult: async (text) => {

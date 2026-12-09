@@ -358,7 +358,7 @@ export function messagePromptContent(message: Pick<ChatMessage, "annotations" | 
   if (!message.references?.length && !message.annotations?.length) return body;
   const lines = (message.references ?? []).map((reference) => {
     if (reference.kind === "artifact") {
-      return `- Artifact: ${reference.label} (artifact_id=${reference.id}, origin=${reference.origin ?? "unknown"}, created in session ${reference.createdInSessionTitle ?? reference.sessionId ?? "unknown"}); use read_artifact to read its content`;
+      return `- Artifact: ${reference.label} (artifact_id=${reference.id}, origin=${reference.origin ?? "unknown"}, created in session ${reference.createdInSessionTitle ?? reference.sessionId ?? "unknown"}); use the Project artifact reader to read its content`;
     }
     if (reference.kind === "session") return `- Session: ${reference.label} (id: ${reference.id})`;
     return `- Attached skill: ${reference.label} (id: ${reference.id})`;

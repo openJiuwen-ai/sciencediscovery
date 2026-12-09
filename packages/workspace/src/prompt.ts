@@ -249,6 +249,7 @@ ${skillItems}
 }
 
 export interface WorkspacePromptGovernance {
+  projectArtifactReadTool?: "read_project_artifact";
   /** Undefined retains the complete legacy prompt; otherwise disclose capability rules with their tools. */
   visibleToolNames?: ReadonlySet<string>;
   /**
@@ -317,8 +318,9 @@ function buildWorkspacePromptValues(
   scientificEnvsAvailable: boolean,
   governance?: WorkspacePromptGovernance,
 ): string[] {
+  const projectArtifactReadTool = governance?.projectArtifactReadTool ?? "read_artifact";
   return [
-    `${basePrompt(governance)}${
+    `${basePrompt(governance).replace(/\bread_artifact\b/g, projectArtifactReadTool)}${
       governance?.subagent === undefined ? ` ${MAIN_AGENT_FILE_REFERENCE_GUIDANCE}` : ""
     }`,
     governance?.localRunnerAllowed === false
@@ -339,7 +341,7 @@ function buildWorkspacePromptValues(
     capabilityVisible(governance, ["task"]) && governance?.subagentOrchestration
       ? `\n${buildSubagentOrchestrationSection(
         governance.subagentOrchestration === true ? {} : governance.subagentOrchestration,
-      )}${
+      ).replace(/\bread_artifact\b/g, projectArtifactReadTool)}${
         governance?.memoryGraphEnabled
           ? "\n\nDelegation and the citation chain — if you delegate writing a user-facing output (e.g. a report) to a report-writer subagent, that subagent has the same citation-chain tools (declare_evidence, declare_claim, declare_artifact, query_graph) and runs the same flow itself. You do NOT need to declare_claim or declare_artifact on its behalf. Do not pre-declare artifacts the subagent will cite, and do not try to inject [alias] tokens into the subagent's text; the subagent declares its own claims and its own output artifact, and the chips drain onto that artifact automatically. But the report-writer runs that flow only if you make it concrete in the task prompt — it does not infer the flow from its system prompt alone. When you delegate a report-writer, name the artifacts and evidence it should cite (by path or id) and instruct it to declare_claim for each one with [artifactN]/[evidenceN]/[sourcefileN]/[dbrecordN] aliases (sourcefileN for uploaded data files the subagent should cite — pass their file_id in cites_source_file_aliases; dbrecordN for db-search records — pass \"<source>:<identifier>\" like \"uniprot:P38398\" in cites_dbrecord_aliases), write those aliases inline in the report body, and call declare_artifact(output) last so the chips drain onto that version. Without this the report ships with plain-text references and no clickable chips."
           : ""

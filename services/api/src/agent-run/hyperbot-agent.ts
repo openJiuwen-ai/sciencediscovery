@@ -14,6 +14,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { HyperbotClient, HyperbotHttpError } from "@hyperbot/sdk";
+import type { HostExecutionRequest } from "@hyperbot/contracts";
 import type { ExternalWebResult } from "@sciencediscovery/data-source";
 import { resolveModelClientPolicy } from "@sciencediscovery/model";
 import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestration";
@@ -166,11 +168,8 @@ export function hyperbotConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Hyp
 async function hyperbotWebTools(config: HyperbotAgentConfig, fetcher: typeof fetch = fetch): Promise<Set<string>> {
   if (!config.botId) return new Set();
   try {
-    const response = await fetcher(new URL(`v1/bots/${encodeURIComponent(config.botId)}/tools`, config.url), {
-      headers: { authorization: `Bearer ${config.token}` }, signal: AbortSignal.timeout(3_000), redirect: "error",
-    });
-    if (!response.ok) return new Set();
-    const tools: unknown = await response.json();
+    const client = new HyperbotClient(config.url.href, config.token, { fetch: fetcher, requestTimeoutMs: 3_000 });
+    const tools = await client.listBotTools(config.botId);
     if (!Array.isArray(tools)) return new Set();
     return new Set(tools.flatMap(tool => {
       const row = object(tool);
@@ -239,12 +238,6 @@ function hostedHistory(history: HistoryTurn[]): HistoryTurn[] {
   return turns.reverse();
 }
 
-class HyperbotHttpError extends Error {
-  constructor(readonly status: number, readonly code: string) {
-    super(`Hyperbot request failed (${status}, ${code})`);
-  }
-}
-
 /** A bounded reconnect window, independent of the model and tool deadlines. */
 class HyperbotReconnect {
   private failedSince?: number;
@@ -260,37 +253,12 @@ class HyperbotReconnect {
   async wait(error: unknown): Promise<void> {
     this.signal.throwIfAborted();
     const transient = error instanceof TypeError || (error instanceof DOMException && error.name === "TimeoutError")
-      || (error instanceof HyperbotHttpError && transientStatuses.has(error.status));
+      || (error instanceof HyperbotHttpError && error.code !== "invalid_response" && transientStatuses.has(error.status));
     const now = performance.now();
     this.failedSince ??= now;
     if (!transient || now - this.failedSince >= reconnectWindowMs) throw error;
     await delay(this.delayMs, undefined, { signal: this.signal });
     this.delayMs = Math.min(this.delayMs * 2, 1_000);
-  }
-}
-
-async function* readEvents(response: Response): AsyncGenerator<JsonObject> {
-  if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
-    throw new Error("Invalid Hyperbot event stream");
-  }
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  let buffered = "";
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) return;
-      buffered += value;
-      for (let boundary = /\r?\n\r?\n/.exec(buffered); boundary; boundary = /\r?\n\r?\n/.exec(buffered)) {
-        const frame = buffered.slice(0, boundary.index);
-        buffered = buffered.slice(boundary.index + boundary[0].length);
-        const data = frame.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
-        if (data) yield object(JSON.parse(data));
-      }
-      if (buffered.length > 64 * 1024) throw new Error("Invalid Hyperbot event frame");
-    }
-  } finally {
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
   }
 }
 
@@ -335,6 +303,7 @@ function decodeExecution(value: unknown, externalId: string): { id: string; stat
 }
 
 class HyperbotAgent implements NativeAgentHandle {
+  private readonly client: HyperbotClient;
   private readonly controller = new AbortController();
   private readonly listeners = new Set<(event: AgentEvent) => void>();
   private readonly deadlines: RunDeadlines;
@@ -353,6 +322,7 @@ class HyperbotAgent implements NativeAgentHandle {
   private readonly usage = new UsageReporter((event) => this.emit(event));
 
   constructor(private readonly config: HyperbotAgentConfig, private readonly options: NativeAgentOptions) {
+    this.client = new HyperbotClient(config.url.href, config.token, { requestTimeoutMs });
     // Main runs omit maxModelTurns; do not invent a 128 default. Honor an
     // explicit budget when present, still clamped by the Hyperbot safety backstop.
     this.enforcedMaxModelTurns = config.unlimitedModelTurns || options.maxModelTurns === undefined
@@ -494,7 +464,7 @@ class HyperbotAgent implements NativeAgentHandle {
     }
     const externalId = `sd-${sha256([this.options.sessionId, identities.trajectoryId, identities.requestExecutionId])}`;
     const revision = sha256([history, protectedInstructions, windowTokens]);
-    const input = {
+    const input: HostExecutionRequest = {
       version: 1, externalId, input: submittedInput, modelRoute: this.config.modelRoute,
       ...(this.config.mode === "gateway" && { model: { id: this.options.config.model, acceptsImages: true } }),
       ...(tools && { toolCatalog: this.config.toolCatalog }),
@@ -503,8 +473,8 @@ class HyperbotAgent implements NativeAgentHandle {
     };
     const execution = JSON.stringify(input);
     if (Buffer.byteLength(execution) > (windowTokens ? 2 * 1024 * 1024 : 192 * 1024)) throw new Error("This run exceeds Hyperbot's context size limit");
-    const body = tools ? JSON.stringify({ ...input, tools: tools.catalog }) : execution;
-    if (tools && Buffer.byteLength(body) > 2 * 1024 * 1024) throw new Error("This run exceeds Hyperbot's submission size limit");
+    const submission = tools ? { ...input, tools: tools.catalog } : input;
+    if (tools && Buffer.byteLength(JSON.stringify(submission)) > 2 * 1024 * 1024) throw new Error("This run exceeds Hyperbot's submission size limit");
     this.deadlines.start();
     let unregisterGateway: (() => void) | undefined;
     let modelGatewayFailure: string | undefined;
@@ -620,8 +590,8 @@ class HyperbotAgent implements NativeAgentHandle {
       // even when a transport error hides an accepted receipt.
       releaseOwnership = await trackHyperbotRun(this.options.config.dataDir, this.config, externalId);
       this.submitted = { externalId };
-      const base = `v1/host-executions/${externalId}`;
-      const submitted = await this.submit(externalId, body, signal);
+      const submitted = await this.retryIdempotent(signal, async () =>
+        decodeExecution(await this.client.submitHostExecution(submission), externalId));
       this.submitted.attempt = submitted.attempt;
       if (submitted.attempt !== 0) throw new Error("Hyperbot execution was replaced by a newer attempt");
       signal.throwIfAborted();
@@ -633,8 +603,7 @@ class HyperbotAgent implements NativeAgentHandle {
       let sawTerminal = terminalStates.has(submitted.state);
       for (;;) {
         try {
-          for await (const event of readEvents(await this.request(`${base}/events`, { signal,
-            headers: { accept: "text/event-stream", "last-event-id": String(cursor) } }, true))) {
+          for await (const event of this.client.hostExecutionEvents(externalId, cursor, signal)) {
             const attempt = event.attempt;
             if (event.runId !== submitted.id || typeof event.id !== "number" || !Number.isSafeInteger(event.id)
               || typeof attempt !== "number" || !Number.isSafeInteger(attempt) || attempt < 0 || attempt > submitted.attempt) {
@@ -652,7 +621,7 @@ class HyperbotAgent implements NativeAgentHandle {
               // Keep consuming the ordered event stream while one host tool is
               // waiting for user approval. A Worker can emit sibling waits in
               // the same turn; serially awaiting here hides every later card.
-              const running = this.runTool(base, wait.callId, tools).catch((error: unknown) => {
+              const running = this.runTool(externalId, wait.callId, tools).catch((error: unknown) => {
                 toolFailure ??= error;
                 this.controller.abort();
               });
@@ -669,7 +638,7 @@ class HyperbotAgent implements NativeAgentHandle {
           }
           if (activeTools.size) await Promise.all(activeTools);
           if (toolFailure !== undefined) throw toolFailure;
-          settled = decodeExecution(await (await this.request(base, { signal })).json(), externalId);
+          settled = decodeExecution(await this.client.getHostExecution(externalId, signal), externalId);
           reconnect.reset();
         } catch (error) {
           await reconnect.wait(error);
@@ -735,26 +704,14 @@ class HyperbotAgent implements NativeAgentHandle {
     }
   }
 
-  private submit(externalId: string, body: string, signal: AbortSignal) {
-    return this.retryIdempotent(signal, async () => {
-      // Keep the bytes and idempotency key stable after an ambiguous acknowledgement.
-      const response = await this.request("v1/host-executions", { method: "POST", body });
-      return decodeExecution(await response.json(), externalId);
-    });
-  }
-
-  private async runTool(base: string, callId: string, tools: ToolScope): Promise<void> {
-    const url = `${base}/tools/${callId}`;
+  private async runTool(externalId: string, callId: string, tools: ToolScope): Promise<void> {
     const signal = this.controller.signal;
     const endWait = this.deadlines.beginWait();
     try {
       let result = this.receipts.get(callId);
       if (!result) {
-        const claim = JSON.stringify({ claimant: this.claimant });
-        const invocation = await this.retryIdempotent(signal, async () => {
-          const response = await this.request(`${url}/claim`, { method: "POST", signal, body: claim });
-          return object(await response.json());
-        });
+        const invocation = await this.retryIdempotent(signal, async () =>
+          object(await this.client.claimHostTool(externalId, callId, this.claimant, signal)));
         if (invocation.callId !== callId || typeof invocation.name !== "string" || typeof invocation.modelToolCallId !== "string") {
           throw new Error("Invalid claimed Hyperbot tool invocation");
         }
@@ -772,11 +729,8 @@ class HyperbotAgent implements NativeAgentHandle {
       }
       // Hyperbot acknowledges the same claimant and result again after a
       // lost response. Retry only the receipt, outside the tool execution.
-      const receipt = JSON.stringify({ ...result, claimant: this.claimant });
-      await this.retryIdempotent(signal, async () => {
-        const response = await this.request(`${url}/resolve`, { method: "POST", signal, body: receipt });
-        await response.body?.cancel();
-      });
+      const receipt = { ...result, claimant: this.claimant };
+      await this.retryIdempotent(signal, () => this.client.resolveHostTool(externalId, callId, receipt, signal));
       this.receipts.delete(callId);
     } finally { endWait(); }
   }
@@ -816,8 +770,8 @@ class HyperbotAgent implements NativeAgentHandle {
     if (!ask) {
       throw new Error("Hyperbot is waiting for owner approval, but ScienceDiscovery has no approval bridge for this run");
     }
-    const response = await this.request(`v1/actions?runId=${encodeURIComponent(runId)}`, { signal }, false, ownerToken);
-    const listed = await response.json();
+    const owner = new HyperbotClient(this.config.url.href, ownerToken, { requestTimeoutMs });
+    const listed = await owner.listActions(runId, signal);
     if (!Array.isArray(listed)) throw new Error("Invalid Hyperbot action list");
     const pending = listed.map(decodeAction).filter((action) => action.status === "pending");
     if (!pending.length) {
@@ -841,10 +795,7 @@ class HyperbotAgent implements NativeAgentHandle {
             toolCallId: action.id,
           }, signal);
           const resolution = decision === "deny" ? "deny" : "approve";
-          const resolved = await this.request(`v1/actions/${encodeURIComponent(action.id)}/resolve`, {
-            method: "POST", signal, body: JSON.stringify({ decision: resolution }),
-          }, false, ownerToken);
-          await resolved.body?.cancel();
+          await owner.resolveAction(action.id, { decision: resolution }, signal);
           continue;
         }
         if (action.kind === "clarification" && bridgedClarificationTools.has(action.toolName)) {
@@ -863,26 +814,6 @@ class HyperbotAgent implements NativeAgentHandle {
     }
   }
 
-  private async request(path: string, init: RequestInit, stream = false, bearer = this.config.token): Promise<Response> {
-    const headers = new Headers(init.headers);
-    headers.set("authorization", `Bearer ${bearer}`);
-    if (init.body) headers.set("content-type", "application/json");
-    const timeout = new AbortController();
-    const timer = stream ? setTimeout(() => timeout.abort(new DOMException("Hyperbot connection timed out", "TimeoutError")), requestTimeoutMs) : undefined;
-    timer?.unref();
-    const deadline = stream ? timeout.signal : AbortSignal.timeout(requestTimeoutMs);
-    const signal = init.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
-    try {
-      const response = await fetch(new URL(path, this.config.url), { ...init, signal, headers, redirect: "error" });
-      if (!response.ok) {
-        const payload = await response.json().catch(() => undefined) as { error?: unknown } | undefined;
-        const code = typeof payload?.error === "string" && reference.test(payload.error) ? payload.error : "request_failed";
-        throw new HyperbotHttpError(response.status, code);
-      }
-      return response;
-    } finally { clearTimeout(timer); }
-  }
-
   private cancel(): Promise<boolean> | undefined {
     if (!this.submitted) return undefined;
     if (this.submitted.attempt && this.submitted.attempt > 0) return Promise.resolve(true);
@@ -895,10 +826,7 @@ class HyperbotAgent implements NativeAgentHandle {
     try {
       for (;;) {
         try {
-          const response = await this.request(`v1/host-executions/${externalId}/cancel`, {
-            method: "POST", body: JSON.stringify({ expectedAttempt: attempt ?? 0 }), signal,
-          });
-          const result = decodeExecution(await response.json(), externalId);
+          const result = decodeExecution(await this.client.cancelHostExecution(externalId, attempt ?? 0, signal), externalId);
           return terminalStates.has(result.state);
         } catch (error) {
           if (error instanceof HyperbotHttpError && error.status === 409 && error.code === "run_attempt_changed") return true;

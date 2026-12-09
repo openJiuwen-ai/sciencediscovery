@@ -8,7 +8,6 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { singlePageReader } from "./single-page-reader.mjs";
-import { hideHostedAttachmentAliasPlugin } from "./hide-hosted-attachment-alias.mjs";
 import { stageNativeSkills } from "./stage-native-skills.mjs";
 
 function setting(name) {
@@ -39,9 +38,7 @@ async function resolveHyperbotPackage(requireHyperbot, home, name) {
 const hyperbotHome = setting("HYPERBOT_HOME");
 const requireHyperbot = createRequire(resolve(hyperbotHome, "server/package.json"));
 const { trustedHostExecutionPlugin } = await import(pathToFileURL(requireHyperbot.resolve("@hyperbot/execution")).href);
-const { AttachmentTools, hostedAttachmentToolName } = await import(pathToFileURL(requireHyperbot.resolve("@hyperbot/execution/task-materials")).href);
 const { toolServices } = await import(pathToFileURL(requireHyperbot.resolve("@hyperbot/core")).href);
-const { persistenceServices } = await import(pathToFileURL(requireHyperbot.resolve("@hyperbot/persistence/ports")).href);
 const { deepSeekSearchPlugin, webSearchToolPlugin } = await import(pathToFileURL(requireHyperbot.resolve("@hyperbot/web-search")).href);
 const skillsEntry = await resolveHyperbotPackage(requireHyperbot, hyperbotHome, "@hyperbot/skills");
 const { nativeSkillsPlugin } = await import(pathToFileURL(skillsEntry).href);
@@ -99,13 +96,6 @@ const nativeSkills = nativeSkillsPlugin(await stageNativeSkills({
   grants: [{ botId, userId, applicationId: appId }],
 }));
 
-const hideHostedAttachmentAlias = hideHostedAttachmentAliasPlugin({
-  AttachmentTools,
-  hostedAttachmentToolName,
-  toolServices,
-  persistenceServices,
-});
-
 export default {
   apiVersion: 1,
   id: "sciencediscovery-host",
@@ -118,6 +108,6 @@ export default {
     botId,
     modelRoutes: [modelRoute],
     ...(toolCatalogId && { submittedToolCatalogs: [{ id: toolCatalogId, version: process.env.SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION?.trim() || "1" }] }),
-  }]), hideHostedAttachmentAlias, webSearch, singlePageReader(webSearchToolPlugin({ nativeReader: true }), toolServices.registered, toolServices.scoped),
+  }]), webSearch, singlePageReader(webSearchToolPlugin({ nativeReader: true }), toolServices.registered, toolServices.scoped),
   nativeSkills],
 };

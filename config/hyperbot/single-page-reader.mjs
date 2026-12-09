@@ -4,7 +4,7 @@
 const pageReader = "fetch_webpage";
 const eagerNative = new Set(["web_search", "fetch_webpage", "download_public_file"]);
 const blockedPattern = /checking your browser|just a moment|enable javascript and cookies|attention required|recaptcha|verify you are human|ddos protection|access denied|service temporarily unavailable|service unavailable|bad gateway|gateway timeout|too many requests|403 forbidden|404 not found/i;
-const nextPath = "Do not retry the same URL. Try web_search for the title/DOI and an accessible copy, download_public_file + read_file for a public PDF, or another official/preprint source. State the evidence gap only if none works; do not claim the page was read.";
+const nextPath = "Do not retry the same URL. Try web_search for the title/DOI and an accessible copy, download_public_file + read_artifact for a public PDF (pass the returned attachment ID), or another official/preprint source. State the evidence gap only if none works; do not claim the page was read.";
 
 function logFallbackNeed(url, reason) {
   console.warn(`[sciencediscovery] fetch_webpage has no reader fallback: reason=${reason} url=${url}`);

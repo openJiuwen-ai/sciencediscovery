@@ -426,6 +426,8 @@ async function summarizeSubagentResult(subagent: Subagent, saveSubagentResult?: 
 }
 
 export interface WorkspaceToolOptions {
+  /** Model-facing name when the executor has a native attachment reader. */
+  projectArtifactReadTool?: "read_project_artifact";
   /** Persist a child's oversized final text so the parent can read it back.
    *  `read_tool_output(ref, offset, limit)` already exists on the tool-output
    *  store; this is the only seam the workspace layer needs to publish a ref
@@ -2196,7 +2198,11 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     tools.push(extractPdf);
   }
   tools.push(...(options.extraTools ?? []));
-  return filterTools(tools, options.toolPolicy);
+  const allowedTools = filterTools(tools, options.toolPolicy);
+  const projectArtifactReadTool = options.projectArtifactReadTool;
+  return projectArtifactReadTool
+    ? allowedTools.map(tool => tool.name === "read_artifact" ? { ...tool, name: projectArtifactReadTool } : tool)
+    : allowedTools;
 }
 
 /** The same domain handlers are used by the legacy facade and plugin host. */
@@ -2491,7 +2497,7 @@ const taskArgumentMessage = (missing: readonly string[]): string =>
   + "Re-issue this call with a complete prompt.";
 
 /** Default delegation preserves the established request/result and budget semantics. */
-export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSubagent" | "specialists" | "toolPolicy" | "listArtifacts" | "saveSubagentResult">): AgentTool[] {
+export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSubagent" | "specialists" | "toolPolicy" | "listArtifacts" | "saveSubagentResult" | "projectArtifactReadTool">): AgentTool[] {
   const tools: AgentTool[] = [];
   if (options.runSubagent) {
     const specialistSummary = summarizeSpecialistsForTaskTool(options.specialists);
@@ -2552,10 +2558,11 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
         Type.Array(Type.String({ minLength: 1 }), { maxItems: 32 }),
       ], { description: "Tool allowlist: omitted uses the preset; null adds no caller restriction; [] allows no tools. Session permissions, specialist scope and nesting restrictions still apply." })),
     });
+    const projectArtifactReadTool = options.projectArtifactReadTool ?? "read_artifact";
     const task: AgentTool<typeof taskParameters> = {
       description: [
         "Run one focused subagent task and wait for its terminal result. Supply description and prompt. Independent calls may run concurrently; nested delegation is disabled by default.",
-        "The child workspace is isolated: deliver parent inputs via inputPaths. For long deliverables, request declare_artifact plus a concise handoff with artifact ID/version, findings and gaps. Read returned artifacts with read_artifact or copy them with workspace_transfer; child paths are not parent-local files, and an undeclared path is not an artifact reference. Request full inline output only when the user needs it.",
+        `The child workspace is isolated: deliver parent inputs via inputPaths. For long deliverables, request declare_artifact plus a concise handoff with artifact ID/version, findings and gaps. Read returned artifacts with ${projectArtifactReadTool} or copy them with workspace_transfer; child paths are not parent-local files, and an undeclared path is not an artifact reference. Request full inline output only when the user needs it.`,
       ].join(" "),
       execute: async (toolCallId, params, signal) => {
         // A call without its instructions never starts a subagent. It is
@@ -2572,13 +2579,15 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
           ...(params.specialistId ? { specialistId: params.specialistId } : {}),
           ...(params.subagent_type ? { subagentType: params.subagent_type } : {}),
           ...(params.timeout_seconds === undefined ? {} : { timeoutSeconds: params.timeout_seconds }),
-          ...(params.tools === undefined ? {} : { tools: params.tools }),
+          ...(params.tools === undefined ? {} : {
+            tools: params.tools?.map(name => name === projectArtifactReadTool ? "read_artifact" : name) ?? null,
+          }),
         }, signal);
         const artifacts = (await options.listArtifacts?.() ?? [])
           .filter((artifact) => !artifact.deletedAt && artifact.originMeta?.subagentId === subagent.id)
           .map((artifact) => ({ artifact_id: artifact.id, name: artifact.name, version: artifact.currentVersion }));
         const summary = { ...await summarizeSubagentResult(subagent, options.saveSubagentResult), artifacts,
-          artifact_read_hint: "Use read_artifact with artifact_id and version. Child workspace paths are not parent-local paths." };
+          artifact_read_hint: `Use ${projectArtifactReadTool} with artifact_id and version. Child workspace paths are not parent-local paths.` };
         return { content: [{ type: "text", text: JSON.stringify(summary) }], details: { subagent, summary } };
       },
       isConcurrencySafe: () => true,
