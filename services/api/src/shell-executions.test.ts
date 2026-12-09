@@ -1637,6 +1637,23 @@ test("a command's own non-zero exit is a completed execution, not a failed one",
   assert.equal(done.error, undefined, "a non-zero exit is not an execution error");
 });
 
+test("the completion notice names a non-zero exit instead of reporting finished work", async (context) => {
+  const f = await fixture(context);
+  // The notice is what the model reads when the execution wakes it (#2058): a
+  // completed execution whose command failed must not read as done.
+  const runner = {
+    startShellExecution: async (r: ShellExecutionRequest) => ({ ...owner, id: r.executionId, state: "running", queuedAt: "now" }),
+    getShellExecution: async (id: string) => ({
+      ...owner, id, state: "completed", outcome: "command-failed", queuedAt: "now",
+      result: { ...f.result, exitCode: 1 }, version: f.ref,
+    }),
+  } as unknown as RunnerClient;
+  const job = await f.service.start(owner, identity, () => runner, (id, dispatch) => dispatch(request(id)));
+  await f.service.wait(job.id, owner, 1_000);
+  const [notice] = f.notices.unread(owner);
+  assert.match(notice!.message, /: completed; the command exited non-zero; provenance committed\./);
+});
+
 test("an execution that produced no result is still a failed execution", async (context) => {
   const f = await fixture(context);
   // The other half of the distinction: nothing ran to completion, so this is

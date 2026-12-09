@@ -263,6 +263,28 @@ test("subagent tool steps retain cloneable details through the assembly path", (
   });
 });
 
+test("a command that exited non-zero is a failed step in both transcripts", () => {
+  type Ended = Parameters<typeof buildSubagentToolStep>[0];
+  // #2058: the model receives a non-zero exit as a result rather than a tool
+  // error, so `isError` alone would record the failed command as completed.
+  const failedCommand: Ended = { isError: false, toolCallId: "shell-1", toolName: "run_shell", type: "tool_execution_end",
+    result: { content: [{ type: "text", text: '{"outcome":"command-failed","exitCode":1}' }],
+      details: { exitCode: 1, outcome: "command-failed", state: "completed" } } };
+  assert.equal(buildCompletedToolTrace(failedCommand).status, "failed");
+  assert.equal(buildSubagentToolStep(failedCommand).status, "failed");
+  // The lifecycle state is kept as the Runner reported it.
+  assert.deepEqual(buildSubagentToolStep(failedCommand).details, { exitCode: 1, outcome: "command-failed", state: "completed" });
+
+  const succeeded: Ended = { ...failedCommand, result: { content: [{ type: "text", text: "ok" }],
+    details: { exitCode: 0, outcome: "succeeded", state: "completed" } } };
+  assert.equal(buildCompletedToolTrace(succeeded).status, "completed");
+  assert.equal(buildSubagentToolStep(succeeded).status, "completed");
+  // A result that carries no verdict keeps following the error flag.
+  const unmarked: Ended = { ...failedCommand, result: { content: [{ type: "text", text: "ok" }] } };
+  assert.equal(buildSubagentToolStep(unmarked).status, "completed");
+  assert.equal(buildSubagentToolStep({ ...unmarked, isError: true }).status, "failed");
+});
+
 test("tool trace assembly omits details that cannot be cloned or serialized", () => {
   const trace = buildCompletedToolTrace({
     isError: false,

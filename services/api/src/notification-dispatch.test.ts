@@ -87,6 +87,24 @@ test("a delivery is counted for the transcript and re-attached only for the mode
     `summarize the run\n\n${notice.prompt}`);
 });
 
+test("an execution record carries the command verdict beside the lifecycle state", (t) => {
+  const db = new DatabaseSync(":memory:"); t.after(() => db.close());
+  const notifications = new AgentNotifications(db, () => false);
+  const owner = { sessionId: "session", agentId: "main" };
+  notifications.complete(owner, "job", "Execution job on Runner local: completed; the command exited non-zero; provenance committed.");
+  notifications.poll();
+  // #2058: the execution completed, so the lifecycle state alone would file a
+  // failed command with the finished work.
+  const notice = runtimeNotice(notifications.prepareDelivery(owner)!, [
+    { id: "job", outcome: "command-failed", runnerId: "local", state: "completed" },
+  ]);
+  assert.deepEqual(notice.records, [
+    { agentId: "main", kind: "execution", outcome: "command-failed", runnerId: "local", sourceId: "job", state: "completed" },
+  ]);
+  // The model reads the same verdict in the notice text rather than "completed" alone.
+  assert.match(notice.prompt, /completed; the command exited non-zero/);
+});
+
 test("child dispatch preserves owner and requires a saved idle context", async (t) => {
   const db = new DatabaseSync(":memory:"); t.after(() => db.close());
   const notifications = new AgentNotifications(db, () => false);

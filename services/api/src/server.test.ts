@@ -7690,10 +7690,13 @@ test("failed subagent tool steps retain raw input and the full error result", { 
   );
   const toolStep = subagents.body[0]?.steps.find((step) => step.kind === "tool");
   assert.equal(toolStep?.input, pythonCommand(subagentPythonCode));
-  const execution = toolStep?.details as { state?: string; exitCode?: number } | undefined;
-  assert.equal(execution?.state, "failed");
+  const execution = toolStep?.details as { state?: string; outcome?: string; exitCode?: number } | undefined;
+  // #2058: the Runner completed the execution, and the command's own exit is
+  // what failed. The lifecycle state says the first, the outcome the second.
+  assert.equal(execution?.state, "completed");
+  assert.equal(execution?.outcome, "command-failed");
   assert.equal(execution?.exitCode, 1);
-  assert.equal(toolStep?.status, "failed", "Failed Shell result must remain failed in the subagent timeline");
+  assert.equal(toolStep?.status, "failed", "A command that exited non-zero must remain a failed step in the subagent timeline");
   assert.ok((toolStep?.content.length ?? 0) > 400);
   assert.match(toolStep?.content ?? "", /RuntimeError/);
   assert.match(toolStep?.content ?? "", /y{650}/);

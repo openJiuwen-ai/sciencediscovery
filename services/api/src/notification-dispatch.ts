@@ -36,7 +36,7 @@ export function notificationPrompt(batch: NotificationBatch, resume?: Interrupti
  * shows instead of that text. `executions` is the owner's execution catalog,
  * consulted so each execution record names its Runner and outcome. */
 export function runtimeNotice(batch: NotificationBatch,
-  executions: readonly Pick<AgentShellExecution, "id" | "runnerId" | "state">[] = [],
+  executions: readonly Pick<AgentShellExecution, "id" | "outcome" | "runnerId" | "state">[] = [],
   resume?: InterruptionResume): RuntimeNotice {
   const records = batch.notifications.map((notification): RuntimeNoticeRecord => {
     if (notification.kind === "timer") {
@@ -45,7 +45,10 @@ export function runtimeNotice(batch: NotificationBatch,
     const execution = executions.find((candidate) => candidate.id === notification.sourceId);
     return {
       agentId: batch.agentId, kind: "execution", sourceId: notification.sourceId,
-      ...(execution ? { runnerId: execution.runnerId, state: execution.state } : {}),
+      // The lifecycle state alone calls a command that exited non-zero
+      // completed (#2058); the verdict is what lets the UI file it as a failure.
+      ...(execution ? { runnerId: execution.runnerId, state: execution.state,
+        ...(execution.outcome ? { outcome: execution.outcome } : {}) } : {}),
     };
   });
   const executionCount = records.filter((record) => record.kind === "execution").length;

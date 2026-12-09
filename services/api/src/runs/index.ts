@@ -337,6 +337,16 @@ function completedToolEvidence(text: string): Pick<ToolTrace, "preview" | "paper
   return { preview, ...(paperCount !== undefined ? { paperCount } : {}) };
 }
 
+/** Whether a finished tool call is a failed step in the transcript. A Shell
+ * command that ran and exited non-zero reaches the model as a result, not a
+ * tool error (#2058), so `isError` alone would record it as completed. The
+ * transcript is the record of what the run did: the step failed, and
+ * `details.outcome` says it was the command rather than the execution. */
+function toolStepFailed(event: ToolExecutionEndRunEvent): boolean {
+  if (event.isError) return true;
+  return (event.result.details as { outcome?: unknown } | undefined)?.outcome === "command-failed";
+}
+
 export function buildCompletedToolTrace(event: ToolExecutionEndRunEvent, text = aggregateToolText(event.result)): ToolTrace {
   return {
     id: event.toolCallId,
@@ -345,7 +355,7 @@ export function buildCompletedToolTrace(event: ToolExecutionEndRunEvent, text = 
     ...(text !== undefined
       ? { outputChars: text.length, outputStream: toolOutputStreamId(event.toolCallId), ...completedToolEvidence(text) }
       : {}),
-    status: event.isError ? "failed" : "completed",
+    status: toolStepFailed(event) ? "failed" : "completed",
   };
 }
 
@@ -357,7 +367,7 @@ export function appendToolProgress(previous: string, chunk: string): string {
 
 export function buildSubagentToolStep(event: ToolExecutionEndRunEvent, runningStep?: SubagentStep): SubagentStep {
   return {
-    content: aggregateToolText(event.result) ?? (event.isError ? "Tool failed" : "Tool completed"),
+    content: aggregateToolText(event.result) ?? (toolStepFailed(event) ? "Tool failed" : "Tool completed"),
     ...(runningStep?.progress ? { progress: runningStep.progress } : {}),
     createdAt: runningStep?.createdAt ?? new Date().toISOString(),
     ...clonedDetailsEntry(event.result.details),
@@ -365,7 +375,7 @@ export function buildSubagentToolStep(event: ToolExecutionEndRunEvent, runningSt
     ...(runningStep ? { input: runningStep.input ?? runningStep.content } : {}),
     ...(runningStep?.args ? { args: structuredClone(runningStep.args) } : {}),
     kind: "tool",
-    status: event.isError ? "failed" : "completed",
+    status: toolStepFailed(event) ? "failed" : "completed",
     toolCallId: event.toolCallId,
     toolName: event.toolName,
   };

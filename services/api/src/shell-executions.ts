@@ -1039,8 +1039,13 @@ export class ShellExecutions {
       this.save(next);
       this.db.prepare("UPDATE agent_notifications SET source = source || ':legacy-unknown', read_at = coalesce(read_at, ?) WHERE session = ? AND agent = ? AND kind = 'execution' AND source = ? AND message LIKE '%unknown%'")
         .run(Date.now(), execution.sessionId, execution.agentId, execution.id);
+      // The model reads this line when the notice wakes it. A non-zero exit is a
+      // completed execution (#2058), so without the verdict here a command that
+      // failed reads as finished work.
+      const verdict = next.outcome === "command-failed" ? "; the command exited non-zero"
+        : next.outcome === "network-denied" ? "; the sandbox refused at least one outbound host" : "";
       this.notifications.complete(execution, execution.id,
-        `Execution ${execution.id} on Runner ${execution.runnerId}: ${next.state}; provenance ${next.provenance}. Use execution_status / execution_logs to inspect. Do not replay the command.`);
+        `Execution ${execution.id} on Runner ${execution.runnerId}: ${next.state}${verdict}; provenance ${next.provenance}. Use execution_status / execution_logs to inspect. Do not replay the command.`);
       this.db.exec("RELEASE shell_completion");
     } catch (error) {
       this.db.exec("ROLLBACK TO shell_completion; RELEASE shell_completion");
