@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "updated": "2026-12-07",
-  "source": "design doc P1 sec4a hang / sec4b regression (mac-design/perf-guard, 2026-11-24). The budgets come from two different places and the header states which, because a single sentence used to claim both were measured: (1) SHELL-domain components (shell-boot .. warmup-done) are what the parser pairs actually measure on the 2026-11-24 three-session log of the signed v0.4.0 build; (2) API-domain components (run-enqueue .. recording-done) carry DESIGN budget values, NOT measurements from that log -- their instrumentation postdates it (added by the six-metric work), so the 2026-11-24 log cannot contain them. Calibrating (2) against real hardware is tracked in issue #1770 finding 2. First real-hardware values from a DMG built off this branch (macOS arm64, one mock-answered chat) were agent-build 1554ms vs the 1500ms design value (1.04x, inside the x1.4 band) and skills-import 1341ms vs 800ms (1.68x, the only api row above its regression line). An earlier report cited 4569ms / 3891ms: those came from a release DMG that predates this instrumentation, so they measured a different chain and must not be used as calibration input. (3) first-chat-e2e is the WHOLE first-chat window (run-enqueue enter -> the run terminal transition), also a DESIGN budget: no real-hardware end-to-end sample exists yet, so 12000ms / 180000ms are design lines, not measurements. It is deliberately budgeted apart from the eight segments rather than derived by summing them, because those eight are nested, not additive: agent-build wraps skills-list and skills-import, first-byte contains model-dispatch (one streamStarted origin), and recording-done sits in the tail after first-byte. Summing them double-counts, and the sum would drift out of sync with the window the moment any segment is re-budgeted. The reconciliation lives in parse-perf-timeline.mjs firstChatAccounting(), which splits the window into a DISJOINT partition (segments plus explicitly named idle gaps) and asserts residual 0 -- that is the checkable form of the claim that end-to-end equals the parts, and it is what the gate holds to.",
+  "updated": "2026-12-09",
+  "source": "design doc P1 sec4a hang / sec4b regression (mac-design/perf-guard, 2026-11-24). The budgets come from two different places and the header states which, because a single sentence used to claim both were measured: (1) SHELL-domain components (shell-boot .. warmup-done) are what the parser pairs actually measure on the 2026-11-24 three-session log of the signed v0.4.0 build; (2) API-domain components (run-enqueue .. recording-done) carry DESIGN budget values, NOT measurements from that log -- their instrumentation postdates it (added by the six-metric work), so the 2026-11-24 log cannot contain them. Calibrating (2) against real hardware is tracked in issue #1770 finding 2. First real-hardware values from a DMG built off this branch (macOS arm64, one mock-answered chat) were agent-build 1554ms vs the 1500ms design value (1.04x, inside the x1.4 band) and skills-import 1341ms vs 800ms (1.68x, the only api row above its regression line). An earlier report cited 4569ms / 3891ms: those came from a release DMG that predates this instrumentation, so they measured a different chain and must not be used as calibration input. Those three rows (agent-build, skills-list, skills-import) are now re-baselined from that same DMG run, and they are the only api rows that changed: 71 + 1341 <= 1554 keeps the parent line above the two round trips it wraps, which the old design pair (500 + 800 inside 1500) also did and a lone skills-import bump to 1341 could not. agent-build is the parent of both and skills-list is the tightest line in the table at 71ms; both are n=1 on one macOS arm64 host, so they are machine-relative like every other regression line here, and CI keeps running --hang-only until three runs of one runner label exist. skills-list is the row a reviewer should look at first: 71ms is what the DMG measured, and its regression line is therefore 99ms. (3) first-chat-e2e is the WHOLE first-chat window (run-enqueue enter -> the run terminal transition), also a DESIGN budget: no real-hardware end-to-end sample exists yet, so 12000ms / 180000ms are design lines, not measurements. It is deliberately budgeted apart from the eight segments rather than derived by summing them, because those eight are nested, not additive: agent-build wraps skills-list and skills-import, first-byte contains model-dispatch (one streamStarted origin), and recording-done sits in the tail after first-byte. Summing them double-counts, and the sum would drift out of sync with the window the moment any segment is re-budgeted. The reconciliation lives in parse-perf-timeline.mjs firstChatAccounting(), which splits the window into a DISJOINT partition (segments plus explicitly named idle gaps) and asserts residual 0 -- that is the checkable form of the claim that end-to-end equals the parts, and it is what the gate holds to.",
   "mechanism": "hang = fixed seconds, hard fail on exceed; regression = baseline x tolerance, warn on exceed, hard fail on 2nd consecutive run. Missing event pair = hang. Judged per session kind (first/warm); see scripts/lib/perf-verdict.mjs.",
   "toleranceRatio": 1.4,
   "sessions": {
@@ -56,15 +56,15 @@
       },
       "agent-build": {
         "hangMs": 30000,
-        "baselineMs": 1500
+        "baselineMs": 1554
       },
       "skills-list": {
         "hangMs": 30000,
-        "baselineMs": 500
+        "baselineMs": 71
       },
       "skills-import": {
         "hangMs": 30000,
-        "baselineMs": 800
+        "baselineMs": 1341
       },
       "model-dispatch": {
         "hangMs": 60000,
@@ -130,15 +130,15 @@
       },
       "agent-build": {
         "hangMs": 30000,
-        "baselineMs": 1500
+        "baselineMs": 1554
       },
       "skills-list": {
         "hangMs": 30000,
-        "baselineMs": 500
+        "baselineMs": 71
       },
       "skills-import": {
         "hangMs": 30000,
-        "baselineMs": 800
+        "baselineMs": 1341
       },
       "model-dispatch": {
         "hangMs": 60000,

@@ -442,6 +442,13 @@ function watchAgentReady(endpoints: Endpoints, dataDir: string | null): void {
           // instead of the first chat run. Best-effort, off the critical path;
           // failures are logged only and never surface to the user.
           const warmupStartedAt = Date.now();
+          // Issued, not only landed: the perf smoke can terminate this app a
+          // second after AGENT-READY, and a warmup whose response never arrives
+          // otherwise leaves no line at all — "never issued" and "issued and
+          // lost" then read exactly alike (#1770 finding 1). This line is
+          // diagnostic only; the gate still pairs `warmup-done` on the `-> 200`
+          // line below, which is the contract parse-perf-timeline.mjs holds.
+          logToDisk(`[warmup] first-chat ${FIRST_CHAT_WARMUP_PATH} start`);
           void runFirstChatWarmup(endpoints.ui, token).then(
             (status) => logToDisk(`[warmup] first-chat ${FIRST_CHAT_WARMUP_PATH} -> ${status} elapsed=${Date.now() - warmupStartedAt}ms`),
             (err: unknown) => logToDisk(`[warmup] first-chat ${FIRST_CHAT_WARMUP_PATH} failed after ${Date.now() - warmupStartedAt}ms: ${String(err)}`),
