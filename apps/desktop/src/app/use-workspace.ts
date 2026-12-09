@@ -119,6 +119,7 @@ import type {
 import { closeRunStream, reduceRunStream } from "../run-stream/reducer.js";
 import { emptyRunStream, isTerminalRunStatus, type RunStreamState } from "../run-stream/model.js";
 import { modelForNewConversation, readRememberedModel, writeRememberedModel } from "./session-model-memory.js";
+import { readRememberedProject, resolveRememberedProject, writeRememberedProject } from "./last-project-memory.js";
 import type { ReadableStorage } from "../state/storage.js";
 import { pendingPermissions, reconcilePermissions } from "../run-stream/permission.js";
 import { foldRunRecords, replayRun, type RunReplay } from "../run-stream/replay.js";
@@ -2344,7 +2345,11 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const selectProject = useCallback(
     (projectId?: string) => {
       const target = projectId ?? inboxRef.current?.id;
-      if (target === undefined || target === projectRef.current) return;
+      if (target === undefined) return;
+      // A choice is remembered even when it names the Project already in effect:
+      // 无项目 is a real answer, not the absence of one (#2267).
+      writeRememberedProject(modelStorage(), target);
+      if (target === projectRef.current) return;
       // An external Project whose folder moved is reported when it is opened,
       // with the fix named: the row's menu offers 重新指定文件夹. Sending still
       // asks the server, so this check is advisory, never the only guard.
@@ -2395,6 +2400,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       if (projectId !== undefined) {
         projectRef.current = projectId;
         setActiveProjectId(projectId);
+        // The row names the Project before the Session read answers, so it is a
+        // real adoption and the next start may begin there.
+        writeRememberedProject(modelStorage(), projectId);
       }
       if (id === sessionRef.current) return;
       // Leaving a draft page for a Session: that page is not in the column and
@@ -2442,6 +2450,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // is what says which Project it is in.
         projectRef.current = fresh.projectId;
         setActiveProjectId(fresh.projectId);
+        // The Session's own record is what says which Project it is in; a Session
+        // outside every Project stores the inbox id, the explicit 无项目 answer.
+        writeRememberedProject(modelStorage(), fresh.projectId);
         draftModelOverride.current = undefined;
         setSelectedModelId(fresh.modelId);
         setReviewerSettings(reviewer);
@@ -2496,11 +2507,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    */
   const newSession = useCallback(
     (projectId?: string) => {
-      const target = projectId ?? inboxRef.current?.id;
+      const target = projectId ?? projectRef.current ?? inboxRef.current?.id;
       if (target === undefined) {
         toast(TEXT.errors.sessionCreate);
         return;
       }
+      writeRememberedProject(modelStorage(), target);
       // A creation already in flight for the same Project — a double click, or
       // a send that had to make the session first — will open its session when
       // it lands. Starting a draft now would only make that creation's epoch
@@ -3237,9 +3249,19 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         const inbox = await ensureInbox(client);
         inboxRef.current = inbox;
         setInboxProject(inbox);
-        setProjects(await listProjects(client));
-        setActiveProjectId((current) => current ?? inbox.id);
-        projectRef.current = projectRef.current ?? inbox.id;
+        const listedProjects = await listProjects(client);
+        setProjects(listedProjects);
+        // A restart begins where the last conversation was. The remembered id is
+        // only a candidate: a Project the list no longer holds (deleted, or a data
+        // directory replaced under the same storage) falls back to the inbox, and
+        // the dead value is dropped so it cannot fail the next start too.
+        const remembered = readRememberedProject(modelStorage());
+        const startProject = resolveRememberedProject(remembered, listedProjects, inbox.id);
+        setActiveProjectId((current) => current ?? startProject);
+        projectRef.current = projectRef.current ?? startProject;
+        if (remembered !== undefined && remembered !== startProject) {
+          writeRememberedProject(modelStorage(), undefined);
+        }
         const listed = await refreshSessionLists();
         // The sidebar now shows Sessions while the composer is still a draft
         // with none behind it. Sending from there would create a second
@@ -3252,6 +3274,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           adoptProject: (projectId) => {
             setActiveProjectId(projectId);
             projectRef.current = projectId;
+            // The resumed conversation is where the user last was, so the next
+            // start may begin in its Project even when no Session is resumed then.
+            writeRememberedProject(modelStorage(), projectId);
           },
           listed,
           open: sessionRef.current,
@@ -3455,6 +3480,8 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
             if (projectRef.current === project.id) {
               projectRef.current = inboxRef.current?.id;
               setActiveProjectId(inboxRef.current?.id);
+              // The Project is gone; the next start must not look for it again.
+              writeRememberedProject(modelStorage(), inboxRef.current?.id);
               startDraft();
             }
             await refreshSessionLists();

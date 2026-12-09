@@ -4545,6 +4545,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/app/last-project-memory.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/last-project-memory.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/app/use-workspace.ts",
       "risk": "P1",
       "owner": "desktop",
