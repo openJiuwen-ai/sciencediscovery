@@ -24,7 +24,7 @@ node scripts/perf-gate.mjs <log> --json
 node scripts/perf-gate.mjs <log> --fail-on-regression   # 发布跑或两连击时用
 node scripts/perf-gate.mjs <log> --hang-only             # CI 机器无本机基线时
 
-# 单测（44 项，fixture 钉死 2026-11-24 真机实数）
+# 单测（46 项，fixture 钉死 2026-11-24 真机实数）
 node --experimental-strip-types --no-warnings --test test/perf-budget.test.ts
 ```
 
@@ -206,15 +206,18 @@ dataDir（重启后短路跳过解包）、有首次解包 1.0G、有人在 UI �
 **为什么需要独立的 `real` 预算表**：`first`/`warm` 两档是 CI 用 mock（往返 3ms）
 标定的，其中两条对真实模型结构性失效——
 
-- `skills-import` 800ms：二次启动实测 1382ms → 2ms。它是一次性暂存成本，
-  持久化 dataDir 上只发生一次。每跑一次真机就报一次 REG，久了会盖住真回归。
+- `skills-import`：二次启动实测 1382ms → 2ms。它是一次性暂存成本，持久化 dataDir
+  上只发生一次。设计值 800ms（线 1120ms）下每跑一次真机就报一次 REG，久了会盖住
+  真回归；#1770 finding 2 之后 `first`/`warm` 改用冷启动 DMG 实测 1341ms（n=1，
+  线 1877ms），1382ms 已在线内，`real` 档的 1400ms（线 1960ms）只比它高 83ms。
 - `first-byte` 3000ms：这一段**包含模型首字延迟**。实测 3077ms 里 3017ms 是
   模型 TTFT，应用侧约 60ms。mock 基线对真实 provider 不成立。
 
 所以 `perf-budget.json` 多了一档 `real`，只放两种场景下含义相同的组件
 （`skills-import` 取**冷启动**值 1400ms、`first-byte` 取 3500ms、`recording-done`、
 `first-chat-e2e` 取实测 7000ms），启动链仍走 `first`/`warm`。`first`/`warm`
-一个数都没动——CI 语义不变，44 项预算测试仍全绿。
+的 hang 线一个都没动（#1770 finding 2 只重设了 `agent-build` / `skills-list` /
+`skills-import` 三行的回归基线）——CI 仍跑 `--hang-only`，语义不变，46 项预算测试仍全绿。
 
 
 **两种口径为什么必须都支持**：`event=sd-perf` 由 api 的可操作日志写出，

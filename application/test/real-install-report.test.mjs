@@ -401,24 +401,26 @@ test("a ledger with no terminal mark reports the missing event and exits non-zer
 // --- 5. judgement ---------------------------------------------------------
 
 test("over the real line is a regression; the same value passes under the mock line", (t) => {
-  // skills-import 5000ms: over real (1400 x 1.4 = 1960) and over first (800 x 1.4
-  // = 1120) too, so use a value that separates the two tables: 1500ms is over
-  // the mock line (1120) but under the real one (1960). This is the whole
+  // skills-import 5000ms: over real (1400 x 1.4 = 1960) and over first (1341 x 1.4
+  // = 1877) too, so use a value that separates the two tables: 1900ms is over
+  // the mock line (1877) but under the real one (1960). This is the whole
   // reason the real table exists — a genuine first-install cost must not be
-  // reported as a regression forever.
-  const f = fixture({ api: chatLog({ skillsImportMs: 1500 }), shell: launchLog() });
+  // reported as a regression forever. The window is only 83ms wide since #1770
+  // finding 2 re-baselined first/warm skills-import from the cold DMG
+  // measurement (1341ms, n=1), just under the real table's cold 1400ms.
+  const f = fixture({ api: chatLog({ skillsImportMs: 1900 }), shell: launchLog() });
   t.after(() => cleanup(f));
 
   const real = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json", "--budget", "real"]);
   const realData = JSON.parse(real.stdout);
   const realRow = realData.chats[0].rows.find((r) => r.component === "skills-import");
-  assert.equal(realRow.verdict, "ok", "1500ms is under the real line 1960ms");
+  assert.equal(realRow.verdict, "ok", "1900ms is under the real line 1960ms");
   assert.equal(real.status, 0);
 
   const mock = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json", "--budget", "first"]);
   const mockData = JSON.parse(mock.stdout);
   const mockRow = mockData.chats[0].rows.find((r) => r.component === "skills-import");
-  assert.equal(mockRow.verdict, "regression", "1500ms is over the mock line 1120ms");
+  assert.equal(mockRow.verdict, "regression", "1900ms is over the mock line 1877ms");
   assert.equal(mock.status, 1);
 });
 
