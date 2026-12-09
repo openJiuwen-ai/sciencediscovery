@@ -33,6 +33,7 @@ import {
   deriveFeedbackExcerptAfterTitle,
   deriveFeedbackTitle,
   parseFeedbackStatus,
+  validateFeedbackFollowUp,
   buildFeedbackPayload,
   validateFeedbackSubmission,
   type FeedbackImage,
@@ -283,4 +284,19 @@ test("a status response is accepted only with a valid receipt, state and timesta
   assert.equal(parseFeedbackStatus({ ...valid, updatedAt: "not a date" }), undefined);
   assert.equal(parseFeedbackStatus({ ...valid, result: "x".repeat(501) }), undefined);
   assert.equal(parseFeedbackStatus(null), undefined);
+});
+
+test("a follow-up submission is validated without the report-only fields", () => {
+  const valid = {
+    v: 1 as const,
+    receipt: "FB-AAAA-2345",
+    installId: "inst-1",
+    body: "补充：第三步的日志如下。",
+    clientTs: "2026-12-09T09:00:00Z",
+  };
+  assert.deepEqual(validateFeedbackFollowUp(valid), []);
+  assert.ok(validateFeedbackFollowUp({ ...valid, receipt: "FB-1234-5678" }).length > 0);
+  assert.ok(validateFeedbackFollowUp({ ...valid, installId: "" }).length > 0);
+  assert.ok(validateFeedbackFollowUp({ ...valid, body: "" }).length > 0);
+  assert.ok(validateFeedbackFollowUp({ ...valid, body: "x".repeat(2001) }).length > 0);
 });
