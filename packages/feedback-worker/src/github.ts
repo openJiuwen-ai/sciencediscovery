@@ -86,6 +86,10 @@ export async function getIssue(
   };
 }
 
+export class GitHubIssueError extends Error {
+  constructor(readonly status: number) { super(`GitHub issue create failed: ${status}`); }
+}
+
 const GITHUB_API = "https://api.github.com";
 
 /** The receipt in the title is a maintainer-facing identifier: support can find
@@ -252,7 +256,7 @@ export async function createIssue(
     // report; triage can label it afterwards.
     response = await send(undefined);
   }
-  if (!response.ok) throw new Error(`GitHub issue create failed: ${response.status}`);
+  if (!response.ok) throw new GitHubIssueError(response.status);
   const data = (await response.json()) as { number: number; html_url: string };
   return { number: data.number, htmlUrl: data.html_url };
 }
