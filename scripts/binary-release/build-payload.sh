@@ -352,14 +352,26 @@ echo "Assembling the $architecture payload in $output" >&2
 rm -rf -- "$output"
 mkdir -p "$output"
 
-node "$script_dir/fetch-runtime.mjs" --runtime node --arch "$architecture" --output "$output/node-dist"
+# Keep the verified archives beside the payload, where the SEA build can also
+# reuse the Node download. The payload only needs the extracted runtimes.
+runtime_archive_cache="${BINARY_CACHE_DIR:-}"
+if [[ "$runtime_archive_cache" != *[![:space:]]* ]]; then
+  runtime_archive_cache="$(dirname -- "$output")/.downloads"
+fi
+BINARY_CACHE_DIR="$runtime_archive_cache" node "$script_dir/fetch-runtime.mjs" \
+  --runtime node --arch "$architecture" --output "$output/node-dist"
 mkdir -p "$output/node/bin"
 cp "$output/node-dist/bin/node" "$output/node/bin/node"
 cp "$output/node-dist/LICENSE" "$output/node/LICENSE"
 # Only the interpreter is needed; npm and the C++ headers are build-host tools.
 rm -rf -- "$output/node-dist"
 
-node "$script_dir/fetch-runtime.mjs" --runtime python --arch "$architecture" --output "$output/python"
+BINARY_CACHE_DIR="$runtime_archive_cache" node "$script_dir/fetch-runtime.mjs" \
+  --runtime python --arch "$architecture" --output "$output/python"
+if [[ -e "$output/.downloads" ]]; then
+  echo "The runtime download cache must be outside the release payload: $output/.downloads" >&2
+  exit 1
+fi
 
 mkdir -p "$output/provisioner"
 node "$repository_root/scripts/fetch-managed-micromamba.mjs" \

@@ -1,7 +1,8 @@
 import { createTest } from "../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 
@@ -10,6 +11,38 @@ import { loadManifest } from "./fetch-runtime.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 const testRoot = join(repositoryRoot, ".tmp-binary-release-tests");
+
+test("payload runtime assembly keeps download archives out of the shipped tree", async (context) => {
+  await mkdir(testRoot, { recursive: true });
+  const root = await mkdtemp(join(testRoot, "runtime-cache-"));
+  context.after(() => rm(root, { force: true, recursive: true }));
+  const source = await readFile(new URL("./build-payload.sh", import.meta.url), "utf8");
+  const start = source.indexOf('runtime_archive_cache="');
+  const end = source.indexOf('\nmkdir -p "$output/provisioner"', start);
+  assert.ok(start >= 0 && end > start);
+  const script = [
+    "set -euo pipefail",
+    'output="$1"',
+    'script_dir="$2"',
+    'architecture=x86_64',
+    "node() {",
+    '  [[ "$1" == "$script_dir/fetch-runtime.mjs" && "$2" == --runtime && "$6" == --output ]]',
+    '  mkdir -p "$BINARY_CACHE_DIR" "$7/bin"',
+    '  touch "$BINARY_CACHE_DIR/$3.tar" "$7/bin/$3" "$7/LICENSE"',
+    "}",
+    source.slice(start, end),
+  ].join("\n");
+  const defaultCache = join(root, ".downloads");
+  const configuredCache = join(root, "verified-runtime-cache");
+  for (const [label, setting, cache] of [["default", " ", defaultCache], ["configured", configuredCache, configuredCache]]) {
+    const output = join(root, label);
+    execFileSync("bash", ["-c", script, "runtime-stage", output, import.meta.dirname], {
+      env: { ...process.env, BINARY_CACHE_DIR: setting },
+    });
+    assert.deepEqual((await readdir(output)).sort(), ["node", "python"]);
+    assert.deepEqual((await readdir(cache)).sort(), ["node.tar", "python.tar"]);
+  }
+});
 
 test("selects a pinned native generator for native and cross targets", async () => {
   const manifest = await loadManifest();
