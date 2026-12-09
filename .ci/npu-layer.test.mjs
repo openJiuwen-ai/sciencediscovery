@@ -177,7 +177,11 @@ test("the runner and the CLI preflight with the Ascend probe, not without one", 
   assert.ok(JSON.parse(broken.stdout).problems.some((problem) => problem.code === "UNVERIFIED_CAPABILITY"));
 });
 
-test("the tagged NPU plan carries a runnable argv for the smoke workload", () => {
+test("each opt-in entry point carries the argv that runs it from the root", () => {
+  // `pnpm --filter ... exec` runs from services/api, where the repository-
+  // relative path of the live smoke does not resolve.
+  assert.deepEqual(optInCommand("test/api/agent_loop_real_smoke.ts"),
+    ["pnpm", "exec", "tsx", "test/api/agent_loop_real_smoke.ts"]);
   assert.deepEqual(optInCommand(smokeSource, {}), ["python3", smokeSource]);
   assert.deepEqual(optInCommand(smokeSource, { SCIENCE_AGENT_NPU_PYTHON: "/opt/npu/bin/python" }),
     ["/opt/npu/bin/python", smokeSource]);

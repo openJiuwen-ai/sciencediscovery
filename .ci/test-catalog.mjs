@@ -257,8 +257,10 @@ export const testCases = [
     },
     limitation: "The generic image has no Ascend device, driver, MindSpore runtime, or model assets",
     resultPath: "st-npu",
+    // The `npu` profile targets Linux/amd64 and the smoke source declares
+    // `arch:amd64`; an arm64 NPU host first needs a wider policy.
     tags: [
-      "arch:amd64", "arch:arm64", "container:unsupported", "layer:st", "llm:none",
+      "arch:amd64", "container:unsupported", "layer:st", "llm:none",
       "network:none", "npu:required", "sandbox:host",
     ],
   },
