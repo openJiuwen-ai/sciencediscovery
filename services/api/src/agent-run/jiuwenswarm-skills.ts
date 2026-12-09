@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import type { SkillFallbackObservation } from "@sciencediscovery/schema";
 import { join } from "node:path";
 
 import type { JiuwenSwarmSkill } from "@sciencediscovery/schema";
@@ -35,12 +34,9 @@ export async function importSkillsToJiuwenSwarm(
   skills: ReadonlyArray<{ hash: string; id: string }>,
   packagesRoot: string,
   signal?: AbortSignal,
-  onFallback?: (observation: SkillFallbackObservation) => void,
 ): Promise<Map<string, string>> {
   const imported = new Map<string, string>();
   if (!skills.length) return imported;
-  let failed = false;
-  const refused = new Set<string>();
   try {
     const response = await (config.fetch ?? fetch)(`${config.adapterUrl}/agent/skills`, {
       method: "POST",
@@ -53,23 +49,12 @@ export async function importSkillsToJiuwenSwarm(
     });
     if (!response.ok) throw new Error(`HTTP ${response.status} ${(await response.text().catch(() => "")).slice(0, 200)}`);
     const answer = await response.json() as { skills?: Record<string, { error?: string; name?: string }> };
-    for (const { id } of skills) {
-      const result = answer.skills?.[id];
-      if (result?.name) imported.set(id, result.name);
-      else {
-        if (result?.error) refused.add(id);
-        console.warn(`[jiuwenswarm] skill ${id} stays with ScienceDiscovery: ${result?.error ?? "not imported"}`);
-      }
+    for (const [id, result] of Object.entries(answer.skills ?? {})) {
+      if (result.name) imported.set(id, result.name);
+      else console.warn(`[jiuwenswarm] skill ${id} stays with ScienceDiscovery: ${result.error ?? "not imported"}`);
     }
   } catch (error) {
-    failed = true;
     console.warn(`[jiuwenswarm] could not install the run's skills in JiuwenSwarm: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  if (!signal?.aborted) for (const { id } of skills) {
-    if (!imported.has(id)) {
-      try { onFallback?.({ skillId: id, stage: "available", reason: failed || refused.has(id) ? "import-failed" : "missing-import-result" }); }
-      catch { /* Observation must not prevent the existing compatibility fallback. */ }
-    }
   }
   return imported;
 }

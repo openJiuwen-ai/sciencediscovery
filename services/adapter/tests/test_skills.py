@@ -43,10 +43,6 @@ class FakeJiuwenSwarm:
                               + [{"name": "not-installed", "path": "", "installed": False}]}
         if method == "skills.toggle":
             (self.disabled.discard if params["enabled"] else self.disabled.add)(params["name"])
-            state_file = self.root / "skills_state.json"
-            state = json.loads(state_file.read_text()) if state_file.exists() else {}
-            state.setdefault("skill_configs", {})[params["name"]] = {"enabled": params["enabled"]}
-            state_file.write_text(json.dumps(state))
             return {"success": True}
         assert method == "skills.import_local"
         source = Path(params["path"])
@@ -136,7 +132,7 @@ async def test_the_list_says_which_skills_came_from_sciencediscovery_and_which_a
     listed = await sync.listed()
     assert listed == [
         {"name": "sciencediscovery-skill-creator", "description": "sciencediscovery-skill-creator things", "enabled": True, "source": "sciencediscovery", "skillId": "skill-creator"},
-        {"name": "skill-creator", "description": "skill-creator things", "enabled": False, "source": "builtin"},
+        {"name": "skill-creator", "description": "skill-creator things", "enabled": True, "source": "builtin"},
         {"name": "xlsx", "description": "xlsx things", "enabled": False, "source": "builtin"},
     ]
 
@@ -307,54 +303,3 @@ def test_a_command_reading_jiuwenswarms_copy_of_a_skill_reads_the_sandbox_packag
     # A longer name that only starts the same is another skill; a command without the path is untouched.
     assert sandbox_skill_paths(f"ls {jw}-2", dirs) == f"ls {jw}-2"
     assert sandbox_skill_paths("ls /workspace", dirs) == "ls /workspace"
-
-
-async def test_research_defaults_disable_duplicate_and_unrelated_native_skills(tmp_path):
-    jw = jiuwenswarm(tmp_path, "skill-creator", "ppt-creation", "pptx-generator", "financial-document-parser", "xlsx")
-    sync = SkillSync(jw.rpc, URL)
-    listed = {skill["name"]: skill["enabled"] for skill in await sync.listed()}
-    assert listed == {"skill-creator": False, "ppt-creation": True, "pptx-generator": False, "financial-document-parser": False, "xlsx": True}
-    assert (jw.root / "skill-creator" / "SKILL.md").exists()
-    await sync.set_enabled("pptx-generator", True)
-    restarted = SkillSync(jw.rpc, URL)
-    assert next(skill for skill in await restarted.listed() if skill["name"] == "pptx-generator")["enabled"] is True
-
-
-async def test_research_defaults_preserve_explicit_sdk_choices_and_custom_packages(tmp_path):
-    jw = jiuwenswarm(tmp_path, "skill-creator", "ppt-creation", "pptx-generator")
-    sync = SkillSync(jw.rpc, URL)
-    await sync.set_enabled("skill-creator", True)
-    await sync.set_enabled("ppt-creation", False)
-    # A managed package with a colliding name has a different identity.
-    (jw.root / "pptx-generator" / MARKER).write_text(json.dumps({"id": "my-custom-slides", "hash": "h"}))
-    listed = {skill["name"]: skill["enabled"] for skill in await sync.listed()}
-    assert listed == {"skill-creator": True, "ppt-creation": False, "pptx-generator": True}
-
-
-async def test_legacy_idea_tree_skills_default_off_but_can_be_explicitly_enabled(tmp_path):
-    jw = jiuwenswarm(tmp_path)
-    sync = SkillSync(jw.rpc, URL)
-    await sync.sync([{"id": "assessment-screening", "path": str(package(tmp_path, "assessment-screening")), "hash": "h"}])
-    assert (await sync.listed())[0]["enabled"] is False
-    await sync.set_enabled("assessment-screening", True)
-    assert (await SkillSync(jw.rpc, URL).listed())[0]["enabled"] is True
-
-
-async def test_corrupt_sdk_choices_do_not_trigger_default_writes(tmp_path):
-    jw = jiuwenswarm(tmp_path, "skill-creator")
-    (jw.root / "skills_state.json").write_text("broken")
-    rpc, calls = counting_rpc(jw)
-    with pytest.raises(RuntimeError, match="Cannot read SDK skill choices"):
-        await SkillSync(rpc, URL).listed()
-    assert calls.get("skills.toggle", 0) == 0
-
-
-async def test_presentation_fallback_remains_available_if_preferred_package_is_absent(tmp_path):
-    jw = jiuwenswarm(tmp_path, "pptx-generator")
-    assert (await SkillSync(jw.rpc, URL).listed())[0]["enabled"] is True
-
-
-async def test_malformed_import_identity_does_not_match_research_default_policy(tmp_path):
-    jw = jiuwenswarm(tmp_path, "pptx-generator", "ppt-creation")
-    (jw.root / "pptx-generator" / MARKER).write_text(json.dumps({"id": ["assessment-screening"]}))
-    assert next(skill for skill in await SkillSync(jw.rpc, URL).listed() if skill["name"] == "pptx-generator")["enabled"] is True

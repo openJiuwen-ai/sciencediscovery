@@ -463,68 +463,6 @@ def test_hidden_host_tools_are_not_offered_and_ours_of_the_same_name_take_their_
     assert [c["function"]["name"] for c in calls] == ["mcp_sci_read_file", "unavailable__bash", "unavailable__write_file", "subagent_spawn"]
 
 
-@pytest.mark.parametrize("streamed", [False, True])
-@pytest.mark.parametrize("visible", [True, False])
-def test_hidden_tool_feedback_only_suggests_currently_visible_platform_alternatives(streamed, visible):
-    import copy
-    route = LlmRoute(**{**ROUTE.__dict__, "hidden_native_tools": frozenset({"write_file"}),
-                        "recent_calls": [], "shadowed": set()})
-    payload = {"choices": [{"delta" if streamed else "message": {"tool_calls": [
-        {"id": "hidden-write", "index": 0, "function": {"name": "write_file", "arguments": "{}"}},
-    ]}, "finish_reason": "tool_calls"}]}
-    result = StreamingToolRewriter(route).rewrite(payload) if streamed else rewrite_response(payload, route)
-    calls = result["choices"][0]["delta" if streamed else "message"]["tool_calls"]
-    assert calls[0]["function"]["name"] == "unavailable__write_file", "host execution stays blocked"
-    body = {"tools": [tool("mcp_sci_run_shell")] if visible else [], "messages": [
-        {"role": "assistant", "tool_calls": calls},
-        {"role": "tool", "tool_call_id": "hidden-write", "content": repr({
-            "result": "Ability not found in resource_mgr: unavailable__write_file"})},
-    ]}
-    original = copy.deepcopy(body)
-    out = rewrite_request(body, route)
-    error = json.loads(out["messages"][-1]["content"])["error"]
-    assert error["code"] == "TOOL_UNAVAILABLE" and error["retryable"] is False
-    assert error["availableAlternatives"] == (["run_shell"] if visible else [])
-    assert ("run_shell" in error["guidance"]) is visible
-    assert "not executed" in error["message"]
-    assert body == original, "model feedback must not mutate recorded history"
-
-
-@pytest.mark.parametrize("wrap", ["plain", "repr", "json", "text_parts"])
-def test_native_fetch_wrappers_are_decoded_for_the_shared_gateway_quality_gate(wrap):
-    text = "URL: https://example.test/article\nStatus: 200\nContent:\nTitle: Just a moment...\nWarning: This page maybe requiring CAPTCHA."
-    content = {
-        "plain": text,
-        "repr": repr({"result": text}),
-        "json": json.dumps({"result": text}),
-        "text_parts": [{"type": "text", "text": text}],
-    }[wrap]
-    body = {"messages": [
-        {"role": "assistant", "tool_calls": [{"id": "fetch", "function": {"name": "fetch_webpage", "arguments": "{}"}}]},
-        {"role": "tool", "tool_call_id": "fetch", "content": content},
-    ]}
-    assert rewrite_request(body, ROUTE)["messages"][-1]["content"] == text
-
-
-def test_native_feedback_preserves_unrelated_results_and_non_matching_errors():
-    import copy
-    route = LlmRoute(**{**ROUTE.__dict__, "hidden_native_tools": frozenset({"write_file"})})
-    error = "Ability not found in resource_mgr: unavailable__write_file"
-    messages = [
-        {"role": "user", "content": error},
-        {"role": "tool", "tool_call_id": "orphan", "content": error},
-        {"role": "assistant", "tool_calls": [{"id": "x", "function": {"name": "mcp_sci_run_shell", "arguments": "{}"}}]},
-        {"role": "tool", "tool_call_id": "x", "content": error},
-        {"role": "assistant", "tool_calls": [{"id": "hidden", "function": {"name": "unavailable__write_file", "arguments": "{}"}}]},
-        {"role": "tool", "tool_call_id": "hidden", "content": "Permission denied"},
-    ]
-    original = copy.deepcopy(messages)
-    out = rewrite_request({"messages": messages}, route)["messages"]
-    assert [m["content"] for m in out if "content" in m and m["role"] != "system"] == [
-        m["content"] for m in original if "content" in m]
-    assert messages == original
-
-
 def test_native_ask_user_is_hidden_from_the_outgoing_model_tool_list():
     route = LlmRoute(**{**ROUTE.__dict__, "all_native_tools": True,
                         "hidden_native_tools": frozenset({"ask_user"}), "shadowed": set()})

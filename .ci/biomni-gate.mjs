@@ -136,13 +136,7 @@ export function evaluateSuite(plan, documents, policy, baseline) {
   const expected = plan.entries.filter(e => biomniCase(e));
   if (!expected.length && !['release', 'l5'].includes(plan.profile)) return undefined;
   const problems = [], results = [], caseStatuses = [], ids = expected.map(biomniCase);
-  // Manual re-runs may stamp biomniCaseFilter and keep only those cases; skip the full L5 set gate then.
-  const filtered = Array.isArray(plan.biomniCaseFilter) && plan.biomniCaseFilter.length > 0;
-  if (filtered) {
-    if (canonical([...ids].sort()) !== canonical([...plan.biomniCaseFilter].sort())) problems.push('BIOMNI_CASE_FILTER_PLAN_MISMATCH');
-  } else if (canonical([...ids].sort()) !== canonical(l5Tasks.map(t => t.id).sort())) {
-    problems.push('BIOMNI_L5_CASE_SET_REQUIRED');
-  }
+  if (canonical([...ids].sort()) !== canonical(l5Tasks.map(t => t.id).sort())) problems.push('BIOMNI_L5_CASE_SET_REQUIRED');
   if (!['candidate', 'compare', 'temporary'].includes(policy?.mode)) problems.push('INVALID_BASELINE_POLICY');
   if (policy?.mode === 'candidate' && (policy.baseline !== null || baseline)) problems.push('CANDIDATE_MUST_NOT_USE_BASELINE');
   for (const entry of expected) {
@@ -173,24 +167,17 @@ export function evaluateSuite(plan, documents, policy, baseline) {
     }
   }
   const summary = aggregateMetrics(results);
-  // Filtered re-runs are diagnostic: do not apply full-population temporary budgets.
-  const thresholds = (!filtered && policy?.mode === 'temporary')
-    ? temporaryVerdict(results.length === l5Tasks.length ? summary : null, policy)
-    : { warnings: [], problems: [], metrics: [], population: null };
-  if (filtered) thresholds.warnings.push('FILTERED_BIOMNI_SUITE');
+  const thresholds = policy?.mode === 'temporary' ? temporaryVerdict(results.length === l5Tasks.length ? summary : null, policy) : { warnings: [], problems: [], metrics: [] };
   if (summary?.token_usage_complete === false && !thresholds.warnings.includes('JUDGE_USAGE_INCOMPLETE')) thresholds.warnings.push('JUDGE_USAGE_INCOMPLETE');
   problems.push(...thresholds.problems);
   const complete = problems.length === 0;
-  const expectedCount = filtered ? ids.length : l5Tasks.length;
-  return { schema_version: 1, benchmark: 'biomnibench-da',
-    scope: filtered ? `filtered-${ids.length}` : `public-${l5Tasks.length}-active`, dataset_scope: dataset.scope,
+  return { schema_version: 1, benchmark: 'biomnibench-da', scope: `public-${l5Tasks.length}-active`, dataset_scope: dataset.scope,
     excluded_case_ids: [...excludedL5CaseIds], revision: plan.revision,
     status: complete ? policy.mode === 'candidate' ? 'baseline_candidate' : policy.mode === 'temporary' ? thresholds.warnings.length ? 'temporary_baseline_warning' : 'temporary_baseline_passed' : thresholds.warnings.length ? 'non_regression_warning' : 'non_regression_passed' : 'failed',
-    non_regression_certified: complete && !filtered && policy.mode === 'compare' && summary?.token_usage_complete !== false,
-    expected: expectedCount, measured: results.length,
+    non_regression_certified: complete && policy.mode === 'compare' && summary?.token_usage_complete !== false, expected: l5Tasks.length, measured: results.length,
     problems, warnings: thresholds.warnings, thresholds: thresholds.metrics, case_statuses: caseStatuses,
     baseline_kind: policy?.mode, baseline_population: thresholds.population, cases: results, summary,
-    summary_complete: !filtered && results.length === l5Tasks.length };
+    summary_complete: results.length === l5Tasks.length };
 }
 
 export function renderSuite(report) {

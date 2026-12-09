@@ -613,7 +613,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          # Hyperbot's headless build matches Full Hyperbot E2E (Node 24).
+          # Hyperbot's headless build requires Node 24.
           node-version: ${{ needs.policy.outputs.backend == 'hyperbot' && '24.22.3' || '22.19.0' }}
           cache: ${{ !matrix.self_hosted && 'pnpm' || '' }}
 
@@ -1319,11 +1319,10 @@ jobs:
       # D3 sessions (first + warm): Windows twin of the macOS SD_PERF_SMOKE
       # path. Must run BEFORE D7 — the smoke resolves ScienceDiscovery.exe
       # from the newest %TEMP%\sd-install-gate.* tree that D5 left, and D7
-      # uninstalls that tree. Script never ran in CI; continue-on-error so a
-      # smoke failure does not red the installer job. sessions.json is written
-      # by perf-gate.mjs when SD_PERF_JSON_DIR is set; upload is always().
+      # uninstalls that tree. A Hyperbot package must pass the installed
+      # app's startup and first-chat smoke. Upload evidence even on failure.
       - name: Perf smoke (D3 sessions) — first + warm, hang-only
-        continue-on-error: true
+        continue-on-error: ${{ (inputs['package-backend'] || (needs.policy.outputs.backend == 'hyperbot' && 'hyperbot' || 'jiuwenswarm')) != 'hyperbot' }}
         env:
           SD_PERF_MACHINE: windows-latest-x64
           SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics

@@ -247,6 +247,9 @@ jobs:
     env:
       CI_SELF_HOSTED: ${{ github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && vars.CI_SELF_HOSTED_REAL_E2E == 'true' }}
       CI_ALLOW_REAL: "1"
+      CI_E2E_BACKEND: ${{ inputs.backend }}
+      SCIENCE_E2E_HYPERBOT_HOME: ${{ github.workspace }}/.ci-runtime/desktop-hyperbot
+      SCIENCE_E2E_HYPERBOT_PYTHON: ${{ github.workspace }}/.ci-runtime/desktop-hyperbot/.venv/bin/python
       E2E_LLM_BASE_URL: ${{ vars.E2E_LLM_BASE_URL }}
       E2E_LLM_MODEL: ${{ vars.E2E_LLM_MODEL }}
       E2E_LLM_TOKEN: ${{ secrets.E2E_LLM_TOKEN }}
@@ -258,7 +261,7 @@ jobs:
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.19.0
+          node-version: ${{ inputs.backend == 'hyperbot' && '24.22.3' || '22.19.0' }}
           cache: ${{ env.CI_SELF_HOSTED != 'true' && 'pnpm' || '' }}
       - run: pnpm install --frozen-lockfile
       - run: node test/sync-e2e.mjs --write
@@ -281,6 +284,25 @@ jobs:
           fi
           bwrap --ro-bind / / --dev /dev true
       - run: pnpm --filter @sciencediscovery/api... --filter @sciencediscovery/runner... --filter @sciencediscovery/desktop^... build
+      - uses: astral-sh/setup-uv@v6
+        if: inputs.backend == 'hyperbot'
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - name: Resolve Hyperbot revision for Desktop
+        if: inputs.backend == 'hyperbot'
+        id: desktop-hyperbot-pin
+        run: echo "revision=$(node .ci/hyperbot-revision.mjs)" >> "$GITHUB_OUTPUT"
+      - name: Check out Hyperbot for Desktop
+        if: inputs.backend == 'hyperbot'
+        uses: actions/checkout@v4
+        with:
+          repository: ThinkFlowLab/hyperbot
+          ref: ${{ steps.desktop-hyperbot-pin.outputs.revision }}
+          path: hyperbot
+      - name: Provision Hyperbot for Desktop
+        if: inputs.backend == 'hyperbot'
+        run: bash .ci/provision-hyperbot-e2e.sh
       - name: Run Desktop smoke against an isolated API and two Runners
         run: node .ci/run-desktop-real-isolated.mjs
       - name: Reconcile Desktop real execution
@@ -302,7 +324,7 @@ jobs:
       # job-completed hook clears; its evidence directory stays in the workspace.
       - name: Remove credentialed state from the self-hosted workspace
         if: ${{ always() && env.CI_SELF_HOSTED == 'true' }}
-        run: rm -rf .ci-desktop-real .tmp
+        run: rm -rf .ci-desktop-real .ci-runtime/desktop-hyperbot .tmp hyperbot
 
   real-report:
     name: Account for real cases

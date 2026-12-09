@@ -102,7 +102,7 @@ Hyperbot 版使用 Hyperbot 执行器。Windows x64 安装包、macOS ARM64 DMG 
 
 | 变量 | 默认值 | 作用 |
 | --- | --- | --- |
-| `SCIENCE_AGENT_JIUWENSWARM_PROMPT` | `replace` | 默认仅使用产品提示词及显式运行规则；`prepend` 将产品提示词放在 JiuwenSwarm 提示词之前。 |
+| `SCIENCE_AGENT_JIUWENSWARM_PROMPT` | `prepend` | 产品提示词放在 JiuwenSwarm 提示词之前；`replace` 仅使用产品提示词及显式运行规则。 |
 | `SCIENCE_AGENT_JIUWENSWARM_TOOLS` | `jiuwenswarm` | JiuwenSwarm 的网页、记忆、技能等可用工具与产品工具一起提供；`ours` 改用产品工具集。Swarm 直接操作宿主机的 `bash`、文件读写、`glob`、`grep`、`read_pdf` 会被拦截；命令请使用产品的 `run_shell` 等工作区工具。 |
 | `SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS` | `ours` | `ours` 保留产品网页工具并隐藏 JiuwenSwarm 的，产品 Web 设置、缓存和审计随之生效；`jiuwenswarm` 改回 JiuwenSwarm 自己的 `free_search`/`paid_search` 和 `fetch_webpage`。审批仍走 JiuwenSwarm 自己的引擎：联网权限由会话的连接器选择决定，不会出现逐主机审批卡。 |
 | `SCIENCE_AGENT_JIUWENSWARM_PLANNING` | `todo` | 启用规划时由 JiuwenSwarm todo 工具维护计划；`update_plan` 改用产品工具。 |
@@ -115,38 +115,6 @@ Hyperbot 版使用 Hyperbot 执行器。Windows x64 安装包、macOS ARM64 DMG 
 
 部分实现文档**仅适用于 native executor**，包括[原生 Agent 后端](../developer-docs/agent-backend.md)中的上下文压缩、重复工具调用阈值和原生延迟工具可见性；不能直接套用于 JiuwenSwarm。另见[运行时架构](../developer-docs/architecture.md)、[子代理编排](../developer-docs/subagent-orchestration.md)及[历史迁移记录](jiuwenswarm-migration-status.md)。
 
-## 工具归属与发现决策
-
-| 能力组 | JiuwenSwarm 默认归属 | 原因及另一侧的适用条件 |
-| --- | --- | --- |
-| 网页 | `free_search` / `paid_search`、`fetch_webpage` | 复用 SDK 检索；native 或 `TOOLS=ours` 使用产品 `web_search` / `web_fetch`。会话未启用 Web 时，两侧均不可用。 |
-| 计划 | SDK todo | 避免两套计划状态；native 或 `PLANNING=update_plan` 使用产品 `update_plan`。 |
-| 委派 | 平台 `task` | 保留工作区、审批、交接和审计；显式 `SUBAGENTS=jiuwenswarm` 才选择 SDK 子代理生命周期。 |
-| 工具可见性 | 产品模型网关的 `tool_search` | 执行器一次注册允许的工具，网关按运行内发现状态发送 schema；native 使用产品注册表渐进发现。 |
-| SDK 宿主工具拦截名单 | `bash`, `read_file`, `write_file`, `edit_file`, `glob`, `list_files`, `grep`, `read_pdf` | 禁止 SDK 工具绕过产品工作区与沙箱；同名产品 `read_file` / `list_files` 仍走产品处理器。 |
-
-表中简写变量均带 `SCIENCE_AGENT_JIUWENSWARM_` 前缀。工具发现不授予权限，提升后的工具继续经过原有执行注册表、范围检查、审批和审计。
+## Hyperbot 工具发现
 
 Hyperbot 路径使用执行器自己的 `tool_search`：ScienceDiscovery 提交完整允许目录，由 Hyperbot 决定首屏可见工具，发现的工具按原名调用。gateway 模式下 ScienceDiscovery 只执行本次运行中曾提供给模型的工具；拒绝一个尚未提供的延迟工具时，会把该工具的 schema 随拒绝结果一并返回，因此这次披露即视为已提供，重试直接执行，不必再发一次 tool_search。每次披露都记成独立的 `tool.schema_disclosed` run-stream 事件，`model.input` 除 `visibleToolCount`、`deferredToolCount` 外还报告 `disclosedToolCount`，三个计数互斥地划分目录，同一个工具不会被算两次。披露记录按 agent 身份保存在会话内，同一会话的后续运行直接继承，不会为同一个工具再付一次拒绝；reviewer 与主 agent 的目录不同，两者的披露互不继承。该记录只存在于内存：进程重启后丢失，代价是多一次拒绝，不影响正确性。fixed 模式不经产品模型网关，无法核对模型输入，按信任处理。系统提示词在提交时固定，因此延迟工具的规则随该工具的 description 提供；提示词只保留常驻规则和首屏可见工具的规则。提示词按名字点到的工具必须保持常驻首屏：提示词让模型"用 task 工具"、让它在拿到 tool-output ref 时用 `read_tool_output`，却把这两个工具藏起来，只会换来一次拒绝加一次重试，代价高于省下的 schema 字节。由于 Hyperbot 的提示词和 tool_search 卡片都不列出目录里的名字，ScienceDiscovery 在提示词后追加一段延迟工具名单：模型可以用 `select:<名字>` 精确取用，不必靠英文关键词猜测，而 schema 仍然只在发现时下发。名单上限 40 个名字，整体只有数百字节，远小于它替代的那些 schema。用户已挂载的连接器首屏可见，因为挂载本身就是一次选择；已启用但未授权的连接器以延迟占位条目提交其声明的工具，模型可发现它、得知需要授权并据此申请，调用占位条目只返回该指引，不会执行。
-
-保留 SDK `progressive_tool_enabled: false`：当前由产品网关维护唯一的发现／提升状态，SDK 注册表保留固定的执行目录。`scripts/jiuwenswarm.sh` 在 setup/start 时有意重写此值，手改实例配置不会持久生效。这是集成选择，不能解释为 SDK 缺少渐进发现能力。代价是 SDK 到产品网关的请求仍包含完整的已绑定 schema；网关到模型的输入才按需筛选。未来启用 SDK 开关前，需要统一搜索映射、来源集合和提升状态，并验证权限／审计链，不能同时独立开启两套机制。
-
-## 技能目录与描述
-
-技能按三层披露：首轮目录提供名称和描述，选中后通过已有加载器读取完整 `SKILL.md`，引用资源按需读取，不额外引入技能搜索工具。ScienceDiscovery 和用户技能直接使用源 `description`，仅归一化空白；内置技能在自己的 `SKILL.md` 中维护简洁且包含用途、触发条件和关键限制的描述，不另存产品摘要表。修改源描述即可更新目录，无须同步另一份文本。目录不按字符数截断描述，也不因体积丢弃条目。
-
-部分 SDK 内置技能保留人工审核摘要，因为它们的源描述不由产品控制。摘要表位于 `services/api/src/agent-run/jiuwenswarm-skill-catalog.ts` 的 `SDK_BUILTIN_SUMMARIES`；只有来源为 SDK 内置、没有 ScienceDiscovery id 且完整描述归一化后的 SHA-256 与审核值一致时才使用摘要。描述变化即回退到当前完整描述，同名导入或自定义技能不套用 SDK 摘要；没有适用摘要的新技能也保留完整描述。SDK 升级后重新审核时须同步更新指纹和摘要。
-
-## Skill 校验与回退记录
-
-保留 Specialist 与 Skill 两种载体：前者承载调度、连接器和运行配置，后者承载方法及资源。`enabledSkillIds` 是对技能目录的引用，运行时由该目录解析冻结版本，不另存一份专家专属技能正文。`pnpm skills:check` 校验全部内置目录和专家映射，并通过 `docs:check` 接入 L1；它直接读取源码和资源，不要求先构建 workspace 包。
-
-新导入／编辑的技能包校验 frontmatter 名称与目录、非空且最多 1024 字符的描述、Markdown 相对资源引用与围栏闭合，以及 Markdown/JSON/YAML 的 UTF-8 和结构。外部 URL、锚点和显式 URL 模板不当作文件；代码示例中的链接不解析。已持久化旧修订保留兼容读取，下一次编辑仍须通过新校验。内置包始终执行严格检查。
-
-默认 SDK 技能加载方式保留 `read_skill` / `read_skill_resource`，native 保留冻结包 `read_file` 与兼容读取器；没有删除任何加载通道。运行流中的 `skill.fallback` 记录 `agentId`、技能 ID、阶段和原因：`available` 表示导入失败或导入结果缺失后可回退，`used` 表示兼容读取器实际成功；后者不推断 SDK loader 必然失败。取消导入不记为回退，失败或越权读取不记为成功使用；事件不保存 SDK 原始错误正文。
-
-## 模型输入计量
-
-主代理和平台子代理的运行流记录 `model.input`，包含 `agentId`、`metrics.requestId`、可用时的 `responseId`、`toolsSchemaBytes`、`systemPromptBytes`、`deferredToolCount`、`selectedSkillCount` 和 `visibleToolCount`。可通过既有运行事件读取／导出路径获取，持久化后可重放；与 #1808 共用该记录，不另建计量存储或对外接口。
-
-字节数在模型客户端调用前按最终可见 `tools[]` 的紧凑 JSON 和系统提示 UTF-8 计量，不是字符数、provider token 数或特定协议的完整 HTTP 请求体积。deferred 数只统计本次允许且尚未暴露的工具，技能包数按当前运行允许目录计数。Swarm 网关流重试逐次产生独立 requestId；native 在模型客户端 invoke 边界计量，客户端内部的传输重试不另计。Hyperbot 路径在 gateway 模式下按每次网关请求计量，延迟集合取自注册表；fixed 模式不经网关，不记录输入计量。SDK 压缩和会话命名等辅助调用不计入任务输入。provider usage 沿用独立的用量记录；此实现未设置硬预算。
