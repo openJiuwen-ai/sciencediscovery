@@ -593,7 +593,9 @@ $(cat "$APP_UPDATE_YML")"
   # `trap ... EXIT` here would SILENTLY REPLACE the keychain-restore trap
   # (bash keeps one handler per signal). Chain them: append the temp-dir
   # cleanup ahead of the existing handler (shellcheck disable=SC2064 —
-  # the trap body needs the value now, not at exit).
+  # the trap body needs the value now, not at exit). MOUNT_POINT joins
+  # the chain when 5d-bis creates it (an attach failure would otherwise
+  # leave the empty mktemp dir behind — review F16).
   # shellcheck disable=SC2064
   trap "rm -rf '$CARRIER_TMP'; restore_temp_keychain" EXIT
   ditto -x -k "$ZIP" "$CARRIER_TMP/zip" >/dev/null 2>&1 \
@@ -608,6 +610,17 @@ $(cat "$APP_UPDATE_YML")"
   fi
   cmp -s "$APP_UPDATE_YML" "$ZIP_APP/Contents/Resources/app-update.yml" \
     || die "5d: the zip carrier's app-update.yml differs from the packed .app (P1 regression is back — carriers built from a different app)"
+  # [review round 5, HongyeZhou Optional 2] the zip is the updater's
+  # differential-download source — its embedded .app must carry the SAME
+  # notarization ticket the source .app got (5c" validated that one; the
+  # manifest compare above cannot see the staple, which is stamped after
+  # the manifest is rewritten). A ticketless .app inside the zip would
+  # pass everything else and break offline first-launch Gatekeeper for
+  # updater-installed copies.
+  if [ "${SD_MAC_SIGN:-0}" = "1" ]; then
+    xcrun stapler validate "$ZIP_APP" >/dev/null 2>&1 \
+      || die "5d: the zip carrier's .app staple missing/invalid — the updater's source ships without a ticket; do NOT hand-fix, rerun the gate (a rebuild fixes the zip)"
+  fi
   echo "5d. zip carrier embeds the gated .app (manifest + app-update.yml match)"
 
   # --- 5d-bis. DMG carrier content gate --------------------------------------
@@ -619,8 +632,12 @@ $(cat "$APP_UPDATE_YML")"
   # supplied (DAMount.c); a nonexistent path can fail the attach on some
   # OS versions even though this Mac's diskarbitrationd creates it. The
   # repo's own DMG gates (perf-install-gate-mac.sh) mktemp -d first; do
-  # the same, and clean it in the chained EXIT trap.
+  # the same. [F16] the dir joins the chained EXIT trap via MNT_GUARD so
+  # an attach failure cannot leave it behind; the inline path still
+  # detaches + removes on the normal route (detach must precede rm).
   MOUNT_POINT="$(mktemp -d /tmp/sd-dmg-gate.XXXXXX)"
+  # shellcheck disable=SC2064
+  trap "rm -rf '$CARRIER_TMP' '${MOUNT_POINT:-}'; restore_temp_keychain" EXIT
   hdiutil attach -readonly -nobrowse -mountpoint "$MOUNT_POINT" "$DMG" >/dev/null 2>&1 \
     || die "5d-bis: could not mount the DMG: $DMG"
   DMG_APP="$MOUNT_POINT/ScienceDiscovery.app"
