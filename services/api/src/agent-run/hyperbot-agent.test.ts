@@ -19,7 +19,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { createMainAgentProfile, type AgentEvent } from "@sciencediscovery/orchestration";
+import { createMainAgentProfile, createSubagentProfile, DEFAULT_SUBAGENT_MAX_TURNS, type AgentEvent } from "@sciencediscovery/orchestration";
 import { setModelCatalogSnapshot } from "@sciencediscovery/schema";
 import { workspaceRulesForTool } from "@sciencediscovery/workspace";
 
@@ -567,6 +567,65 @@ test("projects native tool activity into ScienceDiscovery across stream rotation
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     await rm(dataDir, { recursive: true, force: true });
   }
+});
+
+test("Hyperbot sends one copy of a new subagent brief and keeps distinct continuation input", async (context) => {
+  const brief = "Read the supplied file, preserve the source, and return its findings.";
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-brief-"));
+  const submissions: Array<{ input: string; externalId: string; budget: { maxModelCalls: number } }> = [];
+  let state = "queued";
+  const server = createServer(async (request, response) => {
+    if (request.url?.endsWith("/events")) {
+      state = "succeeded";
+      response.setHeader("content-type", "text/event-stream");
+      for (const [id, event] of [
+        [1, { type: "model.call_started", callId: "model-1", purpose: "agent", modelId: "fixture" }],
+        [2, { type: "run.state_changed", state }],
+      ] as const) {
+        response.write(`id: ${id}\ndata: ${JSON.stringify({ id, runId: "host-run", attempt: 0, ...event })}\n\n`);
+      }
+      response.end();
+      return;
+    }
+    if (request.method === "POST") {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      submissions.push(JSON.parse(Buffer.concat(chunks).toString()));
+      state = "queued";
+      response.statusCode = 202;
+    }
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify({ externalId: submissions.at(-1)?.externalId,
+      run: { id: "host-run", state, output: state === "succeeded" ? "Findings delivered." : null } }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  context.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((done) => server.close(() => done()));
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  const config = hyperbotConfigFromEnv({
+    SCIENCE_AGENT_EXECUTOR: "hyperbot", SCIENCE_AGENT_HYPERBOT_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    SCIENCE_AGENT_HYPERBOT_TOKEN: token, SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE: "science-text", SCIENCE_AGENT_HYPERBOT_MODEL: "fixture",
+  })!;
+  const profile = createSubagentProfile({ connectorIds: [], deniedToolNames: ["task"], gatewayThreadId: "child-1",
+    maxModelTurns: DEFAULT_SUBAGENT_MAX_TURNS, presetId: "general-purpose", runTimeoutMs: 5_000, workspaceRoot: dataDir });
+  for (const [i, prompt] of [brief, "Report only the newly arrived result."].entries()) {
+    const run = createAgentRun(profile, {
+      createAgent: createHyperbotAgentFactory(config),
+      workspace: { config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
+        enabledConnectorIds: [], workspaceRoot: dataDir, executePython: async () => { throw new Error("unused"); } },
+    }, { agentRunId: `run-${i}`, requestExecutionId: "child-1", purpose: "subagent_task",
+      history: [], prompt, runContract: brief });
+    await run.execute();
+  }
+  for (const { input, budget } of submissions) {
+    assert.match(input, /<run_contract>/);
+    assert.equal(input.split(brief).length, 2);
+    assert.equal(budget.maxModelCalls, 60);
+  }
+  assert.match(submissions[1]!.input, /^Report only the newly arrived result\./);
 });
 
 test("projects native tool replies when the model gateway and tool status arrive in either order", async () => {

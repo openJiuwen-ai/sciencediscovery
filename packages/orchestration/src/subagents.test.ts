@@ -34,7 +34,7 @@ test("general-purpose preset inherits tools, denies nesting, and matches the run
   assert.equal(config.tools, null);
   assert.deepEqual(config.disallowedTools, ["task", "propose_remote_job"]);
   assert.equal(config.timeoutSeconds, DEFAULT_SUBAGENT_TIMEOUT_SECONDS);
-  assert.equal(config.maxTurns, DEFAULT_SUBAGENT_MAX_TURNS);
+  assert.equal(config.maxTurns, 60);
   assert.deepEqual(listSubagentPresets(), [GENERAL_PURPOSE_SUBAGENT]);
 });
 

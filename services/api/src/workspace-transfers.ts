@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { committedWorkspaceSnapshot, publishWorkspaceFile, streamSnapshotFile, workspaceSnapshotFiles, VersionStore, type AgentStateRef } from "@sciencediscovery/cas";
+import { committedWorkspaceSnapshot, publishWorkspaceFile, streamSnapshotFile, workspaceSnapshotFiles, withWorkspaceMutation, VersionStore, type AgentStateRef } from "@sciencediscovery/cas";
 import type { RunnerClient } from "@sciencediscovery/executor";
 import type { ExecutionOwner, WorkspaceTransfer, WorkspaceTransferInput } from "@sciencediscovery/schema";
 
@@ -12,6 +12,8 @@ export interface TransferAccess {
   resolve(id: string): TransferEndpoint;
   /** Orchestrator-only captured local source; never accepted in model input. */
   sourceSnapshot?: AgentStateRef;
+  /** Commit a private handoff's local aliases together, keeping each file's receipt. */
+  checkpointLocalBatch?: boolean;
   committed?(file: WorkspaceTransfer["progress"][number], transfer: WorkspaceTransfer): Promise<void>;
 }
 const terminal = (state: WorkspaceTransfer["state"]) => !["queued", "running"].includes(state);
@@ -116,36 +118,72 @@ export class WorkspaceTransfers {
         });
       });
       this.save(job);
-      for (const file of job.progress) {
-        signal.throwIfAborted();
-        access.resolve(job.sourceWorkspaceId);
-        const target = access.resolve(job.targetWorkspaceId);
-        file.state = "copying"; this.save(job);
-        let transmitted = 0;
-        const self = this;
-        const observed = (async function* () {
-          const chunks = await read(file.sourcePath);
-          for await (const chunk of chunks) {
-            signal.throwIfAborted(); access.resolve(job.sourceWorkspaceId); access.resolve(job.targetWorkspaceId);
-            transmitted += chunk.byteLength; file.bytes = transmitted; self.save(job); yield chunk;
+      const batchTarget = access.checkpointLocalBatch ? access.resolve(job.targetWorkspaceId) : undefined;
+      if (batchTarget && (!("root" in batchTarget) || !access.sourceSnapshot)) {
+        throw new Error("Batched handoff requires a captured source and a local target");
+      }
+      const batchRoot = batchTarget && "root" in batchTarget ? batchTarget.root : undefined;
+      const published: WorkspaceTransfer["progress"] = [];
+      const copyFiles = async () => {
+        for (const file of job.progress) {
+          signal.throwIfAborted();
+          access.resolve(job.sourceWorkspaceId);
+          const target = access.resolve(job.targetWorkspaceId);
+          if (batchRoot && (!("root" in target) || target.root !== batchRoot)) throw new Error("Handoff target changed");
+          file.state = "copying"; this.save(job);
+          let lastSaved = performance.now();
+          const self = this;
+          const observed = (async function* () {
+            const chunks = await read(file.sourcePath);
+            for await (const chunk of chunks) {
+              signal.throwIfAborted(); access.resolve(job.sourceWorkspaceId); access.resolve(job.targetWorkspaceId);
+              file.bytes += chunk.byteLength;
+              if (!batchRoot || performance.now() - lastSaved >= 250) {
+                self.save(job);
+                lastSaved = performance.now();
+              }
+              yield chunk;
+            }
+          })();
+          try {
+            const executable = entries.find((entry) => entry.path === file.sourcePath)!.executable;
+            if ("root" in target) await publishWorkspaceFile({ root: target.root, path: file.targetPath, chunks: observed,
+              expectedBytes: file.size, expectedHash: file.sha256, executable,
+              ...(batchRoot ? {} : { versions: this.versions }),
+              conflict: job.conflict ?? "reject", signal });
+            else await target.runner.uploadWorkspaceSnapshotFile(target.workspaceKey, file.targetPath, observed,
+              { size: file.size, sha256: file.sha256, executable }, job.conflict ?? "reject", signal);
+            if (batchRoot) published.push(file);
+            else {
+              file.state = "completed"; this.save(job);
+              await access.committed?.(file, structuredClone(job));
+            }
+          } catch (error) {
+            // A lost remote response can follow a successful publication; never call that rollback.
+            if (file.state !== "completed") file.state = "root" in target && (error as { code?: string }).code !== "PUBLICATION_UNCONFIRMED"
+              ? (signal.aborted ? "cancelled" : "failed") : "unknown";
+            file.error = error instanceof Error ? error.message : "Transfer failed";
+            throw error;
           }
-        })();
-        try {
-          const executable = entries.find((entry) => entry.path === file.sourcePath)!.executable;
-          if ("root" in target) await publishWorkspaceFile({ root: target.root, path: file.targetPath, chunks: observed,
-            expectedBytes: file.size, expectedHash: file.sha256, executable, versions: this.versions,
-            conflict: job.conflict ?? "reject", signal });
-          else await target.runner.uploadWorkspaceSnapshotFile(target.workspaceKey, file.targetPath, observed,
-            { size: file.size, sha256: file.sha256, executable }, job.conflict ?? "reject", signal);
-          file.state = "completed"; this.save(job);
-          await access.committed?.(file, structuredClone(job));
-        } catch (error) {
-          // A lost remote response can follow a successful publication; never call that rollback.
-          if (file.state !== "completed") file.state = "root" in target && (error as { code?: string }).code !== "PUBLICATION_UNCONFIRMED"
-            ? (signal.aborted ? "cancelled" : "failed") : "unknown";
-          file.error = error instanceof Error ? error.message : "Transfer failed";
-          throw error;
         }
+      };
+      if (batchRoot) {
+        let committed = false;
+        try {
+          await withWorkspaceMutation(this.versions, batchRoot, copyFiles, {
+            kind: "workspace-copy", id: job.id, onCommitted: () => { committed = true; },
+          }, signal);
+        } finally {
+          // Even after a partial copy, the Workspace mutation commits the files
+          // it published. A failed checkpoint leaves their receipts unconfirmed.
+          for (const file of published) file.state = committed ? "completed" : "unknown";
+          if (committed) {
+            this.save(job);
+            for (const file of published) await access.committed?.(file, structuredClone(job));
+          }
+        }
+      } else {
+        await copyFiles();
       }
       job.state = "completed";
     } catch (error) {

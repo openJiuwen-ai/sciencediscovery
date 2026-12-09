@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { access, chmod, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer, type ServerResponse } from "node:http";
 import { connect, createServer as createTcpServer, type AddressInfo } from "node:net";
@@ -6142,12 +6142,11 @@ test("subagent handoff keeps both aliases on one committed source despite parent
   const session = await store.createSession(project.id, "Session", {}, {}, { allowUnconfiguredModel: true });
   const parent = store.workspacePath(session.id);
   await writeFile(resolve(parent, "input.txt"), "committed input");
-  const wait = store.transfers.wait.bind(store.transfers);
-  let waited = 0;
-  context.mock.method(store.transfers, "wait", async (...args: Parameters<typeof wait>) => {
-    const result = await wait(...args);
-    if (++waited === 1) await writeFile(resolve(parent, "input.txt"), "a later parent write");
-    return result;
+  const start = store.transfers.start.bind(store.transfers);
+  context.mock.method(store.transfers, "start", (...args: Parameters<typeof start>) => {
+    const transfer = start(...args);
+    writeFileSync(resolve(parent, "input.txt"), "a later parent write");
+    return transfer;
   });
   await prepareSubagentHandoff(store, session.id, "stable-child", { description: "Read input.txt", prompt: "Inspect the delivered input", inputPaths: ["input.txt"] });
   const child = store.agentWorkspacePath(session.id, "stable-child");
@@ -6155,11 +6154,44 @@ test("subagent handoff keeps both aliases on one committed source despite parent
   assert.equal(await readFile(resolve(child, "input.txt"), "utf8"), "committed input");
   assert.equal(await readFile(resolve(parent, "input.txt"), "utf8"), "a later parent write");
   const jobs = store.transfers.list({ sessionId: session.id, agentId: "main" });
-  assert.equal(jobs.length, 2);
-  assert.equal(jobs[0]?.sourceSnapshotId, jobs[1]?.sourceSnapshotId);
+  assert.equal(jobs.length, 1);
+  assert.deepEqual(jobs[0]?.progress.map(({ targetPath, state }) => [targetPath, state]),
+    [["inputs/input.txt", "completed"], ["input.txt", "completed"]]);
   const revision = store.getWorkspaceFileProvenance(session.id, "subagents/stable-child/input.txt")!.currentRevision;
   assert.equal(revision.contentHash, jobs[0]?.progress[0]?.sha256);
   assert.equal(revision.originMeta?.sourceSnapshotId, jobs[0]?.sourceSnapshotId);
+  await writeFile(resolve(child, "input.txt"), "child write");
+  assert.equal(await readFile(resolve(child, "inputs/input.txt"), "utf8"), "committed input");
+});
+
+test("subagent handoff keeps a committed audit copy after a mirror conflict", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `api-handoff-conflict-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const project = await store.createProject("Handoff conflict");
+  const session = await store.createSession(project.id, "Session", {}, {}, { allowUnconfiguredModel: true });
+  const parent = store.workspacePath(session.id);
+  await mkdir(resolve(parent, "inputs"));
+  await writeFile(resolve(parent, "data.txt"), "first input");
+  await writeFile(resolve(parent, "inputs/data.txt"), "second input");
+  await writeFile(resolve(parent, "later.txt"), "later input");
+
+  const id = "conflict-child";
+  const handoff = await prepareSubagentHandoff(store, session.id, id, {
+    description: "Use inputs", prompt: "Inspect the files", inputPaths: ["data.txt", "inputs/data.txt", "later.txt"],
+  });
+  assert.deepEqual(handoff.inputPaths, ["inputs/data.txt", "inputs/later.txt"]);
+  assert.match(handoff.skippedInputPaths?.[0]?.reason ?? "", /Workspace file already exists/);
+  const root = store.agentWorkspacePath(session.id, id);
+  assert.equal(await readFile(resolve(root, "inputs/data.txt"), "utf8"), "first input");
+  assert.equal(await readFile(resolve(root, "inputs/inputs/data.txt"), "utf8"), "second input");
+  const auditCopy = store.getWorkspaceFileProvenance(session.id, `subagents/${id}/inputs/inputs/data.txt`);
+  const transfer = store.transfers.list({ sessionId: session.id, agentId: "main" }).find(({ state }) => state === "partial");
+  assert.ok(transfer);
+  assert.equal(auditCopy?.currentRevision.originMeta?.transferId, transfer.id);
+  assert.deepEqual(transfer.progress.map(({ state }) => state), ["completed", "failed"]);
 });
 
 test("subagent handoff does not implicitly copy the only parent file", async (context) => {

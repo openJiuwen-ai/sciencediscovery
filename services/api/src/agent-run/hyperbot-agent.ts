@@ -482,7 +482,12 @@ class HyperbotAgent implements NativeAgentHandle {
     const protectedInstructions = tools?.systemPrompt ?? (this.options.workflowInstructions ?? "");
     const systemPromptTail = tools?.systemPromptTail
       ?? (this.options.runContract ? formatRunContract(this.options.runContract) : undefined);
-    const submittedInput = systemPromptTail ? `${text}\n\n${systemPromptTail}` : text;
+    // Hyperbot carries both in the same user message. A fresh child receives
+    // its brief as the run contract; a continuation also needs its new input.
+    const duplicatesContract = this.options.contextScope === "subagent" && text === this.options.runContract;
+    const submittedInput = systemPromptTail
+      ? (duplicatesContract ? systemPromptTail : `${text}\n\n${systemPromptTail}`)
+      : text;
     if (!text.trim() || submittedInput.length > 64_000 || protectedInstructions.length > 96_000
       || history.some(({ input, output }) => input.length > 64_000 || output.length > 64_000)) {
       throw new Error("This run exceeds Hyperbot's text or history limits");

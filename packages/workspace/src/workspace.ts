@@ -2522,7 +2522,7 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
       }), { maxItems: 50 })),
       max_turns: Type.Optional(Type.Integer({
         default: DEFAULT_SUBAGENT_MAX_TURNS,
-        description: "Model-turn budget; independent of the wall-clock timeout.",
+        description: "Model-turn budget, independent of the wall-clock timeout. Set a higher budget for a task that needs many steps.",
         maximum: MAX_SUBAGENT_MAX_TURNS,
         minimum: 1,
       })),

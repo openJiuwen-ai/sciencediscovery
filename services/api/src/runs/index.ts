@@ -1909,6 +1909,7 @@ async function executeAgentRun(
         }
       }
       const subagentConfig = resolveSubagentConfig(input);
+      if (continuation) subagentConfig.maxTurns = continuation.maxTurns;
       const specialist = resolveSubagentSpecialist(store, session.specialistId, input);
       const codexRuntime = input.specialistId?.trim() && specialist?.runtime && specialist.runtime.kind !== "native" ? specialist.runtime : undefined;
       const effectiveCodexRuntime = continuation?.runtimeOptions ?? codexRuntime;

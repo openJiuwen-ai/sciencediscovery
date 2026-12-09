@@ -104,6 +104,7 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
   const manifestPath = `${privateWorkspacePath}/handoff.json`;
   const workspaceRoot = store.workspacePath(sessionId);
   const childRoot = store.agentWorkspacePath(sessionId, subagentId);
+  const sourceWorkspaceId = store.workspaceIdentity(sessionId).id;
   const workspaceId = store.workspaceIdentity(sessionId, `subagent:${subagentId}`).id;
   const versions = new VersionStore(store.dataDir);
   const sourceSnapshot = await committedWorkspaceSnapshot(versions, workspaceRoot);
@@ -139,25 +140,7 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
   const selected = selectSubagentHandoffInputs(availableParentInputFiles, input);
   const parentInputFiles = selected.files;
   await store.createAgentWorkspace(sessionId, subagentId);
-  const copyInput = async (sourcePath: string, targetPath: string) => {
-    const owner = { sessionId, agentId: "main" };
-    const sourceWorkspaceId = store.workspaceIdentity(sessionId).id;
-    const transfer = store.transfers.start(owner, { sourceWorkspaceId, targetWorkspaceId: workspaceId,
-      files: [{ sourcePath, targetPath }] }, {
-      sourceSnapshot,
-      // Only the orchestrator grants this selected parent-to-child delivery;
-      // child tools never receive a capability to browse the parent's root.
-      resolve: (id) => {
-        store.assertSessionWritable(sessionId);
-        if (id === sourceWorkspaceId) return { id, root: workspaceRoot };
-        if (id === workspaceId) return { id, root: childRoot };
-        throw new Error("Workspace is outside this handoff");
-      },
-    });
-    const result = await store.transfers.wait(transfer.id, owner);
-    if (result.state !== "completed") throw new Error(result.error ?? "Handoff transfer did not complete");
-    return { transferId: result.id, bytes: result.progress[0]!.size, sha256: result.progress[0]!.sha256, sourceSnapshotId: result.sourceSnapshotId! };
-  };
+  const owner = { sessionId, agentId: "main" };
   const inputPaths: string[] = [];
   const skippedInputPaths: NonNullable<NonNullable<Subagent["handoff"]>["skippedInputPaths"]> = [...selected.skippedInputPaths];
   let copiedBytes = 0;
@@ -177,39 +160,41 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
       continue;
     }
     const copiedPath = `inputs/${file.path}`;
-    const snapshotDestination = resolveWorkspaceFile(childRoot, copiedPath);
-    const originalPathDestination = resolveWorkspaceFile(childRoot, file.path);
     try {
-      const copied = await copyInput(file.path, copiedPath);
-      const snapshotStat = await stat(snapshotDestination);
-      provenanceInputs.push({
-        mode: "write",
-        modifiedAt: snapshotStat.mtime.toISOString(),
-        origin: "system",
-        originMeta: { kind: "subagent-handoff-copy", sourcePath: file.path, sourceWorkspaceId: store.workspaceIdentity(sessionId).id,
-          workspaceId, transferId: copied.transferId, sha256: copied.sha256, sourceSnapshotId: copied.sourceSnapshotId },
-        ...(file.provenance ? { parentRevisionId: file.provenance.revisionId } : {}),
-        path: `${privateWorkspacePath}/${copiedPath}`,
-        size: copied.bytes,
-        contentHash: copied.sha256,
-        subagentId,
+      const transfer = store.transfers.start(owner, {
+        sourceWorkspaceId, targetWorkspaceId: workspaceId,
+        files: [copiedPath, file.path].map((targetPath) => ({ sourcePath: file.path, targetPath })),
+      }, {
+        sourceSnapshot,
+        checkpointLocalBatch: true,
+        // Only the orchestrator grants this selected parent-to-child delivery;
+        // child tools never receive a capability to browse the parent's root.
+        resolve: (id) => {
+          store.assertSessionWritable(sessionId);
+          if (id === sourceWorkspaceId) return { id, root: workspaceRoot };
+          if (id === workspaceId) return { id, root: childRoot };
+          throw new Error("Workspace is outside this handoff");
+        },
       });
-      if (originalPathDestination !== snapshotDestination) {
-        const originalCopy = await copyInput(file.path, file.path);
-        const originalStat = await stat(originalPathDestination);
+      const result = await store.transfers.wait(transfer.id, owner);
+      const { sourceSnapshotId } = result;
+      if (!sourceSnapshotId) throw new Error(result.error ?? "Handoff source snapshot was not recorded");
+      for (const copied of result.progress.filter((entry) => entry.state === "completed")) {
+        const info = await stat(resolveWorkspaceFile(childRoot, copied.targetPath));
         provenanceInputs.push({
           mode: "write",
-          modifiedAt: originalStat.mtime.toISOString(),
+          modifiedAt: info.mtime.toISOString(),
           origin: "system",
-          originMeta: { kind: "subagent-handoff-copy", sourcePath: file.path, sourceWorkspaceId: store.workspaceIdentity(sessionId).id,
-            workspaceId, transferId: originalCopy.transferId, sha256: originalCopy.sha256, sourceSnapshotId: originalCopy.sourceSnapshotId },
+          originMeta: { kind: "subagent-handoff-copy", sourcePath: file.path, sourceWorkspaceId,
+            workspaceId, transferId: result.id, sha256: copied.sha256, sourceSnapshotId },
           ...(file.provenance ? { parentRevisionId: file.provenance.revisionId } : {}),
-          path: `${privateWorkspacePath}/${file.path}`,
-          size: originalCopy.bytes,
-          contentHash: originalCopy.sha256,
+          path: `${privateWorkspacePath}/${copied.targetPath}`,
+          size: copied.size,
+          contentHash: copied.sha256,
           subagentId,
         });
       }
+      if (result.state !== "completed") throw new Error(result.error ?? "Handoff transfer did not complete");
       inputPaths.push(copiedPath);
       copiedBytes += file.size;
       copiedFiles += 1;
