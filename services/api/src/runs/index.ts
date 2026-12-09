@@ -210,6 +210,7 @@ import {
 } from "@sciencediscovery/specialist";
 import { MAX_PAPER_PDF_BYTES, PaperService } from "../papers.js";
 import { closedModelContext } from "./model-context.js";
+import { collectForegroundExecutionDelivery } from "./subagent-foreground-executions.js";
 import { RemoteComputeClient } from "@sciencediscovery/executor";
 import { effectiveModelTurns } from "@sciencediscovery/runtime-core";
 import { classifySubagentFailure } from "@sciencediscovery/specialist";
@@ -1950,6 +1951,9 @@ async function executeAgentRun(
         setDeadline(subagentConfig.timeoutSeconds);
         const wallClockTimeoutSignal = timeoutController.signal;
         const childSignal = AbortSignal.any([parentSignal, childController.signal, wallClockTimeoutSignal]);
+        const owner = { sessionId, agentId: `subagent:${subagent.id}` };
+        const previousExecutionIds = continuation
+          ? new Set(store.shellExecutions.list(owner).map((record) => record.id)) : undefined;
         await ideaTreeRuntime?.recordSubagent(subagent.id);
         await emit({ subagent, type: "subagent.updated" });
         // Mirror the subagent's start into one scope SubTask node. objective /
@@ -1974,6 +1978,8 @@ async function executeAgentRun(
         let handoff: NonNullable<Subagent["handoff"]> | undefined;
         const releaseParentWait = continuation ? undefined : mainExecution?.beginExternalWait();
         let assistantOutput = "";
+        let foregroundDelivery: NotificationBatch | undefined;
+        let confirmationStartedAt: string | undefined;
         let activeMessageStep: { id: string; kind: Extract<SubagentStep["kind"], "assistant" | "thinking"> } | undefined;
         /** Turns the child actually reported a figure for, which is what its
          *  ledger row sums — `turnCount` also counts a turn that started and
@@ -2405,7 +2411,15 @@ async function executeAgentRun(
           }
           if (event.type === "model_usage" && event.usageReported) subagentReportedTurns += 1;
           if (event.type === "usage") {
-            subagent.usage = event.usage;
+            const usage = capturedModelUsage({ usage: event.usage, usageReported: true });
+            if (confirmationStartedAt && subagent.usage) {
+              const total = addCapturedModelUsage(capturedModelUsage({ usage: subagent.usage, usageReported: true }), usage);
+              subagent.usage = {
+                cacheReadTokens: total.cacheReadTokens, cacheWriteTokens: total.cacheWriteTokens,
+                reasoningTokens: total.reasoningTokens, inputTokens: total.inputTokens ?? 0,
+                outputTokens: total.outputTokens ?? 0, totalTokens: total.totalTokens ?? 0,
+              };
+            } else subagent.usage = event.usage;
             finalizeMessageStep();
             void emit({ subagentId: subagent.id, type: "subagent.usage", usage: event.usage });
             scheduleProgressFlush();
@@ -2420,15 +2434,15 @@ async function executeAgentRun(
             // own row instead of a second one under the same id (#1109 review).
             void appendDelegatedModelUsage(store, {
               finishedAt: new Date().toISOString(),
-              invocationId: `subagent:${subagent.id}:${runId}`,
+              invocationId: `subagent:${subagent.id}:${runId}${confirmationStartedAt ? ":foreground-confirmation" : ""}`,
               model: subagent.model?.model ?? selectedModel.model,
               modelProfileId: subagent.model?.id ?? selectedModel.id,
               modelProfileName: subagent.model?.name ?? selectedModel.name,
               parentRunId: runId,
               sessionId,
-              startedAt: subagent.createdAt,
+              startedAt: confirmationStartedAt ?? subagent.createdAt,
               turnsRecorded: Math.max(1, subagentReportedTurns),
-              usage: capturedModelUsage({ usage: event.usage, usageReported: true }),
+              usage,
             }).catch((error: unknown) => {
               runLog.warn("subagent_usage_persist_failed", { errorMessage: shortErrorMessage(error), subagentId: subagent.id });
             });
@@ -2438,7 +2452,7 @@ async function executeAgentRun(
         const versions = new VersionStore(store.dataDir);
         const history = continuation?.contextRef
           ? closedModelContext((await versions.readRecord<{ history: AgentHistoryMessage[] }>(continuation.contextRef, "SubagentContext")).value.history) : [];
-        subagentRunHandle = runSubagentTask({
+        const subagentRunOptions: Parameters<typeof runSubagentTask>[0] = {
           bindings: {
             pluginSettings: settingsSnapshot.plugins,
             ...(codexRuntime ? {
@@ -2528,15 +2542,73 @@ async function executeAgentRun(
           prompt: continuation ? modelContent : subagentExecutionPrompt,
           requestExecutionId: childExecution.identity.executionId,
           runContract: subagentExecutionPrompt,
-        });
+        };
+        subagentRunHandle = runSubagentTask(subagentRunOptions);
         subagentBoundHandle = subagentRunHandle;
         externalWaitByExecution.set(
           childExecution.identity.executionId,
           () => subagentRunHandle!.beginExternalWait(),
         );
         if (notificationDelivery && !store.notifications.deliveryAllowed(notificationDelivery)) throw new Error("Agent stopped before notification delivery");
-        const result = await subagentRunHandle.execute();
+        let result = await subagentRunHandle.execute();
         stampEnforcedBound(subagent, subagentBoundHandle);
+        const foreground = await collectForegroundExecutionDelivery(store, owner, childSignal, previousExecutionIds);
+        foregroundDelivery = foreground.delivery;
+        if (foregroundDelivery) {
+          const maxModelTurns = (subagent.effectiveMaxTurns ?? subagentProfile.budget.maxModelTurns)
+            - (subagent.turnCount - startingTurn);
+          if (maxModelTurns <= 0) {
+            maxTurnsExceeded = true;
+            throw new Error("Subagent turn budget exhausted before confirming foreground execution results");
+          }
+          const remainingMs = Math.max(1, subagentConfig.timeoutSeconds * 1000 - (Date.now() - deadlineStarted));
+          const allowedToolNames = ["execution_status", "execution_logs"].filter((name) =>
+            !subagentProfile.toolPolicy.deniedToolNames.includes(name)
+            && (!subagentProfile.toolPolicy.allowedToolNames || subagentProfile.toolPolicy.allowedToolNames.includes(name)));
+          const executionIds = new Set(foregroundDelivery.notifications.map((notice) => notice.sourceId));
+          const shell = subagentWorkspace.shellExecutions;
+          if (!shell) throw new Error("Subagent cannot read foreground execution results");
+          const inspect = (id: string) => {
+            if (!executionIds.has(id)) throw new Error("This execution is outside the foreground confirmation scope");
+            return id;
+          };
+          publishStep({
+            content: "Confirming foreground execution results",
+            createdAt: new Date().toISOString(), id: randomUUID(), kind: "system", status: "completed",
+          });
+          const confirmationStartStep = steps.length;
+          confirmationStartedAt = new Date().toISOString();
+          subagentReportedTurns = 0;
+          subagentRunHandle = runSubagentTask({
+            ...subagentRunOptions,
+            bindings: {
+              ...subagentRunOptions.bindings,
+              workspace: {
+                ...subagentWorkspace,
+                shellExecutions: {
+                  ...shell,
+                  list: () => foreground.executions.filter((record) => executionIds.has(record.id)),
+                  get: (id) => shell.get(inspect(id)),
+                  logs: (id, cursor) => shell.logs(inspect(id), cursor),
+                  wait: (id, ms, signal) => shell.wait(inspect(id), ms, signal),
+                },
+              },
+            },
+            history: closedModelContext(result.finalMessages),
+            profile: {
+              ...subagentProfile,
+              budget: { maxModelTurns, runTimeoutMs: Math.min(remainingMs, subagentProfile.budget.runTimeoutMs) },
+              toolPolicy: { ...subagentProfile.toolPolicy, allowedToolNames },
+            },
+            prompt: `${runtimeNotice(foregroundDelivery, foreground.executions).prompt}\n`
+              + "Confirm these foreground execution results and update your final answer for the parent agent. "
+              + "Preserve the delegated task's output requirements. Do not start new work or rerun commands.",
+          });
+          result = await subagentRunHandle.execute();
+          if (result.suspended || !subagentFinalText({ steps: steps.slice(confirmationStartStep) })) {
+            throw new Error("Subagent ended before confirming foreground execution results");
+          }
+        }
         const contextRef = await versions.putRecord("SubagentContext", { history: closedModelContext(result.finalMessages) });
         const contextRefs = await RefStore.open(versions);
         try {
@@ -2626,12 +2698,14 @@ async function executeAgentRun(
             steps,
           };
         }
+        const confirmedForeground = subagent.status === "completed" ? foregroundDelivery : undefined;
         if (continuation) {
           // The wake run reports on its own turn; the record keeps the task's history.
           continuationTurnStatus = subagent.status;
           subagent = settleSubagentContinuation(continuation, subagent);
         }
         subagent = await store.updateSubagent(subagent);
+        if (confirmedForeground) store.notifications.acknowledge(confirmedForeground);
         await emit({ subagent, type: "subagent.updated" });
         // Mirror the subagent's terminal state into its scope SubTask node.
         // ON MATCH fills only the gaps (status / summary / finishedAt); the

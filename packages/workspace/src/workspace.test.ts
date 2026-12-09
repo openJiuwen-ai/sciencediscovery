@@ -2573,9 +2573,10 @@ test("Shell background mode and management tools do not start additional Shells"
   const shell = tools.find((tool) => tool.name === "run_shell")!;
   const background = await shell.execute("background", { command: "python -m sample", background: true, runner_id: "remote", environment_id: "env", cwd: "input" });
   assert.equal(calls.length, 1, "background returns on acceptance without waiting");
-  assert.deepEqual(JSON.parse(calls[0]!), { code: "python -m sample", input: { environmentId: "env", cwd: "input" }, call: "background", runner: "remote" });
+  assert.deepEqual(JSON.parse(calls[0]!), { code: "python -m sample", input: { background: true, environmentId: "env", cwd: "input" }, call: "background", runner: "remote" });
   assert.match((background.content[0] as { text: string }).text, /still running/);
   await shell.execute("foreground", { command: "echo next", wait_ms: 5 });
+  assert.equal(JSON.parse(calls[1]!).input.background, false);
   assert.equal(calls.at(-1), "wait:job:5");
   const status = await tools.find((tool) => tool.name === "execution_status")!.execute("status", { execution_id: "job", wait_ms: 0 });
   const statusText = (status.content[0] as { text: string }).text;

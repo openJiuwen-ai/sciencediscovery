@@ -758,6 +758,7 @@ export function createWorkspaceExecutionBindings(
         const { prepared, shellApprovalSource } = await prepareShell(code, "ephemeral", signal, toolCallId, runnerId, environment);
         const workspaceId = options.store.workspaceIdentity(options.sessionId, options.agentId, prepared.runnerId).id;
         return delivered(await options.store.shellExecutions.start(executionOwner, {
+          background: environment.background,
           ownerSignal: options.ownerSignal,
           runnerId: prepared.runnerId!, turnId: options.executionId,
           workspaceId,

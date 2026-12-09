@@ -477,7 +477,7 @@ export interface WorkspaceToolOptions {
     cancel(id: string): unknown;
   };
   shellExecutions?: {
-    start(code: string, input: { environmentId?: string; cwd?: string; networkAuthorizationId?: string } & import("@sciencediscovery/schema").ShellRecoveryOptions, signal?: AbortSignal, toolCallId?: string, runnerId?: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
+    start(code: string, input: { background?: boolean; environmentId?: string; cwd?: string; networkAuthorizationId?: string } & import("@sciencediscovery/schema").ShellRecoveryOptions, signal?: AbortSignal, toolCallId?: string, runnerId?: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
     wait(id: string, waitMs: number, signal?: AbortSignal): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
     list(): import("@sciencediscovery/schema").AgentShellExecution[];
     get(id: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
@@ -1877,6 +1877,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
         const cwd = workspaceRelativeCwd(workspaceRoot, params.cwd);
         if (options.shellExecutions) {
           let execution = await options.shellExecutions.start(code, {
+            background: params.background ?? false,
             ...(params.recovery_metadata_path ? { recoveryMetadataPath: params.recovery_metadata_path } : {}),
             ...(params.recovery_context ? { recoveryContext: params.recovery_context as import("@sciencediscovery/schema").RecoveryContext } : {}),
             environmentId: params.environment_id, cwd, ...(params.network_authorization_id !== undefined ? { networkAuthorizationId: params.network_authorization_id } : {}),

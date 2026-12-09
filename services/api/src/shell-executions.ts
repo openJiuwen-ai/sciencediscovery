@@ -739,7 +739,7 @@ export class ShellExecutions {
   }
 
   /** Return only after the Runner acknowledges acceptance (or an explicit unknown outcome). */
-  async start(owner: ExecutionOwner, { ownerSignal, ...identity }: { runnerId: string; workspaceId: string; turnId: string; ownerSignal?: AbortSignal },
+  async start(owner: ExecutionOwner, { ownerSignal, background, ...identity }: { runnerId: string; workspaceId: string; turnId: string; ownerSignal?: AbortSignal; background?: boolean },
     runner: () => RunnerClient, recordExecution: RecordExecution, contextOrAttempt?: ((id: string) => ShellExecutionContext) | RecoveryAttempt,
     finalizeFailure?: ExecutionRecoveryHandlers["finalizeFailure"], continuation?: RecoveryAttempt): Promise<AgentShellExecution> {
     ownerSignal?.throwIfAborted();
@@ -766,6 +766,7 @@ export class ShellExecutions {
     }
     const execution: Record = { ...owner, ...identity, id: randomUUID(), state: "queued",
       queuedAt: new Date().toISOString(), accepted: false, provenance: "pending", dispatchPhase: "prepared", finalization: "pending",
+      ...(background !== undefined ? { background } : {}),
       ...(recoveryAttempt ? { recoveryContext: recoveryAttempt.context } : {}) };
     if (context) {
       execution.originalExecutionContext = context(execution.id);

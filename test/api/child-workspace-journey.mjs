@@ -113,6 +113,8 @@ const stub = createServer(async (request, response) => {
       if (results.length) assert.ok(!JSON.stringify(results).includes("refusedBecause"), JSON.stringify(results));
     }
     const childBackground = input.messages?.some((message) => message.role === "user" && typeof message.content === "string" && message.content.includes("Child background journey"));
+    const childForeground = input.messages?.some((message) => typeof message.content === "string" && message.content.includes("Child foreground journey"));
+    const foregroundConfirmation = childForeground && child && `${latestUser}`.includes("Confirm these foreground execution results");
     const restartActive = input.messages?.some((message) => typeof message.content === "string" && message.content.includes("Restart active child"));
     if (childBackground && !wake) {
       call = !results.length ? (child
@@ -122,6 +124,17 @@ const stub = createServer(async (request, response) => {
         childReplyHeld = true;
         await new Promise((done) => { releaseChildReply = done; });
       }
+    }
+    if (childForeground && !wake) {
+      call = !results.length ? (child
+        ? { name: "run_shell", arguments: { command: "sleep 1; printf child-foreground >> child-foreground.txt", wait_ms: 1 } }
+        : { name: "task", arguments: { description: "Foreground child", prompt: "Child foreground journey: run one shell command and summarize its result.", subagent_type: "general-purpose" } }) : undefined;
+      if (results.length && child) assert.match(JSON.parse(results[0].content).state, /^(queued|running)$/);
+      if (results.length && !child) assert.match(JSON.parse(results[0].content).finalText, /Confirmed foreground result/);
+    }
+    if (foregroundConfirmation) {
+      assert.ok(!input.tools?.some((tool) => tool.function?.name === "run_shell"));
+      assert.match(latestUser, /completed; provenance committed/);
     }
     if (managed && !wake) {
       const data = (index) => JSON.parse(results[index].content);
@@ -156,7 +169,7 @@ const stub = createServer(async (request, response) => {
     response.writeHead(200, { "content-type": "text/event-stream" });
     const delta = call ? { role: "assistant", tool_calls: [{ index: 0, id: `call-${child ? "child" : "main"}-${results.length}`,
       type: "function", function: { name: call.name, arguments: JSON.stringify(call.arguments) } }] }
-      : { role: "assistant", content: wake ? "Received retained notification; no command replay." : child ? "Delivered isolated result." : "Child result is available." };
+      : { role: "assistant", content: foregroundConfirmation ? "Confirmed foreground result." : wake ? "Received retained notification; no command replay." : child ? "Delivered isolated result." : "Child result is available." };
     const frame = (value, finish_reason) => ({ id: "journey", object: "chat.completion.chunk", created: 1, model: "journey",
       choices: [{ index: 0, delta: value, finish_reason }] });
     response.write(`data: ${JSON.stringify(frame(delta, null))}\n\n`);
@@ -227,6 +240,24 @@ try {
     await json(`/api/sessions/${session.id}/files`, { path: "selected.txt", content: "parent original" });
     await json(`/api/sessions/${session.id}/files`, { path: "hidden.txt", content: "not delivered" });
     return "Project/Session created; selected.txt and hidden.txt saved through HTTP";
+  });
+  await step("前台等待到期后在原委派中确认结果", "主 Agent 收到已确认的结果，前台完成通知不再唤起子 Agent。", async () => {
+    const target = await json(`/api/projects/${session.projectId}/sessions`, { title: "Child foreground completion", modelId: session.modelId, approvalMode: "always_allow" });
+    const initial = await json(`/api/sessions/${target.id}/runs`, { content: "Child foreground journey: delegate one foreground command." });
+    const runPath = `/api/sessions/${target.id}/runs`;
+    await until(async () => {
+      const run = (await json(runPath)).find((item) => item.id === initial.id);
+      if (run?.status === "failed") assert.fail(JSON.stringify(run));
+      return run?.status === "completed";
+    });
+    const [child] = await json(`/api/sessions/${target.id}/subagents`);
+    assert.equal(child.status, "completed");
+    assert.equal(child.steps.filter((entry) => entry.toolName === "run_shell").length, 1);
+    assert.ok(child.steps.some((entry) => entry.kind === "assistant" && entry.content.includes("Confirmed foreground result")));
+    assert.equal(await readFile(resolve(dataDir, "projects", target.projectId, "sessions", target.id, "agent-workspaces", child.handoff.workspaceId, "child-foreground.txt"), "utf8"), "child-foreground");
+    const end = Date.now() + 1200;
+    await until(async () => { assert.equal((await json(runPath)).length, 1); return Date.now() >= end; });
+    return "Foreground execution completed once, its result reached the parent in the task response, and no separate wake was queued";
   });
   await step("3. 委派子 Agent 执行并声明本地产物", "子 Agent 只能看到选定文件，Shell 完成，产物可查询。", async () => {
     const response = await fetch(`${api}/api/sessions/${session.id}/messages`, { method: "POST", headers: {
