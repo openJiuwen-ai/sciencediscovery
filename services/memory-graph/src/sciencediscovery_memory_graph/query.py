@@ -1697,29 +1697,34 @@ def get_trace(
 
     target = target_label or "ResearchGoal"
     with driver.session() as session:
-        # Step 1: locate the start node's elementId + label — same all-fields
-        # OR match as get_chain (task_id/code_id/artifact_id/link/goal_id/
-        # evidence_id/claim_id), with the session/Paper exception so
-        # a session-scoped read still finds cross-session Papers.
+        # Step 1: locate the start node's elementId + label — the same
+        # task_id/code_id/artifact_id/link/goal_id/evidence_id/claim_id
+        # identifiers as get_chain, with the session/Paper exception so a
+        # session-scoped read still finds cross-session Papers.
+        #
+        # Query each identifier as an inline node property instead of one
+        # `MATCH (n) WHERE n.a = $id OR n.b = $id ...` scan. The local graph
+        # indexes inline equality (`_candidates` reads ``g.pidx``); an OR over
+        # WHERE predicates falls back to every node in the database, which is
+        # what pushed a 7k-node trace past the 250k work budget before these
+        # queries were split.
         try:
-            src_result = session.run(
-                """
-                MATCH (n)
-                WHERE (n.task_id       = $id
-                   OR n.code_id       = $id
-                   OR n.artifact_id   = $id
-                   OR n.link          = $id
-                   OR n.goal_id       = $id
-                   OR n.evidence_id   = $id
-                   OR n.claim_id      = $id)
-                  AND ($sid IS NULL OR n.session_id = $sid OR n:Paper)
-                RETURN elementId(n) AS src_eid, labels(n)[0] AS src_label,
-                       n AS node LIMIT 1
-                """,
-                id=node_id,
-                sid=session_id,
-            )
-            src_rec = src_result.single()
+            src_rec = None
+            for identifier in ("task_id", "code_id", "artifact_id", "link",
+                               "goal_id", "evidence_id", "claim_id"):
+                src_result = session.run(
+                    f"""
+                    MATCH (n {{{identifier}: $id}})
+                    WHERE ($sid IS NULL OR n.session_id = $sid OR n:Paper)
+                    RETURN elementId(n) AS src_eid, labels(n)[0] AS src_label,
+                           n AS node LIMIT 1
+                    """,
+                    id=node_id,
+                    sid=session_id,
+                )
+                src_rec = src_result.single()
+                if src_rec is not None:
+                    break
         except CypherBudgetExceeded:
             # A large session can exceed the local interpreter's work budget
             # before the start node resolves. A reviewer gets a truncated trace

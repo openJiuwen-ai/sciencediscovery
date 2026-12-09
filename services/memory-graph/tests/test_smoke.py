@@ -2154,6 +2154,38 @@ def test_trace_and_view_goal_fit_the_budget_on_a_long_next_spine(
     assert exists.json()["viewGoal"] is True
 
 
+def test_trace_start_lookup_uses_the_property_index_on_a_large_graph(
+    local_client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The start lookup must not scan every node in the database.
+
+    A deployment with thousands of nodes used to spend its whole work budget in
+    ``MATCH (n) WHERE n.a = $id OR n.b = $id ...`` before the first hop. Each
+    identifier is now an inline property match, which the local graph resolves
+    through its equality index.
+    """
+    from sciencediscovery_memory_graph import _cypher
+    from sciencediscovery_memory_graph.backend import handle
+
+    with handle().session() as s:
+        s.run("UNWIND range(0, 1999) AS i "
+              "CREATE (:Evidence {seq: i, evidence_id: 'noise-' + toString(i), session_id: 'noise'})")
+        s.run("CREATE (:Artifact {artifact_id: 'art-indexed', session_id: 'indexed'})")
+        s.run("CREATE (:ResearchGoal {goal_id: 'goal-indexed', session_id: 'indexed'})")
+    monkeypatch.setattr(_cypher, "_MAX_QUERY_WORK", 20_000)
+
+    response = local_client.post(
+        "/trace/provenance",
+        json={"node_id": "art-indexed", "session_id": "indexed"},
+        headers=_HEADERS,
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["start_node"]["label"] == "Artifact"
+    assert body["start_node"]["id"].startswith("art-indexed")
+    assert body["truncated"] is False, body
+
+
 def test_trace_degrades_to_truncated_instead_of_503_when_the_budget_is_exhausted(
     local_client: TestClient, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
