@@ -617,7 +617,9 @@ test("Hyperbot sends one copy of a new subagent brief and keeps distinct continu
     const run = createAgentRun(profile, {
       createAgent: createHyperbotAgentFactory(config),
       workspace: { config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
-        enabledConnectorIds: [], workspaceRoot: dataDir, executePython: async () => { throw new Error("unused"); } },
+        enabledConnectorIds: [], workspaceRoot: dataDir,
+        executePython: async () => { throw new Error("unused"); },
+        executeShell: async () => { throw new Error("unused"); } },
     }, { agentRunId: `run-${i}`, requestExecutionId: "child-1", purpose: "subagent_task",
       history: [], prompt, runContract: brief });
     await run.execute();
