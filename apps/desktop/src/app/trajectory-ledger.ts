@@ -264,7 +264,7 @@ function markerRow(requestId: string, turn: number | null, time: string | null, 
 export function buildLedger(
   index: LedgerIndex,
   inputs: LedgerInputs | undefined,
-  options: { agentId?: string; includeHeader?: boolean } = {},
+  options: { agentId?: string; includeHeader?: boolean; headerRequest?: LedgerInputRequest } = {},
 ): Ledger {
   const mainId = options.agentId ?? mainAgentId(index);
   const allEntries = [...index.entries, ...(index.untimedEntries ?? index.historicalEntries ?? [])];
@@ -594,7 +594,8 @@ export function buildLedger(
 
   // The header shows the first request once, with the prompt and tool catalog
   // it was sent. It is loaded separately from the tail window.
-  const first = [...loaded.values()].find((request) => request.first === true)
+  const first = options.headerRequest
+    ?? [...loaded.values()].find((request) => request.first === true)
     ?? (inputs?.requests ?? []).find((request) => request.first === true);
   const headerRows: LedgerRow[] = [];
   if (options.includeHeader !== false && first !== undefined) {
@@ -621,6 +622,11 @@ export function buildLedger(
     warnings: [...(index.warnings ?? [])],
     subagents,
   };
+}
+
+/** The newest page of requests; the header request is fetched separately. */
+export function latestRequestWindow(requestIds: readonly string[], size = 20): string[] {
+  return requestIds.slice(Math.max(0, requestIds.length - size));
 }
 
 /**

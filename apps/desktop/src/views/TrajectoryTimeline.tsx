@@ -31,6 +31,10 @@ interface Props {
   selectedRowKey?: string;
   selection?: TimeDomain;
   actualDuration: boolean;
+  /** Requests before the loaded page are not on screen. */
+  hasEarlier?: boolean;
+  loadingEarlier?: boolean;
+  onLoadEarlier?: () => void;
   onSelect(rowKey: string): void;
   onSelectionChange(range: TimeDomain | undefined): void;
 }
@@ -56,7 +60,8 @@ function duration(milliseconds: number): string {
  * Interaction state lives here; every calculation is in the pure module.
  */
 export function TrajectoryTimeline({
-  blocks, lanes, selectedRowKey, selection, actualDuration, onSelect, onSelectionChange,
+  blocks, lanes, selectedRowKey, selection, actualDuration, hasEarlier = false,
+  loadingEarlier = false, onLoadEarlier, onSelect, onSelectionChange,
 }: Props) {
   const full = useMemo(() => domainOf(blocks), [blocks]);
   const [domain, setDomain] = useState<TimeDomain | undefined>(full);
@@ -135,6 +140,18 @@ export function TrajectoryTimeline({
 
   return (
     <section className="trajectory-timeline" aria-label={TEXT.trajectoryView.timelineAria}>
+      {hasEarlier ? (
+        <button
+          aria-label={TEXT.trajectoryView.loadEarlier}
+          className="trajectory-timeline-earlier"
+          disabled={loadingEarlier}
+          onClick={onLoadEarlier}
+          title={TEXT.trajectoryView.clickToLoadEarlier}
+          type="button"
+        >
+          …
+        </button>
+      ) : null}
       <div
         className="trajectory-timeline-lanes"
         ref={container}
