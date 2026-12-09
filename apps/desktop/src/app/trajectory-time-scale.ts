@@ -97,6 +97,32 @@ export function selectionRange(pixelA: number, pixelB: number, domain: TimeDomai
   return { start: first, end: Math.max(second, first + MIN_DOMAIN_MS) };
 }
 
+/** The highlight for a drag selection on one lane.
+ *
+ *  A time axis maps the recorded span to pixels. Equal width places blocks by
+ *  index, so the highlight must come from the placed blocks the span covers.
+ */
+export function selectionBox(
+  placed: readonly PlacedBlock[],
+  selection: TimeDomain,
+  actualDuration: boolean,
+  xOf: (time: number) => number,
+): { left: number; width: number } | undefined {
+  if (actualDuration) {
+    return { left: xOf(selection.start), width: Math.max(1, xOf(selection.end) - xOf(selection.start)) };
+  }
+  // Strict overlap: a block that merely touches the span boundary was not
+  // covered by the drag. A zero-duration record sits on one instant, so it is
+  // covered when that instant is inside the span.
+  const covered = placed.filter(({ block }) => block.start === block.end
+    ? block.start >= selection.start && block.start <= selection.end
+    : block.end > selection.start && block.start < selection.end);
+  if (covered.length === 0) return undefined;
+  const left = Math.min(...covered.map(({ x }) => x));
+  const right = Math.max(...covered.map(({ x, width }) => x + width));
+  return { left, width: Math.max(1, right - left) };
+}
+
 /** Real-time or equal-width placement of one lane's blocks. */
 export function layoutLane(
   blocks: readonly TimeBlock[],

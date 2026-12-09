@@ -15,7 +15,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
-  clampDomain, domainOf, downsampleBlocks, isZoomed, layoutLane, panDomain, selectionRange,
+  clampDomain, domainOf, downsampleBlocks, isZoomed, layoutLane, panDomain, selectionBox, selectionRange,
   timeAt, zoomDomain, type TimeBlock, type TimeDomain,
 } from "../app/trajectory-time-scale.js";
 import { TEXT } from "../text.js";
@@ -204,23 +204,9 @@ export function TrajectoryTimeline({
         }}
       >
         {laneViews.map(({ lane, placed }, laneIndex) => {
-          // Equal width places blocks by index, so the highlight must come
-          // from those blocks, not from mapping the recorded span through the
-          // time scale.
-          const selectionBox = selection === undefined ? undefined
-            : actualDuration
-              ? {
-                left: xOf(selection.start),
-                width: Math.max(1, xOf(selection.end) - xOf(selection.start)),
-              }
-              : (() => {
-                const covered = placed.filter(({ block }) =>
-                  block.end >= selection.start && block.start <= selection.end);
-                if (covered.length === 0) return undefined;
-                const left = Math.min(...covered.map(({ x }) => x));
-                const right = Math.max(...covered.map(({ x, width }) => x + width));
-                return { left, width: Math.max(1, right - left) };
-              })();
+          const highlight = selection === undefined
+            ? undefined
+            : selectionBox(placed, selection, actualDuration, xOf);
           return (
           <div className="trajectory-timeline-lane" key={lane.id}>
             <span className="trajectory-timeline-label" title={lane.label}>{lane.label}</span>
@@ -250,10 +236,10 @@ export function TrajectoryTimeline({
                   title={block.label}
                 />
               ))}
-              {selectionBox === undefined ? null : (
+              {highlight === undefined ? null : (
                 <div
                   className="trajectory-timeline-selection"
-                  style={{ left: selectionBox.left, width: selectionBox.width }}
+                  style={{ left: highlight.left, width: highlight.width }}
                 />
               )}
               {drag === undefined ? null : (
