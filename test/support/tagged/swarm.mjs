@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { spawn } from 'node:child_process';
+import assert from 'node:assert/strict';
 import { createWriteStream } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -22,6 +23,23 @@ export function withoutSwarm(env) {
   const copy = { ...env };
   for (const name of swarmVariables) delete copy[name];
   return copy;
+}
+
+/** Check the adapter and gateway before starting the product under test. */
+export async function verifySwarmRuntime(env = process.env) {
+  assert.equal(env.SCIENCE_AGENT_EXECUTOR, 'jiuwenswarm',
+    'Start the test with scripts/with-jiuwenswarm.sh or the tagged JiuwenSwarm runner');
+  assert.ok(env.SCIENCE_AGENT_ADAPTER_URL, 'The JiuwenSwarm runner must provide the Adapter URL');
+  const token = env.SCIENCE_AGENT_ADAPTER_TOKEN;
+  const response = await fetch(new URL('/agent/info', env.SCIENCE_AGENT_ADAPTER_URL), {
+    ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}),
+    signal: AbortSignal.timeout(10_000),
+  });
+  assert.equal(response.status, 200, await response.clone().text());
+  const info = await response.json();
+  assert.equal(info.adapter, true);
+  assert.equal(info.executor, 'jiuwenswarm');
+  assert.equal(info.jiuwenswarm?.reachable, true, 'The Adapter must reach the JiuwenSwarm gateway');
 }
 
 /** What the wrapper hands a declaring worker: the variables above plus which instance they name. */

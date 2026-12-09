@@ -641,7 +641,8 @@ function normalizeArtifactVersionNumbers(
         seen.add(number);
         continue;
       }
-      while (seen.has(next) || taken.has(next)) next += 1;
+      while (Number.isSafeInteger(next) && (seen.has(next) || taken.has(next))) next += 1;
+      if (!Number.isSafeInteger(next)) throw new Error("Artifact version safe integer range exhausted");
       entry.version = next;
       seen.add(next);
       assigned.add(next);
@@ -8652,10 +8653,7 @@ export class SessionStore {
     if (role === "user" && annotationIds?.length) {
       message.annotations = await this.attachArtifactAnnotations(sessionId, annotationIds, message.id);
     }
-    const messages = await this.readMessages(sessionId);
-    messages.push(message);
-    await mkdir(resolve(this.dataDir, "messages"), { recursive: true });
-    await this.writeArray(this.messagesPath(sessionId), messages);
+    await this.mutateArray<ChatMessage, void>(this.messagesPath(sessionId), messages => { messages.push(message); });
     // The first message names the Session. A run names it as it is queued, but
     // a message can also arrive without a run — an Idea Tree research started
     // from the composer is one — and an unnamed Session that holds messages is
@@ -8679,25 +8677,25 @@ export class SessionStore {
     toolCallId: string,
   ): Promise<ChatMessage> {
     const session = this.assertSessionWritable(sessionId);
-    const messages = await this.readMessages(sessionId);
-    const existing = messages.find((message) => message.id === messageId);
-    if (existing) {
-      if (existing.kind !== "reviewer_checkpoint" || existing.reviewerCheckpoint?.toolCallId !== toolCallId) {
-        throw new Error("Reviewer checkpoint message id is already in use");
+    const message = await this.mutateArray<ChatMessage, ChatMessage>(this.messagesPath(sessionId), messages => {
+      const existing = messages.find((message) => message.id === messageId);
+      if (existing) {
+        if (existing.kind !== "reviewer_checkpoint" || existing.reviewerCheckpoint?.toolCallId !== toolCallId) {
+          throw new Error("Reviewer checkpoint message id is already in use");
+        }
+        return structuredClone(existing);
       }
-      return structuredClone(existing);
-    }
-    const message: ChatMessage = {
-      content: "Reviewer Specialist review",
-      createdAt: new Date().toISOString(),
-      id: messageId,
-      kind: "reviewer_checkpoint",
-      reviewerCheckpoint: { status: "running", toolCallId },
-      role: "assistant",
-    };
-    messages.push(message);
-    await mkdir(resolve(this.dataDir, "messages"), { recursive: true });
-    await this.writeArray(this.messagesPath(sessionId), messages);
+      const message: ChatMessage = {
+        content: "Reviewer Specialist review",
+        createdAt: new Date().toISOString(),
+        id: messageId,
+        kind: "reviewer_checkpoint",
+        reviewerCheckpoint: { status: "running", toolCallId },
+        role: "assistant",
+      };
+      messages.push(message);
+      return structuredClone(message);
+    });
     session.updatedAt = message.createdAt;
     await this.saveCatalog();
     return structuredClone(message);
@@ -8714,24 +8712,24 @@ export class SessionStore {
     },
   ): Promise<ChatMessage> {
     this.assertSessionWritable(sessionId);
-    const messages = await this.readMessages(sessionId);
-    const message = messages.find((candidate) => candidate.id === messageId);
-    if (!message || message.kind !== "reviewer_checkpoint" || !message.reviewerCheckpoint) {
-      throw new Error("Reviewer checkpoint message not found");
-    }
-    // A cancellation may be persisted by a different API process after this
-    // worker has started. Never let a late progress/completion update revive a
-    // checkpoint that has already reached a terminal state.
-    if (message.reviewerCheckpoint.status !== "running") return structuredClone(message);
-    message.reviewerCheckpoint = {
-      ...message.reviewerCheckpoint,
-      status: update.status,
-      ...(update.error ? { error: update.error } : {}),
-      ...(update.skipReason ? { skipReason: update.skipReason } : {}),
-    };
-    message.content = update.content;
-    await this.writeArray(this.messagesPath(sessionId), messages);
-    return structuredClone(message);
+    return await this.mutateArray<ChatMessage, ChatMessage>(this.messagesPath(sessionId), messages => {
+      const message = messages.find((candidate) => candidate.id === messageId);
+      if (!message || message.kind !== "reviewer_checkpoint" || !message.reviewerCheckpoint) {
+        throw new Error("Reviewer checkpoint message not found");
+      }
+      // A cancellation may be persisted by a different API process after this
+      // worker has started. Never let a late progress/completion update revive a
+      // checkpoint that has already reached a terminal state.
+      if (message.reviewerCheckpoint.status !== "running") return structuredClone(message);
+      message.reviewerCheckpoint = {
+        ...message.reviewerCheckpoint,
+        status: update.status,
+        ...(update.error ? { error: update.error } : {}),
+        ...(update.skipReason ? { skipReason: update.skipReason } : {}),
+      };
+      message.content = update.content;
+      return structuredClone(message);
+    });
   }
 
   /** Persist a small reviewer queue snapshot while the checkpoint is running. */
@@ -8741,28 +8739,28 @@ export class SessionStore {
     progress: NonNullable<ChatMessage["reviewerCheckpoint"]>["progress"],
   ): Promise<ChatMessage> {
     this.assertSessionWritable(sessionId);
-    const messages = await this.readMessages(sessionId);
-    const message = messages.find((candidate) => candidate.id === messageId);
-    if (!message || message.kind !== "reviewer_checkpoint" || !message.reviewerCheckpoint) {
-      throw new Error("Reviewer checkpoint message not found");
-    }
-    if (message.reviewerCheckpoint.status !== "running") return structuredClone(message);
-    message.reviewerCheckpoint = { ...message.reviewerCheckpoint, ...(progress ? { progress } : {}) };
-    await this.writeArray(this.messagesPath(sessionId), messages);
-    return structuredClone(message);
+    return await this.mutateArray<ChatMessage, ChatMessage>(this.messagesPath(sessionId), messages => {
+      const message = messages.find((candidate) => candidate.id === messageId);
+      if (!message || message.kind !== "reviewer_checkpoint" || !message.reviewerCheckpoint) {
+        throw new Error("Reviewer checkpoint message not found");
+      }
+      if (message.reviewerCheckpoint.status !== "running") return structuredClone(message);
+      message.reviewerCheckpoint = { ...message.reviewerCheckpoint, ...(progress ? { progress } : {}) };
+      return structuredClone(message);
+    });
   }
 
   /** Remove a transient automatic-audit shell before it reaches the lead Agent. */
   async deleteReviewerCheckpointMessage(sessionId: string, messageId: string): Promise<void> {
     this.assertSessionWritable(sessionId);
-    const messages = await this.readMessages(sessionId);
-    const index = messages.findIndex((message) => message.id === messageId);
-    if (index < 0) return;
-    if (messages[index]!.kind !== "reviewer_checkpoint") {
-      throw new Error("Reviewer checkpoint message id is already in use");
-    }
-    messages.splice(index, 1);
-    await this.writeArray(this.messagesPath(sessionId), messages);
+    return await this.mutateArray<ChatMessage, void>(this.messagesPath(sessionId), messages => {
+      const index = messages.findIndex((message) => message.id === messageId);
+      if (index < 0) return;
+      if (messages[index]!.kind !== "reviewer_checkpoint") {
+        throw new Error("Reviewer checkpoint message id is already in use");
+      }
+      messages.splice(index, 1);
+    });
   }
 
   async appendTimeoutMessage(
@@ -8780,12 +8778,12 @@ export class SessionStore {
       undefined,
       "timeout_notice",
     );
-    const messages = await this.readMessages(sessionId);
-    const stored = messages.find((candidate) => candidate.id === message.id);
-    if (!stored) throw new Error("Timeout message disappeared before metadata persistence");
-    stored.timeout = structuredClone(timeout);
-    await this.writeArray(this.messagesPath(sessionId), messages);
-    return structuredClone(stored);
+    return await this.mutateArray<ChatMessage, ChatMessage>(this.messagesPath(sessionId), messages => {
+      const stored = messages.find((candidate) => candidate.id === message.id);
+      if (!stored) throw new Error("Timeout message disappeared before metadata persistence");
+      stored.timeout = structuredClone(timeout);
+      return structuredClone(stored);
+    });
   }
 
   workspacePath(sessionId: string): string {

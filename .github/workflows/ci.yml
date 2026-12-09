@@ -487,7 +487,8 @@ jobs:
     # Same pool as UT: self-hosted only for opted-in merge_group runs and
     # trusted pull requests (see pullRequestTrust in .ci/tier-policy.mjs).
     runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
-    timeout-minutes: 30
+    # Swarm-required STs share one adapter and run serially.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
