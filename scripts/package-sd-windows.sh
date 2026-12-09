@@ -491,10 +491,6 @@ do_dist() {
   pnpm -C "$WIN_DESKTOP" install --frozen-lockfile
 
   log "== dist: shell 打包、payload 组装和自检、NSIS 安装包 =="
-  # Keep the non-solid update archive and use a faster codec preset for Hyperbot.
-  if [[ "$SD_PACKAGE_BACKEND" == hyperbot && -z "${ELECTRON_BUILDER_COMPRESSION_LEVEL:-}" ]]; then
-    local -x ELECTRON_BUILDER_COMPRESSION_LEVEL=5
-  fi
   CODEBUDDY_SAFE_DELETE_ENABLED=0 pnpm -C "$WIN_DESKTOP" dist --publish never
 
   local exe2=""
