@@ -42,8 +42,9 @@
 #      批量删除都会被拦截并硬失败 —— 不只是 assemble/electron-builder。
 #      `vite build` 每次清空 outDir 也算（apps/web/dist/assets 实测 88 个），
 #      所以 code 阶段的 `pnpm build` 一样会挂。
-#      脚本对每一次 pnpm 都带 CODEBUDDY_SAFE_DELETE_ENABLED=0 前缀；在普通
-#      终端跑也无副作用。新增 pnpm 调用时别漏。
+#      脚本在开头统一 export CODEBUDDY_SAFE_DELETE_ENABLED=0，对本脚本启动的
+#      每一个 pnpm 都生效（在普通终端跑也无副作用）。不逐条加前缀：那样每
+#      新增一处 pnpm 调用都要记得加，漏一处就是一次 40 分钟后的硬失败。
 #   2. assemble 要求所有 venv 同 Python 版本；sd-services 与 jw venv 都由 uv
 #      按 .python-version=3.12 解析，天然一致。若你机器默认装了解释器冲突版本，
 #      用 uv python pin 固定，别手动改 pyvenv.cfg。
@@ -83,6 +84,13 @@
 #
 # 产物：<壳目录>/release/ScienceDiscovery-<version>-win-x64-setup.exe
 set -euo pipefail
+
+# 坑 1：WorkBuddy 会话内的 node 带 safe-delete shim，单轮超过 50 个文件的批量
+# 删除会被拦截并硬失败。pnpm install 在已有 node_modules 上会清理并重新链接
+# 依赖（一次依赖变更就可能删掉 node_modules/.pnpm 下大批目录），vite build
+# 每次清空 outDir 也算，assemble 与 electron-builder 更是。统一在这里关闭，
+# 对本脚本启动的所有子进程生效；在普通终端里这个变量没有作用。
+export CODEBUDDY_SAFE_DELETE_ENABLED=0
 
 # --------------------------------------------------------------------------
 # 配置
@@ -334,8 +342,8 @@ do_code() {
   # 清空 outDir（apps/web/dist/assets 实测 88 个文件），超过每轮 50 个的额度就
   # SAFE_DELETE_BULK_CONFIRM_REQUIRED 硬失败。之前的几次出包没撞上，是因为
   # dist/assets 恰好没到 50 —— 于是这条路径一直没被测到，直到 0.4.2。
-  # dist 阶段早就带了这个前缀，这里补上：出包脚本里每一次 pnpm 都要带。
-  CODEBUDDY_SAFE_DELETE_ENABLED=0 pnpm -C "$REPO" build
+  # 开关在脚本开头统一 export，这里不需要再逐条加前缀。
+  pnpm -C "$REPO" build
   # 构建后同样复核产物（pnpm build rc=0 但产物空时不能让 stamp 盖章）
   for f in services/api/dist/server.js services/runner/dist/server.js \
            apps/web/dist/index.html apps/desktop/dist/index.html \
@@ -607,7 +615,7 @@ do_dist() {
   pnpm -C "$WIN_DESKTOP" install --frozen-lockfile
 
   log "== dist: shell 打包、payload 组装和自检、NSIS 安装包 =="
-  CODEBUDDY_SAFE_DELETE_ENABLED=0 pnpm -C "$WIN_DESKTOP" dist --publish never
+  pnpm -C "$WIN_DESKTOP" dist --publish never
 
   local exe2=""
   exe2=$(ls -1 "$WIN_DESKTOP"/release/ScienceDiscovery-*-win-x64-setup.exe 2>/dev/null | head -1) || true
