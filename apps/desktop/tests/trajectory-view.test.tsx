@@ -275,7 +275,7 @@ describe("trajectory board", () => {
   const childInputs = {
     schemaVersion: 1, sessionId: "s",
     requests: [{
-      id: "context:sub", agentId: "subagent:child", turn: 1, first: true, systemPrompt: "child rules", toolCount: 1, messageCount: 2,
+      id: "context:sub", agentId: "subagent:child", turn: 1, first: true, systemPrompt: "child rules", toolCount: 1, messageCount: 7,
       rows: [{ kind: "user", text: "核查这个结构", position: 0 }],
     }],
   };
@@ -314,6 +314,28 @@ describe("trajectory board", () => {
     assert.match(painted, /general/);
     assert.match(painted, /completed/);
     assert.match(painted, /核对完成/);
+
+    // The sub-agent keeps its own request boundary, and its inspector numbers
+    // the request in that sub-ledger. Reopen the section the fold test closed.
+    const reopen = view.root.findAll((node) => node.props?.className === "trajectory-expand");
+    await act(async () => { reopen[0]!.props.onClick({ stopPropagation: () => undefined }); });
+    await settle();
+    const dots = view.root.findAll((node) => node.props?.className === "trajectory-request-dot");
+    const subDots = dots.filter((node) => {
+      for (let parent = node.parent; parent !== null; parent = parent.parent) {
+        if (typeof parent.props?.className === "string" && parent.props.className.includes("trajectory-sub-row")) return true;
+      }
+      return false;
+    });
+    assert.equal(subDots.length, 1, "the sub-agent request keeps its dot");
+    await act(async () => { subDots[0]!.props.onClick({ stopPropagation: () => undefined }); });
+    await settle();
+    const inspectors = view.root.findAll((node) => node.props?.className === "trajectory-inspector");
+    assert.equal(inspectors.length, 1);
+    const inspectorMarkup = markup(view);
+    assert.match(inspectorMarkup, /请求 1/);
+    assert.match(inspectorMarkup, new RegExp(TEXT.trajectoryView.inspector.messages));
+    assert.match(inspectorMarkup, /"7"/);
   } finally {
     await act(async () => { view.unmount(); });
     host.restore();
@@ -809,6 +831,53 @@ describe("trajectory board", () => {
       await settle();
       assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.loading));
       assert.equal(markup(view).includes(TEXT.trajectoryView.inspector.noResult), false, "a pending read is not a missing result");
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("an unpaired tool completion shows its name before the output, not the output twice", async () => {
+    const completion = {
+      id: "entry-done", agentId: "main:s", kind: "tool", eventType: "tool.completed", label: "bash",
+      timestamp: "2026-12-04T10:00:04.000Z", turn: 1, contextId: "context:one", callId: "missing",
+      preview: "lattice", resultPreview: "lattice",
+    };
+    const stub = new StubClient()
+      .reply({ ...index, entries: [completion] })
+      .reply(inputs);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      assert.match(markup(view), /bash → lattice/);
+      assert.equal(markup(view).includes("lattice → lattice"), false);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("lets Escape leave the request dot instead of swallowing it", async () => {
+    const stub = client();
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      const dots = view.root.findAll((node) => node.props?.className === "trajectory-request-dot");
+      assert.equal(dots.length, 1);
+      let escapeStopped = false;
+      let enterStopped = false;
+      dots[0]!.props.onKeyDown({ key: "Escape", stopPropagation: () => { escapeStopped = true; } });
+      dots[0]!.props.onKeyDown({ key: "Enter", stopPropagation: () => { enterStopped = true; } });
+      assert.equal(escapeStopped, false, "Escape must reach the window handler");
+      assert.equal(enterStopped, true, "Enter is the row's activation key");
     } finally {
       await act(async () => { view.unmount(); });
       host.restore();
