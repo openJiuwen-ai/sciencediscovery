@@ -1701,13 +1701,21 @@ test("a selection that references one payload twice imports it once and invents 
   const detail = await (await request(`/api/sessions/${target.firstSession.id}`)).json() as { messages: unknown[]; trajectory?: unknown };
   assert.equal(detail.messages.length, 1, "the message came across");
   assert.equal(detail.trajectory, undefined, "no trajectory was invented");
+  // Both rows have to survive the import. Counting the single object alone would still
+  // pass if the importer kept only `a.csv` or dropped the second reference to the same
+  // hash, so read the restored workspace and name both paths.
+  const files = await (await request(`/api/sessions/${target.firstSession.id}/files`)).json() as Array<{ path: string }>;
+  assert.deepEqual(files.map((file) => file.path).sort(), ["a.csv", "b.csv"],
+    `both references to the one payload are restored: ${JSON.stringify(files.map((file) => file.path))}`);
 });
 
 test("a declared omission imports as documented, while an undeclared corrupt object is refused and imports after a fix (P05)", async (context) => {
   // P05: the two halves of the object contract on the import side.
-  //  - A package that says an object is not carried (the shape an export produces
-  //    when it reports a missing CAS object) imports, and the receipt repeats the
-  //    declaration instead of inventing the file.
+  //  - A package that says an object is not carried imports, and the receipt repeats
+  //    the declaration instead of inventing the file. The declaration is the exact
+  //    string the exporter writes when the CAS object is gone
+  //    (`cas:<address>:unavailable source object`, research-snapshots.ts), not a
+  //    free-form sentence only this test produces.
   //  - A row that still names the absent object is refused by name: the declaration
   //    does not launder a missing payload.
   //  - A package that carries bytes which do not hash to their address is refused
@@ -1722,7 +1730,7 @@ test("a declared omission imports as documented, while an undeclared corrupt obj
   };
   const payload = Buffer.from("value\n1\n");
   const digest = sha256(payload);
-  const declared = "workspace object not carried by this package: a.csv";
+  const declared = `cas:${digest}:unavailable source object`;
   const session = (workspace: unknown[], suffix: string) => ({
     sessions: [{
       messages: [{ content: "你好", id: "m1", role: "user" }],
@@ -1741,8 +1749,13 @@ test("a declared omission imports as documented, while an undeclared corrupt obj
   const degraded = await rawRequest(first.path, { method: "POST", body: Buffer.from(build(session([], "omitted"), [], [declared])) });
   const degradedText = await degraded.clone().text();
   assert.equal(degraded.status, 201, `a declared omission still imports: ${degradedText}`);
-  const receipt = JSON.parse(degradedText) as { importedSessionIds: string[]; omissions: string[] };
+  const receipt = JSON.parse(degradedText) as { importedSessionIds: string[]; omissions: string[];
+    continuationDowngraded: boolean; missingImmutableEvidence: string[] };
   assert.ok(receipt.omissions.includes(declared), `the receipt repeats the declaration: ${JSON.stringify(receipt.omissions)}`);
+  // The exporter's own spelling also has to be read as a lost immutable payload: the
+  // copy stays continuable, but it must not read as whole.
+  assert.deepEqual(receipt.missingImmutableEvidence, [declared], "the exported declaration is named as immutable evidence lost");
+  assert.equal(receipt.continuationDowngraded, true, "and the copy is downgraded, not silently whole");
   const detail = await (await request(`/api/sessions/${receipt.importedSessionIds[0]}`)).json() as { messages: unknown[] };
   assert.equal(detail.messages.length, 1, "the rest of the session came across");
 
