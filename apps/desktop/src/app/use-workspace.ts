@@ -3263,6 +3263,15 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           writeRememberedProject(modelStorage(), undefined);
         }
         const listed = await refreshSessionLists();
+        // An explicit 无项目 is a manual choice, so a Project Session must not
+        // pull the landing page (and the stored value) back into its Project on
+        // the next start. Resuming an inbox Session still works, and a real
+        // remembered Project or an absent key keeps the normal resume. A pick
+        // made while this boot was in flight wins over the stored value too.
+        const resumeInboxOnly = remembered === inbox.id && projectRef.current === inbox.id;
+        const resumable = resumeInboxOnly && listed !== undefined
+          ? listed.filter((session) => session.projectId === inbox.id)
+          : listed;
         // The sidebar now shows Sessions while the composer is still a draft
         // with none behind it. Sending from there would create a second
         // Session beside the one on screen, so the listing opens the most
@@ -3278,7 +3287,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
             // start may begin in its Project even when no Session is resumed then.
             writeRememberedProject(modelStorage(), projectId);
           },
-          listed,
+          listed: resumable,
           open: sessionRef.current,
           opened: resumed,
           openSession: (id) => void openSession(id),

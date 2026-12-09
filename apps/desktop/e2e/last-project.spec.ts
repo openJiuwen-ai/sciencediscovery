@@ -39,7 +39,7 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 
-import { DEFAULT_PROJECT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession } from "./fixtures.js";
+import { DEFAULT_PROJECT, INBOX_PROJECT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession } from "./fixtures.js";
 
 const NO_PROJECT = "不在任何项目中";
 const CHOOSE_PROJECT = "选择项目";
@@ -90,18 +90,26 @@ test("新建会话 keeps the Project of the Session that was open", async ({ pag
 });
 
 test("choosing 无项目 is still the choice after a reload", async ({ page }) => {
-  await installMockApi(page, { projects: [DEFAULT_PROJECT] });
+  // A titled Project Session is exactly what boot would otherwise resume. The
+  // explicit 无项目 choice has to outrank it, and 新建会话 must stay in the inbox.
+  const mock = await installMockApi(page, { projects: [DEFAULT_PROJECT], sessions: [makeSession()] });
   await page.goto("/");
-
-  const choose = page.getByRole("button", { name: CHOOSE_PROJECT });
-  await choose.click();
-  await page.getByRole("menuitem", { name: DEFAULT_PROJECT.name }).click();
   await expect(chip(page)).not.toHaveClass(/is-placeholder/u);
 
+  const choose = page.getByRole("button", { name: CHOOSE_PROJECT });
   await choose.click();
   await page.getByRole("menuitem", { name: NO_PROJECT }).click();
   await expect(chip(page)).toHaveClass(/is-placeholder/u);
 
   await page.reload();
   await expect(chip(page)).toHaveClass(/is-placeholder/u);
+
+  const before = mock.state.sessions.length;
+  await page.getByRole("button", { name: "新建会话", exact: true }).click();
+  await expect(chip(page)).toHaveClass(/is-placeholder/u);
+  await expect.poll(() => mock.state.sessions.length).toBe(before + 1);
+  expect(mock.state.sessions.at(-1)?.projectId).toBe(INBOX_PROJECT.id);
+  expect(
+    mock.calls.some((call) => call.method === "POST" && call.path === `/api/projects/${INBOX_PROJECT.id}/sessions`),
+  ).toBe(true);
 });
