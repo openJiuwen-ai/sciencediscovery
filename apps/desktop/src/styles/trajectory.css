@@ -210,6 +210,7 @@
 }
 
 .trajectory-row {
+  position: relative;
   height: 30px;
   display: grid;
   grid-template-columns: var(--trajectory-columns);
@@ -745,21 +746,35 @@
 }
 
 .trajectory-request-dot {
-  position: relative;
-  flex: 0 0 auto;
-  width: 7px;
-  height: 7px;
-  margin-right: 4px;
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  width: 16px;
+  height: 16px;
+  margin: 0;
   padding: 0;
   border: none;
-  border-radius: 50%;
-  background: var(--muted);
+  background: transparent;
   cursor: pointer;
+  transform: translateY(-50%);
 }
 
-.trajectory-request-dot:hover,
-.trajectory-request-dot:focus-visible,
-.trajectory-request-dot[data-selected] {
+.trajectory-request-dot::before {
+  position: absolute;
+  left: 5.5px;
+  top: 5.5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--muted);
+  box-shadow: 0 0 0 2px var(--surface);
+  content: "";
+  transition: background 120ms ease-in-out, box-shadow 120ms ease-in-out;
+}
+
+.trajectory-request-dot:hover::before,
+.trajectory-request-dot:focus-visible::before,
+.trajectory-request-dot[data-selected]::before {
   background: var(--primary-strong);
 }
 
@@ -771,8 +786,8 @@
 .trajectory-request-dot-label {
   display: none;
   position: absolute;
-  left: 0;
-  top: 12px;
+  left: 18px;
+  top: 50%;
   z-index: 6;
   padding: 2px 6px;
   border: 1px solid var(--border);
@@ -781,6 +796,7 @@
   color: var(--text-secondary);
   font-size: 11px;
   white-space: nowrap;
+  transform: translateY(-50%);
 }
 
 .trajectory-request-dot:hover .trajectory-request-dot-label,
