@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { expect, type Page } from '@playwright/test';
 import { requireRealEnv, requireRealStack, test } from './helpers/e2e.ts';
 import { writeCaseMetrics } from './helpers/case-measurements.ts';
-import { cleanupJourney, createProjectAndSession, openProjectSession, sendUserMessage, waitForRunTerminal } from './helpers/journeys.ts';
+import { cleanupJourney, createProjectAndSession, openProjectSession, sendUserMessage, waitForRunTerminal, withRunFailureContext } from './helpers/journeys.ts';
 import { drbApi } from './helpers/deepresearchbench.ts';
 import { collectFinalDelivery } from './helpers/real-delivery.ts';
 import { finalAnswer } from './helpers/real-delivery.mjs';
@@ -172,7 +172,10 @@ for (const [id,title] of scenarios) {
           const firstRequest = proxy.requests.length;
           const run=await sendUserMessage(page,fixture!.session.id,'Write a long numbered list of 500 distinct scientific terms. Do not use tools.');
           // Exclude auxiliary title requests: only the agent request carries tools.
-          await expect.poll(()=>proxy.requests.slice(firstRequest).some((r:any)=>r.tools?.length && r.stream && r.contentDeltas>0),{timeout:60_000}).toBe(true);
+          await withRunFailureContext(page, run, () => expect.poll(
+            () => proxy.requests.slice(firstRequest).some((request) => request.tools?.length && request.stream && request.contentDeltas > 0),
+            { timeout: 60_000 },
+          ).toBe(true));
           await api(page,`${prefix}/runs/${run.id}/cancel`,'POST',{});
           expect((await waitForRunTerminal(page,fixture!.session.id,run.id,30_000)).status).toBe('cancelled');
           expect((await submit('Reply with the word READY.')).delivery.answer).toContain('READY');

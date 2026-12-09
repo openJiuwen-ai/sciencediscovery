@@ -256,6 +256,24 @@ export async function sendUserMessage(page: Page, sessionId: string, prompt: str
   return created!;
 }
 
+/** Preserve a failed Run's own error when a prerequisite assertion times out. */
+export async function withRunFailureContext(
+  page: Pick<Page, "request">,
+  run: JourneyRun,
+  check: () => Promise<void>,
+): Promise<void> {
+  try {
+    await check();
+  } catch (error) {
+    const runs = await apiJson<JourneyRun[]>(page, `/api/sessions/${encodeURIComponent(run.sessionId)}/runs`, {
+      timeoutMs: 3_000,
+    }).catch(() => []);
+    const failed = runs.find((candidate) => candidate.id === run.id && candidate.status === "failed");
+    if (!failed?.error) throw error;
+    throw new Error(failed.error, { cause: error });
+  }
+}
+
 /** Wait on persisted Run state so fast completions do not race a transient Stop button. */
 export async function waitForRunTerminal(
   page: Page,

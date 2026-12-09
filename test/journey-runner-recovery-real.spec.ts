@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { expect, type Page } from '@playwright/test';
 import { test, requireRealEnv, requireRealStack } from './helpers/e2e.ts';
 import { writeCaseMetrics } from './helpers/case-measurements.ts';
-import { createProjectAndSession, cleanupJourney, openProjectSession, sendUserMessage, waitForRunTerminal } from './helpers/journeys.ts';
+import { createProjectAndSession, cleanupJourney, openProjectSession, sendUserMessage, waitForRunTerminal, withRunFailureContext } from './helpers/journeys.ts';
 import { apiBaseUrl, authorizationHeader } from './e2e-auth.js';
 import { collectFinalDelivery } from './helpers/real-delivery.ts';
 import { realApiProxy } from './helpers/real-api-proxy.mjs';
@@ -87,7 +87,7 @@ for (const wait of [true, false]) {
         const run = await sendUserMessage(page,fixture!.session.id,prompt);
         runId = run.id;
         if (wait) {
-          await expect(card).toBeVisible({timeout:120_000});
+          await withRunFailureContext(page, run, () => expect(card).toBeVisible({timeout:120_000}));
           const blocks = await api(page,`${prefix}/execution-blocks`);
           expect(blocks).toHaveLength(1);
           expect(blocks[0]).toMatchObject({runnerId:hostId});
