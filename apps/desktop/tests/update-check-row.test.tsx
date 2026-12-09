@@ -252,6 +252,29 @@ test("W45: a shell without the progress channel still offers the button", async 
   assert.ok(html.includes("secondary-button"), "a two-method bridge must still get a working row");
 });
 
+test("W48: a progress read that fails does not turn a successful check into a network failure", async (context) => {
+  // The step is a nicety: it names what the probe is doing while it runs. The
+  // verdict is the answer. Reading both in one guarded block let a failure in
+  // the first abort the second, and a check that succeeded was then reported
+  // as a network problem the user does not have.
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let verdictReads = 0;
+  withBridge({
+    checkNow: async () => null,
+    checkProgress: async () => { throw new Error("IPC channel closed"); },
+    checkResult: async () => { verdictReads += 1; return { kind: "up-to-date", current: "0.4.2" }; },
+  });
+  const renderer = await act(async () => create(React.createElement(UpdateCheckRow)));
+  const [button] = actionButtons(renderer);
+  await act(async () => { (button.props as { onClick: () => void }).onClick(); });
+  await act(async () => { context.mock.timers.tick(500); });
+
+  assert.equal(verdictReads, 1, "the verdict is still read when the step cannot be");
+  const text = textOf(renderer.toJSON());
+  assert.ok(text.includes(t.upToDate("0.4.2")), `a successful check reports its result, got: ${text}`);
+  assert.equal(text.includes(t.networkFailed), false, "and does not send the user to debug a network that is fine");
+});
+
 test("W45: before a click the hint stays behind the mark, not on the page", () => {
   // The row spends its life in one of two modes and the hint has to move
   // between them. Idle, the sentence ("when one is found, a card appears…") is

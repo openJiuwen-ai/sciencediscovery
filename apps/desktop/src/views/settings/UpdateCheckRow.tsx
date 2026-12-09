@@ -178,12 +178,23 @@ export function UpdateCheckRow() {
     const poll = async (): Promise<void> => {
       let result: CheckResult | null = null;
       let step: CheckStep | null = null;
+      // Read the step BEFORE the verdict: once the verdict lands the step is
+      // cleared, and reading them in the other order can pair a fresh verdict
+      // with a stale null step and flash "waiting" on the way out.
+      // Skipped entirely when the shell has no progress channel.
+      //
+      // The step is guarded on its own. It names what the probe is doing while
+      // it runs; the verdict is the answer. Reading both under one guard let a
+      // failed step read abort the verdict, and a check that had succeeded was
+      // then reported as a network problem the user does not have.
+      if (narrates) {
+        try {
+          step = await shell.checkProgress!();
+        } catch {
+          step = null;
+        }
+      }
       try {
-        // Read the step BEFORE the verdict: once the verdict lands the step
-        // is cleared, and reading them in the other order can pair a fresh
-        // verdict with a stale null step and flash "waiting" on the way out.
-        // Skipped entirely when the shell has no progress channel.
-        step = narrates ? await shell.checkProgress!() : null;
         result = await shell.checkResult!();
       } catch {
         result = { kind: "error", reason: "network" };
