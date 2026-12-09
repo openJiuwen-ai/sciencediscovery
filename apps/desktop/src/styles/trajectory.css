@@ -37,17 +37,6 @@
   border-bottom: 1px solid var(--border-soft);
 }
 
-.trajectory-title {
-  margin: 0;
-  max-width: 40%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-strong);
-  font-size: 14px;
-  font-weight: 600;
-}
-
 .trajectory-summary {
   flex: 1 1 160px;
   min-width: 0;
@@ -87,11 +76,6 @@
 .trajectory-button:disabled {
   opacity: 0.6;
   cursor: default;
-}
-
-.trajectory-back {
-  border-color: var(--primary-border-soft);
-  color: var(--primary-strong);
 }
 
 .trajectory-fold[aria-pressed="true"] {

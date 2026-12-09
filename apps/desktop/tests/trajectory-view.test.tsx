@@ -179,6 +179,10 @@ describe("trajectory board", () => {
       assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.messages));
       assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.tools));
       await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.options)[0]!.props.onClick(); });
+      const toolCallsDt = view.root.findAll((node) =>
+        node.type === "dt" && node.children.join("") === TEXT.trajectoryView.inspector.toolCalls);
+      assert.equal(toolCallsDt.length, 1);
+      assert.deepEqual(toolCallsDt[0]!.parent!.findAll((node) => node.type === "dd")[0]!.children, ["1"]);
       assert.match(markup(view), new RegExp(TEXT.trajectoryView.firstBadge));
     } finally {
       await act(async () => { view.unmount(); });
@@ -342,6 +346,15 @@ describe("trajectory board", () => {
     const inspectorMarkup = markup(view);
     assert.match(inspectorMarkup, new RegExp(TEXT.trajectoryView.inspector.messages));
     assert.match(inspectorMarkup, /"7"/);
+
+    // The options tab counts the selected ledger's own tool calls, not the
+    // main ledger's rows.
+    await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.options)[0]!.props.onClick(); });
+    const optionsInspector = view.root.findAll((node) => node.props?.className === "trajectory-inspector")[0]!;
+    const subToolCalls = optionsInspector.findAll((node) =>
+      node.type === "dt" && node.children.join("") === TEXT.trajectoryView.inspector.toolCalls);
+    assert.equal(subToolCalls.length, 1);
+    assert.deepEqual(subToolCalls[0]!.parent!.findAll((node) => node.type === "dd")[0]!.children, ["1"]);
   } finally {
     await act(async () => { view.unmount(); });
     host.restore();

@@ -160,6 +160,8 @@ export interface LedgerRow {
   usage?: LedgerUsage;
   /** Request rows: user and context rows this request added. */
   inputRows?: number;
+  /** Request rows: tool/MCP calls this request made. */
+  toolCalls?: number;
   retry?: boolean;
   first?: boolean;
 }
@@ -398,7 +400,7 @@ export function buildLedger(
       // The boundary is a dot on the request's first row, not a row of its own;
       // the request itself stays selectable through that dot and its inspector.
       const numberOfRequest = requestNumber.get(request.id);
-      requestsOut.push({
+      const requestMeta: LedgerRow = {
         key: `request:${request.id}`,
         kind: "request",
         text: "",
@@ -416,7 +418,8 @@ export function buildLedger(
         }),
         ...(request.retry === true ? { retry: true } : {}),
         ...(request.first === true ? { first: true } : {}),
-      });
+      };
+      requestsOut.push(requestMeta);
       const start = rows.length;
       for (const [index, row] of (request.rows ?? []).entries()) {
         if (row.kind === "compacted" || row.kind === "trimmed") rows.push(markerRow(request.id, turnOfRequest, time, row, index));
@@ -483,6 +486,8 @@ export function buildLedger(
           ...(request.first === true ? { first: true } : {}),
         });
       }
+      requestMeta.toolCalls = rows.slice(start)
+        .filter((row) => row.kind === "tool" || row.kind === "mcp").length;
       if (rows.length > start) rows[start] = { ...rows[start]!, requestStart: true };
     }
     pushEntries(value.orphans, rows, turn);
