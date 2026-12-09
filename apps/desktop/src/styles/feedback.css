@@ -221,7 +221,7 @@
 }
 .feedback-history-copy small { color: var(--muted); font-size: 11px; }
 .feedback-history-status { color: var(--text-secondary); }
-.feedback-history-result { margin: 0; color: var(--text-secondary); font-size: 11px; line-height: 1.4; }
+.feedback-history-result { margin: 0; color: var(--text-secondary); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
 .feedback-history-result span { color: var(--text-faint); margin-right: 4px; }
 .feedback-refresh {
   flex: 0 0 auto;
