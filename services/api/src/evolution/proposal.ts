@@ -614,7 +614,7 @@ async function assembleGoal(
     : proposal.thinkingEffort ?? deps.thinkingEffort ?? "high";
 
   const startCas = proposal.mode === "test_gate"
-    ? ""
+    ? await storePath(deps, "entrypointPath", proposal.entrypointPath!)
     : proposal.startingPointPath
       ? await storePath(deps, "startingPointPath", proposal.startingPointPath)
       : await deps.store({ content: proposal.startingPointText! });

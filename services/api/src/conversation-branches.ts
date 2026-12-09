@@ -235,10 +235,13 @@ export async function buildConversationBranch(
   let keptCandidateObjects: string[] = [];
   if (evolve && Array.isArray(evolve.runs)) {
     const keptRuns = evolve.runs.filter((entry) => {
-      const run = (entry as { run?: { createdAt?: unknown; finishedAt?: unknown; sessionId?: unknown } } | undefined)?.run;
+      const run = (entry as { run?: { createdAt?: unknown; finishedAt?: unknown; sessionId?: unknown; status?: unknown } } | undefined)?.run;
       if (!run) return false;
       if (typeof run.sessionId === "string" && run.sessionId !== sourceId) return false;
-      return before(run.finishedAt ?? run.createdAt);
+      // Creation before the reply does not make a still-running search's later
+      // events/candidates historical evidence. Require a completed time at cutoff.
+      if (run.status === "running" || run.status === "pending") return false;
+      return before(run.finishedAt);
     });
     const keptIds = new Set(keptRuns.map((entry) => String((entry as { run?: { id?: unknown } } | undefined)?.run?.id ?? "")));
     const candidates = Array.isArray(evolve.candidates)
@@ -249,6 +252,7 @@ export async function buildConversationBranch(
       return typeof objectPath === "string" && objectPath ? [objectPath] : [];
     });
     records.evolve = { ...evolve, candidates, runs: keptRuns };
+    if (keptRuns.length !== evolve.runs.length) omit("所选回复之后完成或仍在运行的演化搜索及其候选未复制。");
   }
   // Idea Tree research is a whole-Session record, not a per-message one, and the
   // export that fed this branch carries the research as it exists now — including

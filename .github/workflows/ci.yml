@@ -480,7 +480,8 @@ jobs:
     if: ${{ success() && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     # Same pool as UT: self-hosted only for opted-in merge_group runs.
     runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
-    timeout-minutes: 30
+    # Swarm-required STs share one adapter and run serially.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
