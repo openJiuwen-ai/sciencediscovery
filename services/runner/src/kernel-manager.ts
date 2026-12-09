@@ -476,7 +476,9 @@ export class KernelManager {
       startedAt,
       stderr: response.stderr,
       stdout: response.stdout,
-      workingDirectory: response.cwd ?? kernel.launch.chdir,
+      // A kernel that reported no cwd is placed where it was launched, which
+      // under Seatbelt is the host directory (#2071), not the logical path.
+      workingDirectory: response.cwd ?? kernel.launch.hostCwd ?? kernel.launch.chdir,
     };
   }
 

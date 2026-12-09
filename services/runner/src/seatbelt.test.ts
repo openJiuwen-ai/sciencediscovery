@@ -8,7 +8,6 @@ import { mkdtemp, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-
 import { buildSeatbeltProfile, canonicalPath, seatbeltHostCwd, seatbeltRegex, seatbeltString, shimsCacheFromHost } from "./seatbelt.js";
 
 test("Seatbelt strings escape profile metacharacters", () => {
