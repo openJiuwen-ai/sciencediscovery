@@ -503,15 +503,16 @@ describe("the column controls", () => {
  * button back out (or the rule back to a row) and the suite would stay green.
  */
 describe("the session actions' group", () => {
-  it("puts the import action inside the new-session container", () => {
+  it("keeps Import reachable in the title row beside the action group", () => {
     const markup = render();
     const open = markup.indexOf('<div class="side-new-split">');
     assert.ok(open >= 0, "the two actions share one container");
     const close = markup.indexOf("</div>", open);
     const group = markup.slice(open, close);
 
-    assert.ok(group.includes("side-import-button"), "the import button is inside the group");
-    assert.ok(group.includes(TEXT.researchPackage.import), "and it is the import label");
+    assert.ok(markup.includes("side-head-button side-import-button"));
+    assert.ok(markup.includes(`aria-label="${TEXT.researchPackage.import}"`));
+    assert.ok(group.includes(TEXT.sidebar.newTask));
   });
 
   it("stacks them with a 2px gap instead of a row", () => {

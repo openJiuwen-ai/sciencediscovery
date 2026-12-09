@@ -243,6 +243,8 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 
 .sidebar-splitter:focus-visible { outline: none; }
 
+.sidebar { gap: 0; }
+
 .side-head {
   display: flex;
   align-items: center;
@@ -302,6 +304,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   margin-top: 2px;
 }
 
+.side-new img,
 .side-new svg,
 .side-project-toggle svg {
   width: 16px;
@@ -6523,7 +6526,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 .landing-inner > .session-archived-banner { align-self: stretch; }
 
 /* The title row: 科研会话, then the two controls that belong to the column — the
-   搜索 magnifier and the collapse toggle. Eight pixels keeps them a pair rather
+   import action and the collapse toggle. Eight pixels keeps them a pair rather
    than scattering them across the row. */
 .side-head { align-items: center; display: flex; gap: 8px; }
 .side-head .side-title { flex: 1 1 auto; min-width: 0; }
