@@ -89,34 +89,36 @@ function syntheticFirstSession() {
     "2026-11-24T12:07:53.259Z [perf] loadUi-loadURL elapsed=18903ms ui=http://127.0.0.1:4310",
     "2026-11-24T12:07:54.389Z [warmup] first-chat /api/mcp/sources/reload -> 200",
     // First-chat S5.1-S5.3c (api domain, concatenated from api.log). The
-    // wall-clock gaps are the first-table baselines exactly (100/200/1500/
-    // 500/800ms), so the tight baseline test pins them.
+    // wall-clock gaps are the first-table baselines exactly (100/200/1554/
+    // 71/1341ms), so the tight baseline test pins them. The three S5.3 rows
+    // are the re-baselined ones: the DMG measured 1554 for the build, with
+    // the catalog read at 71 and the import at 1341 inside it (#1770 F2).
     "2026-11-24T12:07:56.000Z INFO [api] event=sd-perf component=run-enqueue phase=enter elapsed=0ms",
     "2026-11-24T12:07:56.100Z INFO [api] event=sd-perf component=run-enqueue phase=done elapsed=100ms",
     "2026-11-24T12:07:56.200Z INFO [api] event=sd-perf component=run-schedule phase=enter elapsed=0ms",
     "2026-11-24T12:07:56.400Z INFO [api] event=sd-perf component=run-schedule phase=done elapsed=200ms",
     "2026-11-24T12:07:56.500Z INFO [api] event=sd-perf component=agent-build phase=enter elapsed=0ms",
     "2026-11-24T12:07:56.500Z INFO [api] event=sd-perf component=skills-list phase=enter elapsed=0ms",
-    "2026-11-24T12:07:57.000Z INFO [api] event=sd-perf component=skills-list phase=done elapsed=500ms",
-    "2026-11-24T12:07:57.100Z INFO [api] event=sd-perf component=skills-import phase=enter elapsed=0ms",
-    "2026-11-24T12:07:57.900Z INFO [api] event=sd-perf component=skills-import phase=done elapsed=800ms",
-    "2026-11-24T12:07:58.000Z INFO [api] event=sd-perf component=agent-build phase=done elapsed=1500ms",
+    "2026-11-24T12:07:56.571Z INFO [api] event=sd-perf component=skills-list phase=done elapsed=71ms",
+    "2026-11-24T12:07:56.571Z INFO [api] event=sd-perf component=skills-import phase=enter elapsed=0ms",
+    "2026-11-24T12:07:57.912Z INFO [api] event=sd-perf component=skills-import phase=done elapsed=1341ms",
+    "2026-11-24T12:07:58.054Z INFO [api] event=sd-perf component=agent-build phase=done elapsed=1554ms",
     // First-chat S5.4/5.6/5.7 (D2, model-gateway): model-dispatch and
     // first-byte pair the request-open enter with their phase done
     // (wall-clock gaps 2000/3000ms, the baselines); recording-done is a
     // phase-local pair (1000ms) — recording cost, independent of model
     // latency.
-    "2026-11-24T12:07:58.100Z INFO [api] event=sd-perf component=model-dispatch phase=enter elapsed=0ms",
-    "2026-11-24T12:07:58.100Z INFO [api] event=sd-perf component=first-byte phase=enter elapsed=0ms",
-    "2026-11-24T12:08:00.100Z INFO [api] event=sd-perf component=model-dispatch phase=done elapsed=2000ms",
-    "2026-11-24T12:08:01.100Z INFO [api] event=sd-perf component=first-byte phase=done elapsed=3000ms",
-    "2026-11-24T12:08:01.200Z INFO [api] event=sd-perf component=recording-done phase=enter elapsed=0ms",
-    "2026-11-24T12:08:02.200Z INFO [api] event=sd-perf component=recording-done phase=done elapsed=1000ms",
+    "2026-11-24T12:07:58.154Z INFO [api] event=sd-perf component=model-dispatch phase=enter elapsed=0ms",
+    "2026-11-24T12:07:58.154Z INFO [api] event=sd-perf component=first-byte phase=enter elapsed=0ms",
+    "2026-11-24T12:08:00.154Z INFO [api] event=sd-perf component=model-dispatch phase=done elapsed=2000ms",
+    "2026-11-24T12:08:01.154Z INFO [api] event=sd-perf component=first-byte phase=done elapsed=3000ms",
+    "2026-11-24T12:08:01.254Z INFO [api] event=sd-perf component=recording-done phase=enter elapsed=0ms",
+    "2026-11-24T12:08:02.254Z INFO [api] event=sd-perf component=recording-done phase=done elapsed=1000ms",
     // First-chat END-TO-END close (one-shot mark, not a pair half). Placed at
     // 12:08:08.000 — exactly 12000ms after run-enqueue's enter, which is the
     // first-chat-e2e baseline. The window then splits into the disjoint
     // partition with residual 0: 100(enqueue) + 100(gap) + 200(schedule) +
-    // 100(gap) + 1500(build) + 100(gap) + 3000(first-byte) + 6900(tail) =
+    // 100(gap) + 1554(build) + 100(gap) + 3000(first-byte) + 6846(tail) =
     // 12000. The residual assertion in perf-budget.test.ts holds this.
     "2026-11-24T12:08:08.000Z INFO [api] event=sd-perf component=first-chat-run-end phase=mark elapsed=12000ms",
   ];
@@ -157,19 +159,19 @@ function syntheticWarmSession() {
     "2026-11-24T12:10:38.400Z INFO [api] event=sd-perf component=run-schedule phase=done elapsed=200ms",
     "2026-11-24T12:10:38.500Z INFO [api] event=sd-perf component=agent-build phase=enter elapsed=0ms",
     "2026-11-24T12:10:38.500Z INFO [api] event=sd-perf component=skills-list phase=enter elapsed=0ms",
-    "2026-11-24T12:10:39.000Z INFO [api] event=sd-perf component=skills-list phase=done elapsed=500ms",
-    "2026-11-24T12:10:39.100Z INFO [api] event=sd-perf component=skills-import phase=enter elapsed=0ms",
-    "2026-11-24T12:10:39.900Z INFO [api] event=sd-perf component=skills-import phase=done elapsed=800ms",
-    "2026-11-24T12:10:40.000Z INFO [api] event=sd-perf component=agent-build phase=done elapsed=1500ms",
+    "2026-11-24T12:10:38.571Z INFO [api] event=sd-perf component=skills-list phase=done elapsed=71ms",
+    "2026-11-24T12:10:38.571Z INFO [api] event=sd-perf component=skills-import phase=enter elapsed=0ms",
+    "2026-11-24T12:10:39.912Z INFO [api] event=sd-perf component=skills-import phase=done elapsed=1341ms",
+    "2026-11-24T12:10:40.054Z INFO [api] event=sd-perf component=agent-build phase=done elapsed=1554ms",
     // First-chat S5.4/5.6/5.7 (D2, model-gateway): request-open enters for
     // model-dispatch/first-byte (gaps 2000/3000ms = warm baselines);
     // recording-done phase-local pair (1000ms).
-    "2026-11-24T12:10:40.100Z INFO [api] event=sd-perf component=model-dispatch phase=enter elapsed=0ms",
-    "2026-11-24T12:10:40.100Z INFO [api] event=sd-perf component=first-byte phase=enter elapsed=0ms",
-    "2026-11-24T12:10:42.100Z INFO [api] event=sd-perf component=model-dispatch phase=done elapsed=2000ms",
-    "2026-11-24T12:10:43.100Z INFO [api] event=sd-perf component=first-byte phase=done elapsed=3000ms",
-    "2026-11-24T12:10:43.200Z INFO [api] event=sd-perf component=recording-done phase=enter elapsed=0ms",
-    "2026-11-24T12:10:44.200Z INFO [api] event=sd-perf component=recording-done phase=done elapsed=1000ms",
+    "2026-11-24T12:10:40.154Z INFO [api] event=sd-perf component=model-dispatch phase=enter elapsed=0ms",
+    "2026-11-24T12:10:40.154Z INFO [api] event=sd-perf component=first-byte phase=enter elapsed=0ms",
+    "2026-11-24T12:10:42.154Z INFO [api] event=sd-perf component=model-dispatch phase=done elapsed=2000ms",
+    "2026-11-24T12:10:43.154Z INFO [api] event=sd-perf component=first-byte phase=done elapsed=3000ms",
+    "2026-11-24T12:10:43.254Z INFO [api] event=sd-perf component=recording-done phase=enter elapsed=0ms",
+    "2026-11-24T12:10:44.254Z INFO [api] event=sd-perf component=recording-done phase=done elapsed=1000ms",
     // First-chat END-TO-END close (see the first-session note): 12000ms after
     // this session's run-enqueue enter, so the disjoint partition reconciles
     // with residual 0 here too.
@@ -233,6 +235,42 @@ test("warmup only counts on a 200 response", () => {
     null,
   );
   assert.equal(fail, null);
+});
+
+test("the warmup's issue-time line is a trace, never a pair half", () => {
+  // #1770 finding 1: the attempt is now logged when it is issued, so a warmup
+  // cut off before its response (the smoke can terminate ~1s after
+  // AGENT-READY) leaves something behind instead of reading exactly like a
+  // warmup that never ran. It must stay out of the pair: `warmup-done`'s `to`
+  // event is the 200 line by contract, and a start line that parsed as an
+  // event would close the pair on an attempt that had not finished.
+  assert.equal(
+    parsePerfLine("2026-12-09T10:00:00.010Z [warmup] first-chat /api/mcp/sources/reload start", null),
+    null,
+    "a start line is not a pair half",
+  );
+  const events = parsePerfTimeline([
+    "2026-12-09T10:00:00.000Z [perf] AGENT-READY elapsed=9000ms watchAttempts=19",
+    "2026-12-09T10:00:00.010Z [warmup] first-chat /api/mcp/sources/reload start",
+    "2026-12-09T10:00:01.020Z [warmup] first-chat /api/mcp/sources/reload -> 200",
+  ].join("\n"));
+  const warmup = events.filter((e) => e.domain === "warmup");
+  assert.equal(warmup.length, 1, "exactly one warmup event, from the 200 line");
+  assert.equal(warmup[0]!.event, "warmup-first-chat");
+});
+
+test("the shell logs the warmup when it is issued, not only when it lands", () => {
+  // The other half of #1770 finding 1 is that "issued but lost" and "never
+  // issued" were indistinguishable: only the settled outcome was logged.
+  const src = readFileSync(join(here, "..", "src", "main.ts"), "utf8");
+  assert.ok(
+    src.includes("[warmup] first-chat ${FIRST_CHAT_WARMUP_PATH} start"),
+    "main.ts must log the attempt at issue time (#1770 finding 1)",
+  );
+  assert.ok(
+    src.includes("[warmup] first-chat ${FIRST_CHAT_WARMUP_PATH} -> ${status}"),
+    "the settled line stays: it is the pair's `to` event",
+  );
 });
 
 // ---------------------------------------------------------------------------
