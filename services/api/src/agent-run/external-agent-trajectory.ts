@@ -195,12 +195,10 @@ export class ExternalAgentTrajectory {
       if (input.call) this.callTurns.set(input.call, turn);
       this.callResponseId = undefined;
       const history = input.history as never[];
-      await this.stage("before_turn", () => this.recorder!.beforeTurn({ turn, history }));
-      // Same order as the built-in loop: the turn opens, then its context assembler captures the
-      // input state and hands the view to the recorder, which is what puts a checkpoint in the
-      // snapshot `beforeTurn` just took without one.
-      const view = await this.stage("capture_state", () => this.captureState(turn));
-      if (view) await this.stage("capture_input_state", () => this.recorder!.captureInputState(view, turn, history));
+      // Capture the input checkpoint before writing the turn's before-state to avoid an extra
+      // workspace scan. A failed view capture still falls back to the ordinary before-state.
+      await this.stage("before_turn", () => this.recorder!.beforeTurn({ turn, history },
+        () => this.stage("capture_state", () => this.captureState(turn))));
       // The trace is a separate entry point, not part of the assembly argument: `afterAssembly`
       // reads only `modelInput` and folds in whatever `trace()` last recorded. The built-in loop
       // calls them in this order too (its assembler's onTrace runs before the turn is assembled).

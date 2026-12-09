@@ -13,25 +13,79 @@
 
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { RefStore, VersionStore } from "@sciencediscovery/cas";
 import { createMainAgentProfile, createSubagentProfile, DEFAULT_SUBAGENT_MAX_TURNS, type AgentEvent } from "@sciencediscovery/orchestration";
 import { setModelCatalogSnapshot } from "@sciencediscovery/schema";
 import { workspaceRulesForTool } from "@sciencediscovery/workspace";
 
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { configuredAgentExecutor, createAgentRun } from "./create-agent-run.js";
+import { ExternalAgentTrajectory } from "./external-agent-trajectory.js";
 import { createHyperbotAgentFactory, hyperbotConfigFromEnv, hyperbotFetchResult } from "./hyperbot-agent.js";
 import { handleHyperbotModelGateway } from "./hyperbot-model-gateway.js";
 import { deferredNamesSection, describeWithRules, prepareHyperbotTools } from "./hyperbot-tools.js";
 import { composeSystemPrompt } from "../native-agent/index.js";
+import type { AgentStateSnapshot, ContextAssemblyRecord, ModelContextSnapshot } from "../native-agent/versioning.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 const token = "science-hyperbot-fixture-token";
+
+test("Hyperbot records the final input checkpoint without scanning a discarded before-state", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "sd-hyperbot-input-state-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const workspaceRoot = join(root, "workspace");
+  const dataDir = join(root, "data");
+  await mkdir(workspaceRoot);
+  await writeFile(join(workspaceRoot, "input.txt"), "first input");
+  const trajectory = new ExternalAgentTrajectory({
+    config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
+    sessionId: "input-state", workspaceRoot, enabledConnectorIds: [],
+    executePython: async () => { throw new Error("unused"); },
+    executeShell: async () => { throw new Error("unused"); },
+    versioning: { agentId: "main", trajectoryId: "input-state", requestExecutionId: "request" },
+  }, "hyperbot");
+  await trajectory.start({});
+  const scans = context.mock.method(VersionStore.prototype, "putWorkspaceFile");
+  const store = new VersionStore(dataDir);
+  let refs: RefStore | undefined;
+  try {
+    const signal = new AbortController().signal;
+    const input = { history: [], systemPrompt: "fixture", tools: [] };
+    trajectory.useStateProviders({ providers: [], scope: "main", signal });
+    await trajectory.modelRequest(input);
+    assert.equal(scans.mock.callCount(), 2, "the consistency barrier reads the workspace twice");
+
+    await writeFile(join(workspaceRoot, "input.txt"), "second input");
+    trajectory.useStateProviders({
+      providers: [{ id: "failing", async capture() { throw new Error("fixture capture failure"); } }],
+      scope: "main", signal,
+    });
+    await trajectory.modelRequest(input);
+    assert.equal(scans.mock.callCount(), 3, "a failed checkpoint still captures a fresh before-state");
+
+    refs = await RefStore.open(store);
+    const first = (await store.readRecord<ContextAssemblyRecord>(refs.head("attempts/input-state/0")!)).value;
+    const second = (await store.readRecord<ContextAssemblyRecord>(refs.head("attempts/input-state/1")!)).value;
+    const firstState = (await store.readRecord<AgentStateSnapshot>(first.state)).value;
+    const secondState = (await store.readRecord<AgentStateSnapshot>(second.state)).value;
+    assert.ok(first.checkpoint);
+    assert.deepEqual(first.checkpoint, firstState.checkpoint);
+    assert.deepEqual(first.checkpoint.components.find(component => component.id === "workspace")?.value, firstState.workspace);
+    assert.equal(second.checkpoint, undefined);
+    assert.equal(secondState.checkpoint, undefined);
+    assert.notEqual(firstState.workspace.digest, secondState.workspace.digest);
+    assert.deepEqual((await store.readRecord<ModelContextSnapshot<typeof input>>(second.modelContext)).value.input, input);
+  } finally {
+    refs?.close();
+    await trajectory.finish();
+  }
+});
 
 test("native composeSystemPrompt still embeds the SD skill catalog", () => {
   const composed = composeSystemPrompt(
