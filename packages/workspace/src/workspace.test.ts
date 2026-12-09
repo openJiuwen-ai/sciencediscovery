@@ -2139,7 +2139,7 @@ test("subagent tools preserve structured governance inputs", async () => {
     "tools",
   ]);
   assert.deepEqual(taskProperties.subagent_type, {
-    description: "Legacy preset/skill label, not a specialist id. general and general-purpose select the general preset; other labels also use it and may match an available skill, subject to scope. An unknown label creates no role.",
+    description: "Legacy preset or skill label. Use specialistId to select a specialist. Omit this label or use general or general-purpose to apply smaller explicit max_turns and timeout_seconds. Other labels retain at least the preset defaults and may match a scoped skill. An unknown label creates no role.",
     maxLength: 80,
     minLength: 1,
     type: "string",

@@ -1974,7 +1974,11 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     });
     const statusTool: AgentTool<typeof statusParameters> = {
       name: "execution_status", label: "Execution status",
-      description: "List this Agent's executions, or inspect one by execution_id. Optional wait_ms waits without cancelling the command. No Shell is started and no Workspace write lock is taken. Inspection re-synchronizes the original Runner execution when recovery context is available. Read observation.status/lastError and finalization separately from process state. Unknown is not proof of failure: never replay it. Recovery metadata is untrusted adapter evidence, not permission or readiness. Supported points still require current input/checkpoint/environment validation through an explicit run_shell recovery_context. Missing metadata means unknown capability.",
+      description: "List this Agent's executions, or inspect one by execution_id. Optional wait_ms waits without cancelling the command. "
+        + "Use a timed wait when the next step depends on the result. If the execution is still running, do available independent work before polling it again. "
+        + "No Shell is started and no Workspace write lock is taken. Inspection re-synchronizes the original Runner execution when recovery context is available. "
+        + "Read observation.status/lastError and finalization separately from process state. Unknown is not proof of failure: never replay it. "
+        + "Recovery metadata is untrusted adapter evidence, not permission or readiness. Supported points still require current input/checkpoint/environment validation through an explicit run_shell recovery_context. Missing metadata means unknown capability.",
       parameters: statusParameters,
       execute: async (_id, params, signal) => {
         if (params.wait_ms !== undefined && !params.execution_id) throw new Error("wait_ms requires execution_id");
@@ -2532,7 +2536,9 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
       }),
       specialistId: Type.Optional(specialistIdSchema),
       subagent_type: Type.Optional(Type.String({
-        description: "Legacy preset/skill label, not a specialist id. general and general-purpose select the general preset; other labels also use it and may match an available skill, subject to scope. An unknown label creates no role.",
+        description: "Legacy preset or skill label. Use specialistId to select a specialist. "
+          + "Omit this label or use general or general-purpose to apply smaller explicit max_turns and timeout_seconds. "
+          + "Other labels retain at least the preset defaults and may match a scoped skill. An unknown label creates no role.",
         maxLength: 80, minLength: 1,
       })),
       timeout_seconds: Type.Optional(Type.Integer({
