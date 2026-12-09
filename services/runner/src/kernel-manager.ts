@@ -47,6 +47,7 @@ import {
   resolveQuotaBytes,
   seccompVariantFor,
   sandboxCommandPath,
+  sandboxPathEntries,
   spawnSandboxProcess,
   killSandboxProcess,
   truncateToBudget,
@@ -575,7 +576,9 @@ export class KernelManager {
       hostInterpreterMasks,
       hostRuntimeSupport,
       language,
-      pathEnv: sandbox === "seatbelt" ? `${resolve(prefixPath, "bin")}:/usr/bin:/bin` : "/opt/science-env/bin:/usr/bin",
+      pathEnv: sandbox === "seatbelt"
+        ? [resolve(prefixPath, "bin"), ...sandboxPathEntries(sandbox)].join(":")
+        : "/opt/science-env/bin:/usr/bin",
       readOnlyWorkspaceRoot,
       skillRoots,
       workspaceBindArgs: workspaceBinds.args,

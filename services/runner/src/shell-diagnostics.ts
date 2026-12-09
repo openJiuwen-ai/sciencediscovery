@@ -64,6 +64,12 @@ function deniedPath(stderr: string): string | undefined {
 /**
  * Exit 127 alone is ambiguous: scripts may return it intentionally. Only add
  * guidance when Bash also names a simple command in its standard failure.
+ *
+ * The instruction names substitutes that are actually on the sandbox PATH
+ * instead of pointing at `check_runner shell.utilities`: a Seatbelt Runner
+ * reports no `shell` field at all (`readiness.ts`), so that pointer sent the
+ * model to a report that does not exist on the one platform where `/sbin`
+ * tools like `md5` are the usual miss (#2072).
  */
 function commandNotFound(exitCode: number, stderr: string): ShellExecutionDiagnostic | undefined {
   if (exitCode !== 127) return undefined;
@@ -73,7 +79,7 @@ function commandNotFound(exitCode: number, stderr: string): ShellExecutionDiagno
   return {
     code: "COMMAND_NOT_FOUND",
     command,
-    instruction: "Inspect check_runner shell.utilities and use an available command or Python equivalent; do not retry the same command unchanged.",
+    instruction: "Use an available command instead of retrying unchanged: python3 and cksum are on the sandbox PATH, and on macOS /sbin tools such as md5 resolve by name. On Windows managed Bash only cat, grep, head, sed, tail and wc are guaranteed; check_runner reports the rest.",
   };
 }
 

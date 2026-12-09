@@ -9,7 +9,7 @@ test("command-not-found failures carry bounded recovery guidance", () => {
   assert.deepEqual(shellFailureDiagnostic(127, "/usr/bin/bash: line 2: head: command not found\n"), {
     code: "COMMAND_NOT_FOUND",
     command: "head",
-    instruction: "Inspect check_runner shell.utilities and use an available command or Python equivalent; do not retry the same command unchanged.",
+    instruction: "Use an available command instead of retrying unchanged: python3 and cksum are on the sandbox PATH, and on macOS /sbin tools such as md5 resolve by name. On Windows managed Bash only cat, grep, head, sed, tail and wc are guaranteed; check_runner reports the rest.",
   });
   assert.equal(shellFailureDiagnostic(1, "head: command not found\n"), undefined);
   assert.equal(shellFailureDiagnostic(127, "script selected exit 127\n"), undefined);
