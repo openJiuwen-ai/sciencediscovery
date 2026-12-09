@@ -2,8 +2,8 @@ import { createTest } from "../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 
 
 import { buildSeaBlob, resolveSeaRuntimePlan, verifyNodeVersion } from "./build-binary.mjs";
@@ -41,6 +41,43 @@ test("payload runtime assembly keeps download archives out of the shipped tree",
     });
     assert.deepEqual((await readdir(output)).sort(), ["node", "python"]);
     assert.deepEqual((await readdir(cache)).sort(), ["node.tar", "python.tar"]);
+  }
+});
+
+test("payload keeps both Runner paths and architectures while linking identical executables", async (context) => {
+  await mkdir(testRoot, { recursive: true });
+  const app = await mkdtemp(join(testRoot, "runner-links-"));
+  context.after(() => rm(app, { force: true, recursive: true }));
+  const store = join(app, "services/api/node_modules/.pnpm");
+  const fixtures = [];
+  for (const [arch, suffix, contents, mode] of [
+    ["linux-x64", "same", "linux-x64", 0o755],
+    ["linux-arm64", "same", "linux-arm64", 0o755],
+    ["linux-x64", "other-bytes", "different", 0o755],
+    ["linux-arm64", "other-mode", "linux-arm64", 0o700],
+  ]) {
+    const name = `dist/sea/${arch}/sciencediscovery-runner`;
+    const runner = join(app, "services/runner", name);
+    const copy = join(store, suffix, "node_modules/@sciencediscovery/runner", name);
+    for (const [file, text, fileMode] of [[runner, arch, 0o755], [copy, contents, mode]]) {
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, text);
+      await chmod(file, fileMode);
+    }
+    fixtures.push({ runner, copy, contents, mode, shouldLink: suffix === "same" });
+  }
+
+  const source = await readFile(new URL("./build-payload.sh", import.meta.url), "utf8");
+  const start = source.indexOf("link_duplicate_runner_binaries() {");
+  const end = source.indexOf("\n}\n", start);
+  assert.ok(start >= 0 && end > start);
+  execFileSync("bash", ["-c", `set -euo pipefail\n${source.slice(start, end + 2)}\nlink_duplicate_runner_binaries "$1"`, "runner-links", app]);
+
+  for (const { runner, copy, contents, mode, shouldLink } of fixtures) {
+    const copyStat = await stat(copy);
+    assert.equal(copyStat.ino === (await stat(runner)).ino, shouldLink);
+    assert.equal(copyStat.mode & 0o777, mode);
+    assert.equal(await readFile(copy, "utf8"), contents);
   }
 });
 

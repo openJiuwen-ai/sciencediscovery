@@ -324,6 +324,28 @@ prune_escaping_symlinks() { # <root>
   done < <(find "$root" -type l -print0)
 }
 
+# pnpm copies the Runner SEA binaries into the API dependency as well as
+# the standalone Runner service. Keep both paths and architectures, but
+# let tar store byte-identical executables only once.
+link_duplicate_runner_binaries() { # <payload app root>
+  local app="$1" copy runner arch temporary
+  local store="$app/services/api/node_modules/.pnpm"
+  [[ -d "$store" ]] || return 0
+  while IFS= read -r -d '' copy; do
+    arch="$(basename -- "$(dirname -- "$copy")")"
+    runner="$app/services/runner/dist/sea/$arch/sciencediscovery-runner"
+    [[ -f "$runner" && ! -L "$runner" && ! "$runner" -ef "$copy" ]] || continue
+    [[ "$(stat -c %a -- "$runner")" == "$(stat -c %a -- "$copy")" ]] || continue
+    cmp -s -- "$runner" "$copy" || continue
+    temporary="$(mktemp -- "${copy}.link.XXXXXX")"
+    if ln -f -- "$runner" "$temporary"; then
+      mv -f -- "$temporary" "$copy"
+    else
+      rm -f -- "$temporary"
+    fi
+  done < <(find "$store" -type f -path '*/@sciencediscovery/runner/dist/sea/linux-*/sciencediscovery-runner' -print0)
+}
+
 # A runtime downloaded for the wrong platform would only fail at start-up on
 # the user's host, so the bundled interpreter's extension modules are checked
 # here instead. (Third-party wheels are no longer embedded; first launch
@@ -406,6 +428,7 @@ if [[ "$backend" == hyperbot ]]; then
 fi
 prune_escaping_symlinks "$output/app"
 prune_pnpm_build_metadata "$output/app"
+link_duplicate_runner_binaries "$output/app"
 
 # The gateway's dependency tree is not embedded. The payload instead carries
 # the inputs the first-launch bootstrap needs: the hash-locked requirements
