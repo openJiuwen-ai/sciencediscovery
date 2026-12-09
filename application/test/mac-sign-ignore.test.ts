@@ -199,11 +199,12 @@ test("afterSign: the re-snapshot hook is wired (the F1-fix counterpart)", () => 
     "electron-builder.yml must wire afterSign: scripts/after-sign-refreeze.cjs — without the re-snapshot hook, a signed build ships a stale pre-sign manifest and every first launch fails the integrity verify",
   );
   // F1: electron-builder's notarization runs BEFORE afterSign — it must be
-  // off here, with the .app's notarization owned by build-mac.sh 5c".
+  // off here. The .app's notarization lives INSIDE the afterSign hook
+  // (after the re-seal, before the DMG/zip carriers are built).
   assert.match(
     yml,
     /^  notarize: false$/m,
-    "mac.notarize must be false — electron-builder's notarize+staple runs before the afterSign re-seal and would pin a ticket to the pre-rewrite CDHash (build-mac.sh 5c\" notarizes after the hook)",
+    "mac.notarize must be false — electron-builder's notarize+staple runs before the afterSign re-seal and would pin a ticket to the pre-rewrite CDHash (the hook itself notarizes after re-sealing)",
   );
   const hook = read("scripts/after-sign-refreeze.cjs");
   assert.match(
@@ -227,6 +228,54 @@ test("afterSign: the re-snapshot hook is wired (the F1-fix counterpart)", () => 
       `pattern ${p} re-matches the frozen jw onedir — the signIgnore escape hatch is back; use the afterSign hook instead`,
     );
   }
+});
+
+test("afterSign: the .app notarization chain runs INSIDE the hook (review P1, round 3)", () => {
+  // The signed zip is the electron-updater carrier; updater.ts reads the
+  // app's embedded app-update.yml (PublishManager writes it in afterPack,
+  // which requires dmg/zip targets). The two-stage `--mac dir` +
+  // `--prepackaged` layout never wrote it — stage 1's afterPack saw
+  // targets:[] (PublishManager returns without writing), stage 2's doPack
+  // returns before afterPack on prepackaged builds. The single-stage
+  // layout + in-hook notarization is what keeps BOTH the ticket and the
+  // publish config inside the carriers. These greps pin the load-bearing
+  // halves of that chain:
+  const hook = read("scripts/after-sign-refreeze.cjs");
+  assert.match(
+    hook,
+    /notarytool", "submit/,
+    "the afterSign hook must submit the .app to the notary (ditto zip + notarytool submit --wait) — without it the carriers embed an un-notarized app",
+  );
+  assert.match(
+    hook,
+    /stapler", "staple/,
+    "the afterSign hook must staple the ticket onto the .app before the carriers are built",
+  );
+  assert.match(
+    hook,
+    /ditto/,
+    "the afterSign hook must ditto-zip the .app before submitting — notarytool rejects a bare .app directory",
+  );
+  // The build script must NOT rebuild the carriers from the notarized app
+  // (the abandoned two-stage layout) and must gate the staple + the
+  // embedded app-update.yml on the source app AND inside both carriers.
+  // (--prepackaged only counts on an electron-builder invocation line;
+  // the comments above explain the history and must stay greppable.)
+  const build = read("scripts/build-mac.sh");
+  const ebInvocations = build.split("\n").filter((l) => /electron-builder/.test(l) && !/^\s*#/.test(l));
+  assert.ok(
+    ebInvocations.every((l) => !/--prepackaged/.test(l)),
+    "build-mac.sh must not run electron-builder with --prepackaged (the two-stage layout dropped app-update.yml: stage-2 doPack never emits afterPack) — the afterSign hook notarizes before the carriers are built instead",
+  );
+  assert.ok(
+    ebInvocations.every((l) => !/--mac dir\b/.test(l)),
+    "build-mac.sh must not package with `--mac dir` in sign mode (stage-1 afterPack sees targets:[] and PublishManager writes no app-update.yml)",
+  );
+  assert.match(
+    build,
+    /app-update\.yml/,
+    "build-mac.sh must gate the embedded app-update.yml (source .app + both carriers) — the P1 regression this chain fixed",
+  );
 });
 
 test("afterSign: the re-snapshot logic itself (review F6)", async () => {
