@@ -777,3 +777,104 @@ test("the coordinator sweep reclaims committed follow-up records", async () => {
   await coordinator.alarm();
   assert.equal(await env.coordinatorStorage.get("followup:expired"), undefined);
 });
+
+test("status returns only marker-bearing notes from trusted authors and the public main link", async () => {
+  const env = makeEnv();
+  env.PUBLIC_NOTE_AUTHORS = "feedback-bot";
+  await seedMapping(env);
+  const issue = {
+    ...issueOpen,
+    body: [
+      "用户描述：内部内容",
+      "",
+      "<!-- sd-feedback:main-issue -->",
+      "https://github.com/openJiuwen-ai/sciencediscovery/issues/123",
+      "",
+      "<!-- sd-feedback:public-result:start -->",
+      "正在处理。",
+      "<!-- sd-feedback:public-result:end -->",
+    ].join("\n"),
+  };
+  const comments = [
+    {
+      id: 11,
+      body: "<!-- sd-feedback:public-note -->\n请补充复现步骤。",
+      user: { login: "feedback-bot" },
+      author_association: "NONE",
+      created_at: "2026-12-08T10:00:00Z",
+      updated_at: "2026-12-08T10:00:00Z",
+    },
+    {
+      id: 12,
+      body: "<!-- sd-feedback:public-note -->\n这条来自不受信作者。",
+      user: { login: "stranger" },
+      author_association: "NONE",
+      created_at: "2026-12-08T10:01:00Z",
+      updated_at: "2026-12-08T10:01:00Z",
+    },
+    {
+      id: 13,
+      body: "内部讨论，没有标记。",
+      user: { login: "maintainer" },
+      author_association: "MEMBER",
+      created_at: "2026-12-08T10:02:00Z",
+      updated_at: "2026-12-08T10:02:00Z",
+    },
+    {
+      id: 14,
+      body: "<!-- sd-feedback:public-note -->\n维护者的公开说明。",
+      user: { login: "maintainer" },
+      author_association: "MEMBER",
+      created_at: "2026-12-08T10:03:00Z",
+      updated_at: "2026-12-08T10:03:00Z",
+    },
+  ];
+  const calls: string[] = [];
+  const fetchImpl = (async (input: string | URL | Request) => {
+    const url = String(input);
+    calls.push(url);
+    return new Response(JSON.stringify(url.includes("/comments") ? comments : issue), { status: 200 });
+  }) as typeof fetch;
+
+  const response = await handleRequest(statusRequest(), env, { fetchImpl, now: () => NOW });
+  assert.equal(response.status, 200);
+  const data = (await response.json()) as {
+    notes?: Array<{ id: string; body: string }>;
+    issueUrl?: string;
+    result?: string;
+  };
+  assert.deepEqual(data.notes, [
+    { id: "11", body: "请补充复现步骤。", createdAt: "2026-12-08T10:00:00Z" },
+    { id: "14", body: "维护者的公开说明。", createdAt: "2026-12-08T10:03:00Z" },
+  ]);
+  assert.equal(data.issueUrl, "https://github.com/openJiuwen-ai/sciencediscovery/issues/123");
+  assert.equal(data.result, "正在处理。");
+  assert.ok(calls.some((url) => url.includes("/comments?")));
+  assert.equal(env.FEEDBACK_KV.store.get("comments:FB-AAAA-2345"), "2026-12-08T10:03:00Z");
+
+  // The next read asks GitHub only for comments newer than the stored cursor.
+  calls.length = 0;
+  await handleRequest(statusRequest(), env, { fetchImpl, now: () => NOW });
+  assert.ok(calls.some((url) => url.includes("since=2026-12-08T10%3A03%3A00Z")));
+});
+
+test("the status response rejects a private or malformed main link and a comment failure does not hide the status", async () => {
+  const env = makeEnv();
+  await seedMapping(env);
+  const issue = { ...issueOpen, body: "<!-- sd-feedback:main-issue -->\nhttps://example.com/not-a-github-issue" };
+  let commentCall = 0;
+  const fetchImpl = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes("/comments")) {
+      commentCall += 1;
+      return new Response("not found", { status: 404 });
+    }
+    return new Response(JSON.stringify(issue), { status: 200 });
+  }) as typeof fetch;
+  const response = await handleRequest(statusRequest(), env, { fetchImpl, now: () => NOW });
+  assert.equal(response.status, 200);
+  const data = (await response.json()) as Record<string, unknown>;
+  assert.equal(data.issueUrl, undefined, "only a github issue URL is allowed");
+  assert.equal(data.status, "in-progress");
+  assert.equal(commentCall, 1);
+});
