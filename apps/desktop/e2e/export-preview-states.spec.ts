@@ -241,15 +241,20 @@ for (const locale of ["zh", "en"] as const) {
     await page.route("**/research-package/**", async (route) => {
       const url = new URL(route.request().url());
       if (url.pathname.endsWith("/preview")) {
+        // The dialog asks twice with different shapes (#2149): `defaults=1` measures
+        // the five profiles in one paired answer (the cards and the default
+        // selection's size line all read it), while a custom file selection asks for
+        // its own single profile with `customFiles=1`. The route has to answer the
+        // shape the request asked for, or `preview` is never set and the file list
+        // never renders.
         const custom = url.searchParams.has("customFiles");
         const under = CAP_BYTES - 1;
         const exactly = CAP_BYTES;
         const over = CAP_BYTES + 1;
         const estimatedBytes = !custom ? under : overCapNow.value ? over : exactly;
-        return route.fulfill({
-          json: { revision: "revision-1", estimatedBytes, archiveBytes: estimatedBytes,
-            maxBytes: CAP_BYTES, files, omissions: [] },
-        });
+        const preview = { revision: "revision-1", estimatedBytes, archiveBytes: estimatedBytes,
+          maxBytes: CAP_BYTES, files, omissions: [] };
+        return route.fulfill({ json: isPairedPreview(url) ? previewPair(preview) : preview });
       }
       // Every other call in this journey is the export status/list the progress
       // row reads after Start: answer it as running rather than 404ing it.
