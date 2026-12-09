@@ -473,14 +473,14 @@ test("the active project is an edge mark, so the selected session stays the only
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\.side-spinner\s*\{[\s\S]*?animation:\s*none;/u);
 });
 
-test("the project row's add control is the same 16px glyph as 新建会话", () => {
+test("the project add control stays a 16px plus beside the designed new-session icon", () => {
   // It used to be a text `+` sized by font-size, which paints ~10px of ink
   // beside the 16px stroked icon and read a size smaller (#1708).
   const markup = render({ projects: [project("p1", "Catalyst")] });
 
   const newTask = /<button class="side-new"[^>]*>(.*?)<span>/u.exec(markup);
   assert.ok(newTask, "the new-session button renders");
-  assert.match(newTask![1]!, /<svg[^>]*height="16"[^>]*width="16"/u, "its glyph is 16x16");
+  assert.match(newTask![1]!, /<img[^>]*src="[^"]*new-session\.svg"/u, "New session uses the supplied design asset");
 
   // The label row has its own `is-add` (新projects); the one that belongs to a
   // project names it in its aria-label, so select by that, not by class.
