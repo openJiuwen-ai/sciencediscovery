@@ -84,9 +84,6 @@ export function route(
   const ut_runner = JSON.stringify(self_hosted ? SELF_HOSTED_RUNNER : 'ubuntu-latest');
   const light_runner = JSON.stringify(
     self_hosted_merge_queue ? SELF_HOSTED_LIGHT_RUNNER : self_hosted_pr ? SELF_HOSTED_RUNNER : 'ubuntu-latest');
-  // Linux x86_64 build jobs only. The merge queue builds no distribution, and
-  // the aarch64 binary always stays on GitHub's ubuntu-24.04-arm runner.
-  const build_runner = JSON.stringify(self_hosted_pr ? SELF_HOSTED_RUNNER : 'ubuntu-latest');
   const packaging = profile === 'package';
   const selected = packaging ? packageJobs.get(packagePlatform) : [];
   if (!selected) throw new Error(`Unknown package platform: ${packagePlatform}`);
@@ -109,7 +106,7 @@ export function route(
     binary: distribution || selected.includes('binary'), distribution,
     windows_desktop: desktop || selected.includes('windows-desktop'),
     macos_desktop: desktop || selected.includes('macos-desktop'), docs_only,
-    self_hosted_merge_queue, self_hosted_pr, self_hosted, ut_runner, light_runner, build_runner,
+    self_hosted_merge_queue, self_hosted_pr, self_hosted, ut_runner, light_runner,
   };
 }
 

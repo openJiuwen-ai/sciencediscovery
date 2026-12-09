@@ -228,10 +228,7 @@ test('ci.yml wires merge-queue self-hosted routing, cache toggles and idempotent
   assert.match(jobs.docker, /runs-on: ubuntu-latest/);
   assert.match(jobs.binary, /runner: ubuntu-latest/);
   assert.match(jobs.binary, /runner: ubuntu-24\.04-arm/);
-  // No pool label is written into the job: x86_64 follows the policy's
-  // build_runner, which is never a merge-queue pool (self-hosted-pr.test.mjs).
-  assert.doesNotMatch(jobs.binary, /"self-hosted"|sciencediscovery-(light|pr)/);
-  assert.doesNotMatch(jobs.binary, /self_hosted_merge_queue|ut_runner|light_runner/);
+  assert.doesNotMatch(jobs.binary, /self-hosted/);
 });
 
 test('merge-queue L3 workers use the heavy self-hosted pool only with both toggles, and clear their workspace', () => {

@@ -122,7 +122,6 @@ jobs:
       self_hosted: ${{ steps.policy.outputs.self_hosted }}
       ut_runner: ${{ steps.policy.outputs.ut_runner }}
       light_runner: ${{ steps.policy.outputs.light_runner }}
-      build_runner: ${{ steps.policy.outputs.build_runner }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -790,10 +789,7 @@ jobs:
     needs: [policy, l1]
     if: ${{ needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.policy.outputs.binary == 'true' }}
     name: Binary release (${{ matrix.arch }})
-    # x86_64 follows the policy's build runner (the self-hosted PR pool for a
-    # trusted pull request). aarch64 always stays on GitHub's native ARM runner:
-    # the self-hosted pools are x64 only.
-    runs-on: ${{ matrix.arch == 'x86_64' && fromJSON(needs.policy.outputs.build_runner || '"ubuntu-latest"') || matrix.runner }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     env:
       # Vite inlines import.meta.env at build time; without it the bundled UI
@@ -821,24 +817,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
-          cache: ${{ !(matrix.arch == 'x86_64' && needs.policy.outputs.self_hosted_pr == 'true') && 'pnpm' || '' }}
+          cache: pnpm
 
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.13.7"
-          enable-cache: ${{ !(matrix.arch == 'x86_64' && needs.policy.outputs.self_hosted_pr == 'true') }}
+          enable-cache: true
 
       # zstd compresses the payload; the script checks for it before starting.
       # bubblewrap is what the smoke gate needs, on the same AppArmor terms as
       # the UT job.
-      # Pre-provisioned self-hosted containers pass both probes without sudo.
       - name: Provision the packaging tools and the sandbox
         run: |
-          if ! command -v zstd >/dev/null || ! bwrap --unshare-user --ro-bind / / --dev /dev true 2>/dev/null; then
-            sudo apt-get update
-            sudo apt-get install --yes --no-install-recommends zstd bubblewrap
-            sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 || true
-          fi
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends zstd bubblewrap
+          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --ro-bind / / --dev /dev true
           zstd --version
 
