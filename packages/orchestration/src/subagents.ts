@@ -30,7 +30,7 @@ export interface ResolvedSubagentConfig extends SubagentPreset {
   tools: readonly string[] | null;
 }
 
-export const DEFAULT_SUBAGENT_MAX_TURNS = 60;
+export const DEFAULT_SUBAGENT_MAX_TURNS = 300;
 export const DEFAULT_SUBAGENT_TIMEOUT_SECONDS = 7_200;
 export const MAX_SUBAGENT_MAX_TURNS = 1_000;
 export const MAX_SUBAGENT_TIMEOUT_SECONDS = 14_400;

@@ -633,7 +633,7 @@ test("Hyperbot sends one copy of a new subagent brief and keeps distinct continu
   for (const { input, budget } of submissions) {
     assert.match(input, /<run_contract>/);
     assert.equal(input.split(brief).length, 2);
-    assert.equal(budget.maxModelCalls, 60);
+    assert.equal(budget.maxModelCalls, 300);
   }
   assert.match(submissions[1]!.input, /^Report only the newly arrived result\./);
 });

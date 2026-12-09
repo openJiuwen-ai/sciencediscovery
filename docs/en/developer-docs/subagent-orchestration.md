@@ -56,9 +56,8 @@ An unknown label does not create or prove application of a specialist or skill.
 
 `tools` omitted uses the preset; `null` adds no caller allowlist; `[]` allows no
 tools. Session permissions, specialist scope and nesting restrictions still apply.
-New tasks default to 60 model turns. Set `max_turns` higher for longer tasks.
-`timeout_seconds` bounds wall-clock time, including model and tool waits.
-One call waits for a terminal result; independent calls can
+`max_turns` bounds model turns; `timeout_seconds` bounds wall-clock time including
+model and tool waits. One call waits for a terminal result; independent calls can
 run concurrently. Deliver parent files through `inputPaths`. For long outputs,
 request declared artifacts and an ID/version handoff; child workspace paths are
 not parent-local paths.

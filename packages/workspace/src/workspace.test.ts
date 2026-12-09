@@ -2251,7 +2251,7 @@ test("subagent tools preserve structured governance inputs", async () => {
   });
   assert.deepEqual(taskProperties.max_turns, {
     default: DEFAULT_SUBAGENT_MAX_TURNS,
-    description: "Model-turn budget, independent of the wall-clock timeout. Set a higher budget for a task that needs many steps.",
+    description: "Model-turn budget; independent of the wall-clock timeout.",
     maximum: MAX_SUBAGENT_MAX_TURNS,
     minimum: 1,
     type: "integer",
