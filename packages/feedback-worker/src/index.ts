@@ -19,7 +19,6 @@ import {
   FEEDBACK_MAX_BYTES,
   FEEDBACK_PUBLIC_NOTE_MAX_BYTES,
   FEEDBACK_PUBLIC_NOTE_MARKER,
-  FEEDBACK_PUBLIC_NOTES_LIMIT,
   FEEDBACK_STATUS_MAX_RESULT,
   FEEDBACK_STATUS_PATH,
   generateReceipt,
@@ -295,7 +294,11 @@ export function publicResultFromBody(body: string): string | undefined {
 
 /** PENDING CONTRACT: the sync job writes this block into the feedback issue. */
 export function mainIssueUrlFromBody(body: string): string | undefined {
-  const text = /<!--\s*sd-feedback:main-issue\s*-->\s*(https:\/\/github\.com\/[^\s<>]+)/u.exec(body)?.[1];
+  // Reporter text is stripped before the issue is written; lastIndexOf keeps
+  // the sync job's later block authoritative even if one slips through.
+  const index = body.lastIndexOf(FEEDBACK_MAIN_ISSUE_MARKER);
+  if (index < 0) return undefined;
+  const text = /^(https:\/\/github\.com\/[^\s<>]+)/u.exec(body.slice(index + FEEDBACK_MAIN_ISSUE_MARKER.length).trimStart())?.[1];
   return text && FEEDBACK_MAIN_ISSUE_PATTERN.test(text) ? text : undefined;
 }
 
@@ -322,8 +325,7 @@ export function publicNotesFromComments(
     // document link; until that exists, skip it rather than truncate silently.
     .filter((note) => note.body.length > 0
       && new TextEncoder().encode(note.body).length <= FEEDBACK_PUBLIC_NOTE_MAX_BYTES)
-    .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt))
-    .slice(-FEEDBACK_PUBLIC_NOTES_LIMIT);
+    .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt));
 }
 
 /** `GET /api/feedback/status` — read-only, receipt + install id, one issue. */
@@ -389,29 +391,17 @@ async function handleStatusRequest(
     // A comments failure must not hide the status: the status is the primary
     // answer, notes are an addition.
     try {
-      const since = (await kv.get(`comments:${receipt}`)) ?? undefined;
+      // The whole marked set is returned on every read: a retracted note
+      // disappears, and there is no cursor write on a quiet issue. An
+      // incremental read needs a removal channel first.
       const comments = await listIssueComments(fetchImpl, {
         token: config.token,
         owner: config.repoOwner,
         repo: config.repoName,
         number: mapping.issueNumber,
-        ...(since ? { since } : {}),
       });
       const notes = publicNotesFromComments(comments, config.publicNoteAuthors);
       if (notes.length > 0) body.notes = notes;
-      const newest = comments.reduce((latest, comment) => (
-        comment.updatedAt > latest ? comment.updatedAt : latest
-      ), since ?? "");
-      if (newest) {
-        try {
-          await kv.put(`comments:${receipt}`, newest, { expirationTtl: config.receiptTtlSeconds });
-        } catch (error) {
-          console.error(
-            "feedback: comments cursor write failed —",
-            error instanceof Error ? error.message : String(error),
-          );
-        }
-      }
     } catch (error) {
       console.error(
         "feedback: comment read failed —",
