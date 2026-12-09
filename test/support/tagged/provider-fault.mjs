@@ -264,11 +264,14 @@ export function detectProviderFault(text) {
   const routing = isRoutingFailure(text);
   const status = serverStatus(text);
   const gatewayStatus = status !== null && namesProvider(text);
-  // The gateway naming its own server status outranks the assertion wrapper
-  // that carries it: `[181001] model call failed … 503` followed by
-  // `Expected: "completed" / Received: "failed"` is the outage, not the
-  // assertion. A text that only quotes a status still belongs to the product.
-  if (PRODUCT_REPORT.test(text) && !gatewayStatus) return null;
+  // Playwright appends its assertion to a provider error. For a routing 422,
+  // require the provider response before the assertion so a quoted 422 or
+  // routing error inside Expected/Received cannot turn into a provider fault.
+  const productReport = PRODUCT_REPORT.exec(text);
+  if (productReport && !gatewayStatus) {
+    const response = text.slice(0, productReport.index);
+    if (!ROUTING_RESPONSE.test(response) || !isRoutingFailure(response)) return null;
+  }
   // A status alone belongs to the product until something places it at the
   // gateway: the local API answering 500 is a product failure, not an outage.
   if (!routing && !status) return null;

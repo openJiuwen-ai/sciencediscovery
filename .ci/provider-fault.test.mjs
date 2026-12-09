@@ -101,6 +101,7 @@ test('a missing model route requires gateway evidence', () => {
   assert.deepEqual(detectProviderFault('Model HTTP 422: {"error":{"type":"invalid_model_error"}}'), unavailable);
   assert.equal(detectProviderFault('GET /api/models/saved-model -> 404: {"error":"Model not found"}'), null);
   assert.equal(detectProviderFault('Model request failed with status 422: {"error":"Invalid model message history"}'), null);
+  assert.equal(detectProviderFault('Expected: "Model request failed with status 422: invalid_model_error"\nReceived: "ready"'), null);
 });
 
 test('an unauthorized, rate-limited or semantic failure is never a transient gateway fault', () => {
@@ -325,8 +326,9 @@ test('the reporter records a live-model gateway fault apart from a product failu
   assert.equal(verdict.providerFaults, 1);
 });
 
-test('an unavailable live model route still fails the real E2E gate', t => {
-  const error = 'Model request failed with status 422: {"error":{"message":"model not found: deepseek-flash","type":"invalid_model_error"}}';
+test('a live model routing error with an appended assertion still fails the real E2E gate', t => {
+  const error = 'Model request failed with status 422: {"error":{"message":"model not found: deepseek-flash","type":"invalid_model_error"}}'
+    + '\nexpect(received).toBe(expected) // Object.is equality\nExpected: true\nReceived: false';
   const { plan, written } = report(t, {
     title: 'missing provider model route', tags: realCaseTags, status: 'failed', errors: [error], duration: 700,
   });
