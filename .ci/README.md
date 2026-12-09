@@ -53,14 +53,20 @@ on-demand `package` profiles can build the Windows desktop installer.
 Run only the desired slice, or the complete cumulative profile:
 
 ```bash
+export CI_RESULTS_DIR=.tmp/ci-results
 pnpm ci:l1
 pnpm ci:ut
 pnpm ci:st
 pnpm ci:e2e -- --backend jiuwenswarm
+pnpm ci:summary
 CI_ALLOW_REAL=1 pnpm ci:e2e:real -- --profile merge --backend legacy
 CI_ALLOW_REAL=1 pnpm test:run --profile daily --backend jiuwenswarm
 pnpm test:list --profile release --slice e2e-real --backend jiuwenswarm
 ```
+
+`pnpm ci:summary` prints the same per-slice accounting table (and its
+`Problems` list) that `tagged-summary.mjs` gives CI, ready to paste into a pull
+request body. It reads `CI_RESULTS_DIR` and defaults to `.tmp/ci-results`.
 
 The disjoint slices are `l1`, `ut` (excluding L1 commands), `st`, `e2e`
 (mocked), and `e2e-real`. Their union is the selected cumulative profile.

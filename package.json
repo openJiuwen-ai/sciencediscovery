@@ -25,6 +25,7 @@
     "ci:st": "node .ci/run-layer.mjs st",
     "ci:st:npu": "node .ci/run-layer.mjs st-npu",
     "ci:st:real": "node .ci/run-layer.mjs st-real",
+    "ci:summary": "node .ci/summarize-results.mjs",
     "ci:tags": "node .ci/test-selector.mjs tags",
     "ci:ut": "node .ci/run-layer.mjs ut",
     "coverage:report": "node scripts/coverage-report.mjs",

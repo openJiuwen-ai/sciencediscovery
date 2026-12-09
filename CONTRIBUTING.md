@@ -400,15 +400,18 @@ a reviewer nothing. A change pushed unexercised spends eleven minutes of CI and
 somebody's attention discovering what the local run would have said:
 
 ```bash
+export CI_RESULTS_DIR=.tmp/ci-results
 pnpm ci:l1
 pnpm ci:ut
 pnpm ci:st
 pnpm ci:e2e
+pnpm ci:summary
 ```
 
 `pnpm test:shared` is those four in one process, on the same plan. Either way,
-report the numbers each slice's `summary.json` gives — `planned`, `executed`,
-`passed` — not "tests pass".
+`pnpm ci:summary` prints the per-slice table the pull request body needs —
+`planned`, `executed`, `passed`, `failed`, `skipped` — so report those numbers,
+not "tests pass".
 
 Which tests a CI profile takes is stated once, as dimensions rather than as a
 selector string, in
