@@ -407,6 +407,21 @@ else
     # built (macPackager.pack() runs doSignAfterPack → then
     # packageInDistributableFormat), so they still embed the notarized app.
     EB_ARGS=(--config.mac.identity="$SD_MAC_IDENTITY")
+    # [F14] wipe THIS version's stale carriers before spending 10-40 min in
+    # the notary: a previous failed run leaves a same-version DMG/zip/yml in
+    # release/ (the dir is not wiped between runs), and the version-pinned
+    # discovery below would then mistake a half-dead earlier artifact for
+    # this build's output. Also remove the hook's notary zip (its rm runs
+    # only on the success path) and the pre-packaged .app dir itself.
+    APP_VERSION_EARLY="$(node -p "require('$SHELL_ROOT/package.json').version")"
+    rm -f "$SHELL_ROOT"/release/*-"${APP_VERSION_EARLY}"-*.dmg \
+          "$SHELL_ROOT"/release/*-"${APP_VERSION_EARLY}"-mac-*.zip \
+          "$SHELL_ROOT"/release/*-"${APP_VERSION_EARLY}"-mac-*.zip.blockmap \
+          "$SHELL_ROOT"/release/*-"${APP_VERSION_EARLY}"-mac-*.blockmap \
+          "$SHELL_ROOT/release/latest-mac.yml" \
+          "$SHELL_ROOT/release/sd-notary-app.zip"
+    rm -rf "$SHELL_ROOT/release/mac-arm64"
+    unset APP_VERSION_EARLY
   else
     # Ad-hoc smoke: pin identity to "-" so auto-discovery can't pick the
     # real certificate (W12). Asserts Signature=adhoc after packaging.
