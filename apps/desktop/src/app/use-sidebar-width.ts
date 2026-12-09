@@ -84,9 +84,13 @@ export function useSidebarWidth(workspaceOpen = false): SidebarResize {
   const panelOpen = workspaceOpen && panelCanShow(viewport);
   const width = clampSidebarWidth(desired, viewport, panelOpen);
   // The pointer-down handler runs outside React's render, so it reads the
-  // current width from here rather than from a stale closure.
+  // current width from here rather than from a stale closure. The remembered
+  // value is kept alongside it: an outward drag has to be able to raise the
+  // preference without the clamped render lowering it.
   const current = useRef(width);
   current.current = width;
+  const preferred = useRef(desired);
+  preferred.current = desired;
   const drag = useRef<{ last: number; moved: boolean; startWidth: number; startX: number } | null>(null);
 
   // A window that shrinks under a wide column would leave the conversation
@@ -99,6 +103,7 @@ export function useSidebarWidth(workspaceOpen = false): SidebarResize {
   }, []);
 
   const remember = useCallback((next: number) => {
+    preferred.current = next;
     setDesired(next);
     writeStoredJson(localStorage, SIDEBAR_WIDTH_STORAGE_KEY, next);
   }, []);
@@ -142,15 +147,24 @@ export function useSidebarWidth(workspaceOpen = false): SidebarResize {
       const active = drag.current;
       if (active === null) return;
       // Bounds only, not the window ceiling: a drag that the window cuts short
-      // still means the width the user was reaching for.
-      const next = boundedSidebarWidth(
+      // still means the width the user was reaching for. An outward drag from
+      // a column the window has already clamped must not lower the preference,
+      // though: the rendered edge cannot move, so the 20px the pointer gained
+      // is not a width the user saw. Keep the larger of the reached width and
+      // the remembered one; dragging back inward from the rendered edge still
+      // lowers it, because that is a width the user can see.
+      const asked = boundedSidebarWidth(
         sidebarWidthFromDrag(active.startWidth, active.startX, moveEvent.clientX),
       );
+      const next = moveEvent.clientX >= active.startX
+        ? Math.max(asked, preferred.current)
+        : asked;
       // Remembered here as well as in state: `pointerup` can arrive in the same
       // batch as the last move, and what gets stored has to be the width the
       // user actually stopped at, not the one before it.
       active.last = next;
       active.moved = true;
+      preferred.current = next;
       setDesired(next);
     };
     const end = () => {

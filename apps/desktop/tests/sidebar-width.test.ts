@@ -198,6 +198,49 @@ test("a click with no drag does not overwrite the remembered width", async () =>
   }
 });
 
+test("an outward drag at the ceiling keeps the width chosen on a wider window", async () => {
+  // Stored 480 renders 312 at 900px. The edge cannot move outward, so a +20px
+  // pointer move the user cannot see must not replace the 480 preference with
+  // 332; dragging back inward is a width they can see, and does write.
+  const shell = installShell(900, SIDEBAR_MAX_WIDTH);
+  try {
+    const renderer = await mount();
+    assert.equal(latest?.width, 312);
+    const outward = pointerHandle();
+    await act(async () => {
+      latest?.start({ clientX: 1000, currentTarget: outward, pointerId: 1 } as unknown as React.PointerEvent<HTMLElement>);
+    });
+    await act(async () => { outward.fire("pointermove", 1020); });
+    assert.equal(latest?.width, 312);
+    await act(async () => { outward.fire("pointerup", 1020); });
+    assert.equal(shell.remembered(), SIDEBAR_MAX_WIDTH);
+    await shell.resizeTo(1440);
+    assert.equal(latest?.width, SIDEBAR_MAX_WIDTH, "the wide window gives the chosen width back");
+    await act(async () => { renderer.unmount(); });
+  } finally {
+    shell.restore();
+  }
+});
+
+test("an inward drag from the clamped edge lowers the preference", async () => {
+  const shell = installShell(900, SIDEBAR_MAX_WIDTH);
+  try {
+    const renderer = await mount();
+    assert.equal(latest?.width, 312);
+    const inward = pointerHandle();
+    await act(async () => {
+      latest?.start({ clientX: 1000, currentTarget: inward, pointerId: 1 } as unknown as React.PointerEvent<HTMLElement>);
+    });
+    await act(async () => { inward.fire("pointermove", 980); });
+    assert.equal(latest?.width, 292);
+    await act(async () => { inward.fire("pointerup", 980); });
+    assert.equal(shell.remembered(), 292);
+    await act(async () => { renderer.unmount(); });
+  } finally {
+    shell.restore();
+  }
+});
+
 test("a narrow window clamps what is drawn and leaves the preference alone", async () => {
   const shell = installShell(1800, SIDEBAR_MAX_WIDTH);
   try {
