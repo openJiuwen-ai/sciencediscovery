@@ -104,6 +104,58 @@ export type CheckResult =
   | { kind: "busy" }
   | { kind: "error"; reason: CheckFailureReason; detail?: string };
 
+/** One step of a manual check, for the settings row to narrate.
+ *
+ *  A check is not one request. electron-updater's GitHubProvider first fetches
+ *  the release list (`releases.atom`) to resolve a tag, then fetches that
+ *  release's `latest.yml`, then (if a version is offered) the blockmap. On a
+ *  slow or proxied link that is several seconds of nothing on screen, which
+ *  reads as a hang — the row showed "检查中…" in two places and told the user
+ *  nothing else.
+ *
+ *  These steps are emitted from the HTTP layer itself, so they describe
+ *  requests that really went out. A fabricated script ("connecting… verifying…")
+ *  would be worse than silence: it would claim work that is not happening.
+ *  `step` is a closed union precisely so the wording cannot drift from what
+ *  the shell actually does. */
+export type CheckStep =
+  /** Asking the release list for the newest published version. */
+  | "resolve-release"
+  /** Fetching `latest.yml` (the update manifest) for that release. */
+  | "fetch-manifest"
+  /** Fetching the blockmap / installer — only on a check that finds a version. */
+  | "fetch-artifact"
+  /** Waiting on something we cannot attribute to a known URL. Honest default. */
+  | "waiting";
+
+/** Map a request URL onto the step it represents. Pure.
+ *
+ *  The URL is the only thing the HTTP layer knows, so this is where the
+ *  shell's knowledge of the feed's shape lives. The three patterns are the
+ *  three requests GitHubProvider actually makes, verified against
+ *  electron-updater@6.8.12 by instrumenting its httpExecutor and reading the
+ *  URLs off the wire (see docs: the probe printed
+ *  `/owner/repo/releases.atom` for the release-list fetch).
+ *
+ *  Unrecognised URLs fall through to "waiting" rather than to a guess. A
+ *  generic provider, a mirror, or a future electron-updater version could
+ *  request anything; naming it wrongly would be the same class of bug as
+ *  blaming the network for a missing file. */
+export function checkStepForUrl(url: string): CheckStep {
+  if (/\/releases\.atom(?:\?|$)/i.test(url)) return "resolve-release";
+  if (/latest[\w.-]*\.ya?ml(?:\?|$)/i.test(url)) return "fetch-manifest";
+  if (/\.(?:blockmap|exe|dmg|zip|AppImage)(?:\?|$)/i.test(url)) return "fetch-artifact";
+  // GitHub resolves a tag through HTML pages before it ever reaches the
+  // artifact: `/releases/latest` redirects to `/releases/tag/<tag>`, and both
+  // are followed as ordinary requests. Measured on the real feed, these two
+  // were 2 of the 4 requests a single check makes. Without this branch they
+  // fell through to "waiting" and the row visibly stepped BACK from
+  // "reading latest.yml" to "connecting…" — a progress line that goes
+  // backwards reads as a retry, which is worse than saying nothing.
+  if (/\/releases\/(?:latest|tag\/)/i.test(url)) return "resolve-release";
+  return "waiting";
+}
+
 /** Why a manual check failed, in the terms the user has to act on. */
 export type CheckFailureReason =
   /** The feed answered but the file the updater needs is not there: the
@@ -348,6 +400,13 @@ export interface AutoUpdaterLike {
   autoInstallOnAppQuit: boolean;
   // allowPrerelease / channel left default: the release feed is stable-only
   // (electron-builder.yml releaseType draft + latest channel).
+  /** [W45] The HTTP layer every provider request goes through. Present on a
+   *  real electron-updater; optional here so the fakes in the test suite do
+   *  not have to model it, and so a future major version dropping it
+   *  degrades to "no narration" instead of crashing the updater. */
+  httpExecutor?: {
+    createRequest: (options: unknown, callback: (...args: unknown[]) => void) => unknown;
+  };
 }
 
 /** Wiring options for setupAutoUpdate (the thin IO layer). */
@@ -413,6 +472,14 @@ export interface SetupOptions {
    *  correct behaviour for a background probe, and the opposite for a
    *  button someone just clicked. */
   onCheckResult?: (result: CheckResult) => void;
+  /** [W45] Progress of a manual check, for the settings row to narrate while
+   *  it runs. Separate from onCheckResult because these are interim, not
+   *  verdicts: the row keeps showing the last step until the verdict lands.
+   *
+   *  Only a manual check reports here. The periodic probe is silent by
+   *  design (F11), and narrating a background probe would be noise nobody
+   *  asked for in a place nobody is looking. */
+  onCheckProgress?: (step: CheckStep) => void;
 }
 
 /**
@@ -562,6 +629,56 @@ export function setupAutoUpdate(opts: SetupOptions): void {
     opts.onDrainDismissed?.();
   });
 
+  // [W45] Narration for a manual check. `narrating` is what makes the same
+  // instrumented HTTP layer silent during the periodic probe: the hook is
+  // installed once at setup (re-wrapping a method on every click would stack
+  // wrappers and multiply callbacks), and the flag decides whether its
+  // observations are reported.
+  let narrating = false;
+  let lastStep: CheckStep | null = null;
+  /** A check only moves forward, so a step never regresses on screen.
+   *
+   *  Real feeds do not arrive in a tidy order: a redirect chain, a retried
+   *  request, or a provider that warms a second host can produce a request
+   *  belonging to an earlier phase AFTER a later one. Showing that literally
+   *  makes the line go "reading latest.yml" → "connecting…", which a reader
+   *  interprets as a retry or a failure — the exact opposite of the calm
+   *  "it is working through the steps" the narration exists to convey. So an
+   *  earlier step is dropped rather than displayed; the placeholder only ever
+   *  appears before the first real request for the same reason. */
+  const stepOrder: Record<CheckStep, number> = {
+    waiting: 0, "resolve-release": 1, "fetch-manifest": 2, "fetch-artifact": 3,
+  };
+  const narrate = (step: CheckStep): void => {
+    if (!narrating || step === lastStep) return;
+    if (lastStep !== null && stepOrder[step] < stepOrder[lastStep]) return;
+    lastStep = step;
+    opts.onCheckProgress?.(step);
+  };
+
+  // Instrument the one place every provider request passes through. The URL
+  // is read off `options` rather than assumed: electron-updater's GitHub and
+  // generic providers both hand {protocol, hostname, path} to createRequest,
+  // but a custom provider could pass `href`/`url`, so all three are checked.
+  // Anything unparseable is left alone — a thrown error here would break the
+  // update path itself, which is far worse than a missing progress line.
+  const executor = autoUpdater.httpExecutor;
+  if (executor && typeof executor.createRequest === "function") {
+    const original = executor.createRequest.bind(executor);
+    executor.createRequest = (options: unknown, callback: (...args: unknown[]) => void) => {
+      try {
+        const o = (options ?? {}) as {
+          href?: unknown; url?: unknown; protocol?: unknown; hostname?: unknown; path?: unknown;
+        };
+        const absolute = typeof o.href === "string" ? o.href : typeof o.url === "string" ? o.url : null;
+        const url = absolute ?? `${typeof o.protocol === "string" ? o.protocol : ""}//`
+          + `${typeof o.hostname === "string" ? o.hostname : ""}${typeof o.path === "string" ? o.path : ""}`;
+        narrate(checkStepForUrl(url));
+      } catch { /* narration must never break the request */ }
+      return original(options, callback);
+    };
+  }
+
   const runCheck = (): void => {
     hasCheckedAlready = true;
     if (downloadInFlight || pendingInstall) { scheduleNext(); return; }
@@ -598,7 +715,14 @@ export function setupAutoUpdate(opts: SetupOptions): void {
     hasCheckedAlready = true;
     // Clear the dismissals so this explicit ask can surface the offer again.
     dismissedVersions.clear();
+    // Start narrating from the first request, not from the click: a step
+    // emitted before any request went out would be a claim, not an
+    // observation. `waiting` covers the gap until the first URL arrives.
+    narrating = true;
+    lastStep = null;
+    narrate("waiting");
     autoUpdater.checkForUpdates().then((result) => {
+      narrating = false;
       // electron-updater resolves with UpdateCheckResult|null. A null means
       // the updater is inactive (isUpdaterActive() returned false: not a
       // packaged build), which is a different thing from "no update".
@@ -619,6 +743,7 @@ export function setupAutoUpdate(opts: SetupOptions): void {
       }
       opts.onCheckResult?.({ kind: "up-to-date", current: app.getVersion() });
     }).catch((err: unknown) => {
+      narrating = false;
       // The reason, not the raw error: main.ts stores this and the settings
       // page turns it into a sentence that tells the user what to do. The
       // error text itself stays in the log, where it helps a bug report.

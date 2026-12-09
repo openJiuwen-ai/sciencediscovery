@@ -49,6 +49,10 @@ import { Row } from "./rows.js";
  *  lives in the same dictionary as every other string on the page. */
 type CheckFailureReason = "inactive" | "feed-missing" | "network" | "timeout" | "unknown";
 
+/** Mirror of the shell's CheckStep (application/src/updater.ts). Same reason
+ *  for duplicating rather than importing as CheckResult above. */
+type CheckStep = "resolve-release" | "fetch-manifest" | "fetch-artifact" | "waiting";
+
 type CheckResult =
   | { kind: "up-to-date"; current: string }
   | { kind: "available"; version: string }
@@ -58,6 +62,8 @@ type CheckResult =
 interface UpdateBridge {
   checkNow?: () => Promise<CheckResult | null>;
   checkResult?: () => Promise<CheckResult | null>;
+  /** Current step of a running manual check, or null when none is running. */
+  checkProgress?: () => Promise<CheckStep | null>;
 }
 
 /** How long to keep asking for the verdict after a click. */
@@ -70,7 +76,7 @@ function bridge(): UpdateBridge | undefined {
 
 type Status =
   | { kind: "idle" }
-  | { kind: "checking" }
+  | { kind: "checking"; step: CheckStep | null }
   | { kind: "done"; result: CheckResult };
 
 /** The sentence for one verdict. Pure, so the mapping is testable without a
@@ -99,16 +105,35 @@ function describeFailure(
   }
 }
 
+/** The line for one step of a running check. Pure.
+ *
+ *  These describe requests that actually went out (the shell reads them off
+ *  the HTTP layer), so the wording stays literal: which file is being fetched,
+ *  not a stage in some imagined pipeline. */
+function describeStep(step: CheckStep, t: typeof TEXT.settings.general.update): string {
+  switch (step) {
+    case "resolve-release": return t.stepResolveRelease;
+    case "fetch-manifest": return t.stepFetchManifest;
+    case "fetch-artifact": return t.stepFetchArtifact;
+    case "waiting": return t.stepWaiting;
+  }
+}
+
 export function UpdateCheckRow() {
   const t = TEXT.settings.general.update;
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   // Read the bridge synchronously, not in an effect: whether the shell can
   // answer is a fact about this document, and deciding it after the first
   // paint would flash a button that cannot work before taking it away.
+  // A shell that predates the progress channel (or one downgraded onto this
+  // renderer) still has a working check. Requiring all three would take a
+  // working button away to gain a nicer sentence — the worse trade of the two,
+  // so the third method is optional and only its absence changes the wording.
   const [available] = useState(() => {
     const shell = bridge();
     return shell?.checkNow !== undefined && shell.checkResult !== undefined;
   });
+  const [narrates] = useState(() => bridge()?.checkProgress !== undefined);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   const clearTimers = useCallback(() => {
@@ -124,7 +149,7 @@ export function UpdateCheckRow() {
     // methods are there, and it cannot change after mount.
     if (shell?.checkNow === undefined || shell.checkResult === undefined) return;
     clearTimers();
-    setStatus({ kind: "checking" });
+    setStatus({ kind: "checking", step: null });
     let immediate: CheckResult | null = null;
     try {
       immediate = await shell.checkNow();
@@ -141,10 +166,18 @@ export function UpdateCheckRow() {
       return;
     }
     // Otherwise poll for the verdict the updater stores when the probe ends.
+    // The same tick also picks up the current step, so one timer drives both
+    // and they cannot disagree about whether the check is still running.
     const deadline = Date.now() + RESULT_POLL_TIMEOUT_MS;
     const poll = async (): Promise<void> => {
       let result: CheckResult | null = null;
+      let step: CheckStep | null = null;
       try {
+        // Read the step BEFORE the verdict: once the verdict lands the step
+        // is cleared, and reading them in the other order can pair a fresh
+        // verdict with a stale null step and flash "waiting" on the way out.
+        // Skipped entirely when the shell has no progress channel.
+        step = narrates ? await shell.checkProgress!() : null;
         result = await shell.checkResult!();
       } catch {
         result = { kind: "error", reason: "network" };
@@ -153,6 +186,10 @@ export function UpdateCheckRow() {
         setStatus({ kind: "done", result });
         return;
       }
+      // Still running: update the narration in place. Without this the row
+      // said "检查中…" twice (hint and button) and nothing else for as long
+      // as the probe took.
+      setStatus({ kind: "checking", step });
       if (Date.now() >= deadline) {
         // The probe outlived the budget with nothing to report. "timeout" is
         // the honest verdict: the check did not fail, it did not answer.
@@ -185,14 +222,25 @@ export function UpdateCheckRow() {
   // "check complete" made a found update indistinguishable from no update;
   // collapsing every failure into "check your network" sent users to debug a
   // connection that was fine while the release itself had no assets.
-  const outcome = status.kind === "done"
+  //
+  // While running, the slot narrates the request in flight instead of
+  // repeating the button's own "检查中…". The two used to print the same four
+  // characters side by side, which is the duplication this replaced: the
+  // button name is the label, the hint is the detail, and only the hint moves.
+  const step = checking ? status.step : null;
+  const hint = status.kind === "done"
     ? describe(status.result, t)
-    : checking
-      ? t.checking
-      : undefined;
+    : step !== null
+      ? describeStep(step, t)
+      : checking
+        ? t.stepWaiting
+        : t.hint;
+  // Before a click the hint is optional reading (behind the "!"); after one
+  // it is the answer, so it is always drawn.
+  const hintVisible = status.kind !== "idle";
 
   return (
-    <Row hint={outcome ?? t.hint} hintVisible={outcome !== undefined} title={t.field}>
+    <Row hint={hint} hintVisible={hintVisible} title={t.field}>
       <button
         className="secondary-button"
         disabled={checking}

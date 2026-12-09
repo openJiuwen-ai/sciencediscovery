@@ -1519,6 +1519,14 @@ export const EN: Text = {
         hint: "When one is found, a card appears in the bottom-left corner",
         action: "Check for updates",
         checking: "Checking…",
+        // Live narration of a running check. These come from the HTTP requests
+        // the shell actually makes (read off httpExecutor.createRequest), not
+        // from a scripted progress animation — so they name the file being
+        // fetched rather than a hypothetical stage.
+        stepResolveRelease: "Fetching the list of published releases…",
+        stepFetchManifest: "Reading the update manifest latest.yml…",
+        stepFetchArtifact: "Fetching the installer details…",
+        stepWaiting: "Connecting to the update server…",
         unavailable: "Update checks are not available in this environment",
         upToDate: (current: string) => `You are on the latest version (${current})`,
         available: (version: string) => `Version ${version} is available — see the card in the bottom-left corner`,

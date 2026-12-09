@@ -44,7 +44,7 @@ import {
 import { runSeatbeltProbe, type SeatbeltVerdict } from "./sandbox-probe.ts";
 import { readDirectExecution, writeDirectExecution } from "./direct-execution.ts";
 import { startSignInCallbackServer, type SignInCallbackServer } from "./signin-callback.ts";
-import { setupAutoUpdate, updateEnabled, type CheckResult, type UpdateCardModel } from "./updater.ts";
+import { setupAutoUpdate, updateEnabled, type CheckResult, type CheckStep, type UpdateCardModel } from "./updater.ts";
 import { type AgentInfo } from "./agent-ready.ts";
 // electron-updater exports a PLATFORM SINGLETON (NsisUpdater on win /
 // MacUpdater on darwin) — use it as-is, never `new`. esbuild bundles this
@@ -229,6 +229,10 @@ let updateCheckNow: (() => void) | null = null;
 /** [W42] Last manual-check outcome, pulled by the settings page after it
  *  clicks. Kept in the main process because the check resolves there. */
 let lastCheckResult: CheckResult | null = null;
+/** [W45] Step of a manual check in progress, pulled by the settings row while
+ *  it narrates. Nulled when the verdict lands, so "still running" and "has a
+ *  step to show" are the same fact rather than two that can drift. */
+let lastCheckStep: CheckStep | null = null;
 /** [W41] Last card model pushed to the renderer. Kept because the very
  *  first push races the renderer's listener registration (the overlay only
  *  subscribes once its document exists) — the page's did-finish-load
@@ -1836,10 +1840,15 @@ ipcMain.handle("sd-shell:update-check-now", () => {
     return { kind: "error", reason: "inactive" } satisfies CheckResult;
   }
   lastCheckResult = null;
+  lastCheckStep = null;
   updateCheckNow();
   return null;
 });
 ipcMain.handle("sd-shell:update-check-result", () => lastCheckResult);
+// [W45] Step of the running check, for the settings row's narration. Null
+// once the verdict landed, so the renderer stops narrating on its own without
+// a second piece of state to keep in sync.
+ipcMain.handle("sd-shell:update-check-progress", () => lastCheckStep);
 
 // --- account session: OS-keychain-backed storage -----------------------------
 // The renderer's `localStorage` would hold the 30-day refresh token in clear
@@ -2633,7 +2642,14 @@ void app.whenReady().then(async () => {
       // pull it right after the click returns; a manual check is silent in
       // the log-only sense the periodic one is, so this is the only channel.
       registerCheckNow: (checkNow) => { updateCheckNow = checkNow; },
-      onCheckResult: (result) => { lastCheckResult = result; },
+      onCheckResult: (result) => {
+        // Clear the step in the SAME assignment as the verdict: the renderer
+        // reads both, and a verdict paired with a leftover step would keep the
+        // row narrating a request that already finished.
+        lastCheckStep = null;
+        lastCheckResult = result;
+      },
+      onCheckProgress: (step) => { lastCheckStep = step; },
     });
   }
 

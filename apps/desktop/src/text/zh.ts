@@ -1560,6 +1560,14 @@ export const ZH = {
         hint: "发现新版本时，左下角会出现提示卡片",
         action: "检查更新",
         checking: "检查中…",
+        // 检查进行中的实时旁白。这些句子来自 shell 真正发出的 HTTP 请求
+        // （通过包装 httpExecutor.createRequest 读到 URL），不是编造的阶段
+        // 动画 —— 所以措辞写的是「正在取哪个文件」，而不是抽象进度。
+        // 旧版这里和按钮都印「检查中…」，四个字并排重复，什么也没多说。
+        stepResolveRelease: "正在获取发布版本列表…",
+        stepFetchManifest: "正在读取更新清单 latest.yml…",
+        stepFetchArtifact: "正在获取安装包信息…",
+        stepWaiting: "正在连接更新服务器…",
         unavailable: "当前环境不支持检查更新",
         // 每个结果都自述结论。旧版只有「检查完成」一句，把「已经是最新」
         // 和「发现了新版本」说成同一件事，等于按了按钮什么都没告诉用户。

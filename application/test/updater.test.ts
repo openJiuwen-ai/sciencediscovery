@@ -9,6 +9,7 @@ import {
   UPDATE_FIRST_CHECK_DELAY_MS,
   checkFailureMessage,
   checkResultMessage,
+  checkStepForUrl,
   classifyCheckFailure,
   drainGateMessage,
   drainGateVerdict,
@@ -199,6 +200,12 @@ function makeFakeUpdater(): AutoUpdaterLike & {
   const updater = {
     autoDownload: true, // deliberately true: setup must force it false
     autoInstallOnAppQuit: true,
+    // [W45] A stub HTTP layer so setupAutoUpdate has something to instrument.
+    // It records what createRequest was called with, which is exactly what the
+    // narration reads; the real executor is not needed to prove the wrapping.
+    httpExecutor: {
+      createRequest(options: unknown, _callback: unknown) { return options; },
+    },
     on(event: string, listener: (...a: unknown[]) => void) {
       const list = events.get(event) ?? [];
       list.push(listener);
@@ -233,6 +240,8 @@ function makeSetupHarness(opts?: {
   const cards: UpdateCardModel[] = [];
   const drainBlockedMessages: string[] = [];
   const drainDismissedEvents: number[] = [];
+  /** [W45] Every progress step the manual check narrated, in order. */
+  const progressSteps: string[] = [];
   let retryHook: (() => void) | null = null;
   let dismissHook: (() => void) | null = null;
   let cardAction: (() => void) | null = null;
@@ -251,6 +260,7 @@ function makeSetupHarness(opts?: {
     cards,
     drainBlockedMessages,
     drainDismissedEvents,
+    progressSteps,
     get stopCalls() { return stopCalls; },
     /** The card currently on screen (last push). */
     get card(): UpdateCardModel { return cards[cards.length - 1]; },
@@ -289,6 +299,7 @@ function makeSetupHarness(opts?: {
     registerCardAction: action => { cardAction = action; },
     registerCardDismiss: dismiss => { cardDismiss = dismiss; },
     registerCardRepaint: repaint => { cardRepaint = repaint; },
+    onCheckProgress: step => progressSteps.push(step),
   });
   return harness;
 }
@@ -297,6 +308,99 @@ function makeSetupHarness(opts?: {
 async function flush(times = 1): Promise<void> {
   for (let i = 0; i < times; i += 1) await new Promise(r => setImmediate(r));
 }
+
+/** Drive one provider request through the instrumented HTTP layer the way
+ *  electron-updater's providers do. Returns what createRequest received, so a
+ *  case can also prove the original was still called — instrumentation that
+ *  swallowed the request it narrates would break updates entirely. */
+function providerRequest(updater: ReturnType<typeof makeFakeUpdater>, url: string): unknown {
+  return updater.httpExecutor!.createRequest({ protocol: "https:", hostname: "", path: url }, () => {});
+}
+
+/** A setup wired only for narration: records steps, exposes checkNow. */
+function narrationHarness() {
+  const updater = makeFakeUpdater();
+  const steps: string[] = [];
+  let hook: (() => void) | null = null;
+  setupAutoUpdate({
+    app: { getVersion: () => "0.4.2", on: () => {} } as unknown as Parameters<typeof setupAutoUpdate>[0]["app"],
+    autoUpdater: updater,
+    log: () => {},
+    onCard: () => {},
+    locale: () => "zh-CN",
+    stackFacts: () => ({ hasHandle: false, stopInFlight: false }),
+    stopStack: async () => {},
+    setTimeout: (() => 0) as unknown as typeof setTimeout,
+    registerCheckNow: fn => { hook = fn; },
+    onCheckProgress: step => steps.push(step),
+  });
+  return { updater, steps, click: () => hook?.(), request: (url: string) => providerRequest(updater, url) };
+}
+
+test("checkNow: a manual check narrates the requests it actually makes", async () => {
+  const h = narrationHarness();
+  h.click();
+  // The click opens with a placeholder because no URL is known yet. A step
+  // emitted before any request went out would be a claim, not a report.
+  assert.deepEqual(h.steps, ["waiting"], "the click opens with an honest placeholder");
+
+  h.request("https://github.com/o/r/releases.atom");
+  h.request("https://github.com/o/r/releases/download/v0.4.3/latest.yml");
+  assert.deepEqual(h.steps, ["waiting", "resolve-release", "fetch-manifest"],
+    "each real request names its step, in the order they go out");
+
+  // The same URL must not re-emit: the row would flicker between identical
+  // sentences for no reason the reader can see.
+  h.request("https://github.com/o/r/releases/download/v0.4.3/latest.yml");
+  assert.equal(h.steps.length, 3, "the same step twice is not news");
+});
+
+test("checkNow: narration stops when the verdict lands", async () => {
+  const h = narrationHarness();
+  h.click();
+  h.request("https://github.com/o/r/releases.atom");
+  await flush(2);
+  // A later periodic check or a download reuses the same instrumented layer;
+  // it must stay silent, because narration belongs to the click that asked.
+  h.request("https://github.com/o/r/releases.atom");
+  assert.deepEqual(h.steps, ["waiting", "resolve-release"],
+    "after the verdict, further requests are not narrated");
+});
+
+test("the periodic check never narrates, though it shares the HTTP layer", async () => {
+  const h = narrationHarness();
+  // setupAutoUpdate schedules the first periodic check; run it.
+  await flush(2);
+  h.updater.setChecks(0);
+  await h.updater.checkForUpdates();
+  h.request("https://github.com/o/r/releases.atom");
+  assert.deepEqual(h.steps, [],
+    "a background probe is silent by design (F11); narrating it would be noise in a place nobody is looking");
+});
+
+test("checkStepForUrl: only the three real provider requests are named, the rest stay honest", () => {
+  // URLs taken off the wire by instrumenting electron-updater@6.8.12's
+  // httpExecutor; the first is the one it actually requested against v0.4.2.
+  assert.equal(checkStepForUrl("https://github.com/o/r/releases.atom"), "resolve-release");
+  assert.equal(checkStepForUrl("https://github.com/o/r/releases/download/v0.4.3/latest.yml"), "fetch-manifest");
+  assert.equal(checkStepForUrl("https://github.com/o/r/releases/download/v0.4.3/setup.exe.blockmap"), "fetch-artifact");
+  assert.equal(checkStepForUrl("https://github.com/o/r/releases/download/v0.4.3/App-0.4.3.exe"), "fetch-artifact");
+  // A mirror, a self-hosted API or a future electron-updater version could ask
+  // for anything; naming it wrongly is the same class of bug as blaming the
+  // network for a missing file, so unknown URLs stay unnamed.
+  assert.equal(checkStepForUrl("https://example.com/api/v3/repos/o/r/releases"), "waiting");
+  assert.equal(checkStepForUrl(""), "waiting");
+});
+
+test("the HTTP instrumentation still calls through to the original request", () => {
+  const h = narrationHarness();
+  h.click();
+  const passed = h.request("https://github.com/o/r/releases.atom");
+  // The stub echoes its options; if the wrapper swallowed the call this would
+  // be undefined and every real update would silently stop working.
+  assert.deepEqual(passed, { protocol: "https:", hostname: "", path: "https://github.com/o/r/releases.atom" },
+    "instrumentation must not consume the request it narrates");
+});
 
 test("flow: knobs forced off, first check scheduled after cold-start delay", () => {
   const h = makeSetupHarness();

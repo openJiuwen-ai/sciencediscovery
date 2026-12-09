@@ -70,8 +70,14 @@ function setWindow(value: Record<string, unknown> | undefined): void {
   (globalThis as { window?: unknown }).window = windowStub(value);
 }
 
-function withBridge(update: unknown): void {
-  setWindow({ sdShell: { update } });
+/** Install a shell bridge. `checkProgress` is added when a case omits it
+ *  because the row requires all three methods to consider the shell usable
+ *  (W45): a case that only cares about the verdict should not have to spell
+ *  out an unrelated probe. Pass `checkProgress: undefined` explicitly to test
+ *  the "old shell, no progress channel" path. */
+function withBridge(update: Record<string, unknown>): void {
+  const progress = "checkProgress" in update ? update.checkProgress : async () => null;
+  setWindow({ sdShell: { update: { ...update, checkProgress: progress } } });
 }
 
 afterEach(() => { setWindow(undefined); });
@@ -214,4 +220,54 @@ test("W42: a verdict that never arrives times out instead of spinning forever", 
   });
   assert.ok(textOf(renderer.toJSON()).includes(t.timeout),
     "an endless poll must end in the timeout line, not a stuck spinner and not a network accusation");
+});
+
+test("W45: the hint narrates the step in flight instead of repeating the button", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  // The probe never returns a verdict, so the row stays in its running state
+  // and we can read what it says there.
+  withBridge({
+    checkNow: async () => null,
+    checkResult: async () => null,
+    checkProgress: async () => "fetch-manifest" as const,
+  });
+  const renderer = await act(async () => create(React.createElement(UpdateCheckRow)));
+  const [button] = actionButtons(renderer);
+  await act(async () => { (button.props as { onClick: () => void }).onClick(); });
+  await act(async () => { context.mock.timers.tick(500); });
+
+  const text = textOf(renderer.toJSON());
+  assert.ok(text.includes(t.stepFetchManifest), `expected the narrating line, got: ${text}`);
+  // The duplication this replaced: the hint and the button both printed
+  // 「检查中…」, four identical characters side by side saying nothing.
+  assert.equal(text.split(t.checking).length - 1, 1,
+    "the running label belongs to the button alone; the hint must say something else");
+});
+
+test("W45: a shell without the progress channel still offers the button", async () => {
+  // An older shell (or a downgrade) has checkNow/checkResult but no
+  // checkProgress. Requiring the third method would hide a button that works.
+  withBridge({ checkNow: async () => ({ kind: "up-to-date", current: "0.4.2" }), checkResult: async () => null, checkProgress: undefined });
+  const html = renderToStaticMarkup(React.createElement(UpdateCheckRow));
+  assert.ok(html.includes("secondary-button"), "a two-method bridge must still get a working row");
+});
+
+test("W45: before a click the hint stays behind the mark, not on the page", () => {
+  // The row spends its life in one of two modes and the hint has to move
+  // between them. Idle, the sentence ("when one is found, a card appears…") is
+  // optional reading and belongs behind the "!" — a settings page that prints
+  // every explanation reads as a page of warnings. After a click the sentence
+  // *is* the answer and must be drawn.
+  //
+  // This is the state `hintVisible` exists to switch, and it is easy to get
+  // wrong in the direction that still looks fine: passing the bare `hintVisible`
+  // prop instead of `hintVisible={hintVisible}` makes it permanently true, the
+  // idle hint is always printed, and every narration test still passes because
+  // they all run after a click.
+  withBridge({ checkNow: async () => null, checkResult: async () => null });
+  const html = renderToStaticMarkup(React.createElement(UpdateCheckRow));
+  assert.ok(!html.includes(`<small>${t.hint}</small>`),
+    "an idle row must not print its explanation; it goes behind the mark");
+  assert.ok(html.includes("row-hint-affordance"),
+    "and the mark is what carries it instead");
 });

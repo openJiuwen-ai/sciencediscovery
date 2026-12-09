@@ -22,7 +22,7 @@
 // fallback) deliberately show no card; see CARD_ORIGIN_OK below.
 
 import { contextBridge, ipcRenderer } from "electron";
-import type { CheckResult, UpdateCardModel } from "./updater.ts";
+import type { CheckResult, CheckStep, UpdateCardModel } from "./updater.ts";
 
 const TOKEN_KEY = "sciencediscovery-token";
 
@@ -599,6 +599,11 @@ contextBridge.exposeInMainWorld("sdShell", {
     checkNow: (): Promise<CheckResult | null> => ipcRenderer.invoke("sd-shell:update-check-now"),
     /** [W42] Outcome of the last manual check; `null` until one runs. */
     checkResult: (): Promise<CheckResult | null> => ipcRenderer.invoke("sd-shell:update-check-result"),
+    /** [W45] Step of a check in progress, for the settings row's narration.
+     *  `null` once the verdict lands — the row reads this instead of
+     *  animating a scripted sequence, so what it shows is a request that
+     *  really went out. */
+    checkProgress: (): Promise<CheckStep | null> => ipcRenderer.invoke("sd-shell:update-check-progress"),
     onUpdate: (callback: (model: UpdateCardModel) => void): (() => void) => {
       const listener = (_event: unknown, value: UpdateCardModel): void => callback(value);
       ipcRenderer.on("sd-shell:update-card", listener);
