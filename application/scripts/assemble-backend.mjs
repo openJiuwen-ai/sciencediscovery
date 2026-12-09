@@ -1362,8 +1362,14 @@ const sdServicesVenvPython = join(out, "envs-template", "sd-services", dialect.v
 const compileTargets = [
   { label: "python stdlib", python: basePythonExe, path: join(out, "python", ...dialect.stdlibCompileTarget(PYTHON_MINOR)) },
   ...VENV_NAMES.map(name => ({ label: `venv ${name}`, python: basePythonExe, path: join(out, "envs-template", name, ...dialect.sitePackages(PYTHON_MINOR).split("/")) })),
-  ...(includeHyperbot ? [{ label: "Hyperbot Worker", python: basePythonExe,
-    path: join(backendOut, "hyperbot", "worker") }] : []),
+  ...(includeHyperbot ? [{
+    label: "Hyperbot Worker", python: basePythonExe, path: join(backendOut, "hyperbot", "worker"),
+    // On Windows, precompiling all SDK and model definitions adds thousands of
+    // files to NSIS extraction. Python can compile these sources when imported.
+    ...(dialect.family === "win32" ? {
+      exclude: String.raw`[/\\]worker[/\\]lib[/\\](?:anthropic|openai|transformers)(?:[/\\]|$)`,
+    } : {}),
+  }] : []),
   ...(includeSwarm ? [
     // jw's venv compiles with ITS OWN interpreter (site-packages + the editable
     // src mount both resolve through it; the base python failed on this pair).

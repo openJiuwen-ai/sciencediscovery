@@ -90,6 +90,9 @@ function PayloadStamp([string]$dir) {
 $lastStamp = $null
 $stablePolls = 0
 $completed = $false
+$installerExitObservedMs = $null
+$payloadCheckCount = 0
+$payloadCheckMs = 0
 while ($sw.ElapsedMilliseconds -lt $hangMs) {
   $alive = $false
   try { $alive = -not $proc.HasExited } catch { }
@@ -102,10 +105,15 @@ while ($sw.ElapsedMilliseconds -lt $hangMs) {
   if ($alive) {
     $lastStamp = $null
     $stablePolls = 0
+    $installerExitObservedMs = $null
     Start-Sleep -Milliseconds 1000
     continue
   }
+  $checkStartedMs = $sw.ElapsedMilliseconds
+  if ($null -eq $installerExitObservedMs) { $installerExitObservedMs = $checkStartedMs }
   $stamp = PayloadStamp $InstallDir
+  $payloadCheckCount++
+  $payloadCheckMs += $sw.ElapsedMilliseconds - $checkStartedMs
   if ($null -ne $stamp -and $stamp -eq $lastStamp) { $stablePolls++ } else { $stablePolls = 0 }
   $lastStamp = $stamp
   # complete: installer gone AND payload present AND stable across two polls
@@ -167,6 +175,8 @@ if ($timedOut) {
 # --- emit the timeline line + JSON ------------------------------------------------
 $iso = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
 Write-Output "$iso [perf] install-nsis elapsed=${elapsedMs}ms"
+$installerExitPhase = if ($null -eq $installerExitObservedMs) { "unobserved" } else { "${installerExitObservedMs}ms" }
+Write-Output "$iso [perf] install-nsis-phases installer-exit-observed=$installerExitPhase payload-checks=$payloadCheckCount payload-check-time=${payloadCheckMs}ms"
 
 $machine = if ($env:SD_PERF_MACHINE) { $env:SD_PERF_MACHINE } else { "unknown" }
 $doc = [ordered]@{
