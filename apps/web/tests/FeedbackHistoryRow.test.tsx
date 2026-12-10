@@ -227,7 +227,10 @@ describe("the feedback history row", () => {
         record: {
           kind: "bug",
           receipt: "FB-FFFF-6666",
-          notes: [{ id: "1", body: { toString: "javascript:alert(1)" }, createdAt: "2026-12-08T09:00:00Z" }] as never,
+          notes: [
+            { id: "1", body: { toString: "javascript:alert(1)" }, createdAt: "2026-12-08T09:00:00Z" },
+            { id: "2", body: "这条的 createdAt 不是字符串。", createdAt: {} },
+          ] as never,
           issueUrl: "https://github.com.evil.example/openJiuwen-ai/sciencediscovery/issues/1",
           status: "in-progress",
           submittedAt: "2026-12-02T03:34:53.398Z",
@@ -250,6 +253,36 @@ describe("the feedback history row", () => {
     assert.doesNotMatch(html, /feedback-history-notes/);
     assert.doesNotMatch(html, /feedback-history-issue/);
     assert.doesNotMatch(html, /javascript:/);
+    assert.doesNotMatch(html, /createdAt 不是字符串/);
+  });
+
+  it("does not offer a toggle for a single short note", () => {
+    const html = renderToStaticMarkup(
+      createElement(FeedbackHistoryRow, {
+        record: {
+          kind: "bug",
+          notes: [{ id: "1", body: "已收到。", createdAt: "2026-12-08T09:00:00Z" }],
+          receipt: "FB-HHHH-8888",
+          status: "received",
+          submittedAt: "2026-12-02T03:34:53.398Z",
+          title: "导出流程卡住",
+        },
+        deleteLabel: "删除",
+        kindLabel: "遇到问题",
+        progressLabels: {
+          notes: "进展说明",
+          expand: "展开全文",
+          collapse: "收起",
+          issue: "在 GitHub 查看进展",
+          truncated: "更早的进展请到 GitHub 上查看",
+        },
+        statusLabel: "已受理",
+        onDelete: noop,
+      }),
+    );
+
+    assert.match(html, /已收到。/);
+    assert.doesNotMatch(html, /feedback-history-notes-toggle/, "a short single note has nothing to expand");
   });
 
   it("says when older updates were left out and links to the issue instead", () => {

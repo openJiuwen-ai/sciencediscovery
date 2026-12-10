@@ -106,6 +106,31 @@ export function buildFeedbackRecord(options: BuildFeedbackRecordOptions): Feedba
   };
 }
 
+/**
+ * The record patch for a successful status read.
+ *
+ * `notes` absence is not "no comments": the Worker omits the field exactly
+ * when its comment read failed, and the README says a client must keep the
+ * copy it already has in that case. Only `notes: []` retracts a note. The
+ * main-issue link is different — it is read from the issue body that produced
+ * the status, outside the comments `try`, so an absent `issueUrl` really does
+ * mean the marker is gone and the stale link should be cleared.
+ */
+export function buildFeedbackStatusPatch(
+  status: FeedbackStatusResponse,
+  checkedAt: string,
+): Partial<Omit<FeedbackRecord, "receipt">> {
+  return {
+    status: status.status,
+    result: status.result,
+    issueUrl: status.issueUrl,
+    statusCheckedAt: checkedAt,
+    ...(status.notes === undefined
+      ? {}
+      : { notes: status.notes, notesTruncated: status.notesTruncated }),
+  };
+}
+
 /** Narrower-than-`Storage` surface, matching the browser-storage conventions. */
 export interface FeedbackStorage {
   getItem(key: string): string | null;

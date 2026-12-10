@@ -181,6 +181,8 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* Chromium-only pairing: -webkit-line-clamp over pre-wrap. Keep the clamp
+   measurement in the component in step with this rule. */
 .feedback-history-note-body.clamped {
   display: -webkit-box;
   -webkit-line-clamp: 3;
@@ -190,7 +192,7 @@
 .feedback-history-note-time { color: var(--muted); font-size: 11px; }
 .feedback-history-notes-toggle,
 .feedback-history-issue {
-  align-self: flex-start;
+  justify-self: start;
   padding: 0;
   border: 0;
   background: none;

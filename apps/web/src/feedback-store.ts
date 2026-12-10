@@ -15,7 +15,7 @@
 // The implementation lives in the shared package so the desktop app cannot
 // drift from this one; this module keeps the import path and the key prefix.
 
-import { buildFeedbackRecord, createFeedbackStore } from "@sciencediscovery/operational-logging/feedback-client";
+import { buildFeedbackRecord, buildFeedbackStatusPatch, createFeedbackStore } from "@sciencediscovery/operational-logging/feedback-client";
 
 const store = createFeedbackStore("sciencediscovery-feedback");
 
@@ -31,7 +31,7 @@ export const {
   updateFeedbackRecord,
 } = store;
 
-export { buildFeedbackRecord };
+export { buildFeedbackRecord, buildFeedbackStatusPatch };
 
 export type {
   FeedbackDraft,
