@@ -50,7 +50,23 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
+// The gate kinds this chain ingests. Each kind may be filed under more than
+// one name: the platform-suffixed convention names the file after the metric
+// it carries, while the older layout named it after the gate that produced
+// it. Both are read, newest name first — the kinds, their row shapes and the
+// trend keys are unchanged, so a chain may hold either or both.
+//
+// The list is fixed rather than a glob on purpose: a glob would also pick up
+// the trend file itself on a re-run.
 const GATE_FILES = ["sessions", "size", "install", "uninstall"];
+const GATE_FILE_NAMES = {
+  sessions: ["perf-5-first-chat-linux.json", "sessions.json"],
+  size: ["perf-1-installer-size-linux.json", "size.json"],
+  install: ["perf-2-install-duration-linux.json", "install.json"],
+  uninstall: ["perf-6-uninstall-residue-linux.json", "uninstall.json"],
+};
+// The chain carrier itself, under both naming conventions.
+const TREND_FILE_NAMES = ["perf-history-linux.json", "trend.json"];
 const TREND_CAP = 30;
 
 // --- argv --------------------------------------------------------------------
@@ -81,15 +97,24 @@ function rowsOfGateDoc(gate, doc) {
   }
   return doc.rows ?? [];
 }
+// First name that exists wins. Returning the name too, so a miss is reported
+// against the name that was actually looked for.
+function resolveGateFile(dir, names) {
+  for (const name of names) {
+    const p = join(dir, name);
+    if (existsSync(p)) return { name, path: p };
+  }
+  return null;
+}
 const currentGates = [];
 for (const gate of GATE_FILES) {
-  const p = join(currentDir, `${gate}.json`);
-  if (!existsSync(p)) continue;
+  const found = resolveGateFile(currentDir, GATE_FILE_NAMES[gate]);
+  if (!found) continue;
   try {
-    const doc = JSON.parse(readFileSync(p, "utf8"));
-    currentGates.push({ gate, doc, rows: rowsOfGateDoc(gate, doc) });
+    const doc = JSON.parse(readFileSync(found.path, "utf8"));
+    currentGates.push({ gate, fileName: found.name, doc, rows: rowsOfGateDoc(gate, doc) });
   } catch (e) {
-    console.error(`perf-two-strike: unreadable ${gate}.json (${e.message}) — skipped`);
+    console.error(`perf-two-strike: unreadable ${found.name} (${e.message}) — skipped`);
   }
 }
 if (currentGates.length === 0) {
@@ -98,17 +123,19 @@ if (currentGates.length === 0) {
 
 // --- load the previous run's trend ---------------------------------------------
 let prevTrend = null;
+let prevTrendName = null;
 if (previousDir) {
-  const p = join(previousDir, "trend.json");
-  if (existsSync(p)) {
+  const found = resolveGateFile(previousDir, TREND_FILE_NAMES);
+  if (found) {
+    prevTrendName = found.name;
     try {
-      prevTrend = JSON.parse(readFileSync(p, "utf8"));
+      prevTrend = JSON.parse(readFileSync(found.path, "utf8"));
       if (!Array.isArray(prevTrend.history)) prevTrend = null;
     } catch (e) {
-      console.error(`perf-two-strike: unreadable previous trend.json (${e.message}) — fresh chain`);
+      console.error(`perf-two-strike: unreadable previous ${found.name} (${e.message}) — fresh chain`);
     }
   } else {
-    console.log("perf-two-strike: no trend.json from the previous run — fresh chain (first gated run on this branch?)");
+    console.log("perf-two-strike: no trend file from the previous run — fresh chain (first gated run on this branch?)");
   }
 }
 const previousEntry = prevTrend ? prevTrend.history[prevTrend.history.length - 1] ?? null : null;
@@ -173,14 +200,22 @@ const entry = {
   },
 };
 const history = [...(prevTrend?.history ?? []), entry].slice(-TREND_CAP);
+// Write the chain back under the convention this dir already speaks, so a
+// re-run replaces its own carrier instead of forking a second one: an existing
+// file wins, otherwise the name follows the gates that were found (a dir
+// whose gates use the platform-suffixed names gets the suffixed carrier).
+// Desktop platforms file legacy names, so their behaviour is unchanged.
+const existingCarrier = resolveGateFile(currentDir, TREND_FILE_NAMES);
+const usedSuffixedName = currentGates.some((g) => g.fileName !== GATE_FILE_NAMES[g.gate].at(-1));
+const trendName = existingCarrier?.name ?? (usedSuffixedName ? TREND_FILE_NAMES[0] : TREND_FILE_NAMES.at(-1));
 try {
   mkdirSync(currentDir, { recursive: true });
-  writeFileSync(join(currentDir, "trend.json"), JSON.stringify({ history }, null, 2) + "\n");
-  console.log(`perf-two-strike: trend.json written (${history.length} entr${history.length === 1 ? "y" : "ies"}, cap ${TREND_CAP})`);
+  writeFileSync(join(currentDir, trendName), JSON.stringify({ history }, null, 2) + "\n");
+  console.log(`perf-two-strike: ${trendName} written (${history.length} entr${history.length === 1 ? "y" : "ies"}, cap ${TREND_CAP})`);
 } catch (e) {
   // The chain is best-effort: a write failure must not flip a passing
   // gate run red — the stdout report above is this run's evidence.
-  console.error(`perf-two-strike: trend.json write failed (${e.message}) — chain NOT carried, next run starts fresh`);
+  console.error(`perf-two-strike: ${trendName} write failed (${e.message}) — chain NOT carried, next run starts fresh`);
 }
 
 process.exit(strikes.length > 0 ? 1 : 0);

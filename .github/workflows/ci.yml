@@ -968,6 +968,11 @@ jobs:
     name: Binary release (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    permissions:
+      # T3.2 two-strike: gh run list/download of THIS workflow's previous
+      # perf-metrics artifact (the trend chain carrier). Read-only.
+      actions: read
+      contents: read
     env:
       # Vite inlines import.meta.env at build time; without it the bundled UI
       # resolves the accounts base URL to an empty string and sign-in calls the
@@ -1061,6 +1066,150 @@ jobs:
           archive: false
           if-no-files-found: ${{ needs.policy.outputs.profile == 'package' && 'error' || 'warn' }}
           retention-days: 7
+
+      # Linux ships one executable rather than an Electron desktop installer,
+      # so there is no installer package to weigh and no install wizard to
+      # time. What the user actually experiences is the download size, the
+      # explicit unpack, and whether Ctrl-C leaves anything behind — this
+      # collector measures those three and files them in the D3 shape the
+      # trend chain and the report already ingest.
+      - name: Linux binary metrics collection (D4/D5/D7, ${{ matrix.arch }})
+        env:
+          SD_PERF_MACHINE: linux-${{ matrix.sea_dir }}
+          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+        run: |
+          set -euo pipefail
+          BINARY="$(ls dist/binary-release/ScienceDiscovery-*-linux-${{ matrix.arch }} | head -1)"
+          node application/scripts/perf-linux-binary-metrics.mjs --binary "$BINARY"
+
+      # ⑤ first chat: drive ONE real conversation through the packaged binary
+      # and judge the api domain's eight segments plus the end-to-end window.
+      #
+      # DAILY ONLY for now. The three D1 metrics above are second-scale file
+      # operations; this step launches the whole stack (payload unpack,
+      # gateway provisioning, a real agent run) and is the one part of the job
+      # measured in minutes. A PR that only touches application code should not
+      # pay for it before the numbers have ever been seen on real runners —
+      # the first daily runs are also what make the budgets honest, and a gate
+      # that fails on an uncalibrated budget teaches people to ignore it.
+      #
+      # The `release` profile is deliberately NOT in this condition. It is a
+      # separate tier from `daily` (tier-policy.mjs lists them separately),
+      # and the decision on record covers the daily tier only; widening the
+      # condition here would ship an unagreed gate into the release path.
+      # Release wants this at least as much as daily does, so it is a question
+      # to settle once real daily numbers exist — not a silent default.
+      #
+      # --hang-only: this runner has no baseline measured on ITS hardware, so
+      # only the absolute hang layer is judged here; the regression layer is
+      # the trend chain's job, and it reads the same file this step files.
+      #
+      # The step name leads with the platform, for the same reason the two
+      # Linux steps above do: the Windows D7 ordering guard locates its own
+      # chain step with a prefix indexOf over this whole file, so a Linux step
+      # sharing a name prefix would be read in its place.
+      - name: Linux first-chat smoke + api gate (D2, ${{ matrix.arch }})
+        if: ${{ needs.policy.outputs.profile == 'daily' }}
+        env:
+          SD_PERF_MACHINE: linux-${{ matrix.sea_dir }}
+          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+        run: |
+          set -euo pipefail
+          BINARY="$(ls dist/binary-release/ScienceDiscovery-*-linux-${{ matrix.arch }} | head -1)"
+          bash application/scripts/perf-smoke-linux.sh "$BINARY" --hang-only
+
+      # T3.2 two-strike escalation (L-C3 noise rule): a single run over a
+      # regression line only warns; the SECOND consecutive run over the same
+      # line fails. The chain state is the previous run's perf-metrics
+      # artifact — downloaded here, compared, re-chained into this run's
+      # artifact below. A missing previous artifact (first run on the branch)
+      # or an unmeasured run just starts a fresh chain.
+      # PR events: runs match by the PR's head branch (GITHUB_HEAD_REF);
+      # branch pushes match GITHUB_REF_NAME.
+      #
+      # The step name leads with the platform on purpose: the Windows and
+      # macOS jobs name their chain step "Two-strike escalation + trend chain",
+      # and the Windows D7 ordering guard locates its own step with a prefix
+      # indexOf over this whole file. A Linux step that merely appended a
+      # suffix would still be the first prefix match, so the guard would read
+      # a step from another job.
+      - name: Linux two-strike escalation + trend chain (${{ matrix.arch }})
+        if: always() # chain the trend even when a gate red-ed this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+          SD_PERF_RUN_ID: ${{ github.run_id }}
+          SD_PERF_SHA: ${{ github.sha }}
+          SD_PERF_BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ ! -d "$SD_PERF_JSON_DIR" ]; then
+            echo "perf-metrics dir missing — collector never ran (build failed upstream?); no trend to chain"
+            exit 0
+          fi
+          BRANCH="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+          PREV_DIR=""
+          # Find the previous run that ACTUALLY carries a perf-metrics
+          # artifact for this architecture. Two traps fixed here:
+          #  (1) the binary job runs under every profile including pr, so a
+          #      run with no artifact (docs-only, draft, skipped) must be
+          #      walked past, not treated as "fresh chain".
+          #  (2) matching by branch name alone lets two forks sharing a
+          #      head-branch name share one chain — but runs listed by
+          #      -R <this repo> only ever carry this repo's head, so the
+          #      repo scoping IS the fork guard.
+          # The architecture is part of the pattern: the two binaries are
+          # different machines and must not read each other's chain.
+          PREV_RUN_ID=""
+          if command -v gh >/dev/null 2>&1; then
+            CANDIDATES="$(gh run list -R "${GITHUB_REPOSITORY}" -b "${BRANCH}" \
+              --status completed --limit 15 --json databaseId \
+              --jq "[.[] | select(.databaseId != ${GITHUB_RUN_ID})] | .[].databaseId" 2>/dev/null || true)"
+            for RID in ${CANDIDATES}; do
+              if gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RID}/artifacts?per_page=100" \
+                   --jq 'any(.artifacts[]; .name | startswith("perf-metrics-linux-${{ matrix.sea_dir }}"))' 2>/dev/null \
+                   | grep -q 'true'; then
+                PREV_RUN_ID="$RID"
+                break
+              fi
+            done
+          fi
+          if [ -n "$PREV_RUN_ID" ]; then
+            echo "previous run with perf-metrics artifact: ${PREV_RUN_ID} — fetching it"
+            mkdir -p /tmp/perf-prev
+            # name is sha-suffixed (not knowable here); match by pattern.
+            # gh extracts each artifact into <dest>/<artifact-name>/, so the
+            # chain file lands one level down — locate it explicitly.
+            if gh run download -R "${GITHUB_REPOSITORY}" "${PREV_RUN_ID}" \
+                 -p "perf-metrics-linux-${{ matrix.sea_dir }}-*" -D /tmp/perf-prev 2>/dev/null; then
+              # Either convention's carrier is enough to locate the dir —
+              # perf-two-strike.mjs picks between them itself.
+              TREND="$(find /tmp/perf-prev \( -name 'perf-history-linux.json' -o -name 'trend.json' \) -type f 2>/dev/null | head -1 || true)"
+              if [ -n "$TREND" ]; then
+                PREV_DIR="$(dirname "$TREND")"
+              else
+                echo "previous run has no chain file (older than this gate) — fresh chain"
+              fi
+            else
+              echo "no perf-metrics artifact on the previous run — fresh chain"
+            fi
+          else
+            echo "no previous completed run with a perf-metrics artifact on branch ${BRANCH} — fresh chain"
+          fi
+          node application/scripts/perf-two-strike.mjs \
+            --current "$SD_PERF_JSON_DIR" ${PREV_DIR:+--previous "$PREV_DIR"}
+
+      # D3 collection: the collector and the chain filed their JSON under
+      # perf-metrics/ — upload it always (failure evidence matters more than
+      # success).
+      - name: Upload perf metrics (D3)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-metrics-linux-${{ matrix.sea_dir }}-${{ github.sha }}
+          path: perf-metrics/
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Stage Runner SEA for the Windows desktop package
         run: |

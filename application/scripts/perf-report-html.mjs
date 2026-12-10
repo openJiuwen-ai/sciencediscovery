@@ -18,6 +18,13 @@
 //   *.log            any *.log in the dir is folded into a collapsible
 //                    evidence panel (perf-gate human report, gate stdout)
 //
+// Each of those may instead arrive under the platform-suffixed name that
+// names the file after the metric it carries rather than after the gate that
+// produced it — see GATE_FILE_NAMES. Both conventions load, suffixed first.
+// A missing file reads as "not run" either way, so a name that fails to load
+// looks exactly like a gate that never ran; that is why the candidates are
+// enumerated here rather than discovered.
+//
 // TREND HISTORY (sparkline data source — the reason this report has curves):
 //   1. trend.json in <json-dir> (CI: two-strike re-chains the previous
 //      runs' entries into it, capped at 30) — each entry's gate rows are
@@ -103,9 +110,28 @@ const jsonDir = resolve(positional[0]);
 if (!existsSync(jsonDir)) failUsage(`json dir not found: ${jsonDir}`);
 
 // --- load what is there (missing files read as not-run, never green) ------------
-function loadJson(name) {
-  const p = join(jsonDir, name);
-  if (!existsSync(p)) return null;
+// Candidate names per document, newest convention first. The suffixed name
+// names the file after the metric it carries; the legacy name after the gate
+// that produced it. The first name that exists wins — never both, or one
+// metric would be counted twice.
+const GATE_FILE_NAMES = {
+  size: ["perf-1-installer-size-linux.json", "size.json"],
+  install: ["perf-2-install-duration-linux.json", "install.json"],
+  sessions: ["perf-5-first-chat-linux.json", "sessions.json"],
+  uninstall: ["perf-6-uninstall-residue-linux.json", "uninstall.json"],
+  smokePaths: ["perf-6-residue-scan-targets-linux.json", "smoke-paths.json"],
+  trend: ["perf-history-linux.json", "trend.json"],
+};
+function resolveDocPath(names) {
+  for (const name of names) {
+    const p = join(jsonDir, name);
+    if (existsSync(p)) return p;
+  }
+  return null;
+}
+function loadJson(names) {
+  const p = resolveDocPath(Array.isArray(names) ? names : [names]);
+  if (!p) return null;
   try {
     return JSON.parse(readFileSync(p, "utf8"));
   } catch (e) {
@@ -114,11 +140,11 @@ function loadJson(name) {
     return { parseError: e.message, path: p, kind: "corrupt" };
   }
 }
-const sizeDoc = loadJson("size.json");
-const installDoc = loadJson("install.json");
-const sessionsDoc = loadJson("sessions.json");
-const uninstallDoc = loadJson("uninstall.json");
-const smokePaths = loadJson("smoke-paths.json");
+const sizeDoc = loadJson(GATE_FILE_NAMES.size);
+const installDoc = loadJson(GATE_FILE_NAMES.install);
+const sessionsDoc = loadJson(GATE_FILE_NAMES.sessions);
+const uninstallDoc = loadJson(GATE_FILE_NAMES.uninstall);
+const smokePaths = loadJson(GATE_FILE_NAMES.smokePaths);
 
 // fold *.log files (max 200KB each, evidence panels)
 const logFiles = [];
@@ -232,14 +258,23 @@ function gateRowsFromDir(dir) {
   let sawRows = false;
   let machine = null;
   let generatedAt = null; // the run's own timestamp — the current run's x label
-  for (const [name, pick] of [
-    ["size.json", (d) => d.rows || []],
-    ["install.json", (d) => d.rows || []],
-    ["uninstall.json", (d) => d.rows || []],
-    ["sessions.json", (d) => (d.sessions || []).flatMap((s) => s.rows || [])],
+  for (const [names, pick] of [
+    [GATE_FILE_NAMES.size, (d) => d.rows || []],
+    [GATE_FILE_NAMES.install, (d) => d.rows || []],
+    [GATE_FILE_NAMES.uninstall, (d) => d.rows || []],
+    [GATE_FILE_NAMES.sessions, (d) => (d.sessions || []).flatMap((s) => s.rows || [])],
   ]) {
-    const p = join(dir, name);
-    if (!existsSync(p)) continue;
+    // Same candidate order as the current-run loader, so a history point and
+    // the current point of one metric can never come from two different files.
+    let p = null;
+    for (const name of names) {
+      const candidate = join(dir, name);
+      if (existsSync(candidate)) {
+        p = candidate;
+        break;
+      }
+    }
+    if (!p) continue;
     try {
       const doc = JSON.parse(readFileSync(p, "utf8"));
       if (!machine && typeof doc.machine === "string" && doc.machine) machine = doc.machine;
@@ -496,7 +531,7 @@ function bigChartSvg(series, opts = {}) {
 // trendSectionHtml (the note under the section title) and the card header.
 let currentMachineTag = null; // the CURRENT run's D3 machine tag, if any
 let machineFiltered = 0; // runs dropped from the curve chain (other machines)
-const trendDoc = loadJson("trend.json");
+const trendDoc = loadJson(GATE_FILE_NAMES.trend);
 const historyRuns = (() => {
   let runs = []; // { label, rows, machine? } — rows: flat gate rows of that run
   // F38: a malformed trend entry must degrade to "no history", never take
