@@ -439,7 +439,6 @@ test("tool results localize runner, egress and proxy diagnostics without changin
     await cards.nth(0).scrollIntoViewIfNeeded();
   });
 });
-﻿
 /**
  * #2090 I07: a stream gap must refetch the whole research instead of dropping
  * nodes, an older frame still queued behind the gap must not rewind the tree,
