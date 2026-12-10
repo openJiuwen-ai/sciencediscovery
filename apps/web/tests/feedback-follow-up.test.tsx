@@ -131,7 +131,8 @@ describe("the web feedback dialog in follow-up mode", () => {
       assert.equal(browser.opened.length, 1);
       const url = decodeURIComponent(browser.opened[0]!);
       assert.match(url, /补充：第三步的日志显示连接被拒绝/);
-      assert.ok(url.includes("FB-AAAA-2345"), "the fallback must name the report it belongs to");
+      const issueBody = new URL(browser.opened[0]!).searchParams.get("body") ?? "";
+      assert.ok(issueBody.includes("回执码: FB-AAAA-2345"), "the issue body itself, not only the title, must name the report");
       assert.ok(!url.includes("联系方式"));
       assert.ok(!url.includes("反馈类型"));
       assert.ok(!url.includes("出现频率"));
