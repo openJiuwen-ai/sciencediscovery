@@ -16,6 +16,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap"] });
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { request as httpRequest, type Server } from "node:http";
@@ -2528,10 +2529,11 @@ test("Runner exposes, validates and executes an external environment without a m
   assert.equal(execution.exitCode, 0);
   assert.match(execution.stdout, /external-marker/);
   assert.equal(execution.environmentRevisionId, created.currentRevisionId);
+  assert.match(execution.environmentVariables.PATH ?? "", /^\/opt\/science-env\/bin/);
 
   const pythonResponse = await fetch(`${fixture.origin}/execute`, signedExecutionInit("runner-test-token", {
     agentId: "main",
-    code: "print('external-python-marker')",
+    code: "print('host-python-ran')",
     environmentRevisionId: created.currentRevisionId,
     executionId: "external-python-execution",
     permissionEpoch: { ...epoch(), environmentRevisionId: created.currentRevisionId },
@@ -2541,8 +2543,12 @@ test("Runner exposes, validates and executes an external environment without a m
   assert.equal(pythonResponse.status, 200, pythonText);
   const pythonExecution = JSON.parse(pythonText) as PythonExecutionResult;
   assert.equal(pythonExecution.exitCode, 0);
+  // The stub prints this only when it is the executable the sandbox launched;
+  // a host-Python fallback would execute the request code instead.
   assert.match(pythonExecution.stdout, /external-python-marker/);
+  assert.doesNotMatch(pythonExecution.stdout, /host-python-ran/);
   assert.equal(pythonExecution.environmentRevisionId, created.currentRevisionId);
+  assert.match(pythonExecution.environmentVariables.PATH ?? "", /^\/opt\/science-env\/bin/);
 
   const unknownResponse = await fetch(`${fixture.origin}/execute`, signedExecutionInit("runner-test-token", {
     agentId: "main",
@@ -2563,4 +2569,37 @@ test("Runner exposes, validates and executes an external environment without a m
   assert.equal(deleted.status, 200);
   assert.equal(fixture.store.isExternalEnvironment(created.id), false);
   assert.equal((await stat(fixture.interpreter)).isFile(), true, "the user's interpreter is untouched");
+});
+
+test("an external venv symlinked to a host interpreter runs /execute with the mask excepted", async (context) => {
+  const hostPython = existsSync("/usr/bin/python3") ? "/usr/bin/python3" : pythonForTest();
+  if (!hostPython) {
+    assert.fail("Python interpreter unavailable");
+    return;
+  }
+  const fixture = await externalServerFixture(context);
+  const prefix = resolve(fixture.dataDir, "external", "real-venv");
+  await mkdir(resolve(prefix, "bin"), { recursive: true });
+  await symlink(hostPython, resolve(prefix, "bin", "python"));
+  await writeFile(resolve(prefix, "pyvenv.cfg"), `home = ${dirname(hostPython)}\n`);
+
+  // Validation itself must survive the mask: a default `python -m venv` links
+  // bin/python into /usr/bin, and masking that target would reject a usable venv.
+  const environment = await fixture.store.createExternal({ interpreterPath: prefix, name: "real-venv" });
+  assert.ok((environment.external?.pythonVersion.length ?? 0) > 0);
+
+  const response = await fetch(`${fixture.origin}/execute`, signedExecutionInit("runner-test-token", {
+    agentId: "main",
+    code: "import sys; print('venv-prefix:' + sys.prefix)",
+    environmentRevisionId: environment.currentRevisionId,
+    executionId: "external-real-venv",
+    permissionEpoch: { ...epoch(), environmentRevisionId: environment.currentRevisionId },
+    workspaceRoot: fixture.workspaceRoot,
+  }));
+  const text = await response.text();
+  assert.equal(response.status, 200, text);
+  const result = JSON.parse(text) as PythonExecutionResult;
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.match(result.stdout, /venv-prefix:\/opt\/science-env/);
+  assert.equal(result.environmentRevisionId, environment.currentRevisionId);
 });

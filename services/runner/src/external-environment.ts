@@ -15,7 +15,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, existsSync } from "node:fs";
-import { access, stat } from "node:fs/promises";
+import { access, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { promisify } from "node:util";
 
@@ -26,6 +26,8 @@ import {
   type ExternalEnvironmentPlatform,
   type ExternalEnvironmentValidationResult,
 } from "@sciencediscovery/schema";
+
+import { hostInterpreterMaskArguments } from "./host-interpreter-mask.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -314,6 +316,8 @@ async function probeInSandbox(
 ): Promise<string> {
   const path = [resolve(location.prefixPath, "bin"), "/usr/bin", "/bin"].join(":");
   const condaPrefix = await pathExists(resolve(location.prefixPath, "conda-meta"));
+  const interpreterRealpath = await realpath(location.interpreterPath).catch(() => location.interpreterPath);
+  const interpreterMasks = await hostInterpreterMaskArguments("/usr/bin", new Set([interpreterRealpath]));
   const hostFiles = ["/etc/passwd", "/etc/group", "/etc/ld.so.cache"]
     .filter((file) => existsSync(file))
     .flatMap((file) => ["--ro-bind", file, file]);
@@ -324,6 +328,7 @@ async function probeInSandbox(
     "--unshare-user",
     "--cap-drop", "ALL",
     "--ro-bind", "/usr", "/usr",
+    ...interpreterMasks,
     ...hostFiles,
     "--symlink", "usr/bin", "/bin",
     "--symlink", "usr/lib", "/lib",

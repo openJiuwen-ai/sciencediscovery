@@ -865,12 +865,22 @@ export class EnvironmentStore {
 
   async createExternal(input: { interpreterPath: string; name: string }): Promise<Environment> {
     this.assertExternalAvailable();
+    // Probe outside the mutation queue: it may take up to the sandbox timeout,
+    // and the queued section re-checks every invariant before it writes.
+    const validation = await this.validateExternal(input.interpreterPath);
+    return await this.enqueueMutation(() => this.createExternalUnlocked(input, validation));
+  }
+
+  private async createExternalUnlocked(
+    input: { interpreterPath: string; name: string },
+    validation: ExternalEnvironmentValidationResult,
+  ): Promise<Environment> {
+    this.assertExternalAvailable();
     const name = safeName(input.name, "Environment name");
     if ([...this.catalog.environments, ...this.externalEnvironments]
       .some((environment) => environment.name.toLowerCase() === name.toLowerCase())) {
       throw new Error(`Environment name already exists: ${name}`);
     }
-    const validation = await this.validateExternal(input.interpreterPath);
     if (validation.status === "invalid") {
       throw new Error(validation.error ?? "External environment validation failed");
     }
@@ -928,7 +938,13 @@ export class EnvironmentStore {
   }
 
   async deleteExternal(id: string): Promise<void> {
-    this.assertExternalAvailable();
+    return await this.enqueueMutation(() => this.deleteExternalUnlocked(id));
+  }
+
+  private async deleteExternalUnlocked(id: string): Promise<void> {
+    // Removing a record needs no sandbox. A Runner that lost bwrap must still
+    // let the operator clean up the entries it can no longer execute.
+    this.assertFeatureEnabled();
     const environment = this.externalEnvironments.find((candidate) => candidate.id === id);
     if (!environment) throw new Error(`Unknown external environment: ${id}`);
     this.externalEnvironments = this.externalEnvironments.filter((candidate) => candidate.id !== id);
