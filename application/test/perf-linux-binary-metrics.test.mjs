@@ -213,6 +213,17 @@ test("residue scan targets name the paths the sweep actually used", async () => 
   assert.equal(targets.binary, binary);
   // Written before cleanup, so the scope survives the temp tree being removed.
   assert.ok(result.scanTargetsDoc.dataDir.length > 0);
+  // `dataDir` is handed to the product but is NOT swept, so the file has to
+  // say which paths the verdict covers. Without these two fields a clean
+  // verdict reads against a scope wider than the one examined — the exact
+  // failure this file exists to prevent.
+  assert.equal(targets.scanned.processes, sweptNeedle);
+  assert.equal(targets.scanned.dataFootprint, sweptNeedle);
+  assert.equal(targets.notScanned.dataDir, result.scanTargetsDoc.dataDir);
+  assert.ok(
+    !Object.values(targets.scanned).includes(result.scanTargetsDoc.dataDir),
+    "the payload cache must not be advertised as scanned",
+  );
 });
 
 // The file names are a contract with the shared trend chain and the report

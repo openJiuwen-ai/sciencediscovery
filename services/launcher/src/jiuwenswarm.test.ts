@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { describe, test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
-import { adapterServiceDefinition, jiuwenswarmPaths, jiuwenswarmServiceDefinition, waitForGateway } from "./jiuwenswarm.js";
+import { adapterServiceDefinition, jiuwenswarmPaths, jiuwenswarmServiceDefinition, resolvePortReadyTimeoutMs, waitForGateway } from "./jiuwenswarm.js";
 import type { PythonRunResult } from "./jiuwenswarm.js";
 import type { PayloadManifest } from "./payload-manifest.js";
 
@@ -218,4 +218,34 @@ describe("waitForGateway", () => {
       /exited before its gateway came up/,
     );
   });
+});
+
+describe("resolvePortReadyTimeoutMs", () => {
+  // The port wait must not be shorter than the status poll above it (90 x 2s
+  // = 180s). The pid file is written when JiuwenSwarm forks its children,
+  // BEFORE it waits for its own services, so this window covers everything
+  // between the fork and the web channel's bind — a shorter bound turns a
+  // slow-but-working first launch into a hard failure that the fixed delay it
+  // replaced never produced.
+  test("defaults to the status budget, not a shorter number", () => {
+    assert.equal(resolvePortReadyTimeoutMs({}), 180_000);
+  });
+
+  test("honours an override so a loaded self-hosted runner can raise it", () => {
+    assert.equal(
+      resolvePortReadyTimeoutMs({ SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS: "600" }),
+      600_000,
+    );
+  });
+
+  // Same shape as evolveStartupTimeoutMs: a typo must fail loudly rather than
+  // silently fall back to a bound the operator did not ask for.
+  for (const value of ["0", "-1", "0.5", "invalid", "Infinity", "9007199254740991"]) {
+    test(`rejects ${value}`, () => {
+      assert.throws(
+        () => resolvePortReadyTimeoutMs({ SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS: value }),
+        /JIUWENSWARM_PORT_TIMEOUT_SECONDS/,
+      );
+    });
+  }
 });
