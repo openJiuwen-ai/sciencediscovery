@@ -6,11 +6,11 @@ import { TOKEN, TOKEN_STORAGE_KEY, installMockApi } from "./fixtures.js";
 
 /**
  * E2E-META
- * Purpose: 我的反馈 shows the real processing status and the maintainer's result, and says when a lookup failed.
+ * Purpose: 我的反馈 shows the real processing status, the maintainer's result and updates, a public issue link, and says when a lookup failed.
  * Steps:
  *   1. Seed two submitted records and open 我的反馈.
- *   2. The status endpoint answers one as resolved with a result, and the other as a 502.
- *   3. The resolved row reads 已完成 and shows the result; the other row reads 查询失败.
+ *   2. The status endpoint answers one as resolved with a result, maintainer notes and a public issue link, and the other as a 502.
+ *   3. The resolved row reads 已完成, shows the result, previews the newest note, expands to all notes and links the issue; the other row reads 查询失败.
  *   4. Refresh asks again and shows the newer status.
  * Environment: Desktop app with a journey-owned in-memory control plane and a stubbed feedback Worker.
  * Type: mocked
@@ -103,6 +103,11 @@ test("我的反馈 shows the real processing state and reports a failed lookup",
         receipt,
         status: "resolved",
         result: "已在最新版本修复，请更新后重试。",
+        notes: [
+          { id: "1", body: "我们已经收到，正在复现。", createdAt: "2026-12-08T09:00:00Z" },
+          { id: "2", body: "请补充第三步的日志。", createdAt: "2026-12-08T10:00:00Z" },
+        ],
+        issueUrl: "https://github.com/openJiuwen-ai/sciencediscovery/issues/123",
         updatedAt: "2026-12-08T10:00:00Z",
       }), { status: 200, headers: { "Content-Type": "application/json" } }));
     };
@@ -116,6 +121,18 @@ test("我的反馈 shows the real processing state and reports a failed lookup",
   const resolvedRow = page.locator(".feedback-history-item").filter({ hasText: "导出流程卡住" });
   await expect(resolvedRow).toContainText("已完成");
   await expect(resolvedRow).toContainText("已在最新版本修复，请更新后重试。");
+
+  // The newest maintainer note is the preview; the older one appears only after
+  // the full-text toggle, and the public issue is one click away.
+  await expect(resolvedRow).toContainText("进展说明");
+  await expect(resolvedRow).toContainText("请补充第三步的日志。");
+  await expect(resolvedRow.locator(".feedback-history-note")).toHaveCount(1);
+  await expect(resolvedRow.getByRole("link", { name: "在 GitHub 查看进展" }))
+    .toHaveAttribute("href", "https://github.com/openJiuwen-ai/sciencediscovery/issues/123");
+  await resolvedRow.getByRole("button", { name: "展开全文" }).click();
+  await expect(resolvedRow.locator(".feedback-history-note")).toHaveCount(2);
+  await expect(resolvedRow).toContainText("我们已经收到，正在复现。");
+  await expect(resolvedRow.getByRole("button", { name: "收起" })).toBeVisible();
 
   const failedRow = page.locator(".feedback-history-item").filter({ hasText: "批量导入建议" });
   await expect(failedRow).toContainText("查询失败");
