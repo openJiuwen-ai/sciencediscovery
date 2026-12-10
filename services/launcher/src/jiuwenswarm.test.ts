@@ -16,8 +16,8 @@ import assert from "node:assert/strict";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { describe, test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
-import { adapterServiceDefinition, jiuwenswarmPaths, jiuwenswarmServiceDefinition } from "./jiuwenswarm.js";
-import type { PayloadManifest } from "./payload-manifest.js";
+import { adapterServiceDefinition, jiuwenswarmPaths, jiuwenswarmServiceDefinition, waitForGateway } from "./jiuwenswarm.js";
+import type { PayloadManifest, PythonRunResult } from "./jiuwenswarm.js";
 
 const baseManifest: PayloadManifest = {
   app: { apiEntry: "app/services/api/dist/server.js", root: "app", runnerEntry: "app/services/runner/dist/server.js", webDir: "app/apps/web/dist" },
@@ -106,5 +106,115 @@ describe("adapterServiceDefinition", () => {
     assert.equal(service.env.JIUWENSWARM_MGMT_URL, "ws://127.0.0.1:20000/ws");
     assert.equal(service.healthUrl, "http://127.0.0.1:4310/agent/info");
     assert.deepEqual(service.healthHeaders, { authorization: "Bearer generated-access-token" });
+  });
+});
+
+describe("waitForGateway", () => {
+  const paths = jiuwenswarmPaths({
+    manifest: withJiuwenswarm, payloadRoot: "/cache/payload/abc", dataDir: "/data",
+    baseEnv: {}, pythonBinary: "/cache/payload/abc/python/bin/python3", log: () => {},
+  });
+  const running = (gateway: number, web: number): PythonRunResult => ({
+    code: 0,
+    stdout: `Instance:     sciencediscovery\nStatus:       running\nPID:          4242\nPorts:\n  agent_server: 19092\n  gateway: ${gateway}\n  web: ${web}\n`,
+    stderr: "",
+  });
+  const never = (): Promise<void> => Promise.resolve();
+
+  test("returns the discovered ports once both accept a connection", async () => {
+    const probed: number[] = [];
+    const endpoints = await waitForGateway(paths, {}, () => false, {
+      readStatus: async () => running(20001, 20000),
+      portAccepts: async (port) => { probed.push(port); return true; },
+      delay: never,
+    });
+    assert.deepEqual(endpoints, { gatewayPort: 20001, webPort: 20000 });
+    // Both ports are probed, not just the gateway the status line also names.
+    assert.deepEqual([...probed].sort((a, b) => a - b), [20000, 20001]);
+  });
+
+  test("keeps waiting while the web channel has not bound its socket yet", async () => {
+    // The shape of the real race: `--status` already says running because the
+    // pid file is written before JiuwenSwarm waits for its own services, and
+    // the web channel binds several startup stages later. A fixed grace
+    // period returns here and the adapter's first management call — which is
+    // not retried — fails with "Connection refused".
+    let webAttempts = 0;
+    const endpoints = await waitForGateway(paths, {}, () => false, {
+      readStatus: async () => running(20001, 20000),
+      portAccepts: async (port) => {
+        if (port === 20001) return true;
+        webAttempts += 1;
+        return webAttempts >= 4;
+      },
+      delay: never,
+    });
+    assert.deepEqual(endpoints, { gatewayPort: 20001, webPort: 20000 });
+    assert.equal(webAttempts, 4, "the web port was polled until it accepted");
+  });
+
+  test("keeps waiting while the gateway has not accepted a connection yet", async () => {
+    let gatewayAttempts = 0;
+    const endpoints = await waitForGateway(paths, {}, () => false, {
+      readStatus: async () => running(20001, 20000),
+      portAccepts: async (port) => {
+        if (port === 20000) return true;
+        gatewayAttempts += 1;
+        return gatewayAttempts >= 3;
+      },
+      delay: never,
+    });
+    assert.deepEqual(endpoints, { gatewayPort: 20001, webPort: 20000 });
+    assert.equal(gatewayAttempts, 3);
+  });
+
+  test("names both ports and which one stayed closed when neither comes up in time", async () => {
+    await assert.rejects(
+      waitForGateway(paths, {}, () => false, {
+        readStatus: async () => running(20001, 20000),
+        portAccepts: async (port) => port === 20001,
+        delay: never,
+        portReadyTimeoutMs: 0,
+      }),
+      (error: Error) => {
+        assert.match(error.message, /did not accept connections within 0ms/);
+        assert.match(error.message, /gateway 20001: open/);
+        assert.match(error.message, /web 20000: closed/);
+        return true;
+      },
+    );
+  });
+
+  test("stops waiting when JiuwenSwarm exits while its ports are still closed", async () => {
+    let settled = false;
+    await assert.rejects(
+      waitForGateway(paths, {}, () => { const was = settled; settled = true; return was; }, {
+        readStatus: async () => running(20001, 20000),
+        portAccepts: async () => false,
+        delay: never,
+      }),
+      /exited before its ports came up/,
+    );
+  });
+
+  test("still polls the status until the instance reports running", async () => {
+    let statusCalls = 0;
+    const endpoints = await waitForGateway(paths, {}, () => false, {
+      readStatus: async () => {
+        statusCalls += 1;
+        return statusCalls < 3 ? { code: 0, stdout: "Status:       stopped\n", stderr: "" } : running(20001, 20000);
+      },
+      portAccepts: async () => true,
+      delay: never,
+    });
+    assert.deepEqual(endpoints, { gatewayPort: 20001, webPort: 20000 });
+    assert.equal(statusCalls, 3);
+  });
+
+  test("refuses to wait on an instance that exited before it ever reported running", async () => {
+    await assert.rejects(
+      waitForGateway(paths, {}, () => true, { readStatus: async () => running(20001, 20000), delay: never }),
+      /exited before its gateway came up/,
+    );
   });
 });

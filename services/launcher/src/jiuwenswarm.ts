@@ -75,7 +75,7 @@ export function jiuwenswarmPaths(context: JiuwenSwarmContext): JiuwenSwarmPaths 
   };
 }
 
-interface PythonRunResult {
+export interface PythonRunResult {
   code: number | null;
   stdout: string;
   stderr: string;
@@ -194,31 +194,98 @@ export interface JiuwenSwarmEndpoints {
   webPort: number;
 }
 
+/** How long a port probe waits for the kernel to answer before counting it as closed. */
+const PORT_PROBE_TIMEOUT_MS = 1_000;
+/** How long to keep probing the two ports after `--status` reports the instance running. */
+const PORT_READY_TIMEOUT_MS = 60_000;
+const PORT_READY_INTERVAL_MS = 250;
+
+/** Can a TCP connection be opened to a loopback port? Used only for readiness, never for traffic. */
+async function portAccepts(port: number, timeoutMs = PORT_PROBE_TIMEOUT_MS): Promise<boolean> {
+  const { createConnection } = await import("node:net");
+  return new Promise((resolveProbe) => {
+    const socket = createConnection({ host: "127.0.0.1", port });
+    const finish = (result: boolean): void => {
+      socket.destroy();
+      resolveProbe(result);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once("connect", () => finish(true));
+    socket.once("timeout", () => finish(false));
+    socket.once("error", () => finish(false));
+  });
+}
+
+export interface WaitForGatewayOptions {
+  /** Overridable for tests; production probes a real loopback socket. */
+  portAccepts?: (port: number) => Promise<boolean>;
+  /** Overridable for tests; production sleeps. */
+  delay?: (ms: number) => Promise<void>;
+  /** Overridable for tests; production spawns the bundled interpreter for `--status`. */
+  readStatus?: () => Promise<PythonRunResult>;
+  /** Overridable for tests; production waits `PORT_READY_TIMEOUT_MS`. */
+  portReadyTimeoutMs?: number;
+}
+
 /**
  * Poll `jiuwenswarm-start --status` until the instance reports running and
  * publishes its (dynamically chosen) gateway and web ports — the adapter
- * needs both before it can start. Budget matches `scripts/jiuwenswarm.sh`:
- * up to 180s starting, plus the same extra grace after the gateway accepts
- * connections but before the agent server answers behind it.
+ * needs both before it can start — then wait until BOTH ports actually accept
+ * a connection.
+ *
+ * Why the second wait cannot be a fixed delay: `--status` reads a pid file
+ * that JiuwenSwarm writes as soon as it forks its children, before it waits
+ * for its own services, and the web channel binds its socket several startup
+ * stages later (`web_channel_listening` follows `web_handlers_registered`).
+ * So "running" says the processes exist, not that the ports answer. The
+ * adapter's management calls go to the web port (`JIUWENSWARM_MGMT_URL`) over
+ * a connection that is not retried, so a first message arriving inside that
+ * window fails with `gateway unreachable ... Connection refused`. A fixed
+ * grace period is a race that a loaded runner wins; probing does not.
+ *
+ * The gateway port is probed as well, which is what the fixed delay was
+ * standing in for: the gateway accepts connections before the agent server
+ * answers behind it.
  */
 export async function waitForGateway(
   paths: JiuwenSwarmPaths,
   baseEnv: NodeJS.ProcessEnv,
   isSettled: () => boolean,
+  options: WaitForGatewayOptions = {},
 ): Promise<JiuwenSwarmEndpoints> {
+  const probe = options.portAccepts ?? portAccepts;
+  const delay = options.delay ?? ((ms: number) => new Promise((resolveDelay) => setTimeout(resolveDelay, ms)));
+  const readStatus = options.readStatus
+    ?? (() => runEntryPoint(paths, baseEnv, "jiuwenswarm.start_services", ["--status", INSTANCE_NAME]));
+  const portReadyTimeoutMs = options.portReadyTimeoutMs ?? PORT_READY_TIMEOUT_MS;
   for (let attempt = 0; attempt < 90; attempt += 1) {
     if (isSettled()) throw new Error("JiuwenSwarm exited before its gateway came up. See the output above.");
-    const status = await runEntryPoint(paths, baseEnv, "jiuwenswarm.start_services", ["--status", INSTANCE_NAME]);
+    const status = await readStatus();
     if (status.code === 0 && /^Status:\s*running/m.test(status.stdout)) {
       const gatewayMatch = /^\s*gateway:\s*(\d+)/m.exec(status.stdout);
       const webMatch = /^\s*web:\s*(\d+)/m.exec(status.stdout);
       if (gatewayMatch?.[1] && webMatch?.[1]) {
-        // Measured in scripts/jiuwenswarm.sh: the gateway accepts connections a few seconds before the agent server does.
-        await new Promise((resolveDelay) => setTimeout(resolveDelay, 6_000));
-        return { gatewayPort: Number(gatewayMatch[1]), webPort: Number(webMatch[1]) };
+        const endpoints = { gatewayPort: Number(gatewayMatch[1]), webPort: Number(webMatch[1]) };
+        const deadline = Date.now() + portReadyTimeoutMs;
+        for (;;) {
+          if (isSettled()) throw new Error("JiuwenSwarm exited before its ports came up. See the output above.");
+          // Probed together rather than in sequence: the web channel is the
+          // later of the two, and waiting on the gateway first would add its
+          // whole bind time to every start.
+          const [gatewayUp, webUp] = await Promise.all([probe(endpoints.gatewayPort), probe(endpoints.webPort)]);
+          if (gatewayUp && webUp) return endpoints;
+          if (Date.now() >= deadline) {
+            throw new Error(
+              `JiuwenSwarm reported running but did not accept connections within ${portReadyTimeoutMs}ms `
+              + `(gateway ${endpoints.gatewayPort}: ${gatewayUp ? "open" : "closed"}, `
+              + `web ${endpoints.webPort}: ${webUp ? "open" : "closed"}). See the output above.`,
+            );
+          }
+          await delay(PORT_READY_INTERVAL_MS);
+        }
       }
     }
-    await new Promise((resolveDelay) => setTimeout(resolveDelay, 2_000));
+    await delay(2_000);
   }
   throw new Error(`JiuwenSwarm did not report as running within 180s.`);
 }
