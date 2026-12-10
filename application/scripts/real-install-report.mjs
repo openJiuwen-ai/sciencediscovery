@@ -708,7 +708,66 @@ function windowsInstallFacts() {
   if (facts.bundleCreatedAt !== null && facts.dataDirCreatedAt !== null) {
     facts.gapMs = facts.dataDirCreatedAt - facts.bundleCreatedAt;
   }
+
+  // The installer's own clock, for ②. Read here rather than in installRows()
+  // because this function already resolved the install dir from the registry
+  // and already carries every other fact ① reads — a second lookup would be
+  // a second chance to see a different tree than the one the size facts
+  // describe.
+  const dur = windowsInstallDuration(installDir);
+  facts.installDurationMs = dur.ms;
+  facts.installDurationSource = dur.source;
+  facts.installDurationReason = dur.reason;
   return facts;
+}
+
+/**
+ * Read the real install's duration out of `install-diagnostics.log`.
+ *
+ * `installer.nsh` stamps a `GetTickCount64()` into `$PLUGINSDIR` at `.onInit`
+ * and subtracts it from a fresh reading at the end of the extraction section
+ * (`:646-660`), appending `install duration: N ms (onInit to section tail)`.
+ * Nothing else in the product reads that line, which is why ② used to say a
+ * real install cannot be timed — a claim this head makes false on Windows.
+ *
+ * The file is opened in APPEND mode at all three write sites (`:235`, `:612`,
+ * `:902`) and nothing in the installer ever deletes or truncates it, so a
+ * machine that has installed several times carries several lines. The LAST
+ * match is the install currently on disk: every later write belongs to a later
+ * install, and the tree the registry points at is the one the most recent
+ * install produced.
+ *
+ * `reason` distinguishes the ways this can come back empty, because
+ * "本机无此项" on its own reads as a broken feature when the truth is that
+ * this machine's install predates the instrumentation.
+ */
+export function windowsInstallDuration(installDir) {
+  if (!installDir) return { ms: null, source: null, reason: "no-install-dir" };
+  const file = join(installDir, "logs", "install-diagnostics.log");
+  let text;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    return { ms: null, source: null, reason: "no-log" };
+  }
+  // The sign is matched so a malformed line is reported as `unparseable`
+  // rather than as `no-duration-line`: the line IS there, its number is not
+  // usable. A tick read inside the same millisecond lands on 0, and a
+  // truncated write can leave anything — reporting either as a real "0 ms
+  // install" would be the most misleading value this metric could print.
+  const matches = [...text.matchAll(/install duration:\s*(-?\d+)\s*ms/g)];
+  if (matches.length === 0) {
+    // The log exists but carries no duration line: the install ran before the
+    // instrumentation shipped, or the line's `sd-install-tick.txt` read failed
+    // and the installer skipped the write (it is guarded by `${If} $R1 != ""`).
+    return { ms: null, source: null, reason: "no-duration-line" };
+  }
+  const last = matches[matches.length - 1];
+  const ms = Number(last[1]);
+  if (!Number.isFinite(ms) || ms <= 0) {
+    return { ms: null, source: null, reason: "unparseable" };
+  }
+  return { ms, source: file, reason: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -1233,21 +1292,36 @@ export function sizeVerdict(data, automation) {
   };
 }
 
-function realMetrics(data, automation) {
+export function realMetrics(data, automation) {
   const out = {};
   // ① — the DMG the user actually downloaded, judged against the size table
   // the gate itself used (read from the chain, not copied: a copy drifts).
   // Extracted so the exit code and this card cannot disagree about it.
   out.size = sizeVerdict(data, automation);
 
-  // ② — no instrumentation exists for a real install.
-  out.install = {
-    v: null,
-    unit: "ms",
-    budget: null,
-    verdict: "missing",
-    note: "真机没有打点：安装是一次 Finder 拖拽，那一刻产品还没运行，没人给它计时",
-  };
+  // ② — the installer's own clock, read out of install-diagnostics.log by
+  // windowsInstallFacts(). Windows has had this since the instrumentation
+  // shipped; macOS has not, because a real install there is a Finder drag
+  // with the product not running and nothing times it.
+  const ins = data.install ?? {};
+  const installMs = typeof ins.installDurationMs === "number" ? ins.installDurationMs : null;
+  out.install = installMs === null
+    ? {
+      v: null,
+      unit: "ms",
+      budget: null,
+      verdict: "missing",
+      note: process.platform === "darwin"
+        ? "真机没有打点：安装是一次 Finder 拖拽，那一刻产品还没运行，没人给它计时"
+        : "没有读到安装耗时：日志里没有 install duration 那一行，或这台机器的安装早于打点功能",
+    }
+    : {
+      v: installMs,
+      unit: "ms",
+      budget: null,
+      verdict: "not-judged",
+      note: "量的是安装向导启动到文件全部展开完；含向导停留时间，不含收尾的预热和完成页",
+    };
 
   // ③④ — the two launch sessions, sum of measured shell components.
   for (const kind of ["first", "warm"]) {
@@ -1553,19 +1627,47 @@ export function sizeRows(data, automation) {
   return rows;
 }
 
-function installRows(data, automation) {
+export function installRows(data, automation) {
   let budget = null;
   for (const run of automation) {
-    const row = (run.install?.rows || []).find((r) => r.component === "install-dit");
+    const row = (run.install?.rows || []).find((r) => r.component === "install-dit" || r.component === "install-nsis");
     if (row && typeof row.budget === "number") budget = row.budget;
   }
+  const ins = data.install ?? {};
+  const ms = typeof ins.installDurationMs === "number" ? ins.installDurationMs : null;
+  if (ms === null) {
+    // The reason is named because "本机无此项" alone reads as a broken
+    // feature. A machine whose install predates the instrumentation, or whose
+    // log is missing, has a real install that simply was not timed — saying
+    // so sends the reader to reinstall for a number that cannot appear.
+    const why = {
+      "no-install-dir": "注册表里没有本产品的安装项",
+      "no-log": "安装目录下没有 logs\\install-diagnostics.log",
+      "no-duration-line": "日志里没有 install duration 那一行——这台机器的安装早于打点功能，或安装器那一次没读到起点时间戳",
+      unparseable: "日志里那一行的毫秒数读不出来",
+    }[ins.installDurationReason] ?? "没有读到安装耗时";
+    return [{
+      component: "install",
+      value: null,
+      unit: "ms",
+      budget,
+      verdict: "missing",
+      note: `真机无此项：${why}。自动化那一行是脚本自己造的一次安装，不是同一件事，不能当实测值印在这里`,
+    }];
+  }
+  // The verdict is deliberately NOT judged against the automation budget.
+  // The two numbers end at different points — this one stops when extraction
+  // finishes, the gate's stops at the installer process's exit — and an
+  // interactive install folds in however long the wizard sat on screen. A
+  // verdict here would read as "your install was fine/slow" when all the row
+  // can honestly say is what was measured. The span is stated on the card.
   return [{
     component: "install",
-    value: null,
+    value: ms,
     unit: "ms",
-    budget,
-    verdict: "missing",
-    note: "真机无此项：安装没有打点。自动化那一行是 ditto 拷进临时目录，不是同一件事，不能当实测值印在这里",
+    budget: null,
+    verdict: "not-judged",
+    note: "量的是安装向导启动到文件全部展开完；含向导停留时间，不含收尾的预热和完成页。自动化那一行计时到安装进程退出，口径不同，不能直接比",
   }];
 }
 
@@ -1624,7 +1726,14 @@ function uninstallRows() {
 
 const METRICS = [
   { id: "size", title: "① 安装包大小", unit: "MB", rows: sizeRows },
-  { id: "install", title: "② 安装时长", unit: "ms", rows: installRows, structurallyMissing: true },
+  // `structurallyMissing` was a constant when ② could never carry a number:
+  // it told the trend card to say 「再跑多少次也不会有点」. Windows can carry
+  // one now, so the flag follows the host instead of the metric — macOS still
+  // has no instrumentation for a real install, Windows reads the installer's
+  // own line. A machine whose Windows install predates the instrumentation
+  // gets the "run it again" wording, which is true there: reinstalling with a
+  // current build does produce a point.
+  { id: "install", title: "② 安装时长", unit: "ms", rows: installRows, structurallyMissing: !IS_WIN },
   { id: "session-first", title: "③ 首次初始化", unit: "ms", kind: "first", rows: (d) => launchRows(d, "first") },
   { id: "session-warm", title: "④ 热启动", unit: "ms", kind: "warm", rows: (d) => launchRows(d, "warm") },
   { id: "first-chat", title: "⑤ 首对话", unit: "ms", rows: chatRows },
@@ -1636,7 +1745,15 @@ const METRICS = [
 // know whether they measure the same thing.
 const COMPARABILITY = {
   size: "同一件东西：DMG 的字节数。两条线可以直接比。",
-  install: "不可比：自动化那一行是 ditto 计时（拷进临时目录），真机安装没有打点。",
+  // ②'s two lines stop at different points, so they are not comparable even
+  // now that Windows has a real number. The automation line times the
+  // installer PROCESS's exit; the real line stops when extraction finishes
+  // and folds in however long the wizard sat on screen. Stating the span is
+  // the point: without it a reader compares this against the gate's line and
+  // concludes their install was fast or slow on a different measurement.
+  install: IS_WIN
+    ? "不可比：自动化那一行是脚本自己造的一次 NSIS 静默安装，计时到安装进程退出；真机这一行是安装向导启动到文件全部展开完，含向导停留时间，不含收尾的预热和完成页。"
+    : "不可比：自动化那一行是 ditto 计时（拷进临时目录），真机安装没有打点。",
   "session-first": "同一口径：该次启动里各组件实测时长的合计（漂移信号，非墙钟）。",
   "session-warm": "同一口径：该次启动里各组件实测时长的合计（漂移信号，非墙钟）。",
   "first-chat": "同一口径：run-enqueue 到 run 终态的端到端窗口。",
@@ -1648,7 +1765,7 @@ const COMPARABILITY = {
     : "不可比：本机没有执行卸载，没有残留扫描可比。",
 };
 
-function renderHtml(data, ctx = {}) {
+export function renderHtml(data, ctx = {}) {
   const stamp = new Date().toISOString();
   const ins = data.install;
   const historyRoot = ctx.historyRoot ?? join(APP_ROOT, "release");
@@ -1818,12 +1935,21 @@ function renderHtml(data, ctx = {}) {
       </div>`).join("")}
   </details>` : "";
 
+  // The two labels that name a macOS artifact. `installerName` was added to
+  // windowsInstallFacts() for exactly this and read by nothing until now, so a
+  // Windows report said `DMG  D:\...\ScienceDiscovery-0.4.3-setup.exe` and told
+  // the reader the product had been copied into /Applications — a directory
+  // that does not exist there. macOS keeps its own wording; only the Windows
+  // side branches.
+  const installerLabel = ins.installerName ?? "DMG";
+  const copyLabel = ins.installerName ? "装进安装目录" : "拷进 /Applications";
+
   const installFactsHtml = ins.appExists ? `
     <dl class="kv">
       <dt>bundle</dt><dd>${esc(ins.appPath)}</dd>
       <dt>版本 / 体积</dt><dd>${esc(ins.version ?? "unknown")}${ins.bundleSizeBytes ? ` · ${(ins.bundleSizeBytes / 1024 ** 3).toFixed(2)} GB` : ""}</dd>
-      <dt>DMG</dt><dd>${esc(ins.dmgPath ?? "未找到")}${ins.dmgSizeBytes ? ` · ${(ins.dmgSizeBytes / 1024 ** 2).toFixed(1)}MB` : ""}</dd>
-      <dt>拷进 /Applications</dt><dd>${esc(ins.bundleCreatedAt ? new Date(ins.bundleCreatedAt).toISOString() : "unknown")}<span class="muted"> bundle 创建时间</span></dd>
+      <dt>${esc(installerLabel)}</dt><dd>${esc(ins.dmgPath ?? "未找到")}${ins.dmgSizeBytes ? ` · ${(ins.dmgSizeBytes / 1024 ** 2).toFixed(1)}MB` : ""}</dd>
+      <dt>${esc(copyLabel)}</dt><dd>${esc(ins.bundleCreatedAt ? new Date(ins.bundleCreatedAt).toISOString() : "unknown")}<span class="muted"> bundle 创建时间</span></dd>
       <dt>首次启动</dt><dd>${esc(ins.dataDirCreatedAt ? new Date(ins.dataDirCreatedAt).toISOString() : "unknown")}<span class="muted"> dataDir 创建时间</span></dd>
       ${ins.gapMs !== null ? `<dt>中间间隔</dt><dd>${Math.round(ins.gapMs / 60000)} 分钟<span class="muted"> 装完之后隔了多久才打开，不是安装耗时</span></dd>` : ""}
     </dl>` : `<p class="bad-note">${esc(ins.appPath)} 不存在——这份日志不是这台机器上当前的安装产生的。</p>`;
