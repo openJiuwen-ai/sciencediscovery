@@ -1,7 +1,7 @@
 // Static regression guard over the temporary signing keychain (Issue #2304).
 //
 // Why this lives here: the signed macOS packaging chain (`SD_MAC_SIGN=1`
-// with a p12, i.e. every `Package` → `macos-signed` dispatch) imports the
+// with a p12, i.e. every `Package` → `MacSigned`/`All-Signed` dispatch) imports the
 // Developer ID certificate into a throwaway keychain. `security
 // create-keychain` gives that keychain the macOS default lock policy —
 // `lock-on-sleep timeout=300s` — while the DMG is only signed after the
@@ -162,5 +162,64 @@ test("temp-keychain: the login-keychain mode gains no keychain lifecycle", () =>
   assert.ok(
     !/security (create|set-keychain-settings|unlock)-keychain/.test(login),
     "the SD_MAC_P12-unset path must not create, unlock or reconfigure a keychain — local signed builds use the login keychain untouched",
+  );
+});
+
+test("artifact discovery matches the carrier name this mode actually writes", () => {
+  // Why: the two macOS modes write into the same `release/` directory and, now
+  // that the ad-hoc build carries `-unsigned`, they write DIFFERENT names. A
+  // single version-pinned glob cannot serve both — `*-VERSION-mac-*.dmg`
+  // matches the signed carrier AND `-unsigned.dmg`, so an ad-hoc run would see
+  // two candidates and die, while a signed run that ran after an ad-hoc one
+  // would report two as well. Each mode therefore has to discover its own
+  // suffix, or the discovery points at the wrong file.
+  const build = uncommented(read(BUILD_MAC));
+
+  // The discovery must branch on the signing mode, not use one shared glob.
+  assert.match(
+    build,
+    /if \[ "\$\{SD_MAC_SIGN:-0\}" = "1" \]; then\s*\n\s*DMG_GLOB="\*-"?\$\{APP_VERSION\}"?-mac-\*\.dmg"/,
+    "the signed mode must discover the plain carrier name",
+  );
+  assert.match(
+    build,
+    /DMG_GLOB="\*-"?\$\{APP_VERSION\}"?-mac-\*-unsigned\.dmg"/,
+    "the ad-hoc mode must discover the `-unsigned` carrier, or a leftover signed DMG satisfies the version-pinned glob and an ad-hoc assertion runs against a notarized artifact",
+  );
+  // The signed glob also matches `-unsigned.dmg`; it must exclude it rather
+  // than rely on the count failing.
+  assert.match(
+    build,
+    /grep -v -- '-unsigned\\\.'/,
+    "the signed mode must exclude `-unsigned` carriers from its candidate list",
+  );
+  // The zip name is derived from the DMG name, so the two cannot drift apart.
+  assert.match(
+    build,
+    /ZIP_GLOB="\$\{DMG_GLOB%\.dmg\}\.zip"/,
+    "the zip glob must be derived from the DMG glob so the carriers stay paired",
+  );
+  // The signed mode must overwrite any inherited value, or a shell that
+  // exported it would rename a notarized release to `-unsigned`. It must be an
+  // exported empty string, not `unset`: electron-builder expands
+  // ${env.SD_MAC_UNSIGNED_SUFFIX} unconditionally and app-builder-lib treats an
+  // undefined env macro as a fatal error, which would abort the signed build.
+  assert.match(
+    build,
+    /export SD_MAC_UNSIGNED_SUFFIX=""/,
+    "the signed mode must export an empty SD_MAC_UNSIGNED_SUFFIX so the macro expands to nothing",
+  );
+  assert.doesNotMatch(
+    build,
+    /unset SD_MAC_UNSIGNED_SUFFIX/,
+    "`unset` leaves the variable undefined, which aborts electron-builder on the signed path",
+  );
+  // The size gate must reuse step 5's mode-aware pick instead of globbing
+  // again: a bare `*-mac-*.dmg | head -1` also matches the `-unsigned` carrier,
+  // so on a tree holding both modes' artifacts it could measure the wrong one.
+  assert.match(
+    build,
+    /DMG_PATH="\$\{DMG:-\}"/,
+    "the size gate must reuse the DMG discovery already resolved for this mode",
   );
 });

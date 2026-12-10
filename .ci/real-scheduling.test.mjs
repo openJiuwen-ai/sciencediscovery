@@ -30,6 +30,7 @@ function results(profile, event = 'workflow_dispatch') {
   if (!policy.binary) needs.binary.result = 'skipped';
   if (!policy.distribution) needs.docker.result = 'skipped';
   if (!policy.windows_desktop) needs['windows-desktop'].result = 'skipped';
+  if (!policy.runner_sea) needs['runner-sea'].result = 'skipped';
   if (!policy.macos_desktop) needs['macos-desktop'].result = 'skipped';
   if (!policy.mocked) for (const name of ['e2e-plan', 'e2e']) needs[name].result = 'skipped';
   if (policy.desktop_specs === 'none') needs['desktop-mocked'].result = 'skipped';

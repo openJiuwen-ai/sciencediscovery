@@ -68,9 +68,9 @@ on:
         type: string
         default: pr
       package-platform:
-        description: "Package targets: linux-windows, macos, macos-signed (Developer ID sign + notarize, needs repo secrets) or all (includes macos-signed)"
+        description: "Package target: Linux, Windows, MacUnsigned (ad-hoc, for verification), MacSigned (Developer ID sign + notarize, needs repo secrets), All-Unsigned or All-Signed"
         type: string
-        default: linux-windows
+        default: Windows
       backend:
         description: "Independent E2E backend; legacy selects the native loop"
         type: string
@@ -84,7 +84,7 @@ on:
 # same branch. The release profile has its own group per event so manual L5
 # runs stay separate from other CI profiles and tag-triggered release gates.
 concurrency:
-  group: ci-${{ inputs.profile == 'release' && format('release-{0}-', github.event_name) || '' }}${{ github.workflow }}-${{ github.ref }}${{ inputs.profile == 'package' && format('-package-{0}', inputs['package-platform'] || 'linux-windows') || '' }}
+  group: ci-${{ inputs.profile == 'release' && format('release-{0}-', github.event_name) || '' }}${{ github.workflow }}-${{ github.ref }}${{ inputs.profile == 'package' && format('-package-{0}', inputs['package-platform'] || 'Windows') || '' }}
   cancel-in-progress: ${{ inputs.profile != 'release' }}
 
 permissions:
@@ -111,6 +111,12 @@ jobs:
       binary: ${{ steps.policy.outputs.binary }}
       distribution: ${{ steps.policy.outputs.distribution }}
       windows_desktop: ${{ steps.policy.outputs.windows_desktop }}
+      # The Windows installer's only outside input. It must be declared here as
+      # well as written to $GITHUB_OUTPUT: GitHub exposes a job output only when
+      # this block lists it, and an undeclared one reads as the empty string, so
+      # `runner_sea == 'true'` would be false on every run and the `runner-sea`
+      # job would never start.
+      runner_sea: ${{ steps.policy.outputs.runner_sea }}
       macos_desktop: ${{ steps.policy.outputs.macos_desktop }}
       package_platform: ${{ steps.policy.outputs.package_platform }}
       macos_signed: ${{ steps.policy.outputs.macos_signed }}
@@ -775,6 +781,65 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 14
+  # The Runner SEA pair the Windows installer embeds, built on its own so a
+  # Windows-only package target no longer has to build the Linux release
+  # binaries to get it.
+  #
+  # Node SEA can only be produced on Linux (build-binary.mjs
+  # resolveSeaRuntimePlan throws on any other platform), and the installer
+  # refuses to assemble without both services/runner/dist/sea/linux-* files
+  # (assemble-backend.mjs --expect-runner-sea). Those files used to be a side
+  # effect of the `binary` job below, so `windows-desktop` depended on it and
+  # every Windows package run also shipped two Linux binaries. buildRunner()
+  # cross-generates both architectures from the pinned Node manifest, so one
+  # Linux runner covers them.
+  runner-sea:
+    needs: [policy, l1]
+    if: ${{ needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.policy.outputs.runner_sea == 'true' }}
+    name: Runner SEA (Windows installer input)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+
+      - name: Install the workspace
+        run: pnpm install --frozen-lockfile
+
+      # packRunnerBundle() reads the built executor package, and the SEA embeds
+      # the compiled Runner, so the workspace has to be built before packing.
+      - name: Build the workspace
+        run: pnpm build
+
+      - name: Build both Runner SEA architectures
+        run: pnpm runner:binary
+
+      - name: Stage the SEA pair for the installer
+        run: |
+          mkdir -p dist/windows-runner-sea
+          for arch in x64 arm64; do
+            src="services/runner/dist/sea/linux-$arch/sciencediscovery-runner"
+            [[ -f "$src" ]] || { echo "::error::missing Runner SEA $src"; exit 1; }
+            mkdir -p "dist/windows-runner-sea/linux-$arch"
+            cp -a "services/runner/dist/sea/linux-$arch/." "dist/windows-runner-sea/linux-$arch/"
+          done
+          ls -lh dist/windows-runner-sea/*/
+
+      - name: Upload the SEA pair
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-runner-sea
+          overwrite: true
+          path: dist/windows-runner-sea
+          if-no-files-found: error
+          retention-days: 7
+
   # The single-file release binaries, each built on its own architecture.
   #
   # The script can cross build, but the four-entry smoke gate can only boot an
@@ -802,10 +867,8 @@ jobs:
         include:
           - arch: x86_64
             runner: ubuntu-latest
-            sea_dir: x64
           - arch: aarch64
             runner: ubuntu-24.04-arm
-            sea_dir: arm64
     steps:
       - uses: actions/checkout@v4
 
@@ -882,19 +945,9 @@ jobs:
           if-no-files-found: ${{ needs.policy.outputs.profile == 'package' && 'error' || 'warn' }}
           retention-days: 7
 
-      - name: Stage Runner SEA for the Windows desktop package
-        run: |
-          mkdir -p "dist/windows-runner-sea/linux-${{ matrix.sea_dir }}"
-          cp -a "services/runner/dist/sea/linux-${{ matrix.sea_dir }}/." \
-            "dist/windows-runner-sea/linux-${{ matrix.sea_dir }}/"
-
-      - name: Upload Runner SEA for the Windows desktop package
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-runner-sea-${{ matrix.sea_dir }}
-          path: dist/windows-runner-sea
-          if-no-files-found: error
-          retention-days: 7
+      # The Runner SEA used to be staged and uploaded here as a side effect of
+      # this job; it now has its own `runner-sea` job so a Windows-only package
+      # target does not build Linux release binaries to get it.
 
   # Nothing else in this repository builds the product image, and that gap is
   # not hypothetical: a workspace package was renamed and `docker compose build`
@@ -1086,7 +1139,7 @@ jobs:
   # the native runner so the same command that produces the user-facing NSIS
   # installer is exercised on nightly and release profiles.
   windows-desktop:
-    needs: [policy, l1, binary]
+    needs: [policy, l1, runner-sea]
     if: ${{ needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.policy.outputs.windows_desktop == 'true' }}
     name: Windows desktop installer
     runs-on: windows-latest
@@ -1123,9 +1176,8 @@ jobs:
       - name: Download Linux Runner SEA assets
         uses: actions/download-artifact@v4
         with:
-          pattern: windows-runner-sea-*
+          name: windows-runner-sea
           path: services/runner/dist/sea
-          merge-multiple: true
 
       - uses: pnpm/action-setup@v4
 
@@ -1487,8 +1539,8 @@ jobs:
       UV_MANAGED_PYTHON: "1"
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       SD_MAC_SIGN: ${{ needs.policy.outputs.macos_signed == 'true' && '1' || '0' }}
-      # Signed + notarized mode (package profile, package-platform:
-      # macos-signed or all). Credentials are repo secrets — a fork PR cannot
+      # Signed + notarized mode (package profile, package targets MacSigned
+      # and All-Signed). Credentials are repo secrets — a fork PR cannot
       # read them, and CSC_IDENTITY_AUTO_DISCOVERY=false keeps the job
       # from ever picking up a stray runner identity: SD_MAC_SIGN=1
       # dies loudly on a missing SD_MAC_IDENTITY instead of silently
@@ -1694,11 +1746,16 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: package-macos-arm64-${{ github.sha }}
+          # `*` before `.dmg`/`.zip`/`.zip.blockmap` because an ad-hoc build
+          # carries `-unsigned` in the name (electron-builder.yml's
+          # mac.artifactName): a signed release is `...-mac-arm64.dmg`, an
+          # ad-hoc one `...-mac-arm64-unsigned.dmg`. Both are valid inputs to
+          # this job, so the patterns must accept either.
           path: |
-            application/release/ScienceDiscovery-*-mac-arm64.dmg
-            application/release/ScienceDiscovery-*-mac-arm64.zip
+            application/release/ScienceDiscovery-*-mac-arm64*.dmg
+            application/release/ScienceDiscovery-*-mac-arm64*.zip
             application/release/latest-mac.yml
-            application/release/ScienceDiscovery-*-mac-arm64.zip.blockmap
+            application/release/ScienceDiscovery-*-mac-arm64*.zip.blockmap
           if-no-files-found: error
           retention-days: 7
 
@@ -1728,7 +1785,7 @@ jobs:
     # Keep the required check name for PR and queue events. Manual package
     # runs report a distinct check even if the policy fails to resolve inputs.
     name: ${{ inputs.profile == 'package' && github.event_name != 'pull_request' && github.event_name != 'merge_group' && 'package-gate' || 'merge-gate' }}
-    needs: [policy, l1, ut, st, e2e-plan, e2e, desktop-mocked, real-merge, real-scheduled, binary, docker, windows-desktop, macos-desktop]
+    needs: [policy, l1, ut, st, e2e-plan, e2e, desktop-mocked, real-merge, real-scheduled, binary, docker, runner-sea, windows-desktop, macos-desktop]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ${{ fromJSON(needs.policy.outputs.light_runner || '"ubuntu-latest"') }}
     timeout-minutes: 5

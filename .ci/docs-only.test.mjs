@@ -18,7 +18,7 @@ const jobs = Object.fromEntries(workflow.split('\njobs:\n')[1].split(/\n(?=  [\w
   .map(block => [block.match(/^  ([\w-]+):/)[1], block]));
 const condition = block => block.match(/\bif: (?:>-\s*)?\$\{\{([\s\S]*?)\}\}/)?.[1].trim();
 const dependencies = name => (jobs[name].match(/^    needs: (.+)/m)?.[1] ?? '').replace(/[\[\]]/g, '').split(', ').filter(Boolean);
-const unaffected = ['ut', 'st', 'e2e-plan', 'e2e', 'desktop-mocked', 'coverage', 'binary', 'docker', 'windows-desktop', 'macos-desktop', 'real-merge', 'real-scheduled'];
+const unaffected = ['ut', 'st', 'e2e-plan', 'e2e', 'desktop-mocked', 'coverage', 'binary', 'docker', 'runner-sea', 'windows-desktop', 'macos-desktop', 'real-merge', 'real-scheduled'];
 
 function eligible(expression, needs, { event = 'pull_request', draft = false, success = true, inputs = {} } = {}) {
   if (!expression) return success;
@@ -297,24 +297,24 @@ test('mixed, non-documentation and unknown diffs preserve all existing profile s
 });
 
 
-test('package policy selects the coupled installers, macOS, or all without test layers', () => {
+test('package policy maps each target to its jobs without test layers', () => {
+  // name -> [jobs, macosSigned]. 'runner-sea' is a job of its own so a
+  // Windows-only target no longer pulls in the Linux binary packages.
   const cases = [
-    [undefined, ['binary', 'windows-desktop']],
-    ['linux-windows', ['binary', 'windows-desktop']],
-    ['macos', ['macos-desktop']],
-    // Same job set as 'macos'; 'macos-signed' and 'all' set the signed flag
-    // that the workflow reads, not the gate (gate semantics are identical —
-    // only the job's mode differs).
-    ['macos-signed', ['macos-desktop']],
-    ['all', ['binary', 'windows-desktop', 'macos-desktop']],
+    [undefined, ['runner-sea', 'windows-desktop'], false],
+    ['Linux', ['binary'], false],
+    ['Windows', ['runner-sea', 'windows-desktop'], false],
+    ['MacUnsigned', ['macos-desktop'], false],
+    ['MacSigned', ['macos-desktop'], true],
+    ['All-Unsigned', ['binary', 'runner-sea', 'windows-desktop', 'macos-desktop'], false],
+    ['All-Signed', ['binary', 'runner-sea', 'windows-desktop', 'macos-desktop'], true],
   ];
   for (const event of ['workflow_dispatch', 'push']) {
-    for (const [packagePlatform, platforms] of cases) {
+    for (const [packagePlatform, platforms, expectedSigned] of cases) {
       const selected = ['policy', 'l1', ...platforms, 'merge-gate'];
       const needs = selection(event, ['docs/en/guide.md'], { profile: 'package', packagePlatform });
       assert.equal(needs.policy.outputs.docs_only, 'false');
-      assert.equal(needs.policy.outputs.package_platform, packagePlatform ?? 'linux-windows');
-      const expectedSigned = packagePlatform === 'macos-signed' || packagePlatform === 'all';
+      assert.equal(needs.policy.outputs.package_platform, packagePlatform ?? 'Windows');
       assert.equal(needs.policy.outputs.macos_signed, String(expectedSigned), `${packagePlatform}: macos_signed`);
       assert.equal(gateName(event, { profile: 'package' }), 'package-gate');
       for (const [name, { result }] of Object.entries(needs)) {
@@ -330,23 +330,37 @@ test('package policy selects the coupled installers, macOS, or all without test 
       assert.ok(gate('package', { ...needs, docker: { result: 'success' } }).some(problem => problem.startsWith('docker:')));
     }
   }
-  assert.throws(() => route('workflow_dispatch', 'package', undefined, null, 'windows'), /Unknown package platform/);
+  // Retired names must fail loudly rather than silently select another set.
+  for (const retired of ['linux-windows', 'macos', 'macos-signed', 'all', 'windows']) {
+    assert.throws(() => route('workflow_dispatch', 'package', undefined, null, retired), /Unknown package target/);
+  }
   for (const [event, profile] of [['pull_request', 'pr'], ['merge_group', 'merge']]) {
-    const needs = selection(event, ['src/file.ts'], { profile: 'package', packagePlatform: 'all' });
+    const needs = selection(event, ['src/file.ts'], { profile: 'package', packagePlatform: 'All-Signed' });
     assert.equal(needs.policy.outputs.profile, profile);
     assert.equal(needs['macos-desktop'].result, 'skipped');
     assert.equal(gateName(event, { profile: 'package' }), 'merge-gate');
   }
 });
 
-test('failed Linux binary blocks Windows while macOS can finish in package/all', () => {
+test('failed Runner SEA blocks Windows while macOS can finish in an All target', () => {
   const needs = selection('workflow_dispatch', null, {
-    profile: 'package', packagePlatform: 'all', failures: { binary: 'failure' },
+    profile: 'package', packagePlatform: 'All-Signed', failures: { 'runner-sea': 'failure' },
   });
   assert.equal(needs['windows-desktop'].result, 'skipped');
   assert.equal(needs['macos-desktop'].result, 'success');
   assert.equal(needs['merge-gate'].result, 'success', 'the aggregate still runs');
-  assert.deepEqual(gate('package', needs), ['binary: failure', 'windows-desktop: skipped']);
+  assert.deepEqual(gate('package', needs), ['runner-sea: failure', 'windows-desktop: skipped']);
+});
+
+test('a Windows-only dispatch never runs the Linux binary package', () => {
+  for (const event of ['workflow_dispatch', 'push']) {
+    const needs = selection(event, null, { profile: 'package', packagePlatform: 'Windows' });
+    assert.equal(needs.policy.outputs.binary, 'false', `${event}: binary must not be selected`);
+    assert.equal(needs.binary.result, 'skipped', `${event}: binary job`);
+    assert.equal(needs['runner-sea'].result, 'success');
+    assert.equal(needs['windows-desktop'].result, 'success');
+    assert.deepEqual(gate('package', needs), []);
+  }
 });
 
 test('Desktop browser coverage runs once on the merge candidate and remains required for scheduled gates', () => {

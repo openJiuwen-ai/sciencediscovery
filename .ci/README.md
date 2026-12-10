@@ -254,23 +254,39 @@ retain the profile's existing job and artifact requirements.
 In **Actions → Package → Run workflow**, select the branch and choose
 `package-platform`. The Package workflow calls CI with `profile: package`.
 
-| Platform | Artifacts |
+| Target | Artifacts |
 | --- | --- |
-| `linux-windows` (default) | Native Linux single-file packages for x86_64 and ARM64, then a Windows x64 NSIS installer |
-| `macos` | Apple Silicon DMG with ad-hoc signing |
-| `macos-signed` | Apple Silicon DMG signed with Developer ID and notarized; requires the `SD_MAC_*` repo secrets |
-| `all` | Both sets of packages, with macOS built in the signed and notarized mode; requires the `SD_MAC_*` repo secrets. macOS builds in parallel with Linux. Windows starts after the Linux binaries and Runner SEA artifacts pass their checks. |
+| `Linux` | Native Linux single-file packages for x86_64 and ARM64 |
+| `Windows` (default) | Windows x64 NSIS installer |
+| `MacUnsigned` | Apple Silicon DMG with ad-hoc signing, for build verification |
+| `MacSigned` | Apple Silicon DMG signed with Developer ID and notarized; requires the `SD_MAC_*` repo secrets |
+| `All-Unsigned` | Every platform, macOS built with ad-hoc signing |
+| `All-Signed` | Every platform, macOS built with Developer ID signing and notarization; requires the `SD_MAC_*` repo secrets |
+
+A Windows target does not build the Linux packages: the Runner SEA binaries the
+installer needs are produced by its own `runner-sea` job, not by `binary`. An
+`All-*` target runs both jobs in parallel, each building the SEA pair, because
+`binary` still needs it for the Linux payload. Retired target names
+(`linux-windows`, `macos`, `macos-signed`, `all`) are rejected with
+`Unknown package target` rather than aliased.
+
+An ad-hoc macOS build carries `-unsigned` in its file name
+(`ScienceDiscovery-<version>-mac-arm64-unsigned.dmg`), which the signed build
+does not. Without the marker the two modes emit the same name from the same
+`release/` directory, so a downloaded or leftover ad-hoc DMG cannot be told
+apart from the signed release — and it is the one Gatekeeper rejects.
+`package.yml` refuses to publish an `-unsigned` DMG under a release name.
 
 The profile runs L1 and the selected builds. The **package-gate** check requires
 successful packaging for every selected target. Artifacts carry the revision
-in their names and are retained for seven days. The `macos` files are for build
-verification and use ad-hoc signing without notarization; `macos-signed` and
-`all` use Developer ID signing and notarization. This profile is also
-available to `workflow_call` with `profile: package` and the same platform input.
+in their names and are retained for seven days. The `MacUnsigned` files are for
+build verification and use ad-hoc signing without notarization; `MacSigned` and
+`All-Signed` use Developer ID signing and notarization. This profile is also
+available to `workflow_call` with `profile: package` and the same target input.
 
 ```bash
-gh workflow run package.yml --ref <branch> -f package-platform=all
-gh workflow run package.yml --ref <branch> -f package-platform=macos-signed
+gh workflow run package.yml --ref <branch> -f package-platform=All-Signed
+gh workflow run package.yml --ref <branch> -f package-platform=MacSigned
 ```
 
 ### Merge queue and credentials: repository setup
@@ -286,13 +302,14 @@ Linux binary and Docker distribution jobs run in PR and daily/release profiles.
 The `daily` and `release` gates also build and verify the ad-hoc signed macOS
 ARM64 DMG and updater ZIP. The Actions installer artifact contains only the DMG.
 The Windows desktop installer runs in `daily`, `release`, and the
-`linux-windows` and `all` package selections. It uses
+`Windows` and `All-*` package selections. It uses
 the checked-in `application` NSIS build on `windows-latest`, provisioning the
 shared Python environment, the pinned JiuwenSwarm runtime and the verified
 Windows micromamba before uploading the installer. Its Linux Runner SEA inputs
-come from the two architecture-specific artifacts produced by the `binary`
-jobs; the installer assembly uses `--expect-runner-sea` and fails if either
-remote Runner binary is absent. The Windows job uses uv `0.13.7` and installs
+come from the `runner-sea` job, which builds both architectures on one Linux
+runner and uploads them as a single `windows-runner-sea` artifact; the
+installer assembly uses `--expect-runner-sea` and fails if either remote Runner
+binary is absent. The Windows job uses uv `0.13.7` and installs
 CPython from [`windows-packaging-python.json`](windows-packaging-python.json),
 which pins the Windows x64 distribution and its archive SHA-256. Packaging
 normalizes each shipped venv launcher to the bundled CPython interpreter
