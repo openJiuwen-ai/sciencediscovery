@@ -68,14 +68,14 @@ const fiveShardPlan = () => createPlan([
 });
 
 test('only merge_group with explicit toggle routes UT to self-hosted runners', () => {
-  const enabled = route('merge_group', 'pr', 'jiuwenswarm', null, 'linux-windows', {
+  const enabled = route('merge_group', 'pr', 'jiuwenswarm', null, 'Windows', {
     selfHostedMergeQueue: true,
   });
   assert.equal(enabled.profile, 'merge');
   assert.equal(enabled.self_hosted_merge_queue, true);
   assert.deepEqual(JSON.parse(enabled.ut_runner), [...SELF_HOSTED_RUNNER]);
 
-  const disabled = route('merge_group', 'pr', 'jiuwenswarm', null, 'linux-windows', {
+  const disabled = route('merge_group', 'pr', 'jiuwenswarm', null, 'Windows', {
     selfHostedMergeQueue: false,
   });
   assert.equal(disabled.self_hosted_merge_queue, false);
@@ -87,7 +87,7 @@ test('only merge_group with explicit toggle routes UT to self-hosted runners', (
 
   for (const event of ['pull_request', 'workflow_dispatch', 'workflow_call', 'schedule', 'push']) {
     for (const profile of ['pr', 'merge', 'daily', 'release', 'package']) {
-      const policy = route(event, profile, 'jiuwenswarm', null, 'linux-windows', {
+      const policy = route(event, profile, 'jiuwenswarm', null, 'Windows', {
         selfHostedMergeQueue: true,
       });
       assert.equal(policy.self_hosted_merge_queue, false, `${event}/${profile}`);

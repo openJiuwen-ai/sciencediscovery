@@ -21,7 +21,7 @@ DMG 时，按本文走。两条路径各有其用：**CI 出包**（零本地依
 
 前置（一次性，缺一不可）：
 
-1. PR #1700（`macos-signed` 档位）已合入目标分支；
+1. PR #1700（`MacSigned` 档位）已合入目标分支；
 2. 仓库 admin 在主仓 **Settings → Secrets and variables → Actions**
    配好六个 secret：
 
@@ -37,14 +37,14 @@ DMG 时，按本文走。两条路径各有其用：**CI 出包**（零本地依
 出包（agent 或人，二选一）：
 
 - **网页**：Actions → **Package** → Run workflow → 分支选目标分支 →
-  `package-platform` 选 **`macos-signed`** → Run。
+  `package-platform` 选 **`MacSigned`** → Run。
 - **API**（agent 通道，token 需 workflow 权限）：
 
 ```bash
 curl -X POST -H "Authorization: Bearer $TOKEN" \
   -H "Accept: application/vnd.github+json" \
   https://api.github.com/repos/openJiuwen-ai/sciencediscovery/actions/workflows/package.yml/dispatches \
-  -d '{"ref":"main","inputs":{"package-platform":"macos-signed"}}'
+  -d '{"ref":"main","inputs":{"package-platform":"MacSigned"}}'
 ```
 
 盯到 `conclusion: success`（约 70–80 分钟，macos-15 runner）后，从

@@ -90,7 +90,20 @@ mac:
   hardenedRuntime: true
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
-  artifactName: ScienceDiscovery-${version}-mac-${arch}.${ext}
+  # The name states what the file is. A Developer ID signed + notarized build
+  # keeps the plain name, because that is the one that ships. An ad-hoc build
+  # is a verification artifact, not a distribution one, and carries
+  # `-unsigned`: without the suffix the two modes produce byte-different files
+  # under the SAME name in the SAME release/ dir, so a download (or a leftover
+  # from an earlier run) cannot be told apart from the signed release — and the
+  # ad-hoc one is the one Gatekeeper rejects. build-mac.sh sets
+  # SD_MAC_UNSIGNED_SUFFIX=-unsigned in the ad-hoc branch and exports it as an
+  # empty string when signing, so exactly one of the two carries the marker.
+  # Both branches must define it: this macro is expanded unconditionally, and
+  # app-builder-lib treats an undefined env macro as a fatal configuration
+  # error (ERR_ELECTRON_BUILDER_ENV_NOT_DEFINED) rather than expanding it to
+  # nothing.
+  artifactName: ScienceDiscovery-${version}-mac-${arch}${env.SD_MAC_UNSIGNED_SUFFIX}.${ext}
   # [F1-fix] electron-builder's MacPackager signs AND notarizes+staples
   # inside signApp(), BEFORE the afterSign hook fires — a hook that
   # rewrites the manifest and re-seals the bundle would invalidate the

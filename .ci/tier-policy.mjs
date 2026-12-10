@@ -17,21 +17,32 @@ const desktopSharedTestFiles = new Set([
   'apps/desktop/e2e-real/playwright.config.ts',
 ]);
 const desktopProfiles = ['daily', 'release'];
-const packageJobs = new Map([
-  ['linux-windows', ['binary', 'windows-desktop']],
-  ['macos', ['macos-desktop']],
-  // Same jobs as 'macos' but routes the macos-desktop job into the signed +
-  // notarized mode (SD_MAC_SIGN=1, Developer ID + notary via repo secrets).
-  // Opt-in dispatch profiles: the signed chain adds ~35-45 min of codesign +
-  // notarization on a 10x-rate macOS runner, so it is never the default.
-  ['macos-signed', ['macos-desktop']],
-  // 'all' covers every target and routes macOS through the signed + notarized
-  // mode, so one dispatch produces distributable installers. This requires the
-  // SD_MAC_* repo secrets, otherwise the macOS job fails its preflight.
-  ['all', ['binary', 'windows-desktop', 'macos-desktop']],
+// One entry per dispatch choice. The name states the target and, for macOS,
+// whether the build is Developer ID signed and notarized, so nobody has to
+// infer "signed" from a separate option or from which combination was picked.
+//
+// `runner-sea` exists so Windows no longer rides on `binary`: the Node SEA
+// artifacts are Linux-only (build-binary.mjs resolveSeaRuntimePlan throws off
+// Linux), and the Windows installer refuses to build without both
+// `services/runner/dist/sea/linux-*` files. Before this split the `binary` job
+// produced them as a side effect, which forced every Windows dispatch to also
+// ship two Linux binaries. The job now builds the SEA pair on its own.
+const packageTargets = new Map([
+  ['Linux', { jobs: ['binary'], macosSigned: false }],
+  ['Windows', { jobs: ['runner-sea', 'windows-desktop'], macosSigned: false }],
+  // Ad-hoc signed, not notarized: for build verification, not distribution.
+  ['MacUnsigned', { jobs: ['macos-desktop'], macosSigned: false }],
+  // Developer ID sign + notarize via the SD_MAC_* repo secrets. Adds ~35-45 min
+  // of codesign + notary wait on a macOS runner, so it is never a default.
+  ['MacSigned', { jobs: ['macos-desktop'], macosSigned: true }],
+  ['All-Unsigned', { jobs: ['binary', 'runner-sea', 'windows-desktop', 'macos-desktop'], macosSigned: false }],
+  // A single dispatch that produces distributable installers; needs the
+  // SD_MAC_* secrets or the macOS job fails its preflight.
+  ['All-Signed', { jobs: ['binary', 'runner-sea', 'windows-desktop', 'macos-desktop'], macosSigned: true }],
 ]);
+const defaultPackageTarget = 'Windows';
 const testJobs = ['ut', 'st', 'e2e-plan', 'e2e', 'desktop-mocked', 'real-merge', 'real-scheduled'];
-const distributionJobs = ['binary', 'docker', 'windows-desktop', 'macos-desktop'];
+const distributionJobs = ['binary', 'docker', 'runner-sea', 'windows-desktop', 'macos-desktop'];
 export const SELF_HOSTED_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery']);
 export const SELF_HOSTED_LIGHT_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery-light']);
 // Trusted pull requests use a disjoint pool so PR runs never share
@@ -70,7 +81,7 @@ export function route(
   requested = 'pr',
   backend = 'jiuwenswarm',
   paths = null,
-  packagePlatform = 'linux-windows',
+  packagePlatform = defaultPackageTarget,
   { selfHostedMergeQueue = false, trustedPr = false } = {},
 ) {
   if (!['pr', 'merge', 'daily', 'release', 'package'].includes(requested)) throw new Error(`Unknown CI profile: ${requested}`);
@@ -89,8 +100,11 @@ export function route(
   const ut_runner = pool(SELF_HOSTED_RUNNER);
   const light_runner = pool(SELF_HOSTED_LIGHT_RUNNER);
   const packaging = profile === 'package';
-  const selected = packaging ? packageJobs.get(packagePlatform) : [];
-  if (!selected) throw new Error(`Unknown package platform: ${packagePlatform}`);
+  const target = packaging ? packageTargets.get(packagePlatform) : null;
+  if (packaging && !target) {
+    throw new Error(`Unknown package target: ${packagePlatform} (choose one of ${[...packageTargets.keys()].join(', ')})`);
+  }
+  const selected = target?.jobs ?? [];
   const docs_only = !packaging && ['pull_request', 'push', 'merge_group'].includes(event) && documentationOnly(paths);
   // Shared harness changes require the full mocked suite even in PRs.
   const fullDesktop = profile !== 'pr' || paths?.some(path => desktopSharedTestFiles.has(path));
@@ -106,8 +120,9 @@ export function route(
     desktop_specs, web_ui_st_specs,
     mocked: !packaging && (profile !== 'pr' || web_ui_st_specs !== 'none'), real: !packaging && profile !== 'pr',
     package_platform: packaging ? packagePlatform : '',
-    macos_signed: packaging && (packagePlatform === 'macos-signed' || packagePlatform === 'all'),
+    macos_signed: packaging && target.macosSigned === true,
     binary: distribution || selected.includes('binary'), distribution,
+    runner_sea: desktop || selected.includes('windows-desktop'),
     windows_desktop: desktop || selected.includes('windows-desktop'),
     macos_desktop: desktop || selected.includes('macos-desktop'), docs_only,
     self_hosted_merge_queue, self_hosted_pr, self_hosted, ut_runner, light_runner,
@@ -183,8 +198,9 @@ export function routingOptions(env, payload) {
 export function gate(profile, needs) {
   if (profile === 'package') {
     const platform = needs.policy?.outputs?.package_platform;
-    const selected = packageJobs.get(platform);
-    if (!selected) return [`policy: invalid or missing package platform (${platform ?? 'missing'})`];
+    const target = packageTargets.get(platform);
+    if (!target) return [`policy: invalid or missing package target (${platform ?? 'missing'})`];
+    const selected = target.jobs;
     const required = ['policy', 'l1', ...selected];
     const inactive = [...testJobs, ...distributionJobs.filter(name => !selected.includes(name))];
     return [
@@ -212,7 +228,9 @@ export function gate(profile, needs) {
   // Linux and Docker distributions run on PRs and nightly/release. Both
   // desktop installers are required for nightly and release gates.
   if (distributionProfiles.includes(profile)) required.push('binary', 'docker');
-  if (desktopProfiles.includes(profile)) required.push('windows-desktop', 'macos-desktop');
+  // The SEA pair is only an input to the Windows installer, so it follows that
+  // installer's profile rather than the Linux distribution one.
+  if (desktopProfiles.includes(profile)) required.push('runner-sea', 'windows-desktop', 'macos-desktop');
   const problems = required.filter(name => needs[name]?.result !== 'success').map(name => `${name}: ${needs[name]?.result ?? 'missing'}`);
   // A scheduled job may not quietly run (or fail) outside the selected policy.
   const inactive = ['real-merge', 'real-scheduled'].filter(name => name !== realJob);
@@ -221,7 +239,7 @@ export function gate(profile, needs) {
     if (!expectsDesktop) inactive.push('desktop-mocked');
   }
   if (!distributionProfiles.includes(profile)) inactive.push('binary', 'docker');
-  if (!desktopProfiles.includes(profile)) inactive.push('windows-desktop', 'macos-desktop');
+  if (!desktopProfiles.includes(profile)) inactive.push('runner-sea', 'windows-desktop', 'macos-desktop');
   for (const name of inactive) {
     if (needs[name]?.result !== 'skipped') problems.push(`${name}: expected skipped in ${profile} policy`);
   }

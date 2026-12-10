@@ -448,20 +448,91 @@ test("mocked E2E keeps the complete HTML and results upload", async () => {
   assert.equal(upload.retention, 14);
 });
 
+// The SEA pair is the only cross-platform input the Windows installer needs,
+// and Node SEA can only be produced on Linux. It used to ride on the `binary`
+// job, which tied every Windows package run to two Linux release binaries; the
+// split is what lets the Windows target ship only its installer.
+test("the Runner SEA job feeds the Windows installer without building Linux packages", async () => {
+  const ci = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "ci.yml"), "utf8");
+  const job = workflowJobs(ci)["runner-sea"];
+  assert.ok(job, "runner-sea job was not found");
+  assert.match(job, /needs: \[policy, l1\]/);
+  assert.match(job, /needs\.policy\.outputs\.runner_sea == 'true'/);
+  assert.match(job, /runs-on: ubuntu-latest/, "Node SEA cannot be built off Linux");
+  // Both architectures from one runner: buildRunner() cross-generates them from
+  // the pinned Node manifest, so no second runner is needed.
+  assert.match(job, /run: pnpm runner:binary/);
+  assert.match(job, /for arch in x64 arm64/, "one runner must produce both architectures");
+  assert.match(job, /name: windows-runner-sea\n/);
+  assert.match(job, /overwrite: true/, "a re-run must replace the previous SEA artifact");
+  // It must not build the single-file release binaries: that is `binary`'s job
+  // and would put the Linux packages back on the Windows path.
+  assert.doesNotMatch(job, /package-binary-release\.sh/,
+    "the SEA job must not build the Linux release binaries");
+});
+
+test("every policy output a job reads is declared by the policy job", async () => {
+  // A job output exists only if `jobs.policy.outputs:` lists it. An undeclared
+  // one reads as the empty string, so `needs.policy.outputs.X == 'true'` is
+  // false on every run and the guarded job silently never starts — the mistake
+  // is invisible in the other direction, because the reference itself reads
+  // fine. Checking the declaration is therefore the only static way to catch
+  // it; a test that pins the reference (what the job's `if:` says) proves
+  // nothing about whether that reference can ever be true.
+  const ci = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "ci.yml"), "utf8");
+  const policy = workflowJobs(ci)["policy"];
+  assert.ok(policy, "policy job was not found");
+  const declared = new Set([...policy.matchAll(/^\s{6}([a-z_]+):\s*\$\{\{\s*steps\.policy\.outputs\./gm)].map((m) => m[1]));
+  assert.ok(declared.size > 0, "could not read jobs.policy.outputs");
+  const referenced = new Set([...ci.matchAll(/needs\.policy\.outputs\.([a-z_]+)/g)].map((m) => m[1]));
+  assert.ok(referenced.size > 0, "no needs.policy.outputs reference was found");
+  assert.deepEqual([...referenced].filter((name) => !declared.has(name)).sort(), [],
+    "these outputs are read by a job but not declared under jobs.policy.outputs, so they are always empty");
+});
+
+test("the unsigned macOS marker is defined on both build paths", async () => {
+  // electron-builder interpolates ${env.SD_MAC_UNSIGNED_SUFFIX} unconditionally
+  // in electron-builder.yml's mac.artifactName, and app-builder-lib throws
+  // ERR_ELECTRON_BUILDER_ENV_NOT_DEFINED when the variable is absent — it does
+  // NOT expand to nothing. `unset` therefore kills the signed build outright,
+  // while an exported empty string is defined and expands to nothing, which is
+  // what keeps the release's plain name. Neither half is observable without a
+  // macOS runner, so pin both here.
+  const script = await readFile(join(defaultRepositoryRoot, "application", "scripts", "build-mac.sh"), "utf8");
+  const branch = (marker) => {
+    const at = script.indexOf(marker);
+    assert.ok(at > 0, `${marker} branch was not found`);
+    // The mode split is one if/else: everything up to the ad-hoc marker.
+    return script.slice(at, script.indexOf('    EB_ARGS=(--mac --config.mac.identity=-)', at));
+  };
+  const signed = branch('if [ "${SD_MAC_SIGN:-0}" = "1" ]; then');
+  assert.doesNotMatch(signed, /unset SD_MAC_UNSIGNED_SUFFIX/,
+    "unset makes the variable undefined, which aborts the signed build in electron-builder");
+  assert.match(signed, /export SD_MAC_UNSIGNED_SUFFIX=["']{2}/,
+    "the signed path must export an empty SD_MAC_UNSIGNED_SUFFIX");
+  const adhoc = branch("  else\n    # Ad-hoc smoke:");
+  assert.match(adhoc, /export SD_MAC_UNSIGNED_SUFFIX="-unsigned"/,
+    "the ad-hoc path must export -unsigned");
+  const builder = await readFile(join(defaultRepositoryRoot, "application", "electron-builder.yml"), "utf8");
+  assert.match(builder, /artifactName:.*\$\{env\.SD_MAC_UNSIGNED_SUFFIX\}/,
+    "mac.artifactName must interpolate the marker the script sets");
+});
+
 test("Windows distribution gate builds the native Electron installer", async () => {
   const ci = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "ci.yml"), "utf8");
   const job = workflowJobs(ci)["windows-desktop"];
   assert.ok(job, "windows-desktop job was not found");
   assert.match(job, /runs-on: windows-latest/);
   assert.match(job, /needs\.policy\.outputs\.windows_desktop == 'true'/);
-  assert.match(job, /needs: \[policy, l1, binary\]/);
+  assert.match(job, /needs: \[policy, l1, runner-sea\]/);
   assert.match(job, /PYTHONUTF8:\s*["']1["']/,
     "Windows JiuwenSwarm setup must force Python UTF-8 stdio");
   assert.match(job, /uv sync --locked --extra candidates/);
   assert.match(job, /node scripts\/jiuwenswarm\.mjs setup/);
   assert.match(job, /fetch-managed-micromamba\.mjs[\s\S]*--platform win32/);
-  assert.match(job, /actions\/download-artifact@v4[\s\S]*pattern: windows-runner-sea-\*/);
-  assert.match(job, /merge-multiple: true/);
+  assert.match(job, /actions\/download-artifact@v4[\s\S]*name: windows-runner-sea\n/);
+  assert.doesNotMatch(job, /merge-multiple: true/,
+    "the SEA is one artifact holding both architectures, so there is nothing to merge");
   assert.match(job, /shell: bash\n\s+run: bash scripts\/package-sd-windows\.sh dist --force/,
     "the Windows gate must use the local packaging entry point with prebuilt SEA assets");
   // A single pwsh block reports only the last command's exit code, so the

@@ -50,7 +50,7 @@ reuse it through `workflow_call` with the profiles below.
 | L3 / `merge` | `merge_group: checks_requested`, after maintainer review and enqueue | Rerun L1/UT/ST on the group SHA plus mocked browser E2E and basic real API journeys; distribution jobs are skipped; required before automatic merge |
 | L4 / `daily` | `nightly.yml`, 16:00 UTC daily or manual | L3 + all eligible nightly research journeys and their declared judging, Linux binary smoke, Windows installer, macOS ARM64 DMG/ZIP, and Docker deployment checks |
 | L5 / `release` | Version tag push or manual **Release** dispatch, or manual **CI** dispatch with `profile=release` | L4 gates plus the active public BiomniBench-DA cases. A successful version tag run creates a draft Release for a maintainer to publish |
-| `package` | Actions → Package → Run workflow | L1 and builds for `linux-windows`, `macos`, or `all`; `package-gate` covers the selected builds; Actions retains their artifacts for seven days |
+| `package` | Actions → Package → Run workflow | L1 and builds for `Linux`, `Windows`, `MacUnsigned`, `MacSigned`, `All-Unsigned`, or `All-Signed`; `package-gate` covers the selected builds; Actions retains their artifacts for seven days |
 
 `ci.yml` accepts `pr`, `merge`, `daily`, and `release` for direct dispatch.
 Reusable callers can also select `package`, which selects workflow jobs

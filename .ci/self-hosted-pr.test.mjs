@@ -38,7 +38,7 @@ const prEvent = ({ author = 'alice', association = 'MEMBER', headOwner = author 
 });
 
 const policyFor = (event, { trusted = true, mergeQueue = false } = {}) =>
-  route(event, 'pr', 'jiuwenswarm', null, 'linux-windows', {
+  route(event, 'pr', 'jiuwenswarm', null, 'Windows', {
     selfHostedMergeQueue: mergeQueue, trustedPr: trusted,
   });
 
@@ -115,7 +115,7 @@ test('a trusted pull request uses the self-hosted pool without a repo variable',
 test('trustedPr never routes other events, and the merge queue keeps its own pools', () => {
   for (const event of ['workflow_dispatch', 'workflow_call', 'schedule', 'push']) {
     for (const profile of ['pr', 'merge', 'daily', 'release', 'package']) {
-      const policy = route(event, profile, 'jiuwenswarm', null, 'linux-windows', {
+      const policy = route(event, profile, 'jiuwenswarm', null, 'Windows', {
         selfHostedMergeQueue: true, trustedPr: true,
       });
       assert.equal(policy.self_hosted_pr, false, `${event}/${profile}`);

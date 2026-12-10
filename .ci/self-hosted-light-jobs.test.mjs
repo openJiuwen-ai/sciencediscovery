@@ -64,7 +64,7 @@ const lightJobs = [...expectedLightKeys].map(key => {
 });
 
 function evalExpression(expression, { event = 'pull_request', flag, policyFailed = false } = {}) {
-  const policy = route(event, 'pr', 'jiuwenswarm', null, 'linux-windows', {
+  const policy = route(event, 'pr', 'jiuwenswarm', null, 'Windows', {
     selfHostedMergeQueue: flag === 'true',
   });
   return runInNewContext(expression, {

@@ -316,6 +316,16 @@ else
   trap restore_temp_keychain EXIT
 
   if [ "${SD_MAC_SIGN:-0}" = "1" ]; then
+    # A signed build must never carry the `-unsigned` marker, so overwrite any
+    # value that leaked in from the caller's environment: electron-builder reads
+    # it from the environment, not from a config file, so an exported variable in
+    # the shell would silently rename a notarized release. It has to be an
+    # EMPTY STRING rather than `unset`: electron-builder interpolates
+    # ${env.SD_MAC_UNSIGNED_SUFFIX} unconditionally, and app-builder-lib's
+    # expandMacro() throws ERR_ELECTRON_BUILDER_ENV_NOT_DEFINED when
+    # process.env[name] is null/undefined — an empty string is defined and
+    # expands to nothing, which is why the release keeps its plain name.
+    export SD_MAC_UNSIGNED_SUFFIX=""
     # Full signed release. The .app's sign → manifest re-snapshot → re-seal
     # → notarize → staple chain runs INSIDE the afterSign hook (scripts/
     # after-sign-refreeze.cjs), so electron-builder's DMG/zip carriers embed
@@ -439,7 +449,25 @@ else
     unset CSC_NAME CSC_KEYCHAIN || true
     unset APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID || true
     unset APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER APPLE_KEYCHAIN_PROFILE || true
+    # Mark the artifact as not-for-distribution. Both modes otherwise emit the
+    # same `${version}-mac-${arch}` name, so an ad-hoc build cannot be told
+    # from the signed release once downloaded — and this is the one Gatekeeper
+    # rejects. electron-builder reads it via ${env.SD_MAC_UNSIGNED_SUFFIX} in
+    # electron-builder.yml's mac.artifactName.
+    export SD_MAC_UNSIGNED_SUFFIX="-unsigned"
     EB_ARGS=(--mac --config.mac.identity=-)
+    # The signed branch wipes this version's carriers before notarizing; this
+    # branch must do the same for its own, or the version-pinned discovery
+    # below sees two DMGs and dies. Only the `-unsigned` carriers are ours: a
+    # signed DMG from an earlier run belongs to a release build, not to this
+    # verification one, and deleting it would throw away a notarized artifact.
+    APP_VERSION_ADHOC="$(node -p "require('$SHELL_ROOT/package.json').version")"
+    rm -f "$SHELL_ROOT"/release/*-"${APP_VERSION_ADHOC}"-*-unsigned.dmg \
+          "$SHELL_ROOT"/release/*-"${APP_VERSION_ADHOC}"-*-unsigned.zip \
+          "$SHELL_ROOT"/release/*-"${APP_VERSION_ADHOC}"-*-unsigned.zip.blockmap \
+          "$SHELL_ROOT/release/latest-mac.yml"
+    rm -rf "$SHELL_ROOT/release/mac-arm64"
+    unset APP_VERSION_ADHOC
   fi
 
   ( cd "$SHELL_ROOT" && npx electron-builder "${EB_ARGS[@]}" --publish never ) \
@@ -459,16 +487,41 @@ else
   [ -d "$APP" ] || die "no packed .app at $APP"
   # macOS ships bash 3.2 — no mapfile; find|grep into newline-split strings,
   # count with wc, index with sed (same style as the keychain list above).
-  DMG_LIST="$(find "$SHELL_ROOT/release" -maxdepth 1 -name "*-${APP_VERSION}-*.dmg" 2>/dev/null || true)"
+  #
+  # The version pin is not enough on its own once the two modes emit different
+  # names: a leftover signed DMG from an earlier release build would still
+  # match `*-VERSION-*.dmg` during an ad-hoc run, and this script would then
+  # assert ad-hoc signing on a notarized artifact. Match the suffix this mode
+  # actually produces, so a stale carrier of the OTHER mode can never be
+  # mistaken for this build's output.
+  if [ "${SD_MAC_SIGN:-0}" = "1" ]; then
+    DMG_GLOB="*-${APP_VERSION}-mac-*.dmg"
+    # Exclude the ad-hoc carriers: this mode's name has no suffix, so the glob
+    # above also matches `-unsigned.dmg` and would report two candidates.
+    EXCLUDE_UNSIGNED=1
+  else
+    DMG_GLOB="*-${APP_VERSION}-mac-*-unsigned.dmg"
+    EXCLUDE_UNSIGNED=0
+  fi
+  ZIP_GLOB="${DMG_GLOB%.dmg}.zip"
+  if [ "$EXCLUDE_UNSIGNED" = "1" ]; then
+    DMG_LIST="$(find "$SHELL_ROOT/release" -maxdepth 1 -name "$DMG_GLOB" 2>/dev/null | grep -v -- '-unsigned\.' || true)"
+  else
+    DMG_LIST="$(find "$SHELL_ROOT/release" -maxdepth 1 -name "$DMG_GLOB" 2>/dev/null || true)"
+  fi
   DMG_COUNT="$(printf '%s' "$DMG_LIST" | grep -c . || true)"
   [ "$DMG_COUNT" = "1" ] \
-    || die "expected exactly 1 DMG matching *-${APP_VERSION}-*.dmg, found ${DMG_COUNT}:
+    || die "expected exactly 1 DMG matching ${DMG_GLOB}, found ${DMG_COUNT}:
 $DMG_LIST"
   DMG="$(printf '%s\n' "$DMG_LIST" | sed -n '1p')"
-  ZIP_LIST="$(find "$SHELL_ROOT/release" -maxdepth 1 -name "*-${APP_VERSION}-mac-*.zip" 2>/dev/null | grep -v '\.blockmap$' || true)"
+  if [ "$EXCLUDE_UNSIGNED" = "1" ]; then
+    ZIP_LIST="$(find "$SHELL_ROOT/release" -maxdepth 1 -name "$ZIP_GLOB" 2>/dev/null | grep -v -- '-unsigned\.' | grep -v '\.blockmap$' || true)"
+  else
+    ZIP_LIST="$(find "$SHELL_ROOT/release" -maxdepth 1 -name "$ZIP_GLOB" 2>/dev/null | grep -v '\.blockmap$' || true)"
+  fi
   ZIP_COUNT="$(printf '%s' "$ZIP_LIST" | grep -c . || true)"
   [ "$ZIP_COUNT" = "1" ] \
-    || die "expected exactly 1 zip matching *-${APP_VERSION}-mac-*.zip, found ${ZIP_COUNT}:
+    || die "expected exactly 1 zip matching ${ZIP_GLOB}, found ${ZIP_COUNT}:
 $ZIP_LIST"
   ZIP="$(printf '%s\n' "$ZIP_LIST" | sed -n '1p')"
   [ -s "$DMG" ] && [ -s "$ZIP" ] || die "expected a non-empty DMG and ZIP"
@@ -807,7 +860,11 @@ if [ "${SD_PERF_SMOKE:-0}" = "1" ]; then
   # S1: installer size + payload composition (perf-size-gate.mjs; DMG from
   # step 5, version.json at the .app's Resources root — electron-builder
   # maps build/resources to Contents/Resources root).
-  DMG_PATH="$(find "$SHELL_ROOT/release" -maxdepth 1 -name '*-mac-*.dmg' | head -1 || true)"
+  # Reuse step 5's mode-aware discovery instead of globbing again: a bare
+  # `*-mac-*.dmg | head -1` also matches the `-unsigned` carrier, so on a
+  # release/ dir that holds both modes' artifacts this gate would measure
+  # whichever one `find` happened to list first — possibly the other build's.
+  DMG_PATH="${DMG:-}"
   MANIFEST=""
   if [ -n "$DMG_PATH" ] && [ -d "$APP" ]; then
     MANIFEST="$APP/Contents/Resources/version.json"
