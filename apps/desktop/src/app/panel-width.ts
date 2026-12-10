@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { LIST_DEFAULT_WIDTH } from "./panel-split.js";
+
 /**
  * How wide the workspace panel is allowed to be, and what a drag does to it.
  *
@@ -31,6 +33,18 @@ export const PANEL_DEFAULT_WIDTH = 720;
  */
 export const PANEL_MIN_WIDTH = 480;
 export const PANEL_MAX_WIDTH = 1100;
+
+/**
+ * The panel's width when it holds only the list — no document is open in the
+ * group on screen.
+ *
+ * It is the list's own default width plus the list's 16px horizontal padding
+ * on each side, so the rows keep the width they have beside a document. This is
+ * a rendering width only: `PANEL_WIDTH_STORAGE_KEY` keeps the reading width,
+ * and the panel returns to it with the first document. It is deliberately below
+ * `PANEL_MIN_WIDTH`; the reading floor is about a page, not a list.
+ */
+export const PANEL_COMPACT_WIDTH = LIST_DEFAULT_WIDTH + 32;
 
 /**
  * What the panel costs the window besides its own width.

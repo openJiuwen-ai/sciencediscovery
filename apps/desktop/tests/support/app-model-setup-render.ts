@@ -670,7 +670,11 @@ try {
     // #1634: the panel used to take the sidebar's place. Both columns are up on
     // the first render now, because the stored panel flag no longer suppresses
     // the task column.
-    const panel = () => root().findAllByProps({ className: "workspace-panel" }).length;
+    // The panel carries state classes (compact while no document is open), so
+    // the match is on the token rather than the whole class attribute.
+    const panel = () => root().findAll(
+      node => String(node.props.className).split(" ").includes("workspace-panel"),
+    ).length;
     assert.ok(!shellClasses().includes("sidebar-hidden"), "the sidebar is up with the panel open");
     assert.ok(!shellClasses().includes("workspace-hidden"), "the panel is up");
     assert.equal(root().findAllByProps({ className: "side-new" }).length, 1, "the session column is rendered");
