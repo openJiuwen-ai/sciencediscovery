@@ -187,9 +187,10 @@ export async function packRunnerBundle(from = import.meta.url): Promise<RunnerBu
     }
     const manifest = JSON.parse(manifestSource) as { dependencies?: Record<string, string> };
     for (const dependency of Object.keys(manifest.dependencies ?? {})) {
-      if (dependency.startsWith(WORKSPACE_SCOPE) || PACKAGE_ROOT_FILES.has(dependency)) {
-        pending.push({ name: dependency, resolveFrom: join(root, "package.json") });
+      if (!dependency.startsWith(WORKSPACE_SCOPE) && !PACKAGE_ROOT_FILES.has(dependency)) {
+        throw new Error(`Runner bundle does not package dependency ${dependency} required by ${name}`);
       }
+      pending.push({ name: dependency, resolveFrom: join(root, "package.json") });
     }
   }
   const archive = gzipSync(tarArchive(files), { level: 9 });
