@@ -482,6 +482,19 @@ export function Sidebar({
         <button className="side-new side-import-button" onClick={() => onImportSession?.()} type="button">
           <img alt="" aria-hidden="true" src={migrationIcon} /><span>{TEXT.researchPackage.import}</span>
         </button>
+        {onSearch === undefined ? null : (
+          <button
+            aria-keyshortcuts="Control+K Meta+K"
+            aria-label={TEXT.sidebar.searchLabel}
+            className="side-new side-search-entry"
+            onClick={() => setSearchOpen(true)}
+            title={TEXT.sidebar.searchLabelWithShortcut(searchShortcutLabel())}
+            type="button"
+          >
+            <img alt="" aria-hidden="true" src={searchIcon} />
+            <span>{TEXT.sidebar.searchLabel}</span>
+          </button>
+        )}
 
       </div>
 
@@ -672,19 +685,7 @@ export function Sidebar({
         </button>
       </div>
 
-        {onSearch === undefined ? null : (
-          <button
-            aria-keyshortcuts="Control+K Meta+K"
-            aria-label={TEXT.sidebar.searchLabel}
-            className="side-new side-search-entry"
-            onClick={() => setSearchOpen(true)}
-            title={TEXT.sidebar.searchLabelWithShortcut(searchShortcutLabel())}
-            type="button"
-          >
-            <img alt="" aria-hidden="true" src={searchIcon} />
-            <span>{TEXT.sidebar.searchLabel}</span>
-          </button>
-        )}
+
 
       {creating ? (
         <NewProjectDialog
