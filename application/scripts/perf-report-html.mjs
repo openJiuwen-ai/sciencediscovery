@@ -69,6 +69,11 @@ import {
   METRIC_IDS,
   CHAT_ROWS,
 } from "./lib/perf-metrics-files.mjs";
+// The per-metric prose lives in ONE module so this report and the real-install
+// report cannot describe the same metric differently. ⑤ in particular is a
+// single window row, never a sum of its nested segments — a renderer that
+// restates that in its own words is how the two drift apart.
+import { glossaryHtml, cardDerivationHtml } from "./lib/perf-metric-glossary.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -1132,9 +1137,15 @@ function glossaryHtml() {
 }
 
 function cardSection(c) {
+  // The derivation line is printed in all three shapes, not just the judged
+  // one: a not-run card still has a metric, and "why is this card empty" and
+  // "what would this number have been" are different questions a reader asks
+  // at the same moment.
+  const derive = cardDerivationHtml(esc, c.id);
   if (!c.judged && c.rows.length === 0) {
     return `<section class="card">
   <header><span class="title">${esc(c.title)}</span>${verdictBadge("not-judged")}</header>
+  ${derive}
   <p class="hint">${esc(c.reason || "未运行")}</p>
 </section>`;
   }
@@ -1145,6 +1156,7 @@ function cardSection(c) {
     const rowsHtml = c.rows.map((r) => rowHtml(r, c.unit)).join("");
     return `<section class="card">
   <header><span class="title">${esc(c.title)}</span>${verdictBadge(worstRowVerdict(c.rows))}</header>
+  ${derive}
   <p class="hint">${esc(c.reason || "未运行")}</p>
   <table>
     <thead><tr><th>组件</th><th>测量值</th><th>预算</th><th>判定</th><th>备注</th></tr></thead>
@@ -1155,6 +1167,7 @@ function cardSection(c) {
   const rowsHtml = c.rows.map((r) => rowHtml(r, c.unit)).join("");
   return `<section class="card">
   <header><span class="title">${esc(c.title)}</span>${verdictBadge(c.worst)}</header>
+  ${derive}
   <p class="hint">${esc(c.hint || "")}</p>
   <table>
     <thead><tr><th>组件</th><th>测量值</th><th>预算</th><th>判定</th><th>备注</th></tr></thead>
@@ -1600,6 +1613,26 @@ const html = `<!DOCTYPE html>
   .card header { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
   .card .title { font-weight: 600; font-size: 15px; }
   .card .hint { color: #64748b; font-size: 12px; margin: 4px 0 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  /* One-line derivation under a card's title. Prose, not the mono .hint class:
+     .hint carries file names and paths, and a sentence set in monospace at
+     12px is harder to read than the table it is explaining.
+     (No backticks in this comment: the whole stylesheet is one template
+     literal, so a backtick here would close it.) */
+  .card .derive { color: #0f172a; font-size: 13px; margin: 2px 0 8px; }
+  /* The top-of-report explainer. It sits OUTSIDE the .grid class on purpose: the
+     grid is two columns of equal cards, and a four-column table forced into one
+     of them would be unreadable. (Same backtick rule as above.) */
+  details.card.glossary { padding: 0; overflow: hidden; margin: 0 0 20px; }
+  details.card.glossary > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 10px;
+                                    padding: 14px 18px; user-select: none; }
+  details.card.glossary > summary::-webkit-details-marker { display: none; }
+  details.card.glossary > summary .chev { color: #64748b; font-size: 12px; margin-left: auto; transition: transform .15s ease; }
+  details.card.glossary:not([open]) > summary .chev { transform: rotate(-90deg); }
+  .glossary-lead { margin: 0 18px 10px; font-size: 13px; color: #0f172a; }
+  .glossary-table { margin: 0 18px 16px; width: auto; }
+  .glossary-table th[scope=row] { color: #0f172a; font-weight: 600; font-size: 13px; white-space: nowrap; }
+  .glossary-table td { font-size: 13px; max-width: 320px; }
+  .glossary-table td.trap { color: #64748b; }
   table { border-collapse: collapse; width: 100%; font-size: 13px; }
   th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
   th { color: #64748b; font-weight: 500; font-size: 12px; }
@@ -1740,6 +1773,8 @@ const html = `<!DOCTYPE html>
     <span class="label">${esc(overallLabel)}</span>
     <span class="meta">${esc(overallMeta)}</span>
   </div>
+
+  ${glossaryHtml(esc)}
 
   <div class="section-title">历史趋势曲线</div>
   ${trendSectionHtml()}
