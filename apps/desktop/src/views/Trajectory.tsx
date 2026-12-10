@@ -20,6 +20,7 @@ import {
   fetchTrajectoryIndex,
   fetchTrajectoryInputRows,
   type TrajectoryDetail,
+  type TrajectoryEntry,
   type TrajectoryIndex,
   type TrajectoryInputRows,
 } from "../api/trajectory.js";
@@ -158,12 +159,94 @@ function clock(time: string | null): string {
   return new Date(parsed).toLocaleTimeString(TEXT.languageTag, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
+/** A span in the ledger's own units: tenths of a second from one second up. */
+function formatSpan(milliseconds: number): string {
+  const value = Math.max(0, milliseconds);
+  return value >= 1000 ? `${(value / 1000).toFixed(1)} s` : `${Math.round(value)} ms`;
+}
+
+/** A recorded time in epoch milliseconds, or null when it cannot be read. */
+function at(time: string | null | undefined): number | null {
+  if (typeof time !== "string") return null;
+  const parsed = Date.parse(time);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 function span(row: LedgerRow): string | null {
-  if (row.time === null || row.endTime === undefined) return null;
-  const start = Date.parse(row.time), end = Date.parse(row.endTime);
-  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
-  const milliseconds = Math.max(0, end - start);
-  return milliseconds >= 1000 ? `${(milliseconds / 1000).toFixed(1)} s` : `${Math.round(milliseconds)} ms`;
+  const start = at(row.time), end = at(row.endTime);
+  return start === null || end === null ? null : formatSpan(end - start);
+}
+
+/**
+ * The row a stretch is measured on. A model reply and the request boundary are
+ * both the same model call, and its wall clock is the request's: the input was
+ * captured when it started, the reply completed when it ended. The reply row's
+ * own `time` stays where it is — the timeline and `focusOf` read it.
+ */
+function measuredRow(row: LedgerRow, requests: ReadonlyMap<string, LedgerRow> | undefined): LedgerRow {
+  if (row.kind !== "assistant" && row.kind !== "request") return row;
+  return (row.requestId === undefined ? undefined : requests?.get(row.requestId)) ?? row;
+}
+
+/** The stream delta events that count as output: a reasoning model writes its
+ *  thinking channel before any reply text, so both mark the first output. */
+const OUTPUT_EVENTS = new Set(["assistant.delta", "assistant.thinking.delta"]);
+
+/** The earliest output of every model call in the index, by request id. Built
+ *  once per read: a ledger row asks for it while it scrolls into view. */
+function firstOutputs(index: TrajectoryIndex | undefined): Map<string, number> {
+  const found = new Map<string, number>();
+  for (const entry of [...(index?.entries ?? []), ...(index?.untimedEntries ?? index?.historicalEntries ?? [])]) {
+    if (entry.contextId === undefined || entry.eventType === undefined || !OUTPUT_EVENTS.has(entry.eventType)) continue;
+    const stamp = at(entry.timestamp);
+    if (stamp === null) continue;
+    const seen = found.get(entry.contextId);
+    if (seen === undefined || stamp < seen) found.set(entry.contextId, stamp);
+  }
+  return found;
+}
+
+/** A row's readable stretch, and for a model call the split between waiting for
+ *  the first output and generating the rest. */
+interface Timing {
+  total: number | null;
+  first: number | null;
+  generate: number | null;
+}
+
+function timingOf(row: LedgerRow, requests: ReadonlyMap<string, LedgerRow> | undefined, outputs: ReadonlyMap<string, number>): Timing {
+  const measured = measuredRow(row, requests);
+  const start = at(measured.time), end = at(measured.endTime);
+  const total = start === null || end === null ? null : Math.max(0, end - start);
+  let first: number | null = null, generate: number | null = null;
+  const output = measured.kind === "request" && measured.requestId !== undefined ? outputs.get(measured.requestId) : undefined;
+  if (output !== undefined && start !== null && end !== null) {
+    const clamped = Math.min(Math.max(output, start), end);
+    first = clamped - start;
+    generate = end - clamped;
+  }
+  return { total, first, generate };
+}
+
+/** The duration cell: one stretch for every row, never a clock. */
+function cellSpan(row: LedgerRow, requests: ReadonlyMap<string, LedgerRow> | undefined): string | null {
+  return span(measuredRow(row, requests));
+}
+
+/** The cell's hover text: the localized clock, plus the split the 88 px column
+ *  cannot hold. */
+function timeTitle(row: LedgerRow, requests: ReadonlyMap<string, LedgerRow> | undefined, outputs: ReadonlyMap<string, number>): string | undefined {
+  const measured = measuredRow(row, requests);
+  if (measured.time === null) return undefined;
+  const labels = TEXT.trajectoryView.inspector;
+  const start = clock(measured.time);
+  const end = measured.endTime === undefined ? null : clock(measured.endTime);
+  const parts = [end === null || end === start ? start : `${start} – ${end}`];
+  const timing = timingOf(row, requests, outputs);
+  if (timing.first !== null && timing.generate !== null) {
+    parts.push(`${labels.firstOutput} ${formatSpan(timing.first)} · ${labels.generation} ${formatSpan(timing.generate)}`);
+  }
+  return parts.join(" · ");
 }
 
 function recordOf(value: unknown): Record<string, unknown> {
@@ -303,7 +386,7 @@ function detailTabs(row: LedgerRow | undefined): { id: DetailTab; label: string 
         : [overview, raw];
     case "request": return [overview, { id: "options", label: labels.options }, { id: "usage", label: labels.usage }, { id: "timing", label: labels.timing }, raw];
     case "user": return [overview, { id: "content", label: labels.content }, raw];
-    case "assistant": return [overview, { id: "preview", label: labels.preview }, raw];
+    case "assistant": return [overview, { id: "timing", label: labels.timing }, { id: "preview", label: labels.preview }, raw];
     case "tool":
     case "tool-result": return [overview, { id: "args", label: labels.args }, { id: "result", label: labels.result }, { id: "schema", label: labels.schema }, { id: "timing", label: labels.timing }, raw];
     default: return [overview, raw];
@@ -481,6 +564,9 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
     }
     return map;
   }, [index]);
+  // The first output of a model call is a delta packet, which the ledger never
+  // draws as a row; the read is indexed once so a scrolling cell stays O(1).
+  const outputs = useMemo(() => firstOutputs(index), [index]);
   // A search box hit inside a sub-agent opens it, so the user does not have to
   // expand every delegation to find the record.
   const matchedSubagents = useMemo(() => {
@@ -1018,11 +1104,19 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
       return definition === undefined ? notice(labels.noSchema) : <pre className="trajectory-raw">{pretty(definition)}</pre>;
     }
     if (tab === "timing") {
+      const timing = timingOf(selected, requestRows, outputs);
+      const measured = measuredRow(selected, requestRows);
       return (
         <dl className="trajectory-overview">
-          {selected.time !== null ? <div><dt>{labels.started}</dt><dd>{clock(selected.time)}</dd></div> : null}
-          {selected.endTime !== undefined ? <div><dt>{labels.ended}</dt><dd>{clock(selected.endTime)}</dd></div> : null}
-          <div><dt>{labels.duration}</dt><dd>{span(selected) ?? TEXT.trajectoryView.timeUnknown}</dd></div>
+          {measured.time !== null ? <div><dt>{labels.started}</dt><dd>{clock(measured.time)}</dd></div> : null}
+          {measured.endTime !== undefined ? <div><dt>{labels.ended}</dt><dd>{clock(measured.endTime)}</dd></div> : null}
+          <div><dt>{labels.duration}</dt><dd>{timing.total === null ? TEXT.trajectoryView.timeUnknown : formatSpan(timing.total)}</dd></div>
+          {measured.kind === "request" ? (
+            <>
+              <div><dt>{labels.firstOutput}</dt><dd>{timing.first === null ? TEXT.trajectoryView.timeUnknown : formatSpan(timing.first)}</dd></div>
+              <div><dt>{labels.generation}</dt><dd>{timing.generate === null ? TEXT.trajectoryView.timeUnknown : formatSpan(timing.generate)}</dd></div>
+            </>
+          ) : null}
         </dl>
       );
     }
@@ -1044,6 +1138,7 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
       );
     }
     if (tab === "overview") {
+      const measured = measuredRow(selected, requestRows);
       return (
         <dl className="trajectory-overview">
           <div><dt>{labels.type}</dt><dd>{kindLabel(selected, selected.requestNumber ?? requestNumbers.get(selected.requestId ?? ""))}</dd></div>
@@ -1055,9 +1150,9 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
           {selected.toolCount !== undefined ? <div><dt>{labels.tools}</dt><dd>{selected.toolCount}</dd></div> : null}
           {selected.inputRows !== undefined ? <div><dt>{labels.rows}</dt><dd>{labels.requestRows(selected.inputRows)}</dd></div> : null}
           {selected.status !== undefined ? <div><dt>{labels.status}</dt><dd>{selected.status}</dd></div> : null}
-          {selected.time !== null ? <div><dt>{labels.started}</dt><dd>{clock(selected.time)}</dd></div> : null}
-          {selected.endTime !== undefined ? <div><dt>{labels.ended}</dt><dd>{clock(selected.endTime)}</dd></div> : null}
-          {span(selected) !== null ? <div><dt>{labels.duration}</dt><dd>{span(selected)}</dd></div> : null}
+          {measured.time !== null ? <div><dt>{labels.started}</dt><dd>{clock(measured.time)}</dd></div> : null}
+          {measured.endTime !== undefined ? <div><dt>{labels.ended}</dt><dd>{clock(measured.endTime)}</dd></div> : null}
+          {span(measured) !== null ? <div><dt>{labels.duration}</dt><dd>{span(measured)}</dd></div> : null}
           {selected.subagentId !== undefined ? (
             <>
               <div><dt>{labels.subagent}</dt><dd>{selected.subagentLabel ?? selected.subagentId}</dd></div>
@@ -1205,7 +1300,7 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
             <span>{TEXT.trajectoryView.inspector.input}</span>
             <span>{TEXT.trajectoryView.inspector.output}</span>
             <span>{TEXT.trajectoryView.inspector.thinking}</span>
-            <span>{TEXT.trajectoryView.inspector.time}</span>
+            <span>{TEXT.trajectoryView.inspector.elapsed}</span>
           </div>
         ) : null}
         <div
@@ -1409,7 +1504,9 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
                     ) : (
                       <span className="trajectory-tokens trajectory-tokens-empty" aria-hidden="true" />
                     )}
-                    <span className="trajectory-time" title={row.time ?? undefined}>{span(row) ?? clock(row.time)}</span>
+                    <span className="trajectory-time" title={timeTitle(row, requestMap, outputs)}>
+                      {cellSpan(row, requestMap) ?? TEXT.trajectoryView.timeUnknown}
+                    </span>
                   </div>
                 );
               })}

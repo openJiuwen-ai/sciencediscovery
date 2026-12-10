@@ -545,7 +545,11 @@ export const ZH = {
       noResult: "没有记录结果。",
       noSchema: "没有找到这个工具的定义。",
       noContent: "没有记录内容。",
-      time: "时间",
+      /** 轨迹表格的耗时列。不是 `trajectoryView.duration`：那个是工具栏的「时长」开关（#2376）。 */
+      elapsed: "耗时",
+      /** 一次模型调用的两段耗时，用于「计时」页和单元格的悬停说明。 */
+      firstOutput: "等待首段输出",
+      generation: "生成",
     },
     contextSource: {
       durable: (channel: string) => `持久状态 · ${channel}`,

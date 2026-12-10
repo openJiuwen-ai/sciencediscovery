@@ -397,18 +397,31 @@ export const INBOX_PROJECT: ProjectRecord = {
  * The trajectory board's read side for one Session: one request, its prompt,
  * an assistant reply, a tool call and its result. Deterministic so a spec can
  * name the rows it expects.
+ *
+ * The model call has a wall clock: the input was captured at 08:00:00, the
+ * thinking channel's first packet came at 08:00:01, the reply text at 08:00:02
+ * and the call completed at 08:00:03. The reply entry carries no `endTime` of
+ * its own — the completion timestamp is the request's end, as the service
+ * records it — so the board must read the request's span.
  */
 export function trajectoryFixture(sessionId: string) {
   const agentId = `main:${sessionId}`, childId = "subagent:child";
   const base = { agentId, contextId: "context:one", timestamp: CREATED_AT, turn: 1, runId: "run-1" };
+  const thinkAt = "2026-10-01T08:00:01.000Z";
+  const textAt = "2026-10-01T08:00:02.000Z";
+  const replyAt = "2026-10-01T08:00:03.000Z";
+  const toolDoneAt = "2026-10-01T08:00:05.000Z";
+  const captured = { id: "entry-0", kind: "input", eventType: "context.captured", label: "context.captured", ...base };
+  const thinking = { id: "entry-8", kind: "output", eventType: "assistant.thinking.delta", label: "assistant.thinking.delta", ...base, timestamp: thinkAt, endTime: "2026-10-01T08:00:01.500Z" };
+  const text = { id: "entry-9", kind: "output", eventType: "assistant.delta", label: "assistant.delta", ...base, timestamp: textAt, endTime: "2026-10-01T08:00:02.500Z" };
   const answer = {
-    id: "entry-1", kind: "output", eventType: "model.completed", label: "model.completed", ...base,
+    id: "entry-1", kind: "output", eventType: "model.completed", label: "model.completed", ...base, timestamp: replyAt,
     preview: "结构已读取，晶格为立方。", usage: { input: 104857, output: 1048576, reasoning: 180 },
   };
   const call = { id: "entry-2", kind: "tool", eventType: "tool.started", label: "run_shell", ...base, callId: "call-shell", preview: 'run_shell {"command":"cat a.cif"}' };
-  const result = { id: "entry-3", kind: "tool", eventType: "tool.completed", label: "run_shell", endTime: UPDATED_AT, ...base, callId: "call-shell", resultPreview: "lattice" };
+  const result = { id: "entry-3", kind: "tool", eventType: "tool.completed", label: "run_shell", endTime: toolDoneAt, ...base, callId: "call-shell", resultPreview: "lattice" };
   const taskCall = { id: "entry-4", kind: "tool", eventType: "tool.started", label: "task", ...base, runId: "agent-run-1", requestExecutionId: "run-1", callId: "call-task" };
-  const taskResult = { id: "entry-5", kind: "tool", eventType: "tool.completed", label: "task", endTime: UPDATED_AT, ...base, runId: "agent-run-1", requestExecutionId: "run-1", callId: "call-task", resultPreview: "核对完成" };
+  const taskResult = { id: "entry-5", kind: "tool", eventType: "tool.completed", label: "task", endTime: toolDoneAt, ...base, runId: "agent-run-1", requestExecutionId: "run-1", callId: "call-task", resultPreview: "核对完成" };
   const childBase = { agentId: childId, contextId: "context:sub", timestamp: CREATED_AT, turn: 1, runId: "run-1" };
   const childAnswer = { id: "entry-6", kind: "output", eventType: "model.completed", label: "model.completed", ...childBase };
   const childTool = { id: "entry-7", kind: "tool", eventType: "tool.started", label: "read_file", ...childBase };
@@ -419,7 +432,7 @@ export function trajectoryFixture(sessionId: string) {
         { id: agentId, label: "Main Agent" },
         { id: childId, label: "核查结构", parentId: agentId, parentRunId: "run-1" },
       ],
-      entries: [answer, call, result, taskCall, taskResult, childAnswer, childTool], warnings: [],
+      entries: [captured, thinking, text, answer, call, result, taskCall, taskResult, childAnswer, childTool], warnings: [],
     },
     requests: [{
       id: "context:one", agentId, turn: 1, first: true,
@@ -431,6 +444,20 @@ export function trajectoryFixture(sessionId: string) {
       rows: [{ kind: "user", text: "检查结构", position: 0 }],
     }],
     details: {
+      // The request boundary and the system-prompt row open this snapshot; it is
+      // the first recorded entry of the context, as `context.captured` is.
+      "entry-0": {
+        entry: captured,
+        value: { assistantMessage: { anthropic_content: [{ type: "text", text: "已读取" }] } },
+        context: {
+          input: {
+            systemPrompt: "你是科研助手。",
+            history: [{ role: "user", content: "读取结构文件" }],
+            tools: [{ name: "run_shell", description: "Run a shell command." }],
+          },
+          blocks: [], assembly: {}, state: {},
+        },
+      },
       "entry-1": {
         entry: answer,
         value: { assistantMessage: { anthropic_content: [{ type: "text", text: "已读取" }] } },
