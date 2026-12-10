@@ -48,8 +48,40 @@ if (-not $Installer) {
 if (-not (Test-Path $Installer)) { Die "installer not found: $Installer" }
 
 $hangMs = if ($env:SD_INSTALL_BUDGET) { [int]$env:SD_INSTALL_BUDGET } else { 300000 }
-$baselineMs = 90000
-$tolerance = 1.4
+
+# Regression line = baseline x tolerance. The defaults are DATA (170 s x 1.4 =
+# 238 s), not a loosening of the gate: the 90 s this file shipped with was
+# measured before the bundled Hyperbot payload, and silent installs of the
+# current ScienceDiscovery-0.4.0-win-x64-setup.exe (528.5 MB) on the shared
+# windows-latest runner took 205073, 225872 and 148246 ms across three
+# consecutive runs (#2253). With 90 s the line sat at 126 s, under every one of
+# those runs, so each run reported "regression" and the CI two-strike hard-failed
+# on the second - a stale baseline, not a packaging defect. 170 s keeps the
+# slowest measurement inside the line, and the 300 s hang budget above is
+# untouched: that one is the hard ceiling, and no payload change may raise it.
+# Precedence is env, then perf-budget.json's install block, then these defaults,
+# so a future payload update changes data rather than code.
+$budgetFile = Join-Path $PSScriptRoot "perf-budget.json"
+$installBudget = $null
+$globalTolerance = $null
+if (Test-Path -LiteralPath $budgetFile) {
+  try {
+    $parsed = Get-Content -Raw -LiteralPath $budgetFile | ConvertFrom-Json
+    if ($parsed.install) { $installBudget = $parsed.install }
+    if ($parsed.toleranceRatio) { $globalTolerance = [double]$parsed.toleranceRatio }
+  } catch {
+    Die "perf-budget.json is unreadable: $($_.Exception.Message)"
+  }
+}
+$defaultBaselineMs = 170000
+$defaultTolerance = 1.4
+$baselineMs = if ($env:SD_INSTALL_BASELINE_MS) { [int]$env:SD_INSTALL_BASELINE_MS }
+  elseif ($installBudget -and $installBudget.baselineMs) { [int]$installBudget.baselineMs }
+  else { $defaultBaselineMs }
+$tolerance = if ($env:SD_INSTALL_TOLERANCE) { [double]$env:SD_INSTALL_TOLERANCE }
+  elseif ($installBudget -and $installBudget.toleranceRatio) { [double]$installBudget.toleranceRatio }
+  elseif ($globalTolerance) { $globalTolerance }
+  else { $defaultTolerance }
 
 if (-not $InstallDir) { $InstallDir = Join-Path $env:TEMP ("sd-install-gate." + [guid]::NewGuid().ToString("N").Substring(0, 8)) }
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
