@@ -1030,7 +1030,7 @@ button.tree-filecount:hover { color: var(--primary-strong); }
 .sheet-tab {
   flex: 0 0 auto;
   padding: 3px 10px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-m);
   color: var(--text-secondary);
   font-size: 12px;
   white-space: nowrap;

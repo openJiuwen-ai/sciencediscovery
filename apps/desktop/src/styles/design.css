@@ -3639,7 +3639,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   display: grid;
   place-items: center;
   padding: 0;
-  border-radius: 4px;
+  border-radius: 8px;
   color: #a6a6a6;
 }
 
@@ -3680,7 +3680,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   height: 26px;
   padding: 0 7px 0 9px;
   border: 1px solid #ececec;
-  border-radius: 7px;
+  border-radius: 12px;
   color: #4d4d4d;
   font-size: 12px;
   line-height: 1;
@@ -6473,3 +6473,5 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 .search-hit-icon { flex: none; color: var(--muted); }
 .search-hit-text { min-width: 0; }
 .search-hit-label, .search-hit-detail, .search-hit-snippet, .search-hit-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.panel-icon-button { border-radius: var(--radius-s); }
