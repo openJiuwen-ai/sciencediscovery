@@ -1042,3 +1042,59 @@ test("a dir holding BOTH the new and the legacy name reads the new one once", (t
   assert.ok(!titles.some((x) => x.includes("111.1MB")), "the legacy copy must not also be read");
   assert.equal(titles.filter((x) => x.includes("MB")).length, 1, "exactly one size point, not two");
 });
+
+test("F6: a leftover sessions.json next to a new-name file must not serve the stale run", (t) => {
+  // `sessions.json` is the legacy name of ③④⑤ ALL THREE, so a dir holding it
+  // plus even ONE new per-metric file used to read as "purely pre-rename":
+  // every hit reported `legacy: true`, the whole-document branch fired, and the
+  // newer measurement was thrown away while the stale rows were served as the
+  // current run -- with nothing on the page to say so. The writers are
+  // all-or-nothing per run, so no CI flow produces the mix; a re-run into a
+  // downloaded artifact dir, or an in-place upgrade of an old dir, does.
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+  const autoDir = join(hist, "perf-local", "20261201-110000");
+  mkdirSync(autoDir, { recursive: true });
+  // The leftover pre-rename pack: ③ 1111 ms, ④ 9999 ms.
+  writeFileSync(join(autoDir, "sessions.json"), JSON.stringify({
+    machine: "local-macos-ref", generatedAt: "2026-12-01T03:00:00.000Z", mode: "gate", exitCode: 0,
+    sessions: [
+      { kind: "first", rows: [{ component: "shell-boot", durationMs: 1111, verdict: "ok", budget: 30000, sessionKind: "first" }] },
+      { kind: "warm", rows: [{ component: "shell-boot", durationMs: 9999, verdict: "ok", budget: 30000, sessionKind: "warm" }] },
+    ],
+  }));
+  // The newer run's ③, under the new name.
+  writeFileSync(join(autoDir, "perf-3-cold-start-mac.json"), JSON.stringify({
+    machine: "local-macos-ref", generatedAt: "2026-12-10T03:00:00.000Z", kind: "cold-start", exitCode: 0,
+    rows: [{ component: "shell-boot", durationMs: 6167, verdict: "ok", budget: 30000, sessionKind: "first" }],
+  }));
+
+  const { html } = renderHtmlFor(t, { historyRoot: hist });
+  const titles = html.match(/<title>自动化 · [^<]+<\/title>/g) ?? [];
+  assert.ok(titles.some((x) => x.includes("6.2s")), "the NEW ③ measurement must be on the curve");
+  assert.ok(!titles.some((x) => x.includes("1.1s")), "the stale ③ row must not be served as the current run");
+  assert.ok(!titles.some((x) => x.includes("10.0s")), "the stale ④ row must not be served as the current run");
+  assert.equal(titles.filter((x) => x.includes("6.2s")).length, 1, "one ③ point, not one per legacy hit");
+});
+
+test("F6: a dir holding ONLY the legacy sessions.json still reads it whole", (t) => {
+  // The other half of the same fix: the whole-document branch must SURVIVE for
+  // a genuinely pre-rename dir, or the retention window breaks. Deleting the
+  // branch outright would fix the mixed case and take this out with it.
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+  const autoDir = join(hist, "perf-local", "20261201-110000");
+  mkdirSync(autoDir, { recursive: true });
+  writeFileSync(join(autoDir, "sessions.json"), JSON.stringify({
+    machine: "local-macos-ref", generatedAt: "2026-12-01T03:00:00.000Z", mode: "gate", exitCode: 0,
+    sessions: [
+      { kind: "first", rows: [{ component: "shell-boot", durationMs: 1111, verdict: "ok", budget: 30000, sessionKind: "first" }] },
+      { kind: "warm", rows: [{ component: "shell-boot", durationMs: 9999, verdict: "ok", budget: 30000, sessionKind: "warm" }] },
+    ],
+  }));
+
+  const { html } = renderHtmlFor(t, { historyRoot: hist });
+  const titles = html.match(/<title>自动化 · [^<]+<\/title>/g) ?? [];
+  assert.ok(titles.some((x) => x.includes("1.1s")), "a purely pre-rename dir still contributes its ③");
+  assert.ok(titles.some((x) => x.includes("10.0s")), "and its ④, read from the one legacy document");
+});
