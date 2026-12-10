@@ -74,6 +74,28 @@ test('test backend honors the repository override without selecting the package 
   assert.equal(runnable('docker', results('merge')), false);
 });
 
+test('macOS installer artifact matches the Nightly summary and identifies explicit Package builds', () => {
+  const uploadStep = jobs['macos-desktop'].split('- name: Upload the macOS installer')[1]?.split('\n      - ')[0];
+  const artifact = uploadStep?.match(/name: \$\{\{ (.*?) \}\}/)?.[1];
+  assert.ok(artifact, 'the macOS installer upload must name its artifact');
+  const sha = 'abcd1234';
+  const format = (template, ...values) => template.replace(/\{(\d+)\}/g, (_, index) => values[Number(index)]);
+  const nightlyArtifact = readWorkflow('nightly').match(/The macOS DMG is in \\`(.*?)\\`/)?.[1];
+  assert.ok(nightlyArtifact, 'the Nightly summary must identify the installer');
+  for (const [profile, backend, expected] of [
+    ['daily', undefined, nightlyArtifact.replace('${GITHUB_SHA}', sha)],
+    ['release', undefined, `package-macos-arm64-${sha}`],
+    ['package', undefined, `package-macos-hyperbot-arm64-${sha}`],
+    ['package', 'hyperbot', `package-macos-hyperbot-arm64-${sha}`],
+    ['package', 'jiuwenswarm', `package-macos-jiuwenswarm-arm64-${sha}`],
+  ]) {
+    const name = runInNewContext(artifact, {
+      format, github: { sha }, inputs: { 'package-backend': backend }, needs: { policy: { outputs: { profile } } },
+    });
+    assert.equal(name, expected, `${profile}/${backend ?? 'default'}`);
+  }
+});
+
 for (const profile of ['daily', 'release']) {
   test(`${profile}: real suite starts while L1/L2 are still running, even after failures`, () => {
     assert.deepEqual(dependencies('real-scheduled'), ['policy']);

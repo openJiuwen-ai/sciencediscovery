@@ -17,6 +17,17 @@ integrity. The pinned checkout has no root license file or license declaration
 in either package manifest. The SBOM leaves those licenses unspecified.
 Redistribution permission needs to be confirmed with the upstream maintainers.
 
+For installers and Linux binaries, the bundler applies
+[`server-skills.patch`](./server-skills.patch) to the pinned source. The patch
+adds the workspace-local `@hyperbot/skills` dependency to the server
+manifest and the corresponding lockfile entry. The bundler installs with
+`pnpm install --frozen-lockfile` and uses that lockfile for the production deploy.
+Each bundle includes `hyperbot/dependencies.json` beside `hyperbot/revision`.
+It records a digest of the patched workspace lockfile and of the deployment
+lockfile with build paths removed, plus the Python version and the resolved
+Worker package names and versions. Worker transitive versions still resolve
+at build time. The inventory records what shipped for that platform.
+
 To rebuild, check out the pinned Hyperbot commit and use Node 24 and the
 upstream project's pinned pnpm version. In the upstream checkout run:
 
@@ -32,4 +43,9 @@ compatible host execution, attachment and worker protocols. Update
 `HYPERBOT_REVISION` in
 [`bundle-hyperbot.mjs`](../../application/scripts/lib/bundle-hyperbot.mjs),
 rebuild both archives, update the API dependency paths and workspace override,
-refresh the lockfile and SBOM, then run the backend and packaging gates.
+refresh the lockfile and SBOM, then run the backend and packaging gates. If
+the server does not yet include `@hyperbot/skills`, regenerate the patch from
+the new revision by adding `"@hyperbot/skills": "workspace:*"` to the server
+dependencies and running `pnpm install --lockfile-only --ignore-scripts` in
+the source checkout. Confirm the resulting patch and frozen install before
+upgrading the revision.

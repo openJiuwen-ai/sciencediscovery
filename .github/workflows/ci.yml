@@ -1813,7 +1813,7 @@ jobs:
       - name: Upload the macOS installer
         uses: actions/upload-artifact@v4
         with:
-          name: package-macos-${{ inputs['package-backend'] }}-arm64-${{ github.sha }}
+          name: ${{ needs.policy.outputs.profile == 'package' && format('package-macos-{0}-arm64-{1}', inputs['package-backend'] || 'hyperbot', github.sha) || format('package-macos-arm64-{0}', github.sha) }}
           path: |
             application/release/ScienceDiscovery-*-mac-arm64.dmg
             application/release/ScienceDiscovery-*-mac-arm64.zip

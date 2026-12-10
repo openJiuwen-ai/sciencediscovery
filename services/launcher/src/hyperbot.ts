@@ -60,9 +60,12 @@ export async function startBundledHyperbot(options: BundledHyperbotOptions): Pro
   const log = options.log ?? (() => undefined);
 
   const { stdout } = await exec(node, [identity, home, directory], { timeout: 30_000 });
-  const { botId, token, gatewayToken, bindingFile, database } = JSON.parse(stdout) as {
-    botId: string; token: string; gatewayToken: string; bindingFile: string; database: string;
+  const { botId, token, gatewayToken, ownerToken, bindingFile, database } = JSON.parse(stdout) as {
+    botId: string; token: string; gatewayToken: string; ownerToken?: string; bindingFile: string; database: string;
   };
+  if (typeof ownerToken !== "string" || !ownerToken.trim()) {
+    throw new Error("Bundled Hyperbot binding is missing the owner credential");
+  }
 
   const bridge: NodeJS.ProcessEnv = {
     SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN: gatewayToken,
@@ -126,6 +129,7 @@ export async function startBundledHyperbot(options: BundledHyperbotOptions): Pro
       ...bridge,
       SCIENCE_AGENT_HYPERBOT_URL: address,
       SCIENCE_AGENT_HYPERBOT_TOKEN: token,
+      SCIENCE_AGENT_HYPERBOT_OWNER_TOKEN: ownerToken,
       SCIENCE_AGENT_HYPERBOT_BOT_ID: botId,
       HYPERBOT_HOME: home,
       HYPERBOT_PYTHON: options.python,

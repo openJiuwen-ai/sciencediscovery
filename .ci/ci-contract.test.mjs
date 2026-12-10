@@ -635,6 +635,25 @@ test("Hyperbot E2E provision creates the Worker venv without requiring .venv fir
   assert.match(commands, /uv pip install --python /);
 });
 
+test("GitCode stages a verifiable checksum beside each renamed package", async t => {
+  const workflow = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "package.yml"), "utf8");
+  const job = workflowJobs(workflow)["publish-gitcode"];
+  const stage = job.match(/mkdir -p upload\n([\s\S]+?)\n\s*ls -lh upload/)?.[0];
+  assert.ok(stage, "GitCode staging script must be present");
+  await mkdir(testRoot, { recursive: true });
+  const root = await mkdtemp(join(testRoot, "gitcode-checksum-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const artifacts = join(root, "artifacts");
+  await mkdir(artifacts);
+  await writeFile(join(artifacts, "ScienceDiscovery-1.0.0-hyperbot-linux-x86_64"), "linux bytes");
+  await writeFile(join(artifacts, "ScienceDiscovery-1.0.0-mac-arm64.dmg"), "macOS bytes");
+  execFileSync("bash", ["-euc", stage], { cwd: root, env: { ...process.env, BUILD_LABEL: "20261210" } });
+  const upload = join(root, "upload");
+  const names = ["ScienceDiscovery-20261210-linux-x86_64", "ScienceDiscovery-20261210-mac-arm64.dmg"];
+  assert.deepEqual((await readdir(upload)).sort(), names.flatMap(name => [name, `${name}.sha256`]));
+  execFileSync("sha256sum", ["--check", ...names.map(name => `${name}.sha256`)], { cwd: upload });
+});
+
 test("the GitCode upload keeps the storage response body out of its status file", async () => {
   // curl writes the response body to stdout next to the -w fields unless -o
   // names a file. The PUT in `start_upload` left the object storage's

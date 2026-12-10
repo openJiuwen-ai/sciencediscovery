@@ -7,9 +7,11 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnService } from "../../../scripts/lib/stack-platform.mjs";
 
 const HYPERBOT_REVISION = "cbc34a399153c77af62cd8e6539434f5097228eb";
+const SERVER_SKILLS_PATCH = fileURLToPath(new URL("../../../vendor/hyperbot/server-skills.patch", import.meta.url));
 const NODE_VERSION = "24.22.0";
 const NODE_DISTRIBUTIONS = new Map([
   ["darwin-arm64", {
@@ -182,24 +184,31 @@ async function prepareRuntime(stage, python, distribution) {
   run("git", ["init", "--quiet", source]);
   run("git", ["-C", source, "fetch", "--quiet", "--depth", "1",
     "https://github.com/ThinkFlowLab/hyperbot.git", HYPERBOT_REVISION]);
-  run("git", ["-C", source, "checkout", "--quiet", "--detach", HYPERBOT_REVISION]);
+  run("git", ["-C", source, "-c", "core.autocrlf=false", "checkout", "--quiet", "--detach", HYPERBOT_REVISION]);
   const env = { CI: "true", PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` };
   // SD's Hyperbot profile loads nativeSkillsPlugin; ship @hyperbot/skills with the server deploy.
-  const serverPackage = join(source, "apps", "server", "package.json");
-  const serverManifest = JSON.parse(await readFile(serverPackage, "utf8"));
-  serverManifest.dependencies = { ...serverManifest.dependencies, "@hyperbot/skills": "workspace:*" };
-  await writeFile(serverPackage, `${JSON.stringify(serverManifest, null, 2)}\n`);
-  await runPnpm(["install", "--no-frozen-lockfile", "--ignore-scripts"], source, env);
+  // Apply the manifest and lockfile delta together so installation cannot re-resolve it.
+  run("git", ["-C", source, "apply", "--whitespace=error", SERVER_SKILLS_PATCH]);
+  const workspaceLockSha256 = createHash("sha256").update(await readFile(join(source, "pnpm-lock.yaml"))).digest("hex");
+  await runPnpm(["install", "--frozen-lockfile", "--ignore-scripts"], source, env);
   await runPnpm(["build"], source, env);
   const server = join(bundle, "server");
   // A locked, hoisted deploy uses physical package directories. Windows
   // junctions with build-machine targets cannot survive installer relocation.
   await runPnpm(["--config.inject-workspace-packages=true", "--config.node-linker=hoisted",
     "--filter", "@hyperbot/server", "deploy", "--prod", "--no-optional", "--ignore-scripts", server], source, env);
+  const deployedLock = join(server, "pnpm-lock.yaml");
+  // pnpm deploy injects file URLs and paths pointing to the temporary checkout.
+  const deployLockForDigest = (await readFile(deployedLock, "utf8"))
+    .replaceAll(pathToFileURL(source).href, "file:hyperbot-source")
+    .replaceAll(source.replaceAll("\\", "/"), "hyperbot-source")
+    .replaceAll(source, "hyperbot-source")
+    .replaceAll("\r\n", "\n");
+  const deployLockSha256 = createHash("sha256").update(deployLockForDigest).digest("hex");
   for (const name of [".bin", ".pnpm", ".modules.yaml", ".package-map.json", ".pnpm-workspace-state-v1.json"]) {
     await rm(join(server, "node_modules", name), { recursive: true, force: true });
   }
-  await rm(join(server, "pnpm-lock.yaml"), { force: true });
+  await rm(deployedLock);
 
   const workerSource = join(source, "packages", "agent-core", "worker");
   for (const name of await readdir(workerSource)) {
@@ -231,6 +240,19 @@ async function prepareRuntime(stage, python, distribution) {
   // wheel direct_url.json can name the same machine. Scrub before the bundle
   // is cached or copied into a payload / installer.
   await scrubHyperbotBuildMetadata(bundle);
+  const pythonInventory = execFileSync(python, ["-c", `
+import json, platform, sys
+from importlib.metadata import distributions
+packages = sorted((d.metadata["Name"], d.version) for d in distributions(path=[sys.argv[1]]))
+print(json.dumps({"version": platform.python_version(), "packages": [
+    {"name": name, "version": version} for name, version in packages
+]}))
+`, packages], { encoding: "utf8" });
+  await writeFile(join(bundle, "dependencies.json"), `${JSON.stringify({
+    revision: HYPERBOT_REVISION,
+    node: { version: NODE_VERSION, workspaceLockSha256, deployLockSha256 },
+    python: JSON.parse(pythonInventory),
+  }, null, 2)}\n`);
   await writeFile(join(bundle, "revision"), `${HYPERBOT_REVISION}\n`);
   return bundle;
 }
@@ -244,7 +266,8 @@ export async function bundleDesktopHyperbot({ platform, destination, cache, pyth
   }
   const pythonVersion = execFileSync(python, ["-c", "import platform; print(platform.python_version())"], { encoding: "utf8" }).trim();
   // The integration can change the deployed dependencies while keeping the same Hyperbot revision.
-  const recipe = createHash("sha256").update(await readFile(new URL(import.meta.url))).digest("hex").slice(0, 12);
+  const recipe = createHash("sha256").update(await readFile(new URL(import.meta.url)))
+    .update(await readFile(SERVER_SKILLS_PATCH)).digest("hex").slice(0, 12);
   const cached = join(cache, `${platform}-node${NODE_VERSION}-py${pythonVersion}-${HYPERBOT_REVISION}-${recipe}`);
   if (!existsSync(join(cached, "revision"))) {
     await mkdir(cache, { recursive: true });

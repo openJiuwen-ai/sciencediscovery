@@ -177,7 +177,11 @@ jobs:
               ScienceDiscovery-*-mac-arm64.dmg)     suffix=mac-arm64.dmg ;;
               *) continue ;;
             esac
-            cp "$f" "upload/ScienceDiscovery-${BUILD_LABEL}-${suffix}"
+            asset="ScienceDiscovery-${BUILD_LABEL}-${suffix}"
+            cp "$f" "upload/$asset"
+            # Hash the published filename. Per-package sidecars survive
+            # incremental uploads that replace only one platform on this tag.
+            ( cd upload && sha256sum -- "$asset" > "$asset.sha256" )
           done < <(find artifacts -type f)
           if [ -z "$(ls -A upload)" ]; then
             echo "::error::no package artefact matched the expected names"
@@ -350,7 +354,12 @@ jobs:
                 while IFS='|' read -r platform os; do
                   name="ScienceDiscovery-${d}-${platform}"
                   if grep -qx "$name" kept_names.txt; then
-                    rows="${rows}| ${dd} | ${os} | ${name} | [下载](https://gitcode.com/${GC_REPO}/releases/download/${GC_TAG}/${name}) |"$'\n'
+                    download="https://gitcode.com/${GC_REPO}/releases/download/${GC_TAG}/${name}"
+                    checksum=""
+                    if grep -qxF "$name.sha256" kept_names.txt; then
+                      checksum="[SHA-256](${download}.sha256)"
+                    fi
+                    rows="${rows}| ${dd} | ${os} | ${name} | [下载](${download}) | ${checksum} |"$'\n'
                   fi
                 done <<'PLATFORMS'
           mac-arm64.dmg|macOS (arm64)
@@ -359,7 +368,7 @@ jobs:
           linux-aarch64|Linux (aarch64)
           PLATFORMS
               done < keep_dates.txt
-              body=$(printf '# Daily Builds\n\n| 日期 | 操作系统 | 包名 | 下载链接 |\n| --- | --- | --- | --- |\n%s' "$rows")
+              body=$(printf '# Daily Builds\n\n| 日期 | 操作系统 | 包名 | 下载链接 | 校验值 |\n| --- | --- | --- | --- | --- |\n%s' "$rows")
               jq -n --arg t "$GC_TAG" --arg n "$release_name" --arg b "$body" '{tag_name:$t,name:$n,body:$b}' > patch.json
               code=$(curl -sS --fail "${auth[@]}" -X PATCH "$api/releases/$GC_TAG" \
                 -H 'Content-Type: application/json' --data-binary @patch.json \
