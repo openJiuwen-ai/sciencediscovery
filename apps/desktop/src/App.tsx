@@ -2116,7 +2116,16 @@ export function App({ initialToken }: Props) {
         ) : null}
 
         <main className="main-area" inert={panelFullscreen}>
-          {showsSessionHeader({ detail: state.detail, landing, sessionId: state.sessionId, view: sessionView }) ? (
+          {showsSessionHeader({
+            detail: state.detail,
+            landing,
+            // An archived Session or an imported evidence snapshot keeps its bar
+            // even with an empty transcript: that bar is where its read-only
+            // state is named (#2217 review).
+            readOnly: sessionReadOnly(state.detail) !== undefined,
+            sessionId: state.sessionId,
+            view: sessionView,
+          }) ? (
             <SessionBar
               actions={actions}
               detail={state.detail}

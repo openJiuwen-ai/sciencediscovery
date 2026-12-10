@@ -107,6 +107,13 @@ export function isLandingPage({ configuration, loadingSession, running, transcri
  *
  *  - The trajectory view is not the welcome page, and the header holds the switch
  *    that leaves it, so hiding the header there would take away the way back.
+ *    That exception is for a Session only: a draft has no board, and the frame
+ *    between 新建会话 and the view reset must not draw the bar over the welcome
+ *    page (the `Trajectory` element is not even mounted without a Session).
+ *  - A read-only Session is not the welcome page's to rewrite. An archived
+ *    Session and an imported evidence snapshot carry the only notice that says
+ *    why they refuse writes, and #2217 leaves them unchanged; with an empty
+ *    transcript they would otherwise lose the bar, the notice and the way back.
  *  - A Session whose own record has not arrived yet is not *known* to be empty.
  *    `landing` is true for that frame too (the transcript it reads is the empty
  *    one it has), and hiding the header for it would make the header blink on
@@ -114,13 +121,15 @@ export function isLandingPage({ configuration, loadingSession, running, transcri
  *    record is still in flight, the header stays; a draft — which has no record
  *    coming — and a Session whose record arrived empty both lose it.
  */
-export function showsSessionHeader({ detail, landing, sessionId, view }: {
+export function showsSessionHeader({ detail, landing, readOnly, sessionId, view }: {
   detail: { messages: readonly unknown[] } | undefined;
   landing: boolean;
+  readOnly: boolean;
   sessionId: string | undefined;
   view: "conversation" | "trajectory";
 }): boolean {
-  if (view === "trajectory" || !landing) return true;
+  if (readOnly || !landing) return true;
+  if (view === "trajectory" && sessionId !== undefined) return true;
   return sessionId !== undefined && detail === undefined;
 }
 

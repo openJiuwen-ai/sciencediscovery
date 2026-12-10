@@ -51,6 +51,21 @@
   pointer-events: none;
 }
 
+/* A folded sidebar's way back on the welcome page (#2217 review F1). The row is
+   out of the flow: the page under it is the welcome page, which starts at the
+   top of the session area, so reserving a header's height would push it down
+   for a control that is not part of it (#2217 review F5). Only the toggle is
+   drawn — no name, timestamp, 对话/轨迹 switch or panel button. */
+.task-head.is-landing {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 2;
+  flex: none;
+  height: auto;
+  padding: 0;
+}
+
 .landing-inner {
   position: relative;
   z-index: 1;

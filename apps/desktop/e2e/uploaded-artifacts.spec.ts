@@ -48,7 +48,7 @@ import {
   TOKEN,
   TOKEN_STORAGE_KEY,
   installMockApi,
-  makeSession,
+  makeSessionWithTranscript,
   type JsonRecord,
 } from "./fixtures.js";
 
@@ -158,7 +158,7 @@ for (const locale of ["zh-CN", "en"]) {
       },
       // The catalog holds both: `/artifacts` is what 产物 now reads.
       sessionArtifacts: { [SESSION]: [UPLOAD_ARTIFACT, REPORT_OUTPUT.artifact] },
-      sessions: [makeSession()],
+      sessions: [makeSessionWithTranscript()],
     });
 
     await page.goto("/");
@@ -226,7 +226,7 @@ for (const locale of ["zh-CN", "en"]) {
       artifactsBySession: { [SESSION]: [REPORT_OUTPUT] },
       artifactVersions: { [`${SESSION}|${REPORT_ID}`]: [REPORT_OUTPUT.version] },
       sessionArtifacts: { [SESSION]: [REPORT_OUTPUT.artifact] },
-      sessions: [makeSession()],
+      sessions: [makeSessionWithTranscript()],
       uploadsRegisterArtifacts: true,
     });
 

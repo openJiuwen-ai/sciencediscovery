@@ -42,6 +42,7 @@ import {
   TOKEN_STORAGE_KEY,
   installMockApi,
   makeSession,
+  makeSessionWithTranscript,
 } from "./fixtures.js";
 
 test.beforeEach(async ({ page }) => {
@@ -88,10 +89,13 @@ test.describe("entering the workspace", () => {
   });
 
   test("with a stored credential resumes the most recent session", async ({ page }) => {
+    // Both Sessions have a transcript: an empty one is the welcome page and draws
+    // no header (#2217), and this case is about which record boot opens, which
+    // it reads from the header's name.
     await installMockApi(page, {
       sessions: [
-        makeSession({ id: "session-old", title: "旧会话", updatedAt: "2026-10-01T09:00:00.000Z" }),
-        makeSession({ id: "session-new", title: "最近的会话", updatedAt: "2026-10-02T09:00:00.000Z" }),
+        makeSessionWithTranscript({ id: "session-old", title: "旧会话", updatedAt: "2026-10-01T09:00:00.000Z" }),
+        makeSessionWithTranscript({ id: "session-new", title: "最近的会话", updatedAt: "2026-10-02T09:00:00.000Z" }),
       ],
     });
 

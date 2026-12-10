@@ -51,6 +51,7 @@ import {
   TOKEN_STORAGE_KEY,
   installMockApi,
   makeSession,
+  makeSessionWithTranscript,
   revealAndClick,
   type FileContent,
   type MockOptions,
@@ -126,7 +127,7 @@ function files(...entries: readonly (readonly [string, FileContent])[]): {
 
 /** Open the workspace panel, switch it to the workspace files and open one of them. */
 async function openFile(page: Page, options: MockOptions, path: string, locale: "en" | "zh" = "zh"): Promise<Locator> {
-  await installMockApi(page, { sessions: [makeSession()], ...options });
+  await installMockApi(page, { sessions: [makeSessionWithTranscript()], ...options });
   await page.goto("/");
   await page.getByRole("button", { name: WORDS[locale].panel }).click();
   const panel = page.locator(".workspace-panel");
@@ -515,7 +516,7 @@ test.describe("全屏阅读", () => {
     await installMockApi(page, {
       artifactContents: { "artifact-1-v3": REPORT },
       artifacts: versions,
-      sessions: [makeSession()],
+      sessions: [makeSessionWithTranscript()],
     });
     await page.goto("/");
     await page.getByRole("button", { name: WORDS.zh.panel }).click();

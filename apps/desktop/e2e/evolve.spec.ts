@@ -46,6 +46,7 @@ import {
   TOKEN_STORAGE_KEY,
   installMockApi,
   makeSession,
+  makeSessionWithTranscript,
   type EvolveFixture,
   type Mock,
   type RecordedCall,
@@ -432,7 +433,7 @@ test("a long goal reads back in full, and full screen leaves it where it was", a
 });
 
 test("a search started in this window opens its task tab by itself", async ({ page }) => {
-  await installMockApi(page, { sessions: [makeSession()] });
+  await installMockApi(page, { sessions: [makeSessionWithTranscript()] });
   // The run appears only once this window has sent the command, which is the
   // case the auto-open is for: a run already on record must not steal the
   // column when its Session is merely opened.
@@ -478,7 +479,7 @@ function finishedRun(): EvolveFixture {
 test("the settings row starts a new design when the session's search has finished", async ({ page }) => {
   await installMockApi(page, {
     evolveRunsBySession: { "session-1": [finishedRun()] },
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
 
@@ -498,7 +499,7 @@ test("the settings row starts a new design when the session's search has finishe
 test("the settings row still opens the create dialog while a search runs, and says why it cannot start", async ({ page }) => {
   await installMockApi(page, {
     evolveRunsBySession: { "session-1": [liveRun()] },
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
 
@@ -527,7 +528,7 @@ test("the settings row still opens the create dialog while a search runs, and sa
 });
 
 test("the create dialog collects the task and hands the whole command to the composer", async ({ page }) => {
-  const mock = await installMockApi(page, { sessions: [makeSession()] });
+  const mock = await installMockApi(page, { sessions: [makeSessionWithTranscript()] });
   await page.goto("/");
 
   await openEvolve(page);
@@ -600,7 +601,7 @@ test("the create dialog collects the task and hands the whole command to the com
 });
 
 test("a short window scrolls the fields and keeps the start reachable", async ({ page }) => {
-  await installMockApi(page, { sessions: [makeSession()] });
+  await installMockApi(page, { sessions: [makeSessionWithTranscript()] });
   await page.setViewportSize({ width: 1280, height: 560 });
   await page.goto("/");
 
@@ -624,7 +625,7 @@ test("a short window scrolls the fields and keeps the start reachable", async ({
 });
 
 test("the create dialog can send a design that does not pause at checkpoints", async ({ page }) => {
-  const mock = await installMockApi(page, { sessions: [makeSession()] });
+  const mock = await installMockApi(page, { sessions: [makeSessionWithTranscript()] });
   await page.goto("/");
 
   await openEvolve(page);
@@ -658,7 +659,7 @@ test("a host with no sandbox asks for the no-isolation confirmation before sendi
   const mock = await installMockApi(page, {
     // What a Windows installation reports: no bubblewrap, no Seatbelt.
     evolveStatus: { canInitialize: true, sandbox: "direct", state: "ready" },
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
 
@@ -706,7 +707,7 @@ test("a host with no sandbox asks for the no-isolation confirmation before sendi
 test("a typed design command on a host with no sandbox detours through the confirmation", async ({ page }) => {
   const mock = await installMockApi(page, {
     evolveStatus: { canInitialize: true, sandbox: "direct", state: "ready" },
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
 
@@ -755,7 +756,7 @@ test("a typed design command on a host with no sandbox detours through the confi
 test("a pasted --allow-direct does not answer the warning in the user's place", async ({ page }) => {
   const mock = await installMockApi(page, {
     evolveStatus: { canInitialize: true, sandbox: "direct", state: "ready" },
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
 
@@ -791,7 +792,7 @@ test("a pasted --allow-direct does not answer the warning in the user's place", 
 
 test("picking the evolve skill from the slash palette opens the setup dialog", async ({ page }) => {
   const mock = await installMockApi(page, {
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
     skills: [
       {
         currentRevision: 1,
@@ -844,7 +845,7 @@ test("a missing runtime greys out the start and is installed from the details", 
 }) => {
   const mock = await installMockApi(page, {
     evolveStatus: { canInitialize: true, state: "not_initialized" },
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
 
@@ -876,7 +877,7 @@ test("a missing runtime greys out the start and is installed from the details", 
 });
 
 test("opening the create dialog re-reads the runtime, so a sidecar that died after the app started blocks the design", async ({ page }) => {
-  const mock = await installMockApi(page, { sessions: [makeSession()] });
+  const mock = await installMockApi(page, { sessions: [makeSessionWithTranscript()] });
   await page.goto("/");
 
   // The app's own read at start has to land before the runtime "dies": this
@@ -940,7 +941,7 @@ function checkpointAnswer(over: Record<string, string | number> = {}): string {
 test("a checkpoint arrives as a card and its confirmation is sent as the reply", async ({ page }) => {
   const mock = await installMockApi(page, {
     assistantAnswer: checkpointAnswer(),
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
 
@@ -979,7 +980,7 @@ test("a checkpoint arrives as a card and its confirmation is sent as the reply",
 test("an automatic checkpoint is shown but asks for nothing, and the flow carries on", async ({ page }) => {
   const mock = await installMockApi(page, {
     assistantAnswer: checkpointAnswer({ pace: "auto", step: 3 }),
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
 
@@ -1103,7 +1104,7 @@ for (const locale of ["zh", "en"] as const) {
     }
     const mock = await installMockApi(page, {
       assistantAnswer: en ? PROSE_CHECKPOINT_EN : PROSE_CHECKPOINT,
-      sessions: [makeSession()],
+      sessions: [makeSessionWithTranscript()],
     });
     await page.goto("/");
     await page.waitForLoadState("networkidle");
@@ -1163,7 +1164,7 @@ for (const locale of ["zh", "en"] as const) {
     }
     const mock = await installMockApi(page, {
       assistantAnswer: en ? GENERIC_CHECKPOINT_EN : GENERIC_CHECKPOINT,
-      sessions: [makeSession()],
+      sessions: [makeSessionWithTranscript()],
     });
     await page.goto("/");
     await page.waitForLoadState("networkidle");
@@ -1199,7 +1200,7 @@ test("an auto-pace prose stall is still pushed once and gets no confirm hint", a
   // and with the sentence that owes a search rather than a confirmation.
   const mock = await installMockApi(page, {
     assistantAnswer: PROSE_CHECKPOINT,
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
   await page.waitForLoadState("networkidle");
@@ -1218,7 +1219,7 @@ test("an auto-pace prose stall is still pushed once and gets no confirm hint", a
 test("a checkpoint's change button writes the note in the card and sends it from there", async ({ page }) => {
   const mock = await installMockApi(page, {
     assistantAnswer: checkpointAnswer({ step: 2 }),
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
 
@@ -1259,7 +1260,7 @@ function posts(mock: Mock): RecordedCall[] {
 }
 
 test("the custom-parameter panel states the run limits and never rewrites a program field", async ({ page }) => {
-  await installMockApi(page, { sessions: [makeSession()] });
+  await installMockApi(page, { sessions: [makeSessionWithTranscript()] });
   // The contract's desktop viewport: the editor, not the reference rules, must
   // be the thing on the first screen.
   await page.setViewportSize({ width: 1500, height: 950 });
@@ -1765,7 +1766,7 @@ test("a pruned candidate source is named as unavailable rather than shown as unc
  * CostSideEffects: none
  */
 test("a JSON starting point survives a reload with its command and selected field", async ({ page }) => {
-  const mock = await installMockApi(page, { sessions: [makeSession()] });
+  const mock = await installMockApi(page, { sessions: [makeSessionWithTranscript()] });
   await page.goto("/");
   await page.waitForLoadState("networkidle");
   await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
