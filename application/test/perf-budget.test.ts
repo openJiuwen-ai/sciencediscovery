@@ -152,8 +152,9 @@ function syntheticWarmSession() {
     "2026-11-24T12:10:36.858Z [perf] loadUi-loadURL elapsed=8607ms ui=http://127.0.0.1:4310",
     "2026-11-24T12:10:37.236Z [warmup] first-chat /api/mcp/sources/reload -> 200",
     // First-chat S5.1-S5.3c (api domain, concatenated from api.log after
-    // the shell.log delta). Warm-table baselines are identical to the
-    // first table for these five components.
+    // the shell.log delta). Warm-table baselines for these five components
+    // are the design values (100/200/1500/500/800); only the first table's
+    // agent-build and skills-import were re-baselined (#1770 F2).
     "2026-11-24T12:10:38.000Z INFO [api] event=sd-perf component=run-enqueue phase=enter elapsed=0ms",
     "2026-11-24T12:10:38.100Z INFO [api] event=sd-perf component=run-enqueue phase=done elapsed=100ms",
     "2026-11-24T12:10:38.200Z INFO [api] event=sd-perf component=run-schedule phase=enter elapsed=0ms",
@@ -162,17 +163,17 @@ function syntheticWarmSession() {
     "2026-11-24T12:10:38.500Z INFO [api] event=sd-perf component=skills-list phase=enter elapsed=0ms",
     "2026-11-24T12:10:39.000Z INFO [api] event=sd-perf component=skills-list phase=done elapsed=500ms",
     "2026-11-24T12:10:39.100Z INFO [api] event=sd-perf component=skills-import phase=enter elapsed=0ms",
-    "2026-11-24T12:10:40.441Z INFO [api] event=sd-perf component=skills-import phase=done elapsed=1341ms",
-    "2026-11-24T12:10:40.500Z INFO [api] event=sd-perf component=agent-build phase=done elapsed=2000ms",
+    "2026-11-24T12:10:39.900Z INFO [api] event=sd-perf component=skills-import phase=done elapsed=800ms",
+    "2026-11-24T12:10:40.000Z INFO [api] event=sd-perf component=agent-build phase=done elapsed=1500ms",
     // First-chat S5.4/5.6/5.7 (D2, model-gateway): request-open enters for
     // model-dispatch/first-byte (gaps 2000/3000ms = warm baselines);
     // recording-done phase-local pair (1000ms).
-    "2026-11-24T12:10:40.600Z INFO [api] event=sd-perf component=model-dispatch phase=enter elapsed=0ms",
-    "2026-11-24T12:10:40.600Z INFO [api] event=sd-perf component=first-byte phase=enter elapsed=0ms",
-    "2026-11-24T12:10:42.600Z INFO [api] event=sd-perf component=model-dispatch phase=done elapsed=2000ms",
-    "2026-11-24T12:10:43.600Z INFO [api] event=sd-perf component=first-byte phase=done elapsed=3000ms",
-    "2026-11-24T12:10:43.700Z INFO [api] event=sd-perf component=recording-done phase=enter elapsed=0ms",
-    "2026-11-24T12:10:44.700Z INFO [api] event=sd-perf component=recording-done phase=done elapsed=1000ms",
+    "2026-11-24T12:10:40.100Z INFO [api] event=sd-perf component=model-dispatch phase=enter elapsed=0ms",
+    "2026-11-24T12:10:40.100Z INFO [api] event=sd-perf component=first-byte phase=enter elapsed=0ms",
+    "2026-11-24T12:10:42.100Z INFO [api] event=sd-perf component=model-dispatch phase=done elapsed=2000ms",
+    "2026-11-24T12:10:43.100Z INFO [api] event=sd-perf component=first-byte phase=done elapsed=3000ms",
+    "2026-11-24T12:10:43.200Z INFO [api] event=sd-perf component=recording-done phase=enter elapsed=0ms",
+    "2026-11-24T12:10:44.200Z INFO [api] event=sd-perf component=recording-done phase=done elapsed=1000ms",
     // First-chat END-TO-END close (see the first-session note): 12000ms after
     // this session's run-enqueue enter, so the disjoint partition reconciles
     // with residual 0 here too.
