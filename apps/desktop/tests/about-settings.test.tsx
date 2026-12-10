@@ -62,7 +62,7 @@ async function flush(): Promise<void> {
   });
 }
 
-test("设置 › 关于 is one click away in the system category", () => {
+test("设置 › 关于 is one click away in its own category at the bottom of the menu", () => {
   const markup = renderToStaticMarkup(
     <SystemSettingsDialog
       actions={{} as unknown as WorkspaceActions}
@@ -78,7 +78,9 @@ test("设置 › 关于 is one click away in the system category", () => {
 
   // The directory entry carries the About description, and the pane is the
   // About page (its hook has not resolved in static markup, so the loading
-  // frame is what proves the switch ran).
+  // frame is what proves the switch ran). 关于 used to sit under 系统; it is
+  // now the last category of the menu, on its own (design D2 place 9), which
+  // is what the case in settings-pages.test.tsx pins.
   assert.ok(markup.includes(`title="${TEXT.settings.system.groups.about.description}"`));
   assert.ok(markup.includes(TEXT.settings.system.groups.about.label));
   assert.ok(markup.includes(t().loading));
