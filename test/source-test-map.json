@@ -1813,6 +1813,18 @@
       ]
     },
     {
+      "source": "services/api/src/auth-renewal.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/auth-renewal.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/http/platform-completion.ts",
       "risk": "P1",
       "owner": "api",

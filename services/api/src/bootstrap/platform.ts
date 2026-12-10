@@ -163,7 +163,7 @@ export function createPlatformServices(
     runnerMaxWorkspaceBytes: config.runnerMaxWorkspaceBytes,
     uploadMaxFileBytes: config.workspaceUpload.maxFileBytes,
     uploadMaxRequestBytes: config.workspaceUpload.maxRequestBytes,
-  }, config.memoryGraph.neo4jPassword, config.memoryGraph.available !== false);
+  }, config.memoryGraph.neo4jPassword, config.memoryGraph.available !== false, config.accountsBaseUrl);
   const skillCatalog = new SkillCatalog(config.dataDir, repositoryRoot);
   const runnerClient = new RunnerClient(config.runnerUrl, config.runnerToken, () => store.resolveProxy());
   // Execution router: registry + capability probing (reuses the runner's

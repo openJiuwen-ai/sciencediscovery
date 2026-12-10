@@ -18,6 +18,7 @@ import type { AddressInfo } from "node:net";
 import { recordingStage, waitForRecording } from "./recording-wait.js";
 import { recordInvalidArguments } from "./model-argument-diagnostics.js";
 import { sdPerfApi } from "./sd-perf.js";
+import { MAX_AUTH_RENEWALS, isInvalidTokenMessage, waitForRenewedToken } from "../auth-renewal.js";
 
 import {
   ModelRequestError,
@@ -203,6 +204,17 @@ const MAX_RECOVERY_ATTEMPTS = 2;
  * been exposed to Swarm, and must never turn a tool round into a duplicate.
  */
 const MAX_STREAM_RETRIES = 4;
+/**
+ * A credits access token can expire while a run is in flight. Only the client
+ * (browser/desktop) can renew it and write it back to the provider, so an
+ * `invalid_token` 401 waits briefly for that write instead of failing the run;
+ * one renewal per request is retried (see `auth-renewal.ts`).
+ */
+const isExpiredCredentialError = (error: unknown, classification: string) =>
+  classification === "provider_http"
+  && error instanceof ModelRequestError
+  && error.statusCode === 401
+  && isInvalidTokenMessage(error.message);
 const finishReason = (turn: ModelTurn) => turn.truncated ? "length" : turn.toolCalls.length ? "tool_calls" : "stop";
 /** Which recovery attempt a request is, from the feedback Swarm's recovery boundary appended last. */
 const recoveryAttemptOf = (body: ChatRequest) => {
@@ -301,6 +313,9 @@ export async function startModelGateway(
   /** The token for the next upstream request. Read per request so a run
    *  follows a credential rotated while it is running. */
   resolveToken?: () => string | undefined,
+  /** How long an expired-credential 401 may wait for the client's write.
+   *  Zero for a custom key, which no client will rotate while the run waits. */
+  renewalWaitMs?: number,
 ): Promise<ModelGateway> {
   const token = randomUUID();
   const produced = new Map<string, Record<string, unknown>>();
@@ -580,6 +595,7 @@ export async function startModelGateway(
           console.warn(`[model-gateway] retrying an empty terminal model turn request=${id} classification=${classification} attempt=${attempt}/${maxRetries} delayMs=${delayMs}`);
         },
       });
+      let authRenewals = 0;
       for (let attempt = 0; ; attempt += 1) {
         try {
           return await streamer(requestEndpoint, systemPrompt, history, tools, requestPolicy, controller.signal, replay.callbacksFor(attempt, callbacks));
@@ -591,6 +607,22 @@ export async function startModelGateway(
           // turn that exposed text, and never retry auxiliary housekeeping.
           if (await replay.replay(error)) continue;
           const classification = classifyModelWireError(error);
+          if (isExpiredCredentialError(error, classification) && !auxiliary && !state.text
+            && authRenewals < MAX_AUTH_RENEWALS) {
+            const renewed = await waitForRenewedToken({
+              rejected: requestEndpoint.apiToken,
+              resolveToken,
+              signal: controller.signal,
+              ...(renewalWaitMs === undefined ? {} : { waitMs: renewalWaitMs }),
+            });
+            if (renewed) {
+              authRenewals += 1;
+              streamRetryErrors.push(classification);
+              requestEndpoint = { ...requestEndpoint, apiToken: renewed };
+              console.warn(`[model-gateway] retrying with a renewed account token request=${id}`);
+              continue;
+            }
+          }
           if (attempt >= MAX_STREAM_RETRIES || auxiliary || !["network", "timeout"].includes(classification) || state.text) throw error;
           streamRetryErrors.push(classification);
           const delayMs = 250 * 2 ** attempt;

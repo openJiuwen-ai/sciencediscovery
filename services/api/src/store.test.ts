@@ -6633,3 +6633,95 @@ test("reorderSessionRunQueue rewrites the queue's order and refuses lists that l
     "queueOrder stayed unique through every rewrite",
   );
 });
+
+test("a managed credits model follows the provider rotation instead of a per-model token", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `managed-credits-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+  installApiTestModelCatalog();
+  const accounts = "https://accounts.example.test";
+
+  // A catalog written before the gateway URL was known: the profile owns a
+  // token that used to shadow the provider and never follow the rotation.
+  const legacy = new SessionStore(tempRoot);
+  await legacy.load();
+  const provider = await legacy.createProvider({
+    apiProtocol: "openai-chat-completions",
+    baseUrl: `${accounts}/v1`,
+    name: "Renamed credits",
+    apiToken: "account-1",
+  });
+  const model = await legacy.materializeProviderModel(provider.id, "deepseek-v4.1-flash-1017");
+  await legacy.updateModel(model.id, {
+    apiProtocol: model.apiProtocol,
+    baseUrl: model.baseUrl,
+    model: model.model,
+    name: model.name,
+    apiToken: "stale-model-key",
+  });
+  assert.equal(legacy.getModelApiToken(model.id), "stale-model-key", "the legacy catalog really held a profile copy");
+  assert.equal(legacy.isManagedCreditsModel(model.id), false, "without the gateway URL the model is not managed");
+  await legacy.whenWritesSettle();
+  legacy.close();
+
+  // The managed store is recognized by its base URL, not its display name:
+  // renaming the provider must not stop the token rotation.
+  const store = new SessionStore(tempRoot, undefined, undefined, undefined, true, accounts);
+  await store.load();
+  await store.ensureSecretKey();
+  assert.equal(store.getModelApiToken(model.id), "account-1",
+    "a legacy profile copy is ignored; the rotating provider token wins");
+  assert.equal(store.isManagedCreditsModel(model.id), true, "the base URL identifies the managed credits model");
+
+  // A managed model's credential edit is written to the provider, because a
+  // profile copy could never follow the rotation.
+  await store.updateModel(model.id, {
+    apiProtocol: model.apiProtocol,
+    baseUrl: model.baseUrl,
+    model: model.model,
+    name: model.name,
+    apiToken: "account-2",
+  });
+  assert.equal(store.getProviderApiToken(provider.id), "account-2");
+  assert.equal(store.getModelApiToken(model.id), "account-2");
+
+  // A later rotation removes the legacy row too: reopening without the managed
+  // URL still reads the provider, so it cannot resurrect the stale value.
+  await store.updateProvider(provider.id, { apiToken: "account-3" });
+  assert.equal(store.getModelApiToken(model.id), "account-3");
+  await store.whenWritesSettle();
+  store.close();
+  const reopened = new SessionStore(tempRoot);
+  await reopened.load();
+  await reopened.ensureSecretKey();
+  assert.equal(reopened.getModelApiToken(model.id), "account-3");
+  assert.equal(reopened.isManagedCreditsModel(model.id), false, "a store without the gateway URL does not manage it");
+  await reopened.whenWritesSettle();
+  reopened.close();
+
+  // A normal provider keeps per-model overrides: nothing about its models is
+  // rewritten by a provider rotation.
+  const custom = new SessionStore(resolve(process.cwd(), ".tmp", `managed-custom-${Date.now()}-${process.pid}`));
+  await custom.load();
+  await custom.ensureSecretKey();
+  context.after(async () => { await custom.whenWritesSettle(); custom.close(); await rm(custom.dataDir, { force: true, recursive: true }); });
+  const customProvider = await custom.createProvider({
+    apiProtocol: "openai-chat-completions",
+    baseUrl: "https://custom.example.test/v1",
+    name: "Custom",
+    apiToken: "provider-key",
+  });
+  const customModel = await custom.materializeProviderModel(customProvider.id, "custom-model");
+  assert.equal(custom.isManagedCreditsModel(customModel.id), false, "a custom provider is not a managed credits model");
+  await custom.updateModel(customModel.id, {
+    apiProtocol: customModel.apiProtocol,
+    baseUrl: customModel.baseUrl,
+    model: customModel.model,
+    name: customModel.name,
+    apiToken: "model-key",
+  });
+  assert.equal(custom.getModelApiToken(customModel.id), "model-key");
+  await custom.updateProvider(customProvider.id, { apiToken: "provider-key-2" });
+  assert.equal(custom.getModelApiToken(customModel.id), "model-key",
+    "a custom provider's explicit model credential is not overwritten");
+});

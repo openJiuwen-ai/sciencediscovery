@@ -92,6 +92,8 @@ export function buildEnv(name: string): string {
 
 /** Refresh a little early so a request never races the expiry. */
 const REFRESH_SKEW_MS = 60_000;
+/** Bound on one account-service round trip; see `AccountClientOptions.timeoutMs`. */
+const ACCOUNT_REQUEST_TIMEOUT_MS = 20_000;
 const REFRESH_LOCK_NAME = "sciencediscovery-account-session-refresh";
 
 export interface ReadableStorage {
@@ -127,6 +129,12 @@ export interface AccountClientOptions {
   /** Base URL of the account service; empty means "same origin". */
   baseUrl?: string;
   fetchImpl?: typeof fetch;
+  /**
+   * Bound on one account-service round trip. A refresh that never settles
+   * holds the cross-window refresh lock, so every other tab waits behind it
+   * while its access token expires. Defaults to 20 seconds.
+   */
+  timeoutMs?: number;
 }
 
 export interface EnsureFreshAccountSessionOptions extends AccountClientOptions {
@@ -261,7 +269,12 @@ async function request<T>(
 ): Promise<T> {
   let response: Response;
   try {
-    response = await clientFetch(options)(`${normalizedBase(options.baseUrl ?? "")}${path}`, init);
+    // One bound for every account call: a refresh that never settles would
+    // hold the cross-window lock and let every tab's token expire behind it.
+    response = await clientFetch(options)(`${normalizedBase(options.baseUrl ?? "")}${path}`, {
+      ...init,
+      signal: init.signal ?? AbortSignal.timeout(options.timeoutMs ?? ACCOUNT_REQUEST_TIMEOUT_MS),
+    });
   } catch {
     throw new AccountApiError(`account service is unreachable: ${path}`, 0, "network_error");
   }
@@ -416,7 +429,19 @@ export async function ensureFreshAccountSession(
     } else if (!sessionNeedsRefresh(latest)) {
       return latest;
     }
-    const account = await refreshAccountSession(latest.refreshToken, options);
+    let account: AccountSession;
+    try {
+      account = await refreshAccountSession(latest.refreshToken, options);
+    } catch (reason) {
+      // Two windows refreshing at once rotate one single-use refresh token;
+      // the loser is told 401 (e.g. `refresh_retried`). If another window has
+      // already stored a rotated session, adopt it instead of signing out.
+      if (reason instanceof AccountApiError && reason.denied) {
+        const adopted = readSession();
+        if (adopted && adopted.refreshToken !== latest.refreshToken) return adopted;
+      }
+      throw reason;
+    }
     const next = accountSessionToUserSession(account, latest);
     saveSession(next);
     return next;
