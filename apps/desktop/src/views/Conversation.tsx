@@ -22,6 +22,7 @@ import { configurationRequestActions, decideLegacyConnectorConfiguration, type D
 import { legacyConfigurationPresentation } from "../app/legacy-configuration.js";
 import {
   MAX_WORKSPACE_IMAGE_BYTES,
+  settleWorkspaceRead,
   workspaceFileFingerprint,
   type WorkspaceMedia,
 } from "../app/workspace-media.js";
@@ -610,8 +611,14 @@ export function Conversation({
   /** Reads already made in this Session, keyed by path and fingerprint, so a
    *  remount or a panel refresh does not fetch the same bytes twice and a
    *  rewritten file does not keep showing its first read. Cleared when the
-   *  Session changes. */
-  const workspaceReads = useRef<{ sessionId?: string; reads: Map<string, Promise<DocumentBytes>> }>({ reads: new Map() });
+   *  Session changes; bounded by total decoded bytes, with the oldest read
+   *  dropped first, so a long transcript of large images does not keep growing. */
+  const workspaceReads = useRef<{
+    bytes: number;
+    reads: Map<string, Promise<DocumentBytes>>;
+    sessionId?: string;
+    sizes: Map<string, number>;
+  }>({ bytes: 0, reads: new Map(), sizes: new Map() });
   /** What an answer's prose can read and open: the Session's workspace files,
    *  read with its authenticated client and opened in the panel. The object
    *  keeps its identity until a path or a file's fingerprint changes, so
@@ -623,6 +630,8 @@ export function Conversation({
     if (cache.sessionId !== sessionId) {
       cache.sessionId = sessionId;
       cache.reads.clear();
+      cache.sizes.clear();
+      cache.bytes = 0;
     }
     return {
       has: (path) => workspaceFingerprints.has(path),
@@ -630,10 +639,18 @@ export function Conversation({
       read: (path) => {
         const key = `${path}\u0000${workspaceFingerprints.get(path) ?? ""}`;
         const hit = cache.reads.get(key);
-        if (hit !== undefined) return hit;
+        if (hit !== undefined) {
+          // Touch: a read still in use is the last to be dropped.
+          cache.reads.delete(key);
+          cache.reads.set(key, hit);
+          return hit;
+        }
         const read = readWorkspaceFile(client, sessionId, path, MAX_WORKSPACE_IMAGE_BYTES);
         cache.reads.set(key, read);
-        void read.catch(() => cache.reads.delete(key));
+        void read.then(
+          (document) => settleWorkspaceRead(cache, key, read, document.bytes.byteLength),
+          () => settleWorkspaceRead(cache, key, read, undefined),
+        );
         return read;
       },
     };

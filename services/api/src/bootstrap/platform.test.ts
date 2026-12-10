@@ -18,14 +18,65 @@ import assert from "node:assert/strict";
 
 
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
+import { CasStore } from "@sciencediscovery/cas";
 import { appendEvolveDirection, type EvolveGoal, type EvolveRunProposal } from "@sciencediscovery/schema";
 import { offlineMcpTransport } from "../mcp/offline-transport.fixture.js";
 import { loadServerConfig, repositoryRoot } from "./config.js";
 
 import { createPlatformServices, evolveArtifactName } from "./platform.js";
+
+/** A sidecar that answers one run, but only after `release()`.
+ *
+ *  The publication test has to write the winning candidate into the sidecar's
+ *  candidate directory, and the run id is only known once the run exists. The
+ *  stream is therefore held open until the test has written the file, so the
+ *  winner is there before the terminal event is folded. */
+async function startHeldSidecar(events: unknown[]): Promise<{
+  close: () => Promise<void>;
+  release: () => void;
+  url: string;
+}> {
+  let release!: () => void;
+  const gate = new Promise<void>((done) => { release = done; });
+  const server: Server = createServer(async (request, response) => {
+    // Drain the run specification: the orchestrator sends it as JSON.
+    for await (const _chunk of request) { /* consumed */ }
+    if (request.url?.endsWith("/stop")) {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ stopped: true }));
+      return;
+    }
+    response.writeHead(200, { "content-type": "application/x-ndjson" });
+    await gate;
+    let sequence = 0;
+    for (const event of events) {
+      sequence += 1;
+      response.write(`${JSON.stringify({ createdAt: new Date().toISOString(), event, sequence })}\n`);
+    }
+    response.end();
+  });
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  return {
+    close: () => new Promise<void>((closed) => { server.closeAllConnections(); server.close(() => closed()); }),
+    release,
+    url: `http://127.0.0.1:${port}`,
+  };
+}
+
+async function until<T>(read: () => Promise<T | undefined> | T | undefined, label: string): Promise<T> {
+  for (let attempt = 0; attempt < 300; attempt += 1) {
+    const value = await read();
+    if (value !== undefined) return value;
+    await new Promise((done) => setTimeout(done, 20));
+  }
+  assert.fail(`timed out waiting for ${label}`);
+}
 
 function goalWith(target: EvolveGoal["target"]): EvolveGoal {
   return { target } as EvolveGoal;
@@ -186,4 +237,133 @@ test("a second create after a succeeded search is refused by name when mode is m
   const started = await runtime.createEvolveRun(proposal);
   assert.equal(started.refusedBecause, undefined);
   assert.equal(started.run?.id, "run-2");
+});
+
+test("a winning search publishes the seed as v1 and the winner as v2, mirrored to the graph", async context => {
+  // The two files the internal design creates are one lineage: the starting
+  // point the search measured against, and the result that beat it. Creating
+  // only the winner left the result unrooted; creating both without the
+  // version link made "what did this improve on" a question nobody could
+  // answer from the artifact. This drives the real composition root, so it
+  // fails if the inline `publishResult` wiring regresses, not just the store.
+  const dataDir = await mkdtemp(resolve(tmpdir(), "evolve-publish-versions-"));
+  const seedSource = "def solve(case):\n    return case\n";
+  const winnerSource = "def solve(case):\n    return case * 2\n";
+  const seedHash = createHash("sha256").update(seedSource, "utf8").digest("hex");
+  const winnerHash = createHash("sha256").update(winnerSource, "utf8").digest("hex");
+  // Real CasStore: the publication reads the baseline exactly as a produced
+  // run would, so this is not a stand-in for the content store.
+  await new CasStore(dataDir).put(seedSource);
+
+  const sidecar = await startHeldSidecar([
+    { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+    { baselineScore: 0.4, codeHash: `sha256:${seedHash}`, nodeIndex: 0, type: "seeded" },
+    { codeHash: `sha256:${winnerHash}`, depth: 1, nodeIndex: 1, parentIndex: 0, score: 0.9, type: "expanded", valid: true },
+    { bestNodeIndex: 1, candidates: 2, status: "succeeded", type: "search_finished" },
+  ]);
+  const config = loadServerConfig({
+    SCIENCE_AGENT_DATA_DIR: dataDir,
+    SCIENCE_AGENT_EVOLVE_INTERNAL_TOKEN: "test-internal",
+    SCIENCE_AGENT_EVOLVE_URL: sidecar.url,
+  });
+  const platform = createPlatformServices(config, repositoryRoot, { mcpTransport: offlineMcpTransport });
+  context.after(async () => {
+    await sidecar.close();
+    platform.store.close();
+    await rm(dataDir, { force: true, recursive: true });
+  });
+  await platform.store.load();
+  await platform.evolutionStore.initialize();
+  const model = await platform.store.createModel({
+    apiToken: "test-token", baseUrl: "http://127.0.0.1:1/v1", model: "fixture", name: "Fixture",
+  });
+  const project = await platform.store.createProject("Evolve publication");
+  const session = await platform.store.createSession(project.id, "Publish a result", { modelId: model.id });
+
+  const mirrored: Array<{ artifacts: Array<Record<string, unknown>>; searchId: string; sessionId: string }> = [];
+  const registered: Array<{ sessionId: string; version: { id: string; version: number } }> = [];
+  context.mock.getter(platform.evolveAvailability, "ready", () => true);
+  context.mock.method(platform.evolveAvailability, "connection", async () => config.evolve);
+  context.mock.method(platform.evolveOrchestrator, "sandboxCapability", async () => ({
+    available: true, backend: "bwrap" as const,
+  }));
+  context.mock.method(platform.memoryGraphSink, "linkSearchArtifacts", async (payload: {
+    artifacts: Array<Record<string, unknown>>; searchId: string; sessionId: string;
+  }) => { mirrored.push(payload); });
+  context.mock.method(platform.provenanceRecorder, "notifyArtifactRegistered", (payload: {
+    sessionId: string; version: { id: string; version: number };
+  }) => { registered.push(payload); });
+
+  const goal = {
+    algorithm: "puct",
+    baselineProgramCas: `sha256:${seedHash}`,
+    budget: {
+      candidateTimeoutSeconds: 60, expansions: 2, maxCostCents: 100,
+      maxSeconds: 600, maxTokens: 10_000, maxTokensPerCall: 1_000, workers: 1,
+    },
+    engine: "stub",
+    frozen: [],
+    modelId: model.id,
+    scorecard: {
+      aggregate: "weighted_sum", confirmedAt: "2026-08-19T00:00:00.000Z", confirmedBy: "tester",
+      constraints: [], criteria: [], hash: "sha256:card", solvedThreshold: 0.9,
+    },
+    statement: "Improve the solver",
+    target: { contentCas: `sha256:${"0".repeat(64)}`, kind: "text", label: "draft" },
+  } as unknown as EvolveGoal;
+
+  const run = await platform.evolveOrchestrator.start({ goal, sessionId: session.id });
+  // The stream is held open, so this lands before it is read as the winner.
+  assert.equal(await platform.evolveCandidates.write(run.id, `sha256:${winnerHash}`, winnerSource), true);
+  sidecar.release();
+
+  const settledRun = await until(async () => {
+    const current = await platform.evolutionStore.readRun(run.id);
+    return current && !["pending", "running"].includes(current.status) ? current : undefined;
+  }, "the search to settle");
+  assert.equal(settledRun.status, "succeeded", JSON.stringify(settledRun.error ?? settledRun));
+  const name = evolveArtifactName({ goal, id: run.id });
+  await until(
+    async () => (await platform.store.listArtifacts(session.id)).find((artifact) => artifact.name === name),
+    "the result artifact",
+  );
+  await until(() => mirrored[0], "the graph mirror");
+
+  const artifact = (await platform.store.listArtifacts(session.id)).find((item) => item.name === name);
+  assert.ok(artifact, `the search's result artifact ${name} exists`);
+  const versions = platform.store.listArtifactVersions(session.id, artifact.id);
+  assert.equal(versions.length, 2, "the starting point and the result are two versions of one artifact");
+  const [seed, winner] = versions;
+  assert.equal(seed!.version, 1, "the seed is v1, so the winner reads as what came after it");
+  assert.equal(winner!.version, 2);
+  assert.deepEqual(winner!.inputArtifactVersionIds, [seed!.id], "the winner names the seed it improved on");
+  assert.equal(seed!.mediaType, "text/plain; charset=utf-8");
+  assert.equal(winner!.mediaType, "text/plain; charset=utf-8");
+  assert.deepEqual(seed!.executionRunIds, [run.id]);
+  assert.deepEqual(winner!.executionRunIds, [run.id]);
+  assert.equal(artifact.kind, "markdown", "an evolved Markdown draft is saved as a Markdown artifact");
+  // The origin metadata is the artifact's, and the first version created it.
+  assert.equal(artifact.originMeta?.role, "seed");
+  assert.equal(artifact.originMeta?.evolveRunId, run.id);
+
+  const cas = new CasStore(dataDir);
+  assert.equal((await cas.read(seed!.content.hash)).toString("utf8"), seedSource);
+  assert.equal((await cas.read(winner!.content.hash)).toString("utf8"), winnerSource);
+
+  assert.equal(registered.length, 2, "both versions are announced to provenance");
+  assert.deepEqual(registered.map((entry) => entry.version.id).sort(), [seed!.id, winner!.id].sort());
+  assert.equal(registered.every((entry) => entry.sessionId === session.id), true);
+
+  assert.equal(mirrored.length, 1, "one mirror call carries both versions");
+  const payload = mirrored[0]!;
+  assert.equal(payload.searchId, run.id);
+  assert.equal(payload.sessionId, session.id);
+  assert.deepEqual(payload.artifacts.map((entry) => entry.role), ["seed", "winner"]);
+  assert.deepEqual(payload.artifacts.map((entry) => entry.version), [1, 2]);
+  assert.deepEqual(
+    payload.artifacts.map((entry) => entry.artifactId),
+    [artifact.id, artifact.id],
+    "both versions hang off the one artifact the user sees",
+  );
+  assert.equal(mirrored[0]!.artifacts[0]!.logicalName, name);
 });

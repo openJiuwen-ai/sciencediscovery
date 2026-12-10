@@ -463,7 +463,10 @@ def _probe_gated(spec: RunSpec) -> Dict[str, Any]:
         raise ProbeError(str(error)) from error
 
     groups = tuple(_gate_groups(spec))
-    baseline, raw, why = _measure(domain.evaluate, original, groups)
+    try:
+        baseline, raw, why = _measure(domain.evaluate, original, groups)
+    except TestGateError as error:
+        raise ProbeError(str(error)) from error
     if baseline is None:
         raise ProbeError(
             "the project's current implementation does not even get the tests to run, "
@@ -471,7 +474,10 @@ def _probe_gated(spec: RunSpec) -> Dict[str, Any]:
             + (f"The suite reported: {why}" if why.strip() else "The suite gave no reason.")
         )
     reference.update(raw)
-    worsened = _score(domain.evaluate, _hollow_out(original), groups)
+    try:
+        worsened = _score(domain.evaluate, _hollow_out(original), groups)
+    except TestGateError as error:
+        raise ProbeError(str(error)) from error
 
     flat = worsened is not None and abs(baseline - worsened) <= TOLERANCE
     _refuse_saturated(spec, baseline, worsened)

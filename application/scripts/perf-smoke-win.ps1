@@ -362,8 +362,8 @@ try {
       Write-Host "[perf-smoke-win] session settings PUT failed: $($_.Exception.Message)"
       return $false
     }
-    # 5. open the SSE run and drain it - bounded by the SUM of the eight
-    #    api hang budgets (F39: one number for the wait and the read).
+    # 5. open the SSE run and drain it - bounded by the first-chat END-TO-END
+    #    window budget (F39: one number for the wait and the read).
     # F55: the budget file path must ride ARGV, not the JS source - in
     #    PowerShell "\\\\" is a TWO-character literal (the .Replace never
     #    matches Join-Path's single backslashes), so an embedded path
@@ -371,8 +371,8 @@ try {
     #    and the require throws into the silent fallback.
     # F54: the one-liner prints MILLISECONDS; divide to seconds once and
     #    use the seconds everywhere (a raw ms value in FromSeconds() bounds
-    #    a stalled stream at ~90 hours, not 325 s). A budget file that
-    #    cannot be read fails LOUDLY - a silent 325 fallback would silently
+    #    a stalled stream at ~50 hours, not 180 s). A budget file that
+    #    cannot be read fails LOUDLY - a silent fallback would silently
     #    shorten the F14-class settle windows (the mac twin derives the
     #    same number from the same file).
     # F71b: the JS moved to a script file. PowerShell 5.1 does NOT preserve an
@@ -382,21 +382,40 @@ try {
     #    Measured on 5.1.26100.9818: the smoke then reported "cannot read the
     #    budget file" and never measured the chat, which reads like a broken
     #    chain. A file takes argument quoting out of the picture entirely.
-    #    The bound is still the sum of the eight api components' hangMs read
-    #    from sessions.first ("run-enqueue","run-schedule","agent-build","skills-list","skills-import","model-dispatch","first-byte","recording-done")
-    #    - see scripts/read-perf-budget.cjs. That file's source is the single
-    #    place the segment list lives; it takes the budget path from argv
-    #    (require(process.argv[1]) semantics), never from the JS source (F55).
+    #    That file takes the budget path from argv (require(process.argv[1])
+    #    semantics), never from the JS source (F55).
     $budgetPath = Join-Path $ScriptDir "perf-budget.json"
+    # (a) WHAT is read. The chat bound is the END-TO-END first-chat window
+    #     budget, not a sum of the eight segment budgets. Summing them was
+    #     wrong on its own terms: the segments are nested (agent-build wraps
+    #     skills-list and skills-import, first-byte contains model-dispatch,
+    #     recording-done sits in the tail), so the total counted the same
+    #     milliseconds several times and bounded nothing real. The window
+    #     budget is the figure the gate actually enforces (see
+    #     scripts/lib/parse-perf-timeline.mjs firstChatAccounting), and the
+    #     mac twin reads the same key.
+    # (b) HOW it is read. F71b moved the read out of an inline `node -e` into
+    #     scripts/read-perf-budget.cjs, because PowerShell 5.1 strips the
+    #     single quotes before the native call and node then dies on the
+    #     mangled source. The reader already carries a "first-chat-bound"
+    #     mode, so both facts hold at once: the reader stays, and it is asked
+    #     the window question.
     $budgetReader = Join-Path $ScriptDir "read-perf-budget.cjs"
-    $budgetMs = & node $budgetReader "chat-bound" $budgetPath
+    $budgetMs = & node $budgetReader "first-chat-bound" $budgetPath
+    if ($LASTEXITCODE -eq 0 -and ([string]$budgetMs -match '^\s*0\s*$')) {
+      # The reader returns 0 when the window key is absent (a budget file that
+      # predates the window marker). 180000 is the window budget the file
+      # carried before it grew the key - NOT a silent guess at a different
+      # number, and not the old eight-segment sum.
+      $budgetMs = 180000
+    }
     if ($LASTEXITCODE -ne 0 -or -not $budgetMs) {
       Write-Host "[perf-smoke-win] FAIL: cannot read the budget file ($budgetPath) - the chat bound MUST come from perf-budget.json, refusing the fallback"
       return $false
     }
     $budgetMsVal = 0
     if (-not ([int]::TryParse([string]$budgetMs, [ref]$budgetMsVal)) -or $budgetMsVal -lt 1) {
-      Write-Host "[perf-smoke-win] FAIL: budget file returned a non-numeric sum ('$budgetMs') - refusing the fallback"
+      Write-Host "[perf-smoke-win] FAIL: budget file returned a non-numeric window bound ('$budgetMs') - refusing the fallback"
       return $false
     }
     $budgetS = [int]($budgetMsVal / 1000)

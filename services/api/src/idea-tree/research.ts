@@ -23,12 +23,16 @@ const COMMAND_TIMEOUT_MS = 15_000;
 const RECOVERY_READ_MS = 5_000;
 
 /** A refusal the engine itself answered: it did not start anything. */
-class CommandRefused extends Error {
+export class CommandRefused extends Error {
   /** The status it answered with. A 404 is how it says it knows no such research. */
   readonly status: number;
-  constructor(message: string, status: number) {
+  /** Numbers the engine spelled out only in prose, so the HTTP layer can answer
+   *  with a machine-readable code instead of flattening the refusal. */
+  readonly details?: Record<string, unknown>;
+  constructor(message: string, status: number, details?: Record<string, unknown>) {
     super(message);
     this.status = status;
+    this.details = details;
   }
 }
 
@@ -162,7 +166,16 @@ export function createIdeaResearchClient(options: {
         // before it builds its answer, so an error while producing that answer
         // arrives with the run already going — the same case as a lost answer, and
         // it takes the read-back below.
-        if (response.status < 500) throw new CommandRefused(message, response.status);
+        if (response.status < 500) {
+          // The spent-round refusal is the one 4xx whose numbers the engine states
+          // only in its message; attach them while the state it was decided from is
+          // still at hand, so the route can return a stable code and details.
+          const spentRoundBudget = response.status === 409 && operation === "continue"
+            && message.includes("spent its round budget") && beforeState
+            && beforeState.batch.length === 0 && beforeState.round >= beforeState.settings.maxRounds
+            ? { maxRounds: beforeState.settings.maxRounds, round: beforeState.round } : undefined;
+          throw new CommandRefused(message, response.status, spentRoundBudget);
+        }
         throw new Error(message);
       }
       if (body === undefined) throw new Error(`The answer to the ${operation} command could not be read.`);

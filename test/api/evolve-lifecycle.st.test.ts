@@ -361,6 +361,17 @@ test("evolve run lifecycle: SSE, stop, resume and retry", { timeout: 300000 }, a
     assert.equal(stopAgain.body.id, running.run.id);
     assert.equal(stopAgain.body.status, "stopped");
 
+    // 3b. Deleting the Session stops the search it still owns. The delete guard
+    // only knows conversation runs, so this is the path that used to leave the
+    // sidecar expanding against a Session nobody could open.
+    const owned = await submit({ algorithm: "puct", calls: 0, kind: "cancel", name: "delete-owned-search" });
+    await until(() => scenario.calls > 0, 60000);
+    const removed = await call(`/api/sessions/${owned.session.id}`, { confirmationId: owned.session.id }, "DELETE");
+    assert.equal(removed.status, 200, removed.text);
+    const removedRecord = await settled(owned.session.id, owned.run.id);
+    assert.equal(removedRecord.status, "stopped", JSON.stringify(removedRecord));
+    await until(() => scenario.closed === true, 15000);
+
     // 4. Resume the stream from a sequence number; malformed cursors are 400.
     const all = await api(`/api/evolve/runs/${success.run.id}/events`) as Array<{ event: { type: string }; sequence: number }>;
     assert.ok(all.length > 1, "a settled run should have more than one event");

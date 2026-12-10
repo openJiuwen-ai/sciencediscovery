@@ -19,7 +19,7 @@ import { resolve, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { schema } from './tags.mjs';
 import { createPlan, validatePlan } from './plan.mjs';
-import { preflight } from './environment.mjs';
+import { preflightPlan } from './probes.mjs';
 import { profiles } from './profiles.mjs';
 import { discoverFiles, collect, execute } from './coordinator.mjs';
 
@@ -74,7 +74,7 @@ export async function main(args = process.argv.slice(2)) {
   writeFileSync(join(outputDir, 'plan.json'), JSON.stringify(plan, null, 2) + '\n');
   if (options.action === 'list') { console.log(JSON.stringify(plan, null, 2)); return 0; }
   if (options.action === 'doctor') {
-    const result = await preflight(plan);
+    const result = await preflightPlan(plan);
     console.log(JSON.stringify(result, null, 2));
     return result.ok ? 0 : 1;
   }

@@ -47,7 +47,7 @@ test.use({ locale: "zh-CN" });
  *   2. Create a Project through the UI, then explicitly select the newly registered model for the task.
  *   3. Verify empty sessions keep a neutral heading and usable composer with no connectors, literature connectors, or PubMed/UniProt.
  *   4. Send a shell-backed request, inspect its marked tool input/output, and observe completion.
- *   5. Send a second request proving Workspace files persist but Shell cwd/export do not, and publish the verified file with provenance.
+ *   5. Send a second request proving Workspace files persist at the path the Shell reports while Shell cwd/export do not, and publish the verified file with provenance.
  *   6. Reload and verify the same Project, Session, messages with their send times, and expandable tool history remain.
  * Environment: Isolated local stack at E2E_BASE_URL with an empty model/project catalog; zh-CN browser locale and persisted UI locale.
  * Type: mocked
@@ -93,7 +93,11 @@ test("J1 首次进入即可完成并恢复两轮分析", { tag: "@mocked" }, asy
     [
       {
         arguments: {
-          command: `test "$(pwd -P)" = /workspace && test -z "\${J1_VAR-}" && printf '${secondMarker}:%s\\n' "$(cat scratch/value.txt)" && echo FRESH-SHELL`,
+          // A new Shell starts at the workspace root and reports the directory
+          // it really runs in: /workspace where the sandbox mounts the workspace
+          // there, the host path under Seatbelt (#2071). The path it reports
+          // has to open a file the earlier call wrote.
+          command: `here="$(pwd -P)" && test -f "$here/scratch/value.txt" && test -z "\${J1_VAR-}" && printf '${secondMarker}:%s\\n' "$(cat "$here/scratch/value.txt")" && echo FRESH-SHELL`,
         },
         delayMs: 700,
         tool: "run_shell",

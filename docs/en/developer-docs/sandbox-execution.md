@@ -60,6 +60,10 @@ bind Agent×Runner Workspace read-write at /workspace
 
 Legacy synchronous requests abort on disconnect. Managed Shell Executions survive a client waiting deadline or disconnect; cancellation is explicit through the Execution management endpoint.
 
+The macOS Seatbelt backend has no mount step at all: it denies by default and grants read/execute on the system trees instead. Its Shell `PATH` ends with `/usr/bin:/bin:/sbin`, assembled by `sandboxPathEntries` (`services/runner/src/executor.ts`); the Command Line Tools directory, or a selected environment's `bin`, comes before those entries when present. `/sbin` is included because macOS keeps `md5` and the other BSD checksum tools there and the profile already allows executing that subtree, so omitting it only turned a working binary into `command not found` (#2072). Only name resolution changes: an `/sbin` tool that needs something the sandbox blocks still fails, as `ping` does with `ping: sendto: Operation not permitted`. `/usr/sbin`, where `sysctl` lives, stays off `PATH`. The Linux sandbox keeps `/usr/bin:/bin`, so a command that depends on an `/sbin` tool is not portable between the two; use `cksum`, `shasum` or `python3 -c 'import hashlib …'` when it must run on both.
+
+The Seatbelt profile also lets a command use its own file descriptors. `/dev/fd/N` is readable and writable, which is where `/dev/stdin`, `/dev/stdout` and `/dev/stderr` resolve, and `/dev/zero` is readable, so process substitution (`cat <(…)`), a redirect to `/dev/stdout` and `dd if=/dev/zero` work inside the sandbox. Nothing else under `/dev` is granted and `/dev/zero` stays read-only (#2280). `node test/api/sandbox-shell-idioms-journey.mjs` runs these idioms against a production Runner on a Mac.
+
 ### 3.1 Sandbox network access
 
 Sandbox network access is a system setting. API snapshots it into every Permission Epoch (`networkPolicy` plus `networkAccess`, including a content-derived `revision`) and Runner shapes the sandbox from that snapshot. It is unrelated to the Network proxies settings, which govern the API/Gateway/MCP's own outbound calls and never affect sandbox code.
@@ -191,6 +195,8 @@ The exception is “allowlisted host model job,” not “host shell for the Age
 
 ## 4. Execution model and quotas
 
+The workspace path contract depends on the target Runner's sandbox. Bubblewrap mounts the workspace read-write at `/workspace`, so `run_shell` rewrites a host workspace path in the command to that mounted spelling. Seatbelt and direct execution (`sandbox: "none"`, including the Windows desktop Runner) mount nothing: `pwd`, `workingDirectory` and the Session env profile carry the workspace's host path, and `run_shell` passes a host path through instead of rewriting it to `/workspace` (#2071, #2283). Use the host path or a path relative to the cwd there; outside bubblewrap `/workspace` neither exists nor is synthesized.
+
 - Writes to the same physical Workspace serialize across processes. Different Workspaces can execute concurrently. The lease remains held until the workload exits and CAS snapshot/ref publication completes; status and logs do not take the write lease.
 - Runner workspace defaults to 10 GiB and is checked before and every 100 ms during execution; `0` is unlimited.
 - Runner has no per-file execution quota (`maxFileBytes=0`).
@@ -236,6 +242,8 @@ HTTP `/execute`, `/execute-shell` and `/shell-executions` reject `kernelMode=per
 A resident interpreter could otherwise leave a thread or subprocess writing after a call returned and the Workspace lease was released. On Linux, ephemeral executions end their Bubblewrap PID namespace before the final snapshot and lease release. A managed background Execution instead retains ownership while its workload runs; it is not a reusable interactive Shell.
 
 Historical Session profiles are not injected. Select cwd and environment on every call; put required exports and commands in the same script. Python/R memory is not retained between calls. Notebook-style shared memory is outside this implementation.
+
+A terminal Execution record carries two verdicts, not one. `state` says whether the execution ended with a published result; `outcome` says what the command's own exit code meant (`succeeded`, `command-failed`, `network-denied`, `infrastructure-failed`, `cancelled`). A non-zero exit is `completed` with `outcome: "command-failed"`, never `state: "failed"`. For a record that carries `outcome`, that state means the execution ended without a published result: nothing ran, such as a rejected submission or a sandbox that never started, or the result could not be committed — and then the record ends `failed` with `outcome: "infrastructure-failed"` and still holds its result. Records written before `outcome` existed stored a command that ran and exited non-zero as `state: "failed"` plus a non-zero exit code, and are read through the same rule. Read `outcome` and the result before concluding that nothing ran. Checkpoint continuation reads `outcome` for the same reason: it resumes only from a command that ran and failed, because a sandbox that never started leaves nothing to resume.
 
 ## 8. Real-model Runner recovery E2E
 
@@ -308,14 +316,24 @@ Bare `python3` only searches the minimal PATH; on macOS it may select the system
 stub or fail instead of using the intended installation. Changing the interpreter
 changes the command and requires matching direct-execution consent.
 
-Sandbox Always Allow and JiuwenSwarm's normal tool authorization cannot grant this
-permission. Allow matching covers only the exact command, target instance,
-account, workspace/cwd, Session, Agent and run. There is no fixed TTL. Grants can
-be revoked through the existing permission controls; they cannot authorize a
-later run or a child Agent. Each returned authorization is consumed before
-submission, including unsuccessful submissions. Run completion/cancellation
-invalidates unused consent. A Runner restart changes its target instance identity
-and requires new consent. Direct execution uses the existing OS account without elevation.
+Always Allow authorizes host execution like any other action, and switching to it
+settles a host request that is already waiting. Allow matching keeps a
+Session-scoped grant on the command's class: the program plus the subcommands
+its CLI declares — `gh issue edit …` shares `gh issue edit`, `kubectl get pods …`
+shares `kubectl get pods`, while `gh issue close …` is its own class. A program
+with no declared subcommand is matched by its exact line, so `rm -rf build` does
+not cover `rm -rf build /etc`, and every `git` line is its own class (git declares
+none, because its destructive power sits in flags and later operands). A flag before the subcommand is complete
+(`gh --repo x issue edit …`), a line that chains commands, redirects,
+substitutes or quotes, or runs under a wrapper (`sudo`, `env`, `sh -c`), is
+matched only as itself. The grant is bound to the Runner, target,
+account, workspace and cwd the command was approved on — the same words on
+another Builder or workspace ask again — and covers later runs and child Agents
+of that Session until it is revoked through the existing permission controls,
+with no fixed TTL. Each returned authorization is consumed before submission,
+including unsuccessful submissions. Run completion/cancellation invalidates
+unused consent. A Runner restart changes its target instance identity and
+requires new consent. Direct execution uses the existing OS account without elevation.
 
 The normal Execution ID, logs, cancellation, timeout, workspace publication and
 artifact provenance remain available. Execution records identify `sandbox: none`,

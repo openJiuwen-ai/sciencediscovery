@@ -656,6 +656,21 @@ if (evolvePython) {
   process.env.SCIENCE_AGENT_EVOLVE_INTERNAL_TOKEN ??= "sciencediscovery-evolve-local";
 }
 
+// [D3 P3-4, W12 fourth strike] The frozen sd-services exe's -m spawn inherits
+// this stack's cwd, not the repository root: the gateway sources it imports
+// (uniprot_mcp et al.) read external URLs at IMPORT time from
+// config/external-urls.json via the parent-walk, which no longer reaches the
+// backend payload (the venv rail's editable link used to provide that hop).
+// The assemble step ships the file at backend/config/external-urls.json and
+// node-client.ts hands the absolute path to bundled MCP servers (W12); the
+// stack-spawned services deserve the same contract. Without this every
+// frozen-rail adapter/evolve/memory-graph boot dies at import with
+// "External URL configuration not found".
+if (!process.env.SCIENCE_AGENT_EXTERNAL_URLS_PATH) {
+  const externalUrls = resolve(repositoryRoot, "config", "external-urls.json");
+  if (existsSync(externalUrls)) process.env.SCIENCE_AGENT_EXTERNAL_URLS_PATH = externalUrls;
+}
+
 // Allow JiuwenSwarm to start in the background so the control API can be
 // ready earlier. The adapter still needs JiuwenSwarm, so it starts
 // after JiuwenSwarm is up.

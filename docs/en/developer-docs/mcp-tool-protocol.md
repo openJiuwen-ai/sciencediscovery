@@ -42,7 +42,7 @@ The interface above is Node's normalized result, not a wire format required from
 
 ### 3.1 Failure contract
 
-A failed call remains `isError: true`; it never enters success normalization or caching. Bundled servers attach `structuredContent` with `ok: false`, `version: 1`, `kind` (`http` or `transport`), `failureKind`, `records: []` and `untrusted: true`. Optional facts include `statusCode`, origin-only `endpoint`, `failureScope`, `retryAfterMs`, `exception`, `phase` and timeout-only `budgetS`. The invocation supplies the authoritative `sourceId` and `toolId`; `attempts[].failure` retains the typed cause and the raw-response CAS blob retains the sanitized content blocks and structured payload.
+A failed call remains `isError: true`; it never enters success normalization or caching. Bundled servers attach `structuredContent` with `ok: false`, `version: 1`, `kind` (`http` or `transport`), `failureKind`, `records: []` and `untrusted: true`. Optional facts include `statusCode`, origin-only `endpoint`, `method`, `failureScope`, `retryAfterMs`, `exception`, `phase` and timeout-only `budgetS`. The invocation supplies the authoritative `sourceId` and `toolId`; `attempts[].failure` retains the typed cause and the raw-response CAS blob retains the sanitized content blocks and structured payload.
 
 Structured facts take priority over legacy markers and prose for classification, retry timing, HTTP attribution and error codes. Legacy markers and then text classification remain fallbacks when no structured envelope is supplied. Transport faults do not acquire an HTTP `upstream` entry. Error text remains available to the Agent.
 

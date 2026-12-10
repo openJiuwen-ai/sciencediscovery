@@ -1,6 +1,8 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // SPDX-License-Identifier: Apache-2.0
 
+import { remainingRequestTimeout } from "./request-budget.ts";
+
 /** Retry an idempotent read only; callers must apply the remaining timeout. */
 export async function retryRead<T>(
   label: string,
@@ -11,7 +13,7 @@ export async function retryRead<T>(
   const deadline = startedAt + timeoutMs;
   for (let attempt = 1; ; attempt++) {
     try {
-      return await read(Math.max(1, deadline - Date.now()));
+      return await read(remainingRequestTimeout(deadline));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const delayMs = attempt * 100;

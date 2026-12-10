@@ -26,6 +26,10 @@ export type SearchKindFilter = "all" | "project" | "session" | "artifact";
 
 const KINDS: readonly SearchKindFilter[] = ["all", "project", "session", "artifact"];
 
+const kindText = (kind: SearchKindFilter) => kind === "project" ? TEXT.sidebar.searchProjects
+  : kind === "session" ? TEXT.sidebar.searchSessions
+    : kind === "artifact" ? TEXT.sidebar.searchArtifacts : TEXT.sidebar.searchAll;
+
 interface Props {
   /** The query the results belong to; the dialog is controlled by the workspace. */
   query: string;
@@ -143,6 +147,14 @@ export function SearchDialog({
 
   const groups = groupsFor(results?.results ?? [], kind);
   const hits = groups.flatMap((group) => group.results);
+  /** The list exists only when there is something in it: an empty answer, a
+   *  failure or an untouched field draws a note, not a listbox. */
+  const list = error === undefined && query.trim() !== "" && results !== undefined && hits.length > 0;
+  /** One id per hit, stable across ArrowDown/ArrowUp, so the field can point at
+   *  the highlighted row with `aria-activedescendant` (the focus itself never
+   *  leaves the field while the reader walks the list). */
+  const optionId = (hit: WorkbenchSearchResult) => `search-option-${hit.kind}-${hit.id}`;
+  const activeHit = hits[active];
 
   return (
     <div
@@ -165,9 +177,14 @@ export function SearchDialog({
             <path d="m16.5 16.5 4 4" />
           </svg>
           <input
+            aria-activedescendant={list && activeHit !== undefined ? optionId(activeHit) : undefined}
+            aria-autocomplete="list"
+            aria-controls={list ? "search-results" : undefined}
+            aria-expanded={list}
             aria-label={TEXT.sidebar.searchLabel}
             className="search-panel-input"
             ref={field}
+            role="combobox"
             onChange={(event) => {
               setActive(-1);
               onQuery(event.target.value);
@@ -222,18 +239,19 @@ export function SearchDialog({
               {results.hasMore ? TEXT.sidebar.searchMoreAny : TEXT.sidebar.searchEmpty(query.trim())}
             </p>
           ) : (
-            groups.map((group) => (
-              <div className="search-panel-group" key={group.kind}>
+            <div aria-label={TEXT.sidebar.searchLabel} id="search-results" role="listbox">
+            {groups.map((group) => (
+              <div aria-label={kindText(group.kind)} className="search-panel-group" key={group.kind} role="group">
                 {kind === "all" ? (
-                  <span className="search-panel-heading">
-                    {group.kind === "project" ? TEXT.sidebar.searchProjects
-                      : group.kind === "session" ? TEXT.sidebar.searchSessions : TEXT.sidebar.searchArtifacts}
-                  </span>
+                  <span className="search-panel-heading">{kindText(group.kind)}</span>
                 ) : null}
                 {group.results.map((result) => (
                   <button
-                    className={`search-hit${hits[active] === result ? " is-active" : ""}`}
+                    aria-selected={list && activeHit === result}
+                    className={`search-hit${list && activeHit === result ? " is-active" : ""}`}
+                    id={optionId(result)}
                     key={`${result.kind}:${result.id}`}
+                    role="option"
                     onClick={() => {
                       moving.current = true;
                       onPick(result);
@@ -256,7 +274,8 @@ export function SearchDialog({
                   </button>
                 ))}
               </div>
-            ))
+            ))}
+            </div>
           )}
           {results !== undefined && results.hasMore ? (
             <div className="search-panel-more">

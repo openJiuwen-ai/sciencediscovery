@@ -426,7 +426,10 @@ def upsert_artifact_version(
     a report in another Session of the same project cites this node, and the
     chip's card reads it back from the owner. ``reconciled_from_store`` marks a
     node rebuilt this way so provenance readers can tell it from an execution
-    mirror. Returns False when the graph is unreachable.
+    mirror. The producer edge is best-effort: ``Code -[:produces]-> Artifact``
+    is restored only when the ``Code`` node still exists, so a version whose
+    execution mirror lost both nodes is rebuilt without a producer rather than
+    with a fabricated one. Returns False when the graph is unreachable.
     """
     driver = handle()
     if not driver.is_reachable():
@@ -1291,7 +1294,10 @@ def upsert_subagent(
                                     st.created_at      = $created_at,
                                     st.turn_id         = $turn_id,
                                     st.status          = $graph_status,
-                                    st.seq             = $seq
+                                    st.seq             = $seq,
+                                    st.finished_at     = $finished_at,
+                                    st.summary         = $terminal_summary,
+                                    st.failure_reason  = $failure_reason
                       ON MATCH  SET st.status         = $graph_status,
                                     st.finished_at    = $finished_at,
                                     st.summary         = $terminal_summary,

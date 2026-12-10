@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, {
+const { afterEach, test } = createTest(import.meta.url, {
   tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"],
 });
 import assert from "node:assert/strict";
@@ -22,12 +22,19 @@ import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { TEXT } from "../src/text.js";
+import { askedCheckpoints } from "../src/evolve/checkpoint.js";
+import { setLanguage, TEXT } from "../src/text.js";
 import { EvolveStallNotice } from "../src/views/EvolveStallNotice.js";
 
 import { act, create } from "./support/dom-renderer.js";
 
-function render(notice?: { reason: "stopped" | "unstarted" }, busy = false): string {
+// The language is module state; leave it as the next file expects it.
+afterEach(() => setLanguage("zh-CN"));
+
+function render(
+  notice?: { reason: "stopped" | "unstarted" } | { reason: "confirm"; step?: number; total?: number },
+  busy = false,
+): string {
   return renderToStaticMarkup(
     <EvolveStallNotice busy={busy} notice={notice} onSend={() => {}} />,
   );
@@ -91,4 +98,101 @@ test("pressing Send sends exactly the sentence the client would send", async () 
   } finally {
     view.unmount();
   }
+});
+
+test("a checkpoint written as prose is a hint, not a stop", () => {
+  // #1610: the design is waiting for the reader on purpose, but the card and
+  // its confirm button were never drawn. The block says only that, and writes
+  // out the sentence the card's confirm button would have sent.
+  const html = render({ reason: "confirm", step: 2, total: 4 });
+  assert.match(html, /role="status"/);
+  assert.match(html, /class="evolve-stall" data-reason="confirm"/);
+  assert.match(html, /这个检查点没有生成卡片/);
+  // The prose said 2/3 and the card counts 2/3 — never 2/2 from reusing the
+  // prose denominator as `total` (#1066).
+  assert.match(html, /检查点 2\/3 以普通文字到达/);
+  assert.ok(html.includes(TEXT.evolve.checkpoint.confirmReply(2, askedCheckpoints(4))));
+  assert.match(html, /确认检查点 2\/3，继续。/);
+  // It must not claim the client stopped carrying an unattended design.
+  assert.doesNotMatch(html, /自动续跑停在这一步/);
+});
+
+test("the confirm hint works in English, where the same session would dead-end", () => {
+  setLanguage("en");
+  const html = render({ reason: "confirm", step: 2, total: 4 });
+  assert.match(html, /This checkpoint has no card/);
+  assert.match(html, /checkpoint 2\/3 arrived as plain text/);
+  assert.match(html, /Confirm checkpoint 2\/3, continue\./);
+});
+
+test("the confirm hint's button sends the sentence it prints", async () => {
+  // The printed counter and the sent sentence are the same helper's output, so
+  // a reader who presses the button answers exactly the step named above it.
+  const sent: string[] = [];
+  let view: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    view = create(
+      <EvolveStallNotice busy={false} notice={{ reason: "confirm", step: 2, total: 4 }} onSend={(text) => sent.push(text)} />,
+    );
+  });
+  if (view === undefined) throw new Error("the confirm notice did not mount");
+  try {
+    const button = view.root.findByProps({ className: "evolve-stall-action" });
+    const onClick = button.props.onClick;
+    if (typeof onClick !== "function") throw new Error("the send button has no handler");
+    await act(async () => { onClick(); });
+    assert.deepEqual(sent, [TEXT.evolve.checkpoint.confirmReply(2, askedCheckpoints(4))]);
+    assert.equal(sent[0], "确认检查点 2/3，继续。");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a generic checkpoint hint names no step and sends the constant", () => {
+  // No ask named the step, so the block must not guess one: the sentence it
+  // prints and sends is the step-free constant.
+  const html = render({ reason: "confirm" });
+  assert.match(html, /class="evolve-stall" data-reason="confirm"/);
+  assert.match(html, /这个检查点没有可点的卡片/);
+  assert.ok(html.includes(TEXT.evolve.stall.confirmGenericReply));
+  assert.match(html, /确认，继续。/);
+  // A wrong numbered confirmation is worse than none: no step sentence here.
+  assert.doesNotMatch(html, /确认检查点/);
+});
+
+test("the generic hint works in English too", () => {
+  setLanguage("en");
+  const html = render({ reason: "confirm" });
+  assert.match(html, /arrived as text without a card/);
+  assert.match(html, /Confirm and continue\./);
+  assert.doesNotMatch(html, /Confirm checkpoint/);
+});
+
+test("the generic hint's button sends the step-free constant", async () => {
+  const sent: string[] = [];
+  let view: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    view = create(
+      <EvolveStallNotice busy={false} notice={{ reason: "confirm" }} onSend={(text) => sent.push(text)} />,
+    );
+  });
+  if (view === undefined) throw new Error("the generic confirm notice did not mount");
+  try {
+    const button = view.root.findByProps({ className: "evolve-stall-action" });
+    const onClick = button.props.onClick;
+    if (typeof onClick !== "function") throw new Error("the send button has no handler");
+    await act(async () => { onClick(); });
+    assert.deepEqual(sent, [TEXT.evolve.stall.confirmGenericReply]);
+    assert.equal(sent[0], "确认，继续。");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a running turn disables the confirm hint's button as well", () => {
+  const html = render({ reason: "confirm", step: 2 }, true);
+  assert.match(html, /class="evolve-stall-action" disabled=""/);
+  assert.ok(html.includes(TEXT.evolve.checkpoint.busy));
+  // With no denominator in the prose the step alone names the checkpoint.
+  assert.ok(html.includes(TEXT.evolve.checkpoint.confirmReply(2, undefined)));
 });

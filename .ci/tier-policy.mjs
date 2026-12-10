@@ -33,6 +33,37 @@ const packageJobs = new Map([
 const testJobs = ['ut', 'st', 'e2e-plan', 'e2e', 'desktop-mocked', 'real-merge', 'real-scheduled'];
 const distributionJobs = ['binary', 'docker', 'windows-desktop', 'macos-desktop'];
 export const SELF_HOSTED_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery']);
+export const SELF_HOSTED_LIGHT_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery-light']);
+// Trusted pull requests use a disjoint pool so PR runs never share
+// `/runner-state` or `/ci-cache` with the merge-queue pools.
+export const SELF_HOSTED_PR_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery-pr']);
+export const TRUSTED_PR_ASSOCIATIONS = Object.freeze(['OWNER', 'MEMBER', 'COLLABORATOR']);
+
+/**
+ * Whether a pull_request event may run on the self-hosted PR pool.
+ *
+ * All three must hold, otherwise the PR stays on GitHub-hosted runners:
+ * - the author is an owner, member or collaborator of this repository;
+ * - the head branch lives in the author's own fork (or this repository when
+ *   the author owns it), not in somebody else's fork;
+ * - the push that triggered this run was made by the author. A collaborator
+ *   of the author's fork, or a maintainer editing the branch, pushes as
+ *   another actor and drops the run back to hosted runners.
+ *
+ * Anything missing (a deleted head fork, an unreadable event) is untrusted.
+ */
+export function pullRequestTrust(payload, actor) {
+  const pr = payload?.pull_request;
+  const author = pr?.user?.login;
+  if (typeof author !== 'string' || !author) return { trusted: false, reason: 'no pull request author in the event' };
+  if (!TRUSTED_PR_ASSOCIATIONS.includes(pr.author_association)) {
+    return { trusted: false, reason: `author association ${pr.author_association ?? 'missing'} is not ${TRUSTED_PR_ASSOCIATIONS.join('/')}` };
+  }
+  const headOwner = pr.head?.repo?.owner?.login;
+  if (headOwner !== author) return { trusted: false, reason: `head repository owner ${headOwner ?? 'missing'} is not the author ${author}` };
+  if (actor !== author) return { trusted: false, reason: `triggering actor ${actor || 'missing'} is not the author ${author}` };
+  return { trusted: true, reason: `${author} (${pr.author_association}) pushed to their own fork` };
+}
 
 export function route(
   event,
@@ -40,7 +71,7 @@ export function route(
   backend = 'jiuwenswarm',
   paths = null,
   packagePlatform = 'linux-windows',
-  { selfHostedMergeQueue = false } = {},
+  { selfHostedMergeQueue = false, trustedPr = false } = {},
 ) {
   if (!['pr', 'merge', 'daily', 'release', 'package'].includes(requested)) throw new Error(`Unknown CI profile: ${requested}`);
   // A fork cannot obtain credentials by changing a profile input. Queue
@@ -49,7 +80,14 @@ export function route(
   // Self-hosted Docker runners are strictly limited to trusted merge_group runs
   // when explicitly opted in via the CI_SELF_HOSTED_MERGE_QUEUE repo variable.
   const self_hosted_merge_queue = event === 'merge_group' && selfHostedMergeQueue === true;
-  const ut_runner = JSON.stringify(self_hosted_merge_queue ? SELF_HOSTED_RUNNER : 'ubuntu-latest');
+  // Trusted pull requests route directly without a repo variable: GitHub
+  // blanks out `vars.*` on pull_request events from forks.
+  const self_hosted_pr = event === 'pull_request' && trustedPr === true;
+  const self_hosted = self_hosted_merge_queue || self_hosted_pr;
+  const pool = mergeQueueRunner => JSON.stringify(
+    self_hosted_merge_queue ? mergeQueueRunner : self_hosted_pr ? SELF_HOSTED_PR_RUNNER : 'ubuntu-latest');
+  const ut_runner = pool(SELF_HOSTED_RUNNER);
+  const light_runner = pool(SELF_HOSTED_LIGHT_RUNNER);
   const packaging = profile === 'package';
   const selected = packaging ? packageJobs.get(packagePlatform) : [];
   if (!selected) throw new Error(`Unknown package platform: ${packagePlatform}`);
@@ -72,7 +110,7 @@ export function route(
     binary: distribution || selected.includes('binary'), distribution,
     windows_desktop: desktop || selected.includes('windows-desktop'),
     macos_desktop: desktop || selected.includes('macos-desktop'), docs_only,
-    self_hosted_merge_queue, ut_runner,
+    self_hosted_merge_queue, self_hosted_pr, self_hosted, ut_runner, light_runner,
   };
 }
 
@@ -130,6 +168,16 @@ export function versionProblemsFromEvent({
     headVersion,
     title: payload?.pull_request?.title ?? '',
   });
+}
+
+/** Routing switches for `route` from the job environment and event payload. */
+export function routingOptions(env, payload) {
+  const trust = pullRequestTrust(payload, env.GITHUB_ACTOR);
+  return {
+    selfHostedMergeQueue: env.CI_SELF_HOSTED_MERGE_QUEUE === 'true',
+    trustedPr: trust.trusted,
+    trustReason: trust.reason,
+  };
 }
 
 export function gate(profile, needs) {
@@ -201,14 +249,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (process.env.GITHUB_EVENT_NAME === 'pull_request') {
       console.log(`release version OK: ${VERSION_FILE} at ${versionOf(readFileSync(VERSION_FILE, 'utf8'))}`);
     }
+    const routing = routingOptions(process.env, event);
     const result = route(
       process.env.GITHUB_EVENT_NAME,
       process.env.CI_REQUESTED_PROFILE || 'pr',
       process.env.CI_REQUESTED_BACKEND || 'jiuwenswarm',
       paths,
       process.env.CI_REQUESTED_PACKAGE_PLATFORM || undefined,
-      { selfHostedMergeQueue: process.env.CI_SELF_HOSTED_MERGE_QUEUE === 'true' },
+      routing,
     );
+    if (process.env.GITHUB_EVENT_NAME === 'pull_request') {
+      console.log(`self-hosted PR routing: ${result.self_hosted_pr ? 'ON' : 'OFF'} (${routing.trustReason})`);
+    }
     for (const [key,value] of Object.entries(result)) appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
   }
 }

@@ -11,6 +11,8 @@
  * three cases instead of guessing, and never returns the whole history as
  * "new".
  */
+import { previewText } from "./index-meta.js";
+
 export interface ModelInputLike {
   history?: unknown;
   systemPrompt?: unknown;
@@ -64,6 +66,12 @@ export interface TrajectoryInputRequest {
   systemPrompt?: string;
   /** Tool definitions the request carried. */
   toolCount?: number;
+  /** Provider/model and sampling configuration recorded for this call, when present. */
+  requestConfig?: unknown;
+  /** The recorded entry that opens this request's full input. */
+  entryId?: string;
+  /** The same entry for the previous request, for a prompt/tool diff. */
+  previousEntryId?: string;
   /** Messages the model input carried, including invocation-local context. */
   messageCount?: number;
   systemChanged?: boolean;
@@ -166,6 +174,38 @@ function historyMessages(input: ModelInputLike | undefined): HistoryMessage[] {
   });
 }
 
+/**
+ * A user message's own words. The native backend wraps the prompt in an
+ * envelope whose payload names the text under `content`; without unwrapping,
+ * every user row would show the envelope's first line instead. The wrapper's
+ * wording is not relied on: any message whose tail parses as a JSON object
+ * with a string `content` is an envelope, so a changed sentence or locale
+ * still unwraps.
+ */
+function userText(message: Record<string, unknown>): string {
+  const raw = messageText(message).trim();
+  const start = raw.indexOf("{");
+  if (start >= 0) {
+    try {
+      const parsed = record(JSON.parse(raw.slice(start)) as unknown);
+      if (isEnvelope(parsed)) return String(parsed.content);
+    } catch { /* not an envelope payload */ }
+  }
+  return raw;
+}
+
+/** The wrapper's shape, not its sentence: a user-input payload names its text. */
+function isEnvelope(value: Record<string, unknown>): boolean {
+  if (typeof value.content !== "string" || value.content.trim() === "") return false;
+  // A quoted JSON object is not an envelope; the wrapper carries its origin.
+  return value.type === "user input" || (typeof value.source === "string" && typeof value.timestamp === "string");
+}
+
+/** An injected reminder is session context, not something the user wrote. */
+function isSystemReminder(message: Record<string, unknown>): boolean {
+  return messageText(message).trimStart().startsWith("<system-reminder>");
+}
+
 /** First content line, skipping the wrapper lines of an injected context message. */
 function preview(message: Record<string, unknown>, skipWrapper: boolean): string {
   const lines = messageText(message).split(/\r?\n/u).map((line) => line.trim()).filter((line) => line.length > 0);
@@ -263,7 +303,11 @@ export function alignModelInput(
   for (const source of added) {
     if (source.message.role !== "user") continue;
     if (isSummaryCheckpoint(source.message)) continue;
-    bodyRows.push({ kind: "user", text: preview(source.message, false), position: source.position });
+    if (isSystemReminder(source.message)) {
+      bodyRows.push({ kind: "context", source: "system-reminder", text: preview(source.message, true), position: source.position });
+      continue;
+    }
+    bodyRows.push({ kind: "user", text: previewText(userText(source.message), PREVIEW_CHARACTERS), position: source.position });
   }
 
   // Invocation-local messages are appended per request; show a context row

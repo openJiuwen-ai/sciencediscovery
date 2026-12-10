@@ -22,9 +22,26 @@
  * module only decides whether a destination is a workspace path, a plain
  * external URL, or nothing the surface can use.
  */
+import { ApiRequestError } from "../api/client.js";
 import type { DocumentBytes } from "../api/sessions.js";
 import { documentKind } from "./preview-kind.js";
 import { normalizeWorkspacePath } from "./turn-files.js";
+
+/** How a failed workspace image read is told to the reader. */
+export type WorkspaceImageFailure = "failed" | "missing" | "unreadable";
+
+/**
+ * Which sentence a failed read earns.
+ *
+ * Only the server's own 404 means the file is not there. A file over the bound
+ * exists but cannot be held, and anything else — a 401, a dropped connection,
+ * a 5xx — is a read that could not be completed, not a missing file.
+ */
+export function workspaceImageFailure(reason: unknown): WorkspaceImageFailure {
+  if (reason instanceof ApiRequestError && reason.code === "FILE_TOO_LARGE") return "failed";
+  if (reason instanceof ApiRequestError && reason.status === 404) return "missing";
+  return "unreadable";
+}
 
 /**
  * What one workspace file's bytes were when the listing was read.
@@ -114,6 +131,69 @@ function workspacePathOf(value: string): string | undefined {
  * it cannot be shown instead of pulling the file into memory.
  */
 export const MAX_WORKSPACE_IMAGE_BYTES = 24 * 1024 * 1024;
+
+/**
+ * How many bytes of workspace files one Session's reader keeps decoded.
+ *
+ * A transcript with many large images would otherwise hold every one of them
+ * for the life of the Session. Past this budget the oldest reads are dropped;
+ * an image still on screen keeps its own resolved value, and a later render
+ * reads it again.
+ */
+export const MAX_WORKSPACE_READ_CACHE_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Drop the oldest settled reads until the cache fits its byte budget.
+ *
+ * A promise still in flight has no size yet, so it is skipped; the next
+ * resolution trims again. Dropping a read never unmounts what is on screen —
+ * a component keeps the value it already resolved — it only means a later
+ * render reads the file again.
+ */
+export function trimWorkspaceReads<T>(
+  cache: { bytes: number; reads: Map<string, T>; sizes: Map<string, number> },
+  maxBytes = MAX_WORKSPACE_READ_CACHE_BYTES,
+): void {
+  while (cache.bytes > maxBytes) {
+    let dropped = false;
+    for (const key of cache.reads.keys()) {
+      if (!cache.sizes.has(key)) continue;
+      cache.bytes -= cache.sizes.get(key) ?? 0;
+      cache.sizes.delete(key);
+      cache.reads.delete(key);
+      dropped = true;
+      break;
+    }
+    if (!dropped) return;
+  }
+}
+
+/**
+ * Record the outcome of one read, but only while it is still the entry the
+ * cache holds for its key.
+ *
+ * A Session switch clears the cache while reads are in flight. Their handlers
+ * still run, and without this check they would add bytes for an entry no
+ * longer in `reads` (which the trim can never subtract) or delete the new
+ * Session's read for the same path. `undefined` is the rejection.
+ */
+export function settleWorkspaceRead<T>(
+  cache: { bytes: number; reads: Map<string, T>; sizes: Map<string, number> },
+  key: string,
+  read: T,
+  byteLength: number | undefined,
+  maxBytes = MAX_WORKSPACE_READ_CACHE_BYTES,
+): void {
+  if (cache.reads.get(key) !== read) return;
+  if (byteLength === undefined) {
+    cache.reads.delete(key);
+    cache.sizes.delete(key);
+    return;
+  }
+  cache.sizes.set(key, byteLength);
+  cache.bytes += byteLength;
+  trimWorkspaceReads(cache, maxBytes);
+}
 
 /** One workspace file's bytes, read with the caller's authenticated client. */
 export interface WorkspaceMedia {

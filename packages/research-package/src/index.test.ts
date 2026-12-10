@@ -223,8 +223,33 @@ test("export scope round trips through inspection and receipts while legacy pack
   assert.throws(() => createResearchPackage({ ...input, exportProfile: { ...exportProfile, included: { ...counts, messages: -1 } } }), /export profile/);
 });
 
-test("large complete records round trip without aggregate JSON.stringify or truncating evidence", () => {
-  const context = { input: "科研数据\n\"内容\" \u0000 🧪 \ud800".repeat(14_000) };
+/** P01: the exported scope has to read back the same on all three surfaces a
+ *  reader meets it — the export receipt, the manifest inside the package, and
+ *  the receipt of a restore — for both scopes and for a default or a narrowed
+ *  selection. */
+test("every scope and selection pair reads back the same on receipt, manifest and restore", () => {
+  const counts = { sessions: 1, messages: 2, artifacts: 1, artifactVersions: 1, workspaceFiles: 1, executionRuns: 1, runs: 1, runEvents: 0, trajectoryEvents: 1, fileRevisions: 1, memoryNodes: 4, memoryEdges: 3 };
+  const zero = { sessions: 0, messages: 0, artifacts: 0, artifactVersions: 0, workspaceFiles: 0, executionRuns: 0, runs: 0, runEvents: 0, trajectoryEvents: 0, fileRevisions: 0, memoryNodes: 0, memoryEdges: 0 };
+  const none = { historicalVersions: false, fullTrajectory: false, fullExecutionHistory: false, fullMemoryGraph: false, continuation: true };
+  const all = { historicalVersions: true, fullTrajectory: true, fullExecutionHistory: true, fullMemoryGraph: true, continuation: true };
+  const records = { sessions: [{ id: "s1", messages: [{ id: "m1" }, { id: "m2" }] }], artifacts: [{ id: "a1", versions: [{ id: "v1" }] }] };
+  const rows: Array<{ name: string; profile: ResearchPackageExportProfile }> = [
+    { name: "necessary, default selection", profile: { level: "necessary", included: { ...counts, sessions: 0, messages: 0 }, omitted: { ...counts, sessions: 0, messages: 0 }, capabilities: none } },
+    { name: "necessary, narrowed selection", profile: { level: "necessary", included: { ...counts, messages: 1, trajectoryEvents: 0 }, omitted: { ...counts, messages: 1, trajectoryEvents: 1 }, capabilities: none } },
+    { name: "complete, default selection", profile: { level: "complete", included: counts, omitted: zero, capabilities: all } },
+    { name: "complete, narrowed selection", profile: { level: "complete", included: { ...counts, memoryNodes: 2 }, omitted: { ...zero, memoryNodes: 2 }, capabilities: all } },
+  ];
+  for (const { name, profile } of rows) {
+    const exported = createResearchPackage({ source: { projectId: "p-scope", title: "Scope table" }, records, exportProfile: profile });
+    assert.deepEqual(exported.receipt.exportProfile, profile, `${name}: the receipt carries the scope it was given`);
+    assert.deepEqual(inspectResearchPackage(exported.bytes).manifest.exportProfile, profile, `${name}: the manifest carries the same scope`);
+    const restored = importResearchPackage(exported.bytes);
+    assert.deepEqual(restored.receipt.exportProfile, profile, `${name}: a restore reports the same scope`);
+    assert.deepEqual(restored.records, records, `${name}: the selected evidence is restored record for record`);
+  }
+});
+
+test("large complete records round trip without aggregate JSON.stringify or truncating evidence", () => {  const context = { input: "科研数据\n\"内容\" \u0000 🧪 \ud800".repeat(14_000) };
   const records = { sessions: [{ trajectory: { details: Array.from({ length: 40 }, (_, id) => ({ id, context, final: `tail-${id}` })) } }] };
   // A small deterministic ceiling exercises the same failing boundary without
   // allocating hundreds of MB or depending on V8's machine-specific limit.

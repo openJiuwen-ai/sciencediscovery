@@ -170,8 +170,11 @@ function withRunLine(file: TurnFile, line: ExecutionFileLines): TurnFile {
  * subagents writing one relative path would collapse into one row. The turn's
  * own executions name the session's run directly, and only those are listed.
  *
- * `workspace` is the session's file listing. It only supplies each file's
- * current size; a file the listing does not carry is still listed, without one.
+ * `workspace` is the session's file listing; it only supplies each file's
+ * current size. Whether a file still exists comes from the execution record's
+ * `existingFiles`, which the server answers from the file's live provenance —
+ * the same lookup the comparison uses. A listing is not used for existence:
+ * it is capped at the scan bound and can be empty before it has loaded.
  */
 export function turnFilesByRun(
   executions: readonly SessionExecutionRun[],
@@ -210,6 +213,11 @@ export function turnFilesByRun(
     const record = (value: string, change: TurnFileChange): void => {
       const path = normalizeWorkspacePath(value);
       if (path === undefined || isToolingPath(path) || taken?.has(path) === true) return;
+      // A file the run removed later is still named by the execution record;
+      // the server's live record says it is gone, and its row would open a
+      // comparison that cannot answer. Unknown presence keeps the row.
+      const present = execution.existingFiles?.[value] ?? execution.existingFiles?.[path];
+      if (present === false) return;
       // The counts travel under the path the execution reported, which is the
       // same spelling as its change list; the normalised spelling is a fallback
       // for a leading `./`. The run's net counts win when the server sent them:

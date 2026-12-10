@@ -16,6 +16,52 @@ import { useEffect, useRef, type RefObject } from "react";
 
 import { claimsEscape, enterDialog, isTopDialog, leaveDialog } from "./dialog-escape.js";
 
+/** What a dialog answers while it is the one on top. */
+export interface TopmostKeys {
+  /** Escape. Omitted by a surface whose Escape is disabled in this state. */
+  onEscape?: () => void;
+  /** The reader's shortcut, Ctrl/Cmd+Shift+F. Returning `false` declines the
+   *  key for this press — the panel does that while the focus is outside it —
+   *  and leaves it unclaimed for whatever the focused surface does with it. */
+  onShortcut?: () => boolean | void;
+}
+
+/**
+ * Whether this keydown is the shortcut that enters or leaves the reading mode.
+ *
+ * `event.key` is the character the layout produced, so Shift is part of it on
+ * most layouts ("F"); lowercasing keeps the rule independent of that. Only the
+ * fields the rule reads are asked for, so it can be tested without a DOM.
+ */
+export function isReaderShortcut(event: {
+  altKey?: boolean;
+  ctrlKey: boolean;
+  key: string;
+  metaKey: boolean;
+  repeat?: boolean;
+  shiftKey: boolean;
+}): boolean {
+  // A held key is one press: the auto-repeat must not toggle the mode again on
+  // every repeat interval, or the surface flickers until the key is released.
+  return event.repeat !== true
+    && (event.ctrlKey || event.metaKey) && event.shiftKey && event.altKey !== true
+    && event.key.toLowerCase() === "f";
+}
+
+/**
+ * Whether a key press is going into a field rather than to the window.
+ *
+ * The shortcut must not steal Ctrl+Shift+F from a composer or a search box: a
+ * reader typing there is not asking for the document to fill the window.
+ */
+export function isTypingTarget(target: EventTarget | null): boolean {
+  if (target === null || typeof target !== "object") return false;
+  const element = target as { isContentEditable?: unknown; tagName?: unknown };
+  if (element.isContentEditable === true) return true;
+  const tag = typeof element.tagName === "string" ? element.tagName.toUpperCase() : "";
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
+
 /**
  * Holds this dialog's place in the stack while `active`.
  *
@@ -41,23 +87,31 @@ function useDialogToken(active: boolean, blocksSearch: boolean): RefObject<symbo
 }
 
 /**
- * Answers Escape while this dialog holds the top token.
+ * Answers the keys this surface offers, while it is the one on top.
  *
- * Both hooks below need the same listener; it is kept here so the ranking rule
- * — the token decides, and the event is only claimed when this dialog is the
- * one on top — is written once.
+ * A dialog opened over this one takes the token and answers instead, so the
+ * reader goes back one surface at a time. Escape is only claimed when the
+ * caller offers an `onEscape` for this state; the shortcut only leaves the
+ * window when this surface offers `onShortcut` and the focus is not in a field.
  */
-function useEscapeHandler(
+function useTopmostKeysOf(
   token: RefObject<symbol | null>,
   enabled: boolean,
-  onEscape: () => void,
+  onEscape: (() => void) | undefined,
+  onShortcut: (() => boolean | void) | undefined,
   capture = false,
 ): void {
   useEffect(() => {
     if (!enabled || typeof document === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
       const current = token.current;
-      if (current === null || !isTopDialog(current) || !claimsEscape(event)) return;
+      if (current === null || !isTopDialog(current)) return;
+      if (onShortcut !== undefined && isReaderShortcut(event) && !isTypingTarget(event.target)) {
+        if (onShortcut() === false) return;
+        event.preventDefault();
+        return;
+      }
+      if (onEscape === undefined || !claimsEscape(event)) return;
       event.preventDefault();
       // A surface underneath listens on this same node and may have registered
       // first (the settings modal behind a confirmation does), so in bubble
@@ -67,9 +121,42 @@ function useEscapeHandler(
       if (capture) event.stopPropagation();
       onEscape();
     };
-    document.addEventListener("keydown", onKeyDown, capture);
+document.addEventListener("keydown", onKeyDown, capture);
     return () => document.removeEventListener("keydown", onKeyDown, capture);
-  }, [enabled, onEscape, token, capture]);
+  }, [enabled, onEscape, onShortcut, token, capture]);
+}
+
+/**
+ * The keys of a surface that is a dialog from mount.
+ *
+ * `enabled` is for a dialog standing back on purpose: an artifact whose
+ * structure viewer is expanded leaves Escape to the viewer, and a panel with no
+ * document open has nothing to read full screen. `capture` is for a surface
+ * that must answer before a same-node listener registered earlier; see the
+ * listener above.
+ */
+export function useTopmostKeys(
+  { onEscape, onShortcut }: TopmostKeys,
+  enabled = true,
+  blocksSearch = true,
+  capture = false,
+): void {
+  const token = useDialogToken(true, blocksSearch);
+  useTopmostKeysOf(token, enabled, onEscape, onShortcut, capture);
+}
+
+/**
+ * The keys of a surface that is mounted always and open only sometimes.
+ *
+ * `useTopmostKeys` takes its token at mount, which ranks an always-mounted
+ * consumer by when it was rendered rather than by what is open. This one takes
+ * the token when `open` turns true and gives it back when it turns false, so a
+ * menu opened over the workspace panel's full screen answers Escape before the
+ * panel does — one key closes one layer — and stops answering once it closes.
+ */
+export function useTopmostKeysWhileOpen({ onEscape, onShortcut }: TopmostKeys, open: boolean, blocksSearch = true): void {
+  const token = useDialogToken(open, blocksSearch);
+  useTopmostKeysOf(token, open, onEscape, onShortcut);
 }
 
 /**
@@ -78,8 +165,7 @@ function useEscapeHandler(
  * Registered on `document` because focus can be anywhere inside a dialog, and
  * every dialog registers on the same node, so the token is what decides which
  * one answers: a dialog opened over this one takes the key, and this one stays
- * open. `enabled` is for a dialog standing back on purpose — an artifact whose
- * full-screen viewer is above it leaves the key to the viewer.
+ * open.
  */
 export function useTopmostEscape(
   onEscape: () => void,
@@ -87,20 +173,11 @@ export function useTopmostEscape(
   blocksSearch = true,
   capture = false,
 ): void {
-  const token = useDialogToken(true, blocksSearch);
-  useEscapeHandler(token, enabled, onEscape, capture);
+  useTopmostKeys({ onEscape }, enabled, blocksSearch, capture);
 }
 
-/**
- * Escape for a surface that is mounted always and open only sometimes.
- *
- * `useTopmostEscape` takes its token at mount, which ranks an always-mounted
- * consumer by when it was rendered rather than by what is open. This one takes
- * the token when `open` turns true and gives it back when it turns false, so a
- * menu opened over the workspace panel's full screen answers Escape before the
- * panel does — one key closes one layer — and stops answering once it closes.
- */
+/** Escape for a surface that is mounted always and open only sometimes; see
+ *  `useTopmostKeysWhileOpen`. */
 export function useTopmostEscapeWhileOpen(onEscape: () => void, open: boolean, blocksSearch = true): void {
-  const token = useDialogToken(open, blocksSearch);
-  useEscapeHandler(token, open, onEscape);
+  useTopmostKeysWhileOpen({ onEscape }, open, blocksSearch);
 }

@@ -23,7 +23,7 @@
 
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 
-import { CREATED_AT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession, revealAndClick } from "./fixtures.js";
+import { CREATED_AT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, isPairedPreview, makeSession, previewPair, revealAndClick } from "./fixtures.js";
 
 const LOCALE_KEY = "sciencediscovery-desktop:locale";
 
@@ -96,14 +96,8 @@ for (const locale of ["zh", "en"] as const) {
         if (url.searchParams.has("customFiles")) {
           return route.fulfill({ status: 409, json: { error: "Export preview is pending", code: "EXPORT_PREVIEW_PENDING" } });
         }
-        return route.fulfill({
-          json: {
-            revision: "revision-1",
-            estimatedBytes: url.searchParams.get("level") === "complete" ? 40 * 1024 : 30 * 1024,
-            files,
-            omissions: [],
-          },
-        });
+        const preview = { revision: "revision-1", estimatedBytes: 30 * 1024, files, omissions: [] };
+        return route.fulfill({ json: isPairedPreview(url) ? previewPair(preview) : preview });
       }
       return route.fulfill({ status: 404, json: { error: "not part of this journey" } });
     });
@@ -142,7 +136,8 @@ for (const locale of ["zh", "en"] as const) {
     await page.route("**/research-package/**", async (route) => {
       const url = new URL(route.request().url());
       if (url.pathname.endsWith("/preview")) {
-        return route.fulfill({ json: { revision: "revision-1", estimatedBytes: 30 * 1024, files, omissions: [] } });
+        const preview = { revision: "revision-1", estimatedBytes: 30 * 1024, files, omissions: [] };
+        return route.fulfill({ json: isPairedPreview(url) ? previewPair(preview) : preview });
       }
       if (url.pathname.endsWith("/exports")) {
         return route.fulfill({
@@ -185,16 +180,15 @@ for (const locale of ["zh", "en"] as const) {
     await page.route("**/research-package/**", async (route) => {
       const url = new URL(route.request().url());
       if (url.pathname.endsWith("/preview")) {
-        return route.fulfill({
-          json: {
-            revision: "revision-1",
-            estimatedBytes: OVER_CAP_BYTES,
-            archiveBytes: OVER_CAP_BYTES,
-            maxBytes: CAP_BYTES,
-            files,
-            omissions: [],
-          },
-        });
+        const preview = {
+          revision: "revision-1",
+          estimatedBytes: OVER_CAP_BYTES,
+          archiveBytes: OVER_CAP_BYTES,
+          maxBytes: CAP_BYTES,
+          files,
+          omissions: [],
+        };
+        return route.fulfill({ json: isPairedPreview(url) ? previewPair(preview) : preview });
       }
       return route.fulfill({ status: 404, json: { error: "not part of this journey" } });
     });

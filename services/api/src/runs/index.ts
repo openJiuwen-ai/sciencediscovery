@@ -186,7 +186,7 @@ import {
 } from "../artifact-dashboard.js";
 import { inferDomain, MemoryGraphClient, MemoryGraphSink, mgLog } from "@sciencediscovery/memory";
 import { runLog } from "../logging.js";
-import { sdPerfApi } from "../agent-run/sd-perf.js";
+import { sdPerfApi, sdPerfApiMark } from "../agent-run/sd-perf.js";
 import { createPromptManifest } from "../prompt-manifest.js";
 import type { SkillLibraryCatalog } from "../skill-library-catalog.js";
 import { createBuiltinMcpSourceRegistry } from "@sciencediscovery/mcp-sources";
@@ -340,6 +340,16 @@ function completedToolEvidence(text: string): Pick<ToolTrace, "preview" | "paper
   return { preview, ...(paperCount !== undefined ? { paperCount } : {}) };
 }
 
+/** Whether a finished tool call is a failed step in the transcript. A Shell
+ * command that ran and exited non-zero reaches the model as a result, not a
+ * tool error (#2058), so `isError` alone would record it as completed. The
+ * transcript is the record of what the run did: the step failed, and
+ * `details.outcome` says it was the command rather than the execution. */
+function toolStepFailed(event: ToolExecutionEndRunEvent): boolean {
+  if (event.isError) return true;
+  return (event.result.details as { outcome?: unknown } | undefined)?.outcome === "command-failed";
+}
+
 export function buildCompletedToolTrace(event: ToolExecutionEndRunEvent, text = aggregateToolText(event.result)): ToolTrace {
   return {
     id: event.toolCallId,
@@ -348,7 +358,7 @@ export function buildCompletedToolTrace(event: ToolExecutionEndRunEvent, text = 
     ...(text !== undefined
       ? { outputChars: text.length, outputStream: toolOutputStreamId(event.toolCallId), ...completedToolEvidence(text) }
       : {}),
-    status: event.isError ? "failed" : "completed",
+    status: toolStepFailed(event) ? "failed" : "completed",
   };
 }
 
@@ -360,7 +370,7 @@ export function appendToolProgress(previous: string, chunk: string): string {
 
 export function buildSubagentToolStep(event: ToolExecutionEndRunEvent, runningStep?: SubagentStep): SubagentStep {
   return {
-    content: aggregateToolText(event.result) ?? (event.isError ? "Tool failed" : "Tool completed"),
+    content: aggregateToolText(event.result) ?? (toolStepFailed(event) ? "Tool failed" : "Tool completed"),
     ...(runningStep?.progress ? { progress: runningStep.progress } : {}),
     createdAt: runningStep?.createdAt ?? new Date().toISOString(),
     ...clonedDetailsEntry(event.result.details),
@@ -368,7 +378,7 @@ export function buildSubagentToolStep(event: ToolExecutionEndRunEvent, runningSt
     ...(runningStep ? { input: runningStep.input ?? runningStep.content } : {}),
     ...(runningStep?.args ? { args: structuredClone(runningStep.args) } : {}),
     kind: "tool",
-    status: event.isError ? "failed" : "completed",
+    status: toolStepFailed(event) ? "failed" : "completed",
     toolCallId: event.toolCallId,
     toolName: event.toolName,
   };
@@ -621,6 +631,45 @@ export async function emitWorkspaceChanges(options: {
  * explicit version the LLM intended survives rather than falling back to latest).
  * A bare UUID with no suffix returns ``version: undefined``.
  */
+
+export interface RunChipBuffer {
+  pushChipReference: (turnId: string, reference: ComposerReference) => void;
+  pushClaimId: (turnId: string, claimId: string) => void;
+  drain: (turnId?: string) => { references: ComposerReference[]; claimIds: string[] };
+}
+
+/** The per-run accumulator of chips and claim ids that a report version drains. */
+export function createRunChipBuffer(): RunChipBuffer {
+  const chipMapBuffer: Array<{ turnId: string; reference: ComposerReference }> = [];
+  const claimIds: Array<{ turnId: string; claimId: string }> = [];
+  const referenceKey = (reference: ComposerReference): string =>
+    `${reference.id}#${reference.version ?? ""}#${reference.label}`;
+  const pushChipReference = (turnId: string, reference: ComposerReference): void => {
+    const key = `${turnId}#${referenceKey(reference)}`;
+    if (chipMapBuffer.some((entry) => `${entry.turnId}#${referenceKey(entry.reference)}` === key)) return;
+    chipMapBuffer.push({ turnId, reference });
+  };
+  const pushClaimId = (turnId: string, claimId: string): void => {
+    const key = `${turnId}#${claimId}`;
+    if (claimIds.some((entry) => `${entry.turnId}#${entry.claimId}` === key)) return;
+    claimIds.push({ turnId, claimId });
+  };
+  const drain = (turnId?: string): { references: ComposerReference[]; claimIds: string[] } => {
+    const drainAll = turnId === undefined;
+    const matching = (entry: { turnId: string }): boolean => drainAll || entry.turnId === turnId;
+    const references = chipMapBuffer.filter(matching).map((entry) => entry.reference);
+    const drainedClaimIds = claimIds.filter(matching).map((entry) => entry.claimId);
+    const keepRefs = chipMapBuffer.filter((entry) => !matching(entry));
+    const keepClaims = claimIds.filter((entry) => !matching(entry));
+    chipMapBuffer.length = 0;
+    chipMapBuffer.push(...keepRefs);
+    claimIds.length = 0;
+    claimIds.push(...keepClaims);
+    return { references, claimIds: drainedClaimIds };
+  };
+  return { drain, pushChipReference, pushClaimId };
+}
+
 export function splitArtifactVersionSuffix(raw: string): { id: string; version: number | undefined } {
   const match = /^(.*)#v(\d+)$/i.exec(raw);
   if (match) {
@@ -1325,10 +1374,9 @@ async function executeAgentRun(
   // entries whose turnId matches the declaring context, so a subagent's claims
   // are not absorbed by a report the leader declares (and vice versa). Deduped
   // by (id, version, label) so a claim cited N times does not push N copies.
-  const chipMapBuffer: Array<{ turnId: string; reference: ComposerReference }> = [];
-  const claimIds: Array<{ turnId: string; claimId: string }> = [];
-  const referenceKey = (reference: ComposerReference): string =>
-    `${reference.id}#${reference.version ?? ""}#${reference.label}`;
+  const chipBuffer = createRunChipBuffer();
+  const pushChipReference = chipBuffer.pushChipReference;
+  const pushClaimId = chipBuffer.pushClaimId;
   /** A chip_map entry as the report version stores it. The owning Session
    *  travels with it so the citation card reads a node created in another
    *  Session where it actually lives. */
@@ -1339,41 +1387,10 @@ async function executeAgentRun(
     ...(entry.sessionId === undefined ? {} : { sessionId: entry.sessionId }),
     ...(entry.version === undefined ? {} : { version: entry.version }),
   });
-  const pushChipReference = (turnId: string, reference: ComposerReference): void => {
-    // Dedup within the buffer: the same alias→node from multiple declare_claim
-    // calls in one context should land once on the report, not N times.
-    const key = `${turnId}#${referenceKey(reference)}`;
-    if (chipMapBuffer.some((entry) => `${entry.turnId}#${referenceKey(entry.reference)}` === key)) return;
-    chipMapBuffer.push({ turnId, reference });
-  };
-  const pushClaimId = (turnId: string, claimId: string): void => {
-    const key = `${turnId}#${claimId}`;
-    if (claimIds.some((entry) => `${entry.turnId}#${entry.claimId}` === key)) return;
-    claimIds.push({ turnId, claimId });
-  };
   // Per-run drain closure: returns + clears only the entries tagged with this
   // turnId, leaving other execution contexts buffered for a later report in
-  // that context. Without a turnId (legacy callers / non-contextual drain),
-  // drain everything to preserve prior behavior. Passed per-call into
-  // declareWorkspaceArtifact so concurrent runs in one process never overwrite
-  // each other's accumulator (the prior singleton instance field was stomped
-  // by whichever run called setReferencesProvider last).
-  const drainReferences = (turnId?: string): { references: ComposerReference[]; claimIds: string[] } => {
-    const drainAll = turnId === undefined;
-    const matching = (entry: { turnId: string }): boolean => drainAll || entry.turnId === turnId;
-    const references = chipMapBuffer.filter(matching).map((entry) => entry.reference);
-    const claimIdsDrained = claimIds.filter(matching).map((entry) => entry.claimId);
-    // Keep only the entries that did NOT match; rebuild so the index access is
-    // well-typed under noUncheckedIndexedAccess (splice-by-index widens to
-    // ``T | undefined``).
-    const keepRefs = chipMapBuffer.filter((entry) => !matching(entry));
-    const keepClaims = claimIds.filter((entry) => !matching(entry));
-    chipMapBuffer.length = 0;
-    chipMapBuffer.push(...keepRefs);
-    claimIds.length = 0;
-    claimIds.push(...keepClaims);
-    return { references, claimIds: claimIdsDrained };
-  };
+  // that context. Without a turnId, drain everything to preserve prior behavior.
+  const drainReferences = chipBuffer.drain;
   let assistantText = "";
   let turnTruncated = false;
   let workspaceSnapshot = new Map<string, string>();
@@ -4268,6 +4285,19 @@ export function scheduleSessionRuns(
           currentRun = finished;
           await publishRunEvent(store, sessionId, next.id, { run: finished, status, type: "run.status" });
           const durationMs = Math.max(0, Date.now() - Date.parse(startedAt));
+          // [SD-PERF] first-chat window close: the run reached a terminal
+          // state, so no further turn can extend this window. One marker per
+          // run (every terminal branch below shares this site), paired by the
+          // parser against run-enqueue's enter — the window's own start,
+          // emitted before the run row existed. durationMs is carried for
+          // line-level readability; the judged window is wall-clock from the
+          // enqueue enter, which also spans enqueue work and the scheduler
+          // hand-off that the run row's own startedAt already sits after.
+          // Emitted for every terminal status on purpose: a run that failed or
+          // was cancelled after a chat WOULD have shown a first-chat window in
+          // the product, and a missing marker there would read as a hang
+          // instead of the failure the run row already reports.
+          sdPerfApiMark("first-chat-run-end", durationMs);
           if (status === "completed") {
             runLog.info("run_completed", { durationMs, runId: next.id, sessionId });
           } else if (status === "blocked" || status === "interrupted") {

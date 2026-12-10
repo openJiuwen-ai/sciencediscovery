@@ -70,7 +70,7 @@ deleted, and each still has a way to run.
 | `scripts/binary-release/runner-sea.test.mjs` (SEA boot case) | 1 | `status:external` | Boots a packaged single-file binary; previously `skip: RUNNER_SEA_SMOKE !== "1"`. Its sibling static case stays in the plan. |
 | `test/issue-67-34-inline-cards.spec.ts`, `test/journey-real-request.spec.ts`, `test/literature-review.spec.ts` (main journey) | 4 | `model:real` | Drive a live LLM. `CI_ALLOW_REAL=1 pnpm ci:e2e:real`. |
 | `test/api/agent_loop_real_smoke.ts` | 1 | `model:real` | The `st.agent-loop-real` layer. `CI_ALLOW_REAL=1 pnpm ci:st:real`. |
-| `services/runner/workloads/npu-smoke-test.py` | 1 | `npu:required` | Needs an Ascend device, driver and MindSpore runtime. `CI_ALLOW_NPU=1 pnpm ci:st:npu`. |
+| `services/runner/workloads/npu-smoke-test.py` | 1 | `npu:required` | Needs an Ascend device, driver and MindSpore runtime. Selected by the opt-in `st-npu` layer, which runs the `npu` policy of the shared plan (`--profile npu --slice st`): `CI_ALLOW_NPU=1 SCIENCE_AGENT_NPU_PYTHON=/path/to/npu/python pnpm ci:st:npu`. Without the layer wrapper the raw selection is `node test/support/tagged/shared.mjs run --npu required`. |
 | `services/runner/src/macos-seatbelt.test.ts` | 5 | `os:macos` | Assert the macOS Seatbelt sandbox. They are planned on a macOS/arm64 target, never on this one. |
 | `services/api/src/environment.test.ts` (macOS package spec case) | 1 | `os:macos` | Same: the case asserts macOS executable paths. |
 

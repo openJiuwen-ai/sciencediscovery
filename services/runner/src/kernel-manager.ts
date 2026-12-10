@@ -47,6 +47,7 @@ import {
   resolveQuotaBytes,
   seccompVariantFor,
   sandboxCommandPath,
+  sandboxPathEntries,
   spawnSandboxProcess,
   killSandboxProcess,
   truncateToBudget,
@@ -476,9 +477,9 @@ export class KernelManager {
       startedAt,
       stderr: response.stderr,
       stdout: response.stdout,
-      workingDirectory: response.cwd
-        ? (kernel.launch.toLogicalPath?.(response.cwd) ?? response.cwd)
-        : kernel.launch.chdir,
+      // A kernel that reported no cwd is placed where it was launched, which
+      // under Seatbelt is the host directory (#2071), not the logical path.
+      workingDirectory: response.cwd ?? kernel.launch.hostCwd ?? kernel.launch.chdir,
     };
   }
 
@@ -575,7 +576,9 @@ export class KernelManager {
       hostInterpreterMasks,
       hostRuntimeSupport,
       language,
-      pathEnv: sandbox === "seatbelt" ? `${resolve(prefixPath, "bin")}:/usr/bin:/bin` : "/opt/science-env/bin:/usr/bin",
+      pathEnv: sandbox === "seatbelt"
+        ? [resolve(prefixPath, "bin"), ...sandboxPathEntries(sandbox)].join(":")
+        : "/opt/science-env/bin:/usr/bin",
       readOnlyWorkspaceRoot,
       skillRoots,
       workspaceBindArgs: workspaceBinds.args,

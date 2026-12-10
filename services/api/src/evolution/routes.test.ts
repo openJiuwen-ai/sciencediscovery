@@ -541,3 +541,27 @@ test("an editable research_copy Session keeps its marker-less runs in the cross-
   assert.deepEqual(cross.map((run) => run.id).sort(), ["copy-run", "live-run"],
     "only imported snapshots leave the cross-Session list");
 });
+
+test("stop answers 202 while the search runs and 200 once it has settled", async () => {
+  const { orchestrator, origin, store } = await startApi({ sidecarDelayMs: 50 });
+  const run = await startRun(orchestrator, "s-stop-status");
+
+  const stopping = await fetch(`${origin}/api/evolve/runs/${run.id}/stop`, {
+    headers: auth,
+    method: "POST",
+  });
+  assert.equal(stopping.status, 202, "a live run accepts the stop as accepted work");
+  assert.deepEqual(await stopping.json(), { runId: run.id, stopping: true });
+
+  await waitForQuiet(store);
+  const settled = await (await fetch(`${origin}/api/evolve/runs?sessionId=s-stop-status`, { headers: auth })).json() as EvolveRun[];
+  const after = settled.find((entry) => entry.id === run.id)!;
+  assert.ok(!isEvolveRunActive(after.status), "the stopped run reaches a terminal status");
+
+  const again = await fetch(`${origin}/api/evolve/runs/${run.id}/stop`, {
+    headers: auth,
+    method: "POST",
+  });
+  assert.equal(again.status, 200, "a second stop reports the finished run instead of an error");
+  assert.equal((await again.json() as EvolveRun).status, after.status);
+});

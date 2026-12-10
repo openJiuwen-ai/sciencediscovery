@@ -49,6 +49,8 @@ export function trajectoryMaxEvents(env: NodeJS.ProcessEnv = process.env): numbe
 interface RequestEntry {
   id: string;
   agentId: string;
+  /** The recorded entry that opens this request's input. */
+  entryId?: string;
   turn?: number;
   runId?: string;
   /** Present for imported requests; live requests read it from the version store. */
@@ -93,7 +95,7 @@ function packageInputRequests(archived: PackageTrajectory | undefined): RequestE
     // records used `rendered`.
     const rendered = object(object(assembly.trace).renderedContext ?? object(assembly.trace).rendered);
     requests.push({
-      id: entry.contextId, agentId: entry.agentId,
+      id: entry.contextId, agentId: entry.agentId, entryId: entry.id,
       ...(typeof turn === "number" ? { turn } : {}),
       ...(typeof entry.runId === "string" ? { runId: entry.runId } : {}),
       input: redact(context.input),
@@ -124,7 +126,11 @@ function requestOrder(live: readonly TrajectoryRequestRef[], archived: readonly 
  */
 async function trajectoryInputRows(input: {
   sessionId: string;
-  live: { requests: readonly TrajectoryRequestRef[]; modelInput(id: string): Promise<TrajectoryModelInput | undefined> };
+  live: {
+    requests: readonly TrajectoryRequestRef[];
+    modelInput(id: string): Promise<TrajectoryModelInput | undefined>;
+    index: { entries: readonly { id: string; contextId?: string }[]; untimedEntries?: readonly { id: string; contextId?: string }[] };
+  };
   archived?: PackageTrajectory;
   ids: readonly string[];
   signal: AbortSignal;
@@ -150,7 +156,7 @@ async function trajectoryInputRows(input: {
     }
     return order;
   };
-  const read = async (request: RequestEntry): Promise<{ input: unknown; compaction?: unknown } | undefined> => {
+  const read = async (request: RequestEntry): Promise<{ input: unknown; config?: unknown; compaction?: unknown } | undefined> => {
     if (request.input !== undefined) {
       return { input: request.input, ...(request.compaction === undefined ? {} : { compaction: request.compaction }) };
     }
@@ -163,6 +169,12 @@ async function trajectoryInputRows(input: {
       return undefined;
     }
   };
+  // The entry that opens a request's full recorded input; the inspector reads
+  // the prompt and tool catalog from it, and the previous entry for the diff.
+  const requestEntries = new Map<string, string>();
+  for (const entry of [...input.live.index.entries, ...(input.live.index.untimedEntries ?? [])]) {
+    if (entry.contextId !== undefined && !requestEntries.has(entry.contextId)) requestEntries.set(entry.contextId, entry.id);
+  }
   const requests: TrajectoryInputRequest[] = [];
   for (const id of input.ids) {
     const request = byId.get(id);
@@ -171,6 +183,9 @@ async function trajectoryInputRows(input: {
     const previous = position > 0 ? order[position - 1] : undefined;
     const current = await read(request);
     if (current === undefined) { requests.push({ id, agentId: request.agentId, missing: true }); continue; }
+    const currentEntryId = request.entryId ?? requestEntries.get(id);
+    const previousEntryId = previous === undefined
+      ? undefined : previous.entryId ?? requestEntries.get(previous.id);
     // "First" is a fact about the recorded order, not about whether the
     // predecessor's input happened to be readable.
     const first = previous === undefined;
@@ -185,6 +200,9 @@ async function trajectoryInputRows(input: {
         ...(request.turn === undefined ? {} : { turn: request.turn }),
         ...(retry ? { retry: true } : {}),
         unknownPrevious: true,
+        ...(currentEntryId === undefined ? {} : { entryId: currentEntryId }),
+        ...(previousEntryId === undefined ? {} : { previousEntryId }),
+        ...(current.config === undefined ? {} : { requestConfig: current.config }),
         toolCount: toolCountOf(current.input),
         messageCount: messageCountOf(current.input),
         rows: [], total: 0, truncated: false,
@@ -198,6 +216,9 @@ async function trajectoryInputRows(input: {
       ...(first ? { first: true } : {}),
       ...(retry ? { retry: true } : {}),
       ...(first ? { systemPrompt: systemPromptOf(current.input) } : {}),
+      ...(currentEntryId === undefined ? {} : { entryId: currentEntryId }),
+      ...(previousEntryId === undefined ? {} : { previousEntryId }),
+      ...(current.config === undefined ? {} : { requestConfig: current.config }),
       toolCount: toolCountOf(current.input),
       messageCount: messageCountOf(current.input),
       ...(first ? {} : { systemChanged: aligned.systemChanged === true, toolsChanged: aligned.toolsChanged === true }),

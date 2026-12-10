@@ -16,6 +16,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DesktopConfigurationRequest } from "../api/configuration.js";
 
 import { artifactName } from "./artifact-labels.js";
+import { mergeArtifactOutputs, retainedArtifactOutputs } from "./artifact-groups.js";
 import {
   MAX_ATTACHMENTS,
   failUpload,
@@ -64,6 +65,7 @@ import {
   listArtifactOutputs,
   listExecutionRuns,
   listProjects,
+  listSessionArtifactDirectory,
   listRuns,
   listSessions,
   listWorkspaceFiles,
@@ -498,6 +500,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   /** A search hit for an artifact, waiting for the panel to list it. */
   const pendingArtifact = useRef<PendingArtifact | undefined>(undefined);
+  /** The Session the reader was on when that hit was clicked. The wait ends if
+   *  they leave it; it does not require them to enter the hit's Session. */
+  const pendingArtifactSession = useRef<string | undefined>(undefined);
   /**
    * Bumped by every artifact hit.
    *
@@ -947,24 +952,67 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    */
   const artifactsBySession = useRef<Record<string, SessionArtifactOutput[]>>({});
   const artifactsReading = useRef(new Set<string>());
+  /** Sessions whose cache is incomplete — a rejected listing, or one Artifact's
+   *  versions request failed — so the next listing reads them again instead of
+   *  trusting the cache guard. Cleared only by a complete read. */
+  const artifactsPartial = useRef(new Set<string>());
 
   const publishArtifacts = useCallback(() => {
-    setOutputs(Object.values(artifactsBySession.current).flat());
+    // An Artifact can be listed under more than one Session — it was created in
+    // one and rewritten in another — and each cache now reads the directory,
+    // which returns the same versions. A version is one row: dedupe by its id
+    // rather than drawing it once per cache that happened to see it.
+    setOutputs(mergeArtifactOutputs([], Object.values(artifactsBySession.current).flat()));
   }, []);
 
   const readSessionArtifacts = useCallback(
-    (target: string) => {
-      if (artifactsBySession.current[target] !== undefined) return;
+    (target: string, options: { fresh?: boolean } = {}) => {
+      // A cached list is final only when it was read completely: a background
+      // Session whose read lost one Artifact keeps being retried, because
+      // nothing else would ever read it again (only the open Session has
+      // `refreshPanel`). A search hit asks for a document by name, which says
+      // the cached list may be older than that document — a background run can
+      // add one after the read — so it passes `fresh` to skip only this guard.
+      // The in-flight dedupe still applies: a second request for the same
+      // Session joins the read already under way.
+      if (!options.fresh
+        && artifactsBySession.current[target] !== undefined
+        && !artifactsPartial.current.has(target)) return;
       if (artifactsReading.current.has(target)) return;
       artifactsReading.current.add(target);
-      void listArtifactOutputs(client, target)
-        .then((list) => {
-          artifactsBySession.current[target] = list;
-          publishArtifacts();
+      void Promise.allSettled([
+        listArtifactOutputs(client, target),
+        listSessionArtifactDirectory(client, target),
+      ])
+        .then(([attributed, directory]) => {
+          const cached = artifactsBySession.current[target] ?? [];
+          const directoryRead = directory.status === "fulfilled" ? directory.value : undefined;
+          // The directory is only an extra way into 产物. A failed read there
+          // must not throw away the turn-attributed outputs that did arrive,
+          // and a partial directory read keeps the rows it failed to re-read.
+          if (attributed.status === "fulfilled" || directoryRead !== undefined) {
+            artifactsBySession.current[target] = mergeArtifactOutputs(
+              attributed.status === "fulfilled" ? attributed.value : cached,
+              directoryRead?.outputs ?? cached,
+              directoryRead === undefined
+                ? []
+                : retainedArtifactOutputs(cached, directoryRead.failedArtifactIds),
+            );
+            publishArtifacts();
+          }
+          // Only a read that answered both sides, with every versions request
+          // fulfilled, is the Session's list; anything else is retried by the
+          // next `refreshSessionLists`.
+          const complete = attributed.status === "fulfilled"
+            && directoryRead !== undefined
+            && directoryRead.failedArtifactIds.length === 0;
+          if (complete) artifactsPartial.current.delete(target);
+          else artifactsPartial.current.add(target);
         })
         .catch(() => {
           // The panel is secondary. The next listing — a run, an upload, a
           // session action — tries this one again.
+          artifactsPartial.current.add(target);
         })
         .finally(() => artifactsReading.current.delete(target));
     },
@@ -998,6 +1046,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       for (const id of Object.keys(artifactsBySession.current)) {
         if (live.has(id)) continue;
         delete artifactsBySession.current[id];
+        artifactsPartial.current.delete(id);
         dropped = true;
       }
       if (dropped) publishArtifacts();
@@ -1263,21 +1312,41 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
 
   const refreshPanel = useCallback(
     async (target: string) => {
-      // The three reads are independent: an artifact listing that fails must not
-      // leave the workspace tree on the files it had before the run, and a
-      // listing that failed does not hold back what the turns wrote.
-      const [listed, files, executions] = await Promise.allSettled([
+      // The four reads are independent: an artifact listing that fails must not
+      // leave the workspace tree on the files it had before the run, and the
+      // directory is a second way into 产物 because uploads have no turn for
+      // `artifact-outputs` to list.
+      const [listed, directory, files, executions] = await Promise.allSettled([
         listArtifactOutputs(client, target),
+        listSessionArtifactDirectory(client, target),
         listWorkspaceFiles(client, target),
         listExecutionRuns(client, target),
       ]);
       // The panel belongs to the Session it was read for; a read that lands
       // after the user has left it must not fill another Session's panel.
       if (sessionRef.current !== target) return;
-      if (listed.status === "fulfilled") {
-        artifactsBySession.current[target] = listed.value;
+      if (listed.status === "fulfilled" || directory.status === "fulfilled") {
+        const cached = artifactsBySession.current[target] ?? [];
+        const directoryRead = directory.status === "fulfilled" ? directory.value : undefined;
+        // A directory read that succeeded for the Session but failed for one
+        // Artifact must keep that Artifact's cached rows: otherwise one failed
+        // versions request removes an upload from 产物 until a later refresh.
+        artifactsBySession.current[target] = mergeArtifactOutputs(
+          listed.status === "fulfilled" ? listed.value : cached,
+          directoryRead?.outputs ?? cached,
+          directoryRead === undefined
+            ? []
+            : retainedArtifactOutputs(cached, directoryRead.failedArtifactIds),
+        );
         publishArtifacts();
       }
+      // A read that did not answer both sides completely leaves the Session's
+      // cache open to a retry by the next background listing.
+      const complete = listed.status === "fulfilled"
+        && directory.status === "fulfilled"
+        && directory.value.failedArtifactIds.length === 0;
+      if (complete) artifactsPartial.current.delete(target);
+      else artifactsPartial.current.add(target);
       if (executions.status === "fulfilled") setExecutionRuns(executions.value);
       if (files.status === "rejected") return;
       const previous = panelListing.current?.sessionId === target ? panelListing.current.files : [];
@@ -2973,21 +3042,28 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
 
   /**
    * Finish an artifact search hit: the panel lists a Session's artifacts after
-   * `openSession` reads it, so the document opens when its output turns up.
+   * `readSessionArtifacts` reads the Session the hit names, so the document
+   * opens when its output turns up. The reader stays where they were — a hit
+   * in another Session is read beside the open conversation, not by switching
+   * to it.
    *
-   * The wait is dropped as soon as the reader is on another Session — opening a
-   * document they have already left would put it over the wrong conversation.
+   * The wait is dropped as soon as the reader leaves the Session they clicked
+   * from — opening a document they have already left would put it over the
+   * wrong conversation. The hit's own Session is not the gate: that is the
+   * Session whose list is still arriving.
    */
   useEffect(() => {
     const pending = pendingArtifact.current;
     if (pending === undefined) return;
-    if (sessionId !== pending.sessionId) {
+    if (sessionId !== pendingArtifactSession.current) {
       pendingArtifact.current = undefined;
+      pendingArtifactSession.current = undefined;
       return;
     }
     const hit = pendingArtifactHit(outputs, pending);
     if (hit === undefined) return;
     pendingArtifact.current = undefined;
+    pendingArtifactSession.current = undefined;
     void openArtifact(hit);
   }, [artifactTicket, openArtifact, outputs, sessionId]);
 
@@ -3203,11 +3279,15 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       ? TEXT.sidebar.recent
       : activeProject.name;
 
-  /** Open what a result names: a Session, a Project, or an artifact's Session —
-   *  and, for an artifact, the document itself once the panel lists it. */
+  /** Open what a result names: a Session, a Project, or an artifact — and, for
+   *  an artifact, the document itself once its Session's list arrives. */
   const openSearchResult = useCallback((result: WorkbenchSearchResult) => {
     setSearchQuery("");
     setSearchResults(undefined);
+    // A new hit supersedes a wait the previous one left behind: the reader is
+    // asking for this document, not the one they clicked before.
+    pendingArtifact.current = undefined;
+    pendingArtifactSession.current = undefined;
     if (result.kind === "project") {
       // `result.id` is `project:<id>`; the Project actions take the bare id the
       // rest of the API uses, which is why the hit carries `projectId`.
@@ -3217,23 +3297,32 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     if (result.sessionId === undefined) return;
     if (result.kind === "artifact") {
       // The id has to be the bare one — the route composes `artifact:<id>`, and
-      // `pendingArtifactHit` compares it with `output.artifact.id`. A hit for the
-      // Session already open has its outputs in hand, so it opens at once; any
-      // other is held until the read `openSession` starts lists them — which is
-      // why that read is started below, not assumed.
+      // `pendingArtifactHit` compares it with `output.artifact.id`. A hit whose
+      // output is already listed opens at once; any other waits for the read
+      // below. That read is the hit Session's artifact list, not `openSession`:
+      // the panel already lists every Session's output, so the hit opens
+      // beside the conversation the reader is in rather than switching to it.
       const plan = artifactHitPlan(outputs, { id: result.id, sessionId: result.sessionId }, sessionId);
       if ("open" in plan) {
         void openArtifact(plan.open);
         return;
       }
       pendingArtifact.current = plan.pending;
+      // The gate is the Session the reader clicked from: leaving it drops the
+      // wait, while the hit's own Session is only where the list comes from.
+      pendingArtifactSession.current = sessionId;
       setArtifactTicket((ticket) => ticket + 1);
-      void openSession(result.sessionId);
+      // A document already listed opens from `outputs` without another read.
+      // Anything else may be newer than a cached complete list — a background
+      // run can add it after that read — so that one read has to skip the
+      // cache instead of trusting it.
+      readSessionArtifacts(result.sessionId, {
+        fresh: pendingArtifactHit(outputs, plan.pending) === undefined,
+      });
       return;
     }
-    pendingArtifact.current = undefined;
     void openSession(result.sessionId);
-  }, [openArtifact, openSession, outputs, selectProject, sessionId]);
+  }, [openArtifact, openSession, outputs, readSessionArtifacts, selectProject, sessionId]);
 
 
   const actions: WorkspaceActions = useMemo(

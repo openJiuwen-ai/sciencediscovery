@@ -116,7 +116,7 @@ function output(
   artifactId: string,
   name: string,
   versionId: string,
-  over: { kind?: string; mediaType?: string; references?: JsonRecord[] } = {},
+  over: { kind?: string; mediaType?: string; origin?: string; references?: JsonRecord[] } = {},
 ): JsonRecord {
   return {
     artifact: {
@@ -128,7 +128,7 @@ function output(
       kind: over.kind ?? "markdown",
       logicalName: name,
       name,
-      origin: "run",
+      origin: over.origin ?? "run",
       projectId: "project-1",
       sessionId: SESSION,
       updatedAt: AT,
@@ -518,7 +518,10 @@ test("the artifact dialog's 审查 tab shows the version's verdict and can queue
   });
   await page.goto("/");
 
-  await page.getByRole("button", { name: "工作区面板" }).click();
+  await expect(page.locator(".side-session-name", { hasText: "晶体结构分析" })).toBeVisible();
+  const panelToggle = page.getByRole("button", { name: "工作区面板" });
+  // The panel may already be open; its toggle is only drawn while closed.
+  if (await panelToggle.isVisible().catch(() => false)) await panelToggle.click();
   const panel = page.locator(".workspace-panel");
   await panel.getByRole("tab", { name: "产物" }).click();
   await panel.getByRole("button", { name: "main.md" }).click();
@@ -558,7 +561,7 @@ test("the artifact dialog's 审查 tab shows the version's verdict and can queue
   expect(posted.messageId).not.toBe("message-checkpoint-1");
 });
 
-test("the outcome matrix keeps Quick and Deep apart, and a skip says why", async ({ page }) => {
+test("the outcome matrix keeps Quick and Deep apart, and a skip says why", { tag: "@mocked" }, async ({ page }) => {
   // One checkpoint per outcome, in the order the reader meets them: what
   // passed, what only passed its checks, what it flagged, what deep review
   // found, what could not conclude, what failed, and the two opt-outs.
@@ -1141,4 +1144,470 @@ test("a checkpoint over an outdated and a current verdict reports the worse one"
   await expect(sections.nth(1).locator(".review-artifact-verdict")).toHaveText("1 个提醒（已过期）");
   await expect(sections.nth(1)).toHaveClass(/is-warn/u);
   await expect(sections.nth(1).locator(".review-banner.is-stale")).toContainText("产物已有新版本");
+});
+test("a replaced report version turns its verdict into history, and a re-run fills the new card", { tag: "@mocked" }, async ({ page }) => {
+  const first = output("artifact-report", "report.md", "version-1");
+  const replacement = {
+    ...output("artifact-report", "report.md", "version-2").version,
+    content: { hash: "sha256:report-2", size: 20 },
+    createdAt: "2026-10-02T09:00:00.000Z",
+    version: 2,
+  };
+  const mock = await installMockApi(page, {
+    artifactVersions: { [`${SESSION}|artifact-report`]: [first.version] },
+    artifactsBySession: { [SESSION]: [first] },
+    reviewer: { reviews: [review()] },
+    sessions: [makeSession({ messages: [checkpointMessage("message-checkpoint-1", "call-1")] })],
+  });
+  await page.goto("/");
+
+  const card = page.locator(".review-card");
+  await expect(card).toHaveClass(/is-pass/u);
+  await expect(card.locator(".review-summary")).toHaveText("未发现问题");
+
+  // A newer version replaces the one the verdict answered for. The marker is
+  // computed on read, so the same stored record now reads as history.
+  mock.state.artifactVersions[`${SESSION}|artifact-report`] = [first.version, replacement];
+  await page.reload();
+
+  await expect(card).toHaveClass(/is-warn/u);
+  await expect(card.locator(".review-summary")).toHaveText("未发现问题（已过期）");
+  await card.locator(".review-head").click();
+  await expect(card.locator(".review-banner.is-stale")).toContainText("产物已有新版本");
+  const rerun = card.locator(".review-rerun");
+  await expect(rerun).toBeVisible();
+
+  // Re-review from that verdict: the request mints a new checkpoint, and the
+  // card it draws is the one the coordinator's result settles.
+  await rerun.click();
+  await expect(page.getByTestId("review-card-running")).toBeVisible();
+
+  const reviewPosts = () => mock.calls.filter(
+    (call) => call.method === "POST" && call.path === `/api/sessions/${SESSION}/reviewer-specialist/review`,
+  );
+  await expect.poll(() => reviewPosts().length).toBe(1);
+  const posted = JSON.parse(reviewPosts()[0]!.body!) as { messageId?: string };
+  const task = mock.state.reviewer.tasks.find((row) => row.checkpointMessageId === posted.messageId);
+  expect(task).toBeDefined();
+
+  // The coordinator finishes on the new version: the verdict joins the card
+  // the request drew, so that card changes from running to a pass in place.
+  mock.state.reviewer.reviews = [...mock.state.reviewer.reviews, review({
+    artifactContentHash: "sha256:report-2",
+    artifactVersionId: "version-2",
+    checkpointId: String(posted.messageId),
+    createdAt: "2026-10-02T09:00:00.000Z",
+    id: "review-2",
+    toolCallId: String(task!.toolCallId),
+  })];
+
+  const fresh = page.locator(".review-card.is-pass");
+  await expect(fresh).toHaveCount(1, { timeout: 15_000 });
+  await expect(fresh.locator(".review-summary")).toHaveText("未发现问题");
+  await expect(fresh.locator(".review-banner.is-stale")).toHaveCount(0);
+  await expect(page.getByTestId("review-card-running")).toHaveCount(0);
+  // The replaced verdict stays readable as the history it is.
+  await expect(page.locator(".review-card.is-warn").locator(".review-summary"))
+    .toHaveText("未发现问题（已过期）");
+});
+
+test("an automatic Deep review settles into a card that names each source and the check it could not do", { tag: "@mocked" }, async ({ page }) => {
+  const toolCallId = "automatic-review:message-deep";
+  const mock = await installMockApi(page, {
+    reviewer: {
+      tasks: [{
+        artifactVersionIds: ["version-1"],
+        checkpointMessageId: "message-deep",
+        createdAt: AT,
+        feedbackPolicy: "record",
+        id: "task-deep-auto",
+        inputFingerprint: "automatic",
+        origin: "artifact_registered",
+        reviewLevel: "deep",
+        sessionId: SESSION,
+        status: "running",
+        toolCallId,
+      }],
+    },
+    sessions: [makeSession({ messages: [] })],
+  });
+  await page.goto("/");
+  await expect(page.locator(".side-session-name", { hasText: "晶体结构分析" })).toBeVisible();
+  await expect(page.getByTestId("review-card")).toHaveCount(0);
+
+  const deep = review({
+    artifactVersionId: "version-1",
+    checks: undefined,
+    completeness: {
+      required: [{ path: "output/report.md", state: "present" }],
+      source: "brief",
+      status: "complete",
+    },
+    id: "review-deep-auto",
+    notChecked: [{ check: "claim_support", reason: "Source lookup reached no conclusion." }],
+    reviewLevel: "deep",
+    smartStatus: "inconclusive",
+    sourceAssessments: [{
+      assessment: {
+        assessment: "SUPPORTED",
+        claimId: "claim-supported",
+        locatorIds: ["locator-1"],
+        policyVersion: "1",
+        rationale: "原文给出 42% 的数值。",
+      },
+      claim: {
+        artifactVersionId: "version-1",
+        citationKeys: [],
+        id: "claim-supported",
+        kind: "computation",
+        requiredEvidenceLevel: "E4",
+        text: "Response was 42%.",
+      },
+      locators: [{ id: "locator-1" }],
+      snapshots: [],
+    }],
+    toolCallId,
+  });
+
+  // The coordinator finishes outside this window: it writes the checkpoint and
+  // its verdict, then empties the queue. Nothing pushes at the page, so the
+  // queue poll has to bring the card in.
+  const session = mock.state.sessions.find((entry) => entry.id === SESSION);
+  session!.messages = [...(session!.messages as JsonRecord[]), checkpointMessage("message-deep", toolCallId)];
+  mock.state.reviewer.reviews = [deep];
+  mock.state.reviewer.tasks = [];
+
+  const card = page.getByTestId("review-card");
+  await expect(card).toHaveCount(1, { timeout: 15_000 });
+  // The header is a gap, not a pass: part of the claim was never examined.
+  await expect(card).toHaveClass(/is-neutral/u);
+  await expect(card.locator(".review-summary")).toHaveText("未发现问题，但有 1 项未检查");
+  await expect(page.getByTestId("review-card-running")).toHaveCount(0);
+
+  await card.locator(".review-head").click();
+  const rows = card.locator(".review-item");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.locator(".review-item-title"))
+    .toHaveText(["交付完整", "Response was 42%.", "主张与来源的对应"]);
+  // The Deep level is a property of the review, and every row says it.
+  await expect(rows.first().locator(".review-pill")).toHaveText("深度");
+
+  const source = rows.nth(1);
+  await expect(source.locator(".review-item-label")).toHaveText("来源");
+  await expect(source.locator(".review-badge")).toHaveText("支持");
+  await expect(source.locator(".review-item-body")).toContainText("原文给出 42% 的数值。");
+  await expect(source.locator(".review-item-body")).toContainText("1 处来源材料");
+
+  const gap = rows.nth(2);
+  await expect(gap.locator(".review-item-label")).toHaveText("未检查");
+  await expect(gap.locator(".review-badge")).toHaveText("未检查");
+  await expect(gap.locator(".review-item-body")).toHaveText(
+    "深度审查已经尝试核对结论与来源，但没能作出判断（可能缺少足够的原文，或读到的内容无法明确支持或否定结论），所以这一项仍算未检查。这不代表报告有问题。",
+  );
+});
+
+test("turning automatic review off, then choosing Deep, still runs the manual review at Deep", { tag: "@mocked" }, async ({ page }) => {
+  const mock = await installMockApi(page, { sessions: [makeSession()] });
+  await page.goto("/");
+
+  const openMenu = async () => {
+    await page.getByRole("button", { name: "会话设置" }).click();
+    return page.locator(".session-menu");
+  };
+  const menu = await openMenu();
+  const automatic = menu.getByRole("switch", { name: "自动审阅" });
+  await expect(automatic).toHaveAttribute("aria-checked", "true");
+
+  // The switch is turned off through the UI, not handed in as an initial value.
+  await automatic.click();
+  await expect(automatic).toHaveAttribute("aria-checked", "false");
+  await expect.poll(() => mock.state.reviewer.sessionSettings[SESSION]?.automaticReviewEnabled).toBe(false);
+
+  // The level row stays enabled and the choice is written while automatic
+  // review is off, which is the state 立即审查 has to read.
+  await menu.getByRole("button", { name: "审查档位" }).click();
+  await page.locator(".session-flyout-row", { hasText: "深度" }).click();
+  await expect.poll(() => mock.state.reviewer.sessionSettings[SESSION]?.level).toBe("deep");
+  await expect.poll(() => mock.state.reviewer.sessionSettings[SESSION]?.automaticReviewEnabled).toBe(false);
+
+  const writes = mock.calls.filter(
+    (call) => call.method === "PUT" && call.path === `/api/sessions/${SESSION}/reviewer-specialist/settings`,
+  );
+  const levelWrite = JSON.parse(writes.at(-1)!.body!) as { automaticReviewEnabled?: boolean; level?: string };
+  expect(levelWrite.automaticReviewEnabled).toBe(false);
+  expect(levelWrite.level).toBe("deep");
+
+  await page.getByRole("button", { name: "会话设置" }).click();
+  const reopened = page.locator(".session-menu");
+  await expect(reopened.getByRole("button", { name: "审查档位" })).toContainText("深度");
+  await reopened.getByRole("button", { name: "立即审查" }).click();
+
+  await expect(page.locator(".toast.toast-info")).toContainText("已开始审查。");
+  await expect.poll(() => mock.state.reviewer.tasks.length).toBe(1);
+  const queued = mock.state.reviewer.tasks[0] as { origin?: string; reviewLevel?: string };
+  expect(queued.origin).toBe("manual");
+  expect(queued.reviewLevel).toBe("deep");
+});
+
+test("a stop the coordinator refuses puts 立即审查 back and re-reads the queue", { tag: "@mocked" }, async ({ page }) => {
+  const mock = await installMockApi(page, {
+    fail: {
+      method: "POST",
+      message: "No Reviewer Specialist review is active for this session",
+      path: new RegExp(`^/api/sessions/${SESSION}/reviewer-specialist/cancel$`),
+      status: 409,
+    },
+    // A task that stays in flight is what turns the row into a stop.
+    reviewer: { keepRunning: true },
+    sessions: [makeSession()],
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "会话设置" }).click();
+  const menu = page.locator(".session-menu");
+
+  // Start one here: its queue entry is what makes the row a stop. Starting
+  // closes the menu, so it has to be reopened before the stop row exists.
+  await menu.getByRole("button", { name: "立即审查" }).click();
+  await page.getByRole("button", { name: "会话设置" }).click();
+  const running = page.locator(".session-menu");
+  await expect(running.getByRole("button", { name: "停止审查" })).toBeVisible();
+
+  const queueReads = () => mock.calls.filter(
+    (call) => call.method === "GET" && call.path === `/api/sessions/${SESSION}/reviewer-audit-tasks`,
+  ).length;
+  const before = queueReads();
+  // The 409 says the run ended between the click and the cancel. Make the
+  // fixture's queue agree, so the fresh read no longer returns a running task.
+  mock.state.reviewer.tasks = [];
+
+  // The row must not keep offering a stop it cannot perform.
+  await running.getByRole("button", { name: "停止审查" }).click();
+
+  await expect(page.locator(".toast.toast-error"))
+    .toContainText("No Reviewer Specialist review is active for this session");
+  await expect(page.locator(".toast", { hasText: "已停止审查。" })).toHaveCount(0);
+  await expect(running.getByRole("button", { name: "立即审查" })).toBeVisible();
+  await expect(running.getByRole("button", { name: "停止审查" })).toHaveCount(0);
+  // The refusal is followed by a fresh queue read, not by a local guess.
+  await expect.poll(queueReads).toBeGreaterThan(before);
+});
+
+test("an automatic Quick review names the report it checked, and the switch survives a reload", { tag: "@mocked" }, async ({ page }) => {
+  const toolCallId = "automatic-review:message-delivered";
+  const mock = await installMockApi(page, {
+    artifactsBySession: { [SESSION]: [REPORT_OUTPUT] },
+    reviewer: {
+      // The coordinator has an automatic Quick audit in flight for the report
+      // the run just delivered. It has not written its checkpoint yet.
+      tasks: [{
+        artifactVersionIds: ["version-1"],
+        checkpointMessageId: "message-delivered",
+        createdAt: AT,
+        feedbackPolicy: "record",
+        id: "task-delivered",
+        inputFingerprint: "automatic",
+        origin: "artifact_registered",
+        reviewLevel: "quick",
+        sessionId: SESSION,
+        status: "running",
+        toolCallId,
+      }],
+    },
+    sessions: [makeSession({ messages: [] })],
+  });
+  await page.goto("/");
+  await expect(page.locator(".side-session-name", { hasText: "晶体结构分析" })).toBeVisible();
+
+  const queueReads = () => mock.calls.filter(
+    (call) => call.method === "GET" && call.path === `/api/sessions/${SESSION}/reviewer-audit-tasks`,
+  ).length;
+
+  // Automatic review is the product default, and a capability that is on has
+  // nothing to explain beside it.
+  const openMenu = async () => {
+    await page.getByRole("button", { name: "会话设置" }).click();
+    return page.locator(".session-menu");
+  };
+  let menu = await openMenu();
+  const automatic = menu.getByRole("switch", { name: "自动审阅" });
+  await expect(automatic).toHaveAttribute("aria-checked", "true");
+  await expect(menu.locator(".session-menu-note")).toHaveCount(0);
+
+  // Turning it off is remembered across a reload, and turning it back on is
+  // what the session needs before its next delivery.
+  await automatic.click();
+  await expect.poll(() => mock.state.reviewer.sessionSettings[SESSION]?.automaticReviewEnabled).toBe(false);
+  const readsBeforeReload = queueReads();
+  await page.reload();
+  await expect(page.locator(".side-session-name", { hasText: "晶体结构分析" })).toBeVisible();
+  // The reopened page has read the queue, so it knows the audit is still
+  // coming. Finishing it after this read is the transition it can observe.
+  await expect.poll(queueReads).toBeGreaterThan(readsBeforeReload);
+  menu = await openMenu();
+  await expect(menu.getByRole("switch", { name: "自动审阅" })).toHaveAttribute("aria-checked", "false");
+  await menu.getByRole("switch", { name: "自动审阅" }).click();
+  await expect.poll(() => mock.state.reviewer.sessionSettings[SESSION]?.automaticReviewEnabled).toBe(true);
+
+  // No card yet: the coordinator has not finished, and the page has never
+  // been told to look at the transcript.
+  const card = page.getByTestId("review-card");
+  await expect(card).toHaveCount(0);
+
+  // The coordinator finishes: it writes the checkpoint and the verdict, then
+  // empties its queue. The queue emptying is what makes the page read the
+  // transcript, so the card arrives with no click of its own.
+  const session = mock.state.sessions.find((entry) => entry.id === SESSION)!;
+  session.messages = [...(session.messages as JsonRecord[]), checkpointMessage("message-delivered", toolCallId)];
+  mock.state.reviewer.reviews = [review({ toolCallId })];
+  mock.state.reviewer.tasks = [];
+
+  await expect(card).toHaveCount(1, { timeout: 15_000 });
+  await expect(card.locator(".review-summary")).toHaveText("未发现问题");
+  await card.locator(".review-head").click();
+  // The card names the file the verdict answers for and the level that ran:
+  // in a session of many artifacts, the reader can tell which one this is.
+  await expect(card.locator(".review-artifact-name")).toHaveText("report.md");
+  await expect(card.locator(".review-pill").first()).toHaveText("快速");
+
+  // The report the review answered for is in the artifacts area, where the
+  // researcher goes to read the delivered work.
+  await page.getByRole("button", { name: "工作区面板" }).click();
+  const panel = page.locator(".workspace-panel");
+  await panel.getByRole("tab", { name: "产物" }).click();
+  await expect(panel).toContainText("report.md");
+});
+
+test("an uploaded seed is not reviewed, and only the declared copy gets a verdict", { tag: "@mocked" }, async ({ page }) => {
+  const SEED = "seed.md";
+  const REVIEWED = "results/reviewed-copy.md";
+  const toolCallId = "automatic-review:message-reviewed-copy";
+  const mock = await installMockApi(page, { sessions: [makeSession({ messages: [] })] });
+  await page.goto("/");
+  await expect(page.locator(".side-session-name", { hasText: "晶体结构分析" })).toBeVisible();
+
+  // The researcher uploads a synthetic seed through the composer. It lands in
+  // the workspace, and nothing reviews it: an upload is not a deliverable the
+  // run declared.
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "上传文件" }).click();
+  await (await chooser).setFiles([{
+    buffer: Buffer.from("# Synthetic seed\n\nA lifecycle fixture, not a scientific claim.\n"),
+    mimeType: "text/markdown",
+    name: SEED,
+  }]);
+  await expect(page.locator(".attach-card.is-uploaded")).toHaveCount(1);
+  expect(mock.state.files.map((file) => (file as { path: string }).path)).toContain(SEED);
+  await expect(page.getByTestId("review-card")).toHaveCount(0);
+  expect(mock.state.reviewer.tasks).toEqual([]);
+  expect(mock.state.reviewer.reviews).toEqual([]);
+
+  // The service also registers the upload in the artifact catalog. It is a
+  // readable artifact, but still has no checkpoint and no verdict.
+  mock.state.artifacts.push(output("artifact-seed", SEED, "version-seed", { origin: "user_upload" }));
+  // The upload already opened the workspace panel; the catalog is read on
+  // mount, so reload to pick up the artifact the service has now registered.
+  await page.reload();
+  await expect(page.locator(".side-session-name", { hasText: "晶体结构分析" })).toBeVisible();
+  const panel = page.locator(".workspace-panel");
+  await panel.getByRole("tab", { name: "产物" }).click();
+  await expect(panel).toContainText(SEED);
+  await expect(page.getByTestId("review-card")).toHaveCount(0);
+
+  // A run declares a distinct copy as its deliverable, and the coordinator
+  // starts an automatic review of that copy. The reopened page reads the
+  // queue, so the audit is outstanding from its first render.
+  mock.state.artifacts.push(output("artifact-reviewed", REVIEWED, "version-reviewed"));
+  mock.state.reviewer.tasks = [{
+    artifactVersionIds: ["version-reviewed"],
+    checkpointMessageId: "message-reviewed-copy",
+    createdAt: AT,
+    feedbackPolicy: "record",
+    id: "task-reviewed-copy",
+    inputFingerprint: "automatic",
+    origin: "artifact_registered",
+    reviewLevel: "quick",
+    sessionId: SESSION,
+    status: "running",
+    toolCallId,
+  }];
+  const queueReads = () => mock.calls.filter(
+    (call) => call.method === "GET" && call.path === `/api/sessions/${SESSION}/reviewer-audit-tasks`,
+  ).length;
+  const readsBeforeReload = queueReads();
+  await page.reload();
+  await expect(page.locator(".side-session-name", { hasText: "晶体结构分析" })).toBeVisible();
+  await expect.poll(queueReads).toBeGreaterThan(readsBeforeReload);
+  // The row that offers a stop is the app's own statement that it has read the
+  // running task and is polling it. Waiting for it removes any race between
+  // the queue read and the page rendering that state.
+  await page.getByRole("button", { name: "会话设置" }).click();
+  const menu = page.locator(".session-menu");
+  await expect(menu.getByRole("button", { name: "停止审查" })).toBeVisible();
+  // The session menu closes on an outside pointerdown; Escape only closes the
+  // skill palette. Click an unobstructed point outside the menu.
+  await page.mouse.click(10, 10);
+  await expect(menu).toHaveCount(0);
+
+  // The coordinator finishes on the declared copy: its checkpoint and verdict
+  // join the transcript, and the queue empties.
+  const session = mock.state.sessions.find((entry) => entry.id === SESSION)!;
+  session.messages = [...(session.messages as JsonRecord[]), checkpointMessage("message-reviewed-copy", toolCallId)];
+  mock.state.reviewer.reviews = [review({
+    artifactId: "artifact-reviewed",
+    artifactLogicalName: REVIEWED,
+    artifactVersionId: "version-reviewed",
+    id: "review-reviewed-copy",
+    toolCallId,
+  })];
+  mock.state.reviewer.tasks = [];
+
+  const card = page.getByTestId("review-card");
+  await expect(card).toHaveCount(1, { timeout: 15_000 });
+  await card.locator(".review-head").click();
+  // The one verdict is the declared copy's, not the uploaded seed's: the
+  // upload was never given a checkpoint to attach a review to.
+  await expect(card.locator(".review-artifact-name")).toHaveText(REVIEWED);
+  await expect(card.locator(".review-pill").first()).toHaveText("快速");
+  await expect(card).not.toContainText(SEED);
+});
+
+test("a Chinese session names every review control in Chinese, and keeps the chosen level", { tag: "@mocked" }, async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("sciencediscovery-desktop:locale", "zh-CN"));
+  const mock = await installMockApi(page, { sessions: [makeSession()] });
+  await page.goto("/");
+  await expect(page.locator(".side-session-name", { hasText: "晶体结构分析" })).toBeVisible();
+
+  const openMenu = async () => {
+    await page.getByRole("button", { name: "会话设置" }).click();
+    return page.locator(".session-menu");
+  };
+  let menu = await openMenu();
+
+  // The control surface is written in the interface language: the automatic
+  // review switch, its level, and the action that asks for one now. The
+  // product name is localized too (审查 below); the web journey keeps
+  // "Reviewer Specialist" in English, which is the one deliberate difference.
+  await expect(menu.getByRole("switch", { name: "自动审阅" })).toHaveAttribute("aria-checked", "true");
+  await expect(menu.getByRole("button", { name: "审查档位" })).toContainText("快速");
+  await expect(menu.getByRole("button", { name: "立即审查" })).toBeEnabled();
+  await expect(menu).not.toContainText("Reviewer Specialist");
+  await expect(menu).not.toContainText("Automatic review");
+
+  // The level flyout offers both levels in Chinese and explains each one, so
+  // choosing a level never falls back to an English name. The rows are matched
+  // by their exact label: the Deep description also contains the word 快速.
+  await menu.getByRole("button", { name: "审查档位" }).click();
+  await expect(page.locator(".session-flyout-row .session-flyout-label")).toHaveText(["快速", "深度"]);
+  const levelRow = (name: string) => page.locator(".session-flyout-row").filter({
+    has: page.getByText(name, { exact: true }),
+  });
+  await expect(levelRow("快速")).toContainText("确定性检查");
+  await expect(levelRow("深度")).toContainText("逐条核对来源");
+
+  // Selecting Deep writes it and the row keeps showing the Chinese word after
+  // the chosen level has been read back.
+  await levelRow("深度").click();
+  await expect.poll(() => mock.state.reviewer.sessionSettings[SESSION]?.level).toBe("deep");
+  menu = await openMenu();
+  await expect(menu.getByRole("button", { name: "审查档位" })).toContainText("深度");
 });

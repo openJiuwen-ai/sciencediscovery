@@ -352,6 +352,8 @@ describe("a run folds into one line", () => {
     assert.match(html, /run_shell/);
     assert.match(html, /等待权限确认/);
     assert.doesNotMatch(html, /工具正在运行/);
+    // The announced state has to be the wait too, not only the visible note.
+    assert.match(html, /aria-label="[^"]*等待权限确认/);
     // One fold line plus one tool-card note: the same long sentence must not be
     // repeated across the card's summary and body. The fold's tooltip copy is an
     // attribute, not a third rendered body.

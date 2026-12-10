@@ -21,7 +21,7 @@
 #
 # OUTPUT: application/release/perf-local/<timestamp>/ holding the D3 JSONs
 # (size.json / install.json / sessions.json / uninstall.json /
-# smoke-paths.json), every gate's captured log (*.log), and report.html.
+# smoke-paths.json), every gate's captured log (*.log), and perf_report.html.
 #
 # A gate FAILING does not abort the chain (each step's rc is recorded and
 # the rest still run). The script's own exit code is the WORST gate code
@@ -244,5 +244,5 @@ Step "5/5 HTML report"
 $rc = Tee-Run (Join-Path $out "report-build.log") { node (Join-Path $ScriptDir "perf-report-html.mjs") $out }
 Note-Rc "report" $rc
 
-Step "done - report: $(Join-Path $out 'report.html') (worst gate code: $script:worst)"
+Step "done - report: $(Join-Path $out 'perf_report.html') (worst gate code: $script:worst)"
 exit $script:worst

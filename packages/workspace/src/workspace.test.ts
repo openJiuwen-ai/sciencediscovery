@@ -16,7 +16,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { Check } from "typebox/value";
@@ -30,6 +30,7 @@ import {
   type NpuJob,
   type PythonExecutionResult,
   type RemoteJob,
+  type SandboxKind,
   type ShellExecutionResult,
   type WorkspaceFileProvenance,
 } from "@sciencediscovery/schema";
@@ -60,7 +61,8 @@ test("direct recovery tools describe reachable remote scope and forward consent 
   const consent = tools.find(tool => tool.name === "request_direct_execution")!;
   assert.match(consent.description, /configured, reachable local or remote Runner/);
   assert.match(consent.description, /operation_id pins the Runner/);
-  assert.match(consent.description, /Sandbox Always Allow does not apply/);
+  assert.match(consent.description, /Always Allow authorizes a host command like any other action/);
+  assert.match(consent.description, /covers later runs and child Agents of the same Session until revoked/);
   assert.match(consent.description, /PATH=\/usr\/bin:\/bin/);
   assert.match(consent.description, /SSH is not provided/);
   const result = await consent.execute("consent-call", { operation_id: "blocked", command: approved.command, cwd: approved.cwd }, controller.signal);
@@ -200,7 +202,7 @@ test("run_shell selects the latest environment by ID and preserves its execution
   assert.equal(executedToolCallId, "tool-call");
   const modelText = result.content[0]?.type === "text" ? result.content[0].text : "";
   assert.deepEqual(JSON.parse(modelText.split("\nstdout:\n", 1)[0]!), {
-    executionId: "execution", state: "completed", exitCode: 0,
+    executionId: "execution", state: "completed", outcome: "succeeded", exitCode: 0,
     createdFiles: [], modifiedFiles: [],
   });
   assert.match(modelText, /\nstdout:\nok\nstderr:\n$/);
@@ -217,6 +219,110 @@ test("a command written with the workspace's host path uses the sandbox's /works
   // Another directory that merely starts with the same characters is not the workspace.
   assert.equal(sandboxWorkspacePaths(root, `ls ${root}2/a`), `ls ${root}2/a`);
   assert.equal(sandboxWorkspacePaths(root, "ls /workspace/a"), "ls /workspace/a");
+});
+
+// Seatbelt mounts nothing, so `/workspace` is not a path any command can open
+// there: the host path is the spelling that works, and it is left as written
+// (#2071).
+test("a Seatbelt command keeps the host path, because that backend mounts no /workspace", () => {
+  const root = "/Users/x/Library/Application Support/ScienceDiscovery/workspace";
+  assert.equal(
+    sandboxWorkspacePaths(root, `cat ${root}/notes.md`, "seatbelt"),
+    `cat ${root}/notes.md`,
+  );
+  assert.equal(
+    sandboxWorkspacePaths(root, `ls ${root}`, "seatbelt"),
+    `ls ${root}`,
+  );
+  // The mounted-path backends keep the rewrite.
+  assert.equal(sandboxWorkspacePaths(root, `ls ${root}`, "bubblewrap"), "ls /workspace");
+});
+
+// Backends that mount nothing keep the host path as written. A Windows
+// direct-execution Runner (`none`) does not create `/workspace` either, so the
+// same rule applies to it (#2071, #2283).
+test("a direct-execution command keeps the host path, because that backend mounts no /workspace", () => {
+  const root = "/data/projects/p/sessions/s/workspace";
+  assert.equal(
+    sandboxWorkspacePaths(root, `cat ${root}/notes.md`, "none"),
+    `cat ${root}/notes.md`,
+  );
+  assert.equal(
+    sandboxWorkspacePaths(root, `ls ${root}`, "none"),
+    `ls ${root}`,
+  );
+  // An unknown answer still assumes the mounted path, and bubblewrap keeps the rewrite.
+  assert.equal(sandboxWorkspacePaths(root, `ls ${root}`), "ls /workspace");
+  assert.equal(sandboxWorkspacePaths(root, `ls ${root}`, "bubblewrap"), "ls /workspace");
+});
+
+// The Runner's sandbox decides only how a host path is spelled, so run_shell
+// asks for it only when the dispatch has one, and a missing answer must not
+// hold the dispatch up (#2071).
+test("run_shell asks the Runner's sandbox only when a path depends on it, and dispatches without an answer", async (context) => {
+  const root = resolve(process.cwd(), ".tmp", `workspace-sandbox-kind-${process.pid}-${Date.now()}`);
+  await mkdir(root, { recursive: true });
+  context.after(() => rm(root, { force: true, recursive: true }));
+  await writeFile(resolve(root, "analysis.sh"), "echo analysis\n");
+  const asked: { runnerId?: string; signal?: AbortSignal }[] = [];
+  let answer: SandboxKind | undefined = "seatbelt";
+  let probeFails = false;
+  const dispatched: string[] = [];
+  const tools = createWorkspaceTools(root, {
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("run_shell must dispatch through the Shell"); },
+    executeShell: async (code): Promise<ShellExecutionResult> => {
+      dispatched.push(code);
+      return {} as ShellExecutionResult;
+    },
+    sandboxKindFor: async (runnerId, signal) => {
+      asked.push({ runnerId, signal });
+      if (probeFails) throw new Error("Runner is unreachable");
+      return answer;
+    },
+  });
+  const runShell = tools.find((candidate) => candidate.name === "run_shell");
+  assert.ok(runShell);
+  const run = (params: Record<string, unknown>, signal?: AbortSignal) =>
+    runShell.execute("tool-call", params as never, signal, undefined);
+
+  // A relative path is spelled the same by every sandbox, so the Runner is not asked.
+  await run({ command: "cat notes.md" });
+  assert.deepEqual(asked, []);
+  assert.deepEqual(dispatched, ["cat notes.md"]);
+
+  // A host path is spelled for the Runner that will run it, and the run's
+  // signal travels with the question.
+  const controller = new AbortController();
+  await run({ command: `cat '${root}/notes.md'`, runner_id: "remote" }, controller.signal);
+  assert.deepEqual(asked, [{ runnerId: "remote", signal: controller.signal }]);
+  assert.equal(dispatched[1], `cat '${root}/notes.md'`);
+
+  // A script is addressed by a path as well, so it asks too.
+  await run({ scriptPath: "analysis.sh" });
+  assert.equal(asked.length, 2);
+  assert.match(dispatched[2] ?? "", /^\/usr\/bin\/bash '.*\/analysis\.sh'$/u);
+
+  // Direct execution mounts nothing like Seatbelt does: both the command and
+  // the script keep the host path instead of an unresolvable `/workspace`
+  // (#2283).
+  answer = "none";
+  const canonicalScript = await realpath(resolve(root, "analysis.sh"));
+  await run({ command: `cat '${root}/notes.md'` });
+  await run({ scriptPath: "analysis.sh" });
+  assert.equal(dispatched[3], `cat '${root}/notes.md'`);
+  assert.equal(dispatched[4], `/usr/bin/bash '${canonicalScript}'`);
+
+  // No answer keeps the mounted-path spelling: a Runner with nothing to say,
+  // one that cannot be asked, or a run that was stopped while asking.
+  answer = undefined;
+  await run({ command: `cat '${root}/notes.md'` });
+  probeFails = true;
+  const stopped = new AbortController();
+  stopped.abort();
+  await run({ command: `cat '${root}/notes.md'` }, stopped.signal);
+  assert.deepEqual(dispatched.slice(5), ["cat '/workspace/notes.md'", "cat '/workspace/notes.md'"]);
+  assert.equal(asked.length, 6);
 });
 
 test("workspaceRelativeCwd makes a cwd that names the workspace relative and leaves any other one alone", () => {
@@ -2581,6 +2687,9 @@ test("run_shell exposes a compact model result without execution internals or en
   assert.deepEqual(modelResult, {
     executionId: "execution-visible",
     state: "failed",
+    // The mock keeps the pre-#2058 `state: "failed"` shape for a command that
+    // exited 127; the outcome is derived from the exit code the same way.
+    outcome: "command-failed",
     exitCode: 127,
     stdout: "shell-test:\nbash\n",
     stderr: "head: command not found\n",
@@ -2593,6 +2702,7 @@ test("run_shell exposes a compact model result without execution internals or en
       blockedHosts: [{ host: "blocked.example:443", reason: "not approved" }],
       instruction: "Request the complete host set before a new execution",
     },
+    instruction: "The command ran to completion and exited non-zero. That is the command's own result, not an execution failure: read exitCode, stdout and stderr before deciding what to do next, and do not retry the same command unchanged.",
   });
   assert.deepEqual(response.details, {
     ...modelResult, id: "execution-visible", agentId: "agent-internal", runnerId: "runner-internal",
@@ -2805,6 +2915,48 @@ test("Shell progress observation failures and aborts preserve execution semantic
   const withoutObserver = await tool.execute("plain", { command: "search" });
   assert.equal(withoutObserver.isError, false);
   assert.equal(logs, 1, "ordinary calls do not read live logs");
+});
+
+test("a command's own non-zero exit is reported as a result, not as a tool error", async () => {
+  // #2058: `find` returning 1 for an unreadable directory used to arrive as
+  // `isError: true` with an empty stderr, which reads exactly like a sandbox
+  // that never started. The exit code now travels as the command's verdict.
+  const failed = {
+    id: "exit-1", state: "completed", outcome: "command-failed",
+    result: { exitCode: 1, stdout: "", stderr: "" },
+  } as unknown as import("@sciencediscovery/schema").AgentShellExecution;
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [], executePython: async () => { throw new Error("unused"); },
+    executeShell: async () => { throw new Error("unused"); },
+    shellExecutions: {
+      start: async () => failed, wait: async () => failed,
+      logs: async () => ({ chunks: [], nextCursor: 0, retentionTruncated: false, truncated: false }),
+      get: async () => failed, list: () => [failed], cancel: async () => failed,
+    },
+  });
+  const result = await tools.find((tool) => tool.name === "run_shell")!.execute("exit-1", { command: "find . -iname '*.csv'" });
+  assert.equal(result.isError, false, "the runner did its job; only the command said no");
+  assert.equal((result.details as { exitCode?: number }).exitCode, 1, "the exit code is still reported truthfully");
+  assert.equal((result.details as { outcome?: string }).outcome, "command-failed");
+  assert.match(JSON.stringify(result.content), /not an execution failure/);
+});
+
+test("an execution that never produced a result is still a tool error", async () => {
+  const broken = {
+    id: "no-result", state: "failed", outcome: "infrastructure-failed", error: "sandbox setup failed",
+  } as unknown as import("@sciencediscovery/schema").AgentShellExecution;
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [], executePython: async () => { throw new Error("unused"); },
+    executeShell: async () => { throw new Error("unused"); },
+    shellExecutions: {
+      start: async () => broken, wait: async () => broken,
+      logs: async () => ({ chunks: [], nextCursor: 0, retentionTruncated: false, truncated: false }),
+      get: async () => broken, list: () => [broken], cancel: async () => broken,
+    },
+  });
+  const result = await tools.find((tool) => tool.name === "run_shell")!.execute("no-result", { command: "find . -iname '*.csv'" });
+  assert.equal(result.isError, true, "nothing ran to completion, so this is a failure");
+  assert.equal((result.details as { outcome?: string }).outcome, "infrastructure-failed");
 });
 
 test("run_shell foreground wait preserves the full wait_ms budget across a clock tick before the first wait", async () => {

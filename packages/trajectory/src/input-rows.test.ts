@@ -123,3 +123,25 @@ test("an attachment's declared source labels the row and its wrapper is not the 
     { kind: "context", source: "attachment:dataset", text: "rows: 42", position: 1 },
   ]);
 });
+
+test("a wrapped native prompt previews the user's words, and an injected reminder is context", () => {
+  const reminder = user("<system-reminder>\n以下内容不是用户的意图\n\n# 运行时状态\n- 当前模型：x\n</system-reminder>");
+  const envelope = user('你收到一条消息：\n{"source": "tui", "content": "帮我创建一个python文件输出hello world", "type": "user input"}');
+  const aligned = alignModelInput(input([]), input([reminder, envelope]));
+  assert.deepEqual(aligned.rows, [
+    { kind: "context", source: "system-reminder", text: "以下内容不是用户的意图", position: 0 },
+    { kind: "user", text: "帮我创建一个python文件输出hello world", position: 1 },
+  ]);
+});
+
+test("the envelope is recognised by its payload, not by the sentence above it", () => {
+  const renamed = user('A message arrived:\n{"source": "tui", "content": "run it", "type": "user input"}');
+  const aligned = alignModelInput(input([]), input([renamed]));
+  assert.deepEqual(aligned.rows, [{ kind: "user", text: "run it", position: 0 }]);
+});
+
+test("a user who quotes a JSON object keeps their own words", () => {
+  const quoted = user('Please explain this payload:\n{"content": "run it", "type": "example"}');
+  const aligned = alignModelInput(input([]), input([quoted]));
+  assert.deepEqual(aligned.rows, [{ kind: "user", text: "Please explain this payload:", position: 0 }]);
+});

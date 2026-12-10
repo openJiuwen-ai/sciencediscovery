@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type { ApiClient } from "../api/client.js";
 import {
@@ -27,8 +27,10 @@ import {
   buildLedger,
   earlierRequestWindow,
   initialRequestWindow,
+  latestRequestWindow,
   type Ledger,
   type LedgerEntry,
+  type LedgerInputRequest,
   type LedgerRow,
   type LedgerTurn,
 } from "../app/trajectory-ledger.js";
@@ -40,27 +42,33 @@ import { TrajectoryTimeline } from "./TrajectoryTimeline.js";
 interface Props {
   client: ApiClient;
   sessionId: string;
-  title?: string;
   onClose: () => void;
+  /** The Session's model, when the board can name it. */
+  model?: string;
   /** The Session is running; the board refreshes itself while it is. */
   running?: boolean;
   /** How often a running Session is re-read. Tests pass a shorter one. */
   pollMs?: number;
 }
 
-type DetailTab = "overview" | "raw";
+type DetailTab = "overview" | "raw" | "update" | "system" | "tools" | "content" | "preview"
+  | "args" | "result" | "schema" | "timing" | "options" | "usage";
 
 interface FlatItem {
   key: string;
-  type: "header" | "turn" | "row" | "subagent-title" | "sub-row" | "sub-state" | "sub-earlier";
+  type: "header" | "turn" | "row" | "gap" | "subagent-title" | "sub-row" | "sub-state" | "sub-earlier";
   row?: LedgerRow;
   turn?: LedgerTurn;
   subagentId?: string;
   requestNumber?: number;
+  /** The sub-agent ledger's own request metadata, for its boundary dots. */
+  requests?: Map<string, LedgerRow>;
   loading?: boolean;
   error?: string;
   /** The earlier-page row says why it is offered while a query is active. */
   reason?: "search";
+  /** The gap row's count of requests that are not loaded. */
+  count?: number;
 }
 
 const ROW_HEIGHT = 30;
@@ -97,6 +105,7 @@ function kindLabel(row: LedgerRow, requestNumber: number | undefined): string {
     case "compacted": return labels.compacted;
     case "trimmed": return labels.trimmed;
     case "uncompared": return labels.uncompared;
+    case "update": return labels.update;
     case "subagent-group": return TEXT.trajectoryView.inspector.subagent;
     default: return row.kind;
   }
@@ -106,13 +115,26 @@ function rowText(row: LedgerRow): string {
   if (row.kind === "compacted") return TEXT.trajectoryView.compactedRow(row.messages, row.pruned);
   if (row.kind === "trimmed") return TEXT.trajectoryView.trimmedRow(row.messages, row.pruned);
   if (row.kind === "uncompared") return TEXT.trajectoryView.uncomparedRow;
+  if (row.kind === "update") return TEXT.trajectoryView.updateRow(row.systemChanged === true, row.toolsChanged === true);
   if (row.kind === "subagent-group") return TEXT.trajectoryView.subagentTitle(row.text);
   if (row.kind === "context" && row.source === undefined && row.toolCount !== undefined) return TEXT.trajectoryView.toolsRow(row.toolCount);
   if (row.kind === "context" && row.source !== undefined) return sourceLabel(row.source);
+  // A tool call and its result share one row: name and arguments, then the output.
+  if ((row.kind === "tool" || row.kind === "mcp") && row.resultPreview !== undefined) {
+    const call = row.preview ?? row.text;
+    const result = clipLine(row.resultPreview);
+    return result === "" ? clipLine(call) : `${clipLine(call)} → ${result}`;
+  }
   // A reply's preview is what the model wrote; a tool row's is its name and arguments.
   if (row.preview !== undefined && row.preview !== "") return row.preview;
   if (row.kind === "assistant" && (row.text === "model.completed" || row.text === "Model result")) return "";
   return row.text;
+}
+
+/** One line of text, shortened for a ledger cell. */
+function clipLine(text: string, max = 120): string {
+  const line = text.split(/\r?\n/u).find((candidate) => candidate.trim().length > 0)?.trim() ?? "";
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
 /** A token count, or the dash the table uses for an unreported one. */
@@ -125,6 +147,7 @@ function sourceLabel(source: string): string {
   if (source.startsWith("durable:")) return labels.durable(source.slice("durable:".length));
   if (source.startsWith("attachment:")) return labels.attachment(source.slice("attachment:".length));
   if (source === "runtime") return labels.runtime;
+  if (source === "system-reminder") return labels.systemReminder;
   return labels.other(source);
 }
 
@@ -177,6 +200,117 @@ function rawValue(row: LedgerRow, detail: TrajectoryDetail | undefined): unknown
   return undefined;
 }
 
+/** The request snapshot's input, when the detail carries one. */
+function snapshotInput(detail: TrajectoryDetail | undefined): Record<string, unknown> {
+  return recordOf(recordOf(detail?.context).input);
+}
+
+/** An assistant message's text: `content`, then the recorded anthropic blocks. */
+function assistantBody(value: unknown): string {
+  const message = recordOf(recordOf(value).assistantMessage ?? recordOf(value).message);
+  const plain = messageText(message.content);
+  if (plain !== "") return plain;
+  const blocks = Array.isArray(message.anthropic_content) ? message.anthropic_content.map(recordOf) : [];
+  const texts = blocks.map((block) => typeof block.text === "string" ? block.text : "").filter((part) => part !== "");
+  if (texts.length > 0) return texts.join("\n");
+  const thinking = blocks.map((block) => block.type === "thinking" && typeof block.thinking === "string" ? block.thinking : "")
+    .filter((part) => part !== "");
+  if (thinking.length > 0) return thinking.join("\n");
+  return "";
+}
+
+/** A content value that may be a string or a list of blocks. */
+function messageText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((part) => typeof part === "string" ? part
+    : typeof recordOf(part).text === "string" ? String(recordOf(part).text) : "").join("\n");
+}
+
+/**
+ * A user message's own words, unwrapping the native backend's envelope. The
+ * shape is matched, not the sentence, so a different wording or locale still
+ * unwraps while a user who quotes a JSON object keeps their words.
+ */
+function userBody(value: unknown): string {
+  const content = messageText(recordOf(value).content);
+  const raw = content.trim();
+  const start = raw.indexOf("{");
+  if (start >= 0) {
+    try {
+      const parsed = recordOf(JSON.parse(raw.slice(start)) as unknown);
+      const envelope = typeof parsed.content === "string" && parsed.content.trim() !== ""
+        && (parsed.type === "user input" || (typeof parsed.source === "string" && typeof parsed.timestamp === "string"));
+      if (envelope) return String(parsed.content);
+    } catch { /* not an envelope payload */ }
+  }
+  return content;
+}
+
+/** A tool call's recorded arguments. */
+function toolArgs(detail: TrajectoryDetail | undefined): unknown {
+  const value = recordOf(detail?.value);
+  const call = recordOf(value.call ?? value.trace ?? value.step);
+  return call.args ?? call.arguments ?? value.arguments;
+}
+
+/** The tool a row names: the record's own name, else its label without a turn suffix. */
+function toolName(row: LedgerRow, detail: TrajectoryDetail | undefined): string {
+  const value = recordOf(detail?.value);
+  const call = recordOf(value.call ?? value.trace ?? value.step);
+  const recorded = call.name ?? call.tool;
+  if (typeof recorded === "string" && recorded !== "") return recorded;
+  return row.text.replace(/ · turn \d+$/u, "");
+}
+
+/** A tool result's recorded output. */
+function toolResult(detail: TrajectoryDetail | undefined): string {
+  const value = recordOf(detail?.value);
+  const trace = recordOf(value.call ?? value.trace);
+  const details = recordOf(trace.details);
+  return messageText(value.output) || messageText(trace.output) || messageText(details.stdout)
+    || messageText(value.chunk) || messageText(value.content)
+    || messageText(recordOf(value.result).content) || messageText(value.result);
+}
+
+/** The tool definitions of one request snapshot. */
+function toolDefinitions(detail: TrajectoryDetail | undefined): Record<string, unknown>[] {
+  const tools = snapshotInput(detail).tools;
+  return Array.isArray(tools) ? tools.map(recordOf) : [];
+}
+
+/** One tool's definition, by the name the row shows. */
+function toolDefinition(detail: TrajectoryDetail | undefined, name: string): Record<string, unknown> | undefined {
+  return toolDefinitions(detail).find((tool) => String(tool.name ?? tool.id ?? "") === name);
+}
+
+function pretty(value: unknown): string {
+  return typeof value === "string" ? value : JSON.stringify(value, null, 2) ?? String(value);
+}
+
+/** The tabs a record type offers, in the order the panel shows them. */
+function detailTabs(row: LedgerRow | undefined): { id: DetailTab; label: string }[] {
+  const labels = TEXT.trajectoryView.inspector;
+  const overview = { id: "overview" as const, label: labels.overview };
+  const raw = { id: "raw" as const, label: labels.raw };
+  if (row === undefined) return [overview, raw];
+  switch (row.kind) {
+    case "system": return [overview, { id: "system", label: labels.systemPrompt }, { id: "tools", label: labels.toolList }, raw];
+    case "update": return [overview, { id: "update", label: labels.update }, { id: "system", label: labels.systemPrompt }, { id: "tools", label: labels.toolList }, raw];
+    case "context":
+      return row.toolCount !== undefined && row.source === undefined
+        ? [overview, { id: "tools", label: labels.toolList }, raw]
+        : [overview, raw];
+    case "request": return [overview, { id: "options", label: labels.options }, { id: "usage", label: labels.usage }, { id: "timing", label: labels.timing }, raw];
+    case "user": return [overview, { id: "content", label: labels.content }, raw];
+    case "assistant": return [overview, { id: "preview", label: labels.preview }, raw];
+    case "tool":
+    case "tool-result": return [overview, { id: "args", label: labels.args }, { id: "result", label: labels.result }, { id: "schema", label: labels.schema }, { id: "timing", label: labels.timing }, raw];
+    default: return [overview, raw];
+  }
+}
+
+
 /**
  * The Session's trajectory board: the recorded requests and their entries in
  * one ledger, with a details panel for whichever row is selected.
@@ -185,9 +319,11 @@ function rawValue(row: LedgerRow, detail: TrajectoryDetail | undefined): unknown
  * snapshots itself. The first request is loaded with the tail window so the
  * system prompt is on screen, and earlier pages load on demand.
  */
-export function Trajectory({ client, sessionId, title, onClose, running = false, pollMs = LIVE_POLL_MS }: Props) {
+export function Trajectory({ client, sessionId, onClose, model, running = false, pollMs = LIVE_POLL_MS }: Props) {
   const [index, setIndex] = useState<TrajectoryIndex>();
   const [inputs, setInputs] = useState<TrajectoryInputRows>();
+  /** The first request's rows, kept apart from the paged history. */
+  const [headerRequest, setHeaderRequest] = useState<LedgerInputRequest>();
   const [loading, setLoading] = useState(true);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [indexError, setIndexError] = useState<string>();
@@ -196,6 +332,13 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
   const [selected, setSelected] = useState<LedgerRow>();
   const [detail, setDetail] = useState<TrajectoryDetail>();
   const [detailError, setDetailError] = useState<string>();
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [previousDetail, setPreviousDetail] = useState<TrajectoryDetail>();
+  const [previousError, setPreviousError] = useState<string>();
+  const [previousLoading, setPreviousLoading] = useState(false);
+  const [resultDetail, setResultDetail] = useState<TrajectoryDetail>();
+  const [resultError, setResultError] = useState<string>();
+  const [resultLoading, setResultLoading] = useState(false);
   const [tab, setTab] = useState<DetailTab>("overview");
   const [showAllRaw, setShowAllRaw] = useState(false);
   const [scrollTop, setScrollTop] = useState(0);
@@ -203,7 +346,7 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [subLedgers, setSubLedgers] = useState<ReadonlyMap<string, { inputs?: TrajectoryInputRows; ledger?: Ledger; loading?: boolean; error?: string }>>(new Map());
   const [taskDetail, setTaskDetail] = useState<TrajectoryDetail>();
-  const [actualDuration, setActualDuration] = useState(true);
+  const [actualDuration, setActualDuration] = useState(false);
   const [timelineSelection, setTimelineSelection] = useState<TimeDomain>();
   const [query, setQuery] = useState("");
   const [callsCollapsed, setCallsCollapsed] = useState(false);
@@ -231,15 +374,25 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
       if (signal.aborted) return;
       setIndex(nextIndex);
       const requestIds = buildLedger(nextIndex, undefined).requestIds;
-      const window = initialRequestWindow(requestIds);
+      const window = latestRequestWindow(requestIds);
       if (window.length === 0) {
+        setHeaderRequest(undefined);
         setInputs({ schemaVersion: 1, sessionId, requests: [] });
         setLoading(false);
         return;
       }
       try {
-        const rows = await fetchTrajectoryInputRows(client, sessionId, window, signal);
-        if (!signal.aborted) setInputs(rows);
+        // The header request is read with the page but kept out of the paged
+        // history, so the system prompt is always visible without pinning a
+        // request into the middle of the window.
+        const ids = [...new Set([...window, requestIds[0]!])];
+        const rows = await fetchTrajectoryInputRows(client, sessionId, ids, signal);
+        if (signal.aborted) return;
+        setHeaderRequest(rows.requests.find((request) => request.id === requestIds[0]));
+        setInputs({
+          ...rows,
+          requests: rows.requests.filter((request) => request.id !== requestIds[0] || window.includes(request.id)),
+        });
       } catch (reason) {
         if (!signal.aborted) setInputsError(messageOf(reason));
       }
@@ -257,7 +410,7 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
     return () => controller.abort();
   }, [reload]);
 
-  const ledger = useMemo(() => (index === undefined ? undefined : buildLedger(index, inputs)), [index, inputs]);
+  const ledger = useMemo(() => (index === undefined ? undefined : buildLedger(index, inputs, { headerRequest })), [headerRequest, index, inputs]);
   const timeline = useMemo(() => {
     const blocks: TimeBlock[] = [];
     const rowByKey = new Map<string, LedgerRow>();
@@ -304,12 +457,22 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
     (ledger?.requestIds ?? []).forEach((id, position) => numbers.set(id, position + 1));
     return numbers;
   }, [ledger]);
+  const requestRows = useMemo(() => {
+    const rows = new Map<string, LedgerRow>();
+    for (const row of ledger?.requests ?? []) {
+      if (row.requestId !== undefined) rows.set(row.requestId, row);
+    }
+    return rows;
+  }, [ledger]);
   const searching = query.trim() !== "";
-  const matchRow = useCallback((row: LedgerRow, agentLabel?: string): boolean =>
-    matchesQuery(searchableText([
-      kindLabel(row, requestNumbers.get(row.requestId ?? "")),
-      rowText(row), row.status, row.subagentLabel, agentLabel,
-    ]), query), [query, requestNumbers]);
+  const matchRow = useCallback((row: LedgerRow, agentLabel?: string, requestNumber?: number): boolean => {
+    const number = requestNumber ?? requestNumbers.get(row.requestId ?? "");
+    return matchesQuery(searchableText([
+      kindLabel(row, number),
+      ...(row.requestStart === true ? [TEXT.trajectoryView.kind.request(number ?? 0)] : []),
+      rowText(row), row.status, row.resultPreview, row.subagentLabel, agentLabel,
+    ]), query);
+  }, [query, requestNumbers]);
   const entriesByAgent = useMemo(() => {
     const map = new Map<string, LedgerEntry[]>();
     for (const entry of [...(index?.entries ?? []), ...(index?.untimedEntries ?? index?.historicalEntries ?? [])]) {
@@ -337,6 +500,16 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
     .map((request) => request.id)), [inputs]);
   const earlier = useMemo(() => (ledger === undefined ? undefined
     : earlierRequestWindow(ledger.requestIds, loadedIds)), [ledger, loadedIds]);
+  // The history is a contiguous tail. Everything before its first loaded
+  // request is missing, and the boundary sits at the top of the loaded ledger.
+  const gap = useMemo(() => {
+    if (ledger === undefined) return undefined;
+    const ids = ledger.requestIds;
+    const firstLoaded = ids.findIndex((id) => loadedIds.has(id));
+    if (firstLoaded <= 0) return undefined;
+    const missing = ids.slice(0, firstLoaded).filter((id) => !loadedIds.has(id));
+    return missing.length === 0 ? undefined : { count: missing.length };
+  }, [ledger, loadedIds]);
 
   const loadEarlier = useCallback(async () => {
     if (ledger === undefined || earlier === undefined || loadingEarlier) return;
@@ -398,7 +571,7 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
       const loaded = new Set((base.requests ?? [])
         .filter((request) => request.missing !== true)
         .map((request) => request.id));
-      const wanted = initialRequestWindow(requestIds, LIVE_REQUEST_PAGE).filter((id) => !loaded.has(id));
+      const wanted = latestRequestWindow(requestIds, LIVE_REQUEST_PAGE).filter((id) => !loaded.has(id));
       const rows = wanted.length === 0 ? undefined : await fetchTrajectoryInputRows(client, sessionId, wanted, signal);
       if (signal.aborted) return;
       setIndex(next);
@@ -478,11 +651,23 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
     // A pick and a tick can land in one commit; the ref then still names the
     // previous row, and replacing that row would undo the click.
     if (current === undefined || selected?.key !== current.key) return;
-    const fresh = [...ledger.headerRows, ...ledger.turns.flatMap((turn) => turn.rows)]
-      .find((row) => row.key === current.key);
+    const fresh = [
+      ...ledger.headerRows,
+      ...ledger.turns.flatMap((turn) => turn.rows),
+      // A request dot selects a metadata row from `ledger.requests`, which is
+      // outside the turn rows; sub-agent request dots use the sub ledgers.
+      ...ledger.requests,
+      ...[...subLedgers.values()].flatMap((state) => state.ledger === undefined ? [] : [
+        ...state.ledger.headerRows,
+        ...state.ledger.turns.flatMap((turn) => turn.rows),
+        ...state.ledger.requests,
+      ]),
+    ].find((row) => row.key === current.key);
     if (fresh === undefined) return;
     const changed = fresh.endTime !== current.endTime || fresh.status !== current.status
       || fresh.time !== current.time || fresh.preview !== current.preview || fresh.text !== current.text
+      || fresh.toolCalls !== current.toolCalls
+      || fresh.messageCount !== current.messageCount || fresh.toolCount !== current.toolCount
       || JSON.stringify(fresh.usage) !== JSON.stringify(current.usage);
     if (changed) { selectedRef.current = fresh; setSelected(fresh); }
     if (fresh.entryId === undefined || (!changed && fresh.endTime !== undefined)) return;
@@ -495,7 +680,7 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
         if (value !== undefined && !controller.signal.aborted && selectedRef.current?.entryId === entryId) setDetail(value);
       })
       .catch(() => undefined);
-  }, [client, ledger, liveTick, sessionId]);
+  }, [client, ledger, liveTick, sessionId, subLedgers]);
 
   useEffect(() => { selectedRef.current = selected; }, [selected]);
   // A live read lands its records at the end; only a reader already there is
@@ -561,9 +746,13 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
   }, [autoOpened, loadSubagent]);
 
   const selectedKey = selected?.key;
+  const selectedResultEntryId = selected?.resultEntryId;
+  const selectedPreviousEntryId = selected?.previousEntryId;
   useEffect(() => {
     setDetail(undefined);
     setDetailError(undefined);
+    setPreviousDetail(undefined);
+    setPreviousError(undefined);
     setTaskDetail(undefined);
     setShowAllRaw(false);
     setTab("overview");
@@ -572,10 +761,21 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
     const current = selectedRef.current;
     if (current === undefined) return;
     const controller = new AbortController();
+    setDetailLoading(current.entryId !== undefined);
     if (current.entryId !== undefined) {
       void fetchTrajectoryDetail(client, sessionId, current.entryId, controller.signal)
-        .then((value) => { if (!controller.signal.aborted) setDetail(value); })
-        .catch((reason) => { if (!controller.signal.aborted) setDetailError(messageOf(reason)); });
+        .then((value) => { if (!controller.signal.aborted) { setDetail(value); setDetailLoading(false); } })
+        .catch((reason) => {
+          if (!controller.signal.aborted) { setDetailError(messageOf(reason)); setDetailLoading(false); }
+        });
+    }
+    setPreviousLoading(current.previousEntryId !== undefined);
+    if (current.previousEntryId !== undefined) {
+      void fetchTrajectoryDetail(client, sessionId, current.previousEntryId, controller.signal)
+        .then((value) => { if (!controller.signal.aborted) { setPreviousDetail(value); setPreviousLoading(false); } })
+        .catch((reason) => {
+          if (!controller.signal.aborted) { setPreviousError(messageOf(reason)); setPreviousLoading(false); }
+        });
     }
     if (current.taskResultEntryId !== undefined) {
       void fetchTrajectoryDetail(client, sessionId, current.taskResultEntryId, controller.signal)
@@ -584,6 +784,22 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
     }
     return () => controller.abort();
   }, [client, selectedKey, sessionId]);
+
+  // A tool row's result lives in a second record. Read it when its tab is
+  // opened, including when a live tick pairs the row while that tab is open.
+  useEffect(() => {
+    setResultDetail(undefined);
+    setResultError(undefined);
+    if (tab !== "result" || selectedResultEntryId === undefined) { setResultLoading(false); return; }
+    const controller = new AbortController();
+    setResultLoading(true);
+    void fetchTrajectoryDetail(client, sessionId, selectedResultEntryId, controller.signal)
+      .then((value) => { if (!controller.signal.aborted) { setResultDetail(value); setResultLoading(false); } })
+      .catch((reason) => {
+        if (!controller.signal.aborted) { setResultError(messageOf(reason)); setResultLoading(false); }
+      });
+    return () => controller.abort();
+  }, [client, selectedResultEntryId, sessionId, tab]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
@@ -626,6 +842,7 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
     for (const row of ledger.headerRows) {
       if (rowShown(row)) flat.push({ key: row.key, type: "header", row });
     }
+    if (gap !== undefined) flat.push({ key: "gap:top", type: "gap", count: gap.count });
     for (const turn of ledger.turns) {
       // A search ignores the folded turn: its hits must be visible.
       if (!searching && collapsed.has(turn.turn)) {
@@ -647,16 +864,21 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
         }
         const numbers = new Map<string, number>();
         state.ledger.requestIds.forEach((id, position) => numbers.set(id, position + 1));
+        const subRequests = new Map<string, LedgerRow>();
+        for (const request of state.ledger.requests) {
+          if (request.requestId !== undefined) subRequests.set(request.requestId, request);
+        }
         const subLabel = ledger.subagents.find((subagent) => subagent.id === subagentId)?.label;
         let matchedRows = 0;
         for (const subTurn of state.ledger.turns) {
           for (const subRow of subTurn.rows) {
             if (folded && foldsWithCall(subRow)) continue;
-            if (searching && !matchRow(subRow, subLabel)) continue;
+            if (searching && !matchRow(subRow, subLabel, numbers.get(subRow.requestId ?? ""))) continue;
             matchedRows += 1;
             flat.push({
               key: `sub:${subRow.key}`, type: "sub-row", row: subRow, subagentId,
               requestNumber: numbers.get(subRow.requestId ?? ""),
+              requests: subRequests,
             });
           }
         }
@@ -674,7 +896,7 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
       }
     }
     return flat;
-  }, [autoOpened, callsCollapsed, collapsed, expanded, ledger, matchRow, searching, subLedgers]);
+  }, [autoOpened, callsCollapsed, collapsed, expanded, gap, ledger, matchRow, searching, subLedgers]);
 
   // Filtering or folding shortens the list; keep the scroll position inside it.
   useEffect(() => {
@@ -701,10 +923,190 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
     });
   };
 
+  const tabs = detailTabs(selected);
+  const renderTab = (): ReactNode => {
+    if (selected === undefined) return null;
+    const labels = TEXT.trajectoryView.inspector;
+    const loadingDetail = detailLoading && detail === undefined;
+    const notice = (text: string): ReactNode => <p className="trajectory-notice">{text}</p>;
+    if (tab === "update") {
+      if ((detailLoading && detail === undefined) || (previousLoading && previousDetail === undefined)) return notice(labels.loading);
+      if (selected.previousEntryId === undefined) return notice(labels.comparisonUnavailable);
+      if (detailError !== undefined) return notice(`${labels.comparisonUnavailable}：${detailError}`);
+      if (previousError !== undefined) return notice(`${labels.comparisonUnavailable}：${previousError}`);
+      const beforePrompt = snapshotInput(previousDetail).systemPrompt;
+      const afterPrompt = snapshotInput(detail).systemPrompt;
+      const promptBefore = typeof beforePrompt === "string" ? beforePrompt : "";
+      const promptAfter = typeof afterPrompt === "string" ? afterPrompt : "";
+      const beforeTools = toolDefinitions(previousDetail).map((tool) => String(tool.name ?? tool.id ?? ""));
+      const afterTools = toolDefinitions(detail).map((tool) => String(tool.name ?? tool.id ?? ""));
+      const added = afterTools.filter((name) => !beforeTools.includes(name));
+      const removed = beforeTools.filter((name) => !afterTools.includes(name));
+      return (
+        <div className="trajectory-update">
+          <h4>{labels.systemPrompt}</h4>
+          {promptBefore === promptAfter ? <p className="trajectory-notice">{labels.unchanged}</p> : (
+            <>
+              <h5>{labels.before}</h5>
+              <pre className="trajectory-raw">{promptBefore}</pre>
+              <h5>{labels.after}</h5>
+              <pre className="trajectory-raw">{promptAfter}</pre>
+            </>
+          )}
+          <h4>{labels.toolList}</h4>
+          {added.length === 0 && removed.length === 0 ? <p className="trajectory-notice">{labels.unchanged}</p> : (
+            <ul className="trajectory-tools">
+              {added.map((name) => <li key={`added:${name}`}><strong>+ {name}</strong></li>)}
+              {removed.map((name) => <li key={`removed:${name}`}><strong>− {name}</strong></li>)}
+            </ul>
+          )}
+        </div>
+      );
+    }
+    if (tab === "system") {
+      if (loadingDetail) return notice(labels.loading);
+      const prompt = snapshotInput(detail).systemPrompt;
+      return typeof prompt === "string" && prompt !== "" ? <pre className="trajectory-raw">{prompt}</pre> : notice(labels.noContent);
+    }
+    if (tab === "tools") {
+      if (loadingDetail) return notice(labels.loading);
+      const tools = toolDefinitions(detail);
+      if (tools.length === 0) return notice(labels.noTools);
+      return (
+        <ul className="trajectory-tools">
+          {tools.map((tool, index) => (
+            <li key={String(tool.name ?? index)}>
+              <strong>{String(tool.name ?? `#${index + 1}`)}</strong>
+              {typeof tool.description === "string" && tool.description !== ""
+                ? <p>{tool.description}</p> : null}
+            </li>
+          ))}
+        </ul>
+      );
+    }
+    if (tab === "content") {
+      if (loadingDetail) return notice(labels.loading);
+      const text = userBody(rawValue(selected, detail)) || selected.text;
+      return text === "" ? notice(labels.noContent) : <pre className="trajectory-raw">{text}</pre>;
+    }
+    if (tab === "preview") {
+      if (loadingDetail) return notice(labels.loading);
+      const text = assistantBody(detail?.value) || selected.preview || "";
+      return text === "" ? notice(labels.noContent) : <pre className="trajectory-raw">{text}</pre>;
+    }
+    if (tab === "args") {
+      if (loadingDetail) return notice(labels.loading);
+      const args = toolArgs(detail);
+      return args === undefined ? notice(labels.noArgs) : <pre className="trajectory-raw">{pretty(args)}</pre>;
+    }
+    if (tab === "result") {
+      const source = selected.kind === "tool-result" ? detail : resultDetail ?? detail;
+      const text = toolResult(source);
+      if (text !== "") return <pre className="trajectory-raw">{text}</pre>;
+      // The completion read may still be in flight; wait for it rather than
+      // claiming nothing was recorded.
+      if (detailLoading || resultLoading) return notice(labels.loading);
+      // A failed completion read does not erase what the row itself recorded.
+      if (selected.resultPreview !== undefined) return <pre className="trajectory-raw">{selected.resultPreview}</pre>;
+      if (resultError !== undefined) return notice(`${TEXT.trajectoryView.errors.detail}：${resultError}`);
+      return notice(labels.noResult);
+    }
+    if (tab === "schema") {
+      if (loadingDetail) return notice(labels.loading);
+      const name = toolName(selected, detail);
+      const definition = toolDefinition(detail, name) ?? toolDefinition(resultDetail, name);
+      return definition === undefined ? notice(labels.noSchema) : <pre className="trajectory-raw">{pretty(definition)}</pre>;
+    }
+    if (tab === "timing") {
+      return (
+        <dl className="trajectory-overview">
+          {selected.time !== null ? <div><dt>{labels.started}</dt><dd>{clock(selected.time)}</dd></div> : null}
+          {selected.endTime !== undefined ? <div><dt>{labels.ended}</dt><dd>{clock(selected.endTime)}</dd></div> : null}
+          <div><dt>{labels.duration}</dt><dd>{span(selected) ?? TEXT.trajectoryView.timeUnknown}</dd></div>
+        </dl>
+      );
+    }
+    if (tab === "options") {
+      return selected.requestConfig === undefined
+        ? notice(labels.noConfig)
+        : <pre className="trajectory-raw">{pretty(selected.requestConfig)}</pre>;
+    }
+    if (tab === "usage") {
+      const usage = selected.usage;
+      return usage === undefined ? notice(TEXT.trajectoryView.timeUnknown) : (
+        <dl className="trajectory-overview">
+          <div><dt>{labels.input}</dt><dd>{tokens(usage.input)}</dd></div>
+          <div><dt>{labels.output}</dt><dd>{tokens(usage.output)}</dd></div>
+          <div><dt>{labels.thinking}</dt><dd>{tokens(usage.reasoning)}</dd></div>
+          <div><dt>Cache read</dt><dd>{tokens(usage.cacheRead)}</dd></div>
+          <div><dt>Cache write</dt><dd>{tokens(usage.cacheWrite)}</dd></div>
+        </dl>
+      );
+    }
+    if (tab === "overview") {
+      return (
+        <dl className="trajectory-overview">
+          <div><dt>{labels.type}</dt><dd>{kindLabel(selected, selected.requestNumber ?? requestNumbers.get(selected.requestId ?? ""))}</dd></div>
+          {selected.turn !== null ? <div><dt>{labels.turn}</dt><dd>{selected.turn}</dd></div> : null}
+          {selected.requestId !== undefined ? (
+            <div><dt>{labels.request}</dt><dd>{selected.requestNumber ?? requestNumbers.get(selected.requestId) ?? "—"}</dd></div>
+          ) : null}
+          {selected.messageCount !== undefined ? <div><dt>{labels.messages}</dt><dd>{selected.messageCount}</dd></div> : null}
+          {selected.toolCount !== undefined ? <div><dt>{labels.tools}</dt><dd>{selected.toolCount}</dd></div> : null}
+          {selected.inputRows !== undefined ? <div><dt>{labels.rows}</dt><dd>{labels.requestRows(selected.inputRows)}</dd></div> : null}
+          {selected.status !== undefined ? <div><dt>{labels.status}</dt><dd>{selected.status}</dd></div> : null}
+          {selected.time !== null ? <div><dt>{labels.started}</dt><dd>{clock(selected.time)}</dd></div> : null}
+          {selected.endTime !== undefined ? <div><dt>{labels.ended}</dt><dd>{clock(selected.endTime)}</dd></div> : null}
+          {span(selected) !== null ? <div><dt>{labels.duration}</dt><dd>{span(selected)}</dd></div> : null}
+          {selected.subagentId !== undefined ? (
+            <>
+              <div><dt>{labels.subagent}</dt><dd>{selected.subagentLabel ?? selected.subagentId}</dd></div>
+              <div><dt>{labels.records}</dt><dd>{selected.subagentCount ?? 0}</dd></div>
+              {selected.subagentUsage !== undefined ? (
+                <>
+                  <div><dt>{labels.input}</dt><dd>{tokens(selected.subagentUsage.input)}</dd></div>
+                  <div><dt>{labels.output}</dt><dd>{tokens(selected.subagentUsage.output)}</dd></div>
+                  <div><dt>{labels.thinking}</dt><dd>{tokens(selected.subagentUsage.reasoning)}</dd></div>
+                </>
+              ) : null}
+              {taskDetail !== undefined ? (
+                <>
+                  <div><dt>{labels.task}</dt><dd>{String(taskArgs(detail).description ?? "—")}</dd></div>
+                  <div><dt>{labels.subagentType}</dt><dd>{String(taskArgs(detail).subagent_type ?? taskArgs(detail).specialistId ?? "—")}</dd></div>
+                  <div><dt>{labels.status}</dt><dd>{String(taskSummary(taskDetail).status ?? taskSummary(taskDetail).subagent_status ?? "—")}</dd></div>
+                  <div><dt>{labels.result}</dt><dd>{String(taskSummary(taskDetail).finalText ?? taskSummary(taskDetail).error ?? taskSummary(taskDetail).subagent_error ?? "—")}</dd></div>
+                </>
+              ) : null}
+            </>
+          ) : null}
+        </dl>
+      );
+    }
+    // raw
+    return (
+      <>
+        {detailError !== undefined ? <p className="trajectory-notice" role="alert">{TEXT.trajectoryView.errors.detail}：{detailError}</p> : null}
+        {detailLoading && detail === undefined ? <p className="trajectory-notice">{labels.loading}</p>
+          : rawText === "" && detailError === undefined ? (
+            <p className="trajectory-notice">{labels.unavailable}</p>
+          ) : (
+            <pre className="trajectory-raw">{rawShown}</pre>
+          )}
+        {rawText.length > RAW_PREVIEW_CHARACTERS ? (
+          <button className="trajectory-button" onClick={() => setShowAllRaw((current) => !current)} type="button">
+            {showAllRaw ? labels.showLess : labels.showAll}
+          </button>
+        ) : null}
+        {selected.kind === "request" || selected.kind === "system" ? (
+          <p className="trajectory-hint">{labels.snapshot}</p>
+        ) : null}
+      </>
+    );
+  };
+
   return (
     <section className="trajectory" aria-label={TEXT.trajectoryView.title}>
       <header className="trajectory-toolbar">
-        <h1 className="trajectory-title">{title ?? TEXT.trajectoryView.title}</h1>
         {ledger !== undefined ? (
           <span className="trajectory-summary">
             {TEXT.trajectoryView.summary(ledger.turns.length, ledger.entryCount, ledger.agentCount)}
@@ -755,19 +1157,12 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
             className="trajectory-search"
             onChange={(event) => setQuery(event.currentTarget.value)}
             placeholder={TEXT.trajectoryView.searchPlaceholder}
+            title={query.trim() === "" ? TEXT.trajectoryView.searchPlaceholder : query}
             type="search"
             value={query}
           />
-          {earlier !== undefined ? (
-            <button className="trajectory-button" disabled={loadingEarlier} onClick={() => void loadEarlier()} type="button">
-              {loadingEarlier ? TEXT.trajectoryView.loadingEarlier : TEXT.trajectoryView.loadEarlier}
-            </button>
-          ) : null}
           <button className="trajectory-button" onClick={() => { const controller = new AbortController(); void reload(controller.signal); }} type="button">
             {TEXT.trajectoryView.refresh}
-          </button>
-          <button className="trajectory-button trajectory-back" onClick={onClose} type="button">
-            {TEXT.trajectoryView.back}
           </button>
         </div>
       </header>
@@ -789,7 +1184,10 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
         <TrajectoryTimeline
           actualDuration={actualDuration}
           blocks={timeline.blocks}
+          hasEarlier={earlier !== undefined}
           lanes={timeline.lanes}
+          loadingEarlier={loadingEarlier}
+          onLoadEarlier={() => void loadEarlier()}
           onSelect={(rowKey) => {
             const row = timeline.rowByKey.get(rowKey);
             if (row !== undefined) setSelected(row);
@@ -808,7 +1206,7 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
             <span>{TEXT.trajectoryView.inspector.input}</span>
             <span>{TEXT.trajectoryView.inspector.output}</span>
             <span>{TEXT.trajectoryView.inspector.thinking}</span>
-            <span />
+            <span>{TEXT.trajectoryView.inspector.time}</span>
           </div>
         ) : null}
         <div
@@ -840,6 +1238,18 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
             <div className="trajectory-inner">
               <div style={{ height: start * ROW_HEIGHT }} aria-hidden="true" />
               {items.slice(start, end).map((item) => {
+                if (item.type === "gap") {
+                  return (
+                    <div className="trajectory-row trajectory-status-row trajectory-gap" key={item.key}>
+                      <span className="trajectory-event">
+                        <span className="trajectory-text">{TEXT.trajectoryView.gapRows(item.count ?? 0)}</span>
+                        <button className="trajectory-button" disabled={loadingEarlier} onClick={() => void loadEarlier()} type="button">
+                          {loadingEarlier ? TEXT.trajectoryView.loadingEarlier : TEXT.trajectoryView.loadEarlier}
+                        </button>
+                      </span>
+                    </div>
+                  );
+                }
                 if (item.type === "turn") {
                   return (
                     <div
@@ -909,6 +1319,9 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
                 }
                 const row = item.row!;
                 const sub = item.type === "sub-row";
+                const requestMap = sub ? item.requests : requestRows;
+                const requestNumber = sub ? item.requestNumber : requestNumbers.get(row.requestId ?? "");
+                const request = requestMap?.get(row.requestId ?? "");
                 return (
                   <div
                     className={sub ? "trajectory-row trajectory-sub-row" : "trajectory-row"}
@@ -929,12 +1342,45 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
                     }}
                   >
                     <span className="trajectory-event">
+                      {row.requestStart === true ? (
+                        <>
+                          <button
+                            aria-label={TEXT.trajectoryView.requestAria(requestNumber ?? 0)}
+                            className="trajectory-request-dot"
+                            data-selected={selected?.key === `request:${row.requestId}` || undefined}
+                            key="request-dot"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              if (request !== undefined) setSelected(request);
+                            }}
+                            onKeyDown={(event) => {
+                              // Enter and Space are the row's activation keys;
+                              // Escape must reach the window handler that closes
+                              // the inspector and returns to the conversation.
+                              if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+                            }}
+                            title={TEXT.trajectoryView.requestAria(requestNumber ?? 0)}
+                            type="button"
+                          >
+                            <span className="trajectory-request-dot-label">
+                              {TEXT.trajectoryView.kind.request(requestNumber ?? 0)}
+                            </span>
+                          </button>
+                          {row.kind !== "request" && request?.retry === true ? (
+                            <span className="trajectory-badge trajectory-badge-retry">
+                              {TEXT.trajectoryView.retryBadge}
+                            </span>
+                          ) : null}
+                        </>
+                      ) : null}
                       <span className="trajectory-kind" data-kind={row.kind}>
                         {kindLabel(row, sub ? item.requestNumber : requestNumbers.get(row.requestId ?? ""))}
                       </span>
                       {row.kind === "request" ? (
                         <span className="trajectory-meta">
-                          {TEXT.trajectoryView.requestMeta(row.messageCount ?? 0, row.toolCount ?? 0)}
+                          <span className="trajectory-meta-text">
+                            {TEXT.trajectoryView.requestMeta(row.messageCount ?? 0, row.toolCount ?? 0)}
+                          </span>
                           {row.first === true ? <span className="trajectory-badge">{TEXT.trajectoryView.firstBadge}</span> : null}
                           {row.retry === true ? <span className="trajectory-badge trajectory-badge-retry">{TEXT.trajectoryView.retryBadge}</span> : null}
                         </span>
@@ -957,9 +1403,9 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
                         the three cells empty so the reported numbers stand out. */}
                     {row.kind === "assistant" ? (
                       <>
-                        <span className="trajectory-tokens">{tokens(row.usage?.input)}</span>
-                        <span className="trajectory-tokens">{tokens(row.usage?.output)}</span>
-                        <span className="trajectory-tokens">{tokens(row.usage?.reasoning)}</span>
+                        <span className="trajectory-tokens" title={tokens(row.usage?.input)}>{tokens(row.usage?.input)}</span>
+                        <span className="trajectory-tokens" title={tokens(row.usage?.output)}>{tokens(row.usage?.output)}</span>
+                        <span className="trajectory-tokens" title={tokens(row.usage?.reasoning)}>{tokens(row.usage?.reasoning)}</span>
                       </>
                     ) : (
                       <span className="trajectory-tokens trajectory-tokens-empty" aria-hidden="true" />
@@ -978,7 +1424,7 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
           <aside className="trajectory-inspector" aria-label={TEXT.trajectoryView.inspector.raw} data-row-kind={selected.kind}>
             <header className="trajectory-inspector-head">
               <span className="trajectory-kind" data-kind={selected.kind}>
-                {kindLabel(selected, requestNumbers.get(selected.requestId ?? ""))}
+                {kindLabel(selected, selected.requestNumber ?? requestNumbers.get(selected.requestId ?? ""))}
               </span>
               <span className="trajectory-inspector-time">{clock(selected.time)}</span>
               <button className="trajectory-inspector-close" onClick={() => setSelected(undefined)} type="button" aria-label={TEXT.trajectoryView.inspector.close}>
@@ -986,69 +1432,20 @@ export function Trajectory({ client, sessionId, title, onClose, running = false,
               </button>
             </header>
             <div className="trajectory-tabs" role="tablist">
-              <button aria-selected={tab === "overview"} className={tab === "overview" ? "trajectory-tab active" : "trajectory-tab"} onClick={() => setTab("overview")} role="tab" type="button">
-                {TEXT.trajectoryView.inspector.overview}
-              </button>
-              <button aria-selected={tab === "raw"} className={tab === "raw" ? "trajectory-tab active" : "trajectory-tab"} onClick={() => setTab("raw")} role="tab" type="button">
-                {TEXT.trajectoryView.inspector.raw}
-              </button>
+              {tabs.map((entry) => (
+                <button
+                  aria-selected={tab === entry.id}
+                  className={tab === entry.id ? "trajectory-tab active" : "trajectory-tab"}
+                  key={entry.id}
+                  onClick={() => setTab(entry.id)}
+                  role="tab"
+                  type="button"
+                >
+                  {entry.label}
+                </button>
+              ))}
             </div>
-            <div className="trajectory-inspector-body">
-              {tab === "overview" ? (
-                <dl className="trajectory-overview">
-                  <div><dt>{TEXT.trajectoryView.inspector.type}</dt><dd>{kindLabel(selected, requestNumbers.get(selected.requestId ?? ""))}</dd></div>
-                  {selected.turn !== null ? <div><dt>{TEXT.trajectoryView.inspector.turn}</dt><dd>{selected.turn}</dd></div> : null}
-                  {selected.requestId !== undefined ? (
-                    <div><dt>{TEXT.trajectoryView.inspector.request}</dt><dd>{requestNumbers.get(selected.requestId) ?? "—"}</dd></div>
-                  ) : null}
-                  {selected.messageCount !== undefined ? <div><dt>{TEXT.trajectoryView.inspector.messages}</dt><dd>{selected.messageCount}</dd></div> : null}
-                  {selected.toolCount !== undefined ? <div><dt>{TEXT.trajectoryView.inspector.tools}</dt><dd>{selected.toolCount}</dd></div> : null}
-                  {selected.inputRows !== undefined ? <div><dt>{TEXT.trajectoryView.inspector.rows}</dt><dd>{TEXT.trajectoryView.inspector.requestRows(selected.inputRows)}</dd></div> : null}
-                  {selected.status !== undefined ? <div><dt>{TEXT.trajectoryView.inspector.status}</dt><dd>{selected.status}</dd></div> : null}
-                  {selected.time !== null ? <div><dt>{TEXT.trajectoryView.inspector.started}</dt><dd>{clock(selected.time)}</dd></div> : null}
-                  {selected.endTime !== undefined ? <div><dt>{TEXT.trajectoryView.inspector.ended}</dt><dd>{clock(selected.endTime)}</dd></div> : null}
-                  {span(selected) !== null ? <div><dt>{TEXT.trajectoryView.inspector.duration}</dt><dd>{span(selected)}</dd></div> : null}
-                  {selected.subagentId !== undefined ? (
-                    <>
-                      <div><dt>{TEXT.trajectoryView.inspector.subagent}</dt><dd>{selected.subagentLabel ?? selected.subagentId}</dd></div>
-                      <div><dt>{TEXT.trajectoryView.inspector.records}</dt><dd>{selected.subagentCount ?? 0}</dd></div>
-                      {selected.subagentUsage !== undefined ? (
-                        <>
-                          <div><dt>{TEXT.trajectoryView.inspector.input}</dt><dd>{tokens(selected.subagentUsage.input)}</dd></div>
-                          <div><dt>{TEXT.trajectoryView.inspector.output}</dt><dd>{tokens(selected.subagentUsage.output)}</dd></div>
-                          <div><dt>{TEXT.trajectoryView.inspector.thinking}</dt><dd>{tokens(selected.subagentUsage.reasoning)}</dd></div>
-                        </>
-                      ) : null}
-                      {taskDetail !== undefined ? (
-                        <>
-                          <div><dt>{TEXT.trajectoryView.inspector.task}</dt><dd>{String(taskArgs(detail).description ?? "—")}</dd></div>
-                          <div><dt>{TEXT.trajectoryView.inspector.subagentType}</dt><dd>{String(taskArgs(detail).subagent_type ?? taskArgs(detail).specialistId ?? "—")}</dd></div>
-                          <div><dt>{TEXT.trajectoryView.inspector.status}</dt><dd>{String(taskSummary(taskDetail).status ?? taskSummary(taskDetail).subagent_status ?? "—")}</dd></div>
-                          <div><dt>{TEXT.trajectoryView.inspector.result}</dt><dd>{String(taskSummary(taskDetail).finalText ?? taskSummary(taskDetail).error ?? taskSummary(taskDetail).subagent_error ?? "—")}</dd></div>
-                        </>
-                      ) : null}
-                    </>
-                  ) : null}
-                </dl>
-              ) : (
-                <>
-                  {detailError !== undefined ? <p className="trajectory-notice" role="alert">{TEXT.trajectoryView.errors.detail}：{detailError}</p> : null}
-                  {rawText === "" && detailError === undefined ? (
-                    <p className="trajectory-notice">{TEXT.trajectoryView.inspector.unavailable}</p>
-                  ) : (
-                    <pre className="trajectory-raw">{rawShown}</pre>
-                  )}
-                  {rawText.length > RAW_PREVIEW_CHARACTERS ? (
-                    <button className="trajectory-button" onClick={() => setShowAllRaw((current) => !current)} type="button">
-                      {showAllRaw ? TEXT.trajectoryView.inspector.showLess : TEXT.trajectoryView.inspector.showAll}
-                    </button>
-                  ) : null}
-                  {selected.kind === "request" || selected.kind === "system" ? (
-                    <p className="trajectory-hint">{TEXT.trajectoryView.inspector.snapshot}</p>
-                  ) : null}
-                </>
-              )}
-            </div>
+            <div className="trajectory-inspector-body">{renderTab()}</div>
           </aside>
         ) : null}
       </div>

@@ -17,7 +17,8 @@ import { readFileSync, writeFileSync, readdirSync, realpathSync, statSync, mkdir
 import { resolve, relative, join, isAbsolute, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validatePlan, verifyResults, digest, canonical, subplan } from './plan.mjs';
-import { preflight, hostPlatform, hostArch } from './environment.mjs';
+import { hostPlatform, hostArch } from './environment.mjs';
+import { preflightPlan } from './probes.mjs';
 import { invokeWorker } from './process.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -159,7 +160,7 @@ export async function execute({ root, cwd = root, plan, outputDir, python = 'pyt
   for (const entry of plan.entries) inside(root, entry.source);
   mkdirSync(outputDir, { recursive: true });
   writeJSON(join(outputDir, 'plan.json'), plan); // Written BEFORE inspecting environment.
-  const checked = await preflight(plan, { env });
+  const checked = await preflightPlan(plan, { env });
   writeJSON(join(outputDir, 'preflight.json'), checked);
   const errors = checked.problems.map(p => `${p.code}: ${p.key}`);
   const results = [];

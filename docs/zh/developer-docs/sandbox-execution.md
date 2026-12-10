@@ -92,6 +92,20 @@ Docker 默认的 readonlyPaths / maskedPaths 会让内核拒绝在沙箱自己�
 
 旧同步端点在客户端断开时 abort。受管理 Shell Execution 不因客户端等待期限或断开而自动停止，取消须走 Execution 管理端点。
 
+macOS 的 Seatbelt 后端没有挂载这一步：它默认拒绝，只对系统目录放行读与执行。其 Shell 的 `PATH` 以
+`/usr/bin:/bin:/sbin` 结尾，由 `sandboxPathEntries`（`services/runner/src/executor.ts`）统一拼装；存在
+Command Line Tools 目录或所选环境时，对应的 `bin` 目录位于这些条目之前。包含 `/sbin` 是因为 macOS 把
+`md5` 等 BSD 校验工具放在该目录，而配置本就允许执行该子树——漏掉它只会把一个能跑的二进制变成
+`command not found`（#2072）。这只改变命令按名称解析的结果：`/sbin` 中依赖沙箱所禁止能力的工具仍会失败，
+例如 `ping` 能被找到，但会以 `ping: sendto: Operation not permitted` 失败。`sysctl` 所在的 `/usr/sbin`
+仍不在 `PATH` 中。Linux 沙箱仍为 `/usr/bin:/bin`，因此依赖 `/sbin` 工具的命令
+在两者之间不可移植；需要在两边都能跑时，用 `cksum`、`shasum` 或 `python3 -c 'import hashlib …'`。
+
+Seatbelt 配置还允许命令使用自己的文件描述符：`/dev/fd/N` 可读可写（`/dev/stdin`、`/dev/stdout`、
+`/dev/stderr` 都指向它），`/dev/zero` 可读，因此进程替换（`cat <(…)`）、重定向到 `/dev/stdout` 以及
+`dd if=/dev/zero` 都能在沙箱内运行。`/dev` 下的其他设备一律不放行，`/dev/zero` 也不可写（#2280）。`node test/api/sandbox-shell-idioms-journey.mjs`
+会在 Mac 上对着生产 Runner 逐项验证这些用法。
+
 ### 3.1 沙箱网络访问
 
 沙箱网络访问是系统设置里的策略，由 API 在创建 Permission Epoch 时快照进 epoch（`networkPolicy` + `networkAccess`，含内容派生的 `revision`），Runner 按该快照决定沙箱形态。它与「网络代理」设置无关：后者管的是 API / Gateway / MCP 自身的出站，不影响沙箱代码。
@@ -185,6 +199,8 @@ launch 具体做的事：
 
 ## 4. 执行模型与配额
 
+工作区路径的写法取决于目标 Runner 的沙箱。bubblewrap 把工作区读写挂载到 `/workspace`，因此 `run_shell` 会把命令中的工作区宿主路径改写为该挂载路径。Seatbelt 与直接执行（`sandbox: "none"`，包括 Windows 桌面 Runner）不做任何挂载：`pwd`、`workingDirectory` 与会话环境 profile 携带工作区的宿主路径，`run_shell` 也原样透传宿主路径而不再改写成 `/workspace`（#2071、#2283）。在这类后端上使用宿主路径或相对于 cwd 的路径；bubblewrap 之外 `/workspace` 既不存在也不会被合成。
+
 - **同一 Workspace 单写**：同一物理 Workspace 的写入跨进程串行，不同 Workspace 可并行。执行进程退出并完成 CAS 快照/ref 提交后才释放租约；状态和日志查询不取写锁。
 - **配额**（可配置）：
   - 工作区总量默认 **10 GiB**（`SCIENCE_AGENT_MAX_WORKSPACE_BYTES` / 系统设置 `runnerMaxWorkspaceBytes`）；**`0` = 不限制**。有限时执行前检查，执行中每 100 ms 轮询，超限 `SIGKILL`。
@@ -248,6 +264,8 @@ HTTP `/execute`、`/execute-shell`、`/shell-executions` 在创建 Workspace 或
 
 历史 Session profile 不再注入。每次显式选择 cwd 与环境，需要的 export 和命令写在同一个脚本中。Python/R 内存不跨调用保留；Notebook 式共享内存不属于本次实现。
 
+终态 Execution 记录携带两个判定，而不是一个。`state` 表示执行是否以已发布的结果结束；`outcome` 表示命令自己的退出码意味着什么（`succeeded`、`command-failed`、`network-denied`、`infrastructure-failed`、`cancelled`）。非零退出是 `completed` + `outcome: "command-failed"`，不会是 `state: "failed"`。对带有 `outcome` 的记录，该状态表示执行结束时没有已发布的结果：什么都没跑，例如提交被拒或沙箱从未启动；或者结果没能提交——这时记录为 `failed` + `outcome: "infrastructure-failed"`，记录上仍带着结果。在 `outcome` 字段出现之前写入的记录，把跑过且非零退出的命令记为 `state: "failed"` 加非零退出码，按同一规则读取。在下"什么都没跑"的结论之前，先看 `outcome` 和结果本身。检查点续跑读的同样是 `outcome`：它只从"跑过且失败"的命令继续，而沙箱从未启动就没有可续的东西。
+
 ## 8. Runner 恢复的真实模型 E2E
 
 [`test/journey-runner-recovery-real.spec.ts`](../../../test/journey-runner-recovery-real.spec.ts)
@@ -301,10 +319,18 @@ Runner 实例、OS 账号、工作区、命令及失去隔离的影响。拒绝�
 的绝对路径。裸命令 `python3` 只搜索最小 PATH；在 macOS 上可能选中系统占位
 程序或失败，而不是使用预期的安装。更换解释器会改变命令，需要匹配的直执授权。
 
-沙箱的 Always Allow 和 JiuwenSwarm 普通工具授权不包含直执许可。“允许匹配”仅
-覆盖当前 Session、Agent、run、目标实例、账号、工作区/目录及完全相同的命令。
-不设固定 TTL；可通过现有权限管理撤销，run 结束或取消后不可继续使用，也不会
-传给子 Agent 或后续 run。每个返回的授权在提交前即被消耗，即使提交失败也不可
+沙箱的 Always Allow 会把主机执行当作普通动作授权，切换到该模式也会结算已在等待的
+主机请求。“允许同类操作”按命令类别保留本会话级授权：取程序加上该 CLI 声明的子命令
+（`gh issue edit …` 同属 `gh issue edit`，`kubectl get pods …` 同属 `kubectl get pods`，
+`gh issue close …` 则是另一类）；未声明子命令的程序只按整条命令匹配，因此
+`rm -rf build` 不覆盖 `rm -rf build /etc`，而每条 `git` 命令各自成类
+（git 未声明子命令，它的破坏力在 flag 与后续操作数上）。子命令尚未取全就遇到 flag
+（如 `gh --repo x issue edit …`）、串联、重定向、命令替换、带引号或经
+`sudo`/`env`/`sh -c` 包装的行只按原样匹配。
+该授权绑定批准时的 Runner、目标、账号、工作区与目录（同样的命令换到另一台 Runner 或
+工作区会重新询问），覆盖本会话的后续 run 与子 Agent，直到通过现有权限管理撤销，
+不设固定 TTL。
+每个返回的授权在提交前即被消耗，即使提交失败也不可
 重用。Runner 重启会改变实例标识，需要重新授权。当前仅支持沙箱故障后的恢复。
 
 执行仍使用 Execution ID、日志、取消、超时、工作区版本和产物溯源；记录包含

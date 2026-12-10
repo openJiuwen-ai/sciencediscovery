@@ -93,10 +93,11 @@ test("shutdown drains an in-flight array write before the data directory goes aw
   const session = await store.createSession(project.id, "One", {}, {}, { allowUnconfiguredModel: true });
   // Gate the window that actually races teardown - inside the write, between
   // writing the temp file and renaming it - and drive it through a DIRECT
-  // writeArray caller (`appendMessage`), not a mutateArray one: the direct
-  // callers are the majority of array writers and a queue keyed on the mutating
-  // caller would miss every one of them.
+  // writeArray caller, not a mutateArray one. appendMessage now serializes its
+  // complete mutation, so call the direct writer explicitly to keep this drain
+  // test exercising writers outside the mutating-caller queue.
   const store$ = store as unknown as {
+    writeArray(path: string, values: unknown[]): Promise<void>;
     writeArrayFile(path: string, values: unknown[]): Promise<void>;
     whenWritesSettle(timeoutMs?: number): Promise<boolean>;
     arrayMutationQueues: Map<string, Promise<void>>;
@@ -107,7 +108,7 @@ test("shutdown drains an in-flight array write before the data directory goes aw
   let release!: () => void;
   const gate = new Promise<void>((resolveGate) => { release = resolveGate; });
   store$.writeArrayFile = async (path, values) => { entered(); await gate; return writeArrayFile(path, values); };
-  const pending = store.appendMessage(session.id, "user", "hello");
+  const pending = store$.writeArray(resolve(tempRoot, "messages", `${session.id}.json`), []);
   await inWrite;
   assert.equal(store$.arrayMutationQueues.size, 0, "a direct caller registers nothing in the mutating-caller queue");
   let settled = false;
@@ -6386,24 +6387,81 @@ test("an action JiuwenSwarm's permission engine let through is allowed and recor
 });
 
 
-test("direct consent is separate from sandbox Always Allow and matching grants are revocable", async context => {
+test("Always Allow covers host commands, and a matching grant covers the command class", async context => {
   const root = resolve(process.cwd(), ".tmp", `direct-permissions-${Date.now()}-${process.pid}`);
   await mkdir(root, { recursive: true });
   context.after(() => rm(root, { recursive: true, force: true }));
   const store = new SessionStore(root); await store.load();
   const project = await store.createProject("Direct permissions");
   const session = await store.createSession(project.id, "Direct", {}, {}, { allowUnconfiguredModel: true });
-  const request = await store.requestPermission(session.id, "direct_code", "direct:scope-a", "Host command", { executionId: "run" });
-  assert.equal(request.allowed, false);
-  if (request.allowed) throw new Error("Expected consent");
-  await store.setApprovalMode(session.id, "always_allow");
-  assert.equal(store.getPermissionRequest(request.request.id)?.state, "pending");
-  assert.equal((await store.requestPermission(session.id, "code", "workspace-code", "Sandbox")).allowed, true);
-  const decision = await store.decidePermissionRequest(request.request.id, "allow_matching");
-  assert.equal((await store.requestPermission(session.id, "direct_code", "direct:scope-a", "Same scope", { executionId: "run" })).allowed, true);
-  assert.equal((await store.requestPermission(session.id, "direct_code", "direct:scope-b", "Changed scope", { executionId: "run" })).allowed, false);
+  const host = { account: "user:1000:1000", cwd: "", runnerId: "local", target: "machine:instance", workspaceRoot: "/workspace" };
+  const ask = (command: string, resource: string, scope: Partial<typeof host> = {}) => store.requestPermission(
+    session.id, "direct_code", resource, "Host command",
+    { description: { ...host, ...scope, command, kind: "direct-host" }, executionId: "run" },
+  );
+
+  // ask_for_dangerous: the host command asks, and its answer names a class.
+  const first = await ask("gh issue edit 2136", "direct:edit");
+  assert.equal(first.allowed, false);
+  if (first.allowed) throw new Error("Expected consent");
+  const decision = await store.decidePermissionRequest(first.request.id, "allow_matching");
+  assert.match(decision.grant?.resource ?? "", /^direct-class:gh issue edit@[0-9a-f]{16}$/,
+    "the grant covers the command class on the host it was made for, not the exact string #2136 rejected");
+
+  // The same subcommand runs without a second card, and a flag after it does
+  // not cancel the class; a sibling subcommand, another program, or the same
+  // words on another Runner or workspace asks.
+  assert.equal((await ask("gh issue edit 2", "direct:edit-2")).allowed, true);
+  assert.equal((await ask("gh issue edit 3 --title y", "direct:edit-flag")).allowed, true);
+  const sibling = await ask("gh issue close 1", "direct:close");
+  assert.equal(sibling.allowed, false, "gh issue close is its own class, not gh issue edit");
+  if (sibling.allowed) throw new Error("Expected consent");
+  const moved = await ask("gh issue edit 2136", "direct:moved", {
+    account: "root:0:0", runnerId: "build-01", target: "machine:builder-07", workspaceRoot: "/srv/other",
+  });
+  assert.equal(moved.allowed, false, "a class grant does not travel to another host");
+  if (moved.allowed) throw new Error("Expected consent");
+
+  // A program with no declared subcommand is matched by its exact line: a
+  // grant for `rm -rf build` does not answer `rm -rf build /etc`.
+  const other = await ask("rm -rf build", "direct:rm");
+  assert.equal(other.allowed, false);
+  if (other.allowed) throw new Error("Expected consent");
+  const rmDecision = await store.decidePermissionRequest(other.request.id, "allow_matching");
+  assert.match(rmDecision.grant?.resource ?? "", /^direct-class:rm -rf build@[0-9a-f]{16}$/,
+    "an undeclared program keeps the whole line as its class");
+  assert.equal((await ask("rm -rf build", "direct:rm-same")).allowed, true);
+  const wider = await ask("rm -rf build /etc", "direct:rm-wider");
+  assert.equal(wider.allowed, false, "an appended operand is another exact line");
+  if (wider.allowed) throw new Error("Expected consent");
+
+  // A chained line never inherits the class of its first command, and a
+  // newline-separated line is a chain even though horizontal whitespace is
+  // collapsed.
+  const chained = await ask("gh issue edit 1; rm -rf /", "direct:chained");
+  assert.equal(chained.allowed, false);
+  if (chained.allowed) throw new Error("Expected consent");
+  const newlineChain = await ask("gh issue edit 1\nbash /tmp/payload.sh", "direct:newline");
+  assert.equal(newlineChain.allowed, false, "a newline-separated line never inherits");
+  if (newlineChain.allowed) throw new Error("Expected consent");
+
+  // Revoking the grant puts the class back behind a card.
   await store.revokePermissionGrant(decision.grant!.id);
-  assert.equal((await store.requestPermission(session.id, "direct_code", "direct:scope-a", "Revoked", { executionId: "run" })).allowed, false);
+  const revoked = await ask("gh issue edit 3", "direct:revoked");
+  assert.equal(revoked.allowed, false);
+  if (revoked.allowed) throw new Error("Expected consent");
+
+  // Switching to Always Allow settles every still-pending host command — the
+  // revoked one and the different-class ones — and the next host command is
+  // authorized by the mode itself: no card, no exception.
+  const settled = await store.setApprovalMode(session.id, "always_allow");
+  assert.deepEqual(
+    settled.resolvedPendingRequests.map((request) => request.id).sort(),
+    [revoked.request.id, sibling.request.id, wider.request.id, chained.request.id, newlineChain.request.id, moved.request.id].sort(),
+  );
+  const always = await ask("curl https://example.org", "direct:curl");
+  assert.equal(always.allowed, true);
+  assert.equal(always.authorization.source, "always_allow");
 });
 
 test("the recent-sessions Project is created once, hidden from user listings, and cannot be renamed or deleted", async (context) => {

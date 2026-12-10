@@ -301,3 +301,99 @@ test("the local sidecar keeps observation, citation and provenance across a rest
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("a claim declared against a file reaches its report through stated_in", { timeout: 120_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "sd-memory-st-declare-"));
+  const dataDir = join(root, "data");
+  const token = randomUUID();
+  const sessionId = `session-${randomUUID()}`;
+  const artifactId = `artifact-${randomUUID()}`;
+  const fileId = `file-${randomUUID()}`;
+  let sidecar: Sidecar | undefined;
+  const step = (name: string) => console.log(`memory-graph declare ST: ${name}`);
+
+  try {
+    step("start the sidecar and seed the goal");
+    sidecar = await startSidecar(dataDir, token);
+    await json(sidecar.origin, token, "/observe/session-first-message", {
+      session_id: sessionId,
+      goal_id: `goal:session:${sessionId}`,
+      core_objective: "Summarise the uploaded measurements",
+      domain: "Biology",
+      topic_scope: [],
+      created_at: new Date().toISOString(),
+    });
+    await json(sidecar.origin, token, "/observe/upload-file", {
+      session_id: sessionId,
+      file_id: fileId,
+      name: "measurements.csv",
+      path: "measurements.csv",
+      media_type: "text/csv",
+      size: 128,
+      content_hash: randomUUID().replaceAll("-", ""),
+      created_at: new Date().toISOString(),
+    });
+
+    step("declare a claim that cites the file under an alias");
+    const claim = await json<any>(sidecar.origin, token, "/persist/claim", {
+      content: "The yield rises with temperature between 20 and 30 C",
+      claim_type: "STATISTICAL",
+      confidence: "HIGH",
+      locator: "rows 1-3",
+      cites_source_file_aliases: { sourcefile1: fileId },
+      session_id: sessionId,
+    });
+    assert.equal(claim.status, "ok");
+    assert.equal(claim.chip_map.sourcefile1.kind, "sourcefile");
+    const claimId = claim.claim_id as string;
+
+    step("land the report version and attach the claim");
+    await json(sidecar.origin, token, "/observe/execution", {
+      execution_id: `execution-${randomUUID()}`,
+      session_id: sessionId,
+      turn_id: `turn-${randomUUID()}`,
+      tool: "run_python",
+      language: "python",
+      code_hash: randomUUID(),
+      exit_code: 0,
+      status: "succeeded",
+      started_at: "2026-12-08T00:00:00Z",
+      finished_at: "2026-12-08T00:00:01Z",
+      produced_artifacts: [{
+        artifact_id: artifactId,
+        path: "report.md",
+        logical_name: "report.md",
+        version: 1,
+        media_type: "text/markdown",
+      }],
+    });
+    const linked = await json<any>(sidecar.origin, token, "/persist/stated_in", {
+      session_id: sessionId,
+      artifact_id: artifactId,
+      artifact_version: 1,
+      claim_ids: [claimId],
+    });
+    assert.equal(linked.status, "ok");
+    assert.equal(linked.linked, 1);
+
+    step("read the report's contained claims through the public query");
+    const chain = await json<any>(sidecar.origin, token, "/query/chain", {
+      node_id: artifactId,
+      session_id: sessionId,
+      kind: "viewContainedClaims",
+    });
+    assert.ok(chain.nodes.some((node: any) => node.label === "Claim" && node.id === claimId),
+      "the report's chain must contain the claim it states");
+    assert.ok(chain.edges.some((edge: any) => edge.type === "stated_in"),
+      "the report and claim must be joined by a stated_in edge");
+    console.log("memory-graph declare ST: PASS");
+  } catch (error) {
+    if (error instanceof Error && sidecar) {
+      error.message += `\n--- memory-graph sidecar log tail ---\n${tail(sidecar.log.split(token).join("[token]"))}`;
+    }
+    throw error;
+  } finally {
+    await stopSidecar(sidecar);
+    await rm(root, { recursive: true, force: true });
+  }
+});

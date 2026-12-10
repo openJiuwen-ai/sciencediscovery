@@ -70,13 +70,26 @@ describe("a workspace image in an answer (#1797)", () => {
     assert.equal(html.includes("<img"), false);
   });
 
-  it("says a read that failed was not found, instead of leaving a broken image", async () => {
+  it("says a 404 was not found, instead of leaving a broken image", async () => {
     const tree = await mount("![架构图](figures/pillars.svg)", {
-      read: () => Promise.reject(new Error("not found")),
+      read: () => Promise.reject(new ApiRequestError("not found", 404)),
     });
     assert.equal(images(tree).length, 0);
     assert.ok(JSON.stringify(tree.toJSON()).includes(TEXT.markdown.imageMissing("figures/pillars.svg")));
     tree.unmount();
+  });
+
+  it("says a read that could not be completed is not the same as a missing file", async () => {
+    for (const reason of [new ApiRequestError("unauthorized", 401), new Error("connection reset")]) {
+      const tree = await mount("![架构图](figures/pillars.svg)", {
+        read: () => Promise.reject(reason),
+      });
+      assert.equal(images(tree).length, 0);
+      const html = JSON.stringify(tree.toJSON());
+      assert.ok(html.includes(TEXT.markdown.imageUnreadable("figures/pillars.svg")));
+      assert.equal(html.includes(TEXT.markdown.imageMissing("figures/pillars.svg")), false);
+      tree.unmount();
+    }
   });
 
   it("says a file too large to hold cannot be shown", async () => {

@@ -49,6 +49,7 @@ import type {
   Subagent,
   SubagentStep,
   Specialist,
+  WorkbenchSearchResult,
 } from "./api/types.js";
 import { CATALOG_FAILURES_BEFORE_STALE, createCatalogPoll } from "./app/catalog-poll.js";
 import { resumeGitSkillImport } from "./app/git-skill-import-job.js";
@@ -71,6 +72,7 @@ import { startUpload, uploadBlocked } from "./app/upload.js";
 import { useLanguage } from "./app/use-language.js";
 import { panelCanShow, panelStandsOpen } from "./app/panel-width.js";
 import { usePanelWidth } from "./app/use-panel-width.js";
+import { useSidebarWidth } from "./app/use-sidebar-width.js";
 import { useWorkspace } from "./app/use-workspace.js";
 import { useConfigurationRequests } from "./app/use-configuration-requests.js";
 import { formatByteLimit } from "./app/upload.js";
@@ -433,9 +435,11 @@ export function App({ initialToken }: Props) {
     };
   }, [accountSession]);
 
-  // The panel's ceiling depends on whether the task column shares the window
-  // with it: both are columns in the same row (#1634).
-  const resize = usePanelWidth(sidebarOpen);
+  // The task column is the first column of the shell's flex row, and its width
+  // is a user preference. The panel's ceiling depends on how wide it currently
+  // renders: both are columns in the same row (#1634).
+  const sidebar = useSidebarWidth(workspaceOpen);
+  const resize = usePanelWidth(sidebarOpen, sidebar.width);
 
   /** The runtime and the open Session's searches. The transcript's run cards
    *  read `runs` directly, which is why the hook exists at this level rather
@@ -904,6 +908,20 @@ export function App({ initialToken }: Props) {
     setPanelGroup("artifacts");
     setWorkspaceOpen(true);
   }, []);
+
+  /**
+   * A search result the reader picked. 会话 and 项目 keep their own moves; an
+   * artifact also opens the panel on 产物 before its document arrives, because
+   * the panel may be closed or left on another group and the hit names a
+   * document, not a place in the sidebar.
+   */
+  const openSearchHit = useCallback((result: WorkbenchSearchResult) => {
+    // A hit with no Session — the Session was deleted between the search and
+    // the click — cannot open a document: the hook returns without one, and
+    // opening the panel here would leave an empty 产物 column.
+    if (result.kind === "artifact" && result.sessionId !== undefined) openArtifactPanel();
+    actions.openSearchResult(result);
+  }, [actions.openSearchResult, openArtifactPanel]);
 
   /**
    * A turn strip's card (#1252): read the file in the panel, where files are
@@ -1549,7 +1567,12 @@ export function App({ initialToken }: Props) {
   // untouched, and the fold stops applying as soon as the panel closes or the
   // window is wide enough again (F5).
   const narrowFoldApplies = workspaceOpen && !resize.fitsThreeColumns && panelCanShow(resize.viewport);
-  const panelOpen = panelStandsOpen(workspaceOpen, sidebarOpen && !narrowFoldApplies, resize.viewport);
+  const panelOpen = panelStandsOpen(
+    workspaceOpen,
+    sidebarOpen && !narrowFoldApplies,
+    resize.viewport,
+    sidebar.width,
+  );
 
   /** The ceiling as a phrase, for the two places that state it: the attach
    *  button's tooltip and the drop overlay. `undefined` means the service never
@@ -1581,13 +1604,19 @@ export function App({ initialToken }: Props) {
     setPanelGroup("artifacts");
   };
 
-  // The column width is published as a custom property rather than written into
-  // the grid here, because two things have to agree on it: the shell's third
-  // track, and the panel that fills it. `--panel-width` inherits, so setting it
-  // once on the shell reaches both, and neither has to be told twice.
+  // The two column widths are published as custom properties rather than
+  // written into the row here, because more than one thing has to agree on
+  // each: the panel's track and the panel itself read `--panel-width`, the task
+  // column's width and the full-screen panel's inset read `--d-sidebar`. Both
+  // inherit, so setting them once on the shell reaches everything that needs
+  // them. `--d-sidebar` carries the rendered width, not the remembered one, so
+  // the inset and the column cannot disagree about what is on screen.
   outputsRef.current = state.outputs;
 
-  const shellStyle = { "--panel-width": `${resize.width}px` } as CSSProperties;
+  const shellStyle = {
+    "--d-sidebar": `${sidebar.width}px`,
+    "--panel-width": `${resize.width}px`,
+  } as CSSProperties;
 
   // The archived row belongs to the Session page in both of its shapes. An
   // archived Session with no messages falls back to the welcome page, and the
@@ -2131,6 +2160,7 @@ export function App({ initialToken }: Props) {
             onToggleSidebar={() => setSidebarOpen(false)}
             projects={state.projects}
             recent={state.recent}
+            resize={sidebar}
             running={state.running}
             searchError={state.searchError}
             searchQuery={state.searchQuery}
@@ -2138,7 +2168,7 @@ export function App({ initialToken }: Props) {
             onSearch={(query) => actions.search(query)}
             onSearchMore={() => actions.searchMore()}
             searchMoreBusy={actions.searchMoreBusy}
-            onSearchOpen={(result) => actions.openSearchResult(result)}
+            onSearchOpen={openSearchHit}
             onSearchPanelChange={setSearchPaletteOpen}
             sessionsByProject={state.sessionsByProject}
           />
@@ -2163,10 +2193,10 @@ export function App({ initialToken }: Props) {
           {sessionView === "trajectory" && state.sessionId !== undefined ? (
             <Trajectory
               client={client}
+              model={state.detail?.modelId}
               onClose={() => setSessionView("conversation")}
               running={state.running}
               sessionId={state.sessionId}
-              title={state.detail ? sessionTitle(state.detail.title) : undefined}
             />
           ) : landing ? (
             /* The page's category and its open topic row belong to one

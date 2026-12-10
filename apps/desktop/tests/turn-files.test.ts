@@ -233,18 +233,43 @@ describe("the files a turn wrote (#1797)", () => {
     assert.deepEqual(files, [{ change: "created", path: "figures/pillars.png", runId: "run-1", binary: true }]);
   });
 
-  it("takes each file's size from the workspace listing, and lists a file it does not carry", () => {
+  it("drops a path the server reports absent, and keeps the one it reports present", () => {
+    const listed = turnFilesByRun(
+      [execution({
+        createdFiles: ["figures/pillars.png", "removed-later.csv"],
+        existingFiles: { "figures/pillars.png": true, "removed-later.csv": false },
+      })],
+      [],
+      LINEAGE,
+    ).get("run-1") ?? [];
+    // The run wrote `removed-later.csv` too, but its live record is gone: a row
+    // for it would open a comparison the server cannot answer.
+    assert.deepEqual(listed, [{ change: "created", path: "figures/pillars.png", runId: "run-1" }]);
+  });
+
+  it("keeps a path whose presence the server did not report", () => {
+    const listed = turnFilesByRun(
+      [execution({ createdFiles: ["removed-later.csv"] })],
+      [],
+      LINEAGE,
+    ).get("run-1") ?? [];
+    assert.deepEqual(listed, [{ change: "created", path: "removed-later.csv", runId: "run-1" }]);
+  });
+
+  it("takes a file's size from the listing even when the listing does not carry it", () => {
     const workspace = [
       { modifiedAt: "2026-12-04T10:00:00.000Z", path: "figures/pillars.png", size: 434_176 },
     ];
     const listed = turnFilesByRun(
-      [execution({ createdFiles: ["figures/pillars.png", "beyond-the-listing.csv"] })],
+      [execution({
+        createdFiles: ["figures/pillars.png"],
+        existingFiles: { "figures/pillars.png": true },
+      })],
       [],
       LINEAGE,
       workspace,
     ).get("run-1") ?? [];
     assert.deepEqual(listed, [
-      { change: "created", path: "beyond-the-listing.csv", runId: "run-1" },
       { change: "created", path: "figures/pillars.png", runId: "run-1", size: 434_176 },
     ]);
   });

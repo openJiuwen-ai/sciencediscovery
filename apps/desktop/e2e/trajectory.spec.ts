@@ -55,10 +55,22 @@ test("the trajectory board opens from the header, reads a request and returns to
 
   const board = page.locator(".trajectory");
   await expect(board).toBeVisible();
-  // The recorded request, its new user row, the assistant reply and both tool
-  // rows are on screen; the result aligns with its call.
-  await expect(board.locator(".trajectory-row[data-kind='request']")).toHaveCount(1);
-  await expect(board).toContainText("请求 1");
+  // The request is a boundary dot, not a row; its user row, the reply and one
+  // row per tool call (with the result folded in) are on screen.
+  await expect(board.locator(".trajectory-row[data-kind='request']")).toHaveCount(0);
+  const requestDot = board.locator(".trajectory-request-dot").first();
+  await expect(requestDot).toHaveAttribute("aria-label", /请求 1/);
+  // The dot sits in the row's left gutter. It must not push the kind badge of
+  // the row it marks away from the badges on the rows around it.
+  const kindOffsets = await board.evaluate((element) => {
+    const rows = [...element.querySelectorAll(".trajectory-row:not(.trajectory-sub-row)")];
+    const start = rows.findIndex((row) => row.querySelector(".trajectory-request-dot") !== null);
+    const x = (row: Element | undefined): number =>
+      row?.querySelector(".trajectory-kind")?.getBoundingClientRect().x ?? -1;
+    return start < 0 ? [] : [x(rows[start]), x(rows[start + 1])];
+  });
+  expect(kindOffsets).toHaveLength(2);
+  expect(kindOffsets[0]).toBeCloseTo(kindOffsets[1]!, 0);
   await expect(board).toContainText("读取结构文件");
   await expect(board).toContainText("run_shell");
   // The reply's recorded usage fills the three token cells; a tool row shows dashes.
@@ -67,17 +79,13 @@ test("the trajectory board opens from the header, reads a request and returns to
   await expect(columns).toContainText("输出");
   await expect(columns).toContainText("思考");
   const replyRow = board.locator(".trajectory-row[data-kind='assistant']");
-  await expect(replyRow.locator(".trajectory-tokens")).toHaveText(["9,216", "184", "180"]);
+  await expect(replyRow.locator(".trajectory-tokens")).toHaveText(["104,857", "1,048,576", "180"]);
   // A tool call carries no request usage, so its three cells stay empty.
   await expect(board.locator(".trajectory-row[data-kind='tool']").first().locator(".trajectory-tokens:not(.trajectory-tokens-empty)")).toHaveCount(0);
   await expect(board).toContainText("结构已读取，晶格为立方。");
   await expect(board).toContainText('run_shell {"command":"cat a.cif"}');
-  await expect(board.locator(".trajectory-row[data-kind='tool-result']").first()).not.toHaveAttribute("data-indent", "true");
-  // The result starts at the same left edge as the call it belongs to.
-  const call = await board.locator(".trajectory-row[data-kind='tool'] .trajectory-kind").first().boundingBox();
-  const result = await board.locator(".trajectory-row[data-kind='tool-result'] .trajectory-kind").first().boundingBox();
-  if (call === null || result === null) throw new Error("the tool rows have no box to measure");
-  expect(Math.abs(result.x - call.x)).toBeLessThan(2);
+  await expect(board).toContainText("lattice");
+  await expect(board.locator(".trajectory-row[data-kind='tool-result']")).toHaveCount(0);
 
   // The task tool row expands the sub-agent's own ledger; the tool result row
   // keeps the summary the task returned.
@@ -89,11 +97,27 @@ test("the trajectory board opens from the header, reads a request and returns to
   await taskRow.locator(".trajectory-expand").click();
   await expect(board.locator(".trajectory-subagent-title")).toHaveCount(0);
 
-  await board.locator(".trajectory-row[data-kind='request']").click();
+  await requestDot.click();
   const inspector = board.locator(".trajectory-inspector");
   await expect(inspector).toBeVisible();
   await inspector.getByRole("tab", { name: "原始 JSON" }).click();
   await expect(inspector).toContainText("你是科研助手。");
+
+  // The system row carries the prompt and the tool catalog as tabs.
+  await board.locator(".trajectory-row[data-kind='system']").click();
+  await inspector.getByRole("tab", { name: "工具" }).click();
+  await expect(inspector).toContainText("Run a shell command.");
+  await inspector.getByRole("tab", { name: "系统提示词" }).click();
+  await expect(inspector).toContainText("你是科研助手。");
+
+  // A tool row opens its arguments, result and schema.
+  await board.locator(".trajectory-row[data-kind='tool']").first().click();
+  await inspector.getByRole("tab", { name: "参数" }).click();
+  await expect(inspector).toContainText("command");
+  await inspector.getByRole("tab", { name: "结果" }).click();
+  await expect(inspector).toContainText("lattice");
+  await inspector.getByRole("tab", { name: "Schema" }).click();
+  await expect(inspector).toContainText("Run a shell command.");
 
   // The delegation row's inspector presents the sub-agent summary.
   await board.locator(".trajectory-row").filter({ has: page.locator(".trajectory-expand") }).click();
@@ -121,6 +145,18 @@ test("the trajectory board opens from the header, reads a request and returns to
   await expect(selection).toHaveCount(1);
   const selectionBox = await selection.boundingBox();
   expect(Math.abs((selectionBox?.width ?? 0) - (trackBox.width - 4))).toBeLessThan(8);
+  // A partial drag in equal-width mode highlights the covered blocks, not a
+  // time span mapped onto an index layout.
+  // Keep the drag inside the first point block: its recorded span is narrow
+  // relative to the domain, which is where the time-mapped highlight collapsed
+  // while the covered-block highlight fills the lane.
+  await page.mouse.move(trackBox.x + trackBox.width * 0.1, trackBox.y + 6);
+  await page.mouse.down();
+  await page.mouse.move(trackBox.x + trackBox.width * 0.22, trackBox.y + 6, { steps: 4 });
+  await page.mouse.up();
+  await expect(selection).toHaveCount(1);
+  const partialBox = await selection.boundingBox();
+  expect(partialBox?.width ?? 0).toBeGreaterThan(trackBox.width * 0.1);
   await page.mouse.click(trackBox.x + 4, trackBox.y + 6, { button: "right" });
   await expect(selection).toHaveCount(0);
 
@@ -130,9 +166,15 @@ test("the trajectory board opens from the header, reads a request and returns to
   await expect(board.locator(".trajectory-row[data-kind='assistant']")).toHaveCount(0);
   await expect(board).toContainText("第 1 轮");
   const search = board.getByRole("searchbox");
+  await expect(search).toHaveAttribute("title", /搜索标题/);
+  const unfocused = await search.boundingBox();
+  await search.focus();
+  await page.waitForTimeout(200);
+  const focused = await search.boundingBox();
+  expect(focused?.width ?? 0).toBeGreaterThan((unfocused?.width ?? 0) + 40);
   await search.fill("run_shell");
+  await expect(search).toHaveAttribute("title", "run_shell");
   await expect(board.locator(".trajectory-row[data-kind='tool']")).toHaveCount(1);
-  await expect(board.locator(".trajectory-row[data-kind='tool-result']")).toHaveCount(1);
   await expect(board.locator(".trajectory-row[data-kind='assistant']")).toHaveCount(0);
   // The fold those buttons control is suspended while a query is active.
   await expect(turns).toBeDisabled();
@@ -146,10 +188,9 @@ test("the trajectory board opens from the header, reads a request and returns to
   const calls = board.getByRole("button", { name: "调用", exact: true });
   await calls.click();
   await expect(board.locator(".trajectory-row[data-kind='tool']")).toHaveCount(1);
-  await expect(board.locator(".trajectory-row[data-kind='tool-result']")).toHaveCount(0);
   await expect(board.locator(".trajectory-expand")).toHaveCount(1);
   await calls.click();
-  await expect(board.locator(".trajectory-row[data-kind='tool-result']")).toHaveCount(2);
+  await expect(board.locator(".trajectory-row[data-kind='tool']")).toHaveCount(2);
 
   // The first Esc closes the inspector; the second returns to the chat.
   await page.keyboard.press("Escape");
@@ -251,4 +292,73 @@ test("a running board leaves a reader at the top where they are, and follows one
   await page.waitForTimeout(300);
   expect(await list.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight <= 4)).toBe(true);
   mock.release();
+});
+
+test("the board stays usable and aligned as the window narrows", async ({ page }) => {
+  await installMockApi(page, { sessions: [makeSession({ title: "窄屏轨迹" })] });
+  await page.goto("/");
+  await expect(page.locator("#composer-textarea")).toBeVisible();
+  await page.locator(".view-toggle").getByRole("button", { name: "轨迹" }).click();
+  const board = page.locator(".trajectory");
+  await expect(board).toBeVisible();
+  await expect(board.locator(".trajectory-row[data-kind='assistant']")).toBeVisible();
+
+  for (const width of [1280, 1024, 900, 760, 700, 560]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.waitForTimeout(120);
+    // Every toolbar button keeps one line and its content width.
+    for (const button of await board.locator(".trajectory-actions button:visible").all()) {
+      const box = await button.boundingBox();
+      const scrollWidth = await button.evaluate((element) => element.scrollWidth);
+      if (box === null) throw new Error(`a toolbar button has no box at ${width}`);
+      expect(box.height, `button height at ${width}`).toBeLessThan(34);
+      expect(box.width + 1, `button width at ${width}`).toBeGreaterThanOrEqual(scrollWidth);
+    }
+    // Rows never overlap, whatever the width.
+    const rows = await board.locator(".trajectory-list .trajectory-row:visible").all();
+    const boxes = [];
+    for (const row of rows) {
+      const box = await row.boundingBox();
+      if (box !== null) boxes.push(box);
+    }
+    for (let index = 1; index < boxes.length; index += 1) {
+      expect(boxes[index]!.y, `rows overlap at ${width}`).toBeGreaterThanOrEqual(boxes[index - 1]!.y + boxes[index - 1]!.height - 1);
+    }
+    // Long counts and request metadata stay inside their cells: the token and
+    // meta cells clip, and every cell stays within the row.
+    for (const row of rows) {
+      const fit = await row.evaluate((element) => {
+        const clipped = (selector: string): boolean => [...element.querySelectorAll(selector)].every((node) => {
+          const style = getComputedStyle(node);
+          return style.overflow === "hidden" && style.textOverflow === "ellipsis";
+        });
+        const rowBox = element.getBoundingClientRect();
+        const within = [...element.children].every((child) => {
+          const box = child.getBoundingClientRect();
+          // A column hidden at this breakpoint has no box of its own.
+          if (box.width === 0 && box.height === 0) return true;
+          return box.left >= rowBox.left - 1 && box.right <= rowBox.right + 1;
+        });
+        return { clippedMeta: clipped(".trajectory-meta-text"), clippedTokens: clipped(".trajectory-tokens"), within };
+      });
+      expect(fit.within, `cell paints outside its row at ${width}`).toBe(true);
+      expect(fit.clippedMeta, `request meta does not clip at ${width}`).toBe(true);
+      expect(fit.clippedTokens, `token cells do not clip at ${width}`).toBe(true);
+    }
+    // The header and the rows share one column template: the event column
+    // starts at the same x, and while the token columns are shown their header
+    // and their cell do too.
+    const header = board.locator(".trajectory-columns");
+    const headerEvent = await header.locator("span").first().boundingBox();
+    const row = board.locator(".trajectory-list .trajectory-row").first();
+    const rowEvent = await row.locator(":scope > span").first().boundingBox();
+    if (headerEvent === null || rowEvent === null) throw new Error(`no box at ${width}`);
+    expect(Math.abs(headerEvent.x - rowEvent.x), `event column at ${width}`).toBeLessThan(2);
+    if (width > 700) {
+      const headerInput = await header.locator("span").nth(1).boundingBox();
+      const tokenCell = await board.locator(".trajectory-row[data-kind='assistant'] .trajectory-tokens").first().boundingBox();
+      if (headerInput === null || tokenCell === null) throw new Error(`no token box at ${width}`);
+      expect(Math.abs(headerInput.x - tokenCell.x), `token column at ${width}`).toBeLessThan(2);
+    }
+  }
 });

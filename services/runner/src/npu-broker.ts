@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import {
   existsSync,
   mkdirSync,
@@ -307,13 +308,23 @@ export class HostNpuJobBroker {
       const running: RunningProcess = { child, requestedCancellation: false };
       this.running.set(job.id, running);
 
-      child.stdout.on("data", (chunk: Buffer) => this.appendJobOutput(job, "stdout", chunk));
-      child.stderr.on("data", (chunk: Buffer) => this.appendJobOutput(job, "stderr", chunk));
+      // A pipe can end a chunk inside a multi-byte code point. One decoder per
+      // stream keeps the unfinished tail until the next chunk completes it (#2215).
+      const decoders = { stderr: new StringDecoder("utf8"), stdout: new StringDecoder("utf8") };
+      child.stdout.on("data", (chunk: Buffer) => this.appendJobOutput(job, "stdout", decoders.stdout.write(chunk)));
+      child.stderr.on("data", (chunk: Buffer) => this.appendJobOutput(job, "stderr", decoders.stderr.write(chunk)));
       child.once("error", reject);
-      child.once("close", (code) => resolveSpawn({
-        cancelled: running.requestedCancellation,
-        exitCode: code,
-      }));
+      child.once("close", (code) => {
+        // A stream that ends inside a code point leaves one replacement character.
+        for (const stream of ["stderr", "stdout"] as const) {
+          const rest = decoders[stream].end();
+          if (rest) this.appendJobOutput(job, stream, rest);
+        }
+        resolveSpawn({
+          cancelled: running.requestedCancellation,
+          exitCode: code,
+        });
+      });
     });
   }
 
@@ -331,10 +342,11 @@ export class HostNpuJobBroker {
     running.child.kill(signal);
   }
 
-  private appendJobOutput(job: NpuJob, stream: "stderr" | "stdout", chunk: Buffer): void {
+  /** `text` is output already decoded for its stream by `spawnWorkload`. */
+  private appendJobOutput(job: NpuJob, stream: "stderr" | "stdout", text: string): void {
     const other = stream === "stdout" ? job.logs.stderr : job.logs.stdout;
     const otherStreamBytes = Buffer.byteLength(other);
-    const appended = appendBounded(job.logs[stream], chunk, this.maxOutputBytes, otherStreamBytes);
+    const appended = appendBounded(job.logs[stream], text, this.maxOutputBytes, otherStreamBytes);
     job.logs[stream] = appended.text;
     job.logs.truncated ||= appended.truncated;
     job.updatedAt = new Date().toISOString();

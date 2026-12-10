@@ -1,7 +1,7 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 import { expect, test } from "@playwright/test";
-import { CREATED_AT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession, revealAndClick } from "./fixtures.js";
+import { CREATED_AT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, isPairedPreview, makeSession, previewPair, revealAndClick } from "./fixtures.js";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { createJourneyReporter } from "../../../test/helpers/journey-report.ts";
@@ -161,9 +161,12 @@ for (const locale of ["zh-CN", "en"]) {
     await installMockApi(page, { sessions: [Object.assign(makeSession({ messages }), { researchSnapshot: { role: "imported_snapshot", state: "ready", continuationAvailable: true } })] });
     let fail = false;
     await page.route("**/research-package/**", async route => {
-      const path = new URL(route.request().url()).pathname;
-      if (path.endsWith("/preview")) return route.fulfill({ json: { revision: "r", estimatedBytes: 2048, files: [], omissions: [] } });
-      await route.fulfill({ json: { id: "status-export", status: fail ? "failed" : "running", filename: "research.sdresearch", error: en ? "Export failed: storage unavailable (simulated failure)." : "导出失败：存储暂不可用（模拟失败）。" } });
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith("/preview")) {
+        const preview = { revision: "r", estimatedBytes: 2048, downloadBytes: 1024, files: [], omissions: [] };
+        return route.fulfill({ json: isPairedPreview(url) ? previewPair(preview) : preview });
+      }
+      await route.fulfill({ json: { id: "status-export", status: fail ? "failed" : "running", filename: "research.sdresearch", bytesWritten: fail ? undefined : 512, error: en ? "Export failed: storage unavailable (simulated failure)." : "导出失败：存储暂不可用（模拟失败）。" } });
     });
     const capture = async (name: string) => {
       const dir = process.env.REVIEW_SCREENSHOTS_DIR;
@@ -183,6 +186,10 @@ for (const locale of ["zh-CN", "en"]) {
       await page.getByRole("menuitem", { name: en ? "Export conversation" : "导出会话" }).click();
       await page.getByRole("button", { name: en ? "Start export" : "开始导出" }).click();
       await expect(page.locator(".research-export-progress")).toContainText(en ? "export in progress" : "个导出进行中");
+      // #2174: the server's byte count and the preview's estimate become a
+      // determinate fraction in the toast that outlives the dialog.
+      await expect(page.locator(".research-export-progress [role=progressbar]")).toHaveAttribute("aria-valuenow", "50");
+      await expect(page.locator(".research-export-progress")).toContainText(en ? "Packing…" : "正在打包…");
       await capture("11-export-preparing");
       fail = true;
       await expect(page.locator(".research-toast.is-error")).toContainText(en ? "Operation failed" : "操作失败");
@@ -223,8 +230,11 @@ for (const { locale, phase, expected } of [
     await installMockApi(page, { sessions: [makeSession({ messages })] });
     await page.route("**/idea-tree/research", route => route.fulfill({ json: { items: [] } }));
     await page.route("**/research-package/**", async (route) => {
-      const path = new URL(route.request().url()).pathname;
-      if (path.endsWith("/preview")) return route.fulfill({ json: { revision: "r", estimatedBytes: 2048, files: [], omissions: [] } });
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith("/preview")) {
+        const preview = { revision: "r", estimatedBytes: 2048, files: [], omissions: [] };
+        return route.fulfill({ json: isPairedPreview(url) ? previewPair(preview) : preview });
+      }
       return route.fulfill({ json: { id: "stalled-export", status: "completed", filename: "research.sdresearch" } });
     });
     const journey = createJourneyReporter(page, info);
@@ -261,7 +271,13 @@ test("session menu exports research with two scope cards", async ({ page }, info
     const url = new URL(route.request().url());
     if (url.pathname.endsWith("/preview")) {
       expect(url.searchParams.get("sessionId")).toBe("session-1");
-      await route.fulfill({ json: { revision: "revision-1", estimatedBytes: url.searchParams.get("level") === "complete" ? 8192 : 2048, files: [{ path: "results.csv", size: 123, selected: true }], omissions: [] } });
+      const files = [{ path: "results.csv", size: 123, selected: true }];
+      const preview = { revision: "revision-1", estimatedBytes: 2048, files, omissions: [] };
+      const complete = { ...preview, estimatedBytes: 8192 };
+      await route.fulfill({ json: isPairedPreview(url)
+        ? { revision: "revision-1", necessary: preview, complete, completeWithTrajectory: complete,
+            completeWithMemoryGraph: complete, completeWithTrajectoryAndMemoryGraph: complete }
+        : url.searchParams.get("level") === "complete" ? complete : preview });
     } else if (url.pathname.endsWith("/exports")) {
       expect(route.request().postDataJSON()).toMatchObject({ sessionId: "session-1", level: "complete", revision: "revision-1" });
       await route.fulfill({ json: { id: "export-1", status: "completed", filename: "conversation.sdresearch" } });
@@ -351,6 +367,9 @@ test("the import action defaults to no project and allows an existing project", 
       await expect(dialog.locator(".research-import-meta")).toContainText("2 个内容对象");
       await expect(dialog.locator(".research-import-meta")).toContainText("恢复的研究");
       await dialog.getByRole("button", { name: "导入", exact: true }).click();
+      // The import reports what it did, so a closed dialog is never mistaken for
+      // an import that silently did nothing (#1626).
+      await expect(page.getByRole("status").filter({ hasText: "研究包已导入。" })).toBeVisible();
       // Import opens the read-only snapshot; it does not auto-create a writable copy.
       await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
       await expect(page.locator(".side-sub.is-active .side-session-name")).toHaveText("恢复的研究");
@@ -365,7 +384,45 @@ test("the import action defaults to no project and allows an existing project", 
     });
   }
   expect(targets).toEqual(["inbox-1", "project-1"]);
-  await info.attach("journey-report", { body: "Sidebar import, independent create action, no-project default and optional project assignment verified; import opens the read-only snapshot and the explicit continue action creates the writable research copy.", contentType: "text/plain" });
+  await info.attach("journey-report", { body: "Sidebar import, independent create action, no-project default and optional project assignment verified; import opens the read-only snapshot with visible success feedback and the explicit continue action creates the writable research copy.", contentType: "text/plain" });
+});
+
+test("re-importing the same package opens the original session and says no copy was created", async ({ page }, info) => {
+  const mock = await installMockApi(page, { sessions: [makeSession({ messages })] });
+  let imports = 0;
+  await page.route("**/research-package/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/inspect")) return route.fulfill({ json: { manifest: { source: { title: "恢复的研究" }, omissions: [] }, objectCount: 2, recordsBytes: 100, packageChecksum: "same-package" } });
+    imports += 1;
+    // Mirror the API: the first import restores the session, the second one
+    // recognises the package fingerprint and reports the existing ids.
+    if (imports === 1) mock.state.sessions.push(Object.assign(makeSession({ id: "import-dedupe", projectId: "inbox-1", title: "恢复的研究", messages }), { researchSnapshot: { role: "imported_snapshot", state: "ready", continuationAvailable: true } }));
+    await route.fulfill({ json: { importedSessionIds: ["import-dedupe"], ...(imports > 1 ? { alreadyImported: true } : {}) } });
+  });
+  const importOnce = async () => {
+    await page.getByRole("button", { name: "导入会话", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "导入会话" });
+    const chooser = page.waitForEvent("filechooser");
+    await dialog.locator(".research-package-upload").click();
+    await (await chooser).setFiles({ name: "study.sdresearch", mimeType: "application/octet-stream", buffer: Buffer.from("fixture") });
+    await expect(dialog.locator(".research-import-meta")).toContainText("恢复的研究");
+    await dialog.getByRole("button", { name: "导入", exact: true }).click();
+    await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
+  };
+  await page.goto("/");
+  await expect(page.locator(".conversation")).toContainText("下文结论");
+  await test.step("1. The first import reports that the package was imported", async () => {
+    await importOnce();
+    await expect(page.getByRole("status").filter({ hasText: "研究包已导入。" })).toBeVisible();
+  });
+  await test.step("2. The same package opens the original session and no second copy appears", async () => {
+    await importOnce();
+    await expect(page.getByRole("status").filter({ hasText: "该研究包已导入到此项目，已打开原有会话，未重复创建副本。" })).toBeVisible();
+    expect(imports).toBe(2);
+    await expect(page.locator(".side-sub .side-session-name", { hasText: "恢复的研究" })).toHaveCount(1);
+    await expect(page.locator(".research-package-notice").first()).toContainText("只读");
+  });
+  await info.attach("journey-report", { body: "First import shows the success status; re-importing the same package opens the original read-only session, shows the already-imported status and leaves a single session row.", contentType: "text/plain" });
 });
 
 test("reply menu branches at the selected reply without its later conversation", async ({ page }, info) => {

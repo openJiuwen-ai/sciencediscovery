@@ -147,6 +147,7 @@ import {
 } from "@sciencediscovery/schema";
 import { createMainAgentProfile, createSubagentProfile, resolveSubagentConfig } from "@sciencediscovery/orchestration";
 import { findWindowsReservedDeviceSegment, normalizeWorkspaceRelativePath, resolveWorkspaceFile } from "@sciencediscovery/workspace";
+import { stopEvolveRunsForSessions } from "../evolution/deletion.js";
 import { handleEvolveCompletion } from "../evolution/llm-proxy.js";
 import { handleEvolveRunner } from "../evolution/runner-proxy.js";
 import {
@@ -277,6 +278,7 @@ import {
 } from "../store/ssh-config.js";
 import { ideaTreeSkillDeletionReferences } from "../idea-tree/deletion-impact.js";
 import { resolveExecutorCapability } from "../idea-tree/executor-capability.js";
+import { CommandRefused } from "../idea-tree/research.js";
 import { resolveEnvironmentInstallRequest } from "../environment-sources.js";
 import {
   inferMediaType,
@@ -298,7 +300,7 @@ import { createMemoryWatch } from "../memory-watch.js";
 import { heapBudget } from "../heap-budget.js";
 import { shortErrorMessage } from "@sciencediscovery/operational-logging";
 import { createPromptManifest } from "../prompt-manifest.js";
-import { createMcpWorkspaceTools } from "@sciencediscovery/artifact-manager";
+import { ArtifactDownloadCommitInProgressError, createMcpWorkspaceTools } from "@sciencediscovery/artifact-manager";
 import { createWebWorkspaceTools } from "@sciencediscovery/data-source";
 import {
   BUNDLED_SKILL_IDS,
@@ -1132,7 +1134,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         });
         if (task.origin === "artifact_registered" && !result.reviews.length) return { skipped: true };
         await store.updateReviewerCheckpointMessage(task.sessionId, task.checkpointMessageId, {
-          content: reviewerCheckpointPromptContent(result.reviews), status: "completed",
+          content: reviewerCheckpointPromptContent(result.reviews), status: "running",
         });
         return result.reviews;
       } catch (error) {
@@ -1292,6 +1294,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   // closes early kills the chain.
   const WEB_SYNC_RETRY_DELAYS_MS = [3_000, 3_000, 5_000, 10_000, 20_000];
   const jiuwenSwarmWebSyncAbort = new AbortController();
+  // Boot companions that outlive a short-lived server's first request: the
+  // delayed model-secret-key warm and the first MCP catalog refresh. A test
+  // server can be closed well inside their delay, and both write into the data
+  // directory when they wake up (the refresh connects through the MCP gateway,
+  // which logs into `logs/`, and the key warm may create its key file). Teardown
+  // aborts this before it waits for the companions, so `closeApiServer()` really
+  // means "this process is done writing here" (#2365).
+  const bootWorkAbort = new AbortController();
   // [W33-1] The model-secret key is now resolved lazily ([W33-1] in
   // store.ts / custom-servers.ts: fresh installs skip the DPAPI unwrap —
   // a powershell.exe child measured ~5s inside the startup contention
@@ -1301,7 +1311,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   // surfaces only when real usage hits the same memoized promise, and
   // short-lived test servers simply never reach the 10s delay.
   void ready.then(async () => {
-    await delay(10_000, undefined, undefined).catch(() => undefined);
+    await delay(10_000, undefined, { signal: bootWorkAbort.signal }).catch(() => undefined);
+    // Aborted: a closing server must not start a key-file write of its own.
+    if (bootWorkAbort.signal.aborted) return;
     await modelSecretKey(resolve(config.dataDir, "model-secrets.key")).catch(() => undefined);
   }).catch(() => undefined);
   // [W37-②] Two boot-window companions now wait for `ready` instead of
@@ -1318,7 +1330,12 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   // stay serialized on the settingsMutationQueue, and a mid-seed failure
   // still rolls back for the next start to retry.
   const catalogBootRefresh = ready.then(async () => {
-    await delay(2_000, undefined, undefined).catch(() => undefined);
+    await delay(2_000, undefined, { signal: bootWorkAbort.signal }).catch(() => undefined);
+    // Teardown aborts this hook and then awaits it, so a closed server neither
+    // starts a catalog refresh nor opens gateway connections after the close
+    // (#2365: the refresh used to connect and log into the data directory while
+    // the caller was already removing it).
+    if (bootWorkAbort.signal.aborted) return;
     // [W37-② regression, CFG-T31] Await the refresh before any recovery that
     // compares resource versions: the configuration outbox tick starts as
     // soon as the catalog's first refresh lands (see catalogBootRefresh below),
@@ -2209,10 +2226,15 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
       const artifactJobActionMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/mcp\/artifact-jobs\/([^/]+)\/(cancel|retry)$/);
       if (artifactJobActionMatch && request.method === "POST") {
-        const job = artifactJobActionMatch[3] === "cancel"
-          ? await artifactManager.cancel(artifactJobActionMatch[1]!, artifactJobActionMatch[2]!)
-          : await artifactManager.retry(artifactJobActionMatch[1]!, artifactJobActionMatch[2]!);
-        sendJson(response, 200, job);
+        try {
+          const job = artifactJobActionMatch[3] === "cancel"
+            ? await artifactManager.cancel(artifactJobActionMatch[1]!, artifactJobActionMatch[2]!)
+            : await artifactManager.retry(artifactJobActionMatch[1]!, artifactJobActionMatch[2]!);
+          sendJson(response, 200, job);
+        } catch (error) {
+          if (!(error instanceof ArtifactDownloadCommitInProgressError)) throw error;
+          sendError(response, 409, error.message, "ARTIFACT_DOWNLOAD_COMMITTING");
+        }
         return;
       }
       const artifactExtractionJobsMatch = url.pathname.match(
@@ -2547,7 +2569,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           const password = store.getMemoryGraphNeo4jPassword();
           if (password) {
             mgLog.info("GET /api/memory/settings: auto-repushing stored password (health=%s)", health);
-            await memoryGraphClient.pushNeo4jPassword(password).catch((error: unknown) => {
+            await memoryGraphClient.pushNeo4jPassword(password, { httpUri: details.neo4jHttp, user: details.neo4jUser }).catch((error: unknown) => {
               mgLog.warn("GET /api/memory/settings: auto-repush failed (non-fatal): %s",
                 error instanceof Error ? error.message : String(error));
             });
@@ -3836,6 +3858,19 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           }
         }
         const body = await readJson<DeleteResourceRequest>(request);
+        // Refuse a mismatch before the sweep: stopping a search is irreversible,
+        // and a delete that the store will reject must not end one.
+        if ((body.confirmationId ?? "") !== projectMatch[1]!) {
+          return sendError(response, 400, "Project deletion confirmation does not match the target");
+        }
+        // The 409 guard above only sees conversation runs. A live evolution
+        // search under these Sessions would outlive the records it was started
+        // for and keep spending, so stop it before anything is removed. The
+        // memory-graph mirror is fire-and-forget, so records still arriving
+        // from a stopping sidecar can briefly re-create nodes after cleanup;
+        // that residue is known, and the spend is what this sweep ends.
+        await stopEvolveRunsForSessions(evolutionStore, evolveOrchestrator, impact.sessionIds,
+          "the Project was deleted; this search was stopped");
         const health = await runnerClient.health().catch(() => undefined);
         if (health?.scientificEnvs?.available) {
           for (const sessionId of impact.sessionIds) {
@@ -4187,6 +4222,18 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           return sendError(response, 409, "Cannot delete a Session during an active run");
         }
         const body = await readJson<DeleteResourceRequest>(request);
+        // Refuse a mismatch before the sweep: stopping a search is
+        // irreversible, and a delete the store will reject must not end one.
+        if ((body.confirmationId ?? "") !== sessionMatch[1]!) {
+          return sendError(response, 400, "Session deletion confirmation does not match the target");
+        }
+        // The 409 guard only sees conversation runs. A live evolution search
+        // owned by this Session is stopped before the record it belongs to
+        // disappears, or the sidecar keeps spending where nobody can see it.
+        // The graph mirror is fire-and-forget, so a late record can briefly
+        // re-create nodes after cleanup; that residue is known.
+        await stopEvolveRunsForSessions(evolutionStore, evolveOrchestrator, [sessionMatch[1]!],
+          "the Session was deleted; this search was stopped");
         const ideaTreeState = (await store.listSessionRuns(sessionMatch[1]!))
           .some((run) => run.settingsSnapshot.ideaTreeEnabled)
           ? ideaTreeRepository(sessionMatch[1]!)
@@ -5068,7 +5115,29 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           }
           sendJson(response, 200, result);
         }
-        catch (error) { sendError(response, 400, error instanceof Error ? error.message : String(error)); }
+        catch (error) {
+          // A refusal the engine answered keeps its own 4xx status. Flattening every
+          // failure to 400 made the spent-round refusal indistinguishable from the
+          // route's validation errors, so it also carries a stable code and the
+          // numbers the client needs to explain it.
+          if (error instanceof CommandRefused) {
+            // The sidecar's 401/403 is about the API's internal credential, not the
+            // reader's session: forwarding it as 401 would make the desktop clear
+            // the user's token and sign them out. Keep the engine's other 4xx.
+            if (error.status === 401 || error.status === 403) {
+              sendError(response, 502, "The Evolve service rejected the API's internal credentials; check the Evolve internal token configuration.");
+              return;
+            }
+            const { maxRounds, round } = error.details ?? {};
+            if (typeof maxRounds === "number" && typeof round === "number") {
+              sendError(response, error.status, error.message, "IDEA_RESEARCH_ROUND_BUDGET_SPENT", { maxRounds, round });
+            } else {
+              sendError(response, error.status, error.message);
+            }
+            return;
+          }
+          sendError(response, 400, error instanceof Error ? error.message : String(error));
+        }
         return;
       }
       const ideaTreeGraphMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/idea-tree\/graph$/);
@@ -5704,6 +5773,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       // later edit could reword. Only the validation is tagged: a catalog write
       // failure in the same save keeps its 500 and the log line below.
       else if (code === "INVALID_SANDBOX_NETWORK_SETTINGS") sendError(response, 400, message);
+      else if (code === "INVALID_IDEA_TREE_SETTINGS") sendError(response, 400, message);
       // A refused upload name is the caller's own input, whatever the wording of
       // the guard that refused it: `sanitizeUploadFilename` tags every branch with
       // this code, so the status follows the code rather than the prose of a
@@ -5756,13 +5826,21 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   let resolveClosed!: () => void;
   const closed = new Promise<void>((resolveClose) => { resolveClosed = resolveClose; });
   const cleanup = () => cleanupPromise ??= (async () => {
+    reviewerAuditCoordinator.close();
     // Startup may still be opening stores when a short-lived test server is
     // closed. Wait for that work to settle before closing the store; otherwise
     // its async writers can access a data directory after the caller removes it.
     await ready.catch(() => undefined);
+    // Cancel the boot companions before waiting for them: the order is "cancel
+    // the external waits, then drain". Aborting first is what keeps
+    // `catalogBootRefresh` from starting a refresh while teardown is running;
+    // awaiting it afterwards is what keeps its own logging out of the window
+    // between this close returning and the caller removing the directory.
+    bootWorkAbort.abort();
+    jiuwenSwarmWebSyncAbort.abort();
+    await catalogBootRefresh;
     await exportPreviews.close();
     await packageExports.close();
-    jiuwenSwarmWebSyncAbort.abort();
     // Deletions answer from the catalog and reclaim files afterwards; leaving
     // them mid-flight would hand the next start a journal to finish.
     await store.whenDeletionsSettle();

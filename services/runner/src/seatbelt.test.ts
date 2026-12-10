@@ -8,10 +8,19 @@ import { mkdtemp, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { buildSeatbeltProfile, canonicalPath, seatbeltHostCwd, seatbeltRegex, seatbeltString, shimsCacheFromHost } from "./seatbelt.js";
 
-import { spawnSync } from "node:child_process";
+/** The operand that names a command's own file descriptors (#2280). */
+const descriptorsPattern = '(regex #"^/dev/fd/[0-9]+$")';
 
-import { buildSeatbeltProfile, canonicalPath, seatbeltPwdShim, seatbeltRegex, seatbeltString, seatbeltWorkspaceMapping, shimsCacheFromHost } from "./seatbelt.js";
+/**
+ * The distinct `(regex #"...")` operands in a generated profile, comments
+ * excluded. One operand may serve several rules, so it is listed once.
+ */
+function regexOperands(profile: string): string[] {
+  const rules = profile.split("\n").filter((line) => !line.trimStart().startsWith(";")).join("\n");
+  return [...new Set([...rules.matchAll(/\(regex #"[^"]*"\)/gu)].map((match) => match[0]))].toSorted();
+}
 
 test("Seatbelt strings escape profile metacharacters", () => {
   assert.equal(seatbeltString('a\\b"c'), '"a\\\\b\\"c"');
@@ -57,13 +66,14 @@ test("the shim cache is read by file, never written, and never its directory", a
     assert.ok(rule, `file-read* must name ${literal}`);
   }
   // The siblings are matched as a prefix of the same file name, not the directory,
-  // and only on the read side — there is exactly one regex rule.
-  const regexRules = profile.split("\n").filter((line) => line.includes("(regex #"));
-  assert.equal(regexRules.length, 1, regexRules.join("\n"));
-  const [cachePattern] = regexRules;
-  const pattern = cachePattern ?? "";
-  assert.ok(pattern.includes("file-read*"), pattern);
-  assert.ok(pattern.includes(`${join(userTemp, "xcrun_db")}-`), pattern);
+  // and only on the read side.
+  const cacheSiblings = `(regex ${seatbeltRegex(`${join(userTemp, "xcrun_db")}-`)})`;
+  assert.ok(profile.includes(`(allow file-read* ${cacheSiblings})`), profile);
+  // The whole profile is pinned here, not only the cache: apart from the
+  // descriptor pattern of #2280, this is its only regex operand. A regex rule
+  // added anywhere else therefore fails this case on a host that cannot run
+  // Seatbelt, instead of passing unnoticed.
+  assert.deepEqual(regexOperands(profile), [cacheSiblings, descriptorsPattern].toSorted());
   // Write is absent on purpose: the grant only silences a warning that stderr
   // stripping already keeps from the model, and it would let sandboxed code
   // leave bytes in a host cache that unsandboxed Xcode tools read. Removing
@@ -95,144 +105,41 @@ test("regex operands escape path metacharacters without a second pass", () => {
   assert.equal(seatbeltRegex(`/a"b`), '#"/a\\"b"');
 });
 
-test("workspace mapping preserves the logical provenance path", async () => {
+// #2280: the devices a command routinely needs, and no others. The macOS-only
+// file runs the real profile; this pins the rule set on every host.
+test("the Seatbelt profile grants the workload's own descriptors and /dev/zero, and no other device", async () => {
+  const root = await mkdtemp(join(tmpdir(), "seatbelt-dev-"));
+  const profile = await buildSeatbeltProfile({ readPaths: [root], writePaths: [root] });
+  // Rules only: the profile's comments name what stays denied on purpose.
+  const rules = profile.split("\n").filter((line) => line.trimStart() !== "" && !line.trimStart().startsWith(";"));
+  const reads = rules.filter((line) => line.includes("file-read*"));
+  const writes = rules.filter((line) => line.includes("file-write*"));
+  assert.ok(reads.some((line) => line.includes('(literal "/dev/zero")')), profile);
+  assert.ok(reads.some((line) => line.includes('(literal "/dev/fd")')), profile);
+  assert.ok(reads.some((line) => line.includes(descriptorsPattern)), profile);
+  // Writing a descriptor reaches only the pipes the Runner already captures.
+  assert.ok(writes.some((line) => line.includes(descriptorsPattern)), profile);
+  // The zero source is read-only, and neither the directory nor a terminal is named.
+  assert.ok(!writes.some((line) => line.includes("/dev/zero")), profile);
+  assert.ok(!writes.some((line) => line.includes('(literal "/dev/fd")')), profile);
+  assert.ok(!rules.some((line) => line.includes("/dev/tty")), profile);
+  // The whole of /dev would include the disks.
+  assert.ok(!rules.some((line) => line.includes('(subpath "/dev")')), profile);
+  // With no shim cache in play, the descriptor pattern is the profile's only
+  // regex operand.
+  assert.deepEqual(regexOperands(profile), [descriptorsPattern]);
+});
+
+// Seatbelt mounts nothing, so the directory it starts in is a host directory:
+// the API's logical `/workspace` spelling is resolved against the real root,
+// and a cwd that already names a host path is kept as it is (#2071).
+test("the Seatbelt cwd resolves a logical workspace path to the host root", async () => {
   const root = await mkdtemp(join(tmpdir(), "seatbelt-workspace-"));
   const child = join(root, "agent", "work");
   await mkdir(child, { recursive: true });
-  const mapping = seatbeltWorkspaceMapping(child, root, "/workspace/agent/work");
-  assert.equal(mapping.hostCwd, child);
-  assert.equal(mapping.toHostPath("/workspace/agent/work"), child);
-  assert.equal(mapping.toLogicalPath(child), "/workspace/agent/work");
-});
-
-test("Seatbelt pwd shim reports the host workspace as /workspace", async () => {
-  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-pwd-it's-")));
-  const nested = join(root, "a b");
-  await mkdir(nested);
-  const script = `${seatbeltPwdShim(root)}pwd -P; cd "a b"; pwd; cd /; pwd`;
-  const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], { cwd: root, encoding: "utf8" });
-  assert.equal(result.stdout, "/workspace\n/workspace/a b\n/\n");
-});
-
-test("Seatbelt cd shim translates the logical /workspace path to the host root", async () => {
-  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-cd-")));
-  const nested = join(root, "a b");
-  await mkdir(nested);
-  await mkdir(join(root, "sub"));
-  // The incident shape: a model-generated `cd /workspace` (the bubblewrap
-  // convention the prompt suggests) previously failed with "No such file
-  // or directory" because Seatbelt never mounts /workspace.
-  const script = `${seatbeltPwdShim(root)}`
-    + `cd /workspace && pwd; `
-    + `cd "/workspace/a b" && pwd; `
-    + `cd / && pwd; `
-    + `cd /workspace/a\\ b && pwd; `
-    + `cd nonexistent 2>/dev/null || echo "cd-error-propagates"; `
-    // A bare `cd` must keep going to $HOME like the unshadowed builtin.
-    + `cd /workspace && cd && pwd`;
-  const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], {
-    cwd: root,
-    encoding: "utf8",
-    env: { ...process.env, HOME: join(root, "sub") },
-  });
-  assert.equal(result.status, 0);
-  assert.equal(
-    result.stdout,
-    "/workspace\n/workspace/a b\n/\n/workspace/a b\ncd-error-propagates\n/workspace/sub\n",
-  );
-});
-
-test("Seatbelt cd shim normalizes dot segments like the kernel would resolve them", async () => {
-  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-cd-")));
-  await mkdir(join(root, "sub"));
-  // /workspace/.. is / (the bubblewrap convention), not the host parent;
-  // /workspace/sub/.. is /workspace; /workspace/../tmp is /tmp.
-  const script = `${seatbeltPwdShim(root)}`
-    + `cd /workspace/.. && pwd; `
-    + `cd /workspace/sub/.. && pwd; `
-    + `cd /workspace/../tmp && pwd; `
-    // A path that leaves the prefix and re-enters it normalizes to the
-    // logical name again; the shim must translate it back through the root
-    // instead of cd-ing to a literal /workspace (F6).
-    + `cd /workspace/../workspace && pwd; `
-    + `cd /workspace/sub/../../workspace/sub && pwd`;
-  const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], { cwd: root, encoding: "utf8" });
-  assert.equal(result.status, 0);
-  assert.equal(result.stdout, "/\n/workspace\n/tmp\n/workspace\n/workspace/sub\n");
-});
-
-test("Seatbelt cd shim stays injection-safe for hostile workspace roots", async () => {
-  // A host root containing a backtick pair must not execute when the
-  // prelude is sourced: the cd argument is rebuilt from the same
-  // single-quoted `root` the pwd half uses.
-  const booby = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-cd-bt`echo PWNED`-")));
-  const script = `${seatbeltPwdShim(booby)}cd /workspace && pwd`;
-  const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], { cwd: booby, encoding: "utf8" });
-  assert.equal(result.status, 0);
-  assert.equal(result.stdout, "/workspace\n");
-});
-
-test("Seatbelt cd shim normalizes bare and doubled dot segments under the prefix", async () => {
-  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-cd-dots-")));
-  await mkdir(join(root, "sub"));
-  // `.` and `//` segments are not handled in the incident's translation
-  // tests but the kernel resolves them: the shim's segment loop must treat
-  // them the same way — `cd /workspace/./sub` is `/workspace/sub`,
-  // `cd /workspace//sub` is `/workspace/sub`, and a trailing `/.` keeps the
-  // prefix root. A regression here degrades into a literal `/workspace/...`
-  // cd (the F6 shape) instead of the host path.
-  const script = `${seatbeltPwdShim(root)}`
-    + `cd /workspace/./sub && pwd; `
-    + `cd /workspace//sub && pwd; `
-    + `cd /workspace/. && pwd; `
-    + `cd /workspace/sub/. && pwd`;
-  const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], { cwd: root, encoding: "utf8" });
-  assert.equal(result.status, 0);
-  assert.equal(result.stdout, "/workspace/sub\n/workspace/sub\n/workspace\n/workspace/sub\n");
-});
-
-test("Seatbelt cd shim collapses a dot-dot pair back under the prefix", async () => {
-  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-cd-dd-")));
-  await mkdir(join(root, "sub"));
-  // `a/..` cancels out below the root: the kernel lands on `/workspace`,
-  // and the shim's normalized output must land there too rather than
-  // escaping above the prefix (`__above` must stay 0 while both segments
-  // are inside the prefix).
-  const script = `${seatbeltPwdShim(root)}`
-    + `cd /workspace/sub/.. && pwd; `
-    + `cd /workspace/sub/../sub && pwd; `
-    + `cd /workspace/./.. && pwd`;
-  const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], { cwd: root, encoding: "utf8" });
-  assert.equal(result.status, 0);
-  assert.equal(result.stdout, "/workspace\n/workspace/sub\n/\n");
-});
-
-test("Seatbelt cd shim forwards the dash operand without rewriting it", async () => {
-  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-cd-dash-")));
-  await mkdir(join(root, "sub"));
-  // `cd -` is a genuine single-operand form the shim must forward as-is:
-  // builtin cd resolves OLDPWD itself (a rewrite here would break history
-  // navigation). The previous directory deliberately differs from the
-  // workspace root — with OLDPWD == root a shim that rewrote `-` to the
-  // root would still print /workspace and the case could not tell
-  // forwarding from rewriting (F2). `cd -`'s directory echo on stdout is
-  // redirected away so only the mapped pwd line is asserted. There is
-  // deliberately no two-argument case: bash's cd takes one operand and
-  // rejects a second with "too many arguments" (bash 5) — silently
-  // ignoring it is a bash 3.2 quirk, not a contract.
-  const script = `${seatbeltPwdShim(root)}`
-    + `cd /workspace/sub && cd /workspace && cd - >/dev/null && pwd`;
-  const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], { cwd: root, encoding: "utf8" });
-  assert.equal(result.status, 0);
-  assert.equal(result.stdout, "/workspace/sub\n");
-});
-
-test("Seatbelt pwd shim stays quiet outside the workspace root", async () => {
-  const root = await canonicalPath(await mkdtemp(join(tmpdir(), "seatbelt-pwd-out-")));
-  // The pwd half only maps paths that begin with the host root; anywhere
-  // else (like /tmp's parent /) must pass through unchanged so commands
-  // that inspect foreign paths are never lied to.
-  const script = `${seatbeltPwdShim(root)}cd / && pwd`;
-  const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], { cwd: root, encoding: "utf8" });
-  assert.equal(result.stdout, "/\n");
+  assert.equal(seatbeltHostCwd(child, root, "/workspace/agent/work"), child);
+  assert.equal(seatbeltHostCwd(child, root, "/workspace"), root);
+  assert.equal(seatbeltHostCwd(child, root, "."), root);
+  // The Runner reports host paths now, so a carried-over cwd is one of those.
+  assert.equal(seatbeltHostCwd(child, root, join(child, "agent")), join(child, "agent"));
 });

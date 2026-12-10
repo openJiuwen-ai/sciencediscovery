@@ -21,7 +21,7 @@ import type {
 } from "./artifact-provenance.js";
 import type { ConnectorId } from "./connectors.js";
 import type { EvolveRun } from "./evolution.js";
-import type { ManagedExecution } from "./execution.js";
+import type { ExecutionOutcome, ManagedExecution } from "./execution.js";
 import type { ModelRunInfo, ModelThinkingEffort, ModelThinkingMode } from "./model-usage.js";
 import type { IdeaTreePhase, IdeaTreeRunSettingsSnapshot } from "./idea-tree.js";
 import type { PermissionAction, PermissionRequest } from "./permission.js";
@@ -207,6 +207,10 @@ export interface RuntimeNoticeRecord {
   kind: "execution" | "timer";
   /** Reminder text the owner wrote for itself; timers only. */
   message?: string;
+  /** How the run ended, when it is not what `state` alone says: a command that
+   * exited non-zero is a completed execution whose work failed. Executions
+   * only; absent on records written before the field existed. */
+  outcome?: ExecutionOutcome;
   runnerId?: string;
   sourceId: string;
   /** Outcome recorded when the notice was delivered; executions only. */

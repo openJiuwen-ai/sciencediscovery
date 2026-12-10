@@ -7,8 +7,9 @@ import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import { ensureWorkspaceBaseline, poisonWorkspace, RefStore, snapshotWorkspace, VersionStore, withWorkspaceLease, withWorkspaceAdmission, type AgentStateRef } from "@sciencediscovery/cas";
-import { assertRecoveryContext, recoveryRelativePath, unknownRecovery } from "@sciencediscovery/schema";
+import { assertRecoveryContext, executionOutcome, recoveryRelativePath, unknownRecovery } from "@sciencediscovery/schema";
 import { collectExecutionRecovery, validateExecutionRecovery } from "./execution-recovery.js";
+import { createShimWarningStreamFilter, stripShimCacheWarnings } from "./shell-diagnostics.js";
 import type { ExecutionLogPage, ExecutionOwner, ManagedExecution, ShellExecutionRequest, ShellExecutionResult } from "@sciencediscovery/schema";
 
 export type ExecutionLogSink = (stream: "stdout" | "stderr", chunk: Buffer) => void;
@@ -246,6 +247,18 @@ export class ExecutionManager {
       let cursor = 0;
       let retained = 0;
       const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
+      // The streamed log is what `execution_logs` serves, and it used to keep
+      // the shim cache warnings even when the result's stderr had them stripped
+      // (#2058). Filter here, where the bytes are still lines in flight.
+      const shimFilter = createShimWarningStreamFilter();
+      const appendRows = (stream: "stdout" | "stderr", text: string) => {
+        // Small chunks make cursor pagination bounded even for a single very long line.
+        const characters = Array.from(text);
+        for (let offset = 0; offset < characters.length; offset += 4096) {
+          const slice = characters.slice(offset, offset + 4096).join("");
+          this.db.prepare("INSERT INTO logs VALUES (?, ?, ?, ?)").run(execution.id, ++cursor, stream, slice);
+        }
+      };
       const log: ExecutionLogSink = (stream, chunk) => {
         // Bound retained logs independently of process lifetime; observation must not kill a job.
         const budget = request.maxOutputBytes ?? 10_000_000;
@@ -255,12 +268,7 @@ export class ExecutionManager {
         }
         if (budget > 0 && retained >= budget) return;
         const bytes = budget > 0 ? chunk.subarray(0, Math.max(0, budget - retained)) : chunk;
-        // Small chunks make cursor pagination bounded even for a single very long line.
-        const characters = Array.from(decoders[stream].write(bytes));
-        for (let offset = 0; offset < characters.length; offset += 4096) {
-          const text = characters.slice(offset, offset + 4096).join("");
-          this.db.prepare("INSERT INTO logs VALUES (?, ?, ?, ?)").run(execution.id, ++cursor, stream, text);
-        }
+        appendRows(stream, shimFilter.write(stream, decoders[stream].write(bytes)));
         retained += bytes.length;
       };
       try {
@@ -291,7 +299,17 @@ export class ExecutionManager {
         this.save(execution);
         changed = true;
         execution.result = await operation(controller.signal, log, expectedEnvironmentRevisionId);
-        execution.state = controller.signal.aborted ? "cancelled" : execution.result.exitCode === 0 && !execution.result.networkDeniedHosts?.length ? "completed" : "failed";
+        // One exit for every execution kind: the executor paths strip their own
+        // stderr, and this keeps a future one that forgets from leaking the
+        // platform warning into the result the model and provenance read.
+        execution.result.stderr = stripShimCacheWarnings(execution.result.stderr);
+        // Reaching here means the process ran and produced a result. Whether
+        // that result is a success is the command's verdict, not the runner's,
+        // so the lifecycle state stays `completed` and `outcome` below carries
+        // the exit code's meaning (#2058). A `find` that returns 1 because it
+        // could not read one directory is not a broken execution, and calling
+        // it `failed` hid that from the model and from provenance.
+        execution.state = controller.signal.aborted ? "cancelled" : "completed";
       } catch (error) {
         if ((error as { code?: string }).code === "PROCESS_TERMINATION_UNVERIFIED") {
           // The kill did not join, so a writer may still hold the workspace.
@@ -308,7 +326,14 @@ export class ExecutionManager {
         execution.state = controller.signal.aborted ? "cancelled" : "failed";
         execution.error = error instanceof Error ? error.message : "Execution failed";
       }
+      // The process has exited, so no further stderr can arrive: release the
+      // trailing partial line the filter was holding back.
+      appendRows("stderr", shimFilter.flush());
       const endedState = execution.state;
+      // No result means nothing ran to completion — spawn, sandbox setup, a
+      // quota breach or a storage error — which is the only shape that is an
+      // execution failure. A result means the command's own exit code decides.
+      execution.outcome = executionOutcome(endedState, execution.result);
       execution.evidence = { ...this.identity, revision: execution.receipt!.revision, processTerminated: true,
         terminationReason: changed ? controller.signal.aborted ? "cancelled" : execution.result ? "exited" : "operation_rejected_after_join" : "not_started" };
       // Journal process exit before asynchronous result publication. A crash here remains
@@ -317,8 +342,10 @@ export class ExecutionManager {
       // and a record cancelled while queued must not briefly read as running again.
       if (changed) {
         execution.state = "running";
+        delete execution.outcome;
         this.save(execution);
         execution.state = endedState;
+        execution.outcome = executionOutcome(endedState, execution.result);
       }
       try {
         if (changed) {
@@ -333,6 +360,7 @@ export class ExecutionManager {
             executionId: execution.id, ...owner, ...(workspace ? { workspace } : {}), code, stdout, stderr,
             environmentRevisionId: execution.result?.environmentRevisionId ?? null,
             state: execution.state,
+            ...(execution.outcome ? { outcome: execution.outcome } : {}),
             ...(collected.ref ? { recoveryManifest: collected.ref } : {}),
             ...(request.recoveryContext ? { recoveryContext: request.recoveryContext } : {}),
           });
@@ -362,13 +390,18 @@ export class ExecutionManager {
         this.failedWorkspaces.add(key);
         if (this.db.prepare("SELECT 1 FROM execution_publications WHERE id = ?").get(execution.id)) {
           execution.state = "unknown";
+          // An unverified outcome has no verdict to report.
+          delete execution.outcome;
           delete execution.finishedAt;
           execution.error = `Execution ended, but result publication is pending recovery: ${error instanceof Error ? error.message : String(error)}`;
           this.quarantine(execution);
           this.save(execution);
           return;
         }
+        // The command's own verdict is no longer what settles this record: the
+        // result could not be published, so the execution failed regardless.
         execution.state = "failed";
+        execution.outcome = "infrastructure-failed";
         await poisonWorkspace(key).catch(() => undefined);
         execution.error = `Execution ended, but workspace version commit failed: ${error instanceof Error ? error.message : String(error)}`;
       }

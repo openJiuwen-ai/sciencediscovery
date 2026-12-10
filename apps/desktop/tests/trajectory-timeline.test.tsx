@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 
 import React from "react";
 
-import type { TimeBlock } from "../src/app/trajectory-time-scale.js";
+import { layoutLane, selectionBox, type TimeBlock } from "../src/app/trajectory-time-scale.js";
 import { TrajectoryTimeline } from "../src/views/TrajectoryTimeline.js";
 import { act, create, type ReactTestRenderer } from "./support/dom-renderer.js";
 
@@ -64,6 +64,20 @@ describe("trajectory timeline", () => {
     } finally {
       await act(async () => { view.unmount(); });
     }
+  });
+
+  it("highlights the blocks a partial drag covers in equal-width mode", () => {
+    // Compact times are what expose the difference: mapping 1..7 ms onto the
+    // time scale would be a sliver, while equal layout places four cells.
+    const compact: TimeBlock[] = [
+      { key: "a", lane: "main", start: 0, end: 1, rowKey: "row-a", kind: "tool", label: "a" },
+      { key: "b", lane: "main", start: 1, end: 2, rowKey: "row-b", kind: "tool", label: "b" },
+      { key: "c", lane: "main", start: 2, end: 7, rowKey: "row-c", kind: "tool", label: "c" },
+      { key: "d", lane: "main", start: 1000, end: 1001, rowKey: "row-d", kind: "tool", label: "d" },
+    ];
+    const placed = layoutLane(compact, 400, "equal", { start: 0, end: 1000 });
+    const box = selectionBox(placed, { start: 1, end: 7 }, false, () => 0);
+    assert.deepEqual(box, { left: 100, width: 199 });
   });
 
   it("marks the selected block and still lays blocks out in equal-width mode", async () => {

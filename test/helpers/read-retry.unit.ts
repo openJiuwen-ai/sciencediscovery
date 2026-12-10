@@ -32,6 +32,15 @@ test("HTTP and programming errors are never retried", async () => {
   }
 });
 
+test("a nearly spent read budget still gives the one request a full second", async () => {
+  const timeouts: number[] = [];
+  await assert.rejects(retryRead("GET /runs", async timeout => {
+    timeouts.push(timeout);
+    throw new Error("socket hang up");
+  }, 1));
+  assert.deepEqual(timeouts, [1_000], "the deadline ends the retries, not the size of the request");
+});
+
 test("expired read budget prevents another attempt", async () => {
   let calls = 0;
   await assert.rejects(retryRead("GET /runs", async () => { calls++; throw new Error("socket hang up"); }, 1));

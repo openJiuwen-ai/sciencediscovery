@@ -27,7 +27,7 @@ import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"] });
 
 import { configureApiLogging } from "../logging.js";
-import { sdPerfApi, sdPerfApiSegment, type SdPerfApiSegment } from "./sd-perf.js";
+import { sdPerfApi, sdPerfApiMark, sdPerfApiSegment, type SdPerfApiSegment } from "./sd-perf.js";
 
 function lines(tmpLogDir: string): string[] {
   return readFileSync(join(tmpLogDir, "data", "logs", "api.log"), "utf8").split("\n").filter((l) => l.includes("sd-perf"));
@@ -99,5 +99,31 @@ test("the segment names stay the frozen parser contract", () => {
       "skills-list", "skills-import",
       "model-dispatch", "first-byte", "recording-done",
     ].includes(name));
+  }
+});
+
+test("a mark is one line with phase=mark, never an enter/done half", () => {
+  // The first-chat window closes on a MARK, not a pair half: the run row is
+  // written once by the run lifecycle and has no enter of its own to pair
+  // with. The shape matters — the parser keys on phase to decide whether a
+  // line participates in pairing at all, so a mark that emitted "done"
+  // instead would create an orphan pair the verdict layer reads as a hang.
+  const dir = tmpLog();
+  try {
+    configureApiLogging(join(dir, "data"));
+    sdPerfApiMark("first-chat-run-end", 12000);
+    const logged = lines(dir);
+    assert.equal(logged.length, 1, "a mark writes exactly one line");
+    const [line] = logged;
+    assert.ok(line, "the mark left no sd-perf line in api.log");
+    assert.match(line, /event=sd-perf/);
+    assert.match(line, /component=first-chat-run-end/);
+    assert.match(line, /phase=mark/, "a mark never wears enter or done");
+    assert.match(line, /elapsed=12000ms/);
+    // and the timestamp the parser pairs against is on the line (the api
+    // domain's only shared clock with the shell side).
+    assert.match(line, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z /);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

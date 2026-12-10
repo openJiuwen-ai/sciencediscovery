@@ -50,7 +50,7 @@ const PERMISSION_DESCRIPTIONS: PermissionDescriptionRenderers = {
     `直接在主机上执行：Runner ${runnerId}，目标 ${target}，账号 ${account}，工作区 ${workspaceRoot}，目录 ${cwd || "."}`
     + `${subagentId ? `，子代理 ${subagentId}` : ""}。不会隔离文件系统、进程或网络，主机凭据可能可被访问；`
     + `沙箱网络模式与域名白名单对它不生效，沙箱里刚被拒绝的主机仍可能经此通道访问；`
-    + `主机上的影响无法全部追踪或回滚。同类授权只覆盖本次 Agent 运行中的这条命令和这个范围，没有固定有效期。`
+    + `主机上的影响无法全部追踪或回滚。「允许同类操作」覆盖本会话内同一类命令（程序加该 CLI 声明的子命令，例如 gh issue edit、kubectl get pods；未声明子命令的程序只按整条命令），且只对同一个 Runner、目标、账号、工作区和目录生效，直到在设置中撤销；子命令未取全就遇到 flag、串联或经包装执行的行只按原样覆盖。没有固定有效期。`
     + `批准不会执行命令。命令：\n${command}`,
   "specialist-runtime": ({ runtime, workspaceRoot }) =>
     `在 API 主机上直接运行 ${runtime}（${workspaceRoot}）。这会移除本任务的外层沙箱；平台工具仍各自需要授权。`,
@@ -98,6 +98,18 @@ const IDEA_RESEARCH_REASONS: Record<string, string> = {
   'Stopped by user': '用户已停止',
   'Service restarted; continue manually': '服务已重启，可手动继续',
 };
+
+/** A stage failure the engine prefixes with its role, e.g. `ideate: ...`. The
+ *  prose after the prefix is an implementation detail; the stage is what the
+ *  reader needs, and the raw sentence stays available as secondary detail. */
+const IDEA_RESEARCH_STAGE_REASONS: Record<string, string> = {
+  ideate: '构想阶段没有产出可用假设，研究已中断。如需继续探索，请新建一个研究。',
+};
+
+function ideaResearchStageReason(reason: string): string | undefined {
+  const stage = /^([a-z_]+):\s/u.exec(reason)?.[1];
+  return stage === undefined ? undefined : IDEA_RESEARCH_STAGE_REASONS[stage];
+}
 
 /**
  * Every user-visible string, in one place — Simplified Chinese.
@@ -147,7 +159,7 @@ export const ZH = {
           hint: { artifact: "这个产物的某个版本没有随包携带。", cas: "包里引用的对象内容缺失。", evolve: "演化检索的候选树、评分或预算没有随包携带。", review: "审阅记录在打包时无法写入或读取。", run: "这次任务运行的记录不完整。", trajectory: "这次会话的轨迹条目读不出。", version: "文件历史版本的原始内容缺失。", workspace: "工作区文件的内容读不出或缺失。", unparsed: "包的清单里有这一条，但它不是可读文本。" },
           unrepresentable: "无法表示的值",
           unparsed: (raw: string) => `${raw}（不是可读文本）`,
-        }, importHint: "恢复会话、文件和研究证据为只读快照。继续研究将创建独立的新会话。原始记录保留不变。", branchHint: "新分支保留所选回复及之前的对话与可恢复研究证据，不包含之后的内容；原会话保持不变。", reply: "分支起点", working: "正在处理…", startExport: "开始导出", cancelAction: "取消", chooseFile: "选择文件", reselect: "重新选择", confirmImport: "导入", exportSaving: "正在保存证据包…", exportSaved: "证据包已保存", exportSaveFailed: "保存证据包失败", exportCanceled: "已取消导出", openLocation: "打开文件位置", exportsInProgress: (count: number) => `${count} 个导出进行中`, retrySave: "重新保存", savedExports: "已保存的会话包",
+        }, importHint: "恢复会话、文件和研究证据为只读快照。继续研究将创建独立的新会话。原始记录保留不变。", branchHint: "新分支保留所选回复及之前的对话与可恢复研究证据，不包含之后的内容；原会话保持不变。", reply: "分支起点", working: "正在处理…", startExport: "开始导出", cancelAction: "取消", chooseFile: "选择文件", reselect: "重新选择", confirmImport: "导入", importedSuccess: "研究包已导入。", importedSessionCount: (count: number) => `研究包已导入，共 ${count} 个会话。`, importedAlreadyInProject: "该研究包已导入到此项目，已打开原有会话，未重复创建副本。", exportSaving: "正在保存证据包…", exportSaved: "证据包已保存", exportSaveFailed: "保存证据包失败", exportCanceled: "已取消导出", openLocation: "打开文件位置", exportsInProgress: (count: number) => `${count} 个导出进行中`, exportStageQueued: "排队等待打包", exportStagePackaging: "正在打包…", exportRecords: "导出记录", retrySave: "重新保存",
   },
   /** 导出记录: the study packages this machine has saved, reachable again after
    *  the export dialog closed or the app restarted (#1154). */
@@ -333,6 +345,8 @@ export const ZH = {
   },
   sidebar: {
     title: "科研会话",
+    /** 分隔条的读屏名称；当前宽度由 `aria-valuenow` 播报，不重复写进名称。 */
+    resizeLabel: "调整任务列表宽度",
     githubStar: "在 GitHub 上加星",
     newTask: "新建会话",
     project: "项目",
@@ -430,7 +444,6 @@ export const ZH = {
     title: "轨迹",
     summary: (turns: number, entries: number, agents: number) => `${turns} 轮 · ${entries} 条记录 · ${agents} 个 Agent`,
     refresh: "刷新",
-    back: "返回对话",
     loading: "正在读取轨迹…",
     loadError: "读取轨迹失败",
     retry: "重试",
@@ -456,6 +469,7 @@ export const ZH = {
       update: "更新",
     },
     requestMeta: (messages: number, tools: number) => `${messages} 条消息 · ${tools} 个工具`,
+    requestAria: (number: number) => `请求 ${number}，查看本次调用的完整快照`,
     retryBadge: "重试",
     firstBadge: "首次请求",
     systemPromptRow: "系统提示词",
@@ -465,6 +479,8 @@ export const ZH = {
     trimmedRow: (messages: number | undefined, pruned: number | undefined) =>
       ["较早的历史记录已变化", messages === undefined ? "" : `移出 ${messages} 条消息`, pruned === undefined ? "" : `裁剪 ${pruned} 条工具结果`].filter(Boolean).join(" · "),
     uncomparedRow: "上一条请求的输入无法读取，本请求未做比较。",
+    updateRow: (systemChanged: boolean, toolsChanged: boolean) =>
+      [systemChanged ? "系统提示词已更新" : "", toolsChanged ? "工具定义已更新" : ""].filter(Boolean).join(" · "),
     duration: "时长",
     actualDuration: "实际时长",
     equalWidth: "等宽",
@@ -478,6 +494,8 @@ export const ZH = {
     searchPlaceholder: "搜索标题、工具、Agent、状态或内容",
     searchEmpty: "没有匹配的记录。",
     searchEarlier: "命中的记录可能在更早的页面里，请加载更早的记录。",
+    clickToLoadEarlier: "点击加载更早的记录",
+    gapRows: (count: number) => `还有 ${count} 个更早的请求未加载`,
     timelineAria: "轨迹时间轴",
     laneMain: "主 Agent",
     subCalls: "子调用",
@@ -518,11 +536,38 @@ export const ZH = {
       input: "输入",
       output: "输出",
       thinking: "思考",
+      systemPrompt: "系统提示词",
+      toolList: "工具",
+      content: "内容",
+      preview: "预览",
+      args: "参数",
+      schema: "Schema",
+      timing: "计时",
+      options: "选项",
+      update: "更新",
+      before: "更新前",
+      after: "更新后",
+      toolsAdded: "新增工具",
+      toolsRemoved: "移除工具",
+      unchanged: "无变化",
+      noConfig: "未记录选项",
+      comparisonUnavailable: "上一条请求无法读取，不能做差异比较",
+      usage: "用量",
+      model: "模型",
+      toolCalls: "工具调用",
+      loading: "正在读取…",
+      noTools: "这个请求没有工具定义。",
+      noArgs: "没有记录参数。",
+      noResult: "没有记录结果。",
+      noSchema: "没有找到这个工具的定义。",
+      noContent: "没有记录内容。",
+      time: "时间",
     },
     contextSource: {
       durable: (channel: string) => `持久状态 · ${channel}`,
       attachment: (source: string) => `附件 · ${source}`,
       runtime: "运行时上下文",
+      systemReminder: "平台提醒",
       other: (source: string) => source,
     },
     errors: {
@@ -594,16 +639,15 @@ export const ZH = {
     permissionFull: "完全访问",
     permissionFullDesc: "可不受限制地访问互联网和您电脑上的任何文件",
     /** The pill stays usable during a run (#1330): the switch applies to the
-     *  tool calls that have not run yet. It settles a waiting approval only
-     *  when the new policy covers it: `direct_code` keeps asking, even under
-     *  完全访问. */
+     *  tool calls that have not run yet. It settles every waiting approval the
+     *  new policy covers, including a direct-host command under 完全访问. */
     permissionModeRunning: "权限模式（本轮进行中，更改会影响后续工具调用）",
     /** Says what the server actually does: the switch waits for an executing
      *  tool to finish, then stops the session's kernels and shell sessions and
      *  loses their in-memory state; it settles a waiting approval only when the
      *  new policy covers it. 仅允许一次 is the safe path for a run that only
      *  needs the current request released. */
-    permissionRunningHint: "本轮仍在运行：切换影响后续工具调用，并会停掉本会话的科研内核与 Shell 会话（其中的内存状态会丢失；正在执行的工具会先跑完，切换随后生效）；仅结算新策略覆盖的批准，本机直接执行仍需单独确认；只放行当前请求请用「仅允许一次」。",
+    permissionRunningHint: "本轮仍在运行：切换影响后续工具调用，并会停掉本会话的科研内核与 Shell 会话（其中的内存状态会丢失；正在执行的工具会先跑完，切换随后生效）；仅结算新策略覆盖的批准；只放行当前请求请用「仅允许一次」。",
     attachHint: (limit?: string) => limit === undefined
       ? "放进本次会话的工作区，智能体就能读到。也可以直接把文件拖进界面。"
       : `放进本次会话的工作区，智能体就能读到。单个文件最大 ${limit}。也可以直接把文件拖进界面。`,
@@ -957,6 +1001,8 @@ export const ZH = {
     toolOutput: "输出",
     toolError: "错误",
     openInPanel: "在右侧打开",
+    searchAction: (query: string) => query ? `搜索网页：${query}` : "搜索网页",
+    listFilesAction: (path: string) => path && path !== "." ? `列出文件：${path}` : "列出工作区文件",
     toolCompleted: (name: string) => `已调用 ${name}`,
     toolFailed: (name: string) => `调用失败：${name}`,
     inputTruncated: "输入已被保留策略截断。",
@@ -1015,6 +1061,7 @@ export const ZH = {
     imageLoading: (label: string) => `正在加载图片：${label}`,
     imageMissing: (label: string) => `图片未找到：${label}`,
     imageFailed: (label: string) => `图片无法显示：${label}`,
+    imageUnreadable: (label: string) => `图片读取失败：${label}`,
     imageOpen: "在右侧面板打开图片",
     fileOpen: (path: string) => `在右侧面板打开 ${path}`,
     /** 没有语言标注的代码块。 */
@@ -1408,9 +1455,10 @@ export const ZH = {
     retest: "重新测试",
     finish: "开始使用",
     testing: "正在测试…",
-    testOk: (latency: number) => `✓ 基础检查通过（${latency} ms）`,
-    // 通过仅证明服务商应答了一次最小请求——不代表完整会话执行路径、思考或工具调用可用（issue #824）。
-    basicCheckNotice: "仅基础检查：不验证完整会话执行路径、思考或工具调用。",
+    testOk: (latency: number) => `✓ 连接成功（${latency} ms）`,
+    // 成功只证明服务商应答了一次最小请求。可见的一行说明它不覆盖什么，完整句
+    // 留在行内 title 里；#1535 取代了 #824 的「基础检查通过」判词。
+    basicCheckNotice: "只验证连通性：不验证会话运行、思考或工具调用。",
     missingKey: "请先填写 API key。",
     missingModel: "请先选择或填写模型名。",
     /** The line the reader acts on once a connectivity failure is classified: the
@@ -1503,9 +1551,9 @@ export const ZH = {
       defaultFailed: "没能把这个模型设为默认，请重试。",
       test: "测试连接",
       testFailed: (message: string) => `✕ ${message}`,
-      testOk: (latency: number) => `✓ 基础检查通过（${latency} ms）`,
-      testOkNotice: "仅基础检查：不验证完整会话执行路径、思考或工具调用。",
-      testOkShort: "仅基础检查",
+      testOk: (latency: number) => `✓ 连接成功（${latency} ms）`,
+      testOkNotice: "只验证连通性，不验证完整会话执行路径、思考或工具调用。",
+      testOkShort: "只验证连通性：不验证会话运行、思考或工具调用。",
       timeout: "测试时限（秒）",
       timeoutHint: "一次「测试」最多等这么久，填 1–60 的整数秒。只对这个模型生效；没有单独设置时沿用默认值。",
       timeoutInvalid: "测试时限必须是 1 到 60 之间的整数秒。",
@@ -2137,7 +2185,7 @@ export const ZH = {
         "sandbox-network": { label: "沙箱网络", description: "run_shell 的网络访问" },
         remote: { label: "运行环境", description: "Runner 连接、资源、科学环境与全局软件包源" },
         quotas: { label: "运行配额", description: "并发、输出、工作区与上传上限" },
-        web: { label: "联网搜索", description: "JiuwenSwarm 搜索服务与网页读取" },
+        web: { label: "联网搜索", description: "搜索、网页抓取与缓存（按当前后端）" },
         proxies: { label: "网络代理", description: "默认代理、服务器与模块策略" },
         timeouts: { label: "超时", description: "墙钟限制与不限模式" },
         "session-management": { label: "会话管理", description: "已归档的会话，可恢复或彻底删除" },
@@ -2524,16 +2572,30 @@ export const ZH = {
           details: "环境详情",
         },
         web: {
-          help: "配置 JiuwenSwarm 使用的搜索与网页读取服务。",
+          help: "配置当前后端的联网搜索、网页抓取与缓存；JiuwenSwarm 仅使用其中的兼容子集。",
           unsupported: "当前后端不是 JiuwenSwarm，此页面暂不支持配置。",
           free: "免费搜索",
           freeHint: "无需密钥。保留至少一个引擎可在没有付费凭据时搜索。",
           paid: "付费搜索服务",
           paidHint: "配置密钥后加入 JiuwenSwarm 的付费搜索。实际使用顺序由后端决定，调用可能产生费用。",
+          paidNativeHint: "开启并配置密钥的服务商会参与搜索；实际尝试顺序由后端决定，调用可能产生费用。",
+          deepseekEnable: "启用 DeepSeek 搜索与抓取",
+          deepseekEnableHint: "需先配置 DeepSeek API Key；关闭后 DeepSeek 不会用于搜索或抓取。",
+          deepseekDisabled: "DeepSeek 未启用；保存密钥不会自动开启。",
           fetchHeading: "网页抓取",
           fetchProvider: "抓取来源",
           fetchDefault: "JiuwenSwarm 默认",
+          fetchNativeDefault: "Jina（默认）",
           fetchCost: "使用 DeepSeek 抓取会产生费用。",
+          fetchNativeHint: "选择付费服务商抓取前，请先配置对应 API Key；DeepSeek 还需启用上方开关。",
+          fetchUnavailable: "当前读取服务缺少可用密钥或未启用；请先在上方配置，或改用其他读取服务。",
+          cacheHeading: "抓取与缓存",
+          cacheHint: "缓存过期后才会重新请求；0 表示不缓存。",
+          searchCache: "搜索缓存（秒）",
+          fetchCache: "抓取缓存（秒）",
+          proxyHeading: "代理策略",
+          proxyMoved: "联网搜索与抓取使用「网络代理」页面管理的代理策略。",
+          nativeActivation: "保存后对后续联网操作生效；此处的保存状态不代表服务连通性。",
           keyRequired: "使用 DeepSeek 前，请先在上方配置 API Key。",
           deepseekKeyHint: "保存后启用搜索，并与网页抓取共用密钥。留空沿用已有密钥。",
           searchInactive: "搜索未启用",
@@ -2555,8 +2617,8 @@ export const ZH = {
           scope: "代理配置在后端机器上生效。",
           swarmNote: "JiuwenSwarm 的搜索与网页读取使用独立的网络配置，不受此处设置影响。",
           test: "测试连接",
-          testOk: "连接成功",
-          testFailed: "连接失败",
+          testOk: "✓ 连接成功",
+          testFailed: "✕ 连接失败",
           systemTest: "系统代理暂不支持连接测试。",
           deleteBody: "正在使用的代理无法删除，请先修改引用它的代理设置。",
           modules: "模块代理",
@@ -2693,6 +2755,10 @@ export const ZH = {
      *  conversation column, and the same control once it has. */
     fullscreen: "全屏阅读",
     exitFullscreen: "退出全屏",
+    /** The three type sizes offered in full screen for Markdown and plain
+     *  text; the number is the size in CSS pixels. */
+    readerFont: "正文字号",
+    readerFontSize: (size: number) => `正文字号 ${size} 像素`,
     /** The picker beside an open document that chooses which version of the
      *  artifact it shows. */
     version: "版本",
@@ -2812,11 +2878,24 @@ export const ZH = {
        fence 没解析成卡片，或者这一轮调用过 create_evolve_run 却没创建出
        搜索。整段会话就停在那里，画面上没有任何可以点的东西，所以要由
        会话自己把「搜索还没开始」和接下来该发的那句话写出来。句子与客户端
-       自动续跑时发送的完全一致，按钮只是替用户把它发出去。 */
+       自动续跑时发送的完全一致，按钮只是替用户把它发出去。
+
+       人工检查点的设计也要用这个位置：模型把检查点写成散文时，卡片和
+       「确认，继续」按钮都不存在，设计其实正等着用户回答。这里只说明
+       缺了卡片，并把确认句原样写出来；客户端不会替用户确认。 */
     stall: {
       title: "搜索还没开始",
       stopped: "自动续跑停在这一步：同一步已经自动推过一次，客户端不会再次自动继续。",
       unstarted: "这一轮调用过 create_evolve_run，但还没有创建出搜索。",
+      confirmTitle: "这个检查点没有生成卡片",
+      confirmDetail: (step: number, total?: number) =>
+        (total === undefined ? `设计停在这里等待确认：检查点 ${step} 以普通文字到达，没有可点的按钮。`
+          : `设计停在这里等待确认：检查点 ${step}/${total} 以普通文字到达，没有可点的按钮。`),
+      /* 散文只给出标题和回复指令、没有在结尾段落里点名步骤时，不能猜一个
+         步号去发送——确认错步骤比不发送更糟。这里只说明缺卡片，并给出不带
+         步号的确认句。 */
+      confirmGenericDetail: "这个检查点没有可点的卡片；发送下面这句话即可继续。",
+      confirmGenericReply: "确认，继续。",
       send: "发送下面这句话继续：",
       action: "发送这句话",
     },
@@ -3072,12 +3151,18 @@ export const ZH = {
     batch: (done: number, total: number) => `本轮 ${done}/${total}`,
     tokens: (tokens: number) => `${tokens} tokens`,
     tokensUnknown: "token 用量未上报",
-    reason: (reason: string) => IDEA_RESEARCH_REASONS[reason] ?? reason,
+    reason: (reason: string) => IDEA_RESEARCH_REASONS[reason] ?? ideaResearchStageReason(reason) ?? reason,
+    /** The engine's own sentence, shown under the localized summary when that
+     *  summary replaces a stage failure; otherwise the summary is already the
+     *  raw reason and there is nothing secondary to add. */
+    reasonDetail: (reason: string) => IDEA_RESEARCH_REASONS[reason] === undefined && ideaResearchStageReason(reason) !== undefined ? reason : undefined,
     budgetExhausted: (used: number | null, limit: number | null) => {
       const spent = used === null ? "已用 token 未上报" : `已用 ${used} tokens`;
       const cap = limit === null ? "未设置上限" : `上限 ${limit} tokens`;
       return `token 预算已用尽，研究已结束（${spent}，${cap}）。如需继续，请提高 token 上限后新建研究。`;
     },
+    roundBudgetSpent: (round: number, maxRounds: number) =>
+      `轮次预算已用尽（已进行 ${round}/${maxRounds} 轮，且没有待处理的批次）。要继续探索，请新建一个研究。`,
     pause: "暂停",
     resume: "继续",
     end: "结束",
@@ -3338,11 +3423,37 @@ export const ZH = {
       openIssue: "改用 GitHub 提交",
     },
     back: "返回",
+    followUp: {
+      title: "补充信息",
+      receiptLabel: "回执码",
+      label: "补充内容",
+      placeholder: "请补充需要的复现步骤、日志或截图…",
+      banner: (receipt: string) => `这条补充会追加到 ${receipt}，不会新建反馈。`,
+      submit: "提交补充",
+      submitting: "提交中…",
+      successTitle: "补充信息已提交",
+      successNote: "已追加到原反馈，维护者能在同一条记录下看到。",
+      done: "完成",
+      notFound: "这条反馈已不存在，可能已被清理。",
+      processing: "这条补充正在提交，请稍后刷新。",
+      unverified: "补充可能已经提交，请刷新后再试，不要重复提交。",
+    },
     history: {
       empty: "还没有提交过反馈",
       delete: "删除",
+      followUp: "补充信息",
+      refresh: "刷新进展",
+      result: "处理结果",
       status: {
         submitted: "已提交",
+        received: "已受理",
+        "in-progress": "处理中",
+        resolved: "已完成",
+        declined: "无法处理",
+        closed: "已关闭",
+        checking: "查询中…",
+        failed: "查询失败",
+        noRecord: "暂无记录",
       },
     },
     pii: {

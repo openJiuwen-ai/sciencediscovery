@@ -28,13 +28,15 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:st", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "isolation:fresh"] });
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { createApiServer, closeApiServer } from "../http/index.js";
 import type { ServerConfig } from "../bootstrap/config.js";
+import { watchDataDirQuiet } from "../testing/data-dir-quiet.js";
+import { cleanupTempDir } from "../testing/temp-dir.js";
 
 type Mode = "ok" | "delay" | "close" | "typed" | "text";
 
@@ -126,9 +128,26 @@ async function fixture(context: { after: (fn: () => Promise<void>) => void }) {
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   context.after(async () => {
     fault.release();
-    await closeApiServer(server);
-    await new Promise<void>((done) => fault.server.close(() => done()));
-    await rm(root, { force: true, recursive: true });
+    // The close must leave the data directory quiet: the cleanup below removes
+    // it immediately, and a write landing between the two is what produced the
+    // `ENOTEMPTY` this suite used to report (#2365). The watcher is started
+    // before the close so nothing it needs is missed.
+    const quiet = watchDataDirQuiet(root);
+    try {
+      await closeApiServer(server);
+      quiet.markQuiet();
+      await quiet.assertQuiet();
+    } finally {
+      // Everything is released even when the quiet assertion fails, so a
+      // violation names its writer instead of leaking the fault server or the
+      // directory into the next case.
+      quiet.stop();
+      fault.server.closeAllConnections();
+      await new Promise<void>((done) => fault.server.close(() => done()));
+      // Best-effort: a leftover is a warning that names the directory, never a
+      // failed case and never a red ST job for an unrelated pull request.
+      await cleanupTempDir(root, { label: "transport-fault-st dataDir" });
+    }
   });
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const call = async (path: string, init: RequestInit = {}) => {
@@ -176,7 +195,7 @@ async function ready(f: Awaited<ReturnType<typeof fixture>>, serverId: string) {
   throw new Error(`the catalog never reported ${serverId} ready`);
 }
 
-test("M01 (pinned baseline, #2114): a refused transport is recorded as a semantic error", async (context) => {
+test("M01 (#2114): a refused transport is recorded as a transport error", async (context) => {
   const f = await fixture(context);
   const serverId = await registered(f);
   await new Promise<void>((done) => { f.fault.server.close(() => done()); f.fault.server.closeAllConnections(); });
@@ -186,28 +205,42 @@ test("M01 (pinned baseline, #2114): a refused transport is recorded as a semanti
   const record = await f.ledger(f.project.firstSession.id, result.body.invocationId);
   assert.equal(record.status, "failed");
   assert.equal(record.error.code, "UPSTREAM_UNAVAILABLE");
-  assert.equal(record.error.upstreamCode, "SEMANTIC_ERROR",
-    "today a transport failure is classified as semantic; #2114 tracks fixing this");
+  assert.equal(record.error.upstreamCode, "TRANSPORT_ERROR",
+    "the invocation error distinguishes an unreachable server from a semantic rejection");
   assert.equal(record.attempts.length, 1, "one attempt is recorded, so the call was made");
   const attempt = record.attempts[0];
-  assert.equal(attempt.status, "semantic-error", "this is the behaviour the issue asks to change");
-  assert.equal(attempt.errorCode, "SEMANTIC_ERROR");
+  assert.equal(attempt.status, "transport-error");
+  assert.equal(attempt.errorCode, "TRANSPORT_ERROR");
   assert.equal(attempt.errorMessage, "fetch failed");
-  assert.equal(attempt.failure, undefined,
-    "and the transport facts M01 asks for are absent: no class, origin or method");
+  assert.equal(attempt.upstream, undefined, "a transport fault carries no provider status");
+  assert.equal(attempt.failure?.kind, "transport");
+  assert.equal(attempt.failure?.failureKind, "refused");
+  assert.equal(attempt.failure?.exception, "ECONNREFUSED");
+  assert.equal(attempt.failure?.endpoint, f.faultOrigin, "the envelope keeps only the origin");
+  assert.equal(attempt.failure?.method, "POST");
+  assert.equal(attempt.failure?.failureScope, "unknown");
+  assert.equal(attempt.failure?.budgetS, undefined, "only a timeout carries a budget");
+  assert.doesNotMatch(JSON.stringify(attempt), /\/mcp/, "the configured path never reaches the record");
   assert.equal(record.resultCount, 0);
 });
 
-test("M01 (pinned baseline, #2114): a peer that drops mid-call has the same shape", async (context) => {
+test("M01 (#2114): a peer that drops mid-call is recorded as a transport error", async (context) => {
   const f = await fixture(context);
   const serverId = await registered(f);
   f.fault.script(["close"]);
   const result = await f.inspect(serverId, f.project.firstSession.id);
   const record = await f.ledger(f.project.firstSession.id, result.body.invocationId);
   assert.equal(record.attempts.length, 1);
-  assert.equal(record.attempts[0].status, "semantic-error",
-    "a dropped socket is still recorded as semantic, exactly like a refused port");
-  assert.equal(record.attempts[0].failure, undefined);
+  const attempt = record.attempts[0];
+  assert.equal(attempt.status, "transport-error",
+    "a dropped socket is an outage, exactly like a refused port");
+  assert.equal(attempt.errorCode, "TRANSPORT_ERROR");
+  assert.equal(record.error.upstreamCode, "TRANSPORT_ERROR");
+  assert.equal(attempt.failure?.kind, "transport");
+  assert.equal(attempt.failure?.failureKind, "connection");
+  assert.equal(attempt.failure?.endpoint, f.faultOrigin);
+  assert.equal(attempt.failure?.method, "POST");
+  assert.equal(attempt.failure?.budgetS, undefined);
 });
 
 test("M01: an unresolvable host is reported by the connection test without a call", async (context) => {
@@ -221,7 +254,7 @@ test("M01: an unresolvable host is reported by the connection test without a cal
   assert.deepEqual(tested.tools, [], "the server offers no tools while the host does not resolve");
 });
 
-test("M01: a read timeout is the one class that keeps an attempt with its budget", async (context) => {
+test("M01 (#2114): a read timeout keeps its budget in the typed envelope", async (context) => {
   const f = await fixture(context);
   const saved = await f.save({ name: "Slow server", transport: "http", url: `${f.faultOrigin}/mcp`, enabled: true, timeoutSeconds: 1 }) as { id: string };
   await f.ok(`/api/mcp/servers/${saved.id}/test`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
@@ -232,10 +265,13 @@ test("M01: a read timeout is the one class that keeps an attempt with its budget
   const record = await f.ledger(f.project.firstSession.id, result.body.invocationId);
   const timeout = record.attempts.find((attempt: any) => attempt.status === "timeout");
   assert.ok(timeout, "the attempt is classified as a timeout");
-  // #2114: the timeout attempt is classified, but the typed envelope that should
-  // carry the budget is not written — pinned here so a fix makes this line fail.
-  assert.equal(timeout.failure, undefined,
-    "today the timeout keeps its status but loses the typed envelope and its budget");
+  assert.equal(timeout.errorCode, "TIMEOUT");
+  assert.equal(timeout.failure?.kind, "transport");
+  assert.equal(timeout.failure?.failureKind, "timeout");
+  assert.equal(timeout.failure?.budgetS, 1, "the per-call timeout is the recorded budget");
+  assert.equal(timeout.failure?.endpoint, f.faultOrigin);
+  assert.equal(timeout.failure?.method, "POST");
+  assert.doesNotMatch(JSON.stringify(timeout), /\/mcp/);
 });
 
 test("M02: a typed transport fault carrying a duration is not read as a timeout", async (context) => {

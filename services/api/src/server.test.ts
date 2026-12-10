@@ -36,6 +36,7 @@ import { PermissionWaitExpiredError, resolveModelFacts } from "@sciencediscovery
 import type {
   ApiError,
   ArtifactDerivation,
+  ArtifactReviewRun,
   ArtifactVersionProvenance,
   ArtifactVersionDiff,
   ConfirmSkillReviewDraftResult,
@@ -72,6 +73,8 @@ import type {
   RunStreamEvent,
   PromptManifest,
   Project,
+  ReviewFeedback,
+  ReviewerAuditTask,
   RuntimeSettingsDetails,
   RuntimeStatus,
   RemoteHostTarget,
@@ -7690,10 +7693,13 @@ test("failed subagent tool steps retain raw input and the full error result", { 
   );
   const toolStep = subagents.body[0]?.steps.find((step) => step.kind === "tool");
   assert.equal(toolStep?.input, pythonCommand(subagentPythonCode));
-  const execution = toolStep?.details as { state?: string; exitCode?: number } | undefined;
-  assert.equal(execution?.state, "failed");
+  const execution = toolStep?.details as { state?: string; outcome?: string; exitCode?: number } | undefined;
+  // #2058: the Runner completed the execution, and the command's own exit is
+  // what failed. The lifecycle state says the first, the outcome the second.
+  assert.equal(execution?.state, "completed");
+  assert.equal(execution?.outcome, "command-failed");
   assert.equal(execution?.exitCode, 1);
-  assert.equal(toolStep?.status, "failed", "Failed Shell result must remain failed in the subagent timeline");
+  assert.equal(toolStep?.status, "failed", "A command that exited non-zero must remain a failed step in the subagent timeline");
   assert.ok((toolStep?.content.length ?? 0) > 400);
   assert.match(toolStep?.content ?? "", /RuntimeError/);
   assert.match(toolStep?.content ?? "", /y{650}/);
@@ -8190,6 +8196,93 @@ test("hierarchical settings and Project/Session lifecycle APIs preserve and dele
   assert.equal(deletedProject.status, 200);
   assert.equal((await fetch(`${origin}/api/projects/${project.body.id}/settings`, { headers: authorization })).status, 404);
   await waitForRemoval(resolve(tempRoot, "projects", project.body.id));
+});
+
+test("deleting a Session or Project settles the evolution searches it owns", async (context) => {
+  // A live evolve run is not a conversation run, so the existing 409 guard
+  // never sees it. Deleting its Session must stop it and leave no record
+  // "running" with its owner gone — and a finished record must survive
+  // untouched, or the deletion would rewrite history it did not make.
+  const tempRoot = resolve(process.cwd(), ".tmp", `evolve-deletion-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const seedRun = async (sessionId: string, id: string, status: "running" | "succeeded"): Promise<string> => {
+    const directory = resolve(tempRoot, "evolution", "runs", id);
+    await mkdir(directory, { recursive: true });
+    const file = resolve(directory, "run.json");
+    await writeFile(file, JSON.stringify({
+      algorithm: "puct", candidates: 0, costCents: 0,
+      createdAt: new Date().toISOString(),
+      goal: { algorithm: "puct" }, id, lastSeq: 0, sessionId, status, tokens: 0,
+    }));
+    return file;
+  };
+  const readRun = async (file: string): Promise<{ status: string; finishedAt?: string; error?: string }> =>
+    JSON.parse(await readFile(file, "utf8"));
+
+  const { origin } = await startTestApi(context, tempRoot);
+  const headers = { ...authorization, "content-type": "application/json" };
+
+  // A Project with two Sessions: deleting it must reach the runs of both.
+  const project = await jsonRequest<CreateProjectResponse>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Evolve deletion project" }), headers, method: "POST",
+  });
+  const secondSession = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ title: "Second live search" }), headers, method: "POST",
+  });
+  const liveFirst = await seedRun(project.body.firstSession.id, "run-live-first", "running");
+  const liveSecond = await seedRun(secondSession.body.id, "run-live-second", "running");
+  const finished = await seedRun(project.body.firstSession.id, "run-finished", "succeeded");
+
+  const deletedProject = await fetch(`${origin}/api/projects/${project.body.id}`, {
+    body: JSON.stringify({ confirmationId: project.body.id }), headers, method: "DELETE",
+  });
+  assert.equal(deletedProject.status, 200);
+  for (const file of [liveFirst, liveSecond]) {
+    const record = await readRun(file);
+    assert.equal(record.status, "stopped", `${file} was left with a live search after its Project was deleted`);
+    assert.ok(record.finishedAt);
+    assert.equal(record.error, undefined, "a deletion is not a failure and must not render as one");
+  }
+  assert.equal((await readRun(finished)).status, "succeeded");
+
+  // Deleting one Session stops that Session's search only.
+  const soloProject = await jsonRequest<CreateProjectResponse>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Evolve deletion solo" }), headers, method: "POST",
+  });
+  const other = await jsonRequest<Session>(`${origin}/api/projects/${soloProject.body.id}/sessions`, {
+    body: JSON.stringify({ title: "Survives the delete" }), headers, method: "POST",
+  });
+  const soloRun = await seedRun(soloProject.body.firstSession.id, "run-solo", "running");
+  const otherRun = await seedRun(other.body.id, "run-other-session", "running");
+
+  const deletedSession = await fetch(`${origin}/api/sessions/${soloProject.body.firstSession.id}`, {
+    body: JSON.stringify({ confirmationId: soloProject.body.firstSession.id }), headers, method: "DELETE",
+  });
+  assert.equal(deletedSession.status, 200);
+  assert.equal((await readRun(soloRun)).status, "stopped");
+  assert.equal((await readRun(otherRun)).status, "running");
+
+  // A refused delete must not end a search: the confirmation is checked
+  // before the sweep, not left to the store after it.
+  const wrongConfirmation = await fetch(`${origin}/api/sessions/${other.body.id}`, {
+    body: JSON.stringify({ confirmationId: soloProject.body.firstSession.id }), headers, method: "DELETE",
+  });
+  assert.equal(wrongConfirmation.status, 400);
+  assert.equal((await readRun(otherRun)).status, "running");
+
+  // One corrupt evolution record must not make deletion impossible.
+  const corruptProject = await jsonRequest<CreateProjectResponse>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Evolve deletion corrupt" }), headers, method: "POST",
+  });
+  await seedRun(corruptProject.body.firstSession.id, "run-victim", "running");
+  const corrupt = resolve(tempRoot, "evolution", "runs", "run-corrupt");
+  await mkdir(corrupt, { recursive: true });
+  await writeFile(resolve(corrupt, "run.json"), "{ not json");
+  const deletedDespiteCorruption = await fetch(`${origin}/api/sessions/${corruptProject.body.firstSession.id}`, {
+    body: JSON.stringify({ confirmationId: corruptProject.body.firstSession.id }), headers, method: "DELETE",
+  });
+  assert.equal(deletedDespiteCorruption.status, 200);
 });
 
 test("deleting a session/project mirrors the cleanup to the memory-graph sidecar", async (context) => {
@@ -11847,4 +11940,132 @@ test("Git Skill review rejects changed refs and duplicate names, and restores dr
   assert.equal(restored.commit, updated);
   assert.equal(restored.drafts[0]?.draftId, result.drafts[0]?.draftId);
   assert.equal((await readDrafts()).length, saved.length + 1);
+});
+
+test("Reviewer HTTP routes refuse invalid starts and expose filtered, stale, and queued records", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `reviewer-http-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+
+  // Seed the same on-disk SessionStore the API will open, so the routes can be
+  // exercised without driving a real run to publish a report.
+  const seed = new SessionStore(tempRoot);
+  await seed.load();
+  const project = await seed.createProject("Reviewer HTTP");
+  const session = await seed.createSession(project.id, "HTTP audit", {}, {}, { allowUnconfiguredModel: true });
+  const first = await seed.createArtifactVersion({
+    content: { hash: "a".repeat(64), size: 1 }, kind: "markdown", logicalName: "report.md", mediaType: "text/markdown",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "report.md",
+  });
+  const second = await seed.createArtifactVersion({
+    artifactId: first.artifact.id,
+    baseVersionId: first.version.id,
+    content: { hash: "b".repeat(64), size: 2 }, kind: "markdown", logicalName: "report.md", mediaType: "text/markdown",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "report.md",
+  });
+  const code = await seed.createArtifactVersion({
+    content: { hash: "c".repeat(64), size: 3 }, kind: "other", logicalName: "analysis.py", mediaType: "text/x-python",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "analysis.py",
+  });
+  const review = (version: typeof first.version, id: string): ArtifactReviewRun => ({
+    artifactContentHash: version.content.hash,
+    artifactId: version.artifactId,
+    artifactLogicalName: version.artifactId === code.artifact.id ? "analysis.py" : "report.md",
+    artifactVersionId: version.id,
+    checkpointId: "checkpoint-http",
+    createdAt: "2026-09-09T00:00:00.000Z",
+    decision: "ACCEPT_AND_PROCEED",
+    findings: [],
+    finishedAt: "2026-09-09T00:00:01.000Z",
+    id,
+    reviewerSpecialistVersion: "test",
+    reviewLevel: "quick",
+    sessionId: session.id,
+    status: "completed",
+  });
+  await seed.appendArtifactReview(review(first.version, "review-report-v1"));
+  await seed.appendArtifactReview(review(code.version, "review-code"));
+  const checkpointMessageId = randomUUID();
+  const task: ReviewerAuditTask = {
+    artifactVersionIds: [second.version.id],
+    checkpointMessageId,
+    createdAt: "2026-09-09T00:00:00.000Z",
+    feedbackPolicy: "record",
+    id: randomUUID(),
+    inputFingerprint: "http-task-fingerprint",
+    origin: "manual",
+    reviewLevel: "quick",
+    sessionId: session.id,
+    status: "queued",
+    toolCallId: `manual-review:${checkpointMessageId}`,
+  };
+  await seed.createReviewerAuditTask(task);
+  const feedback: ReviewFeedback = {
+    artifactVersionIds: [second.version.id],
+    createdAt: "2026-09-09T00:00:00.000Z",
+    feedbackFingerprint: "http-feedback-fingerprint",
+    findings: [],
+    id: randomUUID(),
+    policy: "record",
+    reviewIds: [task.id],
+    sessionId: session.id,
+    status: "ready",
+    summary: { critical: 0, inconclusive: 0, warning: 0 },
+    taskId: task.id,
+  };
+  await seed.appendReviewFeedback(feedback);
+  seed.close();
+
+  const { origin } = await startTestApi(context, tempRoot);
+  const jsonHeaders = { ...authorization, "content-type": "application/json" };
+
+  const invalidMessage = await fetch(`${origin}/api/sessions/${session.id}/reviewer-specialist/review`, {
+    body: JSON.stringify({ messageId: "not-a-uuid" }),
+    headers: jsonHeaders,
+    method: "POST",
+  });
+  assert.equal(invalidMessage.status, 400);
+  assert.match((await invalidMessage.json() as ApiError).error, /valid reviewer message id/u);
+
+  const invalidLevel = await fetch(`${origin}/api/sessions/${session.id}/reviewer-specialist/settings`, {
+    body: JSON.stringify({ automaticReviewEnabled: true, level: "smart" }),
+    headers: jsonHeaders,
+    method: "PUT",
+  });
+  assert.equal(invalidLevel.status, 400);
+  assert.match((await invalidLevel.json() as ApiError).error, /quick or deep/u);
+
+  const disabled = await jsonRequest<{ enabled: boolean }>(`${origin}/api/reviewer-specialist/settings`, {
+    body: JSON.stringify({ enabled: false }),
+    headers: jsonHeaders,
+    method: "PUT",
+  });
+  assert.equal(disabled.response.status, 200);
+  const disabledStart = await fetch(`${origin}/api/sessions/${session.id}/reviewer-specialist/review`, {
+    body: JSON.stringify({ messageId: randomUUID() }),
+    headers: jsonHeaders,
+    method: "POST",
+  });
+  assert.equal(disabledStart.status, 409);
+  assert.match((await disabledStart.json() as ApiError).error, /Reviewer Specialist is off/u);
+
+  const reviews = await jsonRequest<ArtifactReviewRun[]>(`${origin}/api/sessions/${session.id}/artifact-reviews`, {
+    headers: authorization,
+  });
+  assert.equal(reviews.response.status, 200);
+  assert.deepEqual(reviews.body.map((item) => item.id), ["review-report-v1"], "a code Artifact review is not a report verdict");
+  assert.equal(reviews.body[0]?.stale, true);
+  assert.equal(reviews.body[0]?.staleSinceVersionId, second.version.id);
+
+  const tasks = await jsonRequest<ReviewerAuditTask[]>(`${origin}/api/sessions/${session.id}/reviewer-audit-tasks`, {
+    headers: authorization,
+  });
+  assert.equal(tasks.response.status, 200);
+  assert.deepEqual(tasks.body.map((item) => item.id), [task.id]);
+
+  const feedbackList = await jsonRequest<ReviewFeedback[]>(`${origin}/api/sessions/${session.id}/review-feedback`, {
+    headers: authorization,
+  });
+  assert.equal(feedbackList.response.status, 200);
+  assert.deepEqual(feedbackList.body.map((item) => item.id), [feedback.id]);
 });

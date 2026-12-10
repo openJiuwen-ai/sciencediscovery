@@ -35,6 +35,7 @@ import {
   firstUserAuthoredMessage,
   resolveSpecialistCapabilities,
   hasConversation,
+  createRunChipBuffer,
   resolveArtifactCitations,
   skillAuthoringCommandPrompt,
   splitArtifactVersionSuffix,
@@ -364,6 +365,28 @@ test("subagent tool steps retain cloneable details through the assembly path", (
     toolCallId: "call-2",
     toolName: "mcp__papers__search",
   });
+});
+
+test("a command that exited non-zero is a failed step in both transcripts", () => {
+  type Ended = Parameters<typeof buildSubagentToolStep>[0];
+  // #2058: the model receives a non-zero exit as a result rather than a tool
+  // error, so `isError` alone would record the failed command as completed.
+  const failedCommand: Ended = { isError: false, toolCallId: "shell-1", toolName: "run_shell", type: "tool_execution_end",
+    result: { content: [{ type: "text", text: '{"outcome":"command-failed","exitCode":1}' }],
+      details: { exitCode: 1, outcome: "command-failed", state: "completed" } } };
+  assert.equal(buildCompletedToolTrace(failedCommand).status, "failed");
+  assert.equal(buildSubagentToolStep(failedCommand).status, "failed");
+  // The lifecycle state is kept as the Runner reported it.
+  assert.deepEqual(buildSubagentToolStep(failedCommand).details, { exitCode: 1, outcome: "command-failed", state: "completed" });
+
+  const succeeded: Ended = { ...failedCommand, result: { content: [{ type: "text", text: "ok" }],
+    details: { exitCode: 0, outcome: "succeeded", state: "completed" } } };
+  assert.equal(buildCompletedToolTrace(succeeded).status, "completed");
+  assert.equal(buildSubagentToolStep(succeeded).status, "completed");
+  // A result that carries no verdict keeps following the error flag.
+  const unmarked: Ended = { ...failedCommand, result: { content: [{ type: "text", text: "ok" }] } };
+  assert.equal(buildSubagentToolStep(unmarked).status, "completed");
+  assert.equal(buildSubagentToolStep({ ...unmarked, isError: true }).status, "failed");
 });
 
 test("tool trace assembly omits details that cannot be cloned or serialized", () => {
@@ -766,3 +789,33 @@ test("a request with no run to own it is skipped rather than failing the decisio
   await publishResolvedPermissions(store, "session-f", [permissionRequest("request-6", "nothing")]);
   assert.deepEqual(published, []);
 });
+
+test("a run's chip buffer drains only its own context and keeps the rest", () => {
+  const buffer = createRunChipBuffer();
+  const chip = (label: string) => ({ id: `art-${label}`, kind: "artifact" as const, label });
+  buffer.pushChipReference("run-a", chip("a1"));
+  buffer.pushChipReference("run-a", chip("a1"));
+  buffer.pushChipReference("child-b", chip("b1"));
+  buffer.pushClaimId("run-a", "claim-a");
+  buffer.pushClaimId("child-b", "claim-b");
+
+  const drainedA = buffer.drain("run-a");
+  assert.deepEqual(drainedA.references.map(reference => reference.label), ["a1"], "duplicates land once");
+  assert.deepEqual(drainedA.claimIds, ["claim-a"]);
+
+  const drainedB = buffer.drain("child-b");
+  assert.deepEqual(drainedB.references.map(reference => reference.label), ["b1"]);
+  assert.deepEqual(drainedB.claimIds, ["claim-b"], "a subagent's claim id is not absorbed by the leader's drain");
+
+  assert.deepEqual(buffer.drain("run-a"), { references: [], claimIds: [] }, "a second drain finds nothing");
+});
+
+test("two runs get separate chip buffers", () => {
+  const first = createRunChipBuffer();
+  const second = createRunChipBuffer();
+  first.pushChipReference("run-1", { id: "art-1", kind: "artifact", label: "one" });
+  first.pushClaimId("run-1", "claim-1");
+  assert.deepEqual(second.drain(), { references: [], claimIds: [] }, "another run never sees this run's buffer");
+  assert.equal(first.drain().references.length, 1);
+});
+

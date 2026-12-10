@@ -203,6 +203,21 @@ test("no wrapper may hand JiuwenSwarm to every process of a layer", async () => 
   assert.match((await utContractProblems(copy)).join("\n"), /some-other-wrapper\.sh .* is not a slice of the shared plan/);
 });
 
+test("the opt-in NPU layer is a slice of the shared plan, not a fixed script list", async () => {
+  assert.deepEqual(catalog.layers["st-npu"], [
+    ["node", ["test/support/tagged/shared.mjs", "run", "--profile", "npu", "--slice", "st", "--label", "st-npu"]],
+  ]);
+  // The exemption that let this layer run a hand-written script list is gone:
+  // the same mutation is now reported, while `st-real` keeps its own script.
+  const copy = mutableCatalog();
+  copy.layers["st-npu"] = [["python3", ["services/runner/workloads/npu-smoke-test.py"]]];
+  assert.match((await utContractProblems(copy)).join("\n"),
+    /layer st-npu runs python3 services\/runner\/workloads\/npu-smoke-test\.py/);
+  const real = mutableCatalog();
+  real.layers["st-real"] = [["bash", ["test/api/run_real_smoke.sh"]]];
+  assert.deepEqual(await utContractProblems(real), []);
+});
+
 test("a package test file outside the collection scope is rejected", async (t) => {
   // `services/runner/src/**/*.test.ts` is collected; a sibling directory is not.
   const root = await workspaceFixture(t, ["stray.test.mjs"]);
@@ -263,7 +278,12 @@ function artifactUploads(workflow) {
     const listed = inline === "|" ? block : [inline];
     return {
       name: step.match(/- name:\s*(.+)/)?.[1] ?? "(unnamed)",
+      // Undefined for an upload without `name:`. archive: false takes a single
+      // file and names the artifact after it, so `name` is left out on purpose
+      // there; lookups by artifact must tolerate that (use ?.).
       artifact: step.match(/^\s+name:\s*(.+)$/m)?.[1],
+      // `false` only when the step uploads one file without zipping it.
+      archive: step.match(/^\s+archive:\s*(\S+)\s*$/m)?.[1] ?? "true",
       always: /^\s*if:\s*always\(\)\s*$/m.test(step),
       condition: step.match(/^\s*if:\s*(.+)$/m)?.[1],
       retention: Number(step.match(/^\s*retention-days:\s*(\d+)/m)?.[1]),
@@ -458,7 +478,8 @@ test("Windows distribution gate builds the native Electron installer", async () 
   // Without the flag, electron-builder may attempt an implicit GitHub publish.
   assert.match(packagingScript, /pnpm -C "\$WIN_DESKTOP" dist --publish never/,
     "the shared installer entry point must build only (#1187)");
-  const installer = artifactUploads(job).find((upload) => upload.artifact.includes("windows-desktop-installer"));
+  // ?. because the two single-file uploads below carry no `name:`.
+  const installer = artifactUploads(job).find((upload) => upload.artifact?.includes("windows-desktop-installer"));
   assert.ok(installer, "Windows installer artifact was not found");
   assert.deepEqual(installer.paths, ["application/release/ScienceDiscovery-*-win-x64-setup.exe"]);
   assert.equal(installer.condition, undefined, "upload must run only when all preceding steps succeed");
@@ -467,7 +488,7 @@ test("Windows distribution gate builds the native Electron installer", async () 
   assert.match(job, /if \(\$installers\[0\]\.Length -le 0\) \{\s+throw/);
   assert.equal(installer.missing, "error");
 
-  const diagnostics = artifactUploads(job).find((upload) => upload.artifact.includes("windows-desktop-diagnostics-"));
+  const diagnostics = artifactUploads(job).find((upload) => upload.artifact?.includes("windows-desktop-diagnostics-"));
   assert.ok(diagnostics, "Windows packaging diagnostics artifact was not found");
   assert.equal(diagnostics.condition, "failure() || cancelled()");
   assert.equal(diagnostics.missing, "warn");
@@ -477,6 +498,65 @@ test("Windows distribution gate builds the native Electron installer", async () 
     "application/build/resources/version.json",
     "application/build/resources/python/BUILD",
   ]);
+
+  // A second copy of the installer, uploaded as the file itself: the zipped
+  // artifact above hides the installer behind an archive name, and this one
+  // makes the Artifacts list show `ScienceDiscovery-<version>-win-x64-setup.exe`.
+  // It has no `name:` on purpose (the artifact is named after the file), so it
+  // is found by its step name instead. Pinned in full, because nothing else
+  // fails if this step silently goes back to a zipped upload, starts running
+  // after a failed build, or points at a different file.
+  const singleFile = artifactUploads(job).find((upload) => upload.name === "Upload the Windows installer as a single file");
+  assert.ok(singleFile, "the single-file Windows installer upload was not found");
+  assert.equal(singleFile.artifact, undefined, "archive: false names the artifact after the file; a name would be ignored");
+  assert.equal(singleFile.archive, "false", "the installer must be uploaded without zipping");
+  assert.deepEqual(singleFile.paths, ["application/release/ScienceDiscovery-*-win-x64-setup.exe"]);
+  assert.equal(singleFile.condition, undefined, "like the zipped upload, it must run only when all preceding steps succeed");
+  assert.equal(singleFile.missing, "error");
+  assert.equal(singleFile.retention, 7, "same retention as the zipped upload");
+  assert.equal(singleFile.overwrite, false);
+});
+
+test("the Linux binary job uploads the binary as a single file next to the zipped release", async () => {
+  // Same purpose as the Windows step above: the zipped `binary-release-*`
+  // artifact also holds VERSION and SHA256SUMS, and this copy is the binary
+  // alone, so the Artifacts list shows `ScienceDiscovery-<version>-linux-<arch>`.
+  const ci = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "ci.yml"), "utf8");
+  const job = workflowJobs(ci)["binary"];
+  const zipped = artifactUploads(job).find((upload) => upload.name === "Upload the release binaries");
+  const singleFile = artifactUploads(job).find((upload) => upload.name === "Upload the binary as a single file");
+  assert.ok(singleFile, "the single-file binary upload was not found");
+
+  assert.equal(singleFile.archive, "false", "the binary must be uploaded without zipping");
+  assert.equal(singleFile.artifact, undefined,
+    "the name carries the version or the commit, so it cannot be spelled out; archive: false names the artifact after the file");
+  assert.deepEqual(singleFile.paths, ["dist/binary-release/ScienceDiscovery-*-linux-${{ matrix.arch }}"]);
+  // Exactly the condition, missing-file rule and retention of the zipped upload:
+  // outside the package profile a failed build must not fail the job here, and
+  // inside it a missing binary must.
+  assert.equal(singleFile.condition, zipped.condition);
+  assert.equal(singleFile.missing, zipped.missing);
+  assert.equal(singleFile.retention, zipped.retention);
+  assert.equal(singleFile.overwrite, false);
+});
+
+test("the GitCode upload keeps the storage response body out of its status file", async () => {
+  // curl writes the response body to stdout next to the -w fields unless -o
+  // names a file. The PUT in `start_upload` left the object storage's
+  // `success` there, so result-<name>.txt started with it, the status parsed
+  // as `success200`, and the job failed after every asset was attached
+  // (#2339). A later edit that drops -o must fail here instead of in a live
+  // publish where 30+ minutes of uploading look like a failure.
+  const workflow = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "package.yml"), "utf8");
+  const job = workflowJobs(workflow)["publish-gitcode"];
+  assert.ok(job, "publish-gitcode job was not found");
+  const uploads = job.split(/\n(?=\s*curl )/).filter((block) => /-X PUT -T "\$f"/.test(block));
+  assert.equal(uploads.length, 1, "one storage PUT upload is expected");
+  const [put] = uploads;
+  assert.match(put, /-o "body-\$name\.txt"/,
+    "the response body must go to its own file, not into result-<name>.txt");
+  assert.match(put, /> "result-\$name\.txt"/,
+    "the -w status fields must stay the only content of result-<name>.txt");
 });
 
 async function filesBelow(root, relative = "") {
@@ -699,6 +779,13 @@ test("other real workers do not get a PUCT review summary", async (t) => {
 // PyInstaller" after that twin lost the pinned install its bash twin kept.
 // Comments and the `import PyInstaller` self-heal probes mention the package
 // too, so these helpers read only real `uv pip install` invocations.
+//
+// .github/workflows/ci.yml is a fifth path: the Windows packaging job provisions
+// the sd-services venv itself and starts scripts/package-sd-windows.sh at
+// `dist`, so the script's `data` stage never installs the freeze tool there and
+// package.yml run 48034708234 died at assemble's §5.5b (Issue #2201). Its step
+// packs the pins into `$want`/`$hooksWant` and only references them on the
+// install line, so it needs its own reader.
 const freezeToolPins = ["pyinstaller==6.20.0", "pyinstaller-hooks-contrib==2026.4"];
 
 function shellWords(text) {
@@ -748,6 +835,212 @@ function mjsInstallSpecs(source) {
     .flatMap(args => args.filter(arg => /^pyinstaller/i.test(arg)));
 }
 
+// The Windows packaging step is YAML around PowerShell, so it is read by step
+// name: dropping or renaming the step must leave no provisioning path behind.
+const ciFreezeStepName = "Install the freeze build tool into the shared Python environment";
+
+function yamlStepRunBlock(source, stepName) {
+  const lines = source.split(/\r?\n/);
+  const header = lines.findIndex(line => {
+    const match = /^(\s*)-\s+name:\s*(.*?)\s*$/.exec(line);
+    return match !== null && match[2] === stepName;
+  });
+  if (header === -1) return null;
+  const stepIndent = lines[header].search(/\S/);
+  let end = header + 1;
+  while (end < lines.length && (lines[end].search(/\S/) === -1 || lines[end].search(/\S/) > stepIndent)) end += 1;
+  const block = lines.slice(header + 1, end);
+  const offset = block.findIndex(line => /^\s*run:\s*\|\s*$/.test(line));
+  if (offset === -1) return null;
+  // A block scalar's lines are indented relative to its key, and the content is
+  // what a shell sees after YAML strips that indentation. Strip the content
+  // indentation, not the key's, so the extracted text keeps its own columns: a
+  // PowerShell here-string terminates only in column 0.
+  const content = block.slice(offset + 1);
+  const indents = content.filter(line => line.search(/\S/) !== -1).map(line => line.search(/\S/));
+  const blockIndent = indents.length === 0 ? 0 : Math.min(...indents);
+  return content.map(line => line.search(/\S/) === -1 ? "" : line.slice(blockIndent)).join("\n");
+}
+
+// A here-string opener is `@` plus a quote that OPENS a string at the end of the
+// line: `@"`, `$text = @"`, `(@'`, `Write-Host @"`. The quote has to open, so
+// `$probe = "a @"` — where the last quote closes the quoted string it belongs
+// to — is not an opener and must not swallow what follows.
+function hereStringOpener(code) {
+  const text = code.trimEnd();
+  const quote = text.at(-1);
+  if ((quote !== '"' && quote !== "'") || text.at(-2) !== "@") return null;
+  let open = null;
+  for (let index = 0; index < text.length; index += 1) {
+    // The final quote decides: it opens a here-string only when no string is
+    // waiting for it to close.
+    if (index === text.length - 1) return open === null ? quote : null;
+    const char = text[index];
+    if (open !== null) {
+      if (char === open) open = null;
+      continue;
+    }
+    if (char === "'" || char === '"') open = char;
+  }
+  return null;
+}
+
+// PowerShell comments hide an install just as JS comments do: `<# ... #>`
+// blocks and `#` to end of line outside a quote. Stripping them before matching
+// keeps a commented-out step body from satisfying the contract. A here-string
+// (`@" … "@`, `@' … '@`) is data for the command that consumes it, so its body
+// is dropped as a whole: an install written inside one runs nothing. Its
+// terminator counts only in column 0, exactly like PowerShell, so an indented
+// `"@` inside the body does not end the string early.
+function withoutPowerShellComment(source) {
+  const code = [];
+  let hereString = null;
+  for (const line of source.replace(/<#[\s\S]*?#>/g, "").split(/\r?\n/)) {
+    if (hereString !== null) {
+      if (line === `${hereString}@`) hereString = null;
+      continue;
+    }
+    let kept = "";
+    let quote = null;
+    for (const char of line) {
+      if (quote !== null) {
+        kept += char;
+        if (char === quote) quote = null;
+        continue;
+      }
+      if (char === "#") break;
+      if (char === "'" || char === '"') quote = char;
+      kept += char;
+    }
+    const opener = hereStringOpener(kept);
+    if (opener !== null) {
+      hereString = opener;
+      continue;
+    }
+    code.push(kept);
+  }
+  return code.join("\n");
+}
+
+// Resolve `$want = '6.20.0'`-style literals in execution order before reading
+// the install line, because the real step interpolates its pins (`"pyinstaller==
+// $want"`) instead of spelling them out. A reference that is assigned nowhere,
+// or only after the line, keeps its `$name` and therefore cannot match a pin.
+function powerShellInstallSpecs(source) {
+  const pins = new Map();
+  const specs = [];
+  for (const line of withoutPowerShellComment(source).split(/\r?\n/)) {
+    const assignment = /^\s*\$(\w+)\s*=\s*(['"])([^'"]*)\2\s*$/.exec(line);
+    if (assignment !== null) {
+      pins.set(assignment[1].toLowerCase(), assignment[3]);
+      continue;
+    }
+    // Anchor the marker to a statement start: an install quoted inside a
+    // Write-Host or probe string is not the provisioning call.
+    if (!/^\s*(?:&\s*)?uv\s+pip\s+install\b/i.test(line)) continue;
+    specs.push(...shellWords(line)
+      .map(word => word.replace(/\$\{(\w+)\}|\$(\w+)/g,
+        (reference, braced, plain) => pins.get((braced ?? plain).toLowerCase()) ?? reference))
+      .filter(word => /^pyinstaller/i.test(word)));
+  }
+  return specs;
+}
+
+function ciWindowsFreezeInstallSpecs(ciYaml) {
+  const run = yamlStepRunBlock(ciYaml, ciFreezeStepName);
+  return run === null ? [] : powerShellInstallSpecs(run);
+}
+
+test("the ci.yml freeze step holds a real pinned install, not a comment or a string", () => {
+  const step = (body, shell = "pwsh") => [
+    "jobs:",
+    "  package:",
+    "    steps:",
+    "      - name: Install a decoy tool",
+    "        run: |",
+    '          uv pip install "pyinstaller==6.19.0"',
+    `      - name: ${ciFreezeStepName}`,
+    `        shell: ${shell}`,
+    "        run: |",
+    ...body.map(line => `          ${line}`),
+    "      - name: After the freeze step",
+    "        run: |",
+    "          echo done",
+  ].join("\n");
+  const body = [
+    '$want = \'6.20.0\'',
+    '$hooksWant = \'2026.4\'',
+    '# uv pip install "pyinstaller==6.19.0"',
+    'uv pip install --python $python "pyinstaller==$want" "pyinstaller-hooks-contrib==$hooksWant"',
+  ];
+  assert.deepEqual(powerShellInstallSpecs(yamlStepRunBlock(step(body), ciFreezeStepName)).sort(), [...freezeToolPins].sort(),
+    "the real step, and only that step, yields both pinned specs");
+  assert.equal(yamlStepRunBlock(step(body), "Install the freeze build tool into another environment"), null,
+    "the contract reads the step by name, not by position");
+  assert.deepEqual(ciWindowsFreezeInstallSpecs(step(body).replace(`- name: ${ciFreezeStepName}`, "- name: Unrelated")), [],
+    "a renamed step must not yield install specs");
+  assert.deepEqual(powerShellInstallSpecs(body.filter(line => !line.startsWith("uv pip install")).join("\n")), [],
+    "a commented-out install line must not count");
+  assert.deepEqual(powerShellInstallSpecs(`<#\n${body.join("\n")}\n#>`), [],
+    "a block-commented install must not count");
+  assert.deepEqual(powerShellInstallSpecs(`Write-Host 'uv pip install "pyinstaller==$want" "pyinstaller-hooks-contrib==$hooksWant"'`), [],
+    "an install quoted inside another statement must not count");
+  // A here-string is a string: the pins are defined above it, so an install
+  // wrapped in one would otherwise resolve and hide a step that installs
+  // nothing — the slow path this guard exists for. The opener takes the usual
+  // shapes (`@"`, `$text = @"`, `(@'`), not only a bare `@"`.
+  const hereString = ['@"', body.at(-1), '"@'];
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), ...hereString].join("\n")), [],
+    "an install wrapped in an expandable here-string must not count");
+  assert.deepEqual(ciWindowsFreezeInstallSpecs(step([...body.slice(0, 2), ...hereString])), [],
+    "a here-string in the ci.yml step is not a provisioning path");
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), "@'", body.at(-1), "'@"].join("\n")), [],
+    "an install wrapped in a literal here-string must not count");
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), '$text = @"', body.at(-1), '"@'].join("\n")), [],
+    "an assignment-prefixed expandable here-string must not count");
+  assert.deepEqual(ciWindowsFreezeInstallSpecs(step([...body.slice(0, 2), '$text = @"', body.at(-1), '"@'])), [],
+    "an assignment-prefixed here-string in the ci.yml step is not a provisioning path");
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), "$text = @'", body.at(-1), "'@"].join("\n")), [],
+    "an assignment-prefixed literal here-string must not count");
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), "$text = ( @'", body.at(-1), "'@"].join("\n")), [],
+    "a parenthesised here-string opener must not count");
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), ...hereString, body.at(-1)].join("\n")), [...freezeToolPins],
+    "a here-string beside the real install leaves exactly the two pinned specs");
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), '$probe = "a @"', body.at(-1)].join("\n")), [...freezeToolPins],
+    "a @\" inside a finished quoted string does not swallow the real install");
+  // PowerShell ends a here-string only on a terminator in column 0, so an
+  // indented one inside the body keeps the following install inside the string.
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), '  @"', '  "@', body.at(-1)].join("\n")), [],
+    "an indented here-string terminator must not end the string early");
+  assert.deepEqual(ciWindowsFreezeInstallSpecs(step([...body.slice(0, 2), '  @"', '  "@', body.at(-1)])), [],
+    "an indented terminator in the ci.yml step is not a provisioning path");
+  assert.deepEqual(powerShellInstallSpecs([...body.slice(0, 2), '@"', 'swallowed', '"@', body.at(-1)].join("\n")), [...freezeToolPins],
+    "a here-string closed in column 0 leaves the real install after it readable");
+  // The extracted run block keeps its own columns after YAML indentation is
+  // stripped, so a deeper content indent still reads as column 0 code, and a
+  // terminator at that indent is what closes a here-string.
+  const deep = lines => [
+    "jobs:",
+    "  package:",
+    "    steps:",
+    `      - name: ${ciFreezeStepName}`,
+    "        shell: pwsh",
+    "        run: |",
+    ...lines.map(line => line === "" ? "" : `              ${line}`),
+    "      - name: After the freeze step",
+    "        run: |",
+    "          echo done",
+  ].join("\n");
+  assert.deepEqual(ciWindowsFreezeInstallSpecs(deep(body)), [...freezeToolPins],
+    "a deeper YAML content indent is still read");
+  assert.deepEqual(ciWindowsFreezeInstallSpecs(deep([...body.slice(0, 2), '@"', "swallowed", '"@', body.at(-1)])),
+    [...freezeToolPins], "a terminator at the content indent is column 0 once YAML strips it");
+  assert.deepEqual(ciWindowsFreezeInstallSpecs(deep([...body.slice(0, 2), '@"', '  "@', body.at(-1)])), [],
+    "a terminator indented inside the content is not column 0 and keeps the install inside the string");
+  assert.deepEqual(powerShellInstallSpecs('uv pip install --python $python "pyinstaller==$want"'),
+    ["pyinstaller==$want"], "a pin that no literal assignment defines must not resolve to a version");
+});
+
 test("a commented-out or quoted install call is not a provisioning path", () => {
   // The guard must read code, not text: if mjsUvCalls counted a commented-out
   // or string-embedded call, the Node twin could drop the real install and this
@@ -764,6 +1057,7 @@ test("every provisioning path installs the same pinned freeze build tool", async
     ["scripts/jiuwenswarm.mjs", mjsInstallSpecs],
     ["application/scripts/build-mac-from-scratch.sh", shellInstallSpecs],
     ["scripts/package-sd-windows.sh", shellInstallSpecs],
+    [".github/workflows/ci.yml", ciWindowsFreezeInstallSpecs],
   ]);
   const sources = new Map(await Promise.all([...parsers.keys()].map(async path =>
     [path, await readFile(join(defaultRepositoryRoot, path), "utf8")])));
