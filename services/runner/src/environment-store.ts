@@ -1045,6 +1045,35 @@ export class EnvironmentStore {
     return content;
   }
 
+  isExternalRevision(revisionId: string): boolean {
+    return this.externalEnvironments.some((environment) => environment.currentRevisionId === revisionId);
+  }
+
+  /**
+   * Resolve a request's revision without deciding that an unavailable managed
+   * starter is a reason to fall back to host Python. External revisions resolve
+   * on their own; an unknown non-system revision fails loudly.
+   */
+  resolveRuntimeForRequest(
+    revisionId: string | undefined,
+    language: ScientificLanguage,
+  ): EnvironmentRuntime | undefined {
+    if (revisionId) {
+      const external = this.externalEnvironments.find((environment) => environment.currentRevisionId === revisionId);
+      if (external) {
+        this.assertExternalAvailable();
+        if (language !== "python") throw new Error(`External environment ${external.id} is Python-only`);
+        this.assertExternalRuntimeUsable(external);
+        return this.externalRuntime(external);
+      }
+    }
+    if (this.capability.available) return this.resolveRuntimeUnchecked(revisionId, language);
+    if (revisionId && !revisionId.startsWith("system-")) {
+      throw new Error(`Environment revision ${revisionId} is unavailable because managed environments are not ready`);
+    }
+    return undefined;
+  }
+
   resolveRuntime(revisionId: string | undefined, language: ScientificLanguage): EnvironmentRuntime {
     if (revisionId) {
       const external = this.externalEnvironments.find((environment) => environment.currentRevisionId === revisionId);

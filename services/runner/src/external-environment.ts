@@ -60,7 +60,7 @@ export interface ExternalInterpreterLocation {
 }
 
 export interface ExternalEnvironmentProbeOptions {
-  /** Linux bubblewrap path; when absent the host probe still runs. */
+  /** Linux bubblewrap executable; the probe runs inside it and refuses without it. */
   bwrapPath?: string;
   platform?: string;
   timeoutMs?: number;

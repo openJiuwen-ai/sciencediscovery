@@ -1681,8 +1681,12 @@ export async function executePython(
   const skillRoots = await resolveSandboxSkillRoots(config.dataDir, workspaceRoot, request.skillPackagesRoot);
   const before = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
   const startedAt = new Date().toISOString();
-  const runtime = environmentStore?.capability.available
-    ? environmentStore.resolveRuntime(request.environmentRevisionId, language)
+  const runtime = environmentStore
+    ? typeof environmentStore.resolveRuntimeForRequest === "function"
+      ? environmentStore.resolveRuntimeForRequest(request.environmentRevisionId, language)
+      : environmentStore.capability.available
+        ? environmentStore.resolveRuntime(request.environmentRevisionId, language)
+        : undefined
     : undefined;
   if (!runtime && language !== "python") {
     throw new Error("R execution requires the scientific environment capability");
