@@ -77,6 +77,12 @@
  * Windows has no arch suffix in the channel filename (electron-updater's
  * getChannelFilePrefix returns "" for win32), so it is always `latest.yml`.
  *
+ * When a latest.yml has to be assembled or edited by hand: electron-updater
+ * checks a downloaded installer against the sha512 inside `files[]`, not the
+ * top-level sha512 copy. A feed whose top-level value is wrong still downloads
+ * and installs; one whose nested value is wrong fails with a checksum
+ * mismatch. Edit the nested value.
+ *
  * ============================================================================
  * SIGNATURES — READ BEFORE USING THIS
  * ============================================================================
