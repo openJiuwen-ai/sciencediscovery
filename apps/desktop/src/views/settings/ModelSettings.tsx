@@ -604,7 +604,17 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
                           <button
                             className="link-button"
                             disabled={thinkingSaving === profile.id}
-                            onClick={() => void saveThinking(profile, { thinkingMode: THINKING_INHERIT_MODE })}
+                            onClick={() => void saveThinking(profile, {
+                              thinkingMode: THINKING_INHERIT_MODE,
+                              // A stop this variant no longer accepts survives a
+                              // mode-only write: the service keeps a stored effort
+                              // it is not asked to change, and it does not narrow
+                              // one either. Writing a stop the variant declares is
+                              // what makes this reset change the stored pair.
+                              ...(thinking.mismatch?.effort === undefined
+                                ? {}
+                                : { thinkingEffort: thinking.effortChoices.includes("high") ? "high" : thinking.effortChoices[0] }),
+                            })}
                             type="button"
                           >
                             {TEXT.settings.model.thinking.reset}

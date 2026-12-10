@@ -76,10 +76,29 @@ describe("the choices a model offers", () => {
   });
 
   it("reports a stored effort the variant no longer accepts, without rewriting it", () => {
-    const stored = profile({ apiVariant: "gemini", facts: { thinkingEfforts: ["low", "high"] }, thinkingEffort: "max" });
+    const stored = profile({
+      apiVariant: "gemini",
+      facts: { thinkingEfforts: ["low", "high"] },
+      thinkingEffort: "max",
+      thinkingMode: "enabled",
+    });
     const view = modelThinkingView(stored, PROVIDERS);
     assert.deepEqual(view.mismatch, { effort: "max" });
     assert.equal(stored.thinkingEffort, "max", "the stored value is the service's; the row only explains it");
+  });
+
+  it("stays quiet about an effort stored while thinking follows the provider default", () => {
+    // The effort rides the request only while thinking is on, so a stop the
+    // variant dropped is inert under `auto`: a warning here would describe a
+    // value no run reads, and there would be nothing the reader could do about
+    // it either — the effort control is hidden in this mode.
+    const view = modelThinkingView(profile({
+      apiVariant: "gemini",
+      facts: { thinkingEfforts: ["low", "high"] },
+      thinkingEffort: "max",
+      thinkingMode: "auto",
+    }), PROVIDERS);
+    assert.equal(view.mismatch, undefined);
   });
 
   it("reports a stored mode the variant does not offer", () => {
@@ -88,9 +107,15 @@ describe("the choices a model offers", () => {
     assert.deepEqual(view.mismatch, { mode: "disabled" });
   });
 
-  it("reports a stored pair on an endpoint with no thinking control at all", () => {
+  it("says nothing about a stored pair on an endpoint with no thinking control", () => {
+    // Nothing of thinking reaches the wire there, and the service always stores
+    // a pair, so a warning would be permanent and its reset could not clear it:
+    // a mode-only write keeps the stored effort, and this variant does not
+    // narrow one. The row explains that the values are kept and never sent.
     const view = modelThinkingView(profile({ apiVariant: "openai", thinkingEffort: "high", thinkingMode: "enabled" }), PROVIDERS);
-    assert.deepEqual(view.mismatch, { effort: "high", mode: "enabled" });
+    assert.equal(view.mismatch, undefined);
+    assert.deepEqual(view.effortChoices, []);
+    assert.deepEqual(view.modeChoices, [THINKING_INHERIT_MODE]);
   });
 });
 
@@ -108,7 +133,8 @@ describe("the value a run will use", () => {
       thinkingEffort: "high",
       thinkingMode: "disabled",
     } as unknown as SessionDetail;
-    assert.deepEqual(effectiveThinking(detail, model), { effort: "high", mode: "disabled", source: "session" });
+    // With thinking off no effort is on the wire, so none is claimed.
+    assert.deepEqual(effectiveThinking(detail, model), { mode: "disabled", source: "session" });
   });
 
   it("still calls a resolution a Session override when only the effort was pinned", () => {
@@ -130,6 +156,35 @@ describe("the value a run will use", () => {
     // its `thinkingMode` is the truth even when the model default disagrees —
     // and calling that "the model default" would mislabel someone else's choice.
     const detail = { settingsOverrides: {}, thinkingMode: "disabled" } as unknown as SessionDetail;
-    assert.deepEqual(effectiveThinking(detail, model), { effort: "medium", mode: "disabled", source: "settings" });
+    assert.deepEqual(effectiveThinking(detail, model), { mode: "disabled", source: "settings" });
+  });
+
+  it("sends no effort while thinking follows the provider default", () => {
+    // `chatThinkingFields` writes nothing at all for `auto`, so a menu line that
+    // printed the stored stop would name a value the request never carries.
+    const following = profile({ apiVariant: "deepseek", thinkingEffort: "high", thinkingMode: "auto" });
+    assert.deepEqual(effectiveThinking({ settingsOverrides: {} } as unknown as SessionDetail, following),
+      { mode: "auto", source: "model" });
+  });
+
+  it("claims nothing on an endpoint that cannot express thinking", () => {
+    // The run deletes the effort and collapses the mode to `auto` for a variant
+    // with no control field, and the client then sends no thinking field at all.
+    const plain = profile({ apiVariant: "openai", thinkingEffort: "high", thinkingMode: "enabled" });
+    assert.deepEqual(effectiveThinking({ settingsOverrides: {} } as unknown as SessionDetail, plain),
+      { mode: "auto", source: "endpoint" });
+  });
+
+  it("narrows a stored stop to one the endpoint declares", () => {
+    // `runs/index.ts` narrows the resolved effort against the stop list before a
+    // request exists; the displayed value is that narrowed one, not the stored.
+    const declared = profile({
+      apiVariant: "deepseek",
+      facts: { thinkingEfforts: ["low", "high"] },
+      thinkingEffort: "medium",
+      thinkingMode: "enabled",
+    });
+    assert.deepEqual(effectiveThinking({ settingsOverrides: {} } as unknown as SessionDetail, declared),
+      { effort: "high", mode: "enabled", source: "model" });
   });
 });

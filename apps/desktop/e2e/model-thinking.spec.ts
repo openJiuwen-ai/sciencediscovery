@@ -8,6 +8,8 @@
  *   3. Reopen the row after a reload: the saved pair is what is rendered.
  *   4. Open the composer's model menu: the effective pair and its source are shown.
  *   5. Send a message: the run starts with that model, so the journey reaches a run.
+ *   6. On an endpoint with no thinking control, the menu says nothing is sent
+ *      instead of naming a pair.
  * Environment: Isolated Desktop Vite app with deterministic local API mocks.
  * Type: mocked
  * LLM: none; the answer is fixture data.
@@ -136,4 +138,26 @@ test("a model's thinking default is configured in settings and shown before a ru
   await page.locator("#composer-textarea").fill("再算一遍");
   await page.getByRole("button", { name: "发送", exact: true }).click();
   await expect(page.locator(".message.assistant").last()).toContainText("晶格常数是 5.43 Å。");
+});
+
+test("an endpoint without a thinking control says that nothing is sent", async ({ page }) => {
+  // `openai` has no thinking field on its wire protocol. The menu states that
+  // nothing is sent instead of naming a pair — a line reading
+  // `provider default · high` here would describe a value no request carries.
+  await installMockApi(page, {
+    models: [{ ...MODEL, apiVariant: "openai", id: "model-1", name: "Plain Chat" }],
+    sessions: [makeSession({
+      messages: [
+        { content: "研究一下通量衰减", createdAt: CREATED_AT, id: "message-user", role: "user" },
+        { content: "晶格常数是 5.43 Å。", createdAt: CREATED_AT, id: "message-assistant", role: "assistant" },
+      ],
+    })],
+  });
+
+  await page.goto("/");
+  await page.locator(".side-session-name").first().click();
+  await page.locator(".composer-model-pill").click();
+  const menuLine = page.locator(".model-menu-thinking");
+  await expect(menuLine).toContainText("思考：不发送");
+  await expect(menuLine).not.toContainText("·");
 });

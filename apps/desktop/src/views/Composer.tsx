@@ -990,11 +990,16 @@ export function ModelMenu({
     <>
       {thinking === undefined ? null : (
         <p className="model-menu-thinking" title={TEXT.composer.thinkingHint}>
-          {TEXT.composer.thinkingEffective(
-            TEXT.settings.model.thinking.modes[thinking.mode] ?? thinking.mode,
-            thinking.effort,
-            TEXT.settings.model.thinking.source[thinking.source],
-          )}
+          {thinking.source === "endpoint"
+            // This endpoint has no field for thinking, so no pair is on the
+            // wire at all. Showing `provider default · high` here would name a
+            // value the request never carries.
+            ? TEXT.composer.thinkingUnsent
+            : TEXT.composer.thinkingEffective(
+              TEXT.settings.model.thinking.modes[thinking.mode] ?? thinking.mode,
+              thinking.effort,
+              TEXT.settings.model.thinking.source[thinking.source],
+            )}
         </p>
       )}
       <div className="model-menu-list" ref={list}>
