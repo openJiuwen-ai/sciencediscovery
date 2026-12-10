@@ -408,27 +408,45 @@ def test_a_genuine_empty_reply_is_not_reported_as_a_cancellation(monkeypatch):
     assert failures == [], "and the answer was not a failed call either"
 
 
-def test_http_429_honors_numeric_retry_after_header(monkeypatch):
+@pytest.mark.parametrize("retry_after, timeout, expected_delay", [
+    ("3.5", 10, 3.5),
+    ("Thu, 01 Jan 1970 00:01:44 GMT", 10, 4),
+    ("120", 1, None),
+])
+def test_http_429_honors_retry_after_when_it_fits_the_deadline(monkeypatch, retry_after, timeout, expected_delay):
     import email.message
     import io
     import urllib.error
 
     from sciencediscovery_evolve import completion as completion_module
 
-    slept: List[float] = []
+    clock = 0.0
     calls = 0
+
+    def sleep(seconds):
+        nonlocal clock
+        clock += seconds
 
     def respond(*args, **kwargs):
         nonlocal calls
         calls += 1
         if calls == 1:
             headers = email.message.Message()
-            headers["Retry-After"] = "3.5"
+            headers["Retry-After"] = retry_after
             raise urllib.error.HTTPError("http://synthetic.test", 429, "rate limited", headers, io.BytesIO(b"slow down"))
         return io.BytesIO(b'{"choices":[{"message":{"content":"ok"}}]}')
 
     monkeypatch.setattr("urllib.request.urlopen", respond)
-    monkeypatch.setattr(completion_module.time, "sleep", slept.append)
-    assert completion_for("http://synthetic.test", "token", retry_backoff=0)("hello") == "ok"
-    assert calls == 2
-    assert slept and sum(slept) >= 3.4
+    monkeypatch.setattr(completion_module.time, "sleep", sleep)
+    monkeypatch.setattr(completion_module.time, "monotonic", lambda: clock)
+    monkeypatch.setattr(completion_module.time, "time", lambda: 100.0)
+    failures: List[str] = []
+    complete = completion_for("http://synthetic.test", "token", timeout=timeout, retry_backoff=0)
+    if expected_delay is None:
+        assert complete("hello", on_failure=failures.append) == ""
+        assert calls == 1 and clock == 0
+        assert "429" in failures[0]
+    else:
+        assert complete("hello", on_failure=failures.append) == "ok"
+        assert calls == 2 and clock == pytest.approx(expected_delay)
+        assert failures == []

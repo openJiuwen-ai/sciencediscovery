@@ -897,7 +897,24 @@ jobs:
           if [[ -n "${RELEASE_VERSION}" ]]; then
             arguments+=(--version "${RELEASE_VERSION}")
           fi
+          if [[ "$SD_PACKAGE_BACKEND" == hyperbot ]]; then
+            arguments+=(--keep-payload)
+          fi
           bash scripts/package-binary-release.sh "${arguments[@]}"
+          if [[ "$SD_PACKAGE_BACKEND" == hyperbot ]]; then
+            payload="dist/binary-release/.payload-${{ matrix.arch }}"
+            cp "$payload/hyperbot/dependencies.json" "$RUNNER_TEMP/hyperbot-dependencies.json"
+            rm -rf -- "$payload"
+          fi
+
+      - name: Upload the Linux Hyperbot runtime inventory
+        if: ${{ (inputs['package-backend'] || 'hyperbot') == 'hyperbot' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: hyperbot-runtime-inventory-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/hyperbot-dependencies.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Report the artifacts
         if: always()
@@ -1362,6 +1379,15 @@ jobs:
           Write-Host "Bundled Python build: $expectedBuild"
           Write-Host "Installer: $($installers[0].Name) ($($installers[0].Length) bytes)"
 
+      - name: Upload the Windows Hyperbot runtime inventory
+        if: ${{ (inputs['package-backend'] || 'hyperbot') == 'hyperbot' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: hyperbot-runtime-inventory-windows-x64
+          path: application/build/resources/backend/hyperbot/dependencies.json
+          if-no-files-found: error
+          retention-days: 7
+
       # D4/D5/D7 (six-metric guard, Windows side): installer size + payload
       # composition, silent-install duration, and post-uninstall residue.
       # All gates emit D3-unified JSON rows; SD_PERF_MACHINE tags every row.
@@ -1701,6 +1727,15 @@ jobs:
           else
             bash application/scripts/build-mac-from-scratch.sh
           fi
+
+      - name: Upload the macOS Hyperbot runtime inventory
+        if: ${{ (inputs['package-backend'] || 'hyperbot') == 'hyperbot' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: hyperbot-runtime-inventory-macos-arm64
+          path: application/build/resources/backend/hyperbot/dependencies.json
+          if-no-files-found: error
+          retention-days: 7
 
       # D7 (S6): uninstall-residue sweep — the smoke persisted its throwaway
       # .app/dataDir paths into perf-metrics/smoke-paths.json (its EXIT trap

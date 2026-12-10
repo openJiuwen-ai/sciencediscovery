@@ -121,8 +121,8 @@ export interface EvolveSidecarOptions {
  * which reads as neither a verdict on the design nor an incident, and every
  * retry spent the same five minutes to arrive at the same sentence.
  *
- * Twenty minutes is room for a judged probe on a slow judge. Past it the wait is
- * reported as what it is (`probeIncident`).
+ * Twenty minutes bounds the API wait. A probe with many slow grading batches
+ * can outlast this backstop, which is reported as an incident (`probeIncident`).
  */
 export const PROBE_TIMEOUT_MS = 20 * 60_000;
 

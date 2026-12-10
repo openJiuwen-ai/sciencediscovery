@@ -119,14 +119,19 @@ test("Hyperbot search names a failure that another query cannot repair", async (
   const token = "test-hyperbot-search-gateway";
   const settings = { ...DEFAULT_WEB_SETTINGS, providers: [], freeSearchEngines: { bing: true, duckduckgo: true, "brave-html": true, keenable: false } };
   /** How both free engines fail; "mixed" refuses one and times the other out. */
-  let failure: "unauthorized" | "timeout" | "mixed" = "unauthorized";
+  let failure: "unauthorized" | "timeout" | "mixed" | "semantic-error" = "unauthorized";
+  let useDeepSeek = false;
+  let statusCode: number | undefined;
+  const previousJina = process.env.JINA_API_KEY;
+  delete process.env.JINA_API_KEY;
   const server = createServer((request, response) => {
     void handleHyperbotSearchGateway(request, response, new URL(request.url!, "http://localhost"), token, {
       getWebSettings: () => settings,
-      getWebProviderApiKey: () => undefined,
+      getWebProviderApiKey: provider => provider === "deepseek" && useDeepSeek ? "test-saved-key" : undefined,
       resolveProxy: () => ({ mode: "direct" }),
     }, async (provider) => {
-      throw Object.assign(new Error("provider failure"), { code: failure === "mixed" && provider === "duckduckgo" ? "unauthorized" : failure });
+      const code = failure === "mixed" && provider === "duckduckgo" ? "unauthorized" : failure;
+      throw Object.assign(new Error("provider failure"), { code, statusCode });
     }).catch(() => { response.writeHead(500).end(); });
   });
   server.listen(0, "127.0.0.1");
@@ -157,6 +162,17 @@ test("Hyperbot search names a failure that another query cannot repair", async (
     assert.equal(answer.status, 502);
     assert.equal(answer.failure, null);
 
+    // The DeepSeek HTTP 403 can be distinguished from query and response errors.
+    useDeepSeek = true;
+    failure = "semantic-error";
+    statusCode = 403;
+    answer = await reply();
+    assert.equal(answer.failure, "provider_refused");
+    statusCode = undefined;
+    answer = await reply();
+    assert.equal(answer.failure, null);
+    useDeepSeek = false;
+
     settings.freeSearchEngines.bing = false;
     settings.freeSearchEngines.duckduckgo = false;
     answer = await reply();
@@ -164,6 +180,7 @@ test("Hyperbot search names a failure that another query cannot repair", async (
     assert.equal(answer.failure, "not_configured");
     assert.equal(answer.body.code, "WEB_SEARCH_NOT_CONFIGURED");
   } finally {
+    if (previousJina !== undefined) process.env.JINA_API_KEY = previousJina;
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
 });

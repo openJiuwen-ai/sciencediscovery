@@ -49,9 +49,12 @@ const FAILURE_HEADER = "x-sd-search-failure";
 /** Provider refusals (a `ProviderErrorCode` or a `WebProviderError` code) that no rephrasing repairs. */
 const REFUSED_CODES = new Set(["unauthorized", "missing-credentials", "provider-disabled", "insufficient-balance"]);
 
-function refusedCode(error: unknown): string | undefined {
-  const code = (error as { code?: unknown } | null)?.code;
-  return typeof code === "string" && REFUSED_CODES.has(code) ? code : undefined;
+function providerRefused(provider: SearchProvider, error: unknown): boolean {
+  const { code, statusCode } = (error as { code?: unknown; statusCode?: unknown } | null) ?? {};
+  // DeepSeek labels search policy blocks as semantic errors. Match the HTTP status
+  // so invalid queries and malformed successful responses can still be retried.
+  return (provider === "deepseek" && statusCode === 403)
+    || (typeof code === "string" && REFUSED_CODES.has(code));
 }
 
 function searchRefused(
@@ -107,8 +110,7 @@ export async function handleHyperbotSearchGateway(
   response.once("close", cancel);
   try {
     let answered = false;
-    /** Why each provider that threw refused the request; `undefined` when the failure may pass. */
-    const refusals: Array<string | undefined> = [];
+    const refusals: boolean[] = [];
     const proxy = store.resolveProxy(settings.proxyPolicy);
     for (const entry of providers) {
       try {
@@ -124,7 +126,7 @@ export async function handleHyperbotSearchGateway(
         return true;
       } catch (error) {
         if (controller.signal.aborted) return true;
-        refusals.push(refusedCode(error));
+        refusals.push(providerRefused(entry.provider, error));
       }
     }
     if (answered) sendJson(response, 200, { results: [] });

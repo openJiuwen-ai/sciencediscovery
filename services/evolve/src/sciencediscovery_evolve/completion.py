@@ -54,12 +54,26 @@ def _is_truncated_stream(detail: str) -> bool:
         return False
     return isinstance(payload, dict) and payload.get("code") == "model_stream_truncated"
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Optional
 
 from .cancellation import stop_reason_of
 from .logging_config import get_logger
 
 log = get_logger("completion")
+
+
+def _retry_after_seconds(value: str) -> float:
+    """Read delay-seconds or an HTTP-date, falling back to normal backoff."""
+    try:
+        seconds = float(value.strip())
+    except ValueError:
+        try:
+            date = parsedate_to_datetime(value)
+            seconds = date.timestamp() - time.time() if date.tzinfo is not None else 0.0
+        except (ValueError, OverflowError, OSError):
+            return 0.0
+    return max(0.0, seconds) if math.isfinite(seconds) else 0.0
 
 
 class CompletionUnavailable(RuntimeError):
@@ -298,10 +312,11 @@ def completion_for(
                     if error.code == 429 and error.headers is not None:
                         raw_after = error.headers.get("retry-after")
                         if raw_after is not None:
-                            try:
-                                delay = max(delay, float(raw_after.strip()))
-                            except ValueError:
-                                pass
+                            delay = max(delay, _retry_after_seconds(raw_after))
+                            # Leave the original 429 visible when the provider's cooldown
+                            # cannot fit. Waiting to the deadline would send no retry.
+                            if delay >= deadline - time.monotonic():
+                                raise
                     error.close()
                     log.warning("completion transient HTTP %s; retry %s/2", error.code, attempt)
                     if not wait(delay):
