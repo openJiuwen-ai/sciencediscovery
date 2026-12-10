@@ -1,19 +1,37 @@
-// PR-time signal for the frozen entry's UTF-8 stdio block (bot finding F5).
+// Packaging-time signal for the frozen entry's UTF-8 stdio block (bot finding
+// F5). NOT a PR-time signal -- see "WHERE THIS RUNS" below.
 //
 // WHY THIS FILE EXISTS: the block in scripts/freeze/sd_exec_entry.py ships
 // inside BOTH frozen exes (sd-jw.spec / sd-services.spec), so it changes what a
 // Windows user gets on first launch. Nothing in the repo's automated checks
-// referenced it: delete the block and `py_compile` still passes and every
-// PR-time job stays green. The only watchdog was the new Windows smoke, which
-// runs on the daily/release profile and is SKIPPED for a PR — so a regression
-// would cost 300 s of startup budget in a nightly before anyone saw why.
+// referenced it: delete the block and `py_compile` still passes and every job
+// stays green. The only watchdog was the new Windows smoke, which would cost
+// 300 s of startup budget before it could say anything.
+//
+// WHERE THIS RUNS (corrected: this used to claim "PR-time", which was wrong):
+// no pull-request job executes the application suite. `.ci/tier-policy.mjs`
+// puts the desktop jobs on the daily/release profile only, and the tagged
+// runner's node sources (`test/support/tagged/profiles.mjs`) do not include
+// `application/test`. So this file runs in the SAME two places as the smoke it
+// backstops, and nowhere earlier:
+//
+//   - `windows-desktop` -> `pnpm --dir application test` (ci.yml)
+//   - the macOS packaging job -> `build-mac.sh` step 1, which runs
+//     `node --experimental-strip-types --test test/*.test.ts`
+//
+// What it buys there is SPEED, not earliness: it fails in seconds, by naming
+// the block, instead of after a full install-and-launch. It is a fast
+// inner-loop check for whoever edits that block, and a nightly tripwire for
+// everyone else -- not a merge gate. Making it one is a tier-policy change
+// (the gate-policy question raised on this PR), not something this file can
+// decide.
 //
 // WHY AST EXTRACTION: importing sd_exec_entry.py for real is not an option. Its
 // static import surface pulls the whole jw/services tree
 // (`from jiuwenswarm.start_services import main as _e_start`, ...), which does
 // not exist on a dev box or a PR runner. The block itself is pure stdlib and
 // sits ABOVE that surface, so it is extracted by source position and executed
-// in a child process — which is the same thing the frozen bootloader does with
+// in a child process -- which is the same thing the frozen bootloader does with
 // it, minus the tree.
 //
 // The cases below are the ones that were verified by hand on the original head;
