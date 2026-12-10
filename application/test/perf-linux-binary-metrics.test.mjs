@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+  budgetsForMachine,
   collectLinuxBinaryMetrics,
   inferMachine,
   judgeInstallMs,
@@ -26,6 +27,114 @@ test("judgeInstallMs hang / ok", () => {
   assert.equal(judgeInstallMs(200_000, { hangMs: 180_000, baselineMs: 20_000 }).verdict, "hang");
   assert.equal(judgeInstallMs(19_000, { hangMs: 180_000, baselineMs: 20_000 }).verdict, "ok");
   assert.equal(judgeInstallMs(30_000, { hangMs: 180_000, baselineMs: 20_000 }).verdict, "regression");
+});
+
+// The calibrated lines exist because the design values (490MB / 20000ms) put
+// every real run above the regression line, so the two-strike chain escalated a
+// wrong number into a hard fail (run 48532828012's x64 job). These are the four
+// real daily measurements the table was derived from; if a future edit moves a
+// line below them, the gate goes back to failing on ordinary builds.
+const MEASURED = {
+  "linux-x64": { size: [703.1, 703.2, 703.2, 703.2], install: [29818, 41074, 34911, 22689] },
+  "linux-arm64": { size: [673.9, 673.9, 673.9, 673.8], install: [26794, 26121, 25682, 26279] },
+};
+
+test("every measured run lands in the ok band under the calibrated lines", () => {
+  for (const [machine, measured] of Object.entries(MEASURED)) {
+    const b = budgetsForMachine(machine);
+    for (const mb of measured.size) {
+      const row = judgeSizeMB(mb, { hangMB: b.sizeHangMB, baselineMB: b.sizeBaselineMB, tolerance: b.tolerance });
+      assert.equal(row.verdict, "ok", `${machine} size ${mb}MB must be ok, got ${row.verdict}`);
+    }
+    for (const ms of measured.install) {
+      const row = judgeInstallMs(ms, { hangMs: b.installHangMs, baselineMs: b.installBaselineMs, tolerance: b.tolerance });
+      assert.equal(row.verdict, "ok", `${machine} install ${ms}ms must be ok, got ${row.verdict}`);
+    }
+  }
+});
+
+// The invariant the two-strike chain depends on, same shape as
+// perf-size-gate.test.mjs: if the hang line ever drops below the regression
+// line the warn band is empty and every overage reads as an immediate hard
+// fail. Raising the size baseline to the measured value is exactly what makes
+// this reachable — the old 900MB hang line was fine against a 490 baseline and
+// sits BELOW the new 986 regression line.
+test("each machine's hang line sits above its regression line (no empty warn band)", () => {
+  for (const machine of Object.keys(MEASURED)) {
+    const b = budgetsForMachine(machine);
+    const sizeRegression = Math.round(b.sizeBaselineMB * b.tolerance);
+    assert.ok(
+      b.sizeHangMB > sizeRegression,
+      `${machine}: size hangMB ${b.sizeHangMB} must exceed regression line ${sizeRegression}`,
+    );
+    const installRegression = Math.round(b.installBaselineMs * b.tolerance);
+    assert.ok(
+      b.installHangMs > installRegression,
+      `${machine}: install hangMs ${b.installHangMs} must exceed regression line ${installRegression}`,
+    );
+  }
+});
+
+// A calibrated line that cannot fail is not a gate. Each band boundary must
+// still produce its own verdict, or the calibration has only bought silence.
+test("the calibrated lines still have teeth at every boundary", () => {
+  for (const machine of Object.keys(MEASURED)) {
+    const b = budgetsForMachine(machine);
+    const sizeRegression = Math.round(b.sizeBaselineMB * b.tolerance);
+    assert.equal(
+      judgeSizeMB(sizeRegression + 1, { hangMB: b.sizeHangMB, baselineMB: b.sizeBaselineMB, tolerance: b.tolerance }).verdict,
+      "regression",
+    );
+    assert.equal(
+      judgeSizeMB(b.sizeHangMB + 1, { hangMB: b.sizeHangMB, baselineMB: b.sizeBaselineMB, tolerance: b.tolerance }).verdict,
+      "hang",
+    );
+    const installRegression = Math.round(b.installBaselineMs * b.tolerance);
+    assert.equal(
+      judgeInstallMs(installRegression + 1, { hangMs: b.installHangMs, baselineMs: b.installBaselineMs, tolerance: b.tolerance }).verdict,
+      "regression",
+    );
+    assert.equal(
+      judgeInstallMs(b.installHangMs + 1, { hangMs: b.installHangMs, baselineMs: b.installBaselineMs, tolerance: b.tolerance }).verdict,
+      "hang",
+    );
+  }
+});
+
+// The two architectures differ by ~30MB and by a factor of two on unpack, so a
+// shared table would either red one of them or loosen both. An unknown tag
+// takes the wider (x64) entry rather than the tighter arm64 one: an unexpected
+// tag is not evidence of a regression.
+test("the architectures carry their own lines and an unknown tag falls back to the wider entry", () => {
+  const x64 = budgetsForMachine("linux-x64");
+  const arm64 = budgetsForMachine("linux-arm64");
+  assert.ok(x64.sizeBaselineMB > arm64.sizeBaselineMB, "x64 ships the larger binary");
+  assert.ok(x64.installBaselineMs > arm64.installBaselineMs, "x64 unpack is the noisier of the two");
+
+  const unknown = budgetsForMachine("linux-riscv64");
+  assert.equal(unknown.sizeBaselineMB, x64.sizeBaselineMB);
+  assert.equal(unknown.installBaselineMs, x64.installBaselineMs);
+});
+
+// The SD_* overrides are how a one-off experiment avoids a table edit. They must
+// still win over the calibrated entry, or this file's own band tests would be
+// the only way to judge a value and a CI experiment could not.
+test("SD_* overrides still win over the calibrated table", () => {
+  const saved = { ...process.env };
+  try {
+    process.env.SD_SIZE_BASELINE_MB = "500";
+    process.env.SD_SIZE_HANG_MB = "700";
+    process.env.SD_INSTALL_BUDGET = "60000";
+    const b = budgetsForMachine("linux-x64");
+    assert.equal(b.sizeBaselineMB, 500);
+    assert.equal(b.sizeHangMB, 700);
+    assert.equal(b.installHangMs, 60000);
+  } finally {
+    for (const key of ["SD_SIZE_BASELINE_MB", "SD_SIZE_HANG_MB", "SD_INSTALL_BUDGET"]) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  }
 });
 
 test("collectLinuxBinaryMetrics writes D3 JSON without inventing sessions", async () => {

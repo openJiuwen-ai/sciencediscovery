@@ -43,9 +43,12 @@
 // Env:
 //   SD_PERF_MACHINE      machine tag (default linux-x64 / linux-arm64 from name)
 //   SD_PERF_JSON_DIR     write the metric JSON files here
-//   SD_INSTALL_BUDGET    hang line for extract, ms (default 180000)
-//   SD_SIZE_HANG_MB      hang line for binary size (default 900)
-//   SD_SIZE_BASELINE_MB  baseline MB for regression band (default 490)
+//   SD_INSTALL_BUDGET    override the extract hang line, ms
+//   SD_SIZE_HANG_MB      override the binary size hang line, MB
+//   SD_SIZE_BASELINE_MB  override the size regression baseline, MB
+//
+// The three overrides win over the calibrated table below; left unset they fall
+// back to the entry for the run's `machine`.
 //
 // Exit: 0 ok/regression-warn; 1 hang on size or install or residue; 2 usage.
 import { spawn } from "node:child_process";
@@ -62,11 +65,67 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const SIZE_HANG_MB = Number(process.env.SD_SIZE_HANG_MB || 900);
-const SIZE_BASELINE_MB = Number(process.env.SD_SIZE_BASELINE_MB || 490);
+// Calibrated against four real daily runs on GitHub-hosted runners
+// (48506256024 / 48512410977 / 48515035800 / 48532828012, 2026-12-10), NOT design
+// values. Before this the size baseline was 490MB — a guess from when the script
+// had never seen a real build — and every real run landed above its regression
+// line (round(490 x 1.4) = 686 < the measured ~703), so the two-strike chain saw
+// the same overage on consecutive runs and escalated to a hard fail. That is the
+// gate working as designed against a number that was simply wrong.
+//
+// The two metrics are calibrated differently on purpose, because their measured
+// noise is not comparable:
+//
+//   size    x64 703.1..703.2, arm64 673.8..673.9 — 0.015% spread across four
+//           runs. The baseline is the measured value itself, so the x1.4 band
+//           is real headroom rather than a noise allowance.
+//   install x64 22689..41074 — 81% spread on the SAME commit, because unpack is
+//           wall clock on a shared runner. The baseline is the measured MAXIMUM,
+//           not the median: a median baseline would put the regression line
+//           below ordinary runner noise and manufacture strikes out of nothing.
+//
+// Each entry keeps the invariant the two-strike chain depends on: the hang line
+// sits strictly above the regression line, so the warn band is never empty (the
+// F7 shape, where hangMB < round(baseline x tolerance) turns every overage into
+// an immediate hard fail). Raising the size baseline to the measured value
+// moved the x64 regression line to 986, which is why the hang line had to move
+// with it — 900 was fine against a 490 baseline and is not fine against 704.
+const LINUX_BINARY_BUDGETS = {
+  "linux-x64": {
+    sizeHangMB: 1100, sizeBaselineMB: 704,
+    installHangMs: 180_000, installBaselineMs: 42_000,
+  },
+  "linux-arm64": {
+    sizeHangMB: 1100, sizeBaselineMB: 674,
+    installHangMs: 180_000, installBaselineMs: 27_000,
+  },
+};
+// An unrecognised machine tag takes the wider of the two entries: a tag this
+// script does not know is not evidence of a regression, and the tighter
+// (arm64) lines would red a build whose only sin is an unexpected tag.
+const DEFAULT_LINUX_BINARY_BUDGET = LINUX_BINARY_BUDGETS["linux-x64"];
 const SIZE_TOLERANCE = 1.4;
-const INSTALL_HANG_MS = Number(process.env.SD_INSTALL_BUDGET || 180_000);
-const INSTALL_BASELINE_MS = 20_000;
+
+/**
+ * Resolve the budget lines for one run. The three SD_* env overrides still win,
+ * so a one-off experiment does not need a table edit; left unset they fall back
+ * to the calibrated entry for this machine.
+ */
+export function budgetsForMachine(machine) {
+  const entry = LINUX_BINARY_BUDGETS[machine] ?? DEFAULT_LINUX_BINARY_BUDGET;
+  return {
+    sizeHangMB: Number(process.env.SD_SIZE_HANG_MB || entry.sizeHangMB),
+    sizeBaselineMB: Number(process.env.SD_SIZE_BASELINE_MB || entry.sizeBaselineMB),
+    installHangMs: Number(process.env.SD_INSTALL_BUDGET || entry.installHangMs),
+    installBaselineMs: entry.installBaselineMs,
+    tolerance: SIZE_TOLERANCE,
+  };
+}
+
+const SIZE_HANG_MB = Number(process.env.SD_SIZE_HANG_MB || DEFAULT_LINUX_BINARY_BUDGET.sizeHangMB);
+const SIZE_BASELINE_MB = Number(process.env.SD_SIZE_BASELINE_MB || DEFAULT_LINUX_BINARY_BUDGET.sizeBaselineMB);
+const INSTALL_HANG_MS = Number(process.env.SD_INSTALL_BUDGET || DEFAULT_LINUX_BINARY_BUDGET.installHangMs);
+const INSTALL_BASELINE_MS = DEFAULT_LINUX_BINARY_BUDGET.installBaselineMs;
 
 export function inferMachine(binaryPath, envMachine) {
   if (envMachine && String(envMachine).trim()) return String(envMachine).trim();
@@ -198,7 +257,14 @@ export async function collectLinuxBinaryMetrics({
 }) {
   const st = statSync(binary);
   const measuredMB = round1(st.size / (1024 * 1024));
-  const sizeRow = judgeSizeMB(measuredMB);
+  // Resolved per run, so the two architectures are judged against their own
+  // measured lines rather than one shared guess.
+  const budgets = budgetsForMachine(machine);
+  const sizeRow = judgeSizeMB(measuredMB, {
+    hangMB: budgets.sizeHangMB,
+    baselineMB: budgets.sizeBaselineMB,
+    tolerance: budgets.tolerance,
+  });
   const sizeDoc = {
     machine,
     generatedAt: now().toISOString(),
@@ -228,7 +294,11 @@ export async function collectLinuxBinaryMetrics({
   try {
     await runExtractFn(binary, extractDir, process.env);
     const elapsed = Date.now() - t0;
-    installRow = judgeInstallMs(elapsed);
+    installRow = judgeInstallMs(elapsed, {
+      hangMs: budgets.installHangMs,
+      baselineMs: budgets.installBaselineMs,
+      tolerance: budgets.tolerance,
+    });
     if (installRow.verdict === "hang") installExit = 1;
   } catch (error) {
     const elapsed = Date.now() - t0;
@@ -236,7 +306,7 @@ export async function collectLinuxBinaryMetrics({
       component: "install-extract",
       durationMs: elapsed,
       verdict: "hang",
-      budget: INSTALL_HANG_MS,
+      budget: budgets.installHangMs,
       sessionKind: "install",
       note: `extract failed: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`.slice(0, 240),
     };
