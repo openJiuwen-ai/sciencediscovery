@@ -72,6 +72,53 @@ def parse_shell_for_permission(command):
     return Result("simple", ("Get-Process", "Select-Object"), flags)
 '''
 
+
+MEMORY_OPS = '''\
+import os
+
+
+def validate_memory_path(path, workspace):
+    return (True, os.path.join(str(workspace.get_node_path("memory")), os.path.basename(path)))
+
+
+async def read_memory_with_context(ctx, path, offset=None, limit=None):
+    return {"success": True, "path": path, "content": ""}
+
+
+async def memory_get_with_context(ctx, path, from_line=None, lines=None):
+    return {"path": path, "text": "", "disabled": False}
+'''
+
+MEMORY_TOOLS = '''\
+class ToolOutput:
+    def __init__(self, success, data=None, error=None):
+        self.success = success
+        self.data = data
+        self.error = error
+
+
+class MemoryGetTool:
+    def __init__(self, ctx):
+        self._ctx = ctx
+
+    async def invoke(self, inputs, **kwargs):
+        from openjiuwen.core.memory.lite import memory_tool_ops
+
+        result = await memory_tool_ops.memory_get_with_context(self._ctx, str(inputs.get("path")))
+        return ToolOutput(success=not bool(result.get("disabled", False)), data=result, error=result.get("error"))
+
+
+class ReadMemoryTool:
+    def __init__(self, ctx):
+        self._ctx = ctx
+
+    async def invoke(self, inputs, **kwargs):
+        from openjiuwen.core.memory.lite import memory_tool_ops
+
+        result = await memory_tool_ops.read_memory_with_context(self._ctx, str(inputs.get("path")))
+        return ToolOutput(success=bool(result.get("success", False)), data=result, error=result.get("error"))
+'''
+
 STUB_FILES = {
     "jiuwenswarm/__init__.py": "",
     "jiuwenswarm/server/__init__.py": "",
@@ -88,6 +135,12 @@ STUB_FILES = {
     "openjiuwen/harness/security/permission_engine/__init__.py": "",
     "openjiuwen/harness/security/permission_engine/toolguard/__init__.py": "",
     "openjiuwen/harness/security/permission_engine/toolguard/shell_ast.py": ENGINE,
+    "openjiuwen/core/__init__.py": "",
+    "openjiuwen/core/memory/__init__.py": "",
+    "openjiuwen/core/memory/lite/__init__.py": "",
+    "openjiuwen/core/memory/lite/memory_tool_ops.py": MEMORY_OPS,
+    "openjiuwen/harness/tools/__init__.py": "",
+    "openjiuwen/harness/tools/memory.py": MEMORY_TOOLS,
 }
 
 SCRIPT = '''\
@@ -102,6 +155,14 @@ assert call_timeout_patch.applied, "the MCP timeout hook did not run"
 result = shell_ast.parse_shell_for_permission("Get-Process | Select-Object")
 assert result.kind == "simple", result.kind
 assert result.subcommands == ("Get-Process", "Select-Object"), result.subcommands
+from openjiuwen.core.memory.lite import memory_tool_ops
+
+# The same startup hook must have wrapped both memory tools (#2135).
+assert getattr(memory_tool_ops.read_memory_with_context, "__wrapped__", None) is not None, "memory hook did not run"
+assert getattr(memory_tool_ops.memory_get_with_context, "__wrapped__", None) is not None, "memory hook did not run"
+import memory_tools_patch
+
+assert memory_tools_patch._PATCHED, "the memory patch module was not the one applied"
 print("hook-applied")
 '''
 
