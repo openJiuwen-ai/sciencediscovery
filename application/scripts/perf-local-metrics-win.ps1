@@ -3,25 +3,28 @@
 #
 # WHAT THIS RUNS (the same gates CI runs, against a setup.exe you already
 # have - no build needed):
-#   1. install gate   perf-install-gate-win.ps1  (NSIS /S silent install,
+#   1. install gate   perf-2-install-duration-win.ps1  (NSIS /S silent install,
 #                                                wall-clock)
-#   2. size gate      perf-size-gate.mjs         (setup.exe bytes +
+#   2. size gate      perf-1-installer-size.mjs         (setup.exe bytes +
 #                                                version.json piecesMB)
 #   3. smoke          perf-smoke-win.ps1         (first + warm sessions,
 #                                                full judgment - the same
 #                                                (3)(4)(5) measurement the CI
 #                                                macOS job drives through
 #                                                perf-smoke-mac.sh)
-#   4. uninstall      perf-uninstall-check-win.ps1 (sweeps the SMOKE's
-#                throwaway paths by reference - smoke-paths.json - the
-#                mac chain's exact flow; NSIS-uninstalls the install
+#   4. uninstall      perf-6-uninstall-residue-win.ps1 (sweeps the SMOKE's
+#                throwaway paths by reference - the scan-targets hand-off -
+#                the mac chain's exact flow; NSIS-uninstalls the install
 #                gate's tree afterwards is NOT this step's job: the
 #                residue question after a real session is what (6) asks)
 #   5. report         perf-report-html.mjs       (single-file HTML)
 #
 # OUTPUT: application/release/perf-local/<timestamp>/ holding the D3 JSONs
-# (size.json / install.json / sessions.json / uninstall.json /
-# smoke-paths.json), every gate's captured log (*.log), and perf_report.html.
+# (perf-1-installer-size-win.json / perf-2-install-duration-win.json /
+# perf-3-cold-start-win.json / perf-4-warm-start-win.json /
+# perf-5-first-chat-win.json / perf-6-uninstall-residue-win.json /
+# perf-6-residue-scan-targets-win.json), every gate's captured log (*.log),
+# and perf_report.html.
 #
 # A gate FAILING does not abort the chain (each step's rc is recorded and
 # the rest still run). The script's own exit code is the WORST gate code
@@ -145,11 +148,11 @@ Step "installer: $Installer ($([math]::Round((Get-Item $Installer).Length / 1MB,
 
 # --- 1. install gate (NSIS /S, timed) - also produces the install dir the
 #        smoke (step 3) and the hygiene uninstall (step 4b) use. Keep the
-#        dir: perf-install-gate-win cleans its own throwaway per its CI
+#        dir: perf-2-install-duration-win cleans its own throwaway per its CI
 #        contract; the chain re-discovers it by the same prefix scan. ------
 Step "1/5 install gate (NSIS silent install, timed)"
 $rc = Tee-Run (Join-Path $out "install-gate.log") {
-  powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $ScriptDir "perf-install-gate-win.ps1") -Installer $Installer
+  powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $ScriptDir "perf-2-install-duration-win.ps1") -Installer $Installer
 }
 Note-Rc "install-gate" $rc
 # the gate installs into $env:TEMP\sd-install-gate.<guid> and (by design)
@@ -174,9 +177,9 @@ foreach ($cand in @(
 }
 if (-not $manifest) {
   Write-Host "[perf-local-win] no version.json found (release build manifest or installed copy) - size gate runs installer-bytes-only" -ForegroundColor Yellow
-  $rc = Tee-Run (Join-Path $out "size-gate.log") { node (Join-Path $ScriptDir "perf-size-gate.mjs") $Installer --json }
+  $rc = Tee-Run (Join-Path $out "size-gate.log") { node (Join-Path $ScriptDir "perf-1-installer-size.mjs") $Installer --json }
 } else {
-  $rc = Tee-Run (Join-Path $out "size-gate.log") { node (Join-Path $ScriptDir "perf-size-gate.mjs") $Installer $manifest --json }
+  $rc = Tee-Run (Join-Path $out "size-gate.log") { node (Join-Path $ScriptDir "perf-1-installer-size.mjs") $Installer $manifest --json }
 }
 Note-Rc "size-gate" $rc
 
@@ -196,22 +199,22 @@ if ($SkipSmoke) {
 }
 
 # --- 4. uninstall residue check ((6)) ------------------------------------------------
-# The mac chain's exact flow: sweep the SMOKE's throwaway paths
-# (smoke-paths.json) by reference - a leaked process keeps the deleted
+# The mac chain's exact flow: sweep the SMOKE's throwaway paths (the
+# scan-targets hand-off) by reference - a leaked process keeps the deleted
 # path in its argv, a failed wizard restore keeps it in wizard-state.json.
 # The smoke's own cleanup already tree-killed the app and wiped its dirs;
 # anything still referencing those paths IS the residue.
-$smokePathsFile = Join-Path $out "smoke-paths.json"
+$smokePathsFile = Join-Path $out "perf-6-residue-scan-targets-win.json"
 if ($SkipSmoke) {
   Step "4/5 residue check skipped - no smoke ran (see smoke.log)"
 } elseif (Test-Path $smokePathsFile) {
-  Step "4/5 uninstall residue check (by reference, from smoke-paths.json)"
+  Step "4/5 uninstall residue check (by reference, from the scan-targets hand-off)"
   $rc = Tee-Run (Join-Path $out "uninstall-check.log") {
-    powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $ScriptDir "perf-uninstall-check-win.ps1") -PathsFrom $smokePathsFile
+    powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $ScriptDir "perf-6-uninstall-residue-win.ps1") -PathsFrom $smokePathsFile
   }
   Note-Rc "uninstall-check" $rc
 } else {
-  Step "4/5 residue check skipped - the smoke wrote no smoke-paths.json (see smoke.log)"
+  Step "4/5 residue check skipped - the smoke wrote no scan-targets hand-off (see smoke.log)"
   Write-Host "[perf-local-win] (the smoke may have died before its hand-off - its rc is recorded above)" -ForegroundColor Yellow
 }
 

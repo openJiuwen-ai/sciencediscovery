@@ -976,3 +976,69 @@ test("F6: a regression-sized DMG also fails, and a DMG under the line still pass
   assert.match(installerRow(readFileSync(okOut, "utf8")), /通过/,
     "700MB is under the regression line, so the card must say 通过");
 });
+
+// --- renamed artifacts: the NEW names must feed this report exactly like the
+// legacy ones did. The cases above pin the legacy names (size.json /
+// install.json) on purpose — they are the compat window. These pin the names
+// the gates write from now on, including the ③④⑤ split: a perf-local dir
+// holding the three per-metric files must contribute ONE run, not three.
+test("the renamed artifacts feed the automation chain (new names, one run per dir)", (t) => {
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+
+  const autoDir = join(hist, "perf-local", "20261201-110000");
+  mkdirSync(autoDir, { recursive: true });
+  writeFileSync(join(autoDir, "perf-1-installer-size-mac.json"), JSON.stringify({
+    machine: "local-macos-ref", generatedAt: "2026-12-01T03:00:00.000Z", kind: "size",
+    rows: [{ component: "installer", durationMs: 555.4, verdict: "ok", budget: 830, sessionKind: "size" }],
+  }));
+  // ③④⑤ as three files: the split must reassemble into ONE run's sessions.
+  writeFileSync(join(autoDir, "perf-3-cold-start-mac.json"), JSON.stringify({
+    machine: "local-macos-ref", generatedAt: "2026-12-01T03:00:00.000Z", kind: "cold-start", exitCode: 0,
+    rows: [{ component: "shell-boot", durationMs: 6170, verdict: "ok", budget: 30000, sessionKind: "first" }],
+  }));
+  writeFileSync(join(autoDir, "perf-4-warm-start-mac.json"), JSON.stringify({
+    machine: "local-macos-ref", generatedAt: "2026-12-01T03:00:00.000Z", kind: "warm-start", exitCode: 0,
+    rows: [{ component: "shell-boot", durationMs: 2100, verdict: "ok", budget: 30000, sessionKind: "warm" }],
+  }));
+  writeFileSync(join(autoDir, "perf-5-first-chat-mac.json"), JSON.stringify({
+    machine: "local-macos-ref", generatedAt: "2026-12-01T03:00:00.000Z", kind: "first-chat", exitCode: 0,
+    rows: [{ component: "run-enqueue", durationMs: 900, verdict: "ok", budget: 10000, sessionKind: "first" }],
+  }));
+
+  const { html } = renderHtmlFor(t, { historyRoot: hist });
+  // The automation series must surface from the NEW names. ① carries its own
+  // MB value in the point's label; ③④⑤ carry seconds. (The ① CARD reads the
+  // real DMG on disk, not the chain — that is a different source entirely.)
+  const titles = html.match(/<title>自动化 · [^<]+<\/title>/g) ?? [];
+  assert.ok(titles.some((x) => x.includes("555.4MB")), "① must read the renamed size artifact");
+  assert.ok(titles.some((x) => x.includes("6.2s")), "③ must read the renamed cold-start artifact");
+  assert.ok(titles.some((x) => x.includes("2.1s")), "④ must read the renamed warm-start artifact");
+  // ③④⑤ in ONE dir must contribute ONE run's worth of points — reading the
+  // three files as three runs would triple every launch row. Two shell-boot
+  // points (one first + one warm) is the split working; six would be a bug.
+  const bootPoints = titles.filter((x) => x.includes("6.2s") || x.includes("2.1s")).length;
+  assert.equal(bootPoints, 2, `one first + one warm session, saw ${bootPoints} launch points`);
+});
+
+test("a dir holding BOTH the new and the legacy name reads the new one once", (t) => {
+  // During the transition a dir can legitimately hold both (a re-run over an
+  // old dir). Reading both would double the chain; the contract is new-first.
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+  const autoDir = join(hist, "perf-local", "20261201-110000");
+  mkdirSync(autoDir, { recursive: true });
+  const newDoc = {
+    machine: "local-macos-ref", generatedAt: "2026-12-01T03:00:00.000Z", kind: "size",
+    rows: [{ component: "installer", durationMs: 555.4, verdict: "ok", budget: 830, sessionKind: "size" }],
+  };
+  const oldDoc = { ...newDoc, rows: [{ ...newDoc.rows[0], durationMs: 111.1 }] };
+  writeFileSync(join(autoDir, "perf-1-installer-size-mac.json"), JSON.stringify(newDoc));
+  writeFileSync(join(autoDir, "size.json"), JSON.stringify(oldDoc));
+
+  const { html } = renderHtmlFor(t, { historyRoot: hist });
+  const titles = html.match(/<title>自动化 · [^<]+<\/title>/g) ?? [];
+  assert.ok(titles.some((x) => x.includes("555.4MB")), "the NEW name wins when both are present");
+  assert.ok(!titles.some((x) => x.includes("111.1MB")), "the legacy copy must not also be read");
+  assert.equal(titles.filter((x) => x.includes("MB")).length, 1, "exactly one size point, not two");
+});

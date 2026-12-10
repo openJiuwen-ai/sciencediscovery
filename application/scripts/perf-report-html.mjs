@@ -5,14 +5,19 @@
 //
 // INPUT: a directory holding the gate JSON files the runner wrapper
 // collected (any subset is loadable; a missing file reads as "not run",
-// never as green):
-//   size.json        perf-size-gate.mjs        (kind "size")
-//   install.json     perf-install-gate-mac.sh  (kind "install")
-//   sessions.json    perf-gate.mjs             (kind "sessions", 1-2 judged sessions)
-//   uninstall.json   perf-uninstall-check-mac.sh (kind "uninstall")
-//   smoke-paths.json perf-smoke-mac.sh         (throwaway path hand-off, D7)
-//   trend.json       OPTIONAL history hand-off (CI artifact chain). When
-//                    present its per-run entries extend the sparkline
+// never as green). Names come from lib/perf-metrics-files.mjs — never
+// hard-coded here; the pre-rename names (size.json / install.json /
+// sessions.json / uninstall.json / smoke-paths.json / trend.json) are still
+// READ as a fallback so 14-day-old artifacts keep rendering:
+//   perf-1-installer-size-<plat>.json        perf-1-installer-size.mjs  (kind "size")
+//   perf-2-install-duration-<plat>.json      perf-2-install-duration-mac.sh / -win.ps1 (kind "install")
+//   perf-3-cold-start-<plat>.json            perf-gate.mjs (first session, non-api rows)
+//   perf-4-warm-start-<plat>.json            perf-gate.mjs (warm session, non-api rows)
+//   perf-5-first-chat-<plat>.json            perf-gate.mjs (api-domain rows + e2e ledger)
+//   perf-6-uninstall-residue-<plat>.json     perf-6-uninstall-residue-mac.sh / -win.ps1 (kind "uninstall")
+//   perf-6-residue-scan-targets-<plat>.json  perf-smoke-mac.sh (throwaway path hand-off, D7)
+//   perf-history-<plat>.json                 OPTIONAL history hand-off (CI artifact chain).
+//                    When present its per-run entries extend the sparkline
 //                    history; local runs fall back to sibling timestamped
 //                    dirs (see "trend history" below).
 //   *.log            any *.log in the dir is folded into a collapsible
@@ -20,15 +25,16 @@
 //
 // Each of those may instead arrive under the platform-suffixed name that
 // names the file after the metric it carries rather than after the gate that
-// produced it — see GATE_FILE_NAMES. Both conventions load, suffixed first.
+// produced it — see lib/perf-metrics-files.mjs, which owns every name in the
+// chain. Both conventions load, suffixed first.
 // A missing file reads as "not run" either way, so a name that fails to load
 // looks exactly like a gate that never ran; that is why the candidates are
-// enumerated here rather than discovered.
+// enumerated in the shared table rather than discovered here.
 //
 // TREND HISTORY (sparkline data source — the reason this report has curves):
-//   1. trend.json in <json-dir> (CI: two-strike re-chains the previous
-//      runs' entries into it, capped at 30) — each entry's gate rows are
-//      one data point per component.
+//   1. perf-history-<plat>.json in <json-dir> (CI: two-strike re-chains the
+//      previous runs' entries into it, capped at 30) — each entry's gate
+//      rows are one data point per component.
 //   2. sibling dirs named ^\d{8}-\d{6}$ next to <json-dir> (the local
 //      one-click run's release/perf-local/<stamp>/ layout) — each dir's
 //      gate JSONs are one run's points.
@@ -55,6 +61,14 @@
 import { readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { dirname, join, basename, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  readMetricDoc,
+  readSessionsView,
+  metricFileName,
+  writerPlatform,
+  METRIC_IDS,
+  CHAT_ROWS,
+} from "./lib/perf-metrics-files.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -110,41 +124,54 @@ const jsonDir = resolve(positional[0]);
 if (!existsSync(jsonDir)) failUsage(`json dir not found: ${jsonDir}`);
 
 // --- load what is there (missing files read as not-run, never green) ------------
-// Candidate names per document, newest convention first. The suffixed name
-// names the file after the metric it carries; the legacy name after the gate
-// that produced it. The first name that exists wins — never both, or one
-// metric would be counted twice.
-const GATE_FILE_NAMES = {
-  size: ["perf-1-installer-size-linux.json", "size.json"],
-  install: ["perf-2-install-duration-linux.json", "install.json"],
-  sessions: ["perf-5-first-chat-linux.json", "sessions.json"],
-  uninstall: ["perf-6-uninstall-residue-linux.json", "uninstall.json"],
-  smokePaths: ["perf-6-residue-scan-targets-linux.json", "smoke-paths.json"],
-  trend: ["perf-history-linux.json", "trend.json"],
-};
-function resolveDocPath(names) {
-  for (const name of names) {
-    const p = join(jsonDir, name);
-    if (existsSync(p)) return p;
+// Every metric is read through the shared name table (new name first, legacy
+// name as fallback), so a 14-day-old artifact still renders. The doc shapes
+// this renderer consumes are unchanged — only where they are read from moved.
+//
+// ③④⑤ arrive as ONE session array: `readSessionsView` reassembles the three
+// files (or hands back a legacy `sessions.json` whole), which is why the ⑤
+// two-round merge and every fix inside it (F24/F27/F28/F29/F30) need no change.
+// A corrupt file still comes back as `{ parseError, path, kind: "corrupt" }`
+// (F19: a bad gate output is a "not run" with a reason, never a usable doc).
+const metricDocOf = (id) => readMetricDoc(jsonDir, id)?.doc ?? null;
+const sizeDoc = metricDocOf("1-installer-size");
+const installDoc = metricDocOf("2-install-duration");
+const uninstallDoc = metricDocOf("6-uninstall-residue");
+const smokePaths = metricDocOf("6-residue-scan-targets");
+const sessionsView = readSessionsView(jsonDir);
+const sessionsDoc = sessionsView.doc;
+// ③④⑤ no longer share a file, so each card's reason must name ITS OWN file
+// (`perf-3-cold-start-win.json`, not "sessions.json" — that name is gone and
+// pointing a reader at it sends them looking for a file the artifact never
+// had). When the metric really was read from a legacy `sessions.json` the
+// reader still gets the truth: readMetricDoc hands back the file it opened.
+const sessionMetricFile = (id) => readMetricDoc(jsonDir, id)?.file ?? metricFile(id);
+// The platform tag for the 未运行 reasons. A reason names the file that was
+// NOT found, so the name has to carry THIS artifact's platform — a hard-coded
+// "win" would tell a mac reader to look for a file that never existed.
+//
+// Order, most authoritative first:
+//   1. a platform tag already seen on a file that WAS read in this dir;
+//   2. the D3 machine tag (SD_PERF_MACHINE, e.g. macos-15-arm64);
+//   3. the process's own platform;
+//   4. "win" — only reachable on a dir with nothing in it and no machine tag.
+const platformTag = (() => {
+  for (const id of METRIC_IDS) {
+    const m = /-(win|mac)\.json$/.exec(readMetricDoc(jsonDir, id)?.file ?? "");
+    if (m) return m[1];
   }
-  return null;
-}
-function loadJson(names) {
-  const p = resolveDocPath(Array.isArray(names) ? names : [names]);
-  if (!p) return null;
+  for (const doc of [sizeDoc, installDoc, uninstallDoc, sessionsDoc]) {
+    const tag = String(doc?.machine ?? "").toLowerCase();
+    if (tag.includes("win")) return "win";
+    if (tag.includes("mac") || tag.includes("darwin") || tag.includes("osx")) return "mac";
+  }
   try {
-    return JSON.parse(readFileSync(p, "utf8"));
-  } catch (e) {
-    // F19: a corrupt gate output is a "not run" with a reason, NOT a usable
-    // document — treating it as one fed the false-green headline.
-    return { parseError: e.message, path: p, kind: "corrupt" };
+    return writerPlatform();
+  } catch {
+    return "win";
   }
-}
-const sizeDoc = loadJson(GATE_FILE_NAMES.size);
-const installDoc = loadJson(GATE_FILE_NAMES.install);
-const sessionsDoc = loadJson(GATE_FILE_NAMES.sessions);
-const uninstallDoc = loadJson(GATE_FILE_NAMES.uninstall);
-const smokePaths = loadJson(GATE_FILE_NAMES.smokePaths);
+})();
+const metricFile = (id) => readMetricDoc(jsonDir, id)?.file ?? metricFileName(id, platformTag);
 
 // fold *.log files (max 200KB each, evidence panels)
 const logFiles = [];
@@ -206,18 +233,12 @@ function verdictBadge(v) {
   return `<span class="badge" style="background:${c}1a;color:${c};border:1px solid ${c}55">${esc(l)}</span>`;
 }
 
-const API_DOMAIN_COMPONENTS = [
-  "run-enqueue", "run-schedule", "agent-build", "skills-list",
-  "skills-import", "model-dispatch", "first-byte", "recording-done",
-];
-// first-chat-e2e is the NINTH api-domain row and is not in the list above, so
-// it has to be named here. The ③④ cards filter their rows against
-// API_DOMAIN_COMPONENTS to keep the shell-domain launch components alone, and
-// an e2e row that slipped through that filter appeared in BOTH the launch cards
-// and ⑤ — measured on the 2026-12-07 run, a warm launch that ran no chat at all
-// carried "first-chat-e2e" with the first chat's window. One measurement, two
-// sections, and in ④ the wrong one.
-const CHAT_ONLY_COMPONENTS = [...API_DOMAIN_COMPONENTS, "first-chat-e2e"];
+// The api-domain rows are named by the SHARED table, not a local copy: this
+// renderer splits a session's rows into the ③④ launch cards and ⑤, and the
+// writers split the same rows into files — if the two lists ever drifted, a row
+// would be filed under one metric and rendered under another. CHAT_ROWS is the
+// nine rows (the eight segments plus the e2e window) both sides agree on.
+const CHAT_ONLY_COMPONENTS = CHAT_ROWS;
 
 // What each component MEASURES, in the report's own words. A row that says
 // "agent-build 2.6s" is a number without a claim: the reader cannot tell
@@ -346,33 +367,29 @@ function gateRowsFromDir(dir) {
   let sawRows = false;
   let machine = null;
   let generatedAt = null; // the run's own timestamp — the current run's x label
-  for (const [names, pick] of [
-    [GATE_FILE_NAMES.size, (d) => d.rows || []],
-    [GATE_FILE_NAMES.install, (d) => d.rows || []],
-    [GATE_FILE_NAMES.uninstall, (d) => d.rows || []],
-    [GATE_FILE_NAMES.sessions, (d) => (d.sessions || []).flatMap((s) => s.rows || [])],
-  ]) {
-    // Same candidate order as the current-run loader, so a history point and
-    // the current point of one metric can never come from two different files.
-    let p = null;
-    for (const name of names) {
-      const candidate = join(dir, name);
-      if (existsSync(candidate)) {
-        p = candidate;
-        break;
-      }
+  // ①②⑥ are read one metric at a time; ③④⑤ go through the session view, which
+  // reassembles the three files (or hands back a legacy `sessions.json` whole).
+  // Reading each of the three separately would open a legacy `sessions.json`
+  // three times and file every row three times — the curve would show a run
+  // three times over. The view is what guarantees "each row exactly once".
+  const docs = [];
+  for (const id of ["1-installer-size", "2-install-duration", "6-uninstall-residue"]) {
+    const hit = readMetricDoc(dir, id);
+    if (hit && hit.doc && !hit.doc.parseError) docs.push(hit.doc);
+  }
+  const view = readSessionsView(dir);
+  if (view.doc && !view.doc.parseError) docs.push(view.doc);
+  for (const doc of docs) {
+    if (!machine && typeof doc.machine === "string" && doc.machine) machine = doc.machine;
+    if (!generatedAt && typeof doc.generatedAt === "string" && doc.generatedAt) generatedAt = doc.generatedAt;
+    const rows = Array.isArray(doc.sessions)
+      ? doc.sessions.flatMap((s) => s.rows || [])
+      : doc.rows || [];
+    for (const r of rows) {
+      if (!r || !r.component) continue;
+      sawRows = true;
+      out.push(r);
     }
-    if (!p) continue;
-    try {
-      const doc = JSON.parse(readFileSync(p, "utf8"));
-      if (!machine && typeof doc.machine === "string" && doc.machine) machine = doc.machine;
-      if (!generatedAt && typeof doc.generatedAt === "string" && doc.generatedAt) generatedAt = doc.generatedAt;
-      for (const r of pick(doc) || []) {
-        if (!r || !r.component) continue;
-        sawRows = true;
-        out.push(r);
-      }
-    } catch {}
   }
   return sawRows ? { rows: out, machine, generatedAt } : null;
 }
@@ -619,7 +636,7 @@ function bigChartSvg(series, opts = {}) {
 // trendSectionHtml (the note under the section title) and the card header.
 let currentMachineTag = null; // the CURRENT run's D3 machine tag, if any
 let machineFiltered = 0; // runs dropped from the curve chain (other machines)
-const trendDoc = loadJson(GATE_FILE_NAMES.trend);
+const trendDoc = readMetricDoc(jsonDir, "history")?.doc ?? null;
 const historyRuns = (() => {
   let runs = []; // { label, rows, machine? } — rows: flat gate rows of that run
   // F38: a malformed trend entry must degrade to "no history", never take
@@ -823,13 +840,19 @@ function worstRowVerdict(rows) {
   return "ok";
 }
 
-function docWithRows(doc, id, title, unit, makeHint) {
+function docWithRows(doc, id, title, unit, makeHint, metricId = null) {
   if (!doc) {
-    groups.push({ id, title, unit, rows: [], judged: false, reason: "未运行（文件不存在）" });
+    // Name the file that was NOT found — a reader can go look for it in the
+    // artifact instead of guessing which of the eight files is missing.
+    const why = metricId
+      ? `未运行（${metricFile(metricId)} 不存在）`
+      : "未运行（文件不存在）";
+    groups.push({ id, title, unit, rows: [], judged: false, reason: why });
     return;
   }
   if (doc.parseError) {
-    groups.push({ id, title, unit, rows: [], judged: false, reason: `解析失败：${doc.parseError}` });
+    const file = metricId ? `${metricFile(metricId)} ` : "";
+    groups.push({ id, title, unit, rows: [], judged: false, reason: `${file}解析失败：${doc.parseError}` });
     return;
   }
   const rows = doc.rows || [];
@@ -838,8 +861,8 @@ function docWithRows(doc, id, title, unit, makeHint) {
   groups.push({ id, title, unit, rows, judged: true, hint: makeHint() });
 }
 
-docWithRows(sizeDoc, "size", "① 安装包大小", "MB", () => `installer ${sizeDoc.installer?.mb ?? "—"}MB · platform ${sizeDoc.platform ?? "—"}`);
-docWithRows(installDoc, "install", "② 安装时长", "ms", () => `ditto 计时 · ${basename(installDoc.installer || "")}`);
+docWithRows(sizeDoc, "size", "① 安装包大小", "MB", () => `installer ${sizeDoc.installer?.mb ?? "—"}MB · platform ${sizeDoc.platform ?? "—"}`, "1-installer-size");
+docWithRows(installDoc, "install", "② 安装时长", "ms", () => `ditto 计时 · ${basename(installDoc.installer || "")}`, "2-install-duration");
 
 // ③④ first / warm sessions, ⑤ the api-domain rows split OUT of them (F24:
 // all six groups always render — a single-session doc used to drop ④
@@ -848,8 +871,8 @@ docWithRows(installDoc, "install", "② 安装时长", "ms", () => `ditto 计时
 // no-chat smoke exemption reports them skipped, which is the verdict
 // layer's own design decision — relayed, not laundered.
 const SESSION_GROUPS = [
-  { kind: "first", title: "③ 首次初始化" },
-  { kind: "warm", title: "④ 热启动" },
+  { kind: "first", title: "③ 首次初始化", metricId: "3-cold-start" },
+  { kind: "warm", title: "④ 热启动", metricId: "4-warm-start" },
 ];
 const sessionsPresent = sessionsDoc && !sessionsDoc.parseError;
 const judgedSessions = sessionsPresent ? (sessionsDoc.sessions || []) : [];
@@ -884,19 +907,28 @@ for (const spec of SESSION_GROUPS) {
       hint: s.note || `${ok} ok / ${reg} regression / ${hang} hang`,
     });
   } else if (sessionsPresent) {
-    // the doc exists but this session kind is absent — measured less than
-    // the chain expects; judged: false keeps the banner honest (F1 shape).
+    // The session view loaded, but this kind is not in it — measured less
+    // than the chain expects; judged: false keeps the banner honest (F1).
+    //
+    // Naming a file here would MISLEAD in the legacy case: all three metrics
+    // read the SAME `sessions.json`, so that file DOES exist — it simply
+    // holds no session of this kind. Say what happened instead.
     groups.push({
       id: `session-${spec.kind}`, title: spec.title, unit: "ms", rows: [],
       judged: false,
       reason: judgedSessions.length === 0
         ? "无 session 被判定（F1：宁可红，不可假绿）"
-        : `sessions.json 无 ${spec.kind} 会话（smoke 只跑了一轮或该轮未判定）`,
+        : spec.kind === "warm"
+          ? "未运行（单轮冒烟只测了首次初始化）"
+          : "未运行（单轮冒烟只测了热启动）",
     });
   } else {
+    // A corrupt ③④⑤ file fails the WHOLE session view (readSessionsView
+    // hands back the first corrupt one with its real file name), so the
+    // name shown is the file that is actually broken.
     const why = sessionsDoc?.parseError
-      ? `sessions.json 解析失败：${sessionsDoc.parseError}`
-      : "未运行（sessions.json 不存在）";
+      ? `${sessionsDoc.file ?? sessionMetricFile(spec.metricId)} 解析失败：${sessionsDoc.parseError}`
+      : `未运行（${sessionMetricFile(spec.metricId)} 不存在）`;
     groups.push({ id: `session-${spec.kind}`, title: spec.title, unit: "ms", rows: [], judged: false, reason: why });
   }
 }
@@ -976,13 +1008,13 @@ for (const spec of SESSION_GROUPS) {
     groups.push({ id: "first-chat", title: "⑤ 首对话", unit: "ms", rows: [], judged: false, reason: "无 first 会话承载 api 域判定" });
   } else {
     const why = sessionsDoc?.parseError
-      ? `sessions.json 解析失败：${sessionsDoc.parseError}`
-      : "未运行（sessions.json 不存在）";
+      ? `${sessionsDoc.file ?? sessionMetricFile("5-first-chat")} 解析失败：${sessionsDoc.parseError}`
+      : `未运行（${sessionMetricFile("5-first-chat")} 不存在）`;
     groups.push({ id: "first-chat", title: "⑤ 首对话", unit: "ms", rows: [], judged: false, reason: why });
   }
 }
 
-docWithRows(uninstallDoc, "uninstall", "⑥ 卸载残留", "ms", () => "进程 / 端口 / 数据目录足迹扫描");
+docWithRows(uninstallDoc, "uninstall", "⑥ 卸载残留", "ms", () => "进程 / 端口 / 数据目录足迹扫描", "6-uninstall-residue");
 
 // cards = groups with per-card worst verdict for the badge
 const cards = groups.map((g) => ({ ...g, worst: worstRowVerdict(g.rows) }));
@@ -1519,15 +1551,15 @@ const ciOverview = `
   <table>
     <thead><tr><th>指标</th><th>门禁</th><th>数据源</th><th>hang 线（绝对）</th><th>regression 线（基线×1.4）</th></tr></thead>
     <tbody>
-      <tr><td>① 安装包大小</td><td>perf-size-gate.mjs</td><td>DMG stat + version.json piecesMB</td><td>830MB（installer）</td><td>776MB</td></tr>
-      <tr><td>② 安装时长</td><td>perf-install-gate-mac.sh / win.ps1</td><td>ditto 计时 / NSIS /S 计时</td><td>180s</td><td>60.2s</td></tr>
-      <tr><td>③ 首次初始化</td><td>perf-gate.mjs（smoke round 1）</td><td>shell.log 时间线（19 组件）</td><td>per-component（见明细）</td><td>per-component</td></tr>
-      <tr><td>④ 热启动</td><td>perf-gate.mjs（smoke round 2）</td><td>同一日志的 warm session</td><td>per-component</td><td>per-component</td></tr>
-      <tr><td>⑤ 首对话</td><td>perf-gate.mjs（api 域 8 对）</td><td>api.log [api] sd-perf 打点</td><td>per-component</td><td>per-component</td></tr>
-      <tr><td>⑥ 卸载残留</td><td>perf-uninstall-check-*.sh/.ps1</td><td>进程/端口/数据足迹三扫描</td><td>存在即 fail</td><td>—</td></tr>
+      <tr><td>① 安装包大小</td><td>perf-1-installer-size.mjs</td><td>DMG stat + version.json piecesMB</td><td>830MB（installer）</td><td>776MB</td></tr>
+      <tr><td>② 安装时长</td><td>perf-2-install-duration-mac.sh / -win.ps1</td><td>ditto 计时 / NSIS /S 计时</td><td>180s</td><td>60.2s</td></tr>
+      <tr><td>③ 首次初始化</td><td>perf-gate.mjs（smoke round 1）</td><td>shell.log 时间线（10 项）</td><td>per-component（见明细）</td><td>per-component</td></tr>
+      <tr><td>④ 热启动</td><td>perf-gate.mjs（smoke round 2）</td><td>同一日志的 warm 会话（9 项）</td><td>per-component</td><td>per-component</td></tr>
+      <tr><td>⑤ 首对话</td><td>perf-gate.mjs（api 域 9 项）</td><td>api.log [api] sd-perf 打点</td><td>per-component</td><td>per-component</td></tr>
+      <tr><td>⑥ 卸载残留</td><td>perf-6-uninstall-residue-mac.sh / -win.ps1</td><td>进程/端口/数据足迹三扫描</td><td>存在即 fail</td><td>—</td></tr>
     </tbody>
   </table>
-  <p class="hint">两层判定：hang = 绝对线，单次超即红；regression = 基线×1.4，首跑 warn、两连击才 fail（CI 查上一 run 的 perf-metrics artifact 判连击）。判定日志随 run 落盘，trend.json 链随 artifact 传递。</p>
+  <p class="hint">两层判定：hang = 绝对线，单次超即红；regression = 基线×1.4，首跑 warn、两连击才 fail（CI 查上一 run 的 perf-metrics artifact 判连击）。判定日志随 run 落盘，perf-history-*.json 链随 artifact 传递。</p>
 </section>`;
 
 const html = `<!DOCTYPE html>

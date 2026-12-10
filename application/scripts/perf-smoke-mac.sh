@@ -862,8 +862,8 @@ if [ -n "${SD_PERF_JSON_DIR:-}" ]; then
   mkdir -p "$SD_PERF_JSON_DIR" 2>/dev/null || true
   printf '{"appCopy":"%s","dataDir":"%s","smokeDir":"%s"}\n' \
     "$APP_DIR/$(basename "$APP")" "$DATA_DIR" "$SMOKE_DIR" \
-    > "$SD_PERF_JSON_DIR/smoke-paths.json" 2>/dev/null \
-    || printf '[perf-smoke] smoke-paths.json write failed (residue check will use the release .app)\n' >&2
+    > "$SD_PERF_JSON_DIR/perf-6-residue-scan-targets-mac.json" 2>/dev/null \
+    || printf '[perf-smoke] residue scan targets write failed (residue check will use the release .app)\n' >&2
 fi
 
 step "judging $JUDGE_LOG (gate args: ${GATE_ARGS[*]:-none})"

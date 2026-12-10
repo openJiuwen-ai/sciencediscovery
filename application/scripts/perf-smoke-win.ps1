@@ -642,7 +642,7 @@ try {
     # JSON.parse chokes on - WriteAllText + UTF8Encoding($false) is BOM-less.
     New-Item -ItemType Directory -Force -Path $env:SD_PERF_JSON_DIR -ErrorAction SilentlyContinue | Out-Null
     $pathsJson = @{ appCopy = $targetRoot; dataDir = $DataDir; smokeDir = $SmokeDir } | ConvertTo-Json -Compress
-    [System.IO.File]::WriteAllText((Join-Path $env:SD_PERF_JSON_DIR "smoke-paths.json"), $pathsJson, $script:utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $env:SD_PERF_JSON_DIR "perf-6-residue-scan-targets-win.json"), $pathsJson, $script:utf8NoBom)
   }
 
   # --- judge -----------------------------------------------------------------------------

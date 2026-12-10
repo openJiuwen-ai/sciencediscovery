@@ -71,6 +71,7 @@ import {
   firstChatAccounting,
 } from "./lib/parse-perf-timeline.mjs";
 import { judgeComponent, judgeSession, BUDGETS, TOLERANCE_RATIO } from "./lib/perf-verdict.mjs";
+import { readMetricDoc, readSessionsView } from "./lib/perf-metrics-files.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = resolve(here, "..");
@@ -374,7 +375,7 @@ function installFacts() {
       facts.bundleSizeBytes = Number(out.split(/\s+/)[0]) * 1024;
     } catch { /* du unavailable */ }
   }
-  // The pieces inside the bundle, measured the same way perf-size-gate weighs
+  // The pieces inside the bundle, measured the same way perf-1-installer-size weighs
   // them, so ①'s real column can fill every row it has a real answer for
   // instead of only the installer total. `du -sk` per piece: the gate reports
   // these as the installed payload, and they are the same directories.
@@ -394,7 +395,7 @@ function installFacts() {
     if (Object.keys(out).length > 0) facts.piecesMB = out;
   }
   // The DMG in Downloads is evidence of the distribution size — the same
-  // artifact the automation's perf-size-gate weighed. Newest wins: a user who
+  // artifact the automation's perf-1-installer-size weighed. Newest wins: a user who
   // tried several builds installed from the last one they downloaded.
   try {
     const dl = join(homedir(), "Downloads");
@@ -793,13 +794,18 @@ function automationHistory(historyRoot) {
   const runs = [];
   for (const stamp of stampDirs(root)) {
     const dir = join(root, stamp);
-    const docs = {
-      size: readJsonOr(join(dir, "size.json")),
-      install: readJsonOr(join(dir, "install.json")),
-      sessions: readJsonOr(join(dir, "sessions.json")),
-      uninstall: readJsonOr(join(dir, "uninstall.json")),
-    };
-    if (!docs.size && !docs.install && !docs.sessions && !docs.uninstall) continue;
+    // Read through the shared name table (new name first, legacy as fallback)
+    // so a perf-local dir written before the rename still feeds this report.
+    // ③④⑤ come back as ONE session array via readSessionsView — reading the
+    // three metrics separately would open a legacy `sessions.json` three times
+    // and count every launch row three times.
+    const size = readMetricDoc(dir, "1-installer-size")?.doc ?? null;
+    const install = readMetricDoc(dir, "2-install-duration")?.doc ?? null;
+    const uninstall = readMetricDoc(dir, "6-uninstall-residue")?.doc ?? null;
+    const view = readSessionsView(dir);
+    const sessions = view.doc && !view.doc.parseError ? view.doc : null;
+    if (!size && !install && !sessions && !uninstall) continue;
+    const docs = { size, install, sessions, uninstall };
     const iso = docs.sessions?.generatedAt || docs.size?.generatedAt
       || docs.install?.generatedAt || docs.uninstall?.generatedAt || null;
     const t = iso ? Date.parse(iso) : stampEpoch(stamp);

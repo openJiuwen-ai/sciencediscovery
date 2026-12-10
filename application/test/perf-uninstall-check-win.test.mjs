@@ -31,7 +31,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> application/
-const ps1Path = join(here, "scripts", "perf-uninstall-check-win.ps1");
+const ps1Path = join(here, "scripts", "perf-6-uninstall-residue-win.ps1");
 const ciPath = join(here, "..", ".github", "workflows", "ci.yml");
 
 const ps1 = readFileSync(ps1Path, "utf8");
@@ -40,7 +40,7 @@ const ci = readFileSync(ciPath, "utf8");
 // The S6.3 (a) arm - the classic install-dir flow - from its log line to the
 // -PathsFrom wizard-state arm that follows it.
 function footprintArm(src) {
-  const start = src.indexOf('Write-Host "perf-uninstall-check-win: S6.3 data footprint');
+  const start = src.indexOf('Write-Host "perf-6-uninstall-residue-win: S6.3 data footprint');
   const end = src.indexOf("if ($DataDirRef) {", start);
   assert.ok(start > 0 && end > start, "S6.3 data-footprint arm not found in the checker");
   return src.slice(start, end);
@@ -152,7 +152,7 @@ function verdictOf(out, component) {
 
 test("win uninstall checker behaviour: an empty leftover dir passes, a dir still holding data fails", (t) => {
   if (process.platform !== "win32") {
-    t.skip("perf-uninstall-check-win.ps1 is Windows-only (Get-CimInstance/netstat/%APPDATA%); this case runs in the Windows packaging job");
+    t.skip("perf-6-uninstall-residue-win.ps1 is Windows-only (Get-CimInstance/netstat/%APPDATA%); this case runs in the Windows packaging job");
     return;
   }
   const exe = findPowerShell();
@@ -189,4 +189,55 @@ test("win uninstall checker behaviour: an empty leftover dir passes, a dir still
   } finally {
     try { rmSync(dirty, { recursive: true, force: true }); } catch { }
   }
+});
+
+// --- the Windows job now runs the perf smoke (③④⑤), which the macOS job has
+// always measured inside build-mac.sh step 6. Three things must hold, and each
+// one fails silently when it does not:
+//   1. the smoke sits BEFORE the installer uploads — a plain failure there
+//      would skip them and discard a build that already passed D4/D5 (#2234);
+//   2. continue-on-error alone does NOT red the job (it rewrites the step's
+//      conclusion to success), so a closing step must re-raise it via
+//      `outcome` — without that the smoke verdict is swallowed entirely;
+//   3. D7 must sweep the smoke's throwaway paths by reference as well as the
+//      install dir, or session residue is invisible (#2234's reduced coverage).
+test("ci.yml: the win smoke runs before the uploads, and its verdict still reds the job", () => {
+  const smoke = ciStep("Perf smoke (③④⑤) — launch the installed app and judge");
+  const d5 = ci.indexOf("      - name: Install duration gate (D5)");
+  const smokeAt = ci.indexOf("      - name: Perf smoke (③④⑤)");
+  const uploadAt = ci.indexOf("      - name: Upload the Windows installer");
+  const d7 = ci.indexOf("      - name: Uninstall residue check (D7)");
+  assert.ok(smokeAt > d5, "the smoke needs the D5 step's installed tree");
+  assert.ok(smokeAt < uploadAt, "the smoke must sit before the uploads or a red smoke discards a verified installer");
+  assert.ok(uploadAt < d7, "D7 stays after the uploads (#2234)");
+  // --hang-only: the runner has no baseline measured on its own hardware.
+  assert.match(smoke, /-GateArgs '--hang-only'/, "CI must judge only the absolute hang layer");
+  // no -ExePath on the INVOCATION: the smoke finds the D5 step's newest
+  // install tree itself. (The comment explaining why may name it, so assert
+  // against the command line, not the whole step.)
+  const invoke = smoke.split("\n").find((l) => /perf-smoke-win\.ps1/.test(l)) ?? "";
+  assert.ok(invoke, "the step must call the win smoke");
+  assert.doesNotMatch(invoke, /-ExePath/, "the smoke must auto-discover the install gate's tree");
+  assert.match(smoke, /^\s+continue-on-error: true$/m, "a red smoke must not suppress the uploads");
+  // The verdict must survive: outcome (not conclusion) is the raw result.
+  assert.match(smoke, /^\s+id: perf-smoke$/m, "the step needs an id so the closing step can read its outcome");
+  const enforce = ciStep("Enforce the perf smoke verdict");
+  assert.match(enforce, /steps\.perf-smoke\.outcome == 'failure'/,
+    "the closing step must key off outcome — continue-on-error rewrites conclusion to success");
+  assert.match(enforce, /exit 1/, "and it must actually fail the job");
+  const enforceAt = ci.indexOf("      - name: Enforce the perf smoke verdict");
+  const metricsAt = ci.indexOf("      - name: Upload perf metrics (D3)");
+  assert.ok(enforceAt > metricsAt, "the metrics artifact must upload before the job is redded");
+});
+
+test("ci.yml: D7 sweeps the smoke's throwaway paths as well as the install dir", () => {
+  const d7 = ciStep("Uninstall residue check (D7) — processes, ports, footprint");
+  assert.match(d7, /perf-6-residue-scan-targets-win\.json/,
+    "D7 must read the smoke's scan-targets hand-off");
+  assert.match(d7, /-PathsFrom/, "and pass it to the checker by reference (F16: swept paths never ride argv)");
+  assert.match(d7, /SD_INSTALL_DIR_RESIDUE = \$target/,
+    "the install dir hand-off survives — the two sweeps are not exclusive");
+  // A smoke that died before its hand-off must degrade, not skip the check.
+  assert.match(d7, /reduced coverage/, "the no-hand-off case must say so out loud");
+  assert.match(d7, /nothing to sweep/, "and having neither source must skip cleanly");
 });

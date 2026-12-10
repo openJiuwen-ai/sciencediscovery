@@ -4,10 +4,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { metricFileName, writerPlatform, CHAT_ROWS } from "../scripts/lib/perf-metrics-files.mjs";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> application/
 
@@ -81,7 +82,7 @@ test("--json without SD_PERF_MACHINE reports machine 'unknown'", () => {
   }
 });
 
-test("SD_PERF_JSON_DIR files the same D3 JSON as sessions.json (no --json needed)", () => {
+test("SD_PERF_JSON_DIR files one doc per metric it measured (no --json needed)", () => {
   const dir = mkdtempSync(join(tmpdir(), "perf-gate-test."));
   try {
     const log = join(dir, "shell.log");
@@ -91,25 +92,76 @@ test("SD_PERF_JSON_DIR files the same D3 JSON as sessions.json (no --json needed
       ["--experimental-strip-types", "--no-warnings", join(here, "scripts", "perf-gate.mjs"), log, "--hang-only"],
       { encoding: "utf8", env: { ...process.env, SD_PERF_MACHINE: "ci-macos-test", SD_PERF_JSON_DIR: join(dir, "metrics") } },
     );
-    // stdout here is the human report (no --json), the file is the JSON.
+    // stdout here is the human report (no --json), the files are the JSON.
     assert.ok(!res.stdout.trim().startsWith("{"), "stdout without --json stays human-readable");
-    const filed = JSON.parse(readFileSync(join(dir, "metrics", "sessions.json"), "utf8"));
-    assert.equal(filed.machine, "ci-macos-test");
-    assert.equal(filed.mode, "hang-only");
-    assert.equal(filed.sessions.length, 1);
-    assert.equal(filed.sessions[0].kind, "warm");
-    assert.ok(filed.sessions[0].rows.length > 0);
-    // the file and the --json stdout are the SAME document shape
+
+    // WARM_LOG is a single warm session that sent NO chat. That is not the same
+    // as "⑤ was not measured": the verdict layer's no-chat exemption emits the
+    // nine api rows as `skipped`, and the renderer RELAYS that exemption as ⑤'s
+    // reason ("未发送对话（无对话豁免）"). So ⑤ IS filed — with every row
+    // skipped — and dropping the file would make the renderer say 未运行 about a
+    // round that ran and deliberately sent nothing. ③ is the real absent case:
+    // no first session exists at all, so there is nothing to say about it, and
+    // "file absent" must keep meaning 未运行.
+    //
+    // The platform tag comes from the process the gate runs in (the module's
+    // writerPlatform), NOT from SD_PERF_MACHINE — a file named `-mac` written
+    // by a Windows process would misstate where it was measured. So the
+    // expected names are computed, never hard-coded: this test runs on both
+    // the mac and the win CI job and must mean the same thing on each.
+    const metrics = join(dir, "metrics");
+    const tag = writerPlatform();
+    const warm = JSON.parse(readFileSync(join(metrics, metricFileName("4-warm-start", tag)), "utf8"));
+    assert.equal(warm.machine, "ci-macos-test");
+    assert.equal(warm.mode, "hang-only");
+    assert.equal(warm.kind, "warm-start");
+    assert.ok(warm.rows.length > 0, "the warm session's launch rows are filed under ④");
+    assert.ok(
+      warm.rows.every((r) => r.sessionKind === "warm"),
+      "every ④ row keeps its sessionKind — the two-strike key is machine/sessionKind/component",
+    );
+    assert.ok(
+      !warm.rows.some((r) => r.component === "run-enqueue" || r.component === "first-chat-e2e"),
+      "no api-domain row leaks into ④ — the warm round sent no chat",
+    );
+
+    // ⑤ exists and is entirely the no-chat exemption, with no ledger: a round
+    // that never started a chat has no window to account for, and a fabricated
+    // all-null ledger would read as a measurement that failed.
+    const chat = JSON.parse(readFileSync(join(metrics, metricFileName("5-first-chat", tag)), "utf8"));
+    assert.equal(chat.kind, "first-chat");
+    assert.equal(chat.rows.length, 9, "the nine api-domain rows");
+    assert.ok(
+      chat.rows.every((r) => r.verdict === "skipped"),
+      "every ⑤ row is the no-chat exemption, never a measured verdict",
+    );
+    assert.equal(chat.firstChat, undefined, "no chat started -> no ledger");
+
+    assert.ok(!existsSync(join(metrics, metricFileName("3-cold-start", tag))), "③ not measured -> no file");
+
+    // the filed rows and the --json stdout carry the SAME rows. The stdout
+    // session holds all 19 judged rows; ④ holds only its launch half, so the
+    // comparison is against that session's NON-chat rows — the split is a
+    // partition of one set, not a different judgement.
     const res2 = spawnSync(
       process.execPath,
       ["--experimental-strip-types", "--no-warnings", join(here, "scripts", "perf-gate.mjs"), log, "--json", "--hang-only"],
       { encoding: "utf8", env: { ...process.env } },
     );
     const stdoutDoc = JSON.parse(res2.stdout);
-    assert.deepEqual(
-      Object.keys(filed).sort(),
-      Object.keys(stdoutDoc).sort(),
-      "filed doc carries the same keys as the --json stdout doc",
+    const stdoutWarm = stdoutDoc.sessions.find((s) => s.kind === "warm");
+    const stdoutLaunchRows = stdoutWarm.rows.filter((r) => !CHAT_ROWS.includes(r.component));
+    assert.equal(
+      JSON.stringify(warm.rows),
+      JSON.stringify(stdoutLaunchRows),
+      "④'s filed rows are exactly the --json warm session's launch rows",
+    );
+    // …and the partition is total: launch rows + chat rows account for every
+    // row the gate judged, so no measurement was dropped on the way to disk.
+    assert.equal(
+      warm.rows.length + chat.rows.length,
+      stdoutWarm.rows.length,
+      "③④⑤ split is a partition of the judged rows — nothing lost",
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });

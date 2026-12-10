@@ -1,4 +1,4 @@
-// Pins the perf-size-gate CLI contract (D4, metric 1): the unified row
+// Pins the perf-1-installer-size CLI contract (D4, metric 1): the unified row
 // shape (D3), the two-layer verdict, the platform table selection, and the
 // F1 shape — a manifest without piecesMB must never read as green.
 import test from "node:test";
@@ -14,7 +14,7 @@ const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> appli
 function runGate(installer, manifest, env = {}) {
   return spawnSync(
     process.execPath,
-    [join(here, "scripts", "perf-size-gate.mjs"), installer, manifest, "--json"],
+    [join(here, "scripts", "perf-1-installer-size.mjs"), installer, manifest, "--json"],
     { encoding: "utf8", env: { ...process.env, SD_PERF_MACHINE: "ci-test", ...env } },
   );
 }
@@ -178,7 +178,7 @@ test("a partial piecesMB map is not-judged for the missing component and exits 3
 // shipped with hangMB=800 < round(578*1.4)=809.
 test("every component's hang line sits above its regression line (no empty warn band)", () => {
   // re-read the budget table through the same module under test
-  const src = readFileSync(join(here, "scripts", "perf-size-gate.mjs"), "utf8");
+  const src = readFileSync(join(here, "scripts", "perf-1-installer-size.mjs"), "utf8");
   const tableMatch = src.match(/const SIZE_BUDGETS = (\{[\s\S]*?\n\});/);
   assert.ok(tableMatch, "SIZE_BUDGETS found in the source");
   const SIZE_BUDGETS = eval(`(${tableMatch[1]})`); // eslint-disable-line no-eval
@@ -208,7 +208,7 @@ test("an unknown flag is a usage error (exit 2), never a silent no-op", () => {
     assert.equal(res.status, 0, `gate passes without the flag, stderr: ${res.stderr}`);
     const res2 = spawnSync(
       process.execPath,
-      [join(here, "scripts", "perf-size-gate.mjs"), installer, manifest, "--json", "--hang-only"],
+      [join(here, "scripts", "perf-1-installer-size.mjs"), installer, manifest, "--json", "--hang-only"],
       { encoding: "utf8", env: { ...process.env, SD_PERF_MACHINE: "ci-test" } },
     );
     assert.equal(res2.status, 2, "a timing-gate flag forwarded here must exit 2, not be dropped");

@@ -642,7 +642,7 @@ $(cat "$APP_UPDATE_YML")"
   # attach — DiskArbitration only auto-creates a mount point when none is
   # supplied (DAMount.c); a nonexistent path can fail the attach on some
   # OS versions even though this Mac's diskarbitrationd creates it. The
-  # repo's own DMG gates (perf-install-gate-mac.sh) mktemp -d first; do
+  # repo's own DMG gates (perf-2-install-duration-mac.sh) mktemp -d first; do
   # the same. [F16] the dir joins the chained EXIT trap via MNT_GUARD so
   # an attach failure cannot leave it behind; the inline path still
   # detaches + removes on the normal route (detach must precede rm).
@@ -804,7 +804,7 @@ fi
 if [ "${SD_PERF_SMOKE:-0}" = "1" ]; then
   step "7. size + install gates (D4/D5, six-metric guard)"
 
-  # S1: installer size + payload composition (perf-size-gate.mjs; DMG from
+  # S1: installer size + payload composition (perf-1-installer-size.mjs; DMG from
   # step 5, version.json at the .app's Resources root — electron-builder
   # maps build/resources to Contents/Resources root).
   DMG_PATH="$(find "$SHELL_ROOT/release" -maxdepth 1 -name '*-mac-*.dmg' | head -1 || true)"
@@ -819,7 +819,7 @@ if [ "${SD_PERF_SMOKE:-0}" = "1" ]; then
     # gate (perf-smoke → perf-gate: --hang-only et al); the size gate
     # takes none of them and rejects unknown flags with exit 2, so a
     # mis-forwarded flag cannot vanish silently.
-    node "$SCRIPT_DIR/perf-size-gate.mjs" "$DMG_PATH" "$MANIFEST" || SIZE_RC=$?
+    node "$SCRIPT_DIR/perf-1-installer-size.mjs" "$DMG_PATH" "$MANIFEST" || SIZE_RC=$?
     [ "$SIZE_RC" = "0" ] || die "size gate FAILED (rc=$SIZE_RC) — ballooned installer or payload piece above (component names in the report)"
   else
     die "size gate: DMG or version.json not found (DMG=${DMG_PATH:-none}) — a gate that measures nothing must not report green"
@@ -827,7 +827,7 @@ if [ "${SD_PERF_SMOKE:-0}" = "1" ]; then
 
   # S2.1: install duration proxy (hdiutil attach + ditto the .app out).
   INSTALL_RC=0
-  bash "$SCRIPT_DIR/perf-install-gate-mac.sh" "$DMG_PATH" || INSTALL_RC=$?
+  bash "$SCRIPT_DIR/perf-2-install-duration-mac.sh" "$DMG_PATH" || INSTALL_RC=$?
   [ "$INSTALL_RC" = "0" ] || die "install gate FAILED (rc=$INSTALL_RC) — the ditto timed out or the DMG failed to mount"
   echo "size + install gates OK"
 fi
