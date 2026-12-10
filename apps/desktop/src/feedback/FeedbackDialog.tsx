@@ -226,6 +226,25 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
   const panel = useRef<HTMLElement>(null);
   useDialogFocusTrap(panel, { active: open });
 
+  // The result, failure and follow-up views replace the form, so the control that
+  // had focus is unmounted and `document.activeElement` falls back to <body>; a
+  // keydown there never reaches the trap on the panel. Whenever the panel's view
+  // changes, put focus back on its first control (review F3). Focus that is still
+  // inside the panel is left alone, so typing and autoFocus keep working.
+  useEffect(() => {
+    if (!open) return;
+    const node = panel.current;
+    if (!node) return;
+    const frame = requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (active instanceof Node && node.contains(active)) return;
+      node.querySelector<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])',
+      )?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open, tab, submitState, followUpReceipt, history]);
+
   useEffect(() => {
     if (!open || followUpReceipt || submitState.state !== "idle") return;
     saveFeedbackDraft(storage(), { kind, body, contact, reproducibility, impact, includeDiagnostics });
