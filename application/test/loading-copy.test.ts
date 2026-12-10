@@ -1,12 +1,12 @@
-// Static contract for the loading page's first-run/daily copy split
-// (issue #1849 symptom A).
+// Static contract for the loading page's shipped default copy (issue #1849
+// symptom A).
 //
-// The page's inline script cannot be imported, so the two halves are pinned
-// here instead: the shipped markup must default to the DAILY copy, the inline
-// script must read the synchronous `firstRun` bridge flag, and the copy strings
-// it applies in the first-run branch must match loadingCopy(true) verbatim.
-// Without this, editing loading-stage.ts and loading.html separately silently
-// drifts them apart — the failure mode this whole change exists to prevent.
+// The page's inline script cannot be imported, so this pins the half that the
+// script does NOT supply: the markup must render the DAILY copy before any
+// bridge answer arrives, because that is what almost every launch is and what
+// a plain browser (no preload) will always see. The first-run strings are not
+// duplicated here — they come from loadingCopy() through the bridge, and
+// loading-wiring.test.ts asserts the page does not carry its own copy.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -20,44 +20,36 @@ const html = readFileSync(
   "utf8",
 );
 
-const daily = loadingCopy(false);
-const firstWin = loadingCopy(true, "win32");
-const firstMac = loadingCopy(true, "darwin");
+const daily = loadingCopy(false, "win32", true);
+const dailyNonLazy = loadingCopy(false, "darwin", false);
 
 test("loading.html ships the daily copy as the markup default", () => {
-  // A daily start is the overwhelmingly common case, so it must be correct
-  // even if the bridge is unavailable (plain browser, or a preload regression).
+  // Correct even if the bridge is unavailable (plain browser, preload regression).
   assert.match(html, new RegExp(`id="heading"[^>]*>${daily.heading}<`));
   assert.match(html, new RegExp(`id="boot-sub"[^>]*>${daily.sub}<`));
   assert.match(html, new RegExp(`id="boot-hint"[^>]*>${daily.hint}<`));
 });
 
-test("loading.html default markup carries no first-run wording", () => {
-  // Take the body up to the inline script, so the JS that *sets* the first-run
-  // copy is not mistaken for shipped default text.
+test("the markup default carries no first-run wording", () => {
+  // Everything before the inline script is what renders before any JS runs.
   const markupOnly = html.slice(0, html.indexOf("<script>"));
   assert.doesNotMatch(markupOnly, /首次/);
   assert.doesNotMatch(markupOnly, /Python 环境/);
+  assert.doesNotMatch(markupOnly, /运行时/);
 });
 
-test("loading.html reads the synchronous firstRun flag from the bridge", () => {
-  // sendSync-backed, not a stage payload: the first pushStage races the
-  // page's listener (see preload.firstRun).
-  assert.match(html, /window\.sdShell\.firstRun/);
-  assert.doesNotMatch(html, /s\.firstRun/, "must not travel in the stage payload");
-});
-
-test("loading.html first-run copy matches loadingCopy() verbatim", () => {
-  // Both platform variants are asserted so a one-sided edit fails here.
-  assert.ok(html.includes(firstWin.heading), "first-run heading drifted");
-  assert.ok(html.includes(firstWin.sub), "Windows first-run subtitle drifted");
-  assert.ok(html.includes(firstMac.sub), "macOS first-run subtitle drifted");
-  assert.ok(html.includes(firstWin.hint), "first-run hint drifted");
+test("the daily copies of both launch modes are distinguishable", () => {
+  // The bridge supplies whichever one main.ts computed; this asserts the pure
+  // function actually distinguishes them.
+  assert.notEqual(daily.sub, dailyNonLazy.sub);
+  assert.match(daily.sub, /十几秒/);
+  assert.doesNotMatch(dailyNonLazy.sub, /十几秒/);
+  assert.equal(daily.heading, dailyNonLazy.heading);
 });
 
 test("loading.html references only ids that exist in the markup", () => {
-  // Same class of guard as wizard-dom.test.ts: a renamed id turns the copy
-  // swap into a silent no-op.
+  // Same guard class as wizard-dom.test.ts: a renamed id turns the copy
+  // application into a silent no-op.
   const ids = new Set<string>();
   for (const m of html.matchAll(/id="([a-z0-9-]+)"/gi)) ids.add(m[1]);
   for (const m of html.matchAll(/getElementById\("([a-z0-9-]+)"\)/gi)) {

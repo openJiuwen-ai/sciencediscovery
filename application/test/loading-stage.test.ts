@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  BACKGROUND_STAGES, FIRST_RUN_STAGES, loadingCopy, provisioningLineToStage, READY_PATH_LAST_STAGE, STAGE_ESTIMATE_SEC,
-  STAGE_SEQUENCE, STAGE_TEXTS, stackLineToStage, stageProgress,
+  backgroundStages, FIRST_RUN_STAGES, loadingCopy, provisioningLineToStage, STAGE_ESTIMATE_SEC, STAGE_SEQUENCE,
+  STAGE_TEXTS, stackLineToStage, stageProgress,
 } from "../src/loading-stage.ts";
 
 test("maps start-stack say() lines (with the [stack:err] prefix) to stages", () => {
@@ -107,52 +107,61 @@ test("the daily and first-run sequences list every stage exactly once", () => {
   for (const stage of FIRST_RUN_STAGES) assert.ok(STAGE_TEXTS[stage]);
 });
 
-test("stageProgress: daily run — 9 steps, 1-based, shrinking estimate", () => {
-  // [copy-first/daily] The estimate now excludes the stages that keep running
-  // after the window is usable (jiuwenswarm, agent), so it tracks the measured
-  // ready path instead of the old 51s that counted both background stages.
+test("stageProgress: lazy daily run - 9 steps, 1-based, shrinking estimate", () => {
+  // [copy-first/daily] In the lazy launch mode (win32) the agent cluster starts
+  // in the background, so the estimate excludes jiuwenswarm + agent and tracks
+  // the measured ready path instead of the old 51s.
   // Blocking sum = connect+stack+runner+memory-graph+evolve+adapter+api
   //               = 1+1+1+2+2+2+2 = 11
   const connect = stageProgress("connect", false);
   assert.deepEqual({ current: connect.current, total: connect.total }, { current: 1, total: 9 });
   assert.equal(connect.estimateSec, 11);
-  // The two background stages alone account for 40s of the old 51s.
-  assert.ok(
-    connect.estimateSec < STAGE_ESTIMATE_SEC.jiuwenswarm + STAGE_ESTIMATE_SEC.agent,
-    "estimate must exclude the background stages",
-  );
 
   const api = stageProgress("api", false);
   assert.equal(api.current, 8);
   assert.equal(api.total, 9);
-  // "api" is no longer the final stage; "agent" follows it in the sequence,
-  // but only api's own cost remains on the blocking path.
   assert.equal(api.estimateSec, STAGE_ESTIMATE_SEC.api);
 });
 
-test("stageProgress: background stages never inflate the blocking countdown", () => {
-  // jiuwenswarm is displayed early (before adapter/api) but starts in the
-  // background — the shell loads the UI on /api/health 200, not on the agent
-  // cluster. Summing it by position was the bug.
-  assert.ok(BACKGROUND_STAGES.includes("jiuwenswarm"));
-  assert.ok(BACKGROUND_STAGES.includes("agent"));
+test("stageProgress: non-lazy daily run keeps jiuwenswarm on the blocking path", () => {
+  // macOS never sets SCIENCE_AGENT_LAZY_JIUWEN, so start-stack.mjs starts the
+  // adapter (the ui origin loadUi waits for) only AFTER Promise.all(sidecars),
+  // and jwStart is one of them. Excluding jiuwenswarm there would promise ~11s
+  // on a start whose own ready path includes the cluster.
+  const connect = stageProgress("connect", false, false);
+  assert.equal(connect.estimateSec, 11 + STAGE_ESTIMATE_SEC.jiuwenswarm);
+  // The two modes must differ by exactly the cluster's own estimate.
+  assert.equal(
+    connect.estimateSec - stageProgress("connect", false, true).estimateSec,
+    STAGE_ESTIMATE_SEC.jiuwenswarm,
+  );
+  // Standing on the jw stage in non-lazy mode still owes adapter + api after it.
+  assert.equal(
+    stageProgress("jiuwenswarm", false, false).estimateSec,
+    STAGE_ESTIMATE_SEC.jiuwenswarm + STAGE_ESTIMATE_SEC.adapter + STAGE_ESTIMATE_SEC.api,
+  );
+});
+
+test("backgroundStages follows the launch mode; agent is background in both", () => {
+  assert.deepEqual([...backgroundStages(true)], ["jiuwenswarm", "agent"]);
+  assert.deepEqual([...backgroundStages(false)], ["agent"]);
+  // jiuwenswarm is displayed before adapter/api but only blocks when non-lazy.
   assert.ok(STAGE_SEQUENCE.indexOf("jiuwenswarm") < STAGE_SEQUENCE.indexOf("api"));
-  assert.equal(READY_PATH_LAST_STAGE, "api");
-  // Reaching jiuwenswarm leaves only the blocking stages after it (adapter+api).
-  assert.equal(stageProgress("jiuwenswarm", false).estimateSec, STAGE_ESTIMATE_SEC.adapter + STAGE_ESTIMATE_SEC.api);
-  // The countdown still has live estimates for the background stages
-  // themselves (the page shows their own stage text), it just does not
-  // promise them as part of the wait.
+  // agent continues after the swap in both modes.
+  assert.ok(backgroundStages(true).includes("agent"));
+  assert.ok(backgroundStages(false).includes("agent"));
+  // Both stages keep their own estimates for the live stage text.
   assert.ok(STAGE_ESTIMATE_SEC.jiuwenswarm > 0);
   assert.ok(STAGE_ESTIMATE_SEC.agent > 0);
   assert.equal(stageProgress("agent", false).estimateSec, 0);
 });
 
-test("stageProgress: first run — provisioning prepended, 10 steps (precompile moved to build time)", () => {
-  const blockingDaily = 11; // connect…api, excluding jiuwenswarm/agent
-  const totalFirstRun = 80 + blockingDaily; // unpack + the blocking daily sum
-  assert.deepEqual(stageProgress("unpack", true), { current: 1, total: 10, estimateSec: totalFirstRun });
-  assert.deepEqual(stageProgress("connect", true), { current: 2, total: 10, estimateSec: totalFirstRun - 80 });
+test("stageProgress: first run - provisioning prepended, 10 steps (precompile moved to build time)", () => {
+  const totalLazy = 80 + 11;    // unpack + the lazy blocking sum
+  const totalNonLazy = 80 + 36; // unpack + the non-lazy blocking sum
+  assert.deepEqual(stageProgress("unpack", true, true), { current: 1, total: 10, estimateSec: totalLazy });
+  assert.deepEqual(stageProgress("unpack", true, false), { current: 1, total: 10, estimateSec: totalNonLazy });
+  assert.deepEqual(stageProgress("connect", true, true), { current: 2, total: 10, estimateSec: totalLazy - 80 });
   assert.equal(stageProgress("api", true).total, 10);
 });
 

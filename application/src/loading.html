@@ -169,23 +169,21 @@
 
     // First run provisions the Python runtime; a daily start only brings the
     // services up. The markup ships the DAILY copy as its default (it is what
-    // almost every launch is), and this upgrades it when the shell says this
-    // particular launch is a first run.
+    // almost every launch is), and the shell overrides both the heading and
+    // the wording through the synchronous bridge read below.
     //
-    // The flag is read synchronously from preload: the first stage push races
-    // this page's listener, so a stage payload would be lost on exactly the
-    // launch that needs the first-run wording (issue #1849).
-    const isFirstRun = !!(window.sdShell && window.sdShell.firstRun);
-    if (isFirstRun) {
-      if (heading) heading.textContent = "正在准备工作环境";
-      if (bootSub) {
-        bootSub.textContent = window.sdShell && window.sdShell.platform === "darwin"
-          // macOS ships its sandbox with the OS, so the Windows-only antivirus
-          // caveat is replaced with that advantage (上级 §4.2).
-          ? "首次启动需要准备运行时（Python 环境与依赖），可能需要几分钟到十几分钟，取决于磁盘速度。无需安装任何其他依赖（沙箱为 macOS 内置）。"
-          : "首次启动需要准备运行时（Python 环境与依赖），可能需要几分钟到十几分钟，取决于磁盘速度与杀毒软件。";
-      }
-      if (bootHint) bootHint.textContent = "启动期间可以最小化窗口，首次准备环境不会中断。";
+    // The copy itself comes from the main process (loadingCopy), not from
+    // strings repeated here: a second copy of the same sentences in this file
+    // is exactly how the two halves drift apart.
+    //
+    // Read synchronously from preload: the first stage push races this page's
+    // listener, so a stage payload would be lost on exactly the launch that
+    // needs the first-run wording (issue #1849).
+    const shellCopy = window.sdShell && window.sdShell.firstRun ? window.sdShell.firstRun : null;
+    if (shellCopy && shellCopy.copy) {
+      if (heading && shellCopy.copy.heading) heading.textContent = shellCopy.copy.heading;
+      if (bootSub && shellCopy.copy.sub) bootSub.textContent = shellCopy.copy.sub;
+      if (bootHint && shellCopy.copy.hint) bootHint.textContent = shellCopy.copy.hint;
     }
 
     function renderProgress() {

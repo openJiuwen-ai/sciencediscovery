@@ -42,13 +42,6 @@ export const FIRST_RUN_STAGES = ["unpack"] as const;
  * Rough per-stage seconds (SSD-class) for the "≈Xs left" hint. Estimates:
  * unpack runs a 16-way concurrent copy; the build-time precompile made the
  * first-run compile step a no-op.
- *
- * [copy-first/daily] `jiuwenswarm` and `agent` are deliberately NOT in this
- * table. They run in the background: the shell swaps the loading page for the
- * main UI as soon as /api/health returns 200 (main.ts loadUi), so neither is on
- * the "double-click to usable window" path. Counting them made every daily
- * start open with "about 51 seconds left" while the measured cost is ~15s.
- * stageProgress therefore sums only up to `api` — see READY_PATH_LAST_STAGE.
  */
 export const STAGE_ESTIMATE_SEC: Record<string, number> = {
   connect: 1,
@@ -66,32 +59,56 @@ export const STAGE_ESTIMATE_SEC: Record<string, number> = {
   agent: 15,
 };
 
-/** The last stage on the "window becomes usable" path: /api/health 200. */
-export const READY_PATH_LAST_STAGE = "api";
-
 /**
- * Stages that keep running AFTER the window is already usable.
+ * Stages that keep running AFTER the window is already usable — but only in
+ * the lazy launch mode, which is why this is a function of the flag rather
+ * than a constant.
  *
  * `jiuwenswarm` sits before `adapter`/`api` in STAGE_SEQUENCE purely for
- * display order, but the shell starts the agent cluster in the background
- * (SCIENCE_AGENT_LAZY_JIUWEN) and swaps in the main UI on the health 200 —
- * it never waits for it. `agent` is the readiness watch that continues after
- * the swap. Summing either into the countdown is what made every daily start
- * open with "about 51 seconds left" against a measured ~15s ready path.
+ * display order. Whether it blocks the window depends on the stack's launch
+ * mode:
+ *
+ *   - LAZY (SCIENCE_AGENT_LAZY_JIUWEN=1, set by the shell on win32 only):
+ *     the agent cluster starts in the background and the shell swaps in the
+ *     main UI on /api/health 200. `jiuwenswarm` never blocks the window, and
+ *     `agent` is the readiness watch that keeps running after the swap.
+ *   - NON-LAZY (macOS: IS_DARWIN never sets the flag): start-stack.mjs starts
+ *     the adapter only after Promise.all(sidecarPromises), and jwStart is one
+ *     of those promises. The adapter IS the ui origin loadUi waits for, so on
+ *     macOS the window genuinely waits for the agent cluster.
+ *
+ * Counting the blocking set into a daily countdown is what made every daily
+ * Windows start open with "about 51 seconds left" against a measured ~15s
+ * ready path. Assuming the lazy set everywhere would be equally wrong in the
+ * other direction — a macOS start would promise ~11s and then overrun while
+ * the cluster comes up.
  */
-export const BACKGROUND_STAGES: readonly string[] = ["jiuwenswarm", "agent"];
+export function backgroundStages(lazyJw: boolean): readonly string[] {
+  // `agent` is a background watch in both modes: it continues after the swap
+  // (lazy) and after the adapter/API are already up (non-lazy).
+  return lazyJw ? ["jiuwenswarm", "agent"] : ["agent"];
+}
+
+/** @deprecated Use {@link backgroundStages} — a constant cannot be correct for both launch modes. */
+export const BACKGROUND_STAGES: readonly string[] = backgroundStages(true);
 
 /** 1-based step number, total steps, and remaining-seconds estimate. */
-export function stageProgress(stage: string, firstRun: boolean): { current: number; total: number; estimateSec: number } {
+export function stageProgress(
+  stage: string,
+  firstRun: boolean,
+  lazyJw = true,
+): { current: number; total: number; estimateSec: number } {
   const seq: string[] = firstRun ? [...FIRST_RUN_STAGES, ...STAGE_SEQUENCE] : [...STAGE_SEQUENCE];
   const idx = seq.indexOf(stage);
   if (idx < 0) return { current: 0, total: seq.length, estimateSec: 0 };
-  // Sum only the stages that actually block the window. Selection is by
-  // "does this stage block readiness", not by position: jiuwenswarm is
-  // displayed early but runs in the background.
+  // Sum only the stages that actually block the window in this launch mode.
+  // Selection is by "does this stage block readiness here", not by position:
+  // jiuwenswarm is displayed before adapter/api but only blocks when the
+  // stack is not lazy.
+  const excluded = backgroundStages(lazyJw);
   const estimateSec = seq
     .slice(idx)
-    .filter(s => !BACKGROUND_STAGES.includes(s))
+    .filter(s => !excluded.includes(s))
     .reduce((sum, s) => sum + (STAGE_ESTIMATE_SEC[s] ?? 0), 0);
   return { current: idx + 1, total: seq.length, estimateSec };
 }
@@ -112,16 +129,18 @@ export interface LoadingCopy {
  * accurate ("starting the main service"), so only this static header
  * contradicted it.
  *
- * Deliberately no fixed second count in the daily copy: the measured
- * ready-path cost is ~15s on a first launch and less on a warm one, and the
- * in-page countdown already carries a live estimate. Naming a number here
- * would go stale the moment a machine differs.
+ * The daily subtitle's "十几秒" claim is only made in the lazy launch mode,
+ * where the measured ready path is ~15s and the window does not wait for the
+ * agent cluster. A non-lazy macOS start does wait for it, so that variant
+ * promises no duration at all — the live countdown carries the estimate.
  */
-export function loadingCopy(firstRun: boolean, platform?: string): LoadingCopy {
+export function loadingCopy(firstRun: boolean, platform?: string, lazyJw = true): LoadingCopy {
   if (!firstRun) {
     return {
       heading: "正在启动 ScienceDiscovery",
-      sub: "正在拉起本地服务，通常十几秒即可进入工作台。",
+      sub: lazyJw
+        ? "正在拉起本地服务，通常十几秒即可进入工作台。"
+        : "正在拉起本地服务，首次进入前需要等智能体集群就绪。",
       hint: "启动期间可以最小化窗口，服务准备好后会自动进入。",
     };
   }
