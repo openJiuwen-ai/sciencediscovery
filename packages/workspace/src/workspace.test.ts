@@ -1148,6 +1148,9 @@ test("project artifact tools declare, list, and read catalog entries", async () 
           version: foreignVersion,
         };
       }
+      if (input.path === "outputs/warned") {
+        return { artifact, unverifiedCitations: ["https://unread.example/x"], version };
+      }
       return { artifact, version };
     },
     enabledConnectorIds: [],
@@ -1280,6 +1283,11 @@ test("project artifact tools declare, list, and read catalog entries", async () 
   const readResult = await read.execute("read", { name: "result" });
   assert.match(readResult.content[0]?.type === "text" ? readResult.content[0].text : "", /"content":"ok"/);
   await assert.rejects(read.execute("read", {}), /artifact_id or name is required/);
+  const warned = await declare.execute("declare-warned", { path: "outputs/warned" });
+  const warnedPayload = JSON.parse(warned.content[0]?.type === "text" ? warned.content[0].text : "{}") as Record<string, unknown>;
+  assert.deepEqual(warnedPayload.unverified_citations, ["https://unread.example/x"]);
+  assert.match(String(warnedPayload.citation_warning), /neither a successfully read page nor a source in the evidence graph/);
+  assert.equal(warned.isError, undefined, "unverified report citations remain a warning");
 });
 
 test("declare_evidence rejects missing locators before dispatch and marks source failures as errors", async () => {

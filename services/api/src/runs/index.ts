@@ -23,7 +23,7 @@ import { createNativeAgent } from "../native-agent/index.js";
 import { mainRuntimeConfigTool } from "../specialist-runtime/main-config.js";
 import { codexAgentFactory } from "../specialist-runtime/agent.js";
 import { createSessionTitleTool } from "./session-title-tool.js";
-import { assertReportCitationContract } from "./report-citations.js";
+import { assertReportCitationContract, unverifiedReportCitations } from "./report-citations.js";
 import { ReportReferenceBuffer } from "./report-references.js";
 import { WebPageEvidenceGate } from "./webpage-evidence.js";
 import { createRunEventPublisher } from "./run-event-publisher.js";
@@ -1571,6 +1571,8 @@ async function executeAgentRun(
       // normalised tail so a `./`-prefixed path inside a subagent also matches.
       const normalizedInputPath = normalizeWorkspaceRelativePath(workspaceRoot, input.path);
       const sourcePath = sourcePathPrefix ? `${sourcePathPrefix}/${normalizedInputPath}` : normalizedInputPath;
+      const citationsEnabled = citationChainEnabled && memoryGraphSink.enabled && Boolean(memoryGraphClient);
+      let unverifiedCitations: string[] | undefined;
       const result = await provenanceRecorder.declareWorkspaceArtifact({
         ...artifactDeclarationBindingOptions(input, turnId),
         ...(input.description ? { description: input.description } : {}),
@@ -1578,15 +1580,22 @@ async function executeAgentRun(
         path: input.path,
         parentSubagentId,
         referenceSnapshot: turnId => reportReferences.snapshot(turnId),
-        validateReport: ({ kind, body, references }) => assertReportCitationContract(kind, body, references,
-          citationChainEnabled && memoryGraphSink.enabled && Boolean(memoryGraphClient)),
+        validateReport: async ({ kind, body, references }) => {
+          assertReportCitationContract(kind, body, references, citationsEnabled);
+          if (!citationsEnabled || !memoryGraphClient) return;
+          // Best effort: an unreachable graph leaves the report publishable and
+          // only costs this delivery-time warning.
+          unverifiedCitations = await unverifiedReportCitations({
+            body, references, sessionId, graph: memoryGraphClient,
+          }).catch(() => undefined);
+        },
         sessionId,
         sourcePath,
         turnId,
         workspaceRoot,
       });
       await emit({ artifact: result.artifact, type: "artifact.upserted", version: result.version });
-      return result;
+      return { ...result, ...(unverifiedCitations?.length ? { unverifiedCitations } : {}) };
     },
     getFileProvenance: async (path) => {
       const normalizedPath = normalizeWorkspaceRelativePath(workspaceRoot, path);

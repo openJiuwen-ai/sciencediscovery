@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { ArtifactPublicationError } from "@sciencediscovery/workspace";
-import { assertReportCitationContract } from "./report-citations.js";
+import { assertReportCitationContract, unverifiedReportCitations } from "./report-citations.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
@@ -53,4 +53,62 @@ test("plain outputs, fenced examples and disabled citation capabilities remain p
   }
   assert.doesNotThrow(() => assertReportCitationContract("json", '{"url":"https://example.org"}', [], true));
   assert.doesNotThrow(() => assertReportCitationContract("markdown", "[Paper](https://example.org)", [], false));
+});
+
+function citationGraph(extra: Array<Record<string, unknown>>) {
+  return {
+    byNodeType: async () => ({
+      hits: extra.map((value, index) => ({
+        createdAt: "2026-01-01T00:00:00.000Z",
+        excerpt: "",
+        extra: value,
+        id: `node-${index}`,
+        label: "WebPage" as const,
+      })),
+    }),
+  };
+}
+
+test("delivery flags report references that were neither read nor registered", async () => {
+  const warnings = await unverifiedReportCitations({
+    body: "Read [A](https://www.example.org/a). Unread [B](https://www.example.org/b). "
+      + "A code sample `https://www.example.org/code` is not a citation.",
+    graph: citationGraph([{ url: "https://example.org/a" }]),
+    references: [],
+    sessionId: "session-1",
+  });
+  assert.deepEqual(warnings, ["https://www.example.org/b"]);
+});
+
+test("delivery accepts equivalent DOI and arXiv URLs", async () => {
+  const warnings = await unverifiedReportCitations({
+    body: "[DOI](https://doi.org/10.1234/ABC) and [PDF](https://arxiv.org/abs/2307.01312v2) and "
+      + "[Sensors](https://doi.org/10.3390/s22062173) and "
+      + "[Guide](https://ardupilot.github.io/MethodicConfigurator/TUNING_GUIDE_ArduCopter.html).",
+    graph: citationGraph([
+      { identifier: "10.1234/abc", identifier_type: "doi", link: "10.1234/abc" },
+      { url: "https://arxiv.org/html/2307.01312v2" },
+      { url: "https://www.mdpi.com/1424-8220/22/6/2173" },
+      { url: "https://api.semanticscholar.org/graph/v1/paper/DOI:10.3390/s22062173/full" },
+      { url: "https://raw.githubusercontent.com/ArduPilot/MethodicConfigurator/master/TUNING_GUIDE_ArduCopter.md" },
+    ]),
+    references: [],
+    sessionId: "session-1",
+  });
+  assert.deepEqual(warnings, []);
+});
+
+test("delivery trims report punctuation and skips an unavailable graph", async () => {
+  assert.deepEqual(await unverifiedReportCitations({
+    body: "见 https://doi.org/10.9999/missing）。",
+    graph: citationGraph([{ url: "https://example.org/other" }]),
+    references: [],
+    sessionId: "session-1",
+  }), ["https://doi.org/10.9999/missing"]);
+  assert.deepEqual(await unverifiedReportCitations({
+    body: "[A](https://example.org/a)",
+    graph: { byNodeType: async () => { throw new Error("graph unavailable"); } },
+    references: [],
+    sessionId: "session-1",
+  }), []);
 });

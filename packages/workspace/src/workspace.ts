@@ -18,6 +18,8 @@ import { ArtifactPublicationError, type ArtifactPublicationFailure } from "./pub
 import { RunnerUnavailableError, runnerBlockedModelText } from "./runner-readiness.js";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 
+const UNVERIFIED_CITATION_WARNING = "These report references matched neither a successfully read page nor a source in the evidence graph. Remove them, replace them with verified sources, or state explicitly that they were not read.";
+
 import type { AgentTool } from "@sciencediscovery/tools";
 import { invalidToolArguments, missingRequiredArguments } from "@sciencediscovery/tools";
 import type { SandboxKind, WorkspaceTransfer, WorkspaceTransferInput } from "@sciencediscovery/schema";
@@ -538,6 +540,9 @@ export interface WorkspaceToolOptions {
   }) => Promise<{
     artifact: ScientificArtifact;
     continuedFrom?: { sessionId: string; sessionTitle: string; version: number };
+    /** Report references that matched neither a successfully read source nor a
+     *  registered evidence node. Reported as a warning; publication still succeeds. */
+    unverifiedCitations?: string[];
     version: ScientificArtifactVersion;
     instruction?: string;
   }>;
@@ -1298,7 +1303,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       })),
     });
     const declareArtifact: AgentTool<typeof parameters> = {
-      description: "Publish files produced in this writable workspace as Project artifacts; never redeclare uploads or other agents' input artifacts. For edits use artifact_id + base_version_id + path; stale bases return ARTIFACT_VERSION_CONFLICT without altering the file. A path-only cross-session name collision returns ARTIFACT_SESSION_CONFLICT: deliberately continue using the returned IDs or set new_artifact=true. ARTIFACT_NAME_COLLISION rejects names differing only by letter case or Unicode spelling, including with new_artifact=true; use the returned existing spelling or continue with artifact_id + base_version_id. Report continuedFrom provenance. Unchanged bytes reuse the latest version unless force_new_version=true for an intentional annotation-only republish. path publishes one file; paths publishes 1-50 and takes priority. Default names preserve workspace-relative directories; batch items ignore top-level name/description. Batch errors are per item; successful declarations persist. Publish every useful output. For citation-bearing text, call declare_claim first and declare_artifact(output) LAST so aliases attach to that version. When platform citations are enabled, missing or unresolved aliases return ARTIFACT_CITATION_REQUIRED or ARTIFACT_CITATION_UNRESOLVED before publication; fix the citation chain and retry. A failed publication preserves the file and pending references.",
+      description: "Publish files produced in this writable workspace as Project artifacts; never redeclare uploads or other agents' input artifacts. For edits use artifact_id + base_version_id + path; stale bases return ARTIFACT_VERSION_CONFLICT without altering the file. A path-only cross-session name collision returns ARTIFACT_SESSION_CONFLICT: deliberately continue using the returned IDs or set new_artifact=true. ARTIFACT_NAME_COLLISION rejects names differing only by letter case or Unicode spelling, including with new_artifact=true; use the returned existing spelling or continue with artifact_id + base_version_id. Report continuedFrom provenance. Unchanged bytes reuse the latest version unless force_new_version=true for an intentional annotation-only republish. path publishes one file; paths publishes 1-50 and takes priority. Default names preserve workspace-relative directories; batch items ignore top-level name/description. Batch errors are per item; successful declarations persist. Publish every useful output. For citation-bearing text, call declare_claim first and declare_artifact(output) LAST so aliases attach to that version. When platform citations are enabled, missing or unresolved aliases return ARTIFACT_CITATION_REQUIRED or ARTIFACT_CITATION_UNRESOLVED before publication; fix the citation chain and retry. A failed publication preserves the file and pending references. Publication still succeeds, but report references that match neither a successfully read source nor registered evidence are returned as unverified_citations; fix them in a revision or state explicitly that they were not read.",
       execute: async (_toolCallId, params) => {
         const pathGuidance = 'Use path for one file, paths for an array of file paths, or artifacts: [{path: "relative/file"}] with a nonempty artifacts[].path.';
         let paths = params.paths;
@@ -1324,6 +1329,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
             | {
               artifact_id: string; continuedFrom?: { sessionId: string; sessionTitle: string; version: number };
               name: string; ok: true; origin: ScientificArtifact["origin"]; path: string; version: number; version_id: string;
+              unverified_citations?: string[]; citation_warning?: string;
             }
             | { error: string; errorDetails?: ArtifactPublicationFailure; ok: false; path: string }
           > = [];
@@ -1342,6 +1348,10 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
                 path,
                 version: result.version.version,
                 version_id: result.version.id,
+                ...(result.unverifiedCitations?.length ? {
+                  unverified_citations: result.unverifiedCitations,
+                  citation_warning: UNVERIFIED_CITATION_WARNING,
+                } : {}),
               });
             } catch (error) {
               artifacts.push({
@@ -1375,6 +1385,10 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
             version: result.version.version,
             version_id: result.version.id,
             ...(result.instruction ? { instruction: result.instruction } : {}),
+            ...(result.unverifiedCitations?.length ? {
+              unverified_citations: result.unverifiedCitations,
+              citation_warning: UNVERIFIED_CITATION_WARNING,
+            } : {}),
           }) }], details: result };
         } catch (error) {
           if (!(error instanceof ArtifactPublicationError)) throw error;
