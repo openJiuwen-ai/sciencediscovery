@@ -206,7 +206,7 @@ export function externalEnvironmentSnapshot(details: ExternalEnvironmentDetails)
 
 export function externalEnvironmentSnapshotRef(details: ExternalEnvironmentDetails): { hash: string; size: number } {
   const bytes = externalEnvironmentSnapshot(details);
-  return { hash: `sha256:${createHash("sha256").update(bytes).digest("hex")}`, size: bytes.length };
+  return { hash: createHash("sha256").update(bytes).digest("hex"), size: bytes.length };
 }
 
 /**
