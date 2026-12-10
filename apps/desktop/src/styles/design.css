@@ -1963,8 +1963,8 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   flex: 0 0 auto;
   width: 816px;
   max-width: calc(100% - 48px);
-  min-height: 130px;
-  margin: 10px auto 24px;
+  min-height: 128px;
+  margin: 10px auto 25px;
   display: flex;
   flex-direction: column;
   border: 1px solid rgba(25, 25, 25, 0.1);
@@ -2204,7 +2204,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
    always had. */
 .composer-seat {
   flex: 0 0 auto;
-  margin: 10px auto 24px;
+  margin: 10px auto 25px;
   width: 816px;
   max-width: calc(100% - 48px);
 }
@@ -2212,7 +2212,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 .composer-seat .composer {
   width: auto;
   max-width: none;
-  min-height: 130px;
+  min-height: 128px;
   margin: 0;
 }
 
