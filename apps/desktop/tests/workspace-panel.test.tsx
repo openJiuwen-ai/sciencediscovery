@@ -509,6 +509,19 @@ test("nothing open gives the list the panel, not a list beside an empty page", (
   assert.doesNotMatch(workspace, /还没有打开文件/);
 });
 
+test("a group holding a tab that is not the active one is compact", () => {
+  // A group can keep its tab while the active tab id names the other group's
+  // tab. Nothing is on screen to read, so the old reading column would stand
+  // empty again; the panel is compact instead (#1866 review).
+  const file = document({ id: "file-1", source: "file" });
+  const artifact = document({ id: "artifact-1", artifactId: "a1", label: "报告.md", source: "artifact" });
+  const state: TabState = { activeTabId: artifact.id, tabs: [file, artifact] };
+  const markup = render(state, { activeGroup: "files" });
+  assert.match(markup, /workspace-panel is-compact/u);
+  assert.doesNotMatch(markup, /class="panel-doc"/u);
+  assert.doesNotMatch(markup, /class="panel-splitter"/u);
+});
+
 test("the compact width is the list's, not the reading panel's minimum", () => {
   // The panel's floor is 480 because a reading column needs it; the compact
   // state is not a reading column, so it is sized by the list and must not be

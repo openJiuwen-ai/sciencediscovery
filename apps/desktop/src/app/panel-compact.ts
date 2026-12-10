@@ -36,13 +36,20 @@ export function panelDocuments(tabs: TabState, group: PanelGroup): PreviewSlot[]
 }
 
 /** Whether the panel is one list column because the group on screen has no
- *  document to read. A child's record and a tool's text are single focused
- *  views already, and 任务 is a mode, so none of them takes the compact shape. */
+ *  document on screen to read. A child's record and a tool's text are single
+ *  focused views already, and 任务 is a mode, so none of them takes the compact
+ *  shape.
+ *
+ *  The test is the document that would be shown, not the group's tab count: a
+ *  group can hold a tab while the active tab id points at the other group's
+ *  tab, and that state used to lay out the reading column with an empty page
+ *  and a tab strip. Clicking a row in the list activates its tab and widens the
+ *  panel again. */
 export function panelIsCompact(
   tabs: TabState,
   group: PanelGroup,
   details: { subagent: boolean; tool: boolean },
 ): boolean {
   if (group === "task" || details.subagent || details.tool) return false;
-  return panelDocuments(tabs, group).length === 0;
+  return !panelDocuments(tabs, group).some((slot) => slot.id === tabs.activeTabId);
 }
