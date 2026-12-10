@@ -56,6 +56,61 @@
 
 !macro customInit
   ; ---------------------------------------------------------------------------
+  ; [SD-PERF-②] Install wall clock — the START tick.
+  ;
+  ; The six watched metrics include the silent install's duration, and until
+  ; now nothing in a real install could measure it. Two attempts failed, both
+  ; for reasons worth keeping on record:
+  ;
+  ;   - The GetTime stamps in the two marker lines are SECOND-resolution, and
+  ;     the tail's probes make the "end" stamp drift by tens of seconds
+  ;     (install-diagnostics.log mtime ran 50s ahead of its own stamps in the
+  ;     15th package). A second-resolution difference of a ~60s install is a
+  ;     coin flip.
+  ;   - Deriving it from the log file's birthtime→mtime does not work either.
+  ;     Measured: an install into a fresh directory took 65.7s but its log's
+  ;     birth→mtime read 0.5s, because an OVERWRITE install appends to the
+  ;     PREVIOUS install's file and inherits its birthtime. Printing a number
+  ;     that is wrong by 60s is worse than printing nothing.
+  ;
+  ; So the installer times itself, in milliseconds, with GetTickCount64.
+  ;
+  ; WHY THE TICK RIDES A $PLUGINSDIR FILE INSTEAD OF A VARIABLE. The obvious
+  ; carrier is a `Var`, and it does not compile: installer.nsi puts .onInit at
+  ; line 49 and includes this file at line 122 (inside the install Section), so
+  ; a variable declared here is declared AFTER the code that would read it —
+  ; makensis rejects the reference with `StrCpy $(user_var: output)`. Registers
+  ; do survive .onInit→section, but ~10 template macros in between rewrite
+  ; $R0-$R5, so a register would need its own proof of survival. A side file
+  ; under $PLUGINSDIR needs no such proof: the sentinel and both warmup PS1s
+  ; already rely on $PLUGINSDIR surviving from .onInit to the section, and a
+  ; read-back across BOTH InitPluginsDir calls was measured to return the exact
+  ; tick (start=151434906, end=151436109, delta=1203 against a Sleep 1200).
+  ;
+  ; THE FILE CARRIES NO TRAILING NEWLINE: FileRead is what reads it back, and a
+  ; newline would have to be stripped before IntOp.
+  ;
+  ; THE `.r0` REGISTER IS THE ONLY OUTPUT FORM THAT WORKS (measured: `q .r0`
+  ; and `i .r6` both return an empty string), so this block deliberately sits
+  ; at the TOP of customInit, before the first ReadRegStr into $0 — anywhere
+  ; later and it would silently clobber a register the code below still needs.
+  ;
+  ; InitPluginsDir IS REQUIRED HERE, and it is called at the top rather than
+  ; reusing the W34 block's call below: measured, $PLUGINSDIR is EMPTY until
+  ; InitPluginsDir runs (before=[] vs after=[C:\...\nsz7FB4.tmp]), so a FileOpen
+  ; issued before it writes to the bare path "\sd-install-tick.txt". The call is
+  ; idempotent — two calls return the same directory — so adding one here does
+  ; not disturb the W34 staging below or installSection.nsh:3's own call.
+  InitPluginsDir
+  System::Call 'kernel32::GetTickCount64() i .r0'
+  ClearErrors
+  FileOpen $9 "$PLUGINSDIR\sd-install-tick.txt" w
+  ${IfNot} ${Errors}
+    FileWrite $9 "$0"
+    FileClose $9
+  ${EndIf}
+
+  ; ---------------------------------------------------------------------------
   ; SIZEOPT W6 / design D11 S1' — shorten the default install root
   ; (owner decision, 2026-11-04).
   ;
@@ -558,6 +613,52 @@ FunctionEnd
   ${IfNot} ${Errors}
     ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
     FileWrite $9 "[$3-$2-$1 $5:$6:$7] install section end: extraction+tail done$\r$\n"
+
+    ; -----------------------------------------------------------------------
+    ; [SD-PERF-②] Install wall clock — the END tick and the duration.
+    ;
+    ; The duration is written HERE, next to the "end" marker, and not back in
+    ; customInit. That placement is the point: customInit runs before the
+    ; directory page, so its own "start" line lands in the DEFAULT $INSTDIR
+    ; while this one lands in the FINAL one (the file's own comment calls that
+    ; out as a known edge). Deriving a duration from two GetTime stamps in two
+    ; different files is not possible; deriving it from one tick file under
+    ; $PLUGINSDIR is, and $PLUGINSDIR does not move with $INSTDIR.
+    ;
+    ; WHAT THIS MEASURES: .onInit to the top of the install section's tail —
+    ; old-version removal, extraction, and the registry/shortcut work. It does
+    ; NOT include the warm-up probes below, which are detached by design, nor
+    ; the finish page, nor the app the finish page may launch. The CI gate's
+    ; own number (perf-2-install-duration-win.ps1) stops at the installer
+    ; PROCESS EXITING, which is later than this; the two are different
+    ; quantities and the report says so rather than implying they agree.
+    ;
+    ; Registers: $R1/$R2/$R3 are free in this macro (its code lines use only
+    ; $R0, for the nsExec exit codes). $9 stays the single log handle this
+    ; macro opens and closes exactly once.
+    ;
+    ; Guarded on the tick being non-empty. If customInit's write failed, the
+    ; file is absent, FileRead leaves $R1 empty, and NO duration line is
+    ; printed — an absent number is correct, a wrong one is not. Measured
+    ; absent-file shape: FileRead leaves the outVar empty rather than failing.
+    StrCpy $R1 ""
+    ClearErrors
+    FileOpen $R2 "$PLUGINSDIR\sd-install-tick.txt" r
+    ${IfNot} ${Errors}
+      FileRead $R2 $R1
+      FileClose $R2
+    ${EndIf}
+    ${If} $R1 != ""
+      System::Call 'kernel32::GetTickCount64() i .r0'
+      IntOp $R3 $0 - $R1
+      ; Re-stamped, not reusing the "end" marker's GetTime: the 15th package's
+      ; log printed three probe lines all stamped 9:10:53 while the file's
+      ; mtime said 9:11:43, and that 50s gap was misread as proof of a
+      ; non-blocking tail (W34R). A line that borrows another line's stamp is
+      ; the same class of lie, so this one stamps itself.
+      ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
+      FileWrite $9 "[$3-$2-$1 $5:$6:$7] install duration: $R3 ms (onInit to section tail)$\r$\n"
+    ${EndIf}
 
     ; -----------------------------------------------------------------------
     ; [W30] Install-time AV warm-up for the two frozen exes.

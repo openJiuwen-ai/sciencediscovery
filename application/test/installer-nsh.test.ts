@@ -799,6 +799,145 @@ test("W39 probe 5: the probe bundle ships as a PLAIN file next to the asar (elec
     "the probe must not be asarUnpacked — a plain extraResources file is the stable contract");
 });
 
+// ---------------------------------------------------------------------------
+// [SD-PERF-②] Install wall clock — the real install's own millisecond timing.
+//
+// Metric ② (silent install duration) could not be collected from a real
+// install at all until this: the two marker lines' GetTime stamps are
+// second-resolution, and an overwrite install inherits the previous log's
+// birthtime (measured: a 65.7s install whose log's birth→mtime read 0.5s).
+// The installer now times itself with GetTickCount64, start in customInit and
+// end in customInstall.
+//
+// Every assertion below pins a coupling that a plausible edit breaks SILENTLY
+// — the installer still installs, still writes both markers, and the report
+// simply reads no duration (or a wrong one) forever.
+// ---------------------------------------------------------------------------
+
+/** The customInit/customInstall macro bodies, comments stripped. */
+function perfMacroBodies(): { init: string; install: string } {
+  const init = /!macro customInit([\s\S]*?)!macroend/.exec(installerNsh);
+  const install = /!macro customInstall([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(init, "customInit macro not found");
+  assert.ok(install, "customInstall macro not found");
+  const strip = (s: string): string =>
+    s.split(/\r?\n/).filter((l) => !/^\s*;/.test(l)).join("\n");
+  return { init: strip(init![1]), install: strip(install![1]) };
+}
+
+test("SD-PERF-②: the start tick is written BEFORE customInit's first read of $0", () => {
+  // GetTickCount64's only working output form is `.r0` (measured: `q .r0` and
+  // `i .r6` both return an empty string), so the call CLOBBERS $0. customInit
+  // reads $0 from ReadRegStr UninstallString to decide the old-install-present
+  // flag. Move the tick block below that read and the flag compares a tick
+  // value against "" — always "yes", on every install, forever, with no error.
+  const { init } = perfMacroBodies();
+  const tickAt = init.indexOf("System::Call 'kernel32::GetTickCount64() i .r0'");
+  const readAt = init.indexOf('ReadRegStr $0 SHCTX "${UNINSTALL_REGISTRY_KEY}"');
+  assert.ok(tickAt >= 0, "customInit does not take a start tick at all");
+  assert.ok(readAt >= 0, "customInit's UninstallString read not found");
+  assert.ok(tickAt < readAt,
+    "the start tick is taken AFTER ReadRegStr $0 — GetTickCount64 writes $0, so "
+    + "the old-install-present flag would compare a tick value against \"\" and "
+    + "report \"yes\" on every install");
+});
+
+test("SD-PERF-②: the start tick calls InitPluginsDir before opening its file", () => {
+  // Measured: $PLUGINSDIR is EMPTY until InitPluginsDir runs (before=[] vs
+  // after=[C:\...\nszXXXX.tmp]). The tick block sits at the top of customInit,
+  // while this file's only other InitPluginsDir is in the later W34 sentinel
+  // block — so without its own call the FileOpen writes to the bare path
+  // "\sd-install-tick.txt", the tail's read finds nothing, and ② is silently
+  // unmeasurable again. The call is idempotent (two calls, same directory).
+  const { init } = perfMacroBodies();
+  const tickAt = init.indexOf("System::Call 'kernel32::GetTickCount64() i .r0'");
+  const openAt = init.indexOf('FileOpen $9 "$PLUGINSDIR\\sd-install-tick.txt" w');
+  assert.ok(openAt > tickAt, "the tick file must be opened after the tick is taken");
+  const initPluginsAt = init.lastIndexOf("InitPluginsDir", openAt);
+  assert.ok(initPluginsAt >= 0 && initPluginsAt < openAt,
+    "the tick file is opened before any InitPluginsDir — $PLUGINSDIR is empty "
+    + "until that call, so the write lands on the bare path \\sd-install-tick.txt");
+});
+
+test("SD-PERF-②: the tick file carries no trailing newline", () => {
+  // FileRead is what reads the tick back, and a trailing newline would have to
+  // be stripped before IntOp can subtract it. Keeping the file newline-free is
+  // what makes the read-back a bare integer.
+  const { init } = perfMacroBodies();
+  assert.ok(/FileWrite \$9 "\$0"/.test(init),
+    'the tick must be written as a bare "$0" — a newline or any other text '
+    + "would have to be stripped before IntOp");
+});
+
+test("SD-PERF-②: the end tick subtracts the start tick and writes the difference", () => {
+  const { install } = perfMacroBodies();
+  const readAt = install.indexOf('FileOpen $R2 "$PLUGINSDIR\\sd-install-tick.txt" r');
+  assert.ok(readAt >= 0, "customInstall does not read the start tick back");
+  // The subtraction must be END - START, in that order: the other order gives a
+  // negative duration on every install.
+  assert.ok(/IntOp \$R3 \$0 - \$R1/.test(install),
+    "the duration must be computed as end($0) - start($R1); the reversed order "
+    + "would write a negative duration");
+  assert.ok(/install duration: \$R3 ms/.test(install),
+    "the duration line must print the computed $R3");
+});
+
+test("SD-PERF-②: no duration line is written when the start tick is missing", () => {
+  // An absent tick file leaves $R1 empty (measured: FileRead leaves the outVar
+  // empty rather than failing). IntOp on an empty operand would print garbage,
+  // so the write must sit INSIDE a non-empty guard. A wrong number is worse
+  // than no number.
+  const { install } = perfMacroBodies();
+  const guardAt = install.indexOf("${If} $R1 != \"\"");
+  const writeAt = install.indexOf("install duration: $R3 ms");
+  assert.ok(guardAt >= 0, "the duration write is not guarded on a non-empty tick");
+  assert.ok(guardAt < writeAt,
+    "the duration is written before/outside the non-empty guard — a failed "
+    + "start-tick write would then print a duration computed from an empty operand");
+});
+
+test("SD-PERF-②: the duration line re-stamps GetTime instead of borrowing one", () => {
+  // The W34R lesson, applied to this line: the 15th package's log printed three
+  // probe lines all stamped 9:10:53 while the file's mtime said 9:11:43, and
+  // that 50s gap was misread as proof of a non-blocking tail. The "end" marker
+  // a few lines above already stamped $1-$7; reusing those would date this line
+  // to the marker's moment rather than its own.
+  const { install } = perfMacroBodies();
+  const writeAt = install.indexOf("install duration: $R3 ms");
+  assert.ok(writeAt >= 0, "the duration line not found");
+  const before = install.slice(0, writeAt);
+  const guardAt = before.lastIndexOf("${If} $R1 != \"\"");
+  const stampAt = before.lastIndexOf("${GetTime}");
+  assert.ok(stampAt > guardAt,
+    "the duration line borrows a GetTime taken before its own guard — it would "
+    + "be dated to the marker's moment, the W34R stale-stamp shape");
+});
+
+test("SD-PERF-②: the tick carriers are $R* registers, never $1-$7", () => {
+  // ${GetTime} clobbers $1-$7 (this file's own stated convention). The tick
+  // file is read into a register BEFORE the duration line's GetTime, and the
+  // difference is held across it — both must therefore be $R* registers or the
+  // value is destroyed between the read and the write.
+  const { install } = perfMacroBodies();
+  assert.ok(/FileRead \$R2 \$R1/.test(install),
+    "the read-back must land in an $R* register — ${GetTime} clobbers $1-$7");
+  assert.ok(/IntOp \$R3 \$0 - \$R1/.test(install),
+    "the difference must be held in an $R* register for the same reason");
+});
+
+test("SD-PERF-②: the tick read-back does not open a second $9 log handle", () => {
+  // customInstall's log discipline (asserted above): exactly one FileOpen $9
+  // and one FileClose $9, because two live handles on one file interleave
+  // partial lines. The tick read uses its own $R2 handle — a $9 read here would
+  // break that contract even though the file is a different one.
+  const { install } = perfMacroBodies();
+  const opens = (install.match(/FileOpen \$9/g) ?? []).length;
+  assert.equal(opens, 1, `expected exactly one FileOpen $9, found ${opens}`);
+  assert.ok(!/FileOpen \$9 "\$PLUGINSDIR/.test(install),
+    "the tick read-back opened the log handle $9 — the macro's single-handle "
+    + "discipline would break");
+});
+
 test("W39 probe 5: inflight marker semantics are pinned in the probe source", () => {
   const probeSrc = read("src/frozen-verify-probe.ts");
   // The L4 gate reads this marker: written before the pass starts, removed
