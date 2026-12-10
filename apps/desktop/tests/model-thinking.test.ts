@@ -175,6 +175,15 @@ describe("the value a run will use", () => {
       { mode: "auto", source: "endpoint" });
   });
 
+  it("does not throw on a profile with no protocol and no base URL", () => {
+    // The schema helper infers the protocol from `baseUrl`; a profile that has
+    // neither (a fixture's bare record) must be treated as an endpoint with no
+    // thinking control rather than crash the whole app on boot.
+    const bare = profile({ apiProtocol: undefined, baseUrl: undefined } as Partial<ModelProfile>);
+    assert.deepEqual(effectiveThinking({ settingsOverrides: {} } as unknown as SessionDetail, bare),
+      { mode: "auto", source: "endpoint" });
+  });
+
   it("narrows a stored stop to one the endpoint declares", () => {
     // `runs/index.ts` narrows the resolved effort against the stop list before a
     // request exists; the displayed value is that narrowed one, not the stored.

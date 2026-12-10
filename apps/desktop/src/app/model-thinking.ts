@@ -166,6 +166,13 @@ export function effectiveThinking(
         ? "model"
         : "provider";
   if (profile === undefined) return { mode: "auto", source: "provider" };
+  // A profile with neither a protocol nor a base URL cannot be resolved into a
+  // variant — the schema helper infers the protocol from `baseUrl`, so it must
+  // not be reached with `baseUrl` absent. Treat it the same as an endpoint with
+  // no thinking control: nothing about thinking is sent, and the menu says so.
+  if (profile.apiProtocol === undefined && typeof profile.baseUrl !== "string") {
+    return { mode: "auto", source: "endpoint" };
+  }
   const controls = modelThinkingControls(profile, providers);
   if (!controls.supported) return { mode: "auto", source: "endpoint" };
   const constrained = constrainCatalogThinking(profile.model, requestedMode, requestedEffort, profile.facts);
