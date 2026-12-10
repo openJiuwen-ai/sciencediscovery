@@ -145,8 +145,9 @@ test("production AgentRun records exact contexts, complete observations, sequent
     const entry = tree.entries.find((item) => Buffer.from(item.name, "base64url").toString() === "result.txt")!;
     assert.equal(entry.type, "file");
     if (entry.type === "file") assert.deepEqual(await store.readData(entry.content), await readFile(resolve(workspace, "result.txt")));
-    const modelContext = (await store.readRecord<{ input: ModelInput }>(first.modelContext, "ModelContextSnapshot")).value;
+    const modelContext = (await store.readRecord<{ config?: { model?: string }; input: ModelInput }>(first.modelContext, "ModelContextSnapshot")).value;
     assert.deepEqual(modelContext.input, received[0]);
+    assert.equal(modelContext.config?.model, "stub", "the request carries the model configuration the run used");
     const trajectory = await openSessionTrajectory(dataDir, { sessionId: "session-version", agents: [{ id: "main:session-version", label: "Main" }], events: [
       ...events,
       { id: "mcp-first", agentId: "main:session-version", createdAt: new Date().toISOString(), runId: "request-1", event: { type: "mcp.invocation", toolCallId: "first", toolId: "write" } },

@@ -124,7 +124,11 @@ function requestOrder(live: readonly TrajectoryRequestRef[], archived: readonly 
  */
 async function trajectoryInputRows(input: {
   sessionId: string;
-  live: { requests: readonly TrajectoryRequestRef[]; modelInput(id: string): Promise<TrajectoryModelInput | undefined> };
+  live: {
+    requests: readonly TrajectoryRequestRef[];
+    modelInput(id: string): Promise<TrajectoryModelInput | undefined>;
+    index: { entries: readonly { id: string; contextId?: string }[]; untimedEntries?: readonly { id: string; contextId?: string }[] };
+  };
   archived?: PackageTrajectory;
   ids: readonly string[];
   signal: AbortSignal;
@@ -150,7 +154,7 @@ async function trajectoryInputRows(input: {
     }
     return order;
   };
-  const read = async (request: RequestEntry): Promise<{ input: unknown; compaction?: unknown } | undefined> => {
+  const read = async (request: RequestEntry): Promise<{ input: unknown; config?: unknown; compaction?: unknown } | undefined> => {
     if (request.input !== undefined) {
       return { input: request.input, ...(request.compaction === undefined ? {} : { compaction: request.compaction }) };
     }
@@ -163,6 +167,12 @@ async function trajectoryInputRows(input: {
       return undefined;
     }
   };
+  // The entry that opens a request's full recorded input; the inspector reads
+  // the prompt and tool catalog from it, and the previous entry for the diff.
+  const requestEntries = new Map<string, string>();
+  for (const entry of [...input.live.index.entries, ...(input.live.index.untimedEntries ?? [])]) {
+    if (entry.contextId !== undefined && !requestEntries.has(entry.contextId)) requestEntries.set(entry.contextId, entry.id);
+  }
   const requests: TrajectoryInputRequest[] = [];
   for (const id of input.ids) {
     const request = byId.get(id);
@@ -185,6 +195,10 @@ async function trajectoryInputRows(input: {
         ...(request.turn === undefined ? {} : { turn: request.turn }),
         ...(retry ? { retry: true } : {}),
         unknownPrevious: true,
+        ...(requestEntries.get(id) === undefined ? {} : { entryId: requestEntries.get(id) }),
+        ...(previous === undefined || requestEntries.get(previous.id) === undefined
+          ? {} : { previousEntryId: requestEntries.get(previous.id) }),
+        ...(current.config === undefined ? {} : { requestConfig: current.config }),
         toolCount: toolCountOf(current.input),
         messageCount: messageCountOf(current.input),
         rows: [], total: 0, truncated: false,
@@ -198,6 +212,10 @@ async function trajectoryInputRows(input: {
       ...(first ? { first: true } : {}),
       ...(retry ? { retry: true } : {}),
       ...(first ? { systemPrompt: systemPromptOf(current.input) } : {}),
+      ...(requestEntries.get(id) === undefined ? {} : { entryId: requestEntries.get(id) }),
+      ...(previous === undefined || requestEntries.get(previous.id) === undefined
+        ? {} : { previousEntryId: requestEntries.get(previous.id) }),
+      ...(current.config === undefined ? {} : { requestConfig: current.config }),
       toolCount: toolCountOf(current.input),
       messageCount: messageCountOf(current.input),
       ...(first ? {} : { systemChanged: aligned.systemChanged === true, toolsChanged: aligned.toolsChanged === true }),

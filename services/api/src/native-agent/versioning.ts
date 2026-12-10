@@ -39,6 +39,8 @@ export interface AgentRevision {
 
 export interface ModelContextSnapshot<I = unknown> {
   boundary: "ProviderModelClient.invoke";
+  /** Provider/model and sampling configuration in force for this call, when recorded. */
+  config?: unknown;
   input: I;
 }
 
@@ -159,6 +161,8 @@ export class AgentVersionRecorder<M extends RuntimeMessage, I, U> implements Tur
   private pending = Promise.resolve();
   private readonly assembler: AgentStateAssembler;
   private inputView?: StateView;
+  /** The model configuration the manifest recorded, repeated on each request. */
+  private requestConfig?: unknown;
 
   constructor(dataDir: string, workspaceRoot: string, readonly options: AgentVersioningOptions, readRuntime: () => unknown) {
     this.store = new VersionStore(dataDir);
@@ -166,6 +170,7 @@ export class AgentVersionRecorder<M extends RuntimeMessage, I, U> implements Tur
   }
 
   async initialize(behavior: unknown, history: M[]): Promise<void> {
+    this.requestConfig = (behavior as { model?: unknown } | null)?.model;
     this.refs = await RefStore.open(this.store);
     this.coordinator = new StepCommitCoordinator(this.store, this.refs, agentHeadName(this.options.agentId));
     this.head = this.refs.head(this.coordinator.name);
@@ -218,7 +223,9 @@ export class AgentVersionRecorder<M extends RuntimeMessage, I, U> implements Tur
     this.responseId = undefined;
     this.responseIdTurn = undefined;
     this.modelContext = await this.store.putRecord("ModelContextSnapshot", jsonValue({
-      boundary: "ProviderModelClient.invoke", input: assembly.modelInput,
+      boundary: "ProviderModelClient.invoke",
+      ...(this.requestConfig === undefined ? {} : { config: this.requestConfig }),
+      input: assembly.modelInput,
     } satisfies ModelContextSnapshot<I>));
     this.modelAction = undefined;
     this.context = await this.store.putRecord("ContextAssemblyRecord", jsonValue({

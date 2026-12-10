@@ -182,11 +182,7 @@ describe("trajectory board", () => {
       assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.messages));
       assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.tools));
       await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.options)[0]!.props.onClick(); });
-      const toolCallsDt = view.root.findAll((node) =>
-        node.type === "dt" && node.children.join("") === TEXT.trajectoryView.inspector.toolCalls);
-      assert.equal(toolCallsDt.length, 1);
-      assert.deepEqual(toolCallsDt[0]!.parent!.findAll((node) => node.type === "dd")[0]!.children, ["1"]);
-      assert.match(markup(view), new RegExp(TEXT.trajectoryView.firstBadge));
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.noConfig));
     } finally {
       await act(async () => { view.unmount(); });
       host.restore();
@@ -350,14 +346,9 @@ describe("trajectory board", () => {
     assert.match(inspectorMarkup, new RegExp(TEXT.trajectoryView.inspector.messages));
     assert.match(inspectorMarkup, /"7"/);
 
-    // The options tab counts the selected ledger's own tool calls, not the
-    // main ledger's rows.
+    // The options tab shows the recorded configuration, or says none exists.
     await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.options)[0]!.props.onClick(); });
-    const optionsInspector = view.root.findAll((node) => node.props?.className === "trajectory-inspector")[0]!;
-    const subToolCalls = optionsInspector.findAll((node) =>
-      node.type === "dt" && node.children.join("") === TEXT.trajectoryView.inspector.toolCalls);
-    assert.equal(subToolCalls.length, 1);
-    assert.deepEqual(subToolCalls[0]!.parent!.findAll((node) => node.type === "dd")[0]!.children, ["1"]);
+    assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.noConfig));
   } finally {
     await act(async () => { view.unmount(); });
     host.restore();
@@ -678,45 +669,6 @@ describe("trajectory board", () => {
     }
   });
 
-  it("updates an open request's tool call count during a tick", async () => {
-    const extraCall = {
-      id: "entry-extra", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "bash",
-      timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one", callId: "c2",
-    };
-    const liveIndex = (withExtra: boolean) => ({
-      ...index,
-      entries: withExtra ? [...index.entries, extraCall] : index.entries,
-    });
-    const stub = new StubClient()
-      .reply(liveIndex(false)).reply(inputs).reply(detail)
-      .reply(liveIndex(true)).reply(detail);
-    const host = keyboardHost();
-    let view!: ReactTestRenderer;
-    await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={200} sessionId="s" />);
-    });
-    try {
-      await settle();
-      await openRequest(view);
-      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.options)[0]!.props.onClick(); });
-      const toolCallsValue = (): unknown[] => {
-        const dt = view.root.findAll((node) =>
-          node.type === "dt" && node.children.join("") === TEXT.trajectoryView.inspector.toolCalls)[0];
-        return dt!.parent!.findAll((node) => node.type === "dd")[0]!.children;
-      };
-      assert.deepEqual(toolCallsValue(), ["1"]);
-      await act(async () => {
-        view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={200} running sessionId="s" />);
-      });
-      await wait(250);
-      await settle();
-      assert.deepEqual(toolCallsValue(), ["2"]);
-    } finally {
-      await act(async () => { view.unmount(); });
-      host.restore();
-    }
-  });
-
   it("reads once more when the run ends", async () => {
     const tick = { id: "entry-tick", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "tick_record", timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one" };
     const final = { id: "entry-final", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "final_record", timestamp: "2026-12-04T10:00:07.000Z", turn: 1, contextId: "context:one" };
@@ -977,6 +929,70 @@ describe("trajectory board", () => {
       await type(view, "请求 2");
       assert.match(markup(view), /second question/);
       assert.equal(markup(view).includes("first question"), false);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("shows a prompt/tool update and the recorded request options", async () => {
+    const firstEntry = { ...entry, id: "entry-one", contextId: "context:one" };
+    const secondEntry = { ...entry, id: "entry-two", contextId: "context:two", timestamp: "2026-12-04T10:01:00.000Z" };
+    const updateIndex = {
+      ...index,
+      entries: [firstEntry, secondEntry],
+    };
+    const updateInputs = {
+      schemaVersion: 1 as const, sessionId: "s",
+      requests: [
+        {
+          id: "context:one", agentId: "main:s", turn: 1, first: true, systemPrompt: "old rules",
+          toolCount: 1, messageCount: 1, rows: [{ kind: "user" as const, text: "q1", position: 0 }],
+        },
+        {
+          id: "context:two", agentId: "main:s", turn: 2, systemPrompt: "new rules",
+          systemChanged: true, toolsChanged: true, previousEntryId: "entry-one",
+          requestConfig: { model: "test-model", thinkingEffort: "high" },
+          toolCount: 1, messageCount: 1, rows: [{ kind: "user" as const, text: "q2", position: 0 }],
+        },
+      ],
+    };
+    const currentDetail = {
+      entry: secondEntry,
+      value: { result: "answer" },
+      context: {
+        input: { systemPrompt: "new rules", history: [], tools: [{ name: "new_tool", description: "New." }] },
+        blocks: [], assembly: {}, state: {},
+      },
+    };
+    const previousDetail = {
+      entry: firstEntry,
+      value: { result: "old answer" },
+      context: {
+        input: { systemPrompt: "old rules", history: [], tools: [{ name: "old_tool", description: "Old." }] },
+        blocks: [], assembly: {}, state: {},
+      },
+    };
+    const stub = new StubClient().reply(updateIndex).reply(updateInputs).reply(currentDetail).reply(previousDetail);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      await act(async () => { rows(view, "update")[0]!.props.onClick(); });
+      await settle();
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.update)[0]!.props.onClick(); });
+      const painted = markup(view);
+      assert.match(painted, /old rules/);
+      assert.match(painted, /new rules/);
+      assert.match(painted, /old_tool/);
+      assert.match(painted, /new_tool/);
+      await act(async () => { requestDots(view)[1]!.props.onClick({ stopPropagation: () => undefined }); });
+      await settle();
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.options)[0]!.props.onClick(); });
+      assert.match(markup(view), /test-model/);
     } finally {
       await act(async () => { view.unmount(); });
       host.restore();
