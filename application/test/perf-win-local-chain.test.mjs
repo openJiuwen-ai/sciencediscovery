@@ -128,6 +128,17 @@ test("F11: the NSIS uninstaller runs only when the registry names this run's tre
   assert.ok(guarded, "the guarded branch must still have the shape the guard relies on");
   assert.match(guarded[1], /Start-Process[^\n]*\$uninst\.FullName/,
     "the uninstaller runs inside the guard, on this run's own file");
+
+  // "Inside the guard" is only half of the invariant; the other half is that
+  // there is exactly ONE such invocation in the whole file. The positive
+  // assertion above is satisfied by any file that keeps the call where it is
+  // and adds a second one elsewhere — which is precisely the data-loss shape
+  // the guard exists to prevent, since the second call would run whatever the
+  // registry entry names. The count makes the comment above true: a mutation
+  // that inserts the invocation into the skip branch (a FOREIGN installation's
+  // uninstaller) now reddens this test instead of passing silently.
+  assert.equal((chain.match(/Start-Process[^\n]*\$uninst\.FullName/g) ?? []).length, 1,
+    "the uninstaller must be invoked exactly once, inside the guard");
 });
 
 test("F11: the skip branch names the path it would have removed", () => {
