@@ -2656,3 +2656,121 @@ test("⑤'s curve draws no point for a run with no window row (never a segment a
     rmSync(parent, { recursive: true, force: true });
   }
 });
+
+// --- platform-suffixed file names -------------------------------------------------
+// A gate's file may be named after the metric it carries instead of after the
+// gate that produced it. A missing file reads as "not run" — never as an error
+// — so a name that fails to load is indistinguishable from a gate that never
+// ran. Each case below therefore pins rendered content, not just the exit code.
+
+const LINUX_SIZE = {
+  machine: "linux-x64", generatedAt: "t", kind: "size", installer: { mb: 512.4 },
+  platform: "linux", rows: [{ component: "installer", durationMs: 512.4, verdict: "ok", budget: 900, sessionKind: "size" }],
+  summary: { hang: 0, regression: 0, ok: 1 }, exitCode: 0,
+};
+const LINUX_INSTALL = {
+  machine: "linux-x64", generatedAt: "t", kind: "install", installer: "/x/ScienceDiscovery-linux-x86_64",
+  rows: [{ component: "install-extract", durationMs: 14320, verdict: "ok", budget: 180000, sessionKind: "install" }],
+  exitCode: 0,
+};
+const LINUX_UNINSTALL = {
+  machine: "linux-x64", generatedAt: "t", kind: "uninstall", app: "/tmp/extract",
+  rows: [
+    { component: "processes", durationMs: null, verdict: "ok", sessionKind: "uninstall", note: "" },
+    { component: "ports", durationMs: null, verdict: "ok", sessionKind: "uninstall", note: "extract-only path; serve not started by this gate" },
+    { component: "data-footprint", durationMs: null, verdict: "ok", sessionKind: "uninstall", note: "" },
+  ],
+  exitCode: 0,
+};
+
+test("platform-suffixed docs render their measured cards, not 未运行", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "perf-1-installer-size-linux.json"), JSON.stringify(LINUX_SIZE));
+    writeFileSync(join(dir, "perf-2-install-duration-linux.json"), JSON.stringify(LINUX_INSTALL));
+    writeFileSync(join(dir, "perf-6-uninstall-residue-linux.json"), JSON.stringify(LINUX_UNINSTALL));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    // The measured numbers must reach the page; a name that failed to load
+    // would leave these cards empty while still exiting 0.
+    // Durations >= 1000ms render as seconds (fmtMs), so pin the rendered form.
+    assert.ok(html.includes("512.4"), "the size measurement must be rendered");
+    assert.ok(html.includes("14.3s"), "the install measurement must be rendered");
+    assert.ok(html.includes("linux-x64"), "the machine tag must be rendered");
+    assert.ok(html.includes("install-extract"), "Linux's own component name must survive");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a mixed dir renders each metric once — the suffixed name wins", () => {
+  const dir = tmp();
+  try {
+    // A leftover legacy file beside the new one must not be rendered as a
+    // second copy of the same metric.
+    writeFileSync(join(dir, "perf-1-installer-size-linux.json"), JSON.stringify(LINUX_SIZE));
+    const legacy = { ...LINUX_SIZE, installer: { mb: 999.9 }, rows: [{ ...LINUX_SIZE.rows[0], durationMs: 999.9 }] };
+    writeFileSync(join(dir, "size.json"), JSON.stringify(legacy));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    assert.ok(html.includes("512.4"), "the suffixed doc must be the one rendered");
+    assert.ok(!html.includes("999.9"), "the legacy doc must not be rendered alongside it");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the residue scan-targets file feeds the smoke hand-off line", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "perf-6-uninstall-residue-linux.json"), JSON.stringify(LINUX_UNINSTALL));
+    writeFileSync(
+      join(dir, "perf-6-residue-scan-targets-linux.json"),
+      JSON.stringify({
+        machine: "linux-x64", generatedAt: "t", kind: "residue-scan-targets",
+        app: "/tmp/sd-linux-perf-abc/extract", appCopy: "/tmp/sd-linux-perf-abc/extract",
+        dataDir: "/tmp/sd-linux-perf-abc/payload-cache", rows: [], exitCode: 0,
+      }),
+    );
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    // The scope a clean residue verdict covers must be visible on the page.
+    assert.ok(html.includes("payload-cache"), "the scanned data dir must be shown");
+    assert.ok(html.includes("sd-linux-perf-abc"), "the scanned extract dir must be shown");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a legacy-only dir renders exactly as before — desktop platforms unchanged", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "size.json"), JSON.stringify(SIZE_OK));
+    writeFileSync(join(dir, "install.json"), JSON.stringify(INSTALL_OK));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    assert.ok(html.includes("554.2"), "the legacy size doc must still render");
+    assert.ok(html.includes("52.0s"), "the legacy install doc must still render");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("no doc under either name renders 未测完, never a green headline", () => {
+  const dir = tmp();
+  try {
+    // The regression guard for the silent-degradation hazard: an empty dir must
+    // still read as unmeasured rather than passing.
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    assert.ok(html.includes("未测完"), "an empty dir must name the unmeasured groups");
+    assert.ok(!html.includes("六指标全部通过"), "an empty dir must never claim a pass");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
