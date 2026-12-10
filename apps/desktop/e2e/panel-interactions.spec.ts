@@ -43,6 +43,7 @@ import {
   TOKEN,
   TOKEN_STORAGE_KEY,
   installMockApi,
+  makeSession,
   makeSessionWithTranscript,
   type JsonRecord,
   type Mock,
