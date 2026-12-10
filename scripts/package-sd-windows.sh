@@ -73,10 +73,12 @@
 #      （services/api/dist 同样停在 12-05，缺 /api/providers/test-connection）。
 #      两次 build 都退出 0、安装包照出，只是内容是旧的。
 #      scripts/check-artifact-freshness.mjs 专管这件事：code 的短路面命中时先查，
-#      陈旧就作废 stamp 重建；dist 阶段再查一次并告警。注意 tsc 是增量的，
-#      重建后 mtime 可能还是旧的（输入未变它不重写文件），所以用 --signature
-#      （只记「哪些包因何陈旧」、不含时间戳）判断是否真的需要再重建，否则会
-#      每轮都全量重建一次却什么也改变不了。
+#      陈旧就作废 stamp 重建；dist 阶段再查一次，陈旧就直接失败（确认要出当前
+#      内容时显式加 --allow-stale）。注意 tsc 是增量的，重建后 mtime 可能还是旧
+#      的（输入未变它不重写文件），所以用 --signature 判断是否真的需要再重建，
+#      否则会每轮都全量重建一次却什么也改变不了。签名记录「哪些包因何陈旧」
+#      和两侧的时间戳：没重写任何文件的重建得到同一个签名，而换入更旧的产物
+#      会得到不同的签名。
 #
 # 版本号备忘：产物名 = artifactName 模板（electron-builder.yml），其中 ${version} 直接
 # 展开 application/package.json 的 version（含 rc 连字符形式，如 0.5.0-rc1）。
@@ -117,10 +119,11 @@ die()  { printf '\033[1;31m[pkg]\033[0m %s\n' "$*" >&2; exit 1; }
 need_cmd() { command -v "$1" >/dev/null 2>&1 || die "缺少命令: $1"; }
 
 # --------------------------------------------------------------------------
-# 参数解析：./package.sh [code|data|sea|dist|check|all] [--force] [--detach]
+# 参数解析：./package.sh [code|data|sea|dist|check|all] [--force] [--detach] [--allow-stale]
 STAGES=(code data sea dist)
 START_AT="code"
 DETACH=0
+ALLOW_STALE=0
 if [[ $# -ge 1 && ! "$1" =~ ^-- ]]; then
   case "$1" in
     check|all) START_AT="$1" ;;
@@ -133,6 +136,7 @@ for arg in "$@"; do
   case "$arg" in
     --force) FORCE=1 ;;
     --detach) DETACH=1 ;;
+    --allow-stale) ALLOW_STALE=1 ;;
   esac
 done
 
@@ -267,15 +271,18 @@ do_check() {
 #
 # `--signature` 是这套判断能收敛的关键。tsc 是增量的：产物已经比源码新时它
 # 不重写文件，mtime 原地不动。所以「有陈旧产物」这个布尔值在 rebuild 之后
-# 可能依然是真，那样每轮都会重建一次。签名只记「哪些包因为什么原因陈旧」，
-# 不含时间戳，rebuild 前后相同即说明这一轮什么也改变不了 —— 该跳过。
+# 可能依然是真，那样每轮都会重建一次。签名记「哪些包因为什么原因陈旧」以及
+# 两侧的时间戳，没重写任何文件的 rebuild 前后相同 —— 该跳过；换入更旧的
+# 产物则时间戳变了 —— 该重建。
 artifact_signature() {
   local checker="$REPO/scripts/check-artifact-freshness.mjs"
   [[ -f "$checker" ]] || { echo "no-checker"; return 0; }
   node "$checker" --root "$REPO" --signature 2>/dev/null || true
 }
 
-# 返回 0 = 干净，1 = 有陈旧产物（报告已打到 stderr）。
+# 返回 0 = 干净，1 = 有陈旧产物（报告已打到 stderr），2 = 检查本身没能运行。
+# 后者不能当成「陈旧」：检查读不了的文件，重建也修不好，照「陈旧」处理只会在
+# 每一轮里重建、失败、再重建。
 gate_artifact_freshness() {
   local checker="$REPO/scripts/check-artifact-freshness.mjs"
   if [[ ! -f "$checker" ]]; then
@@ -284,13 +291,16 @@ gate_artifact_freshness() {
     warn "产物新鲜度: 跳过（$checker 不存在，该 checkout 还没有这个检查）"
     return 0
   fi
-  local out
-  if out="$(node "$checker" --root "$REPO" 2>&1)"; then
+  local out rc=0
+  # 退出码在 `||` 右侧取：`if ...; fi` 之后再读 $? 得到的是整个 if 的状态（0），
+  # 检查的退出码已经丢了。
+  out="$(node "$checker" --root "$REPO" 2>&1)" || rc=$?
+  if [[ $rc -eq 0 ]]; then
     log "产物新鲜度: OK（各 dist 均不早于 src）"
     return 0
   fi
   printf '%s\n' "$out" >&2
-  return 1
+  return "$rc"
 }
 
 # --------------------------------------------------------------------------
@@ -309,6 +319,8 @@ do_code() {
     # 上面那两次「产物陈旧进用户手里」的入口。
     if gate_artifact_freshness; then
       log "== code: 跳过（HEAD $fp 已构建） =="; return 0
+    elif [[ $? -eq 2 ]]; then
+      die "产物新鲜度检查没能运行（见上）。检查读不了的文件，重建也修不好。"
     fi
     local sig_now sig_built
     sig_now="$(artifact_signature)"
@@ -517,8 +529,11 @@ detach_build() {
   log_win="$(cygpath -w "$log")"
   wrapper="$STAMPS/package-dist-$(basename "$REPO").cmd"
   tn="SD-pkg-$(basename "$REPO")-$START_AT"
-  # --force 必须透传，否则计划任务里 stamp 生效会静默产出旧包
+  # --force 必须透传，否则计划任务里 stamp 生效会静默产出旧包；
+  # --allow-stale 同理，否则放行开关在后台进程里丢失，出包在日志里直接失败。
+  extra=""
   [[ $FORCE -eq 1 ]] && extra="--force"
+  [[ $ALLOW_STALE -eq 1 ]] && extra="${extra:+$extra }--allow-stale"
   cat > "$wrapper" <<EOF
 @echo off
 cd /d $repo_win
@@ -605,10 +620,22 @@ do_dist() {
   # 一次。`bash package-sd-windows.sh dist` 是常用入口（CI 走的也是这个），
   # 那条路径完全绕过 do_code 的 stamp 判断 —— 上游 job 自己 `pnpm build` 过
   # 就没问题，但如果那一步因为缓存或手改而陈旧，这里能拦住。
-  # 只警告不 die：dist 阶段可能被有意用来快速重打一个包，而失败重来要 40 分钟。
-  if ! gate_artifact_freshness; then
-    warn "产物比源码旧（见上）。这个包会带上旧行为，例如设置页缺「检查更新」、"
-    warn "自定义模型测试连接返回 404。先跑 code 阶段重建，除非你确认要出的就是当前内容。"
+  # 陈旧就失败，不只是告警：这个阶段产出的就是发布出去的安装包，告警写进
+  # 几百页日志里没人会看。确认要出的就是当前内容时，显式加 --allow-stale。
+  # --force 只是忽略阶段缓存，它不放过陈旧的产物。
+  # 退出码先存进变量再判断：`if ! gate; then` 里的 $? 只剩 0 和 1，
+  # 「检查没能运行」会被当成「陈旧」。
+  local freshness
+  gate_artifact_freshness && freshness=0 || freshness=$?
+  if [[ $freshness -eq 2 ]]; then
+    die "产物新鲜度检查没能运行（见上）。检查读不了的文件，重建也修不好。"
+  elif [[ $freshness -ne 0 ]]; then
+    if [[ $ALLOW_STALE -eq 1 ]]; then
+      warn "产物比源码旧（见上），按 --allow-stale 继续出包。这个包会带上旧行为，"
+      warn "例如设置页缺「检查更新」、自定义模型测试连接返回 404。"
+    else
+      die "产物比源码旧（见上）。这个包会带上旧行为，例如设置页缺「检查更新」、自定义模型测试连接返回 404。先跑 code 阶段重建；确认要出的就是当前内容，加 --allow-stale。"
+    fi
   fi
   clean_orphans
   log "== dist: 壳目录（$(basename "$WIN_DESKTOP")）依赖 =="
