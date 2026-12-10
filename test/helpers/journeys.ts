@@ -101,7 +101,7 @@ const TERMINAL_RUN_STATUSES = new Set<JourneyRunStatus>([
 async function apiJson<T>(
   page: Pick<Page, "request">,
   path: string,
-  options: { data?: unknown; method?: "DELETE" | "GET" | "PATCH" | "POST" | "PUT"; timeoutMs?: number } = {},
+  options: { data?: unknown; method?: "DELETE" | "GET" | "PATCH" | "POST" | "PUT"; timeoutMs?: number; maxRetries?: number } = {},
 ): Promise<T> {
   const method = options.method ?? "GET";
   const response = await page.request.fetch(`${apiBaseUrl()}${path}`, {
@@ -109,6 +109,7 @@ async function apiJson<T>(
     headers: authorizationHeader(),
     method,
     ...(options.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }),
+    ...(options.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }),
   });
   if (!response.ok()) {
     throw Object.assign(new Error(`${method} ${path} -> ${response.status()}: ${await response.text()}`), {
@@ -633,7 +634,7 @@ export function sessionExecutionRuns(page: Page, sessionId: string): Promise<Arr
 
 /** Query the setup state without triggering installation or other environment changes. */
 export function environmentSetup(page: Page, timeoutMs = 10_000): Promise<{ message: string; state: string }> {
-  return apiJson(page, "/api/environment-setup", { timeoutMs });
+  return apiJson(page, "/api/environment-setup", { timeoutMs, maxRetries: 1 });
 }
 
 /** Records a first-run journey cannot tolerate, counted before anything is deleted. */

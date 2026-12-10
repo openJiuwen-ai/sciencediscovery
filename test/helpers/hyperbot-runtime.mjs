@@ -11,7 +11,7 @@ import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export async function prepareHyperbotRuntime(root, { tools = false, webSearch = false } = {}) {
+export async function prepareHyperbotRuntime(root, { tools = false, webSearch = false, dynamicPort = false } = {}) {
   const installed = process.env.SCIENCE_E2E_HYPERBOT_HOME?.trim();
   if (!installed) throw new Error("Set SCIENCE_E2E_HYPERBOT_HOME to the unpacked Hyperbot deployment");
   const home = resolve(installed);
@@ -48,26 +48,30 @@ export async function prepareHyperbotRuntime(root, { tools = false, webSearch = 
   } finally {
     store.close();
   }
-  const probe = createServer().listen(0, "127.0.0.1");
-  await once(probe, "listening");
-  const { port } = probe.address();
-  await new Promise((done, reject) => probe.close((error) => error ? reject(error) : done()));
+  let port = 0;
+  // Some integration fixtures need the address before starting their API.
+  if (!dynamicPort) {
+    const probe = createServer().listen(0, "127.0.0.1");
+    await once(probe, "listening");
+    port = probe.address().port;
+    await new Promise((done, reject) => probe.close((error) => error ? reject(error) : done()));
+  }
   const bridgeToken = randomUUID();
   const ownerToken = randomUUID();
   const modelRoute = "sciencediscovery-gateway";
   const toolCatalog = tools ? { SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG: "science-tools", SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION: "1" } : {};
-  const url = `http://127.0.0.1:${port}`;
+  const env = {
+    SCIENCE_AGENT_EXECUTOR: "hyperbot",
+    ...(port && { SCIENCE_AGENT_HYPERBOT_URL: `http://127.0.0.1:${port}` }),
+    SCIENCE_AGENT_HYPERBOT_TOKEN: token,
+    SCIENCE_AGENT_HYPERBOT_OWNER_TOKEN: ownerToken,
+    SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN: bridgeToken,
+    SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE: modelRoute,
+    SCIENCE_AGENT_HYPERBOT_BOT_ID: botId,
+    ...toolCatalog,
+  };
   return {
-    env: {
-      SCIENCE_AGENT_EXECUTOR: "hyperbot",
-      SCIENCE_AGENT_HYPERBOT_URL: url,
-      SCIENCE_AGENT_HYPERBOT_TOKEN: token,
-      SCIENCE_AGENT_HYPERBOT_OWNER_TOKEN: ownerToken,
-      SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN: bridgeToken,
-      SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE: modelRoute,
-      SCIENCE_AGENT_HYPERBOT_BOT_ID: botId,
-      ...toolCatalog,
-    },
+    env,
     async start(scienceUrl, fixture) {
       const workerControlTimeout = process.env.HYPERBOT_WORKER_CONTROL_TIMEOUT_SECONDS;
       const child = spawn(process.execPath, [resolve(home, "server/dist/headless.js"), "serve"], {
@@ -109,19 +113,21 @@ export async function prepareHyperbotRuntime(root, { tools = false, webSearch = 
         try { await exited; } finally { clearTimeout(timer); }
       };
       try {
-        await new Promise((done, reject) => {
+        const url = await new Promise((done, reject) => {
           const timeout = setTimeout(() => reject(new Error("Hyperbot did not start")), 120_000);
           child.on("error", reject);
           void exited.then(() => reject(new Error("Hyperbot exited during startup")), reject);
-          child.stdout.on("data", (chunk) => {
-            output = (output + chunk).slice(-6000);
-            if (output.includes(`Hyperbot API listening at ${url}`)) {
+          child.stdout.on("data", (chunk) => { output = (output + chunk).slice(-6000); });
+          createInterface({ input: child.stdout }).on("line", line => {
+            const address = line.match(/^Hyperbot API listening at (http:\/\/127\.0\.0\.1:[1-9]\d{0,4})$/)?.[1];
+            if (address && (!port || address === env.SCIENCE_AGENT_HYPERBOT_URL)) {
               clearTimeout(timeout);
-              done();
+              done(address);
             }
           });
           child.once("close", () => clearTimeout(timeout));
         });
+        env.SCIENCE_AGENT_HYPERBOT_URL = url;
         return {
           close,
           exited,
