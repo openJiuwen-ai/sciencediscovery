@@ -30,6 +30,10 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
 class Blocked extends Error {}
+// Expected lifecycle/outcome values shared with the unit-level regression guard
+// packages/schema/src/recovery-journey-contract.test.ts, so a #2058 contract
+// change cannot desync this daily-only driver unnoticed.
+const contract = JSON.parse(await readFile(new URL("./fixtures/recovery-runner-contract.json", import.meta.url), "utf8"));
 const external = Boolean(process.env.E2E_BASE_URL);
 const phase = process.env.E2E_PHASE ?? "all";
 const root = process.env.E2E_REPORT_DIR ? resolve(process.env.E2E_REPORT_DIR) : await mkdtemp(resolve(tmpdir(), "sd-recovery-journey-"));
@@ -140,8 +144,9 @@ async function finished(id) {
  *  This used to be `state: "failed"`; the lifecycle word now says only that a
  *  result exists, and `outcome` carries what the exit code means. Recovery
  *  resumes from exactly this shape, so the journey asserts the shape itself
- *  instead of the word that used to stand in for it. */
-const commandFailed = record => record.state === "completed" && record.outcome === "command-failed";
+ *  instead of the word that used to stand in for it. The two values come from
+ *  the shared contract fixture, so the unit-level guard checks the same ones. */
+const commandFailed = record => record.state === contract.originalWorkload.state && record.outcome === contract.originalWorkload.outcome;
 const verdict = record => `state=${record.state} outcome=${record.outcome} exitCode=${record.result?.exitCode}`;
 async function upload(workspace) {
   await client.writeRemoteWorkspaceFile(workspace, "recovery-fixture.py", await readFile(new URL("../services/runner/workloads/recovery-fixture.py", import.meta.url)));
@@ -197,13 +202,13 @@ try {
 
   if (phase !== "resume") {
     state.bootId = bootId;
-    await step("Submit the representative workload through signed HTTP", "Two units complete; a real sandboxed Python process fails with a checkpoint and partial diagnostic.", async () => {
+    await step("Submit the representative workload through signed HTTP", "Two units complete; the sandboxed Python command exits 7 with a checkpoint and partial diagnostic.", async () => {
       await upload(state.workspace);
       const input = execution(`${state.runId}-initial`, "initial");
       await client.startShellExecution(input, AbortSignal.timeout(10_000));
       state.original = await finished(input.executionId);
       assert.ok(commandFailed(state.original), `expected a finished command that exited non-zero: ${verdict(state.original)}`);
-      assert.equal(state.original.result.exitCode, 7);
+      assert.equal(state.original.result.exitCode, contract.originalWorkload.exitCode);
       assert.equal(state.original.result.sandbox, "bubblewrap");
       assert.equal(state.original.recovery.capability, "supported");
       assert.ok(state.original.recovery.manifestRef);
@@ -271,7 +276,7 @@ try {
       // Unlike the workload above, this rejection never launches anything, so
       // there is no result and no command verdict: `failed` is the execution
       // failure proper here, not the old spelling of a non-zero exit (#2058).
-      assert.equal(record.state, "failed");
+      assert.equal(record.state, contract.rejectedBeforeLaunch.state);
       assert.match(record.error, /RECOVERY_PRECONDITION_CHANGED/);
       assert.equal(record.startedAt, undefined);
       assert.deepEqual(await client.readRemoteWorkspaceFile(state.workspace, "executed-units.jsonl"), before);
