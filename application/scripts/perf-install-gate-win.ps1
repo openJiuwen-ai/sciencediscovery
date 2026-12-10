@@ -205,8 +205,9 @@ Write-Output "$iso [perf] install-nsis-phases installer-exit-observed=$installer
 # Collect optional installer markers after timing while the temporary install
 # is still available.
 $installLog = Join-Path $InstallDir "logs\install-diagnostics.log"
-$installMarker = '^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] install (?:start: old-install-present=(?:yes|no)|section end: extraction\+tail done)$'
-$archiveMarker = '^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] install archive: write-start=(?<write>\d{1,16}) extract-start=(?<extract>\d{1,16}) extract-end=(?<done>\d{1,16}) fallback=(?<fallback>[01])$'
+# NSIS GetTime can write the hour without zero padding.
+$installMarker = '^\[\d{4}-\d{2}-\d{2} \d{1,2}:\d{2}:\d{2}\] install (?:start: old-install-present=(?:yes|no)|section end: extraction\+tail done)$'
+$archiveMarker = '^\[\d{4}-\d{2}-\d{2} \d{1,2}:\d{2}:\d{2}\] install archive: write-start=(?<write>\d{1,16}) extract-start=(?<extract>\d{1,16}) extract-end=(?<done>\d{1,16}) fallback=(?<fallback>[01])$'
 foreach ($line in (Get-Content -LiteralPath $installLog -Tail 16 -ErrorAction SilentlyContinue)) {
   if ($line -match $installMarker) {
     Write-Output "$iso [perf] install-nsis-marker $line"
