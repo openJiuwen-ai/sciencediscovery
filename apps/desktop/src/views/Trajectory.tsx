@@ -62,8 +62,6 @@ interface FlatItem {
   turn?: LedgerTurn;
   subagentId?: string;
   requestNumber?: number;
-  /** The sub-agent ledger's own request metadata, for its boundary dots. */
-  requests?: Map<string, LedgerRow>;
   loading?: boolean;
   error?: string;
   /** The earlier-page row says why it is offered while a query is active. */
@@ -540,13 +538,21 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
     (ledger?.requestIds ?? []).forEach((id, position) => numbers.set(id, position + 1));
     return numbers;
   }, [ledger]);
+  // Every loaded request, the main Agent's and every expanded sub-agent's: a
+  // reply is measured on the request that produced it, and the inspector must
+  // find that row whether it was opened from the reply or from a boundary dot.
   const requestRows = useMemo(() => {
     const rows = new Map<string, LedgerRow>();
     for (const row of ledger?.requests ?? []) {
       if (row.requestId !== undefined) rows.set(row.requestId, row);
     }
+    for (const state of subLedgers.values()) {
+      for (const row of state.ledger?.requests ?? []) {
+        if (row.requestId !== undefined && !rows.has(row.requestId)) rows.set(row.requestId, row);
+      }
+    }
     return rows;
-  }, [ledger]);
+  }, [ledger, subLedgers]);
   const searching = query.trim() !== "";
   const matchRow = useCallback((row: LedgerRow, agentLabel?: string, requestNumber?: number): boolean => {
     const number = requestNumber ?? requestNumbers.get(row.requestId ?? "");
@@ -950,10 +956,6 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
         }
         const numbers = new Map<string, number>();
         state.ledger.requestIds.forEach((id, position) => numbers.set(id, position + 1));
-        const subRequests = new Map<string, LedgerRow>();
-        for (const request of state.ledger.requests) {
-          if (request.requestId !== undefined) subRequests.set(request.requestId, request);
-        }
         const subLabel = ledger.subagents.find((subagent) => subagent.id === subagentId)?.label;
         let matchedRows = 0;
         for (const subTurn of state.ledger.turns) {
@@ -964,7 +966,6 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
             flat.push({
               key: `sub:${subRow.key}`, type: "sub-row", row: subRow, subagentId,
               requestNumber: numbers.get(subRow.requestId ?? ""),
-              requests: subRequests,
             });
           }
         }
@@ -1413,9 +1414,8 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
                 }
                 const row = item.row!;
                 const sub = item.type === "sub-row";
-                const requestMap = sub ? item.requests : requestRows;
                 const requestNumber = sub ? item.requestNumber : requestNumbers.get(row.requestId ?? "");
-                const request = requestMap?.get(row.requestId ?? "");
+                const request = requestRows.get(row.requestId ?? "");
                 return (
                   <div
                     className={sub ? "trajectory-row trajectory-sub-row" : "trajectory-row"}
@@ -1504,8 +1504,8 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
                     ) : (
                       <span className="trajectory-tokens trajectory-tokens-empty" aria-hidden="true" />
                     )}
-                    <span className="trajectory-time" title={timeTitle(row, requestMap, outputs)}>
-                      {cellSpan(row, requestMap) ?? TEXT.trajectoryView.timeUnknown}
+                    <span className="trajectory-time" title={timeTitle(row, requestRows, outputs)}>
+                      {cellSpan(row, requestRows) ?? TEXT.trajectoryView.timeUnknown}
                     </span>
                   </div>
                 );

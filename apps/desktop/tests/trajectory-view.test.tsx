@@ -1269,4 +1269,64 @@ describe("trajectory board", () => {
       host.restore();
     }
   });
+
+  it("reads an expanded sub-agent reply's duration from that sub-agent's request", async () => {
+    const subAgent = { id: "subagent:child", label: "核查结构", parentId: "main:s", parentRunId: "run-1" };
+    const taskCall = {
+      id: "task-call", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "task",
+      timestamp: "2026-12-04T10:00:01.000Z", turn: 1, contextId: "context:one", runId: "agent-run-1",
+      requestExecutionId: "run-1", callId: "task-1",
+    };
+    const subIndex = {
+      schemaVersion: 1, sessionId: "s", capturedAt: "2026-12-04T10:05:00.000Z",
+      agents: [{ id: "main:s", label: "Main" }, subAgent],
+      entries: [
+        { id: "context:one", agentId: "main:s", kind: "input", eventType: "context.captured", label: "model.input", timestamp: "2026-12-04T10:00:00.000Z", turn: 1, contextId: "context:one", runId: "agent-run-1" },
+        taskCall,
+        { id: "context:sub", agentId: subAgent.id, kind: "input", eventType: "context.captured", label: "model.input", timestamp: "2026-12-04T10:00:00.000Z", turn: 1, contextId: "context:sub", runId: "run-1" },
+        { id: "child-think", agentId: subAgent.id, kind: "output", eventType: "assistant.thinking.delta", label: "assistant.thinking.delta", timestamp: "2026-12-04T10:00:02.000Z", endTime: "2026-12-04T10:00:02.500Z", turn: 1, contextId: "context:sub", runId: "run-1" },
+        { id: "child-out", agentId: subAgent.id, kind: "output", eventType: "model.completed", label: "model.completed", timestamp: "2026-12-04T10:00:04.000Z", turn: 1, contextId: "context:sub", runId: "run-1" },
+      ],
+      warnings: [],
+    };
+    const mainInputs = {
+      schemaVersion: 1, sessionId: "s",
+      requests: [{ id: "context:one", agentId: "main:s", turn: 1, first: true, systemPrompt: "rules", toolCount: 1, messageCount: 2, rows: [] }],
+    };
+    const childInputs = {
+      schemaVersion: 1, sessionId: "s",
+      requests: [{
+        id: "context:sub", agentId: subAgent.id, turn: 1, first: true, systemPrompt: "child rules", toolCount: 1, messageCount: 3,
+        rows: [{ kind: "user", text: "核查这个结构", position: 0 }],
+      }],
+    };
+    const stub = new StubClient().reply(subIndex).reply(mainInputs).reply(childInputs);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
+    });
+    try {
+      await settle();
+      await act(async () => { view.root.findAll((node) => node.props?.className === "trajectory-expand")[0]!.props.onClick({ stopPropagation: () => undefined }); });
+      await settle();
+      const reply = subRows(view).find((node) => node.props["data-kind"] === "assistant");
+      assert.ok(reply !== undefined, "the sub-agent reply is drawn inside its section");
+      const cell = reply.findAll((node) => node.props?.className === "trajectory-time")[0]!;
+      assert.equal(cell.children.join(""), "4.0 s", "the sub reply is measured on its own request (10:00:00 → 10:00:04)");
+      assert.match(cell.props.title ?? "", /2\.0 s/u, "its title carries the same split the inspector shows");
+
+      await act(async () => { reply.props.onClick(); });
+      await settle();
+      assert.equal(field(view, TEXT.trajectoryView.inspector.duration), "4.0 s",
+        "the inspector resolves the sub-agent's request, not the main one");
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.timing)[0]!.props.onClick(); });
+      assert.equal(field(view, TEXT.trajectoryView.inspector.duration), "4.0 s");
+      assert.equal(field(view, TEXT.trajectoryView.inspector.firstOutput), "2.0 s");
+      assert.equal(field(view, TEXT.trajectoryView.inspector.generation), "2.0 s");
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
 });
