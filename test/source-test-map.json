@@ -2202,6 +2202,28 @@
       ]
     },
     {
+      "source": "apps/desktop/src/app/model-thinking.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/model-thinking.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/tests/model-thinking-settings.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
+        },
+        {
+          "source": "apps/desktop/e2e/model-thinking.spec.ts",
+          "layer": "e2e",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/app/workspace-media.ts",
       "risk": "P1",
       "owner": "desktop",
@@ -4586,6 +4608,23 @@
       "tests": [
         {
           "source": "apps/desktop/tests/session-management.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/api/models.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/api-models.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/tests/model-thinking-settings.test.tsx",
           "layer": "ut",
           "complexity": "C3"
         }
