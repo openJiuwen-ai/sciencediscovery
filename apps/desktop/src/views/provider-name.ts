@@ -66,15 +66,17 @@ export function modelLabel(name: string): string {
  * record, not from the profile's name string: a provider can be renamed after
  * the profile was written (`PUT /api/providers/:id`), and the name snapshot on
  * the profile would then disagree with the settings card. When `providerId` is
- * absent or its record is gone, only the model half is left to show.
+ * absent or its record is gone there is no current name to use instead, so the
+ * stored name is returned whole — its provider half is all the app knows about
+ * that profile, and dropping it would rename the model on screen.
  */
 export function modelDisplayName(
   model: { name: string; providerId?: string },
   providers: readonly { id: string; name: string }[] = [],
 ): string {
-  const label = modelLabel(providerName(model.name));
+  const stored = providerName(model.name);
   const provider = model.providerId === undefined
     ? undefined
     : providers.find((candidate) => candidate.id === model.providerId);
-  return provider === undefined ? label : `${providerName(provider.name)}${LABEL_SEPARATOR}${label}`;
+  return provider === undefined ? stored : `${providerName(provider.name)}${LABEL_SEPARATOR}${modelLabel(stored)}`;
 }

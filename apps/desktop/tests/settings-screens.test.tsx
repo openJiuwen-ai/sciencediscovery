@@ -221,6 +221,10 @@ describe("the model list", () => {
     // keeps its own card with the actions it had (#2368).
     assert.equal(markup.split('class="model-provider-card').length - 1, 2);
     assert.match(markup, /class="model-provider-card is-standalone"/u);
+    // Without a provider record the stored name is the only name there is:
+    // the heading and the row keep its provider half too (#2368 review F1).
+    assert.match(markup, /class="model-provider-title"><h3>Probe 不可达 · probe-model<\/h3>/u);
+    assert.ok(markup.includes("<strong>Probe 不可达 · probe-model</strong>"));
     assert.ok(markup.includes(TEXT.settings.model.providerEmpty));
     assert.ok(markup.includes(TEXT.settings.model.tokenMissing));
     assert.ok(markup.includes(TEXT.settings.model.setDefault));
