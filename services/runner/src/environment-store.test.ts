@@ -1430,3 +1430,40 @@ test("an external environment whose interpreter disappeared reports stale, not r
     /stale: .*missing or not executable/,
   );
 });
+
+test("concurrent external creates with the same name leave exactly one record", async (context) => {
+  const first = await externalEnvironmentFixture(context);
+  const second = await externalEnvironmentFixture(context);
+  const store = externalStore(first.storeRoot);
+  await store.initialize();
+  const results = await Promise.allSettled([
+    store.createExternal({ interpreterPath: first.interpreter, name: "sci" }),
+    store.createExternal({ interpreterPath: second.interpreter, name: "sci" }),
+  ]);
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  assert.equal(results.filter((result) => result.status === "rejected").length, 1);
+  assert.equal(store.listExternal().length, 1);
+  assert.equal(store.listExternal()[0]?.name, "sci");
+});
+
+test("an external record can still be deleted after the Runner loses bubblewrap", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+
+  // A restart without a usable bwrap must not make the record impossible to remove.
+  const restarted = new EnvironmentStore({
+    allowedChannels: [],
+    bwrapPath: resolve(fixture.root, "missing-bwrap"),
+    enabled: true,
+    platform: "linux",
+    root: fixture.storeRoot,
+    runnerVersion: "test",
+  });
+  await restarted.initialize();
+  assert.equal(restarted.externalCapability.supported, false);
+  assert.equal(restarted.listExternal().length, 1);
+  await restarted.deleteExternal(environment.id);
+  assert.equal(restarted.listExternal().length, 0);
+});

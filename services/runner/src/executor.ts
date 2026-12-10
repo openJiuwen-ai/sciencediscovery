@@ -473,28 +473,8 @@ export async function resolveSandboxSkillRoots(
   return { extensionsRoot, packagesRoot };
 }
 
-export async function hostInterpreterMaskArguments(binDirectory = "/usr/bin"): Promise<string[]> {
-  const entries = await readdir(binDirectory);
-  const names = entries.filter((name) => /^(?:python(?:3(?:\.\d+)?)?|R|Rscript)$/.test(name));
-  // Mask the *resolved* target, not the name. On Debian-family hosts these are
-  // real files and the two are the same; on RHEL-family hosts they are symlinks
-  // through /etc/alternatives, and binding onto a symlink makes bwrap follow it
-  // and try to create the mountpoint at the far end — inside the read-only
-  // /usr bind, which fails the whole launch with
-  //   bwrap: Can't create file at /usr/bin/python: No such file or directory
-  // and takes every run_python with it. Masking the shared target instead
-  // leaves each symlink pointing at /dev/null, which is what the mask is for.
-  const targets = new Set<string>();
-  for (const name of names) {
-    try {
-      targets.add(await realpath(`${binDirectory}/${name}`));
-    } catch {
-      // A dangling alternatives link has nothing to mask; skip it rather than
-      // failing every sandbox launch on this host.
-    }
-  }
-  return [...targets].sort().flatMap((target) => ["--ro-bind", "/dev/null", target]);
-}
+export { hostInterpreterMaskArguments } from "./host-interpreter-mask.js";
+import { hostInterpreterMaskArguments } from "./host-interpreter-mask.js";
 
 /**
  * Optional host resources the sandbox may use. Every one of them is absent on
@@ -1707,7 +1687,9 @@ export async function executePython(
   }
   // Host interpreter masks are bwrap bind arguments; Seatbelt and direct
   // execution never consume them, and /usr/bin does not exist on Windows.
-  const hostInterpreterMasks = runtime && sandbox === "bubblewrap" ? await hostInterpreterMaskArguments() : [];
+  const hostInterpreterMasks = runtime && sandbox === "bubblewrap"
+    ? await hostInterpreterMaskArguments("/usr/bin", new Set([await realpath(runtime.interpreterPath)]))
+    : [];
   const hostRuntimeSupport = await resolveHostRuntimeSupport(config.dataDir);
   const localPythonPackages = !runtime && language === "python"
     ? await localPythonPackagePath(config)

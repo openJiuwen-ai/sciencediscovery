@@ -337,4 +337,15 @@ describe("host interpreter masks", () => {
 
     assert.ok(!args.some((arg) => arg.includes("Rscript")));
   });
+
+  test("an exception keeps the selected external venv target runnable", async () => {
+    const args = await hostInterpreterMaskArguments(join(root, "bin"));
+    const masks = args.flatMap((argument, index) => argument === "--ro-bind" ? [args[index + 2]!] : []);
+    const exception = masks[0]!;
+    const excepted = await hostInterpreterMaskArguments(join(root, "bin"), new Set([exception]));
+    const exceptedMasks = excepted.flatMap((argument, index) => argument === "--ro-bind" ? [excepted[index + 2]!] : []);
+
+    assert.ok(masks.includes(exception));
+    assert.ok(!exceptedMasks.includes(exception), "the external venv's base interpreter must stay executable");
+  });
 });

@@ -2017,6 +2017,18 @@
       ]
     },
     {
+      "source": "services/runner/src/host-interpreter-mask.ts",
+      "risk": "P1",
+      "owner": "runner",
+      "tests": [
+        {
+          "source": "services/runner/src/sandbox-launch.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/runner/src/execution-manager.ts",
       "risk": "P1",
       "owner": "runner",
