@@ -1216,6 +1216,20 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   user-select: none;
 }
 
+/* An answer-only run has no fold, but its duration occupies the same quiet
+ * line above the answer that a folded run uses: the muted-light token (a
+ * shade lighter than the summary's literal #9a9a9a), and normal tracking
+ * rather than the old status row's wider .03em. */
+.message.assistant .body > .run-duration {
+  margin: 8px 0 10px;
+  padding: 0;
+  color: var(--muted-light);
+  font-size: 14.5px;
+  font-weight: 400;
+  letter-spacing: normal;
+  line-height: 22px;
+}
+
 .msg-collapse > summary::-webkit-details-marker {
   display: none;
 }

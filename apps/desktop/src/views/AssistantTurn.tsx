@@ -584,7 +584,8 @@ function RunStatusLine({
  *  anything foldable — a failure before the model answered, a stop before the
  *  first turn — used to end with no time on it at all (#1304), even though
  *  `startedAt`/`finishedAt` are both in the run state. Drawn only where the
- *  fold is absent, so a folded run still prints the span exactly once. */
+ *  fold is absent, so a folded run still prints the span exactly once. Runs
+ *  with an answer place this above it; runs without one keep their status row. */
 function RunDuration({ run }: { run: RunStreamState }) {
   if (!run.terminal || run.startedAt === undefined || run.finishedAt === undefined) return null;
   return <div className="run-duration">{TEXT.conversation.elapsed(run.finishedAt - run.startedAt)}</div>;
@@ -1033,7 +1034,7 @@ export const AssistantTurns = memo(function AssistantTurns({
                 ))}
               </div>
             </details>
-          ) : null}
+          ) : <RunDuration run={run} />}
           {continued}
           {stalled}
           {shown === undefined ? null : (
@@ -1076,7 +1077,6 @@ export const AssistantTurns = memo(function AssistantTurns({
         </div>
       </div>
       <RunStatusLine aboveFiles={written} onPublishArtifact={onPublishArtifact} onRetry={onRetry} retryBlockedReason={retryBlockedReason} run={run} />
-      {fold ? null : <RunDuration run={run} />}
       {!live && shown === undefined && !showFinal && usage ? <div className="answer-tools">{usage}</div> : null}
       {run.terminal ? (
         <TurnArtifactStrip
