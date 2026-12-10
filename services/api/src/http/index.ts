@@ -2126,6 +2126,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         return sendError(response, 405, "Unsupported research package operation");
       }
       if (await handleCustomMcpRequest(request, response, url, platform.customMcpServers, () => readJson(request), { broker: mcpBroker, registry: mcpRegistry, store })) return;
+      if (url.pathname === "/api/mcp/llm-wiki/settings") {
+        if (request.method === "GET") { sendJson(response, 200, platform.customMcpServers.wikiSettings()); return; }
+        if (request.method === "PUT") {
+          try { sendJson(response, 200, await platform.customMcpServers.saveWikiSettings(await readJson(request))); }
+          catch (error) { sendError(response, 400, error instanceof Error ? error.message : String(error)); }
+          return;
+        }
+      }
       if (request.method === "GET" && url.pathname === "/api/mcp/sources") {
         sendJson(response, 200, mcpRegistry.listManifests().map((manifest) => ({
           manifest,

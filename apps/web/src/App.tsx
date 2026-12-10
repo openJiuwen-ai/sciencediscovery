@@ -6502,7 +6502,7 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
                   ref={providerSettingsRef}
                 />
               </> : null}
-              {systemSettingsGroup === "mcp" ? <McpServerSettings client={client} sources={mcpSources} sessionId={activeSessionId || undefined} sessionTitle={session?.title} onChanged={async () => {
+              {systemSettingsGroup === "mcp" ? <McpServerSettings client={client} sources={mcpSources} statuses={mcpReadiness.sourceStatuses} sessionId={activeSessionId || undefined} sessionTitle={session?.title} onChanged={async () => {
                 const [items] = await Promise.all([client.listConnectors(), mcpReadiness.refresh()]);
                 setConnectors(items);
               }} /> : null}

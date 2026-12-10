@@ -19,10 +19,12 @@ import assert from "node:assert/strict";
 
 import type {
   McpCatalog,
+  McpInvokeResponse,
   McpSourceAdapter,
   McpSourceManifest,
 } from "@sciencediscovery/schema";
 import { createMcpSourceRegistry } from "@sciencediscovery/mcp-sources";
+import { createLlmWikiSource } from "@sciencediscovery/mcp-sources";
 
 import type { McpTransportClient } from "@sciencediscovery/data-source";
 import { inputSchemasCompatible, McpSourceCatalog } from "@sciencediscovery/data-source";
@@ -124,4 +126,53 @@ test("source catalog marks missing MCP tools as degraded", async () => {
 
   assert.equal(catalog.getStatus("demo").status, "degraded");
   assert.deepEqual(catalog.getStatus("demo").missingTools, ["search"]);
+});
+
+test("Wiki readiness distinguishes missing configuration, failed upstream, authentication, and recovery", async () => {
+  const previousUrl = process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+  const previousToken = process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
+  const source = createLlmWikiSource("http://127.0.0.1:8100");
+  const registry = createMcpSourceRegistry().register(source);
+  const remoteCatalog: McpCatalog = {
+    loadedAt: "2026-01-01T00:00:00Z", revision: "wiki-test",
+    servers: [{ id: "llm-wiki", enabled: true, transport: "stdio",
+      tools: Object.values(source.manifest.tools).map((tool) => ({ name: tool.mcpToolName ?? tool.id,
+        description: tool.description, inputSchema: tool.inputSchema, schemaHash: "test" })) }],
+  };
+  let upstream: McpTransportClient["invoke"] = async () => { throw new Error("connection refused"); };
+  const gateway = { async catalog() { return remoteCatalog; }, async reload() { return remoteCatalog; }, invoke: (request, signal) => upstream(request, signal) } as McpTransportClient;
+  const catalog = new McpSourceCatalog(registry, gateway);
+  try {
+    delete process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+    await catalog.refresh();
+    assert.equal(catalog.getStatus("llm-wiki").status, "misconfigured");
+    assert.deepEqual(catalog.getStatus("llm-wiki").availableTools, []);
+
+    process.env.SCIENCE_AGENT_LLM_WIKI_URL = "http://127.0.0.1:8100";
+    await catalog.refresh();
+    assert.equal(catalog.getStatus("llm-wiki").status, "unavailable");
+    assert.deepEqual(catalog.getStatus("llm-wiki").availableTools, []);
+
+    upstream = async () => { throw new Error("HTTP 401"); };
+    await catalog.refresh();
+    assert.match(catalog.getStatus("llm-wiki").error ?? "", /authentication failed/);
+
+    upstream = async () => ({ attempts: [], content: [], durationMs: 1, isError: false, requestId: "test", serverId: "llm-wiki", structuredContent: {}, toolName: "search" } as McpInvokeResponse);
+    await catalog.refresh();
+    assert.equal(catalog.getStatus("llm-wiki").status, "unavailable");
+
+    process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN = "secret";
+    upstream = async (request) => {
+      assert.deepEqual(request.arguments, { query: "health", limit: 1 });
+      return { attempts: [], content: [], durationMs: 1, isError: false, requestId: "test", serverId: "llm-wiki", structuredContent: { sources: [] }, toolName: "search" } as McpInvokeResponse;
+    };
+    await catalog.reload();
+    assert.equal(catalog.getStatus("llm-wiki").status, "ready");
+    assert.deepEqual(catalog.getStatus("llm-wiki").availableTools.sort(), ["get_page", "get_pages", "search"]);
+  } finally {
+    if (previousUrl === undefined) delete process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+    else process.env.SCIENCE_AGENT_LLM_WIKI_URL = previousUrl;
+    if (previousToken === undefined) delete process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
+    else process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN = previousToken;
+  }
 });

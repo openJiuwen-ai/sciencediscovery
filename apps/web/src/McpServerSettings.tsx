@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import type { CustomMcpServerDetails, CustomMcpServerInput, McpSourceManifest } from "@sciencediscovery/schema";
+import type { CustomMcpServerDetails, CustomMcpServerInput, McpSourceManifest, McpSourceStatus } from "@sciencediscovery/schema";
 import { useMcpDiscoveryRefresh } from "@sciencediscovery/configuration-ui";
 import type { ApiClient } from "./api.js";
 import { useLocale } from "./i18n/index.js";
@@ -66,9 +66,10 @@ function SecretFields({ rows, onChange, label }: { rows: SecretRow[]; onChange: 
   </fieldset>;
 }
 
-export function McpServerSettings({ client, sources, sessionId, sessionTitle, onChanged }: {
-  client: Pick<ApiClient, "listMcpServers" | "saveMcpServer" | "testMcpServer" | "deleteMcpServer" | "importMcpServers" | "inspectMcpTool"> & McpAuthorizationClient;
+export function McpServerSettings({ client, sources, statuses, sessionId, sessionTitle, onChanged }: {
+  client: Pick<ApiClient, "listMcpServers" | "saveMcpServer" | "testMcpServer" | "deleteMcpServer" | "importMcpServers" | "inspectMcpTool" | "getLlmWikiSettings" | "saveLlmWikiSettings"> & McpAuthorizationClient;
   sources: McpSourceManifest[];
+  statuses: Readonly<Record<string, McpSourceStatus>>;
   sessionId?: string;
   sessionTitle?: string;
   onChanged: () => Promise<void>;
@@ -78,6 +79,10 @@ export function McpServerSettings({ client, sources, sessionId, sessionTitle, on
   // only a pane that has never loaded shows a spinner.
   const cachedServers = readSettingsCache<CustomMcpServerDetails[]>(client, "mcp-servers");
   const [servers, setServers] = useState<CustomMcpServerDetails[]>(() => cachedServers ?? []);
+  const [wikiUrl, setWikiUrl] = useState("");
+  const [wikiToken, setWikiToken] = useState("");
+  const [wikiHasToken, setWikiHasToken] = useState(false);
+  const [wikiTokenTouched, setWikiTokenTouched] = useState(false);
   const [loading, setLoading] = useState(cachedServers === undefined);
   const [tab, setTab] = useState<"custom" | "builtin">("custom");
   const [query, setQuery] = useState("");
@@ -111,6 +116,7 @@ export function McpServerSettings({ client, sources, sessionId, sessionTitle, on
       writeSettingsCache(client, "mcp-servers", items);
       if (active) setServers(items);
     }).catch((reason) => { if (active) setError(String(reason)); }).finally(() => { if (active) setLoading(false); });
+    void client.getLlmWikiSettings().then((settings) => { if (active) { setWikiUrl(settings.url); setWikiHasToken(settings.hasToken); } }).catch((reason) => { if (active) setError(String(reason)); });
     return () => { active = false; };
   }, [client]);
 
@@ -229,7 +235,30 @@ export function McpServerSettings({ client, sources, sessionId, sessionTitle, on
             </div>
           </article>)}
         </div>}
-      </> : <div className="mcp-builtin-list">{builtins.map((source) => <details key={source.id} className="mcp-builtin"><summary><DatabaseIcon size={16} /><strong>{source.displayName}</strong><span>{Object.keys(source.tools).length} {t("mcp.tools")}</span></summary><p>{source.description}</p><ul>{Object.values(source.tools).map((tool) => <li key={tool.id}><code>{tool.mcpToolName}</code><p>{tool.description}</p></li>)}</ul></details>)}</div>}
+      </> : <>
+        <form className="mcp-editor" onSubmit={(event) => {
+          event.preventDefault();
+          void run("wiki", async () => {
+            const result = await client.saveLlmWikiSettings({ url: wikiUrl, token: wikiTokenTouched ? wikiToken : null });
+            setWikiHasToken(result.hasToken);
+            setWikiToken("");
+            setWikiTokenTouched(false);
+            await onChanged();
+            setNotice(result.url ? t("mcp.wikiSaved") : t("mcp.wikiRemoved"));
+          });
+        }}>
+          <h4>LLM Wiki</h4>
+          <label>{t("mcp.wikiOrigin")} <input type="url" value={wikiUrl} placeholder="http://localhost:8100" onChange={(event) => setWikiUrl(event.target.value)} /></label>
+          <label>{t("mcp.wikiToken")} <input type="password" autoComplete="off" value={wikiToken} placeholder={wikiHasToken && !wikiTokenTouched ? t("mcp.wikiSavedToken") : t("mcp.optional")} onChange={(event) => { setWikiToken(event.target.value); setWikiTokenTouched(true); }} /></label>
+          <button type="submit" disabled={!!busy}>{busy === "wiki" ? t("mcp.wikiChecking") : t("mcp.wikiSaveCheck")}</button>
+        </form>
+        <div className="mcp-builtin-list">{builtins.map((source) => <details key={source.id} className="mcp-builtin">
+          <summary><DatabaseIcon size={16} /><strong>{source.displayName}</strong><span>{t(`mcp.status.${statuses[source.id]?.status ?? "unavailable"}` as Parameters<typeof t>[0])}</span></summary>
+          <p>{source.description}</p>
+          {statuses[source.id]?.error ? <p role="status">{statuses[source.id]?.error}</p> : null}
+          <ul>{Object.values(source.tools).map((tool) => <li key={tool.id}><code>{tool.mcpToolName}</code><p>{tool.description}</p></li>)}</ul>
+        </details>)}</div>
+      </>}
     </>}
   </section>;
 }
