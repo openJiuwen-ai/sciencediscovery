@@ -30,6 +30,34 @@ const SCRIPTS = join(dirname(fileURLToPath(import.meta.url)), "..", "scripts");
 const ENTRY = join(SCRIPTS, "freeze", "sd_exec_entry.py");
 const src = readFileSync(ENTRY, "utf8");
 
+/** The interpreter every child below is spawned with.
+ *
+ * WHY NOT A BARE `python`: that is the one spelling macOS commonly does not
+ * have, and this file runs inside `test/*.test.ts` — exactly what build-mac.sh
+ * step 1 executes, i.e. the macOS packaging job on the daily/release profile
+ * and every Mac dev build. With only `python3` on PATH, 5 of these cases failed
+ * with `the child must not crash (stderr: undefined)` / `null !== 0`, which
+ * reads as "the encoding fix is broken" when the cause is an environment
+ * detail. The Windows job is not affected: it puts the uv interpreter's
+ * directory on PATH, so `python` resolves there (ci.yml), but `python3` may not
+ * exist — hence both spellings, probed rather than assumed.
+ *
+ * `SCIENCE_TEST_PYTHON` first: that is the pin the tagged runner already sets,
+ * and the same order every other python-spawning test in this repo uses
+ * (`scripts/real-e2e-scoring.test.mjs`, `services/launcher/src/evolve-archive.test.ts`,
+ * `test/support/tagged/*`).
+ */
+const PY = [process.env.SCIENCE_TEST_PYTHON, "python3", "python"]
+  .filter((c): c is string => Boolean(c))
+  .find((c) => spawnSync(c, ["-c", "pass"], { encoding: "utf8" }).status === 0);
+
+const NO_PY = "no interpreter on PATH (SCIENCE_TEST_PYTHON / python3 / python)";
+
+/** Render a spawn failure as text — `res.stderr` is `undefined` when the child never ran. */
+function why(res: { error?: unknown; stderr?: unknown }): string {
+  return res.error ? `spawn error: ${String(res.error)}` : `stderr: ${String(res.stderr)}`;
+}
+
 /** The block's source, from its marker comment to the end of its loop.
  *
  * Located by MARKER, not by line number, so an unrelated edit above it does not
@@ -54,11 +82,10 @@ function runChild(body: string, env: Record<string, string> = {}) {
     // `import sys` first: the block reconfigures sys.stdout/sys.stderr and the
     // extracted text does not carry its own imports.
     writeFileSync(file, `import sys\n${body}\n`, "utf8");
-    const res = spawnSync("python", [file], {
+    return spawnSync(PY as string, [file], {
       encoding: "utf8",
       env: { ...process.env, ...env },
     });
-    return res;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -95,7 +122,8 @@ test("the block still reconfigures BOTH streams to utf-8", () => {
 // 2. it actually fixes the crash it exists for
 // ---------------------------------------------------------------------------
 
-test("the block makes a non-ASCII print survive a cp1252 stdout", () => {
+test("the block makes a non-ASCII print survive a cp1252 stdout", (t) => {
+  if (!PY) { t.skip(NO_PY); return; }
   const dir = mkdtempSync(join(tmpdir(), "sd-stdio-probe."));
   try {
     const file = join(dir, "child.py");
@@ -103,21 +131,22 @@ test("the block makes a non-ASCII print survive a cp1252 stdout", () => {
     // PYTHONIOENCODING is what a NON-frozen interpreter obeys; a frozen exe
     // ignores PYTHON* entirely, which is why the block is the only fix. Forcing
     // cp1252 here reproduces the packaged app's default stdout encoding.
-    const res = spawnSync("python", [file], {
+    const res = spawnSync(PY, [file], {
       encoding: "utf8",
       env: { ...process.env, PYTHONIOENCODING: "cp1252" },
     });
-    assert.equal(res.status, 0, `the child must not crash (stderr: ${res.stderr})`);
+    assert.equal(res.status, 0, `the child must not crash (${why(res)})`);
     assert.ok(
-      !/UnicodeEncodeError/.test(res.stderr),
-      `the cp1252 crash this block exists for must be gone (stderr: ${res.stderr})`,
+      !/UnicodeEncodeError/.test(res.stderr ?? ""),
+      `the cp1252 crash this block exists for must be gone (${why(res)})`,
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("without the block the same print DOES crash — the test can tell the two apart", () => {
+test("without the block the same print DOES crash — the test can tell the two apart", (t) => {
+  if (!PY) { t.skip(NO_PY); return; }
   // Guards the case above against passing for the wrong reason: if a future
   // python defaulted stdout to utf-8 everywhere, the assertion above would be
   // vacuous and this block would look tested while testing nothing.
@@ -125,12 +154,12 @@ test("without the block the same print DOES crash — the test can tell the two 
   try {
     const file = join(dir, "child.py");
     writeFileSync(file, `import sys\n${PRINT_CJK}\n`, "utf8");
-    const res = spawnSync("python", [file], {
+    const res = spawnSync(PY, [file], {
       encoding: "utf8",
       env: { ...process.env, PYTHONIOENCODING: "cp1252" },
     });
     assert.notEqual(res.status, 0, "the unpatched child must fail under cp1252");
-    assert.match(res.stderr, /UnicodeEncodeError/, "and it must fail the way the packaged app did");
+    assert.match(res.stderr ?? "", /UnicodeEncodeError/, "and it must fail the way the packaged app did");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -140,13 +169,14 @@ test("without the block the same print DOES crash — the test can tell the two 
 // 3. it changes nothing for the ASCII streams the product depends on
 // ---------------------------------------------------------------------------
 
-test("an ASCII JSON-RPC line is byte-identical with and without the block", () => {
+test("an ASCII JSON-RPC line is byte-identical with and without the block", (t) => {
+  if (!PY) { t.skip(NO_PY); return; }
   // stdio MCP servers speak JSON-RPC on stdout; if the block altered an ASCII
   // line the MCP channel would break in a way no smoke would name.
   const withBlock = runChild(`${blockSource()}\n${PRINT_ASCII}`, { PYTHONIOENCODING: "cp1252" });
   const without = runChild(`${PRINT_ASCII}`, { PYTHONIOENCODING: "cp1252" });
-  assert.equal(withBlock.status, 0, `with-block child runs (stderr: ${withBlock.stderr})`);
-  assert.equal(without.status, 0, `baseline child runs (stderr: ${without.stderr})`);
+  assert.equal(withBlock.status, 0, `with-block child runs (${why(withBlock)})`);
+  assert.equal(without.status, 0, `baseline child runs (${why(without)})`);
   assert.equal(
     withBlock.stdout,
     without.stdout,
@@ -158,7 +188,8 @@ test("an ASCII JSON-RPC line is byte-identical with and without the block", () =
 // 4. fail-open: a stream that refuses reconfiguration must never kill the exe
 // ---------------------------------------------------------------------------
 
-test("fail-open: a stream without reconfigure, one that raises, a closed one, and the same object twice", () => {
+test("fail-open: a stream without reconfigure, one that raises, a closed one, and the same object twice", (t) => {
+  if (!PY) { t.skip(NO_PY); return; }
   // Each shape is something the frozen runtime can hand back. None of them may
   // be the reason the exe fails to start.
   const cases = [
@@ -172,9 +203,9 @@ test("fail-open: a stream without reconfigure, one that raises, a closed one, an
     try {
       const file = join(dir, "child.py");
       writeFileSync(file, `import sys\n${setup}\n${blockSource()}\nimport os\nos.write(2, b"SURVIVED\\n")\n`, "utf8");
-      const res = spawnSync("python", [file], { encoding: "utf8" });
-      assert.equal(res.status, 0, `${label}: the exe must still start (stderr: ${res.stderr})`);
-      assert.match(res.stderr, /SURVIVED/, `${label}: execution must continue past the block`);
+      const res = spawnSync(PY, [file], { encoding: "utf8" });
+      assert.equal(res.status, 0, `${label}: the exe must still start (${why(res)})`);
+      assert.match(res.stderr ?? "", /SURVIVED/, `${label}: execution must continue past the block`);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -185,7 +216,8 @@ test("fail-open: a stream without reconfigure, one that raises, a closed one, an
 // 5. the file itself stays importable/compilable
 // ---------------------------------------------------------------------------
 
-test("sd_exec_entry.py compiles clean", () => {
-  const res = spawnSync("python", ["-m", "py_compile", ENTRY], { encoding: "utf8" });
-  assert.equal(res.status, 0, `py_compile must pass (stderr: ${res.stderr})`);
+test("sd_exec_entry.py compiles clean", (t) => {
+  if (!PY) { t.skip(NO_PY); return; }
+  const res = spawnSync(PY, ["-m", "py_compile", ENTRY], { encoding: "utf8" });
+  assert.equal(res.status, 0, `py_compile must pass (${why(res)})`);
 });
