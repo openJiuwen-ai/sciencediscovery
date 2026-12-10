@@ -24,15 +24,18 @@
  *    `supported: false`, and the row must not offer a choice it cannot honour.
  *  - **What will the next run send?** `runs/index.ts` resolves
  *    `snapshot.thinkingMode ?? model.thinkingMode ?? "auto"` (and the same for
- *    effort), so the effective value is either a settings override, the model's
- *    own default, or the provider's. Showing the source is the point: the issue
- *    asks the reader to know which of the three is in force before a run.
+ *    effort) and then gates the pair, and `packages/model/src/client.ts` emits
+ *    a thinking field only for a mode it can express. The displayed value is
+ *    therefore the emitted one: following the provider default sends no field
+ *    at all, and an effort is shown only while thinking is on. Showing the
+ *    source is the point: the issue asks the reader to know which layer is in
+ *    force before a run.
  *
  * Effort values are the provider's own strings. They are never translated here
  * or on the wire; only the surrounding words are localized.
  */
 import type { ModelThinkingControls, ModelThinkingEffort, ModelThinkingMode } from "@sciencediscovery/schema";
-import { modelThinkingControls } from "@sciencediscovery/schema";
+import { constrainCatalogThinking, modelThinkingControls } from "@sciencediscovery/schema";
 
 import type { ModelProfile, ModelProvider, SessionDetail } from "../api/types.js";
 
@@ -70,20 +73,31 @@ export function modelThinkingView(
   const savedMode = profile?.thinkingMode;
   const savedEffort = profile?.thinkingEffort;
   if (!controls.supported) {
+    // Nothing about thinking reaches the provider on this endpoint, so a stored
+    // pair is inert rather than wrong. There is also nothing the row could offer
+    // to clear it: the service always stores a mode and an effort (a record that
+    // omits them falls back to `auto` / the catalog default), and a value this
+    // variant cannot express is not narrowed on write — so a reset would write
+    // the same pair back and the warning would return on the next render. The
+    // help text says the values are kept and never sent, which is the truth.
     return {
       controls,
       effortChoices: [],
       modeChoices: [THINKING_INHERIT_MODE],
       ...(savedMode === undefined ? {} : { savedMode }),
       ...(savedEffort === undefined ? {} : { savedEffort }),
-      ...(savedMode === undefined && savedEffort === undefined
-        ? {}
-        : { mismatch: { ...(savedMode === undefined ? {} : { mode: savedMode }), ...(savedEffort === undefined ? {} : { effort: savedEffort }) } }),
     };
   }
   const mismatch: { effort?: string; mode?: string } = {};
   if (savedMode !== undefined && !modeChoices.includes(savedMode)) mismatch.mode = savedMode;
-  if (savedEffort !== undefined && !controls.efforts.includes(savedEffort)) mismatch.effort = savedEffort;
+  // The effort only rides the request while thinking is on, and only a variant
+  // that declares stops has one to send. Stored under `auto`/`disabled`, or on a
+  // variant with no stops, it is inert: reporting it would warn about a value no
+  // run reads.
+  if (savedMode === "enabled" && savedEffort !== undefined && controls.efforts.length > 0
+    && !controls.efforts.includes(savedEffort)) {
+    mismatch.effort = savedEffort;
+  }
   return {
     controls,
     effortChoices: [...controls.efforts],
@@ -99,8 +113,11 @@ export function modelThinkingView(
  *  `settings` is the layer this client cannot name: the service resolves the
  *  project and deployment settings before the record reaches the app, so a
  *  resolved value that differs from the model's own default is "a more specific
- *  setting" and nothing finer can be claimed from here. */
-export type ThinkingSource = "model" | "provider" | "session" | "settings";
+ *  setting" and nothing finer can be claimed from here.
+ *
+ *  `endpoint` is not a layer but a refusal: the selected endpoint cannot express
+ *  thinking on its protocol, so the run sends nothing whatever the record says. */
+export type ThinkingSource = "endpoint" | "model" | "provider" | "session" | "settings";
 
 export interface EffectiveThinking {
   mode: ModelThinkingMode;
@@ -109,23 +126,33 @@ export interface EffectiveThinking {
 }
 
 /**
- * The pair the next run of this Session resolves to, and whose it is.
+ * The pair the next run of this Session sends, and whose it is.
  *
  * `detail` is the open Session's record as the workspace already holds it: the
  * service resolves the whole precedence (project, deployment, session) into
  * `thinkingMode` / `thinkingEffort`, and `settingsOverrides` says whether this
  * Session pinned one itself. A Session that pinned neither falls through to the
  * model's own default and then to the provider's — the same order `runs/index.ts`
- * uses, so this display cannot disagree with the request.
+ * uses.
+ *
+ * The answer is then run through the same gates a request goes through, so the
+ * menu cannot promise a field the wire will not carry:
+ *
+ *  - an endpoint with no thinking control sends nothing at all;
+ *  - a variant with no declared stop list has no effort to send;
+ *  - `packages/model/src/client.ts` writes a thinking field only for `enabled`
+ *    or `disabled`, so `auto` — and the effort under it — never reaches the
+ *    provider either.
  */
 export function effectiveThinking(
   detail: Pick<SessionDetail, "settingsOverrides"> & Partial<Pick<SessionDetail, "thinkingEffort" | "thinkingMode">> | undefined,
   profile: ModelProfile | undefined,
+  providers: readonly ModelProvider[] = [],
 ): EffectiveThinking {
   const pinnedMode = detail?.settingsOverrides?.thinkingMode;
   const pinnedEffort = detail?.settingsOverrides?.thinkingEffort;
-  const mode = (pinnedMode ?? detail?.thinkingMode ?? profile?.thinkingMode ?? "auto") as ModelThinkingMode;
-  const effort = pinnedEffort ?? detail?.thinkingEffort ?? profile?.thinkingEffort;
+  const requestedMode = (pinnedMode ?? detail?.thinkingMode ?? profile?.thinkingMode ?? "auto") as ModelThinkingMode;
+  const requestedEffort = pinnedEffort ?? detail?.thinkingEffort ?? profile?.thinkingEffort ?? "high";
   // A resolved value that disagrees with the model's own default came from a
   // layer below the app (project or deployment). Counting it as the model
   // default would label someone else's choice as this model's.
@@ -138,5 +165,20 @@ export function effectiveThinking(
       : profile?.thinkingMode !== undefined || profile?.thinkingEffort !== undefined
         ? "model"
         : "provider";
-  return effort === undefined ? { mode, source } : { effort, mode, source };
+  if (profile === undefined) return { mode: "auto", source: "provider" };
+  const controls = modelThinkingControls(profile, providers);
+  if (!controls.supported) return { mode: "auto", source: "endpoint" };
+  const constrained = constrainCatalogThinking(profile.model, requestedMode, requestedEffort, profile.facts);
+  const mode: ModelThinkingMode = controls.modes.includes(constrained.mode) ? constrained.mode : "auto";
+  // `runs/index.ts` deletes the effort when the variant declares no stops, and
+  // otherwise narrows it to one the variant accepts, preferring `high`.
+  const effort = controls.efforts.length === 0
+    ? undefined
+    : controls.efforts.includes(constrained.effort)
+      ? constrained.effort
+      : controls.efforts.includes("high")
+        ? "high"
+        : controls.efforts[0];
+  if (mode !== "enabled" || effort === undefined) return { mode, source };
+  return { effort, mode, source };
 }

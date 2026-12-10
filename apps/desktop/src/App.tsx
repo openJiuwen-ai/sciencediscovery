@@ -1896,10 +1896,12 @@ export function App({ initialToken }: Props) {
   const surfaceKey = landingKey(state);
   const savedDraft = readDraft(surfaceKey);
   // #2139: what the next run will send, resolved the same way `runs/index.ts`
-  // resolves it (a settings override, then the model default, then the provider).
+  // resolves it (a settings override, then the model default, then the provider)
+  // and then gated the same way the request builder gates it.
   const composerThinking = effectiveThinking(
     state.detail,
     state.models.find((model) => model.id === state.selectedModelId),
+    state.providers,
   );
   const composerProps: Omit<ComponentProps<typeof Composer>, "landing" | "seed" | "tag"> = {
     activeProjectId: state.activeProjectId,

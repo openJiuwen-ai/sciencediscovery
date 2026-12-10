@@ -590,7 +590,10 @@ export const EN: Text = {
     /** #2139: the effective thinking pair of the conversation, above the model list. */
     thinkingEffective: (mode: string, effort: string | undefined, source: string) =>
       `Thinking: ${mode}${effort === undefined ? "" : ` · ${effort}`} (${source})`,
-    thinkingHint: "The next run of this conversation uses this thinking setting. The model's own default is configured in Settings › Models.",
+    thinkingHint: "The next run of this conversation uses this thinking setting; following the provider default sends no thinking field. The model's own default is configured in Settings › Models.",
+    /** #2139: shown instead of the pair when the endpoint cannot express thinking
+     *  at all, so no field of it goes on the wire. */
+    thinkingUnsent: "Thinking: not sent (this endpoint has no thinking control)",
     /** Beside the disabled send button while the draft is only an Idea Tree
      *  command: the command without a task cannot start a research (#1631). */
     ideaTreeTaskMissing: "Add the research task to send: a bare Idea Tree command cannot start a research.",
@@ -1565,12 +1568,13 @@ export const EN: Text = {
         },
         modeHint: "This model's own default. It applies to every run that has no more specific session setting.",
         effortHint: "Used only while thinking is on. The value is the provider's own string and is sent untranslated.",
-        unsupported: "This endpoint declares no thinking control, so a saved mode or effort is not sent to the provider.",
-        mismatch: (saved: string) => `Saved ${saved} is not accepted by this endpoint: the run will use a supported value instead. Choose again, or follow the provider default.`,
+        unsupported: "This endpoint declares no thinking control: no thinking field is sent to the provider. A saved mode or effort is kept but unused — it applies again on an endpoint that supports thinking.",
+        mismatch: (saved: string) => `Saved ${saved} is not accepted by this endpoint: the run would use a supported value instead. Choose another value, or follow the provider default.`,
         reset: "Follow the provider default",
         saveFailed: "Could not save the thinking setting. Try again.",
         effective: (mode: string, effort: string | undefined) => effort === undefined ? `Effective: ${mode}` : `Effective: ${mode} · ${effort}`,
         source: {
+          endpoint: "not sent by this endpoint",
           model: "model default",
           provider: "provider default",
           session: "session setting",

@@ -598,7 +598,10 @@ export const ZH = {
     /** #2139：模型菜单上方显示的生效思考设置与来源。 */
     thinkingEffective: (mode: string, effort: string | undefined, source: string) =>
       `思考：${mode}${effort === undefined ? "" : ` · ${effort}`}（${source}）`,
-    thinkingHint: "这条会话下一次运行会使用这个思考设置；模型自己的默认值在 设置 › 模型 里配置。",
+    thinkingHint: "这条会话下一次运行会使用这个思考设置；跟随服务商默认时不发送思考参数。模型自己的默认值在 设置 › 模型 里配置。",
+    /** #2139: shown instead of the pair when the endpoint cannot express thinking
+     *  at all, so no field of it goes on the wire. */
+    thinkingUnsent: "思考：不发送（这个端点没有思考控制）",
     /** Beside the disabled send button while the draft is only an Idea Tree
      *  command: the command without a task cannot start a research (#1631). */
     ideaTreeTaskMissing: "请先补充研究任务再发送：只有研究思路树命令无法开始研究。",
@@ -1607,12 +1610,13 @@ export const ZH = {
         },
         modeHint: "这是这个模型自己的默认值；会话里没有更具体的设置时，它就会生效。",
         effortHint: "只在开启思考时使用。强度值是服务商自己的字符串，发送时不翻译。",
-        unsupported: "这个端点不声明思考控制：已保存的模式或强度不会发送给服务商。",
-        mismatch: (saved: string) => `已保存的 ${saved} 这个端点不接受，运行时会被换成受支持的值；请重新选择，或改为跟随服务商默认。`,
+        unsupported: "这个端点不声明思考控制：不会向服务商发送任何思考参数；已保存的模式或强度会保留，但不会生效（换成支持思考的端点后仍会用它）。",
+        mismatch: (saved: string) => `已保存的 ${saved} 这个端点不接受，运行时会换成受支持的值；请重新选择，或改为跟随服务商默认。`,
         reset: "改为跟随服务商默认",
         saveFailed: "没能保存思考设置，请重试。",
         effective: (mode: string, effort: string | undefined) => effort === undefined ? `生效：${mode}` : `生效：${mode} · ${effort}`,
         source: {
+          endpoint: "该端点不发送思考参数",
           model: "模型默认",
           provider: "服务商默认",
           session: "会话设置",
