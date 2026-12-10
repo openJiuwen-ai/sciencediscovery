@@ -26,14 +26,14 @@ export const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000; // every 6h
  *  opens the app and leaves it running still gets a prompt within one
  *  session, and the 6h interval covers everyone else. */
 export const UPDATE_FIRST_CHECK_DELAY_MS = 10 * 60 * 1000; // 10 min, past the cold start
-/** How long the "update available" prompt stays valid before it auto-expires
- * (the user ignored it — the next periodic check re-prompts anyway). */
-export const UPDATE_PROMPT_TTL_MS = 60 * 60 * 1000; // 1h
 
+/** The check schedule. There is deliberately no "prompt expires" setting:
+ *  the card stays until the user acts on it or closes it. An earlier field
+ *  claimed the prompt expired after an hour, but nothing ever read it — the
+ *  setting described a behaviour that did not exist (design D2, place 4). */
 export interface UpdatePolicy {
   intervalMs: number;
   firstDelayMs: number;
-  promptTtlMs: number;
 }
 
 /** The effective policy. Pure. */
@@ -41,7 +41,6 @@ export function updatePolicy(): UpdatePolicy {
   return {
     intervalMs: UPDATE_CHECK_INTERVAL_MS,
     firstDelayMs: UPDATE_FIRST_CHECK_DELAY_MS,
-    promptTtlMs: UPDATE_PROMPT_TTL_MS,
   };
 }
 
