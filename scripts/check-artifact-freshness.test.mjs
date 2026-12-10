@@ -144,11 +144,6 @@ test("--json reports the finding as data", async (t) => {
   assert.ok(parsed.findings[0].sourceMtime > parsed.findings[0].artifactMtime);
 });
 
-/** The packaging script caches its build per HEAD, and `tsc` is incremental:
- *  it will not rewrite an output whose input it considers unchanged. So a stale
- *  verdict can legitimately survive the rebuild that was meant to clear it. The
- *  signature is what keeps that from rebuilding forever — it must depend on
- *  WHICH packages are stale, and must NOT depend on the timestamps. */
 /** A mistyped root must never be reported as a clean tree: "OK" is the one
  *  answer this gate must not give by accident, because it is the answer the
  *  caller acts on. */
@@ -178,7 +173,12 @@ test("a root that is a file is rejected the same way", async (t) => {
   assert.match(result.stderr, /not a directory/);
 });
 
-test("--signature ignores timestamps but tracks which packages are stale", async (t) => {
+/** The packaging script caches its build per HEAD, and `tsc` is incremental:
+ *  it will not rewrite an output whose input it considers unchanged. So a stale
+ *  verdict can legitimately survive the rebuild that was meant to clear it. The
+ *  signature is what keeps that from rebuilding forever: an unchanged tree must
+ *  keep its token, and only a tree that has actually changed may get a new one. */
+test("--signature tracks which packages are stale, and stays put on an unchanged tree", async (t) => {
   const root = await fixture(t);
   await pkg(root, "apps", "desktop", { sourceAt: NEW, artifactAt: OLD });
 
@@ -193,8 +193,9 @@ test("--signature ignores timestamps but tracks which packages are stale", async
   const token = first.stdout.trim();
   assert.match(token, /^[0-9a-f]{16}$/);
 
-  // Same package, same reason, different instants: the token must not move, or
-  // every invocation of the packaging script would see a "new" staleness.
+  // The same tree, written again at the same instants: the token must not
+  // move, or every invocation of the packaging script would see a "new"
+  // staleness.
   await pkg(root, "apps", "desktop", { sourceAt: NEW, artifactAt: OLD });
   assert.equal(signature(root).stdout.trim(), token, "same shape must yield the same token");
 
@@ -203,10 +204,67 @@ test("--signature ignores timestamps but tracks which packages are stale", async
   await pkg(root, "services", "api", { sourceAt: NEW, artifactAt: OLD });
   assert.notEqual(signature(root).stdout.trim(), token, "a different stale set must change the token");
 
-  // And a clean tree has its own stable token.
+  // A clean tree has its own stable token.
   const clean = await fixture(t);
   await pkg(clean, "apps", "desktop", { sourceAt: OLD, artifactAt: NEW });
   const cleanRun = signature(clean);
   assert.equal(cleanRun.status, 0);
   assert.match(cleanRun.stdout.trim(), /^[0-9a-f]{16}$/);
+});
+
+test("--signature changes when a stale dist/ is replaced by an older copy", async (t) => {
+  // The case the signature exists to catch: HEAD unchanged, the package
+  // already in the stale set, and its dist/ swapped for a copy from another
+  // checkout or a backup. Which package is stale and why has not moved, so a
+  // token built from that alone says "nothing changed" and the rebuild that
+  // the swap calls for is skipped.
+  const root = await fixture(t);
+  const built = await pkg(root, "apps", "desktop", { sourceAt: NEW, artifactAt: OLD });
+  const signature = () => spawnSync(
+    process.execPath,
+    [join(root, "scripts", "check-artifact-freshness.mjs"), "--root", root, "--signature"],
+    { encoding: "utf8" },
+  );
+
+  const before = signature().stdout.trim();
+  // The same package, now holding an even older build.
+  const OLDER = new Date("2026-11-01T00:00:00Z");
+  await utimes(built.artifact, OLDER, OLDER);
+  const after = signature().stdout.trim();
+  assert.notEqual(after, before, "an older copy of the same stale dist/ must change the token");
+
+  // Re-reading an unchanged tree must not: a rebuild that rewrote nothing
+  // reports the same times, and the token has to say so.
+  assert.equal(signature().stdout.trim(), after, "an unchanged tree keeps its token");
+});
+
+test("a malformed package manifest is a usage problem, not a stale artifact", async (t) => {
+  // Exit 2 is the documented code for "the check could not be run". A
+  // manifest that does not parse used to escape as an uncaught exception,
+  // which the packaging script reads as "stale, rebuild" — a rebuild that
+  // cannot fix a broken file.
+  const root = await fixture(t);
+  await pkg(root, "apps", "desktop", { sourceAt: OLD, artifactAt: NEW });
+  const brokenDir = join(root, "packages", "odd");
+  await mkdir(brokenDir, { recursive: true });
+  await writeFile(join(brokenDir, "package.json"), "{ not json");
+  const result = run(root);
+  assert.equal(result.status, 2, `exit code, stderr was: ${result.stderr}`);
+  assert.match(result.stderr, /packages[\\/]odd/, "names the file that could not be read");
+});
+
+test("a dist/ with no compiler output is reported as such, and fails", async (t) => {
+  // Static assets alone are not a build. A dist/ holding only them is the
+  // shape of an interrupted or partial build, and it was reported as "empty",
+  // which sends the reader looking for a directory that is not empty.
+  const root = await fixture(t);
+  const built = await pkg(root, "apps", "desktop", { sourceAt: OLD, artifactAt: NEW });
+  await rm(built.artifact);
+  const stylesheet = join(root, "apps", "desktop", "dist", "styles.css");
+  await writeFile(stylesheet, "body { margin: 0 }\n");
+  await utimes(stylesheet, NEW, NEW);
+  const result = run(root);
+  assert.equal(result.status, 1, "a package with nothing compiled must not pass");
+  assert.match(result.stderr, /no compiler output/, "and says what is wrong with it");
+  assert.doesNotMatch(result.stderr, /dist\/ is empty/, "not as being empty, which it is not");
 });

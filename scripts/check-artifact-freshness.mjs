@@ -48,10 +48,14 @@
  *
  * `--signature` prints a short token instead of the report, so a caller that
  * caches a build (`package-sd-windows.sh` stamps HEAD) can tell "the same tree
- * I already decided about" from "a tree with a different staleness". It exists
+ * I already decided about" from "a tree that needs another decision". It exists
  * because `tsc` is incremental: a rebuild does not rewrite a `.js` whose input
  * it considers unchanged, so a plain "is anything stale?" gate would fire again
  * right after the build that was supposed to answer it, and would fire forever.
+ *
+ * The token covers which packages are stale, why, and the mtimes behind each
+ * finding — so a stale dist/ replaced by an older copy is a new decision, while
+ * a rebuild that rewrote nothing is not.
  *
  * Exit: 0 fresh, 1 stale artifacts found, 2 usage/IO problem.
  */
@@ -156,10 +160,13 @@ function checkPackage(pkgDir, label, findings) {
   }
   const oldestArtifact = oldestMtime(distDir);
   if (oldestArtifact === 0) {
+    // Not empty: the directory holds files, just none the compiler emits. The
+    // shape of a partial build, and it must fail, but as what it is — "empty"
+    // sent the reader to look at a directory that plainly has files in it.
     findings.push({
       label,
       artifact: distDir,
-      reason: "dist/ is empty",
+      reason: "dist/ holds no compiler output",
       sourcePath: newestSourcePath,
       sourceMtime: newestSource,
       artifactMtime: 0,
@@ -206,19 +213,37 @@ function main() {
       if (!existsSync(join(pkgDir, "package.json"))) continue;
       // A package whose manifest declares no dist entry is not consumed as a
       // compiled artifact (a plain shell directory, for instance).
-      const manifest = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
+      let manifest;
+      try {
+        manifest = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
+      } catch (error) {
+        // The check cannot be run, which is what exit 2 is for. Uncaught, this
+        // reached the packaging script as a failure and it rebuilt — a rebuild
+        // cannot repair a file that does not parse.
+        process.stderr.write(`check-artifact-freshness: cannot read ${join(group, entry.name)}/package.json: ${error.message}\n`);
+        return 2;
+      }
       const declaresDist = Boolean(manifest.main?.includes("dist") || manifest.exports);
       if (!declaresDist && !existsSync(join(pkgDir, "tsconfig.json"))) continue;
       checkPackage(pkgDir, `${group}/${entry.name}`, findings);
     }
   }
 
-  // The signature names WHICH packages are stale and why, never the timestamps:
-  // a rebuild that leaves a package stale for the same reason (tsc decided its
-  // input had not changed) must produce the same token, or the caller would
-  // rebuild on every invocation.
+  // The signature records which packages are stale, why, and the two times
+  // behind each finding. The times are what tell one stale tree from another:
+  // swapping a stale dist/ for an older copy leaves "which" and "why" exactly
+  // where they were, so a token built from those alone reports no change and
+  // the rebuild the swap calls for is skipped.
+  //
+  // Including the times does not cost the caller its convergence. A rebuild
+  // that rewrote nothing reports the same times, so the token stays put and
+  // the next run is skipped as before; a rebuild that did rewrite its output
+  // leaves nothing stale to sign.
   if (options.signature) {
-    const shape = findings.map((finding) => `${finding.label}|${finding.reason}`).sort().join("\n");
+    const shape = findings
+      .map((finding) => `${finding.label}|${finding.reason}|${Math.round(finding.sourceMtime)}|${Math.round(finding.artifactMtime)}`)
+      .sort()
+      .join("\n");
     process.stdout.write(`${createHash("sha256").update(shape).digest("hex").slice(0, 16)}\n`);
     return findings.length === 0 ? 0 : 1;
   }
