@@ -959,9 +959,23 @@ async function runSandboxed(
           stderr = next.text;
         });
         child.once("exit", () => {
-          // Normally `close` follows within a tick. A descendant holding the
-          // inherited stdio pipes can delay it indefinitely, so treat the
-          // observed exit as the terminal event after a bounded grace period.
+          // Nothing a sandboxed execution starts may outlive it. A background
+          // process used to keep the output pipes open and to go on writing the
+          // workspace after its version was committed (#2278). Bubblewrap ended
+          // it with the PID namespace; Seatbelt and "none" had nothing. With the
+          // command gone, the rest of its process group is killed, and what it
+          // already wrote to the pipes is still read to the end. The authorized
+          // direct shell carries no `sandbox` marker and keeps its own contract.
+          if (launch.sandbox !== undefined && sandboxProcessGroups.has(started)) {
+            try {
+              killSandboxProcess(started);
+            } catch {
+              // The group could not be signalled; the timer below still bounds the wait.
+            }
+          }
+          // Normally `close` follows within a tick. A descendant that escaped the
+          // group by starting its own session can delay it indefinitely, so treat
+          // the observed exit as the terminal event after a bounded grace period.
           exitTimer ??= setTimeout(settleExited, graceMs);
         });
         child.once("error", (error) => finish(error));
@@ -1555,6 +1569,16 @@ export function sandboxCommandPath(launch: SandboxLaunch, linuxPath: string, hos
 
 const sandboxProcessGroups = new WeakSet<ChildProcessWithoutNullStreams>();
 
+/**
+ * Give a child the process group Node created for it (`detached: true`), so that
+ * a kill reaches everything the child starts and not only the child. POSIX only:
+ * Windows has no process groups, and its terminateTree walks the process tree.
+ */
+function ownProcessGroup(child: ChildProcessWithoutNullStreams): void {
+  sandboxProcessGroups.add(child);
+  child.once("close", () => sandboxProcessGroups.delete(child));
+}
+
 /** Bytes still sitting in a paused stream after the process has already exited. */
 function drainPaused(stream: Readable): Buffer {
   if (stream.readableFlowing) return Buffer.alloc(0);
@@ -1629,18 +1653,26 @@ export async function spawnSandboxProcess(
   closeFilter: (handle: FileHandle) => Promise<void> = (handle) => handle.close(),
 ): Promise<ChildProcessWithoutNullStreams> {
   const kind = launch.sandbox ?? executorSandboxKind(config);
+  // On POSIX every execution leads its own process group. Seatbelt and "none"
+  // have no namespace that ends with the command, so without the group a cancel,
+  // a timeout or a stop killed the command and left what it had started running
+  // (#2278). Bubblewrap is started in the same group below.
+  const ownGroup = process.platform !== "win32";
   if (kind === "none") {
     // [windows-desktop] no namespace init, no seccomp — spawn the
     // interpreter directly. killSandboxProcess routes this through
     // terminateTree (taskkill /T on win32), so timeout/abort still work.
     try {
       await assertLaunchPaths(launch, launch.executable!);
-      return spawn(launch.executable!, [...launch.commandPrefix, ...commandArguments], {
+      const child = spawn(launch.executable!, [...launch.commandPrefix, ...commandArguments], {
         cwd: launch.hostCwd,
         env: launch.env,
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
+        ...(ownGroup ? { detached: true } : {}),
       }) as ChildProcessWithoutNullStreams;
+      if (ownGroup) ownProcessGroup(child);
+      return child;
     } catch (error) {
       await launch.cleanup?.().catch(() => undefined);
       throw error;
@@ -1652,7 +1684,7 @@ export async function spawnSandboxProcess(
       filter = await open(await ensureSeccompFilter(config.dataDir, seccompVariant), "r");
     }
     await assertLaunchPaths(launch, launch.executable ?? config.bwrapPath);
-    const processGroup = kind === "bubblewrap";
+    const processGroup = ownGroup;
     const child = spawn(launch.executable ?? config.bwrapPath, [
       // Node establishes a new session before exec. Keep bwrap's namespace init
       // in that group: --new-session would move it out of reach of group kill.
@@ -1665,10 +1697,7 @@ export async function spawnSandboxProcess(
       env: launch.sandbox === "seatbelt" ? launch.env : undefined,
       stdio: filter ? ["pipe", "pipe", "pipe", filter.fd] : ["pipe", "pipe", "pipe"],
     }) as ChildProcessWithoutNullStreams;
-    if (processGroup) {
-      sandboxProcessGroups.add(child);
-      child.once("close", () => sandboxProcessGroups.delete(child));
-    }
+    if (processGroup) ownProcessGroup(child);
     // Do not await this close. A missing device node makes bwrap exit in the
     // same turn, and that close event is delivered while the fd close is in
     // flight. Waiting here returns the child only after the caller can no

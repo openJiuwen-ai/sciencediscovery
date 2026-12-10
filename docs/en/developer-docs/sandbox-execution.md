@@ -239,7 +239,9 @@ Interpreters come from host `/usr/bin` or managed `/opt/science-env/bin`.
 
 HTTP `/execute`, `/execute-shell` and `/shell-executions` reject `kernelMode=persistent` before creating a Workspace or starting code. Once-scoped permission does not silently downgrade that request. Omit the field or use `ephemeral`; use a managed Shell Execution for a long-running task.
 
-A resident interpreter could otherwise leave a thread or subprocess writing after a call returned and the Workspace lease was released. On Linux, ephemeral executions end their Bubblewrap PID namespace before the final snapshot and lease release. A managed background Execution instead retains ownership while its workload runs; it is not a reusable interactive Shell.
+A resident interpreter could otherwise leave a thread or subprocess writing after a call returned and the Workspace lease was released. On Linux, ephemeral executions end their Bubblewrap PID namespace before the final snapshot and lease release. On macOS and with the `none` provider each execution runs in its own process group, and the Runner kills the rest of that group once the command has exited, so a background process cannot outlive the execution there either; a process that starts its own session is the exception (#2278). A managed background Execution instead retains ownership while its workload runs; it is not a reusable interactive Shell.
+
+A service stop (`SIGTERM` or `SIGINT`) cancels every execution still running and records each one as cancelled before the process leaves, through the same path as a request to cancel. The Runner waits up to eight seconds for that. An execution that has not ended by then stays as it was, and the Runner exits with status 1.
 
 Historical Session profiles are not injected. Select cwd and environment on every call; put required exports and commands in the same script. Python/R memory is not retained between calls. Notebook-style shared memory is outside this implementation.
 

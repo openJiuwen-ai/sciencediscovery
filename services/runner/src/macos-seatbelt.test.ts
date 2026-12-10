@@ -99,6 +99,36 @@ test("macOS Seatbelt writes only the workspace and denies direct network", async
   }
 });
 
+test("macOS Seatbelt execution leaves no background process behind", async (context) => {
+  if (process.platform !== "darwin" || !seatbeltUsable) {
+    assert.fail("Seatbelt is unavailable on this host");
+    return;
+  }
+  // #2278: Seatbelt has no PID namespace. A process the command left running
+  // used to outlive the execution and keep writing the workspace afterwards.
+  const gateways = new EgressGatewayRegistry(dataDir, undefined, async () => [
+    { address: "127.0.0.1", family: 4 },
+  ]);
+  let pid = 0;
+  // A failed assertion must not leave the sleeper behind for its whole lifetime.
+  context.after(() => { try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ } });
+  try {
+    const result = await executeShell(config(), {
+      agentId: "main",
+      code: "sleep 30 >/dev/null 2>&1 & printf '%s' $!",
+      executionId: "macos-seatbelt-descendant",
+      permissionEpoch: epoch("macos-descendant"),
+      workspaceRoot,
+    }, undefined, undefined, gateways);
+    assert.equal(result.exitCode, 0, result.stderr);
+    pid = Number(result.stdout.trim());
+    assert.ok(Number.isInteger(pid) && pid > 1, `the command reported its background process as ${result.stdout}`);
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  } finally {
+    await gateways.close();
+  }
+});
+
 test("macOS Seatbelt reaches an allowed domain only through the runner gateway", async (context) => {
   if (process.platform !== "darwin" || !seatbeltUsable) {
     assert.fail("Seatbelt is unavailable on this host");
