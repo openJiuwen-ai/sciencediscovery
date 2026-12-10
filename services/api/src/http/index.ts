@@ -1296,13 +1296,18 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   const WEB_SYNC_RETRY_DELAYS_MS = [3_000, 3_000, 5_000, 10_000, 20_000];
   const jiuwenSwarmWebSyncAbort = new AbortController();
   // Boot companions that outlive a short-lived server's first request: the
-  // delayed model-secret-key warm and the first MCP catalog refresh. A test
-  // server can be closed well inside their delay, and both write into the data
-  // directory when they wake up (the refresh connects through the MCP gateway,
-  // which logs into `logs/`, and the key warm may create its key file). Teardown
-  // aborts this before it waits for the companions, so `closeApiServer()` really
-  // means "this process is done writing here" (#2365).
+  // delayed model-secret-key warm, the first MCP catalog refresh and the
+  // sample-session seed. A test server can be closed well inside their delay,
+  // and all three write into the data directory when they wake up (the refresh
+  // connects through the MCP gateway, which logs into `logs/`; the key warm may
+  // create its key file; the seed writes a sample session). Teardown aborts
+  // this before it waits for them, and then joins every handle — including the
+  // warm and the seed when the abort arrives after they already started — so
+  // `closeApiServer()` really means "this process is done writing here" (#2365).
   const bootWorkAbort = new AbortController();
+  const bootModelSecretKeyWarmDelayMs = dependencies.bootModelSecretKeyWarmDelayMs ?? 10_000;
+  const bootCatalogRefreshDelayMs = dependencies.bootCatalogRefreshDelayMs ?? 2_000;
+  const resolveBootModelSecretKey = dependencies.bootModelSecretKey ?? modelSecretKey;
   // [W33-1] The model-secret key is now resolved lazily ([W33-1] in
   // store.ts / custom-servers.ts: fresh installs skip the DPAPI unwrap —
   // a powershell.exe child measured ~5s inside the startup contention
@@ -1311,11 +1316,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   // instead of paying the spawn on a request. Best-effort: a failure here
   // surfaces only when real usage hits the same memoized promise, and
   // short-lived test servers simply never reach the 10s delay.
-  void ready.then(async () => {
-    await delay(10_000, undefined, { signal: bootWorkAbort.signal }).catch(() => undefined);
+  // This handle is what makes the close a drain: `bootWorkAbort` can stop a warm
+  // that has not started yet, but a warm already inside `modelSecretKey()` when
+  // the abort fires still writes its key file, so teardown awaits this promise.
+  const bootModelSecretKeyWarm = ready.then(async () => {
+    await delay(bootModelSecretKeyWarmDelayMs, undefined, { signal: bootWorkAbort.signal }).catch(() => undefined);
     // Aborted: a closing server must not start a key-file write of its own.
     if (bootWorkAbort.signal.aborted) return;
-    await modelSecretKey(resolve(config.dataDir, "model-secrets.key")).catch(() => undefined);
+    await resolveBootModelSecretKey(resolve(config.dataDir, "model-secrets.key")).catch(() => undefined);
   }).catch(() => undefined);
   // [W37-②] Two boot-window companions now wait for `ready` instead of
   // firing inside initialize_platform_services. E1's three-arm attribution
@@ -1330,8 +1338,12 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   // unchanged: the same warn lines fire on failure, the seed's store writes
   // stay serialized on the settingsMutationQueue, and a mid-seed failure
   // still rolls back for the next start to retry.
+  // The seed is fire-and-forget on the boot path (W37-1: awaiting it here parked
+  // seconds of DPAPI resolution inside the health gate), but its handle is kept
+  // so teardown can join it: a close during the seed's own writes waits for them.
+  let sampleSessionSeed: Promise<unknown> | undefined;
   const catalogBootRefresh = ready.then(async () => {
-    await delay(2_000, undefined, { signal: bootWorkAbort.signal }).catch(() => undefined);
+    await delay(bootCatalogRefreshDelayMs, undefined, { signal: bootWorkAbort.signal }).catch(() => undefined);
     // Teardown aborts this hook and then awaits it, so a closed server neither
     // starts a catalog refresh nor opens gateway connections after the close
     // (#2365: the refresh used to connect and log into the data directory while
@@ -1350,7 +1362,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       console.warn("MCP catalog was unavailable during API startup:", error);
     });
     if (config.sampleSession) {
-      void seedSampleSession(store).catch((error: unknown) => {
+      // Do not start the seed after teardown aborted: it writes like the other
+      // companions. A seed that had already started is joined by its handle
+      // below, so the abort never loses a write that is in flight.
+      if (bootWorkAbort.signal.aborted) return;
+      sampleSessionSeed = seedSampleSession(store).catch((error: unknown) => {
         apiLog.warn("sample_session_failed", { reason: shortErrorMessage(error) });
       });
     }
@@ -5833,13 +5849,18 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     // its async writers can access a data directory after the caller removes it.
     await ready.catch(() => undefined);
     // Cancel the boot companions before waiting for them: the order is "cancel
-    // the external waits, then drain". Aborting first is what keeps
-    // `catalogBootRefresh` from starting a refresh while teardown is running;
-    // awaiting it afterwards is what keeps its own logging out of the window
-    // between this close returning and the caller removing the directory.
+    // the external waits, then drain". Aborting first is what keeps a companion
+    // from starting its work while teardown is running: `catalogBootRefresh`
+    // from opening gateway connections, the warm from creating a key file.
     bootWorkAbort.abort();
     jiuwenSwarmWebSyncAbort.abort();
     await catalogBootRefresh;
+    // Then join what the abort cannot cancel: a key resolution or a seed that
+    // had already started when the abort fired. Awaiting them is what keeps
+    // their writes out of the window between this close returning and the
+    // caller removing the directory (#2365).
+    await bootModelSecretKeyWarm;
+    await sampleSessionSeed;
     await exportPreviews.close();
     await packageExports.close();
     // Deletions answer from the catalog and reclaim files afterwards; leaving
