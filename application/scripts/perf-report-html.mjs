@@ -867,7 +867,20 @@ function docWithRows(doc, id, title, unit, makeHint, metricId = null) {
 }
 
 docWithRows(sizeDoc, "size", "① 安装包大小", "MB", () => `installer ${sizeDoc.installer?.mb ?? "—"}MB · platform ${sizeDoc.platform ?? "—"}`, "1-installer-size");
-docWithRows(installDoc, "install", "② 安装时长", "ms", () => `ditto 计时 · ${basename(installDoc.installer || "")}`, "2-install-duration");
+// ②'s automation line is not the same shape on both platforms, and the hint
+// must not claim it is: macOS times a `ditto` copy into a temp dir, Windows
+// times a real NSIS /S install to the installer process's exit. Which one ran
+// is readable from the row's own component (`install-dit` / `install-nsis`),
+// so the hint branches on the document instead of hard-coding ditto. An
+// unrecognised component falls back to a neutral label rather than naming a
+// tool that did not run.
+const installTimerLabel = (doc) => {
+  const component = doc?.rows?.[0]?.component;
+  if (component === "install-nsis") return "NSIS /S 计时";
+  if (component === "install-dit") return "ditto 计时";
+  return "安装计时";
+};
+docWithRows(installDoc, "install", "② 安装时长", "ms", () => `${installTimerLabel(installDoc)} · ${basename(installDoc.installer || "")}`, "2-install-duration");
 
 // ③④ first / warm sessions, ⑤ the api-domain rows split OUT of them (F24:
 // all six groups always render — a single-session doc used to drop ④

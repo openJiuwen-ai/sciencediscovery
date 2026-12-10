@@ -41,7 +41,7 @@ const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> appli
 // script it is supposed to pin drifted away.
 // pathToFileURL for the same reason as in the perf-gate test: import() takes a
 // URL, and a bare `D:\...` path is not one on Windows.
-const { sizeVerdict, sizeRows, sizeFailureCount, worstOf } = await import(pathToFileURL(join(here, "scripts", "real-install-report.mjs")).href);
+const { sizeVerdict, sizeRows, sizeFailureCount, worstOf, windowsInstallDuration, installRows, renderHtml, realMetrics } = await import(pathToFileURL(join(here, "scripts", "real-install-report.mjs")).href);
 const SCRIPT = join(here, "scripts", "real-install-report.mjs");
 
 /**
@@ -1252,4 +1252,352 @@ test("F6: a dir holding ONLY the legacy sessions.json still reads it whole", (t)
   const titles = html.match(/<title>自动化 · [^<]+<\/title>/g) ?? [];
   assert.ok(titles.some((x) => x.includes("1.1s")), "a purely pre-rename dir still contributes its ③");
   assert.ok(titles.some((x) => x.includes("10.0s")), "and its ④, read from the one legacy document");
+});
+
+// --- 10. F13 / F14: the real install's own clock, and the two macOS labels --
+//
+// F13: `installer.nsh` has been writing `install duration: N ms` into
+// `<INSTDIR>\logs\install-diagnostics.log` since the instrumentation shipped,
+// and nothing in the product read it — so ② said a real install cannot be
+// timed, which this head makes false on Windows. The reader is pinned here
+// because the two ways it can come back empty mean different things, and
+// flattening them into one "缺失" sends a reader to reinstall for a number
+// that cannot appear.
+//
+// F14: `windowsInstallFacts()` has carried an `installerName` field since it
+// was written, and the renderer never read it — so a Windows report printed
+// `DMG  D:\...\ScienceDiscovery-0.4.3-setup.exe` and told the reader the
+// product had been copied into /Applications, a directory that does not exist
+// there.
+//
+// These drive the two exported helpers directly rather than the CLI: the
+// Windows discovery path reads the real machine's uninstall registry, which a
+// test must not fake, and the point being pinned here is what the helpers DO
+// with a log they are handed — not where they found it.
+
+/** A throwaway install dir whose logs/ holds the given diagnostics text. */
+function installDirWith(t, text) {
+  const root = mkdtempSync(join(tmpdir(), "sd-install-dur-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  if (text !== null) {
+    mkdirSync(join(root, "logs"), { recursive: true });
+    writeFileSync(join(root, "logs", "install-diagnostics.log"), text);
+  }
+  return root;
+}
+
+test("F13: the installer's duration line is read out of install-diagnostics.log", (t) => {
+  const dir = installDirWith(t, [
+    "[2026-12-11 01:00:00] install start: old-install-present=no",
+    "[2026-12-11 01:00:58] install duration: 58412 ms (onInit to section tail)",
+    "[2026-12-11 01:00:58] install section end: extraction+tail done",
+    "",
+  ].join("\r\n"));
+
+  const got = windowsInstallDuration(dir);
+  assert.equal(got.ms, 58412, "the millisecond count is the number the installer wrote");
+  assert.equal(got.reason, null, "a successful read names no reason");
+  assert.match(got.source, /install-diagnostics\.log$/, "and says which file it came from");
+});
+
+test("F13: several installs in one log — the LAST line is the install on disk", (t) => {
+  // The installer opens the file in APPEND mode at all three write sites and
+  // never deletes or truncates it, so a machine that installed three times
+  // carries three duration lines. The registry points at the tree the most
+  // recent install produced, so the newest line is the one that describes it.
+  // Taking the FIRST match would report an install that is no longer on disk.
+  const dir = installDirWith(t, [
+    "[2026-12-01 01:00:00] install duration: 99000 ms (onInit to section tail)",
+    "[2026-12-05 01:00:00] install duration: 71000 ms (onInit to section tail)",
+    "[2026-12-11 01:00:00] install duration: 58412 ms (onInit to section tail)",
+    "",
+  ].join("\r\n"));
+
+  assert.equal(windowsInstallDuration(dir).ms, 58412, "the newest install wins, not the first line");
+});
+
+test("F13: the three ways this reads empty are told apart", (t) => {
+  // Each reason means something different to the reader, and the card prints
+  // it: "no install dir" is a machine that never installed the product,
+  // "no log" is an install whose logs are gone, "no duration line" is an
+  // install that predates the instrumentation. Only the last one is fixed by
+  // reinstalling with a current build.
+  const noLog = installDirWith(t, null);
+  assert.deepEqual(windowsInstallDuration(noLog), { ms: null, source: null, reason: "no-log" },
+    "an install dir with no logs/ at all is no-log");
+
+  const noLine = installDirWith(t, "[2026-12-11 01:00:00] install start: old-install-present=no\r\n");
+  assert.equal(windowsInstallDuration(noLine).reason, "no-duration-line",
+    "a log that exists but carries no duration line is no-duration-line");
+
+  assert.equal(windowsInstallDuration(null).reason, "no-install-dir",
+    "no install dir at all is its own case");
+});
+
+test("F13: ② carries the measured ms and says what the span is", (t) => {
+  const rows = installRows({ install: { installDurationMs: 58412, installDurationReason: null } }, []);
+  assert.equal(rows.length, 1, "② is still one row — a number replaces the gap, it does not add a row");
+  assert.equal(rows[0].value, 58412, "the installer's own millisecond count is the real value");
+  assert.equal(rows[0].unit, "ms");
+  // The span is the point of the fix. Without it a reader compares this
+  // against the gate's 99.4s line, which stops later (the installer process's
+  // exit) and so measures a different thing.
+  assert.match(rows[0].note, /安装向导启动/, "the note must name where the clock starts");
+  assert.match(rows[0].note, /文件全部展开完/, "and where it stops");
+  assert.match(rows[0].note, /含向导停留时间/, "an interactive install folds in wizard dwell time");
+  assert.match(rows[0].note, /不含收尾的预热和完成页/, "and excludes the warm-up and finish page");
+  assert.match(rows[0].note, /口径不同/, "so the two lines are not directly comparable");
+});
+
+test("F13: a measured ② is not judged against the automation budget", (t) => {
+  // The automation row carries a hang budget for ITS OWN measurement, which
+  // ends at the installer process's exit. Judging the real number against it
+  // would read as "your install was fine" or "your install was slow" on a
+  // different quantity — so the row reports what was measured and no verdict.
+  const automation = [{ install: { rows: [{ component: "install-dit", durationMs: 52000, budget: 180000, verdict: "ok" }] } }];
+  const rows = installRows({ install: { installDurationMs: 58412, installDurationReason: null } }, automation);
+  assert.equal(rows[0].verdict, "not-judged", "a measured ② must not borrow the automation row's verdict");
+  assert.equal(rows[0].budget, null, "nor its budget — the two lines end at different points");
+});
+
+test("F13: an unreadable ② stays missing and names WHY", (t) => {
+  // "本机无此项" on its own reads as a broken feature. This machine's own
+  // install (2026-12-10 20:07) predates the instrumentation (22:10 the same
+  // evening), so this is the case a reader on this host actually hits.
+  const rows = installRows({ install: { installDurationMs: null, installDurationReason: "no-duration-line" } }, []);
+  assert.equal(rows[0].value, null, "no number is invented");
+  assert.equal(rows[0].verdict, "missing");
+  assert.match(rows[0].note, /早于打点功能/, "the note must say the install predates the instrumentation");
+  assert.match(rows[0].note, /不是同一件事/, "and keep the warning that the automation line is a different thing");
+});
+
+test("F13: ② reads the Windows automation row's budget too (install-nsis, not only install-dit)", (t) => {
+  // The budget lookup used to find `install-dit` only, so on a Windows chain
+  // it found nothing. It is still not used to judge anything (see above), but
+  // a lookup that silently matches nothing on half the platforms is a lookup
+  // nobody notices is broken.
+  const automation = [{ install: { rows: [{ component: "install-nsis", durationMs: 61000, budget: 180000, verdict: "ok" }] } }];
+  const rows = installRows({ install: { installDurationMs: null, installDurationReason: "no-log" } }, automation);
+  assert.equal(rows[0].budget, 180000, "a Windows chain's install-nsis row contributes its budget");
+});
+
+// --- 11. F14: the two labels that name a macOS artifact --------------------
+//
+// Asserted on the RENDERED HTML rather than on the two local label variables,
+// because the defect was precisely that the renderer never read the field the
+// facts carried: `windowsInstallFacts()` has had `installerName` since it was
+// written, and a test that checked the facts object would have passed the
+// whole time. What a Windows reader sees is the only thing that was wrong.
+
+/** Minimal data object renderHtml() accepts, with the given install facts. */
+function renderHtmlWithInstall(t, install) {
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+  return renderHtml({
+    generatedAt: "2026-12-11T00:00:00.000Z",
+    budgetName: "real",
+    toleranceRatio: 1.4,
+    sources: {
+      api: { file: "api.log", size: 1, name: "api.log", otherCandidates: [] },
+      shell: { file: "shell.log", size: 1, name: "shell.log", otherCandidates: [] },
+    },
+    install,
+    launches: [],
+    reloadTails: [],
+    chats: [],
+    metrics: {},
+  }, { historyRoot: hist });
+}
+
+/** The install-facts <dl> out of that render. */
+function renderWithInstall(t, install) {
+  const html = renderHtmlWithInstall(t, install);
+  const dl = /<dl class="kv">[\s\S]*?<\/dl>/.exec(html);
+  assert.ok(dl, "the install-facts table must be rendered when the install exists");
+  return dl[0];
+}
+
+const WIN_FACTS = {
+  appPath: String.raw`D:\ProgramData\SD\ScienceDiscovery`,
+  appExists: true,
+  version: "0.4.3",
+  bundleCreatedAt: 1794000000000,
+  bundleSizeBytes: 1531000000,
+  dmgPath: String.raw`D:\Users\jiang\Downloads\ScienceDiscovery-0.4.3-setup.exe`,
+  dmgSizeBytes: 581000000,
+  dataDirCreatedAt: 1794003600000,
+  dataDir: String.raw`D:\data`,
+  gapMs: 3600000,
+  piecesMB: {},
+  piecesSource: "resources/version.json",
+  installerName: "安装包",
+  installDurationMs: 58412,
+  installDurationSource: "logs/install-diagnostics.log",
+  installDurationReason: null,
+};
+
+test("F14: a Windows report labels the setup .exe 安装包, not DMG", (t) => {
+  const dl = renderWithInstall(t, WIN_FACTS);
+  assert.match(dl, /<dt>安装包<\/dt>/, "the installer row must be labelled by what it is");
+  assert.ok(!/<dt>DMG<\/dt>/.test(dl), "a Windows report must not label a setup .exe DMG");
+  assert.match(dl, /ScienceDiscovery-0\.4\.3-setup\.exe/, "and the row must still name the file it found");
+});
+
+test("F14: a Windows report does not say the product was copied into /Applications", (t) => {
+  // /Applications does not exist on Windows. The row was telling a reader
+  // their product had been copied into a macOS directory, on the same page
+  // whose install facts are the evidence for ①.
+  const dl = renderWithInstall(t, WIN_FACTS);
+  assert.ok(!dl.includes("/Applications"), "no macOS path may appear in a Windows install-facts table");
+  assert.match(dl, /<dt>装进安装目录<\/dt>/, "the copy row names where it actually went");
+});
+
+test("F14: a macOS report keeps DMG and 拷进 /Applications", (t) => {
+  // The other half: the Windows fix must not take the macOS wording with it.
+  // A report that drops `installerName` (the macOS facts never set it) is
+  // unchanged, and its labels are still correct there.
+  const { installerName, ...macFacts } = WIN_FACTS;
+  const dl = renderWithInstall(t, { ...macFacts, dmgPath: "/Users/x/Downloads/ScienceDiscovery-0.4.3.dmg" });
+  assert.match(dl, /<dt>DMG<\/dt>/, "macOS still calls its installer a DMG");
+  assert.match(dl, /<dt>拷进 \/Applications<\/dt>/, "and still says where the bundle went");
+  assert.ok(!dl.includes("安装包"), "the Windows-only label must not leak onto macOS");
+  assert.ok(!dl.includes("装进安装目录"), "nor its copy-row counterpart");
+});
+
+test("F14: the labels are escaped, not interpolated raw", (t) => {
+  // `installerName` comes from the facts object, so it goes through esc()
+  // like every other cell in that table.
+  const dl = renderWithInstall(t, { ...WIN_FACTS, installerName: "<script>x</script>" });
+  assert.ok(!dl.includes("<script>"), "the label must not be able to inject markup");
+  assert.match(dl, /&lt;script&gt;/, "it must appear escaped");
+});
+
+// --- 12. F13: the six survivors the mutation run exposed -------------------
+//
+// The first version of these pins drove the two helpers directly and left four
+// paths uncovered; a mutation run caught all four. Each is a revert that would
+// have shipped green:
+//
+//   - the read CALL inside windowsInstallFacts() — the helpers were tested,
+//     the fact that nothing calls them was not (that is the F13 defect itself)
+//   - an unparseable number accepted as a real measurement
+//   - structurallyMissing back to an unconditional true, which tells the trend
+//     card 「再跑多少次也不会有点」 on a machine that now produces points
+//   - realMetrics' ② branch, which feeds the snapshot AND the trend curve
+//   - COMPARABILITY.install, the sentence that told the reader a real install
+//     cannot be timed
+
+test("F13: windowsInstallFacts() actually CALLS the reader — the F13 defect itself", (t) => {
+  // The reader being correct is not the fix; being CALLED is. F13 was
+  // precisely "the measurement lands and nothing opens it", so a pin that only
+  // drives windowsInstallDuration() would pass while the number sits unread.
+  // windowsInstallFacts() resolves the install dir from the real machine's
+  // registry, so this asserts the wiring through the exported facts shape:
+  // every field the reader produces must be present on the facts object, and
+  // they are only present because the call ran.
+  const src = readFileSync(SCRIPT, "utf8");
+  const facts = src.slice(src.indexOf("function windowsInstallFacts()"), src.indexOf("function windowsInstallDuration("));
+  assert.match(facts, /windowsInstallDuration\(installDir\)/,
+    "windowsInstallFacts must call the reader — a reader nobody calls is the defect F13 named");
+  for (const field of ["installDurationMs", "installDurationSource", "installDurationReason"]) {
+    assert.match(facts, new RegExp(`facts\\.${field}\\s*=`),
+      `the facts object must carry ${field}, or ② has nothing to read`);
+  }
+  // And ② must read it from there, not from its own separate probe.
+  const rows = src.slice(src.indexOf("export function installRows("), src.indexOf("function launchRows("));
+  assert.match(rows, /ins\.installDurationMs/,
+    "installRows must take the value from the facts object");
+});
+
+test("F13: an unparseable or non-positive duration is refused, not reported", (t) => {
+  // GetTickCount64 subtraction can land on 0 when the tick file was written
+  // and read inside the same millisecond, and a truncated write could leave a
+  // number the regex would not match at all. A 0 here would print as a real
+  // "0 ms install" — the most misleading possible value for a metric whose
+  // whole point is how long an install takes.
+  for (const [text, why] of [
+    ["[2026-12-11 01:00:00] install duration: 0 ms (onInit to section tail)\r\n", "a zero duration"],
+    ["[2026-12-11 01:00:00] install duration: -5 ms (onInit to section tail)\r\n", "a negative duration"],
+  ]) {
+    const dir = installDirWith(t, text);
+    const got = windowsInstallDuration(dir);
+    assert.equal(got.ms, null, `${why} must not be reported as a measurement`);
+    assert.equal(got.reason, "unparseable", `${why} must be named as unparseable`);
+  }
+});
+
+test("F13: realMetrics ② carries the number, so the snapshot and the curve see it", (t) => {
+  // realMetrics feeds TWO consumers: the snapshot the next run reads back, and
+  // the trend curve's current point. A ② that reads fine in the card table but
+  // stays missing here would draw a curve with no real line while the table
+  // showed a number — the two disagreeing is the exact class of defect this
+  // report exists to prevent.
+  const measured = realMetrics(
+    { install: { installDurationMs: 58412, installDurationReason: null }, launches: [], chats: [] },
+    [],
+  );
+  assert.equal(measured.install.v, 58412, "the metric-level ② value is the measured number");
+  assert.equal(measured.install.verdict, "not-judged", "and it is not judged against the automation line");
+
+  const unread = realMetrics(
+    { install: { installDurationMs: null, installDurationReason: "no-log" }, launches: [], chats: [] },
+    [],
+  );
+  assert.equal(unread.install.v, null, "an unread ② stays null at the metric level too");
+  assert.equal(unread.install.verdict, "missing");
+});
+
+test("F13: the ② explainer no longer tells a Windows reader a real install cannot be timed", (t) => {
+  // That sentence was true before the instrumentation and is false on this
+  // head. It is asserted on the RENDERED card, not on the COMPARABILITY
+  // object, because the object is only wrong if the report actually prints it.
+  const dl = renderWithInstall(t, WIN_FACTS);
+  const html = renderHtmlWithInstall(t, WIN_FACTS);
+  const card = /<section class="card">\s*<header><span class="title">② 安装时长<\/span>[\s\S]*?<\/section>/.exec(html);
+  assert.ok(card, "the ② metric card must be rendered");
+  assert.ok(!card[0].includes("真机安装没有打点"),
+    "the report must not claim a real install has no instrumentation — it does now");
+  assert.match(card[0], /安装向导启动/, "the card must say where the real line's clock starts");
+  assert.match(card[0], /文件全部展开完/, "and where it stops");
+  assert.match(card[0], /安装进程退出/, "and what the automation line stops at instead");
+  assert.ok(dl.length > 0, "the install-facts table is still rendered");
+});
+
+test("F13: the trend card stops saying 再跑多少次也不会有点 on a host that can produce points", (t) => {
+  // `structurallyMissing` was a constant when ② could never carry a number.
+  // On Windows it can, so leaving it true tells a reader to stop trying on a
+  // machine where reinstalling with a current build does produce a point.
+  const src = readFileSync(SCRIPT, "utf8");
+  assert.match(src, /structurallyMissing:\s*!IS_WIN/,
+    "②'s structurallyMissing must follow the host — macOS has no instrumentation, Windows reads the installer's line");
+  assert.ok(!/rows: installRows, structurallyMissing: true/.test(src),
+    "an unconditional true would claim Windows can never produce a ② point");
+
+  // And the rendered trend card must not print the macOS-only growth hint.
+  const html = renderHtmlWithInstall(t, WIN_FACTS);
+  const trend = /<details class="card trend"[\s\S]*?② 安装时长[\s\S]*?<\/details>/.exec(html);
+  assert.ok(trend, "the ② trend card must be rendered");
+  assert.ok(!trend[0].includes("再跑多少次也不会有点"),
+    "a Windows reader must not be told that no number of runs can produce a point");
+});
+
+test("F14: the copy-row label is one of two fixed strings, never the facts' own text", (t) => {
+  // The first version of this pin asserted `!/<dt><b>/` after handing
+  // `installerName` a markup payload — and it was VACUOUS. `copyLabel` is
+  // chosen by whether `installerName` EXISTS, not from its content, so it can
+  // only ever be one of two literals and removing `esc()` around it changes
+  // nothing. A pin that cannot go red is worse than none: it reads as
+  // coverage. What is actually worth holding is the property that made it
+  // vacuous — the copy row never echoes caller-supplied text.
+  const hostile = { ...WIN_FACTS, installerName: "<b>x</b>" };
+  const dl = renderWithInstall(t, hostile);
+  const label = /<dt>([^<]*)<\/dt><dd>[^<]*<span class="muted"> bundle 创建时间/.exec(dl);
+  assert.ok(label, "the copy row must still be rendered");
+  assert.ok(["装进安装目录", "拷进 /Applications"].includes(label[1]),
+    `the copy label must be one of the two literals, got ${JSON.stringify(label[1])}`);
+  // The escaped payload belongs to the INSTALLER row, which is exactly where
+  // it should be — the point is that it is not the copy row's label.
+  const copyRow = /<dt>[^<]*<\/dt><dd>[^<]*<span class="muted"> bundle 创建时间/.exec(dl)[0];
+  assert.ok(!copyRow.includes("&lt;b&gt;") && !copyRow.includes("<b>"),
+    "the facts' own text must never become the copy row's label");
 });
