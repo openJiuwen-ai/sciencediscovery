@@ -22,13 +22,16 @@ export type AutoApprovalRule =
   | "action-not-auto-approved"
   | "artifact-download"
   | "command-not-recorded"
+  | "command-truncated"
+  | "glob-path"
   | "high-risk-command"
   | "not-proven-read-only"
   | "path-case-ambiguous"
   | "path-outside-workspace"
   | "public-web-fetch"
+  | "python-not-proven-read-only"
   | "read-only-command"
-  | "read-only-python"
+  | "recursive-hidden"
   | "sensitive-path"
   | "web-search"
   | "workspace-not-recorded"
@@ -72,7 +75,8 @@ export interface AutoApprovalInput {
 export function decideAutoApproval(input: AutoApprovalInput): AutoApprovalDecision {
   switch (input.action) {
     case "artifact_download":
-      return allow("artifact-download", "Downloading an artifact writes only the requested workspace file.");
+      return allow("artifact-download",
+        "Downloading an artifact writes only a path the download manager resolves inside the workspace.");
     case "connector":
       // `connector` covers every MCP source. Only the product's own web search
       // is known to be read-only; a third-party connector is not.
@@ -115,7 +119,15 @@ function decideCode(input: AutoApprovalInput): AutoApprovalDecision {
   const source = commandOf(input.description);
   if (!source) return ask("command-not-recorded", "The command was not recorded with this request.");
   if (!input.workspaceRoot) return ask("workspace-not-recorded", "The session workspace was not recorded with this request.");
-  if (source.language === "python") return decidePython(source.command);
+  if (source.truncated) {
+    return ask("command-truncated", "The command was too long to record in full, so its effect cannot be proven read-only.");
+  }
+  // v1 does not auto-approve Python. Scanning the text cannot prove a script
+  // never writes, reaches the network, or starts a process; a denylist only
+  // moves the next spelling of the same capability one step away.
+  if (source.language === "python") {
+    return ask("python-not-proven-read-only", "Auto cannot prove a Python script is read-only, so it always asks.");
+  }
   if (source.language === "shell") return decideShell(source.command, input);
   return ask("not-proven-read-only", "The tool call does not name whether it runs shell or Python code.");
 }
@@ -123,6 +135,7 @@ function decideCode(input: AutoApprovalInput): AutoApprovalDecision {
 interface CommandSource {
   command: string;
   language: "python" | "shell" | "unknown";
+  truncated: boolean;
 }
 
 /**
@@ -133,13 +146,15 @@ interface CommandSource {
 function commandOf(description: PermissionDescription | undefined): CommandSource | undefined {
   if (!description) return undefined;
   if (description.kind === "shell" || description.kind === "python") {
-    return description.command ? { command: description.command, language: description.kind } : undefined;
+    return description.command
+      ? { command: description.command, language: description.kind, truncated: description.truncated === true }
+      : undefined;
   }
   if (description.kind === "tool-call") {
     if (!description.detail) return undefined;
     const tool = (description.toolName ?? "").toLowerCase();
     const language = /python/.test(tool) ? "python" : /shell|execute|command/.test(tool) ? "shell" : "unknown";
-    return { command: description.detail, language };
+    return { command: description.detail, language, truncated: description.truncated === true };
   }
   return undefined;
 }
@@ -169,15 +184,8 @@ const HIGH_RISK_PROGRAMS = new Set([
   "reg", "shutdown", "spctl", "takeown",
 ]);
 
-const GIT_READ_ONLY_SUBCOMMANDS = new Set(["diff", "log", "status"]);
-
 const FIND_WRITE_OR_EXEC = [
   "-delete", "-exec", "-execdir", "-fls", "-fprint", "-fprint0", "-fprintf", "-ok", "-okdir",
-];
-
-const GIT_UNSAFE_FLAGS = [
-  "--config-env", "--exec-path", "--ext-diff", "--git-dir", "--open-files-in-pager", "--output",
-  "--receive-pack", "--upload-pack", "--work-tree",
 ];
 
 function decideShell(command: string, input: AutoApprovalInput): AutoApprovalDecision {
@@ -206,10 +214,10 @@ function decideShell(command: string, input: AutoApprovalInput): AutoApprovalDec
   if (WRITE_PROGRAMS.has(program)) {
     return ask("writes-or-runs", "The command can change files or run another program.");
   }
-  if (program === "git") {
-    const git = checkGit(argv);
-    if (git) return git;
-  } else if (!READ_ONLY_PROGRAMS.has(program)) {
+  if (!READ_ONLY_PROGRAMS.has(program)) {
+    // `git` is deliberately absent: even `status` reads workspace config that
+    // can name a program (fsmonitor), and `diff`/`log` can run textconv drivers
+    // from `.git/config` + `.gitattributes`.
     return ask("not-proven-read-only", "The command is not on the read-only list.");
   }
   const flags = checkArguments(program, argv);
@@ -242,17 +250,6 @@ function isHighRisk(program: string, argv: string[]): boolean {
   return false;
 }
 
-function checkGit(argv: string[]): AutoApprovalDecision | undefined {
-  const sub = argv[1];
-  if (!sub || !GIT_READ_ONLY_SUBCOMMANDS.has(sub)) {
-    return ask("not-proven-read-only", "This git subcommand is not on the read-only list.");
-  }
-  if (argv.some((arg) => arg === "-C" || arg === "-c" || GIT_UNSAFE_FLAGS.some((flag) => arg === flag || arg.startsWith(`${flag}=`)))) {
-    return ask("not-proven-read-only", "This git option changes the repository, the working tree, or runs an external program.");
-  }
-  return undefined;
-}
-
 function checkArguments(program: string, argv: string[]): AutoApprovalDecision | undefined {
   const args = argv.slice(1);
   if (program === "find" && args.some((arg) => FIND_WRITE_OR_EXEC.includes(arg))) {
@@ -262,7 +259,7 @@ function checkArguments(program: string, argv: string[]): AutoApprovalDecision |
     return ask("writes-or-runs", "This grep option runs another program.");
   }
   if (program === "sed") {
-    const inPlace = args.some((arg) => arg === "-i" || arg.startsWith("-i") || arg === "--in-place");
+    const inPlace = args.some((arg) => arg === "-i" || arg.startsWith("-i") || arg.startsWith("--in-place"));
     const extended = args.some((arg) => arg === "-e" || arg === "--expression");
     const quiet = args.includes("-n") || args.includes("--quiet") || args.includes("--silent");
     const prints = args.some((arg) => /^\d+(,\d+)?p$/.test(arg));
@@ -283,48 +280,135 @@ function checkArguments(program: string, argv: string[]): AutoApprovalDecision |
 }
 
 /** Programs whose non-flag arguments name files the process will open. */
-const PATH_PROGRAMS = new Set(["cat", "df", "du", "file", "find", "grep", "head", "ls", "rg", "sed", "stat", "tail", "wc"]);
+const PATH_PROGRAMS = new Set(["cat", "date", "df", "du", "file", "find", "grep", "head", "ls", "rg", "sed", "stat", "tail", "wc"]);
+
+/** `--flag=value` options whose value is a name pattern, not a path. */
+const PATTERN_VALUE_FLAGS = ["--exclude", "--exclude-dir", "--glob", "--iglob", "--include"];
+
+/** `find` predicates whose value is a pattern or a bound, not a path. */
+const FIND_NON_PATH_PREDICATES = new Set([
+  "-ilname", "-iname", "-ipath", "-iregex", "-lname", "-maxdepth", "-mindepth", "-name", "-path", "-regex", "-type",
+]);
 
 function checkPaths(program: string, argv: string[], input: AutoApprovalInput): AutoApprovalDecision | undefined {
-  const check = program === "git" ? gitPathArguments(argv) : PATH_PROGRAMS.has(program) ? pathArguments(argv) : [];
-  for (const candidate of check) {
+  const recursive = checkRecursiveReader(program, argv);
+  if (recursive) return recursive;
+  const candidates = PATH_PROGRAMS.has(program) ? pathArguments(program, argv) : [];
+  for (const candidate of candidates) {
+    // The shell expands a glob after this function has looked at the text, so
+    // a glob cannot be proven to name only workspace files.
+    if (/[*?[]/.test(candidate)) {
+      return ask("glob-path", "The shell would expand this path after the policy looked at it.");
+    }
     const decision = checkPath(candidate, input);
     if (decision) return decision;
   }
   return undefined;
 }
 
-function pathArguments(argv: string[]): string[] {
+/**
+ * Recursive readers reach dotfiles the credential-shape rule never sees as an
+ * argument. `grep -r` reads them at any depth; `rg` skips them unless asked.
+ */
+function checkRecursiveReader(program: string, argv: string[]): AutoApprovalDecision | undefined {
+  const args = argv.slice(1);
+  if (program === "grep"
+    && args.some((arg) => /^-[A-Za-z]*[rR]/.test(arg) || arg === "--recursive" || arg === "--dereference-recursive")) {
+    return ask("recursive-hidden", "A recursive grep reads hidden files, including credentials, under every directory it walks.");
+  }
+  if (program === "rg"
+    && args.some((arg) => arg === "--hidden" || arg === "--unrestricted" || /^-[A-Za-z]*u/.test(arg))) {
+    return ask("recursive-hidden", "This ripgrep option reads hidden files, including credentials.");
+  }
+  return undefined;
+}
+
+function pathArguments(program: string, argv: string[]): string[] {
   const paths: string[] = [];
+  let skipNext = false;
+  // grep, rg and sed take one non-flag operand that is a pattern or a script,
+  // not a path; it must not be resolved against the workspace.
+  let patternPending = program === "grep" || program === "rg" || program === "sed";
   for (const arg of argv.slice(1)) {
     if (!arg || arg === "-") continue;
-    if (arg.startsWith("--") && arg.includes("=")) {
-      const value = arg.slice(arg.indexOf("=") + 1);
-      if (isAbsoluteOnAnyPlatform(value) || value.startsWith("~")) paths.push(value);
+    if (skipNext) {
+      skipNext = false;
       continue;
     }
-    if (arg.startsWith("-")) continue;
+    if (arg.startsWith("--") && arg.includes("=")) {
+      if (PATTERN_VALUE_FLAGS.some((flag) => arg.startsWith(`${flag}=`))) continue;
+      if ((program === "grep" || program === "rg") && (arg.startsWith("--regexp=") || arg.startsWith("--expression="))) {
+        patternPending = false;
+        continue;
+      }
+      const value = arg.slice(arg.indexOf("=") + 1);
+      if (program === "sed" && arg.startsWith("--expression=")) continue;
+      if (isAbsoluteOnAnyPlatform(value) || value.startsWith("~") || /[*?[]/.test(value)) paths.push(value);
+      continue;
+    }
+    if (arg.startsWith("-")) {
+      if (program === "find" && FIND_NON_PATH_PREDICATES.has(arg)) {
+        skipNext = true;
+        continue;
+      }
+      if ((program === "grep" || program === "rg" || program === "sed")
+        && (arg === "-e" || arg === "--regexp" || arg === "--expression")) {
+        skipNext = true;
+        patternPending = false;
+        continue;
+      }
+      if ((program === "grep" || program === "rg" || program === "sed") && (arg === "-f" || arg === "--file")) {
+        // The next token is a file of patterns, so it is a path.
+        continue;
+      }
+      if (program === "date" && arg.startsWith("-f") && arg.length > 2) {
+        paths.push(arg.slice(2));
+        continue;
+      }
+      if ((program === "grep" || program === "rg") && arg.startsWith("-f") && arg.length > 2) {
+        paths.push(arg.slice(2));
+        continue;
+      }
+      if ((program === "grep" || program === "rg") && arg.startsWith("-e") && arg.length > 2) {
+        patternPending = false;
+        continue;
+      }
+      continue;
+    }
+    if (patternPending) {
+      patternPending = false;
+      continue;
+    }
     paths.push(arg);
   }
   return paths;
-}
-
-function gitPathArguments(argv: string[]): string[] {
-  // `git diff <rev> -- <path>` and `git log <rev>` accept revisions as well as
-  // paths; treating every operand as a path is conservative and inside the
-  // workspace for revisions.
-  return pathArguments(argv).filter((arg) => !/^[A-Za-z0-9_.-]+$/.test(arg) || arg.includes(".")
-    || arg.startsWith("/") || arg.startsWith("~") || /^[A-Za-z]:[\\/]/.test(arg) || arg.startsWith(".."));
 }
 
 function isAbsoluteOnAnyPlatform(value: string): boolean {
   return value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("\\\\");
 }
 
-/** Names that hold credentials even when the path is inside the workspace. */
-const SENSITIVE_BASENAMES = new Set([
-  ".env", ".git-credentials", ".netrc", ".npmrc", ".pypirc", "credentials", "id_dsa", "id_ed25519", "id_rsa",
-]);
+/**
+ * Names that hold credentials even when the path is inside the workspace.
+ * Matching by shape covers `.env.local` and `id_rsa`; the documented examples
+ * (`.env.example`, `id_rsa.pub`) stay readable.
+ */
+function sensitiveBasename(name: string): boolean {
+  const lower = name.toLowerCase();
+  if (/\.(example|sample|template)$/.test(lower)) return false;
+  if (lower.endsWith(".pub")) return false;
+  return lower === ".env" || lower.startsWith(".env.")
+    || lower === ".netrc" || lower === ".npmrc" || lower === ".pypirc" || lower === ".git-credentials"
+    || lower.startsWith("id_")
+    || /\.(pem|p12|pfx|key|jks|keystore)$/.test(lower)
+    || lower === "credentials" || /^credentials?\.(json|ya?ml|txt|ini|conf|cfg|toml)$/.test(lower);
+}
+
+function sensitiveDecision(name: string): AutoApprovalDecision | undefined {
+  return sensitiveBasename(name)
+    ? ask("sensitive-path", "The command reads a file that can carry credentials.")
+    : undefined;
+}
 
 function checkPath(candidate: string, input: AutoApprovalInput): AutoApprovalDecision | undefined {
   if (!input.workspaceRoot) return ask("workspace-not-recorded", "The session workspace was not recorded with this request.");
@@ -335,11 +419,17 @@ function checkPath(candidate: string, input: AutoApprovalInput): AutoApprovalDec
   }
   const base = api.resolve(input.cwd ?? input.workspaceRoot);
   let target = candidate;
-  if (target === "~" || target.startsWith("~/") || target.startsWith("~\\")) {
-    if (!input.homeDir) {
-      return ask("path-outside-workspace", "The command refers to the home directory, which is outside the session workspace.");
+  if (target.startsWith("~")) {
+    if (target === "~" || target.startsWith("~/") || target.startsWith("~\\")) {
+      if (!input.homeDir) {
+        return ask("path-outside-workspace", "The command refers to the home directory, which is outside the session workspace.");
+      }
+      target = input.homeDir + target.slice(1);
+    } else {
+      // `~user` and `~-` name someone else's home; the policy cannot resolve
+      // them, and treating them as relative names would place them inside.
+      return ask("path-outside-workspace", "The command names another user's home directory, which cannot be proven inside the session workspace.");
     }
-    target = input.homeDir + target.slice(1);
   }
   if (input.platform === "win32") target = msysPathToWindows(target);
   target = api.normalize(api.isAbsolute(target) ? target : api.resolve(base, target));
@@ -352,11 +442,7 @@ function checkPath(candidate: string, input: AutoApprovalInput): AutoApprovalDec
   }
 
   if (inside(resolvedTarget, resolvedRoot, api.sep, false)) {
-    const name = api.basename(resolvedTarget).toLowerCase();
-    if (SENSITIVE_BASENAMES.has(name)) {
-      return ask("sensitive-path", "The command reads a file that can carry credentials.");
-    }
-    return undefined;
+    return sensitiveDecision(api.basename(resolvedTarget));
   }
 
   // Windows is case-insensitive by definition; macOS usually is, but APFS can
@@ -364,7 +450,7 @@ function checkPath(candidate: string, input: AutoApprovalInput): AutoApprovalDec
   // inside: it is a different directory on one configuration.
   if (input.platform === "win32") {
     return inside(resolvedTarget, resolvedRoot, api.sep, true)
-      ? undefined
+      ? sensitiveDecision(api.basename(resolvedTarget))
       : ask("path-outside-workspace", "The command refers to a path outside the session workspace.");
   }
   if (input.platform === "darwin") {
@@ -444,76 +530,4 @@ export function tokenizeShell(command: string): string[] | undefined {
   if (quote) return undefined;
   if (started) argv.push(current);
   return argv;
-}
-
-/** Modules a read-only script may import. Anything else asks. */
-const SAFE_PYTHON_IMPORTS = new Set([
-  "abc", "array", "base64", "binascii", "bisect", "cmath", "collections", "copy", "csv", "dataclasses",
-  "datetime", "decimal", "difflib", "enum", "fractions", "functools", "hashlib", "heapq", "itertools",
-  "json", "math", "numbers", "operator", "random", "re", "statistics", "string", "struct", "textwrap",
-  "typing", "unicodedata",
-]);
-
-const PYTHON_UNSAFE = /\b(?:open|exec|eval|compile|__import__|breakpoint|input)\s*\(|\b(?:os|sys|subprocess|shutil|socket|requests|httpx|urllib|http|ftplib|smtplib|ctypes|importlib|pickle|marshal|tempfile|pathlib|glob|io|multiprocessing|threading|asyncio|webbrowser)\b/;
-
-function decidePython(command: string): AutoApprovalDecision {
-  if (!balancedDelimiters(command)) {
-    return ask("not-proven-read-only", "The script's delimiters are unbalanced, so it cannot be proven read-only.");
-  }
-  if (PYTHON_UNSAFE.test(command)) {
-    return ask("writes-or-runs", "The script can open files, use the network, or start another process.");
-  }
-  const imports = pythonImports(command);
-  if (!imports) return ask("not-proven-read-only", "The script's imports could not be read.");
-  for (const name of imports) {
-    if (!SAFE_PYTHON_IMPORTS.has(name)) {
-      return ask("not-proven-read-only", `The script imports ${name}, which is not on the read-only list.`);
-    }
-  }
-  return allow("read-only-python", "The script only computes; it does not open files, use the network, or start processes.");
-}
-
-/**
- * A cheap syntax sanity check. It deliberately ignores quoting, so a script
- * with an unbalanced bracket inside a string asks; that is the safe direction.
- */
-function balancedDelimiters(command: string): boolean {
-  const pairs: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
-  const stack: string[] = [];
-  for (const character of command) {
-    if (character === "(" || character === "[" || character === "{") stack.push(character);
-    else if (character in pairs && stack.pop() !== pairs[character]) return false;
-  }
-  return stack.length === 0;
-}
-
-/**
- * Every module a script imports, or `undefined` when an import line does not
- * match the forms this parser understands. An unparsed import is not trusted.
- */
-function pythonImports(command: string): string[] | undefined {
-  const modules: string[] = [];
-  for (const line of command.split("\n")) {
-    // `import math; print(math.pi)` is one line and two statements; only the
-    // import statements are read here, and the whole text is already scanned
-    // for unsafe names.
-    for (const statement of line.split(";")) {
-      const trimmed = statement.trim();
-      if (!trimmed.startsWith("import ") && !trimmed.startsWith("from ")) continue;
-      if (trimmed.startsWith("from ")) {
-        const match = /^from\s+([A-Za-z_][\w.]*)\s+import\s+.+$/.exec(trimmed);
-        if (!match) return undefined;
-        modules.push(match[1]!.split(".")[0]!);
-        continue;
-      }
-      const match = /^import\s+(.+)$/.exec(trimmed);
-      if (!match) return undefined;
-      for (const part of match[1]!.split(",")) {
-        const name = part.trim().split(/\s+/)[0];
-        if (!name || !/^[A-Za-z_][\w.]*$/.test(name)) return undefined;
-        modules.push(name.split(".")[0]!);
-      }
-    }
-  }
-  return modules;
 }

@@ -42,9 +42,12 @@ test("shell and python descriptions keep the command that will run", () => {
   // Older requests, and requests from a client that does not send it, stay valid.
   assert.deepEqual(normalizePermissionDescription({ kind: "shell" }), { kind: "shell" });
   assert.deepEqual(normalizePermissionDescription({ command: 42, kind: "python" }), { kind: "python" });
-  // Oversized text is bounded like every other command field.
+  // Oversized text is bounded, and the cut is recorded: the policy must not
+  // trust the visible prefix when the dangerous part may be in the tail.
   const long = normalizePermissionDescription({ command: "x".repeat(30_000), kind: "shell" });
-  assert.equal(long?.kind === "shell" ? long.command?.length : 0, 20_000);
+  assert.deepEqual(long, { command: "x".repeat(20_000), kind: "shell", truncated: true });
+  const exact = normalizePermissionDescription({ command: "x".repeat(20_000), kind: "shell" });
+  assert.equal(exact?.kind === "shell" ? exact.truncated : undefined, undefined);
 });
 
 test("command credentials are redacted before the request is stored", () => {
@@ -62,6 +65,16 @@ test("command credentials are redacted before the request is stored", () => {
     'curl --password "[REDACTED]" https://example.org');
   assert.equal(redactPermissionCommand("git clone https://user:secret@example.org/repo"),
     "git clone https://user:[REDACTED]@example.org/repo");
+  // A prefix is part of the variable name.
+  assert.equal(redactPermissionCommand("MY_TOKEN=abc123 ls"), "MY_TOKEN=[REDACTED] ls");
+  assert.equal(redactPermissionCommand("OPENAI_API_KEY=sk-abc123 ls"), "OPENAI_API_KEY=[REDACTED] ls");
+  // curl's user/password pair, in all three spellings.
+  assert.equal(redactPermissionCommand("curl -u user:pass https://example.org"),
+    "curl -u user:[REDACTED] https://example.org");
+  assert.equal(redactPermissionCommand("curl --user=user:pass https://example.org"),
+    "curl --user=user:[REDACTED] https://example.org");
+  assert.equal(redactPermissionCommand("curl -uuser:pass https://example.org"),
+    "curl -uuser:[REDACTED] https://example.org");
   // The shape a policy classifies stays readable.
   assert.equal(redactPermissionCommand("ls -la notes.md"), "ls -la notes.md");
 });
