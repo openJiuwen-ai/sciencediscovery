@@ -485,3 +485,87 @@ test("the chain carrier is never ingested as a gate under either name", () => {
     rmSync(cur, { recursive: true, force: true });
   }
 });
+
+// --- F2: the compat fallbacks must be EXECUTED, not just described -----------
+//
+// The PR calls these fallbacks the critical ones, yet the rewritten suite wrote
+// only the new names, so nothing exercised them: deleting the fallback branch
+// would not have turned anything red. Both failures are silent by construction
+// — a missed history read prints "fresh chain" and resets the two-strike streak
+// to a first strike for the whole 14-day retention window, which is exactly when
+// the rule is being relied on.
+//
+// These two cases pin behaviour that was previously verified by hand only.
+test("F2a: a LEGACY trend.json in --previous still carries the chain (second strike)", () => {
+  const prev = mkdtempSync(join(tmpdir(), "two-strike-prev."));
+  const cur = mkdtempSync(join(tmpdir(), "two-strike-cur."));
+  try {
+    // The previous artifact is a PRE-RENAME pack: its chain lives in
+    // `trend.json`, not `perf-history-<tag>.json`. It is the 14-day window this
+    // compat branch exists for.
+    writeGate(cur, "sessions", "ci-mac", [REG("run-enqueue", "first"), OK("stack-spawned", "first")]);
+    assert.equal(runStrike(cur).status, 0);
+    const chain = JSON.parse(readFileSync(historyPath(cur), "utf8"));
+
+    const prevDir = join(prev, "artifact");
+    mkdirSync(prevDir, { recursive: true });
+    // ONLY the legacy name is present — no new-name history file at all.
+    writeFileSync(join(prevDir, "trend.json"), JSON.stringify(chain, null, 2));
+    rmSync(historyPath(cur));
+
+    // Same regression again: the legacy chain must be read, or this would be a
+    // first strike (exit 0) and the two-strike rule would silently stop firing.
+    writeGate(cur, "sessions", "ci-mac", [REG("run-enqueue", "first"), OK("stack-spawned", "first")]);
+    const res = runStrike(cur, prevDir);
+    assert.equal(res.status, 1, "the legacy trend.json must carry the chain into a second strike");
+    assert.match(res.stdout, /SECOND strike \(consecutive\)/);
+    assert.ok(
+      !/fresh chain/.test(res.stdout),
+      `the legacy history must NOT read as a fresh chain (stdout: ${res.stdout})`,
+    );
+
+    // The chain is REWRITTEN under the new name only, carrying both entries:
+    // no dual write, and the legacy read is not lost.
+    const trend = JSON.parse(readFileSync(historyPath(cur), "utf8"));
+    assert.equal(trend.history.length, 2, "both entries survive the legacy -> new handoff");
+    assert.equal(trend.history[1].summary.regression, 1);
+    assert.ok(
+      !existsSync(join(cur, "trend.json")),
+      "the chain is written under the new name only — no dual write",
+    );
+  } finally {
+    rmSync(prev, { recursive: true, force: true });
+    rmSync(cur, { recursive: true, force: true });
+  }
+});
+
+test("F2b: a LEGACY sessions.json in --current reports a regression ONCE, not once per metric", () => {
+  const cur = mkdtempSync(join(tmpdir(), "two-strike-cur."));
+  try {
+    // The pre-rename layout: ③④⑤ all live in ONE `sessions.json`, and no
+    // per-metric file exists. The reader must find it through the legacy name.
+    const rows = [REG("run-enqueue", "first"), OK("stack-spawned", "first")];
+    writeFileSync(
+      join(cur, "sessions.json"),
+      JSON.stringify({ machine: "ci-mac", kind: "sessions", sessions: [{ kind: "first", rows }] }, null, 2),
+    );
+    for (const metric of ["3-cold-start", "4-warm-start", "5-first-chat"]) {
+      rmSync(join(cur, metricFileName(metric, TAG)), { force: true });
+    }
+
+    const res = runStrike(cur);
+    assert.equal(res.status, 0, "a first strike still only warns");
+    // The regression is ONE row in ONE session of ONE legacy doc. ③④⑤ share
+    // that legacy name, so a reader that treated the three legacy hits as three
+    // gates would file the same row three times and report three strikes.
+    const entry = JSON.parse(readFileSync(historyPath(cur), "utf8")).history.at(-1);
+    assert.deepEqual(
+      entry.regressions,
+      ["ci-mac/first/run-enqueue"],
+      "the legacy sessions.json regression is reported exactly once",
+    );
+    assert.equal(entry.summary.regression, 1, "the legacy sessions.json summary counts one regression, not three");
+  } finally {
+    rmSync(cur, { recursive: true, force: true });
+  }
+});

@@ -222,20 +222,44 @@ export function splitSessionRows(sessions) {
  *
  * `firstChat` is taken from the session that actually judged a chat, and
  * `accounting.failed` carries every failure (both sessions', if both failed) so
- * a red run explains itself without re-deriving it. */
-export function firstChatLedger(sessions) {
+ * a red run explains itself without re-deriving it.
+ *
+ * F3: the gate keeps its accounting verdict at the DOCUMENT level
+ * (`doc.accounting.failed`, perf-gate.mjs), and its sessions are
+ * `{kind, rows, summary, firstChat?}` — they carry no `accounting` of their
+ * own. So the per-session sweep below found nothing on every real run and ⑤
+ * always recorded `"accounting": {"failed": []}`: an artifact-only reader got a
+ * red `exitCode` with no reason, which is the exact case the field exists for.
+ * Measured on a two-round fixture with both `first-chat-run-end` marks removed:
+ * `perf-gate --json` exits 1 naming two failures (`reason: incomplete`), while
+ * `perf-5-first-chat-*.json` recorded `exitCode: 1` and `accounting.failed: []`.
+ *
+ * `docFailures` is therefore the authority. The per-session form is kept for
+ * any session that ever carries one (a future writer may stamp it there), and
+ * the two are merged without duplicating: a document-level failure already
+ * names its `session`, so it is not re-indexed. */
+export function firstChatLedger(sessions, docFailures) {
   const withLedger = (sessions || []).filter((s) => s && s.firstChat);
   const source = withLedger.find((s) => s.firstChat.complete) ?? withLedger[0] ?? null;
+  const perSession = (sessions || []).flatMap((s, session) =>
+    (s && s.accounting && Array.isArray(s.accounting.failed) ? s.accounting.failed : [])
+      // re-index onto this doc's own session order: the ledger records which
+      // SESSION failed, and the session index is only meaningful next to the
+      // sessions that produced it.
+      .map((f) => ({ ...f, session })),
+  );
+  const fromDoc = (Array.isArray(docFailures) ? docFailures : []).map((f) => ({ ...f }));
   return {
     ...(source ? { firstChat: source.firstChat } : {}),
     accounting: {
-      failed: (sessions || []).flatMap((s, session) =>
-        (s && s.accounting && Array.isArray(s.accounting.failed) ? s.accounting.failed : [])
-          // re-index onto this doc's own session order: the ledger records which
-          // SESSION failed, and the session index is only meaningful next to the
-          // sessions that produced it.
-          .map((f) => ({ ...f, session })),
-      ),
+      // The gate's own list already carries `session`, so it rides through
+      // unchanged. Per-session entries only add anything a document-level list
+      // did not already say; the identity check keeps one failure from being
+      // filed twice when a writer stamps it in both places.
+      failed: [
+        ...fromDoc,
+        ...perSession.filter((f) => !fromDoc.some((d) => d.session === f.session && d.reason === f.reason)),
+      ],
     },
   };
 }
@@ -273,8 +297,27 @@ export function readSessionsView(dir) {
   // because the reassembly below reads a per-metric `.rows` this shape has not
   // got. Handing it back whole is also the exact behavior the renderer had
   // before the rename, which is what a legacy read must reproduce.
-  const legacy = [cold, warm, chat].find((h) => h && h.legacy);
-  if (legacy && Array.isArray(legacy.doc.sessions)) {
+  //
+  // F6: this is the whole-document branch, so it must only run when the dir is
+  // purely pre-rename. `sessions.json` is the legacy name of ALL THREE metrics,
+  // so a MIXED dir — a leftover `sessions.json` plus even one new file from a
+  // later run — made every hit report `legacy: true` and the branch discarded
+  // the newer measurement entirely, serving stale numbers as the current run
+  // with nothing to warn about. Measured on such a dir (legacy warm 9999 ms
+  // alongside new ③ 6167 ms / ④ 1577 ms): the view came back as the legacy doc
+  // alone, both new files gone. The writers are all-or-nothing per run, so no
+  // CI flow produces the mix today; a manual re-run into a downloaded artifact
+  // dir, or an in-place upgrade of a dir already carrying the old layout, does.
+  //
+  // So: prefer the new layout whenever ANY of the three came from a new-name
+  // file. The legacy hit still contributes its scalar fields (machine /
+  // generatedAt / log / mode) through `docs` below, because it IS one of the
+  // three hits — that keeps a pre-rename pack rendering and lets a partially
+  // migrated dir read its newest files.
+  const hits = [cold, warm, chat];
+  const anyNew = hits.some((h) => h && !h.legacy);
+  const legacy = hits.find((h) => h && h.legacy);
+  if (!anyNew && legacy && Array.isArray(legacy.doc.sessions)) {
     return { doc: legacy.doc, parseError: null };
   }
 
