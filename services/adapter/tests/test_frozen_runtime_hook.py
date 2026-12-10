@@ -99,6 +99,10 @@ def test_the_spec_collects_the_adapter_and_probes_the_archive():
     # ... from the adapter source tree, not from an installed copy.
     assert "services\", \"adapter\", \"src\"" in text
     assert "pathex=[project_root, symphony_root, adapter_src]" in text
-    # ... and a build-time probe that refuses an archive without them.
-    assert "pyz.toc" in text
+    # ... and a build-time probe that refuses an archive without them. The probe
+    # reads the TOC through getattr so a PyInstaller API change fails the build
+    # instead of raising AttributeError, so the guard matches that spelling.
+    assert 'getattr(pyz, "toc"' in text
+    assert "_pyz_toc" in text
+    assert "_pyz_names" in text
     assert "_missing_adapter" in text
