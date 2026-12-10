@@ -504,6 +504,9 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   /** A search hit for an artifact, waiting for the panel to list it. */
   const pendingArtifact = useRef<PendingArtifact | undefined>(undefined);
+  /** The Session the reader was on when that hit was clicked. The wait ends if
+   *  they leave it; it does not require them to enter the hit's Session. */
+  const pendingArtifactSession = useRef<string | undefined>(undefined);
   /**
    * Bumped by every artifact hit.
    *
@@ -974,12 +977,17 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   }, []);
 
   const readSessionArtifacts = useCallback(
-    (target: string) => {
+    (target: string, options: { fresh?: boolean } = {}) => {
       // A cached list is final only when it was read completely: a background
       // Session whose read lost one Artifact keeps being retried, because
       // nothing else would ever read it again (only the open Session has
-      // `refreshPanel`).
-      if (artifactsBySession.current[target] !== undefined
+      // `refreshPanel`). A search hit asks for a document by name, which says
+      // the cached list may be older than that document — a background run can
+      // add one after the read — so it passes `fresh` to skip only this guard.
+      // The in-flight dedupe still applies: a second request for the same
+      // Session joins the read already under way.
+      if (!options.fresh
+        && artifactsBySession.current[target] !== undefined
         && !artifactsPartial.current.has(target)) return;
       if (artifactsReading.current.has(target)) return;
       artifactsReading.current.add(target);
@@ -3050,21 +3058,28 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
 
   /**
    * Finish an artifact search hit: the panel lists a Session's artifacts after
-   * `openSession` reads it, so the document opens when its output turns up.
+   * `readSessionArtifacts` reads the Session the hit names, so the document
+   * opens when its output turns up. The reader stays where they were — a hit
+   * in another Session is read beside the open conversation, not by switching
+   * to it.
    *
-   * The wait is dropped as soon as the reader is on another Session — opening a
-   * document they have already left would put it over the wrong conversation.
+   * The wait is dropped as soon as the reader leaves the Session they clicked
+   * from — opening a document they have already left would put it over the
+   * wrong conversation. The hit's own Session is not the gate: that is the
+   * Session whose list is still arriving.
    */
   useEffect(() => {
     const pending = pendingArtifact.current;
     if (pending === undefined) return;
-    if (sessionId !== pending.sessionId) {
+    if (sessionId !== pendingArtifactSession.current) {
       pendingArtifact.current = undefined;
+      pendingArtifactSession.current = undefined;
       return;
     }
     const hit = pendingArtifactHit(outputs, pending);
     if (hit === undefined) return;
     pendingArtifact.current = undefined;
+    pendingArtifactSession.current = undefined;
     void openArtifact(hit);
   }, [artifactTicket, openArtifact, outputs, sessionId]);
 
@@ -3280,11 +3295,15 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       ? TEXT.sidebar.recent
       : activeProject.name;
 
-  /** Open what a result names: a Session, a Project, or an artifact's Session —
-   *  and, for an artifact, the document itself once the panel lists it. */
+  /** Open what a result names: a Session, a Project, or an artifact — and, for
+   *  an artifact, the document itself once its Session's list arrives. */
   const openSearchResult = useCallback((result: WorkbenchSearchResult) => {
     setSearchQuery("");
     setSearchResults(undefined);
+    // A new hit supersedes a wait the previous one left behind: the reader is
+    // asking for this document, not the one they clicked before.
+    pendingArtifact.current = undefined;
+    pendingArtifactSession.current = undefined;
     if (result.kind === "project") {
       // `result.id` is `project:<id>`; the Project actions take the bare id the
       // rest of the API uses, which is why the hit carries `projectId`.
@@ -3294,23 +3313,32 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     if (result.sessionId === undefined) return;
     if (result.kind === "artifact") {
       // The id has to be the bare one — the route composes `artifact:<id>`, and
-      // `pendingArtifactHit` compares it with `output.artifact.id`. A hit for the
-      // Session already open has its outputs in hand, so it opens at once; any
-      // other is held until the read `openSession` starts lists them — which is
-      // why that read is started below, not assumed.
+      // `pendingArtifactHit` compares it with `output.artifact.id`. A hit whose
+      // output is already listed opens at once; any other waits for the read
+      // below. That read is the hit Session's artifact list, not `openSession`:
+      // the panel already lists every Session's output, so the hit opens
+      // beside the conversation the reader is in rather than switching to it.
       const plan = artifactHitPlan(outputs, { id: result.id, sessionId: result.sessionId }, sessionId);
       if ("open" in plan) {
         void openArtifact(plan.open);
         return;
       }
       pendingArtifact.current = plan.pending;
+      // The gate is the Session the reader clicked from: leaving it drops the
+      // wait, while the hit's own Session is only where the list comes from.
+      pendingArtifactSession.current = sessionId;
       setArtifactTicket((ticket) => ticket + 1);
-      void openSession(result.sessionId);
+      // A document already listed opens from `outputs` without another read.
+      // Anything else may be newer than a cached complete list — a background
+      // run can add it after that read — so that one read has to skip the
+      // cache instead of trusting it.
+      readSessionArtifacts(result.sessionId, {
+        fresh: pendingArtifactHit(outputs, plan.pending) === undefined,
+      });
       return;
     }
-    pendingArtifact.current = undefined;
     void openSession(result.sessionId);
-  }, [openArtifact, openSession, outputs, selectProject, sessionId]);
+  }, [openArtifact, openSession, outputs, readSessionArtifacts, selectProject, sessionId]);
 
 
   const actions: WorkspaceActions = useMemo(
