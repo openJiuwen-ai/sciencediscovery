@@ -242,15 +242,20 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
     const frame = requestAnimationFrame(() => {
       const active = document.activeElement;
       if (active instanceof Node && node.contains(active)) return;
+      const firstInside = (root: ParentNode): HTMLElement | undefined =>
+        [...root.querySelectorAll<HTMLElement>(DIALOG_FOCUSABLE)]
+          .find((candidate) => candidate.getClientRects().length > 0);
       const changed = [resultView.current, historyView.current]
         .find((candidate) => candidate !== null && candidate.getClientRects().length > 0);
       if (changed) {
-        changed.focus();
+        // A changed view with no focusable descendant — the emptied history list —
+        // cannot hold the keyboard itself: Tab would leave the panel from a
+        // tabIndex=-1 container. Fall back to the panel, whose node branch in the
+        // trap cycles to the first or last control (#1745 review).
+        (firstInside(changed) ?? node).focus();
         return;
       }
-      const first = [...node.querySelectorAll<HTMLElement>(DIALOG_FOCUSABLE)]
-        .find((candidate) => candidate.getClientRects().length > 0);
-      first?.focus();
+      (firstInside(node) ?? node).focus();
     });
     return () => cancelAnimationFrame(frame);
   }, [open, tab, submitState, followUpReceipt, history]);
