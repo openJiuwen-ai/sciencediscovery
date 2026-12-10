@@ -94,6 +94,11 @@
   background: var(--surface);
   color: var(--text);
   font-size: 12px;
+  transition: width 120ms ease-in-out;
+}
+
+.trajectory-search:focus {
+  width: 240px;
 }
 
 .trajectory-search:focus-visible {
