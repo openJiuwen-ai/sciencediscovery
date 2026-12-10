@@ -116,7 +116,16 @@ export function McpServerSettings({ client, sources, statuses, sessionId, sessio
       writeSettingsCache(client, "mcp-servers", items);
       if (active) setServers(items);
     }).catch((reason) => { if (active) setError(String(reason)); }).finally(() => { if (active) setLoading(false); });
-    void client.getLlmWikiSettings().then((settings) => { if (active) { setWikiUrl(settings.url); setWikiHasToken(settings.hasToken); } }).catch((reason) => { if (active) setError(String(reason)); });
+    // The wiki fields are their own settings surface. A client that predates the
+    // endpoint (or a test double that only exercises the server form) has no saved
+    // settings to show, and that must not fail the whole pane: only a real read
+    // error does.
+    const readWikiSettings = client.getLlmWikiSettings;
+    if (readWikiSettings) {
+      void readWikiSettings.call(client).then((settings) => {
+        if (active) { setWikiUrl(settings.url); setWikiHasToken(settings.hasToken); }
+      }).catch((reason) => { if (active) setError(String(reason)); });
+    }
     return () => { active = false; };
   }, [client]);
 
