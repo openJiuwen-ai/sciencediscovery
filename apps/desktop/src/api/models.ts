@@ -25,6 +25,7 @@ import type {
   RuntimeSettingsOverrides,
   TestModelConnectionRequest,
 } from "./types.js";
+import type { ModelThinkingEffort, ModelThinkingMode } from "@sciencediscovery/schema";
 
 /** The packaged build's identity, as `resources/version.json` records it.
  *  Every field is optional because a payload assembled without git metadata
@@ -87,7 +88,16 @@ export function listModels(client: ApiClient): Promise<ModelProfile[]> {
 export function updateModel(
   client: ApiClient,
   profile: ModelProfile,
-  change: { connectivityTimeoutMs?: number; model: string; name: string },
+  change: {
+    connectivityTimeoutMs?: number;
+    model: string;
+    name: string;
+    /** The model-level default (#2139). Omitted keeps what the profile stores;
+     *  the service narrows a value the variant does not accept, so the settings
+     *  row renders the answer, not what was posted. */
+    thinkingEffort?: ModelThinkingEffort;
+    thinkingMode?: ModelThinkingMode;
+  },
 ): Promise<ModelProfile> {
   return client.request<ModelProfile>(`/api/models/${encodeURIComponent(profile.id)}`, {
     body: JSON.stringify({
@@ -97,8 +107,8 @@ export function updateModel(
       ...(change.connectivityTimeoutMs !== undefined ? { connectivityTimeoutMs: change.connectivityTimeoutMs } : {}),
       model: change.model,
       name: change.name,
-      thinkingEffort: profile.thinkingEffort,
-      thinkingMode: profile.thinkingMode,
+      thinkingEffort: change.thinkingEffort ?? profile.thinkingEffort,
+      thinkingMode: change.thinkingMode ?? profile.thinkingMode,
       vision: profile.vision,
     }),
     method: "PUT",
