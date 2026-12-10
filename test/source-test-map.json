@@ -1993,6 +1993,18 @@
       ]
     },
     {
+      "source": "services/runner/src/external-environment.ts",
+      "risk": "P1",
+      "owner": "runner",
+      "tests": [
+        {
+          "source": "services/runner/src/external-environment.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/runner/src/execution-manager.ts",
       "risk": "P1",
       "owner": "runner",
