@@ -56,7 +56,9 @@ import {
   validatedWorkspace,
   workspaceBindArguments,
   workspaceQuotaExceededMessage,
-  workspaceQuotaPrecheckMessage,
+  assertWorkspaceWithinLimit,
+  workspaceLimitFor,
+  workspaceRecoveryGrowthMessage,
   workspaceSnapshot,
   workspaceUsageBytes,
   type SandboxLaunch,
@@ -370,9 +372,8 @@ export class KernelManager {
       this.config.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES,
       "maxOutputBytes",
     );
-    if (maxWorkspaceBytes > 0 && await workspaceUsageBytes(workspaceRoot) > maxWorkspaceBytes) {
-      throw new Error(workspaceQuotaPrecheckMessage(maxWorkspaceBytes));
-    }
+    // A workspace already over its quota is admitted with its current size as the limit (#2279).
+    const workspaceLimit = await workspaceLimitFor(workspaceRoot, maxWorkspaceBytes);
 
     const lostStateKey = JSON.stringify([request.permissionEpoch.sessionId, request.agentId, language]);
     for (const [existingKey, existing] of this.kernels) {
@@ -427,12 +428,16 @@ export class KernelManager {
     const before = await workspaceSnapshot(workspaceRoot);
     const startedAt = new Date().toISOString();
     let checkingQuota = false;
-    const quotaTimer = maxWorkspaceBytes > 0
+    const quotaTimer = workspaceLimit.ceiling > 0
       ? setInterval(() => {
           if (checkingQuota) return;
           checkingQuota = true;
           void workspaceUsageBytes(workspaceRoot).then((bytes) => {
-            if (bytes > maxWorkspaceBytes) void kernel!.stop(workspaceQuotaExceededMessage(maxWorkspaceBytes));
+            if (bytes > workspaceLimit.ceiling) {
+              void kernel!.stop(workspaceLimit.recovery
+                ? workspaceRecoveryGrowthMessage(workspaceLimit.ceiling)
+                : workspaceQuotaExceededMessage(workspaceLimit.ceiling));
+            }
           }).finally(() => { checkingQuota = false; });
         }, 100)
       : undefined;
@@ -448,9 +453,7 @@ export class KernelManager {
     } finally {
       if (quotaTimer) clearInterval(quotaTimer);
     }
-    if (maxWorkspaceBytes > 0 && await workspaceUsageBytes(workspaceRoot) > maxWorkspaceBytes) {
-      throw new Error(workspaceQuotaExceededMessage(maxWorkspaceBytes));
-    }
+    await assertWorkspaceWithinLimit(workspaceRoot, workspaceLimit);
     const after = await workspaceSnapshot(workspaceRoot);
     const createdFiles = [...after.keys()].filter((path) => !before.has(path)).toSorted();
     const modifiedFiles = [...after.entries()]
