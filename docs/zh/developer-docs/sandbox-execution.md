@@ -101,6 +101,11 @@ Command Line Tools 目录或所选环境时，对应的 `bin` 目录位于这些
 仍不在 `PATH` 中。Linux 沙箱仍为 `/usr/bin:/bin`，因此依赖 `/sbin` 工具的命令
 在两者之间不可移植；需要在两边都能跑时，用 `cksum`、`shasum` 或 `python3 -c 'import hashlib …'`。
 
+Seatbelt 配置还允许命令使用自己的文件描述符：`/dev/fd/N` 可读可写（`/dev/stdin`、`/dev/stdout`、
+`/dev/stderr` 都指向它），`/dev/zero` 可读，因此进程替换（`cat <(…)`）、重定向到 `/dev/stdout` 以及
+`dd if=/dev/zero` 都能在沙箱内运行。`/dev` 下的其他设备一律不放行，`/dev/zero` 也不可写（#2280）。`node test/api/sandbox-shell-idioms-journey.mjs`
+会在 Mac 上对着生产 Runner 逐项验证这些用法。
+
 ### 3.1 沙箱网络访问
 
 沙箱网络访问是系统设置里的策略，由 API 在创建 Permission Epoch 时快照进 epoch（`networkPolicy` + `networkAccess`，含内容派生的 `revision`），Runner 按该快照决定沙箱形态。它与「网络代理」设置无关：后者管的是 API / Gateway / MCP 自身的出站，不影响沙箱代码。

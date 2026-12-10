@@ -164,8 +164,19 @@ export async function buildSeatbeltProfile(options: SeatbeltProfileOptions): Pro
   (literal "/dev/null")
   (literal "/dev/random")
   (literal "/dev/urandom"))
+; The devices a command routinely needs, and no others under /dev. /dev/fd/N
+; names a descriptor the process already holds, so reading it (process
+; substitution, cat /dev/stdin) and writing it (> /dev/stdout, which only
+; reaches the pipe the Runner already captures) add no access the workload did
+; not have. /dev/stdin, /dev/stdout and /dev/stderr are links to /dev/fd/0..2,
+; and Seatbelt matches the resolved path, so they need no rule of their own.
+; /dev/zero is read-only. /dev/tty and every other device stay denied: a rule
+; for the whole of /dev would also name the disks (#2280). The pattern is a
+; Scheme #"..." literal rather than seatbeltRegex, which would escape the
+; characters that make it a pattern.
+(allow file-read* (literal "/dev/zero") (literal "/dev/fd") (regex #"^/dev/fd/[0-9]+$"))
 ${pathRules("file-read*", [...readPaths, ...writePaths])}
-(allow file-write* (literal "/dev/null"))
+(allow file-write* (literal "/dev/null") (regex #"^/dev/fd/[0-9]+$"))
 ${pathRules("file-write*", writePaths)}${shimsCacheRules}
 ${networkRules}
 `;
