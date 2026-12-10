@@ -139,8 +139,15 @@ if ($timedOut) {
   $code = 1
 } else {
   # the install FAILED check: a nonzero exit that still left a (partial)
-  # payload is a failed install, not a duration sample. $proc.ExitCode
-  # may throw once the handle is gone (NSIS relaunch) - best-effort read.
+  # payload is a failed install, not a duration sample.
+  #
+  # The read is best-effort because the handle can be gone, but NOT because
+  # the installer relaunches: a /S install does not relaunch (see the
+  # measurement above - the parent exited with the payload in place and no
+  # same-named child survived). The parent's exit IS the end of the work, so
+  # a relaunch could not extend this sample either way; what defends the
+  # number is the payload check above plus the next nightly's `elapsed=`
+  # against the regression line, not a wait on a process that was never seen.
   $exitCode = $null
   try { $exitCode = $proc.ExitCode } catch { }
   if ($exitCode -ne $null -and $exitCode -ne 0) {
