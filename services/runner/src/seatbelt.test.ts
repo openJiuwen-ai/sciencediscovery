@@ -10,6 +10,18 @@ import { join } from "node:path";
 
 import { buildSeatbeltProfile, canonicalPath, seatbeltHostCwd, seatbeltRegex, seatbeltString, shimsCacheFromHost } from "./seatbelt.js";
 
+/** The operand that names a command's own file descriptors (#2280). */
+const descriptorsPattern = '(regex #"^/dev/fd/[0-9]+$")';
+
+/**
+ * The distinct `(regex #"...")` operands in a generated profile, comments
+ * excluded. One operand may serve several rules, so it is listed once.
+ */
+function regexOperands(profile: string): string[] {
+  const rules = profile.split("\n").filter((line) => !line.trimStart().startsWith(";")).join("\n");
+  return [...new Set([...rules.matchAll(/\(regex #"[^"]*"\)/gu)].map((match) => match[0]))].toSorted();
+}
+
 test("Seatbelt strings escape profile metacharacters", () => {
   assert.equal(seatbeltString('a\\b"c'), '"a\\\\b\\"c"');
 });
@@ -54,13 +66,14 @@ test("the shim cache is read by file, never written, and never its directory", a
     assert.ok(rule, `file-read* must name ${literal}`);
   }
   // The siblings are matched as a prefix of the same file name, not the directory,
-  // and only on the read side — the cache contributes exactly one regex rule.
-  const regexRules = profile.split("\n").filter((line) => line.includes("(regex #") && line.includes("xcrun_db"));
-  assert.equal(regexRules.length, 1, regexRules.join("\n"));
-  const [cachePattern] = regexRules;
-  const pattern = cachePattern ?? "";
-  assert.ok(pattern.includes("file-read*"), pattern);
-  assert.ok(pattern.includes(`${join(userTemp, "xcrun_db")}-`), pattern);
+  // and only on the read side.
+  const cacheSiblings = `(regex ${seatbeltRegex(`${join(userTemp, "xcrun_db")}-`)})`;
+  assert.ok(profile.includes(`(allow file-read* ${cacheSiblings})`), profile);
+  // The whole profile is pinned here, not only the cache: apart from the
+  // descriptor pattern of #2280, this is its only regex operand. A regex rule
+  // added anywhere else therefore fails this case on a host that cannot run
+  // Seatbelt, instead of passing unnoticed.
+  assert.deepEqual(regexOperands(profile), [cacheSiblings, descriptorsPattern].toSorted());
   // Write is absent on purpose: the grant only silences a warning that stderr
   // stripping already keeps from the model, and it would let sandboxed code
   // leave bytes in a host cache that unsandboxed Xcode tools read. Removing
@@ -101,18 +114,20 @@ test("the Seatbelt profile grants the workload's own descriptors and /dev/zero, 
   const rules = profile.split("\n").filter((line) => line.trimStart() !== "" && !line.trimStart().startsWith(";"));
   const reads = rules.filter((line) => line.includes("file-read*"));
   const writes = rules.filter((line) => line.includes("file-write*"));
-  const descriptors = '(regex #"^/dev/fd/[0-9]+$")';
   assert.ok(reads.some((line) => line.includes('(literal "/dev/zero")')), profile);
   assert.ok(reads.some((line) => line.includes('(literal "/dev/fd")')), profile);
-  assert.ok(reads.some((line) => line.includes(descriptors)), profile);
+  assert.ok(reads.some((line) => line.includes(descriptorsPattern)), profile);
   // Writing a descriptor reaches only the pipes the Runner already captures.
-  assert.ok(writes.some((line) => line.includes(descriptors)), profile);
+  assert.ok(writes.some((line) => line.includes(descriptorsPattern)), profile);
   // The zero source is read-only, and neither the directory nor a terminal is named.
   assert.ok(!writes.some((line) => line.includes("/dev/zero")), profile);
   assert.ok(!writes.some((line) => line.includes('(literal "/dev/fd")')), profile);
   assert.ok(!rules.some((line) => line.includes("/dev/tty")), profile);
   // The whole of /dev would include the disks.
   assert.ok(!rules.some((line) => line.includes('(subpath "/dev")')), profile);
+  // With no shim cache in play, the descriptor pattern is the profile's only
+  // regex operand.
+  assert.deepEqual(regexOperands(profile), [descriptorsPattern]);
 });
 
 // Seatbelt mounts nothing, so the directory it starts in is a host directory:
