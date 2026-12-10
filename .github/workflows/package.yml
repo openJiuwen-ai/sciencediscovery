@@ -176,18 +176,30 @@ jobs:
           auth=(-H "Authorization: Bearer ${GITCODE_TOKEN}")
           if [ "$GC_TAG" = "daily" ]; then
             release_name="Daily Builds"
-            release_body=""
+            # GitCode rejects a release whose body is empty
+            # (400 "body must not be empty"), and this body is replaced by the
+            # download table once the uploads finish.
+            release_body="# Daily Builds"
           else
             release_name="v${BUILT_VERSION} Release Note"
             release_body=$(printf '# v%s Release Note\n\nBuilt by %s run %s from %s.' "$BUILT_VERSION" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_SHA")
           fi
           jq -n --arg t "$GC_TAG" --arg n "$release_name" --arg b "$release_body" --arg c "$GC_TARGET" \
                 '{tag_name:$t,name:$n,body:$b,target_commitish:$c}' > payload.json
-          curl -sS "${auth[@]}" -X POST "$api/releases" \
+          # A release that already exists answers the create call with an
+          # error, which is fine. What is not fine is leaving the job to fail
+          # later on a 404 for every upload URL, so read the release back and
+          # report the create response when it is really missing.
+          create_code=$(curl -sS "${auth[@]}" -X POST "$api/releases" \
             -H 'Content-Type: application/json' --data-binary @payload.json \
-            -o /dev/null -w 'create %{http_code}\n' || true
-
-          curl -sS "${auth[@]}" "$api/releases/$GC_TAG" -o rel.json || true
+            -o create.json -w '%{http_code}' || true)
+          rel_code=$(curl -sS "${auth[@]}" "$api/releases/$GC_TAG" -o rel.json -w '%{http_code}' || true)
+          if [ "$rel_code" = "404" ]; then
+            echo "::error::the ${GC_TAG} release does not exist and could not be created (HTTP ${create_code:-none})"
+            cat create.json 2>/dev/null || true
+            exit 1
+          fi
+          echo "release ${GC_TAG} ready (create ${create_code:-none}, lookup ${rel_code})"
           jq -r '.assets[]? | select(.type=="attach") | "\(.id) \(.name)"' rel.json > existing.txt || true
 
           start_upload() {
