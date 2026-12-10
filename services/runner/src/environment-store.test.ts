@@ -1327,7 +1327,7 @@ test("an external environment is usable while the managed starter is not ready",
   assert.equal(revision?.provisioner, "external");
   assert.equal(revision?.environmentId, environment.id);
   const snapshot = await store.snapshotBytes(environment.currentRevisionId);
-  assert.equal(`sha256:${createHash("sha256").update(snapshot).digest("hex")}`, revision?.snapshot.hash);
+  assert.equal(createHash("sha256").update(snapshot).digest("hex"), revision?.snapshot.hash);
 });
 
 test("external environments persist across a Runner restart", async (context) => {
