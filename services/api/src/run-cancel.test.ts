@@ -461,7 +461,7 @@ async function startApi(
   context.after(async () => {
     // Stop background exports before deleting the directory they write to.
     if (server) await closeApiServer(server);
-    await rm(dataDir, { force: true, recursive: true });
+    await rm(dataDir, { force: true, maxRetries: 10, recursive: true, retryDelay: 100 });
   });
   const [runnerUrl, gateway] = await Promise.all([startStubRunner(context), startGateway(context)]);
   server = createApiServer(testConfig(dataDir, runnerUrl), { mcpTransport: offlineMcpTransport });

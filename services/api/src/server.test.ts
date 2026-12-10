@@ -4007,7 +4007,10 @@ test("an uploaded attachment reaches the first model request at its stored path"
   assert.match(await response.text(), /The attachment is available/);
   const firstUserInput = modelInputs[0] ?? "";
   assert.ok(firstUserInput.includes(text), "the first task request carries the user's question");
-  assert.ok(firstUserInput.includes(`Uploaded workspace file: ${JSON.stringify(attachment.path)}`),
+  // JiuwenSwarm can wrap the user turn in a serialized envelope. Ignore the
+  // escaping around this fixture's filename while checking the same path.
+  const attachmentPrompt = firstUserInput.replace(/\\+"/g, '"');
+  assert.ok(attachmentPrompt.includes(`Uploaded workspace file: ${JSON.stringify(attachment.path)}`),
     "the first task request carries the authoritative attachment path");
   assert.match(firstUserInput, /pass this exact path to read_file/);
   assert.ok(!firstUserInput.includes("Content of this attachment"));
