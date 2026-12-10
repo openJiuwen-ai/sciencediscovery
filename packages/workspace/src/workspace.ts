@@ -179,6 +179,12 @@ function shellExecutionModelView(execution: Pick<AgentShellExecution,
       ...(networkPermission ? { networkPermission: {
         state: networkPermission.state,
         hosts: networkPermission.hosts,
+        // An approved denial issues its one-use token here, and the instruction
+        // below tells the model to pass it to a NEW run_shell call. No other
+        // surface carries that token, so leaving it out made the approval
+        // unusable; a blocked consent has no token to show.
+        ...(networkPermission.state === "allowed" && networkPermission.authorizationId
+          ? { authorizationId: networkPermission.authorizationId } : {}),
         ...(networkPermission.blockedHosts?.length ? { blockedHosts: networkPermission.blockedHosts } : {}),
         instruction: networkPermission.instruction,
       } } : {}),
@@ -219,11 +225,20 @@ function shellExecutionModelText(view: Record<string, unknown>): string {
   ].join("\n");
 }
 
+/** The model view minus the one-use network token: the model needs it for the
+ * next call, an audit record or trajectory does not. */
+function withoutNetworkAuthorization(view: Record<string, unknown>): Record<string, unknown> {
+  const permission = view.networkPermission as { authorizationId?: string } | undefined;
+  if (!permission?.authorizationId) return view;
+  const { authorizationId: _authorizationId, ...networkPermission } = permission;
+  return { ...view, networkPermission };
+}
+
 /** Preserve complete actionable output for audit without copying credentials,
  * authorization receipts or Runner-internal snapshots into the trajectory. */
 function shellExecutionAuditView(execution: AgentShellExecution, modelView: Record<string, unknown>): Record<string, unknown> {
   return {
-    ...modelView,
+    ...withoutNetworkAuthorization(modelView),
     id: execution.id,
     ...(execution.agentId ? { agentId: execution.agentId } : {}),
     ...(execution.runnerId ? { runnerId: execution.runnerId } : {}),
@@ -1925,7 +1940,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
         return {
           isError: shellExecutionIsError("completed", executionOutcome("completed", result)),
           content: [{ type: "text", text: shellExecutionModelText(modelView) }],
-          details: modelView,
+          details: withoutNetworkAuthorization(modelView),
         };
       },
       label: "Run shell",
