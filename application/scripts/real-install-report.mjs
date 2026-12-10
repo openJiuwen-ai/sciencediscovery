@@ -72,6 +72,11 @@ import {
 } from "./lib/parse-perf-timeline.mjs";
 import { judgeComponent, judgeSession, BUDGETS, TOLERANCE_RATIO } from "./lib/perf-verdict.mjs";
 import { readMetricDoc, readSessionsView } from "./lib/perf-metrics-files.mjs";
+// The per-metric prose lives in ONE module so this report and the automation
+// report cannot describe the same metric differently. ⑤ in particular is a
+// single window row, never a sum of its nested segments — a renderer that
+// restates that in its own words is how the two drift apart.
+import { glossaryHtml, cardDerivationHtml } from "./lib/perf-metric-glossary.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = resolve(here, "..");
@@ -1760,10 +1765,15 @@ function renderHtml(data, ctx = {}) {
   }).join("\n");
 
   // --- metric cards ------------------------------------------------------
+  // Each card carries its own one-line derivation under the title. The full
+  // explainer (including what each metric is prone to being misread as) sits
+  // once at the top of the report — repeating the trap under every card buried
+  // the table, which is the same reasoning the bigchart's off-scale note uses.
   const metricCards = METRICS.map((m) => {
     const rows = live[m.id];
     return `<section class="card">
   <header><span class="title">${esc(m.title)}</span>${verdictBadge(worstOf(rows))}</header>
+  ${cardDerivationHtml(esc, m.id)}
   <p class="hint">${esc(COMPARABILITY[m.id] || "")}</p>
   ${cardTableHtml(rows)}
 </section>`;
@@ -1844,6 +1854,26 @@ function renderHtml(data, ctx = {}) {
   .card .title { font-weight:600; font-size:15px; }
   .card .hint { color:var(--muted); font-size:12px; margin:4px 0 10px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
   .card header { display:flex; align-items:center; gap:10px; margin-bottom:6px; }
+  /* One-line derivation under a card's title. Prose, not the mono .hint class:
+     .hint carries file names and paths, and a sentence set in monospace at
+     12px is harder to read than the table it is explaining.
+     (No backticks in this comment: the whole stylesheet is one template
+     literal, so a backtick here would close it.) */
+  .card .derive { color:var(--fg); font-size:13px; margin:2px 0 8px; }
+  /* The top-of-report explainer. Collapsed by default like the other details
+     cards, but its summary states the subject so a reader knows what is inside
+     before opening it. */
+  details.card.glossary { padding:0; overflow:hidden; margin:0 0 20px; }
+  details.card.glossary > summary { list-style:none; cursor:pointer; display:flex; align-items:center; gap:10px;
+                                    padding:14px 18px; user-select:none; }
+  details.card.glossary > summary::-webkit-details-marker { display:none; }
+  details.card.glossary > summary .chev { color:var(--muted); font-size:12px; margin-left:auto; transition:transform .15s ease; }
+  details.card.glossary:not([open]) > summary .chev { transform:rotate(-90deg); }
+  .glossary-lead { margin:0 18px 10px; font-size:13px; color:var(--fg); }
+  .glossary-table { margin:0 18px 16px; width:auto; }
+  .glossary-table th[scope=row] { color:var(--fg); font-weight:600; font-size:13px; white-space:nowrap; }
+  .glossary-table td { font-size:13px; max-width:320px; }
+  .glossary-table td.trap { color:var(--muted); }
   table { border-collapse:collapse; width:100%; font-size:13px; }
   th,td { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
   th { color:var(--muted); font-weight:500; font-size:12px; }
@@ -1899,6 +1929,8 @@ function renderHtml(data, ctx = {}) {
     <span class="label">${esc(overallLabel)}</span>
     <span class="meta">${esc(overallMeta)}</span>
   </div>
+
+  ${glossaryHtml(esc)}
 
   <div class="section-title">历史趋势曲线</div>
   ${trendCards}
