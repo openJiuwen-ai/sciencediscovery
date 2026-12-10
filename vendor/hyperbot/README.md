@@ -1,9 +1,10 @@
 # Hyperbot TypeScript dependencies
 
-These are the output of the Hyperbot `pnpm pack` commands at
-[9ed038c](https://github.com/ThinkFlowLab/hyperbot/tree/9ed038c7d0cb5597f5fa173b1a29df463bb23ad9),
-the same revision used for the bundled server. The tarballs let frozen installs use
-the SDK and contracts from that revision before an upstream release is available.
+These archives were built from
+[Hyperbot `f939e0f`](https://github.com/ThinkFlowLab/hyperbot/tree/f939e0ff05427df56d8c7cbe4acae928aea61750),
+the same revision used for the bundled server. It includes the v0.0.2 release and
+the host execution SDK and native attachment changes from
+[Hyperbot PR #106](https://github.com/ThinkFlowLab/hyperbot/pull/106).
 
 From the pinned Hyperbot checkout, run `pnpm install --frozen-lockfile` and
 `pnpm build`, then run `pnpm --filter @hyperbot/contracts pack` and

@@ -18,7 +18,7 @@ packages:
   - services/*
   - packages/*
 overrides:
-  '@hyperbot/sdk>@hyperbot/contracts': file:./vendor/hyperbot/hyperbot-contracts-0.0.1.tgz
+  '@hyperbot/sdk>@hyperbot/contracts': file:./vendor/hyperbot/hyperbot-contracts-0.0.2.tgz
   # @modelcontextprotocol/sdk accepts ^8.17.1 and would otherwise keep the
   # ReDoS-affected 8.17.1 in the tree next to our own pinned 8.18.0.
   ajv: 8.18.0
