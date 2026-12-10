@@ -12069,3 +12069,162 @@ test("Reviewer HTTP routes refuse invalid starts and expose filtered, stale, and
   assert.equal(feedbackList.response.status, 200);
   assert.deepEqual(feedbackList.body.map((item) => item.id), [feedback.id]);
 });
+
+// --- External environment routes (#2252, PR2) ---------------------------
+
+test("API validates, creates, defaults and deletes external environments without a managed starter", async (context) => {
+  const root = resolve(process.cwd(), ".tmp", `external-api-${randomUUID()}`);
+  await mkdir(root, { recursive: true });
+  context.after(() => rm(root, { force: true, recursive: true }));
+
+  const now = new Date().toISOString();
+  const makeExternal = (id: string, revisionId: string, name: string): { environment: Environment; revision: EnvironmentRevision; snapshot: Buffer } => {
+    const snapshot = Buffer.from(`${JSON.stringify({ interpreterPath: `/envs/${name}/bin/python`, pythonVersion: "3.12.4" })}\n`);
+    const hash = createHash("sha256").update(snapshot).digest("hex");
+    const environment: Environment = {
+      createdAt: now,
+      currentRevisionId: revisionId,
+      external: {
+        architecture: "x86_64",
+        inputPath: `/envs/${name}`,
+        installAuthorized: false,
+        interpreterPath: `/envs/${name}/bin/python`,
+        platform: "linux",
+        prefixPath: `/envs/${name}`,
+        provenanceId: `external-${name}`,
+        pythonVersion: "3.12.4",
+        validation: { checkedAt: now, packages: [{ name: "numpy", version: "1.26.0" }], status: "valid" },
+      },
+      id,
+      kind: "external",
+      language: "python",
+      name,
+      status: "ready",
+      updatedAt: now,
+    };
+    const revision: EnvironmentRevision = {
+      channels: [], createdAt: now, environmentId: id, id: revisionId, language: "python",
+      languageVersion: "3.12.4", packages: ["numpy 1.26.0"], packageSpecHash: `external-${name}`,
+      platform: "linux", provisioner: "external", runnerVersion: "test",
+      snapshot: { hash, size: snapshot.length },
+    };
+    return { environment, revision, snapshot };
+  };
+
+  const first = makeExternal("external-1", "external-rev-1", "sci");
+  const environments: Environment[] = [first.environment];
+  const revisions: EnvironmentRevision[] = [first.revision];
+  const snapshots = new Map<string, Buffer>([[first.revision.id, first.snapshot]]);
+  let created = 0;
+
+  const runner = createHttpServer(async (request, response) => {
+    const url = new URL(request.url ?? "/", "http://runner.test");
+    const send = (status: number, body: unknown) => {
+      response.writeHead(status, { "content-type": "application/json" });
+      response.end(`${JSON.stringify(body)}\n`);
+    };
+    const readBody = async () => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      return JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+    };
+    if (url.pathname === "/health") return send(200, {
+      cgroupDelegated: false, cgroupMode: "none", cgroupRoot: "",
+      executionAuth: "bearer+hmac-sha256", executionUser: "test", executionTimeoutMs: 60_000,
+      maxFileBytes: 0, maxOutputBytes: 1_000_000, maxWorkspaceBytes: 1024, networkPolicy: "none",
+      noNewPrivileges: true, runnerVersion: "test", sandbox: "bubblewrap",
+      scientificEnvs: {
+        available: false, enabled: true, unavailableReason: "Managed starter is not installed",
+        external: { readOnlyEnforced: true, supported: true },
+        languages: [], provisioner: null, startersReady: false,
+      },
+      seccompBaseline: "multiarch-v1-profile-aware", status: "degraded", workerConcurrency: null,
+    });
+    if (url.pathname === "/execution-capability") return send(200, {
+      checkedAt: now, dependencyAvailable: true, instanceId: "test-runner", ready: true,
+      reason: "ready", sandbox: "bubblewrap", sandboxUsable: true,
+    });
+    if (url.pathname === "/environments" && request.method === "GET") return send(200, environments);
+    if (url.pathname === "/environment-revisions" && request.method === "GET") return send(200, revisions);
+    if (url.pathname === "/environments/validate-external" && request.method === "POST") {
+      const input = await readBody();
+      if (typeof input.interpreterPath !== "string") return send(400, { error: "interpreterPath is required" });
+      return send(200, {
+        architecture: "x86_64", checkedAt: now, inputPath: input.interpreterPath,
+        interpreterPath: "/envs/new/bin/python", packages: [{ name: "numpy", version: "1.26.0" }],
+        platform: "linux", prefixPath: "/envs/new", pythonVersion: "3.12.4", status: "valid",
+      });
+    }
+    if (url.pathname === "/environments" && request.method === "POST") {
+      const input = await readBody();
+      created += 1;
+      const next = makeExternal(`external-new-${created}`, `external-rev-new-${created}`, String(input.name ?? "new"));
+      environments.push(next.environment);
+      revisions.push(next.revision);
+      snapshots.set(next.revision.id, next.snapshot);
+      return send(201, next.environment);
+    }
+    const snapshotMatch = url.pathname.match(/^\/environment-revisions\/([^/]+)\/snapshot$/);
+    if (snapshotMatch) {
+      const snapshot = snapshots.get(decodeURIComponent(snapshotMatch[1]!));
+      if (!snapshot) return send(404, { error: "not found" });
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(snapshot);
+      return;
+    }
+    const environmentMatch = url.pathname.match(/^\/environments\/([^/]+)$/);
+    if (environmentMatch && request.method === "DELETE") {
+      const id = decodeURIComponent(environmentMatch[1]!);
+      const index = environments.findIndex((environment) => environment.id === id);
+      if (index >= 0) environments.splice(index, 1);
+      return send(200, { deleted: id });
+    }
+    return send(404, { error: "not found" });
+  });
+  await new Promise<void>((done) => runner.listen(0, "127.0.0.1", done));
+  context.after(() => new Promise<void>((done) => runner.close(() => done())));
+  const runnerUrl = `http://127.0.0.1:${(runner.address() as AddressInfo).port}`;
+
+  const server = createApiServer(testConfig(root, runnerUrl));
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  context.after(() => closeApiServer(server));
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  const listed = await fetch(`${origin}/api/environments`, { headers: authorization });
+  const listedText = await listed.text();
+  assert.equal(listed.status, 200, listedText);
+  assert.deepEqual((JSON.parse(listedText) as Environment[]).map((environment) => environment.id), ["external-1"]);
+
+  const validation = await fetch(`${origin}/api/environments/validate-external`, {
+    body: JSON.stringify({ interpreterPath: "/envs/new/bin/python" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(validation.status, 200);
+  assert.equal((await validation.json() as { status: string }).status, "valid");
+
+  const createdResponse = await fetch(`${origin}/api/environments`, {
+    body: JSON.stringify({ interpreterPath: "/envs/new/bin/python", kind: "external", language: "python", name: "new" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  const createdText = await createdResponse.text();
+  assert.equal(createdResponse.status, 201, createdText);
+  const createdEnvironment = JSON.parse(createdText) as Environment;
+  assert.equal(createdEnvironment.kind, "external");
+
+  const setDefault = await fetch(`${origin}/api/environments/default`, {
+    body: JSON.stringify({ environmentId: createdEnvironment.id }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "PUT",
+  });
+  assert.equal(setDefault.status, 200);
+  assert.equal((await (await fetch(`${origin}/api/environments/default`, { headers: authorization })).json() as { environmentId: string }).environmentId, createdEnvironment.id);
+
+  const deleted = await fetch(`${origin}/api/environments/${encodeURIComponent(createdEnvironment.id)}`, {
+    headers: authorization,
+    method: "DELETE",
+  });
+  assert.equal(deleted.status, 200);
+  assert.equal((await (await fetch(`${origin}/api/environments/default`, { headers: authorization })).json() as { environmentId: string | null }).environmentId, null);
+});

@@ -62,6 +62,11 @@ export async function manageRunnerEnvironment(runner: RunnerClient, store: Sessi
   if (path === "environment-setup" && method === "POST") return runner.setupScientificEnvironments();
   if (path === "environment-revisions" && method === "GET") return runner.listEnvironmentRevisions();
   if (path === "environments" && method === "GET") return runner.listEnvironments();
+  if (path === "environments/validate-external" && method === "POST") {
+    const interpreterPath = (body as { interpreterPath?: unknown } | null)?.interpreterPath;
+    if (typeof interpreterPath !== "string" || !interpreterPath.trim()) throw new Error("interpreterPath is required");
+    return runner.validateExternalEnvironment(interpreterPath);
+  }
   if (path === "environments" && method === "POST") return runner.createEnvironment(body as CreateEnvironmentRequest);
   const match = path.match(/^environments\/([^/]+)(?:\/(install|uninstall))?$/);
   if (match) {

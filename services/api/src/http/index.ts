@@ -3357,7 +3357,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         sendJson(response, 200, { deleted: skillId });
         return;
       }
-      const runnerManagement = url.pathname.match(/^\/api\/(?:remote-hosts|runners)\/([^/]+)\/(environment-setup|environment-revisions|environments(?:\/[^/]+(?:\/(?:install|uninstall))?)?|workspaces(?:\/[^/]+(?:\/files)?)?)$/);
+      const runnerManagement = url.pathname.match(/^\/api\/(?:remote-hosts|runners)\/([^/]+)\/(environment-setup|environment-revisions|environments(?:\/(?:validate-external|[^/]+(?:\/(?:install|uninstall))?))?|workspaces(?:\/[^/]+(?:\/files)?)?)$/);
       if (runnerManagement) {
         const hostId = decodePathParam(runnerManagement[1]!, "hostId");
         const host = store.getRemoteHost(hostId);
@@ -3422,11 +3422,40 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         sendJson(response, 200, setup);
         return;
       }
+      if (request.method === "GET" && url.pathname === "/api/environments/default") {
+        sendJson(response, 200, { environmentId: store.getDefaultExternalEnvironmentId() ?? null });
+        return;
+      }
+      if (request.method === "PUT" && url.pathname === "/api/environments/default") {
+        const body = await readJsonValue<{ environmentId?: unknown }>(request);
+        if (body?.environmentId !== undefined && body.environmentId !== null
+          && typeof body.environmentId !== "string") {
+          return sendError(response, 400, "environmentId must be a string or null");
+        }
+        const environmentId = typeof body?.environmentId === "string" && body.environmentId.trim()
+          ? body.environmentId.trim()
+          : undefined;
+        await store.setDefaultExternalEnvironmentId(environmentId);
+        sendJson(response, 200, { environmentId: environmentId ?? null });
+        return;
+      }
       if (request.method === "GET" && url.pathname === "/api/environments") {
         const health = await runnerClient.health();
-        if (!health.scientificEnvs?.available) return sendError(response, 503, health.scientificEnvs?.unavailableReason ?? "Scientific environments are unavailable");
+        // External environments are usable before the managed starter is ready;
+        // only refuse when neither route is available.
+        if (!health.scientificEnvs?.available && !health.scientificEnvs?.external?.supported) {
+          return sendError(response, 503, health.scientificEnvs?.unavailableReason ?? "Scientific environments are unavailable");
+        }
         await syncScientificEnvironmentCatalog(store, runnerClient, provenanceRecorder);
         sendJson(response, 200, store.listEnvironments());
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/api/environments/validate-external") {
+        const body = await readJsonValue<{ interpreterPath?: unknown }>(request);
+        if (typeof body?.interpreterPath !== "string" || !body.interpreterPath.trim()) {
+          return sendError(response, 400, "interpreterPath is required");
+        }
+        sendJson(response, 200, await runnerClient.validateExternalEnvironment(body.interpreterPath));
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/environments") {
@@ -3476,6 +3505,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       if (environmentMatch && request.method === "DELETE") {
         const environmentId = decodePathParam(environmentMatch[1]!, "environmentId");
         await runnerClient.deleteEnvironment(environmentId);
+        if (store.getDefaultExternalEnvironmentId() === environmentId) {
+          await store.setDefaultExternalEnvironmentId(undefined);
+        }
         await syncScientificEnvironmentCatalog(store, runnerClient, provenanceRecorder);
         sendJson(response, 200, { deleted: environmentId });
         return;

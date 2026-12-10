@@ -347,6 +347,30 @@ test("remote environment audit revisions never replace the local catalog or disa
   }
 });
 
+test("default external environment only accepts external records and clears when it disappears", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `default-external-${Date.now()}-${process.pid}`);
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const now = new Date().toISOString();
+  const managed = { createdAt: now, currentRevisionId: "rev-local", id: "starter-python", kind: "starter", language: "python", name: "base", updatedAt: now } as Environment;
+  const external = {
+    createdAt: now, currentRevisionId: "external-rev-1", id: "external-1", kind: "external",
+    language: "python", name: "sci", status: "ready", updatedAt: now,
+  } as Environment;
+  await store.replaceScientificEnvironmentCatalog([managed, external], []);
+
+  await store.setDefaultExternalEnvironmentId("external-1");
+  assert.equal(store.getDefaultExternalEnvironmentId(), "external-1");
+  await assert.rejects(
+    () => store.setDefaultExternalEnvironmentId("starter-python"),
+    /must be an external environment/,
+  );
+
+  await store.replaceScientificEnvironmentCatalog([managed], []);
+  assert.equal(store.getDefaultExternalEnvironmentId(), undefined, "a removed environment cannot stay the default");
+});
+
 test("server-generated Artifacts reject non-server versions with the same logical name", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `server-artifact-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });

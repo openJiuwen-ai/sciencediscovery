@@ -3195,6 +3195,25 @@ export class SessionStore {
     return structuredClone(this.catalog.environmentSourceSettings);
   }
 
+  getDefaultExternalEnvironmentId(): string | undefined {
+    return this.catalog.defaultExternalEnvironmentId;
+  }
+
+  async setDefaultExternalEnvironmentId(environmentId: string | undefined): Promise<string | undefined> {
+    if (environmentId) {
+      const environment = this.catalog.environments.find((candidate) => candidate.id === environmentId);
+      if (!environment || environment.kind !== "external") {
+        throw new Error("Default environment must be an external environment");
+      }
+      if (environment.status !== undefined && environment.status !== "ready") {
+        throw new Error(`Environment ${environmentId} is ${environment.status}`);
+      }
+    }
+    this.catalog.defaultExternalEnvironmentId = environmentId;
+    await this.saveCatalog();
+    return environmentId;
+  }
+
   async updateEnvironmentSourceSettings(
     input: UpdateEnvironmentSourceSettingsRequest,
   ): Promise<EnvironmentSourceSettings> {
@@ -7950,6 +7969,11 @@ export class SessionStore {
     // Remote execution imports immutable audit revisions, not the local
     // environment picker. Refreshing either Runner must retain past run refs.
     if (runnerId === "local") this.catalog.environments = structuredClone(environments);
+    if (this.catalog.defaultExternalEnvironmentId
+      && !this.catalog.environments.some((environment) => environment.id === this.catalog.defaultExternalEnvironmentId
+        && environment.kind === "external")) {
+      delete this.catalog.defaultExternalEnvironmentId;
+    }
     const systemRevisions = this.catalog.environmentRevisions
       .filter((revision) => isSystemEnvironmentRevisionId(revision.id));
     if (!systemRevisions.some((revision) => revision.id === DEFAULT_ENVIRONMENT_REVISION_ID)) {
