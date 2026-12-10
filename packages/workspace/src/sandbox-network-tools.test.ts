@@ -119,3 +119,15 @@ test("an ordinary offline shell result needs no network permission and remains s
   assert.match(JSON.stringify(result.content), /local result/);
   assert.doesNotMatch(JSON.stringify(result.content), /authorizationId|networkPermission/);
 });
+
+test("execution_status list keeps the approved network token out of details", async () => {
+  const permission = { state: "allowed" as const, hosts: ["pypi.org:443"], authorizationId: "retry", instruction: "Inspect files before retry" };
+  const execution = { id: "exec", state: "completed", result: { exitCode: 1, networkDeniedHosts: ["pypi.org:443"], networkPermission: permission } } as AgentShellExecution;
+  const tools = createWorkspaceTools(process.cwd(), { enabledConnectorIds: [], executePython: async () => { throw Error("unused"); },
+    executeShell: async () => { throw Error("unused"); },
+    shellExecutions: { start: async () => execution, wait: async () => execution, get: async () => execution, list: () => [execution],
+      logs: async () => { throw Error("unused"); }, cancel: async () => execution } });
+  const result = await tools.find(t => t.name === "execution_status")!.execute("status", {});
+  assert.match(result.content[0]!.text, /"authorizationId":"retry"/);
+  assert.doesNotMatch(JSON.stringify(result.details), /authorizationId/);
+});
