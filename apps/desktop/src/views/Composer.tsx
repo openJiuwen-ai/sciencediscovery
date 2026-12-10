@@ -33,6 +33,7 @@ import type { LandingCategory, LandingSeed } from "../app/landing.js";
 import { skillChoices, skillDraft, skillMark, slashQuery } from "../app/slash.js";
 import { useLoaded } from "../app/use-loaded.js";
 import { ideaTaskMissing, isIdeaTreeCommand } from "../idea/command.js";
+import type { EffectiveThinking } from "../app/model-thinking.js";
 import { TEXT } from "../text.js";
 import type { EvolveDirectionInput } from "@sciencediscovery/schema";
 import { AttachmentTray } from "./AttachmentTray.js";
@@ -126,6 +127,9 @@ interface Props {
   /** Why uploading is not on offer, or `undefined` when it is. A reason rather
    *  than a flag because the button's tooltip has to say what is missing. */
   attachBlocked?: string;
+  /** #2139: the effective thinking value of the open Session, for the model
+   *  menu. Absent where nothing has been resolved yet. */
+  thinking?: EffectiveThinking;
   /** Reads the expert catalog for 专家's flyout. Absent in a static render,
    *  where the flyout is never opened and there is nothing to fetch. */
   client?: ApiClient;
@@ -963,12 +967,16 @@ export function ModelMenu({
   onSelect,
   providers = [],
   selectedId,
+  thinking,
 }: {
   models: ModelProfile[];
   onAdd: () => void;
   onSelect: (modelId: string) => void;
   providers?: ModelProvider[];
   selectedId?: string;
+  /** #2139: what the next run will send, and which layer chose it. Absent on a
+   *  page with no open Session yet: there is nothing to resolve it against. */
+  thinking?: EffectiveThinking;
 }) {
   const list = useRef<HTMLDivElement>(null);
 
@@ -980,6 +988,15 @@ export function ModelMenu({
 
   return (
     <>
+      {thinking === undefined ? null : (
+        <p className="model-menu-thinking" title={TEXT.composer.thinkingHint}>
+          {TEXT.composer.thinkingEffective(
+            TEXT.settings.model.thinking.modes[thinking.mode] ?? thinking.mode,
+            thinking.effort,
+            TEXT.settings.model.thinking.source[thinking.source],
+          )}
+        </p>
+      )}
       <div className="model-menu-list" ref={list}>
         {models.map((model) => {
           const name = providerName(model.name);
@@ -1030,6 +1047,7 @@ export function ModelMenu({
  */
 export function Composer({
   activeProjectId,
+  thinking,
   approvalMode,
   automaticReviewEnabled,
   reviewerEnabled,
@@ -1697,6 +1715,7 @@ export function Composer({
             <div className="composer-dropdown is-models" onPointerDown={stop}>
               <ModelMenu
                 models={models}
+                thinking={thinking}
                 onAdd={() => {
                   setMenu(undefined);
                   onOpenSettings();

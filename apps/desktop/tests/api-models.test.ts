@@ -141,3 +141,42 @@ describe("failures", () => {
     );
   });
 });
+
+describe("the model profile write (#2139)", () => {
+  const stored = {
+    apiProtocol: "openai-chat-completions",
+    apiVariant: "deepseek",
+    baseUrl: "https://api.example.test/v1",
+    id: "m1",
+    model: "deepseek-chat",
+    name: "DeepSeek",
+    thinkingEffort: "high",
+    thinkingMode: "enabled",
+    vision: false,
+  } as unknown as Parameters<typeof models.updateModel>[1];
+
+  it("keeps the stored thinking default when the change says nothing about it", async () => {
+    const stub = new StubClient().reply({});
+    await models.updateModel(stub.asClient(), stored, { model: "deepseek-reasoner", name: "DeepSeek R" });
+    const call = stub.calls.at(-1)!;
+    assert.equal(call.path, "/api/models/m1");
+    assert.equal(call.init.method, "PUT");
+    const body = JSON.parse(String(call.init.body)) as Record<string, unknown>;
+    assert.equal(body.thinkingMode, "enabled");
+    assert.equal(body.thinkingEffort, "high");
+    assert.equal(body.model, "deepseek-reasoner");
+  });
+
+  it("sends the new thinking default when the change carries one", async () => {
+    const stub = new StubClient().reply({});
+    await models.updateModel(stub.asClient(), stored, {
+      model: "deepseek-chat",
+      name: "DeepSeek",
+      thinkingEffort: "max",
+      thinkingMode: "auto",
+    });
+    const body = JSON.parse(String(stub.calls.at(-1)!.init.body)) as Record<string, unknown>;
+    assert.equal(body.thinkingMode, "auto");
+    assert.equal(body.thinkingEffort, "max");
+  });
+});

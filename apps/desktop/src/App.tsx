@@ -51,6 +51,7 @@ import { CATALOG_FAILURES_BEFORE_STALE, createCatalogPoll } from "./app/catalog-
 import { resumeGitSkillImport } from "./app/git-skill-import-job.js";
 import type { GuideStep } from "./app/guide.js";
 import { isEmptyTranscript, landingKey } from "./app/landing.js";
+import { effectiveThinking } from "./app/model-thinking.js";
 import { isEmptyDraft, readDraft, writeDraft, type ComposerDraft } from "./app/draft-store.js";
 import { canExportSession } from "./app/session-export.js";
 import { sessionTitle } from "./app/session-title.js";
@@ -1894,8 +1895,15 @@ export function App({ initialToken }: Props) {
    *  after that the composer owns the field and reports every edit back. */
   const surfaceKey = landingKey(state);
   const savedDraft = readDraft(surfaceKey);
+  // #2139: what the next run will send, resolved the same way `runs/index.ts`
+  // resolves it (a settings override, then the model default, then the provider).
+  const composerThinking = effectiveThinking(
+    state.detail,
+    state.models.find((model) => model.id === state.selectedModelId),
+  );
   const composerProps: Omit<ComponentProps<typeof Composer>, "landing" | "seed" | "tag"> = {
     activeProjectId: state.activeProjectId,
+    thinking: composerThinking,
     // The session's own mode, else the reader's last choice, else the project/global
   // default the service would apply — never a third "follow settings" state (#1204).
   approvalMode: state.detail?.approvalMode ?? lastApprovalMode ?? state.defaultApprovalMode ?? "ask_for_dangerous",

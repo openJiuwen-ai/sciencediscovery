@@ -24,6 +24,8 @@ import {
   updateModel,
 } from "../../api/models.js";
 import type { ModelProfile, ModelProvider, ProviderModelList } from "../../api/types.js";
+import type { ModelThinkingEffort, ModelThinkingMode } from "@sciencediscovery/schema";
+import { modelThinkingView, THINKING_INHERIT_MODE } from "../../app/model-thinking.js";
 import { useLoaded } from "../../app/use-loaded.js";
 import type { WorkspaceActions, WorkspaceState } from "../../app/use-workspace.js";
 import { formatRelativeTime, formatStamp, TEXT } from "../../text.js";
@@ -118,6 +120,10 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
   /** A failed delete, kept on the row it belongs to: once the dialog closes the
    *  row is the only thing that still identifies the action. */
   const [rowFailure, setRowFailure] = useState<{ id: string; message: string }>();
+  /** The row whose thinking default is being written, and the failure it got
+   *  back (#2139). One at a time: the control that wrote it is what reports. */
+  const [thinkingSaving, setThinkingSaving] = useState<string>();
+  const [thinkingFailure, setThinkingFailure] = useState<{ id: string; message: string }>();
 
   const isDefault = (profile: ModelProfile) => profile.id === state.defaultModelId;
 
@@ -221,6 +227,33 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
       setTimeoutFailure(reason instanceof Error ? reason.message : TEXT.settings.model.timeoutSaveFailed);
     } finally {
       setSavingTimeout(false);
+    }
+  };
+
+  /**
+   * Save the model's own thinking default (#2139).
+   *
+   * The whole record is PUT the way every other write on this page is, and the
+   * row then renders the catalog answer rather than the submitted values: the
+   * service narrows a mode or effort the variant does not accept, so what was
+   * stored and what a run will send agree only after that answer.
+   */
+  const saveThinking = async (
+    profile: ModelProfile,
+    change: { thinkingEffort?: ModelThinkingEffort; thinkingMode?: ModelThinkingMode },
+  ) => {
+    setThinkingSaving(profile.id);
+    setThinkingFailure(undefined);
+    try {
+      await updateModel(client, profile, { model: profile.model, name: profile.name, ...change });
+      await actions.refreshCatalog();
+    } catch (reason) {
+      setThinkingFailure({
+        id: profile.id,
+        message: reason instanceof Error ? reason.message : TEXT.settings.model.thinking.saveFailed,
+      });
+    } finally {
+      setThinkingSaving(undefined);
     }
   };
 
@@ -341,6 +374,14 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
               text: modelTestRecordLine(stored),
             });
             const relative = probeResult?.testedAt === undefined ? "" : formatRelativeTime(probeResult.testedAt);
+            // What this variant accepts (#2139): the same contract the run path
+            // gated on, so a choice the row offers is one a run can send.
+            const thinking = modelThinkingView(profile, state.providers);
+            const storedThinkingMode = profile.thinkingMode ?? THINKING_INHERIT_MODE;
+            const savedThinking = [
+              thinking.mismatch?.mode === undefined ? undefined : `${TEXT.settings.model.thinking.mode} ${thinking.mismatch.mode}`,
+              thinking.mismatch?.effort === undefined ? undefined : `${TEXT.settings.model.thinking.effort} ${thinking.mismatch.effort}`,
+            ].filter((entry): entry is string => entry !== undefined).join(" / ");
             return (
               <article
                 className={`model-row${open ? " is-open" : ""}${unavailable ? " is-unavailable" : ""}`}
@@ -515,6 +556,65 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
                     </label>
                     <small className="field-help">{TEXT.settings.model.timeoutHint}</small>
                     {timeoutFailure ? <small className="row-note is-error">{timeoutFailure}</small> : null}
+                    <div className="model-thinking">
+                      <strong className="model-thinking-title">{TEXT.settings.model.thinking.title}</strong>
+                      <small className="field-help">{TEXT.settings.model.thinking.modeHint}</small>
+                      {thinking.controls.supported ? (
+                        <>
+                          <label className="model-field">
+                            <span>{TEXT.settings.model.thinking.mode}</span>
+                            <select
+                              className="field-input"
+                              disabled={thinkingSaving === profile.id}
+                              onChange={(event) => void saveThinking(profile, {
+                                thinkingMode: event.target.value as ModelThinkingMode,
+                              })}
+                              value={storedThinkingMode}
+                            >
+                              {thinking.modeChoices.map((choice) => (
+                                <option key={choice} value={choice}>{TEXT.settings.model.thinking.modes[choice]}</option>
+                              ))}
+                            </select>
+                          </label>
+                          {storedThinkingMode === "enabled" && thinking.effortChoices.length ? (
+                            <label className="model-field">
+                              <span>{TEXT.settings.model.thinking.effort}</span>
+                              <select
+                                className="field-input"
+                                disabled={thinkingSaving === profile.id}
+                                onChange={(event) => void saveThinking(profile, {
+                                  thinkingEffort: event.target.value as ModelThinkingEffort,
+                                })}
+                                value={profile.thinkingEffort ?? thinking.effortChoices[0]}
+                              >
+                                {thinking.effortChoices.map((effort) => (
+                                  <option key={effort} value={effort}>{effort}</option>
+                                ))}
+                              </select>
+                            </label>
+                          ) : null}
+                          <small className="field-help">{TEXT.settings.model.thinking.effortHint}</small>
+                        </>
+                      ) : (
+                        <small className="field-help">{TEXT.settings.model.thinking.unsupported}</small>
+                      )}
+                      {thinking.mismatch === undefined ? null : (
+                        <div className="row-note is-error model-thinking-mismatch">
+                          <span>{TEXT.settings.model.thinking.mismatch(savedThinking)}</span>
+                          <button
+                            className="link-button"
+                            disabled={thinkingSaving === profile.id}
+                            onClick={() => void saveThinking(profile, { thinkingMode: THINKING_INHERIT_MODE })}
+                            type="button"
+                          >
+                            {TEXT.settings.model.thinking.reset}
+                          </button>
+                        </div>
+                      )}
+                      {thinkingFailure?.id === profile.id ? (
+                        <small className="row-note is-error">{thinkingFailure.message}</small>
+                      ) : null}
+                    </div>
                     {stored ? (
                       <div className="model-test-record">
                         <div className="model-test-record-title">

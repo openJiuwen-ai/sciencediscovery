@@ -595,6 +595,10 @@ export const ZH = {
     /** Shown under an Idea Tree token, which asks for a research task rather
      *  than a design goal. */
     ideaTreePlaceholder: "请描述要研究的问题和判断依据",
+    /** #2139：模型菜单上方显示的生效思考设置与来源。 */
+    thinkingEffective: (mode: string, effort: string | undefined, source: string) =>
+      `思考：${mode}${effort === undefined ? "" : ` · ${effort}`}（${source}）`,
+    thinkingHint: "这条会话下一次运行会使用这个思考设置；模型自己的默认值在 设置 › 模型 里配置。",
     /** Beside the disabled send button while the draft is only an Idea Tree
      *  command: the command without a task cannot start a research (#1631). */
     ideaTreeTaskMissing: "请先补充研究任务再发送：只有研究思路树命令无法开始研究。",
@@ -1591,6 +1595,30 @@ export const ZH = {
       refreshing: "读取中…",
       saving: "正在保存…",
       providerSource: "服务商返回",
+      /** #2139：每个模型的思考默认值、生效值与来源。 */
+      thinking: {
+        title: "思考",
+        mode: "思考模式",
+        effort: "思考强度",
+        modes: {
+          auto: "跟随服务商默认",
+          disabled: "关闭",
+          enabled: "开启",
+        },
+        modeHint: "这是这个模型自己的默认值；会话里没有更具体的设置时，它就会生效。",
+        effortHint: "只在开启思考时使用。强度值是服务商自己的字符串，发送时不翻译。",
+        unsupported: "这个端点不声明思考控制：已保存的模式或强度不会发送给服务商。",
+        mismatch: (saved: string) => `已保存的 ${saved} 这个端点不接受，运行时会被换成受支持的值；请重新选择，或改为跟随服务商默认。`,
+        reset: "改为跟随服务商默认",
+        saveFailed: "没能保存思考设置，请重试。",
+        effective: (mode: string, effort: string | undefined) => effort === undefined ? `生效：${mode}` : `生效：${mode} · ${effort}`,
+        source: {
+          model: "模型默认",
+          provider: "服务商默认",
+          session: "会话设置",
+          settings: "项目或全局设置",
+        },
+      },
     },
     skills: {
       detail: "详情",

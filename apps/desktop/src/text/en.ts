@@ -587,6 +587,10 @@ export const EN: Text = {
     /** Shown under an Idea Tree token, which asks for a research task rather
      *  than a design goal. */
     ideaTreePlaceholder: "Describe the question to research and how to judge it",
+    /** #2139: the effective thinking pair of the conversation, above the model list. */
+    thinkingEffective: (mode: string, effort: string | undefined, source: string) =>
+      `Thinking: ${mode}${effort === undefined ? "" : ` · ${effort}`} (${source})`,
+    thinkingHint: "The next run of this conversation uses this thinking setting. The model's own default is configured in Settings › Models.",
     /** Beside the disabled send button while the draft is only an Idea Tree
      *  command: the command without a task cannot start a research (#1631). */
     ideaTreeTaskMissing: "Add the research task to send: a bare Idea Tree command cannot start a research.",
@@ -1549,6 +1553,30 @@ export const EN: Text = {
       refreshing: "Reading…",
       saving: "Saving…",
       providerSource: "Provider response",
+      /** #2139: the per-model thinking default, its effective value and source. */
+      thinking: {
+        title: "Thinking",
+        mode: "Thinking mode",
+        effort: "Thinking effort",
+        modes: {
+          auto: "Provider default (inherit)",
+          disabled: "Off",
+          enabled: "On",
+        },
+        modeHint: "This model's own default. It applies to every run that has no more specific session setting.",
+        effortHint: "Used only while thinking is on. The value is the provider's own string and is sent untranslated.",
+        unsupported: "This endpoint declares no thinking control, so a saved mode or effort is not sent to the provider.",
+        mismatch: (saved: string) => `Saved ${saved} is not accepted by this endpoint: the run will use a supported value instead. Choose again, or follow the provider default.`,
+        reset: "Follow the provider default",
+        saveFailed: "Could not save the thinking setting. Try again.",
+        effective: (mode: string, effort: string | undefined) => effort === undefined ? `Effective: ${mode}` : `Effective: ${mode} · ${effort}`,
+        source: {
+          model: "model default",
+          provider: "provider default",
+          session: "session setting",
+          settings: "project or deployment setting",
+        },
+      },
     },
     skills: {
       detail: "Details",

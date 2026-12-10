@@ -6543,3 +6543,13 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   font-size: 11px;
   overflow-wrap: anywhere;
 }
+
+/* #2139: the effective thinking pair the next run uses, above the model list. */
+.model-menu-thinking {
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+  margin: 0;
+  padding: 6px 12px;
+}
