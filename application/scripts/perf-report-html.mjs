@@ -244,11 +244,30 @@ const COMPONENT_GLOSS = {
   "first-byte": "首个回答字节进入 → 该段完成（内含 model-dispatch）",
   "recording-done": "录制收尾（嵌套在首字节之后的 tail 内）",
   "first-chat-e2e": "★ 大指标：run-enqueue-enter → run 终态标记 的墙钟跨度（非各段相加）",
-  "installer": "单文件二进制的体积（MB）",
+  // The three gates below are SHARED: perf-size-gate.mjs weighs mac/win
+  // installers and this PR's Linux binary with the same renderer, and the
+  // install/residue gates differ per platform in what they actually sweep.
+  // So these entries name only WHAT is measured, never HOW — no "always ok",
+  // no argv, no "does the directory still exist". An implementation detail in
+  // a gloss becomes a false statement the moment that implementation changes,
+  // and on the other two platforms it already was one: mac's port sweep uses
+  // lsof and can judge `hang` (perf-uninstall-check-mac.sh:150), and win's
+  // data footprint counts ENTRIES under the install dir, where an install
+  // directory that survives EMPTY is not residue (perf-uninstall-check-win.ps1).
+  // Platform-specific facts stay in each row's own `note`, which the producing
+  // gate writes — Linux's ports row already carries
+  // "extract-only path; serve not started by this gate".
+  "installer": "安装包体积（MB）",
+  "backend": "后端载荷体积（MB）",
+  "envs-template": "环境模板体积（MB）",
+  "python": "Python 运行时体积（MB）",
+  "micromamba": "micromamba 体积（MB）",
   "install-extract": "用户显式解包（`extract --to`）的墙钟耗时",
-  "processes": "删除解包目录后，argv 仍指向该目录的残留进程数",
-  "ports": "端口占用（此门只走解包路径，不启动 serve，故恒为 ok）",
-  "data-footprint": "解包目录是否仍然存在",
+  "install-dit": "macOS 用 `ditto` 拷入应用的墙钟耗时",
+  "install-nsis": "Windows 静默安装（NSIS）的墙钟耗时",
+  "processes": "残留进程数（卸载后仍指向安装位置或数据目录的进程）",
+  "ports": "监听端口占用（仍由本应用进程持有的监听套接字数）",
+  "data-footprint": "数据残留（安装位置或数据目录里还剩多少东西）",
 };
 
 // The first-chat window is NOT the sum of the eight segments, and a report
