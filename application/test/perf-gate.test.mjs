@@ -18,6 +18,19 @@ const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> appli
 // Windows, so the file would fail before its first case ran.
 const { accountingVerdict } = await import(pathToFileURL(join(here, "scripts", "lib", "perf-verdict.mjs")).href);
 
+// F1: writerPlatform() throws on any host that is neither win32 nor darwin
+// unless SD_PERF_MACHINE names a platform, and the tag below is derived inside
+// a test body, so on Linux the throw escaped the case instead of failing it
+// with a useful message. Defaulting the env here also covers every spawned
+// child (spawnSync passes {...process.env}).
+//
+// `??=` leaves a real SD_PERF_MACHINE alone, and two cases below still set it
+// explicitly — one to "ci-macos-test", one to "" to assert the gate reports
+// machine "unknown". This default changes nothing on the mac/win CI jobs:
+// writerPlatform reads process.platform first and only falls back to the tag
+// when the host cannot answer.
+process.env.SD_PERF_MACHINE ??= "ci-mac-test";
+
 // A minimal warm session: provisioning=false marker + one complete pair
 // (module-load -> stack-spawned) is enough to produce judged rows.
 const WARM_LOG = [
@@ -276,6 +289,68 @@ test("a chat whose window never closed FAILS the gate and names what is missing"
     assert.ok(
       doc.accounting.failed[0].missing.some((m) => m.includes("first-chat-run-end")),
       "the missing event must be named",
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// --- F3: the red run must explain itself IN THE ARTIFACT --------------------
+//
+// The gate keeps its accounting verdict at the DOCUMENT level
+// (doc.accounting.failed) and its sessions carry no accounting of their own, so
+// firstChatLedger swept an empty per-session list and ⑤ always recorded
+// `"accounting": {"failed": []}`. An artifact-only reader got `exitCode: 1`
+// with no reason — the exact case the field exists for. The case above pins the
+// stdout JSON; this one pins the FILED file, which is what the artifact carries.
+test("F3: a broken ledger files its accounting failures in ⑤, not an empty list", () => {
+  const dir = mkdtempSync(join(tmpdir(), "perf-gate-acct."));
+  try {
+    const log = join(dir, "api.log");
+    const metrics = join(dir, "metrics");
+    writeFileSync(log, chatLedger({ includeEnd: false }));
+    const res = gateStatus(log, { SD_PERF_JSON_DIR: metrics });
+    assert.equal(res.status, 1, "an unclosed window fails the gate");
+
+    const chatPath = join(metrics, metricFileName("5-first-chat", writerPlatform()));
+    assert.ok(existsSync(chatPath), "⑤ is filed even though its window never closed");
+    const chat = JSON.parse(readFileSync(chatPath, "utf8"));
+
+    assert.equal(chat.exitCode, 1, "⑤ carries the red exit code");
+    // THE F3 ASSERTION: the reason must travel with it.
+    assert.ok(Array.isArray(chat.accounting?.failed), "⑤ carries an accounting.failed list");
+    assert.ok(
+      chat.accounting.failed.length > 0,
+      `a red ⑤ must name WHY — the empty list is the F3 defect (got ${JSON.stringify(chat.accounting)})`,
+    );
+    assert.equal(chat.accounting.failed[0].reason, "incomplete");
+    assert.ok(
+      chat.accounting.failed[0].missing.some((m) => m.includes("first-chat-run-end")),
+      "the filed failure names the missing event, so the artifact needs no re-derivation",
+    );
+    // The session index is only meaningful next to the sessions that produced
+    // it, so it must survive the handoff into the file.
+    assert.equal(typeof chat.accounting.failed[0].session, "number", "the failure names its session");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("F3: a reconciling ledger files an EMPTY accounting.failed (the pass shape is not lost)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "perf-gate-acct."));
+  try {
+    const log = join(dir, "api.log");
+    const metrics = join(dir, "metrics");
+    writeFileSync(log, chatLedger());
+    gateStatus(log, { SD_PERF_JSON_DIR: metrics });
+
+    const chatPath = join(metrics, metricFileName("5-first-chat", writerPlatform()));
+    assert.ok(existsSync(chatPath), "⑤ is filed");
+    const chat = JSON.parse(readFileSync(chatPath, "utf8"));
+    assert.deepEqual(
+      chat.accounting.failed,
+      [],
+      "a ledger that reconciles files no failure — the field must not be padded",
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });

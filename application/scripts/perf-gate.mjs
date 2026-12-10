@@ -253,7 +253,12 @@ if (process.env.SD_PERF_JSON_DIR) {
       // the residual) — it accounts the ⑤ window, so filing it under ③ would be
       // the same "one measurement, two sections" error the renderer's F24 note
       // was written about.
-      const ledger = id === "5-first-chat" ? firstChatLedger(docSessions) : {};
+      //
+      // F3: the verdict lives at the DOCUMENT level (doc.accounting.failed);
+      // the sessions carry no accounting of their own, so the ledger used to
+      // sweep an empty list and ⑤ always recorded failed: [] — a red exitCode
+      // with no reason for an artifact-only reader. Pass the document list in.
+      const ledger = id === "5-first-chat" ? firstChatLedger(docSessions, doc.accounting?.failed) : {};
       writeMetricDoc(
         dir,
         id,
