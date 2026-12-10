@@ -15,7 +15,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { ConnectorId, ConnectorManifest, McpSourceStatus } from "@sciencediscovery/schema";
 import type { ReactNode } from "react";
-type Translate=(key:"connectors.title"|"connectors.summary"|"connectors.providerPolicy"|"connectors.enabled"|"connectors.note"|"connectors.specialistReplaces"|"connectors.specialistReplacement"|"connectors.groupBuiltin"|"connectors.groupWeb"|"connectors.groupCustom"|"connectors.catalogUnavailable"|"connectors.catalogDegraded"|"connectors.catalogEmpty"|"connectors.catalogUnknown"|"connectors.omittedTools"|"connectors.unknownTools"|"connectors.specialist"|"connectors.reload"|"connectors.refreshing"|"connectors.refreshFailed"|"connectors.lastOutage",variables?:Record<string,string|number>)=>string;
+type Translate=(key:"connectors.title"|"connectors.summary"|"connectors.providerPolicy"|"connectors.enabled"|"connectors.note"|"connectors.specialistReplaces"|"connectors.specialistReplacement"|"connectors.groupBuiltin"|"connectors.groupWeb"|"connectors.groupCustom"|"connectors.catalogUnavailable"|"connectors.catalogDegraded"|"connectors.catalogEmpty"|"connectors.catalogUnknown"|"connectors.omittedTools"|"connectors.unknownTools"|"connectors.specialist"|"connectors.reload"|"connectors.refreshing"|"connectors.refreshFailed"|"connectors.lastOutage"|"connectors.status.misconfigured",variables?:Record<string,string|number>)=>string;
 
 export function connectorName(id: ConnectorId): string {
   return ({
@@ -139,12 +139,12 @@ export function ConnectorPicker({
             // not applied, so it is shown as such instead of as checked.
             const notApplied = replacesSession && !inherited && enabledIds.includes(connector.id);
             const selected = effectiveIds.has(connector.id);
-            const unavailable = selected && connector.id !== "web" && (!status || status.status !== "ready" || !status.availableTools.length);
+            const unavailable = (selected || connector.id === "llm-wiki") && connector.id !== "web" && (!status || status.status !== "ready" || !status.availableTools.length);
             return <li key={connector.id}>
               <label>
                 <input
                   checked={selected}
-                  disabled={disabled || inherited || replacesSession}
+                  disabled={disabled || inherited || replacesSession || (connector.id === "llm-wiki" && status?.status !== "ready" && !selected)}
                   onChange={() => onToggle(connector.id)}
                   type="checkbox"
                 />
@@ -152,7 +152,7 @@ export function ConnectorPicker({
                   {inherited ? <small>{t("connectors.specialist")}</small> : null}
                   {notApplied ? <small className="connector-picker-not-applied">{t("connectors.specialistReplaces")}</small> : null}
                   {unavailable ? <small className="connector-picker-status" role="status">
-                    {!status ? t("connectors.catalogUnknown") : status.status === "ready" ? t("connectors.catalogEmpty") : t(status.status === "degraded" ? "connectors.catalogDegraded" : "connectors.catalogUnavailable", { error: status.error ?? "" })}
+                    {!status ? t("connectors.catalogUnknown") : status.status === "ready" ? t("connectors.catalogEmpty") : status.status === "misconfigured" ? `${t("connectors.status.misconfigured")}: ${status.error ?? ""}` : t(status.status === "degraded" ? "connectors.catalogDegraded" : "connectors.catalogUnavailable", { error: status.error ?? "" })}
                     {status && status.status !== "ready" ? <> {status.missingTools.length ? t("connectors.omittedTools", { tools: status.missingTools.join(", ") }) : t("connectors.unknownTools")}</> : null}
                   </small> : null}
                   {/* Readiness kept reporting `ready` after every call to a dead
@@ -165,7 +165,7 @@ export function ConnectorPicker({
                   </small> : null}
                 </span>
               </label>
-              {connector.termsUrl ? <a
+              {connector.termsUrl && (connector.id !== "llm-wiki" || status?.status === "ready") ? <a
                 aria-label={policyLabel}
                 href={connector.termsUrl}
                 rel="noreferrer"

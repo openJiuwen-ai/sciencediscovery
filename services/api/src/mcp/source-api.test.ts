@@ -16,6 +16,7 @@ import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -27,6 +28,15 @@ import { createApiServer, type ServerConfig } from "../server.js";
 
 import type { McpCatalog } from "@sciencediscovery/schema";
 import type { McpTransportClient } from "@sciencediscovery/data-source";
+
+test("Docker forwards both documented LLM Wiki settings", () => {
+  const compose = readFileSync(new URL("../../../../docker-compose.yml", import.meta.url), "utf8");
+  const example = readFileSync(new URL("../../../../.env.docker.example", import.meta.url), "utf8");
+  for (const key of ["SCIENCE_AGENT_LLM_WIKI_URL", "SCIENCE_AGENT_LLM_WIKI_TOKEN"]) {
+    assert.match(compose, new RegExp(`^\\s+${key}: "\\$\\{${key}:-\\}"`, "m"));
+    assert.match(example, new RegExp(`^${key}=`, "m"));
+  }
+});
 
 /**
  * Minimal MCP transport stub. Tests drive the real catalog/broker path and only
@@ -41,6 +51,16 @@ function stubTransport(catalog: McpCatalog): McpTransportClient {
 }
 
 test("MCP source API exposes only native MCP sources", async (context) => {
+  const previousWikiUrl = process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+  const previousWikiToken = process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
+  delete process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+  delete process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
+  context.after(() => {
+    if (previousWikiUrl === undefined) delete process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+    else process.env.SCIENCE_AGENT_LLM_WIKI_URL = previousWikiUrl;
+    if (previousWikiToken === undefined) delete process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
+    else process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN = previousWikiToken;
+  });
   const dataDir = await mkdtemp(resolve(tmpdir(), "sciencediscovery-mcp-api-"));
   const config: ServerConfig = {
     authToken: "test-token",
@@ -148,6 +168,23 @@ test("MCP source API exposes only native MCP sources", async (context) => {
     "geo", "llm-wiki", "medrxiv", "pdb", "pubmed", "reactome", "uniprot",
   ]);
   assert.equal(sources.find((source) => source.manifest.id === "uniprot")?.status.status, "ready");
+  assert.equal(sources.find((source) => source.manifest.id === "llm-wiki")?.status.status, "misconfigured");
+  const wikiSettings = await fetch(`${origin}/api/mcp/llm-wiki/settings`, { headers: { authorization: "Bearer test-token" } });
+  assert.equal(wikiSettings.status, 200);
+  assert.deepEqual(await wikiSettings.json(), { url: "", hasToken: false });
+  const invalidWiki = await fetch(`${origin}/api/mcp/llm-wiki/settings`, {
+    method: "PUT", headers: { authorization: "Bearer test-token", "content-type": "application/json" },
+    body: JSON.stringify({ url: "ftp://example.test", token: "secret" }),
+  });
+  assert.equal(invalidWiki.status, 400);
+  const savedWiki = await fetch(`${origin}/api/mcp/llm-wiki/settings`, {
+    method: "PUT", headers: { authorization: "Bearer test-token", "content-type": "application/json" },
+    body: JSON.stringify({ url: "http://127.0.0.1:8100", token: "secret" }),
+  });
+  assert.equal(savedWiki.status, 200);
+  assert.deepEqual(await savedWiki.json(), { url: "http://127.0.0.1:8100", hasToken: true });
+  const readBack = await fetch(`${origin}/api/mcp/llm-wiki/settings`, { headers: { authorization: "Bearer test-token" } });
+  assert.deepEqual(await readBack.json(), { url: "http://127.0.0.1:8100", hasToken: true });
   assert.ok(sources.filter((source) => source.manifest.transport.mcpServerId === "biomed")
     .every((source) => source.status.status === "unavailable"));
   assert.ok(sources.every((source) => Object.keys(source.manifest.tools).length > 0));

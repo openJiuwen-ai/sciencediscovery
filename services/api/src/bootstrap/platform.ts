@@ -673,6 +673,7 @@ export async function initializePlatformServices(
     store,
     webBroker,
   } = services;
+  await initializeComponent("custom_mcp_servers", () => services.customMcpServers.load());
   const connectorPlugins = await services.connectorPlugins;
   await connectorPlugins.start(new AbortController().signal);
   for (const contribution of connectorPlugins.contributions) {
@@ -688,7 +689,6 @@ export async function initializePlatformServices(
     });
   }
   store.setAvailableSkillIds(skillCatalog.ids());
-  await initializeComponent("custom_mcp_servers", () => services.customMcpServers.load());
   await initializeComponent("session_store", () => store.load());
   // A first install opens on one real Session rather than an empty sidebar.
   // Its own runs are finished, so run recovery leaves them alone. A sample

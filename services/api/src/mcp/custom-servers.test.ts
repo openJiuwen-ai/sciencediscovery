@@ -547,3 +547,46 @@ for (const field of ["env", "headers"] as const) {
     } finally { await f.close(); }
   });
 }
+
+test("LLM Wiki settings validate the origin, encrypt the token, preserve it on edit, and update citation URLs", async () => {
+  const previousUrl = process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+  const previousToken = process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
+  delete process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+  delete process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
+  const dir = await mkdtemp(join(tmpdir(), "wiki-settings-"));
+  const registry = createMcpSourceRegistry();
+  const manager = new CustomMcpServers(dir, registry, () => undefined, async () => undefined);
+  try {
+    await manager.load();
+    assert.equal(manager.transportConfig().servers["llm-wiki"]?.enabled, false);
+    for (const invalid of ["ftp://example.test", "http://user:pass@example.test", "http://example.test/api/v1"]) {
+      await assert.rejects(manager.saveWikiSettings({ url: invalid, token: "secret" }));
+    }
+    await assert.rejects(manager.saveWikiSettings({ url: "http://example.test", token: "bad\r\ntoken" }), /Invalid LLM Wiki settings/);
+    assert.equal(manager.wikiSettings().url, "");
+    await manager.saveWikiSettings({ url: "http://example.test:8100", token: "secret" });
+    assert.deepEqual(manager.wikiSettings(), { url: "http://example.test:8100", hasToken: true });
+    assert.equal(process.env.SCIENCE_AGENT_LLM_WIKI_URL, "http://example.test:8100");
+    assert.equal(manager.transportConfig().servers["llm-wiki"]?.enabled, true);
+    assert.equal(manager.transportConfig().servers["llm-wiki"]?.env.SCIENCE_AGENT_LLM_WIKI_TOKEN, "secret");
+    const encrypted = await readFile(join(dir, "llm-wiki.enc"), "utf8");
+    assert.ok(!encrypted.includes("secret"));
+    const restored = new CustomMcpServers(dir, createMcpSourceRegistry(), () => undefined, async () => undefined);
+    await restored.load();
+    assert.deepEqual(restored.wikiSettings(), { url: "http://example.test:8100", hasToken: true });
+    await manager.saveWikiSettings({ url: "https://other.test:9443", token: null });
+    assert.equal(manager.transportConfig().servers["llm-wiki"]?.env.SCIENCE_AGENT_LLM_WIKI_TOKEN, "secret");
+    const source = registry.get("llm-wiki");
+    const result = await source.normalizeResult({ source: source.manifest, tool: source.manifest.tools.get_page!, retrievedAt: new Date().toISOString() },
+      { content: [], structuredContent: { path: "topic.md", title: "Topic" }, isError: false });
+    assert.equal(result.records[0]?.url, "https://other.test:9443/api/v1/wiki/topic.md");
+    await manager.saveWikiSettings({ url: "", token: "" });
+    assert.deepEqual(manager.wikiSettings(), { url: "", hasToken: false });
+  } finally {
+    if (previousUrl === undefined) delete process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+    else process.env.SCIENCE_AGENT_LLM_WIKI_URL = previousUrl;
+    if (previousToken === undefined) delete process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
+    else process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN = previousToken;
+    await rm(dir, { recursive: true, force: true });
+  }
+});

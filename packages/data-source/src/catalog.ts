@@ -68,6 +68,14 @@ export function inputSchemasCompatible(
 
 function statusFor(manifest: McpSourceManifest, catalog: McpCatalog): McpSourceStatus {
   const toolIds = Object.keys(manifest.tools);
+  if (manifest.id === "llm-wiki" && !process.env.SCIENCE_AGENT_LLM_WIKI_URL?.trim()) {
+    return {
+      availableTools: [], catalogRevision: catalog.revision,
+      error: "Set SCIENCE_AGENT_LLM_WIKI_URL to enable LLM Wiki",
+      lastCheckedAt: catalog.loadedAt, missingTools: toolIds,
+      sourceId: manifest.id, status: "misconfigured",
+    };
+  }
   const server = catalog.servers.find((candidate) => candidate.id === manifest.transport.mcpServerId);
   if (!server || server.error || !server.enabled) {
     return {
@@ -126,17 +134,58 @@ export class McpSourceCatalog {
     return structuredClone(catalog);
   }
 
+  private async checkWiki(): Promise<void> {
+    const current = this.statuses.get("llm-wiki");
+    const origin = process.env.SCIENCE_AGENT_LLM_WIKI_URL?.trim();
+    if (!current || current.status !== "ready" || !origin) return;
+    try {
+      const source = this.registry.get("llm-wiki");
+      const tool = source.manifest.tools.search!;
+      const proxy = this.proxyMapProvider?.()["llm-wiki"];
+      const response = await this.gateway.invoke({
+        arguments: { query: "health", limit: 1 },
+        context: { projectId: "", sessionId: "", toolCallId: "readiness", turnId: "readiness" },
+        execution: { maxResponseBytes: 2_000_000, retryPolicy: { ...tool.retryPolicy, maxAttempts: 1 }, timeoutMs: 5000 },
+        ...(proxy ? { proxy } : {}),
+        requestId: "llm-wiki-readiness", serverId: "llm-wiki", toolName: "search",
+      });
+      if (response.isError) throw new Error("upstream request failed");
+      await source.normalizeResult({ source: source.manifest, tool, retrievedAt: new Date().toISOString() }, {
+        content: response.content, isError: response.isError,
+        ...(response.structuredContent !== undefined ? { structuredContent: response.structuredContent } : {}),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const reason = /\b(401|403)\b/.test(message) ? "authentication failed"
+        : /timeout|timed out|deadline/i.test(message) ? "timed out"
+          : /Invalid LLM Wiki|must contain pages|JSON/i.test(message) ? "invalid search response" : "request failed";
+      this.statuses.set("llm-wiki", {
+        ...current, availableTools: [], missingTools: Object.keys(this.registry.get("llm-wiki").manifest.tools),
+        status: "unavailable",
+        error: `LLM Wiki upstream check failed: ${reason}`,
+      });
+    }
+  }
+
   async refresh(signal?: AbortSignal): Promise<McpCatalog> {
     const revision = this.configurationRevision?.();
     const run = this.gateway.catalog(signal, this.proxyMapProvider?.())
-      .then((catalog) => this.applyCurrent(catalog, revision));
+      .then(async (catalog) => {
+        const applied = this.applyCurrent(catalog, revision);
+        if (revision === this.configurationRevision?.()) await this.checkWiki();
+        return applied;
+      });
     return this.trackInFlight(run);
   }
 
   async reload(signal?: AbortSignal): Promise<McpCatalog> {
     const revision = this.configurationRevision?.();
     const run = this.gateway.reload(this.proxyMapProvider?.(), signal)
-      .then((catalog) => this.applyCurrent(catalog, revision));
+      .then(async (catalog) => {
+        const applied = this.applyCurrent(catalog, revision);
+        if (revision === this.configurationRevision?.()) await this.checkWiki();
+        return applied;
+      });
     return this.trackInFlight(run);
   }
 
