@@ -551,8 +551,13 @@ for (const field of ["env", "headers"] as const) {
 test("LLM Wiki settings validate the origin, encrypt the token, preserve it on edit, and update citation URLs", async () => {
   const previousUrl = process.env.SCIENCE_AGENT_LLM_WIKI_URL;
   const previousToken = process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
+  const previousExtensions = process.env.SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH;
   delete process.env.SCIENCE_AGENT_LLM_WIKI_URL;
   delete process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
+  // `transportConfig()` reads the shipped extensions file, which is resolved from
+  // the working directory. Pin it here so the unconfigured/enabled assertions are
+  // about the bundled `llm-wiki` entry and not about where the test was started.
+  process.env.SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH = fileURLToPath(new URL("../../../../extensions_config.json", import.meta.url));
   const dir = await mkdtemp(join(tmpdir(), "wiki-settings-"));
   const registry = createMcpSourceRegistry();
   const manager = new CustomMcpServers(dir, registry, () => undefined, async () => undefined);
@@ -587,6 +592,8 @@ test("LLM Wiki settings validate the origin, encrypt the token, preserve it on e
     else process.env.SCIENCE_AGENT_LLM_WIKI_URL = previousUrl;
     if (previousToken === undefined) delete process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
     else process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN = previousToken;
+    if (previousExtensions === undefined) delete process.env.SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH;
+    else process.env.SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH = previousExtensions;
     await rm(dir, { recursive: true, force: true });
   }
 });
