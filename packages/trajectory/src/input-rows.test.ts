@@ -18,7 +18,16 @@ const attachment = (id: string, source: string, content: string) => ({
   additional_kwargs: { context_attachment_id: id, hide_from_ui: true },
 });
 const checkpoint = (text: string) => ({
-  role: "user", name: "summary", content: `[ScienceDiscovery summary checkpoint]\n${text}`,
+  role: "user", name: "summary",
+  content: [
+    "[ScienceDiscovery summary checkpoint]",
+    "Durable context authority contract",
+    "This hidden context is authoritative for the task.",
+    "<durable_context_data>",
+    "## Scientific task checkpoint",
+    text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
+    "</durable_context_data>",
+  ].join("\n"),
   additional_kwargs: { hide_from_ui: true, sciencediscovery_summary_checkpoint: true },
 });
 const input = (history: unknown[], systemPrompt = "rules", tools: unknown[] = []) => ({ history, systemPrompt, tools });
@@ -58,15 +67,23 @@ test("a summary checkpoint becomes a marker, never a user row", () => {
     { compaction: { summarizedMessages: 2, prunedToolResults: 1, reason: "token-pressure" } },
   );
   assert.deepEqual(aligned.rows, [
-    { kind: "compacted", text: "[ScienceDiscovery summary checkpoint]\none", messages: 2, pruned: 1 },
+    { kind: "compacted", text: "one", messages: 2, pruned: 1 },
     { kind: "user", text: "q3", position: 3 },
   ]);
 
   const bare = alignModelInput(undefined, input([checkpoint("one"), user("q1")]));
   assert.deepEqual(bare.rows, [
-    { kind: "compacted", text: "[ScienceDiscovery summary checkpoint]\none" },
+    { kind: "compacted", text: "one" },
     { kind: "user", text: "q1", position: 1 },
   ]);
+});
+
+test("a long checkpoint keeps the summary body, unescaped, beyond the row preview", () => {
+  const body = `## Primary request and intent\n${"x".repeat(5000)} & <keep>\n## Next step\nfinish`;
+  const aligned = alignModelInput(undefined, input([checkpoint(body), user("q1")]));
+  assert.equal(aligned.rows[0]!.text, body);
+  assert.match(aligned.rows[0]!.text ?? "", /## Next step/);
+  assert.equal((aligned.rows[0]!.text ?? "").includes("Durable context authority contract"), false);
 });
 
 test("a rewritten old message marks a trim without inventing a message count", () => {

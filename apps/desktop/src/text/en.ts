@@ -500,6 +500,8 @@ export const EN: Text = {
       duration: "Duration",
       request: "Request",
       messages: "Messages",
+      mergedMessages: "Messages merged",
+      prunedResults: "Tool results pruned",
       tools: "Tool definitions",
       rows: "New content",
       snapshot: "This request's complete snapshot",

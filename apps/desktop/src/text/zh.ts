@@ -506,6 +506,8 @@ export const ZH = {
       duration: "用时",
       request: "请求",
       messages: "消息数",
+      mergedMessages: "合并消息",
+      prunedResults: "裁剪工具结果",
       tools: "工具定义",
       rows: "新增内容",
       snapshot: "本次请求的完整快照",
