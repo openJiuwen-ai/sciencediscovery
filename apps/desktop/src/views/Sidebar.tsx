@@ -472,10 +472,6 @@ export function Sidebar({
       <aside className="sidebar">
       <div className="side-head">
         <span className="side-title">{TEXT.sidebar.title}</span>
-        <button aria-label={TEXT.researchPackage.import} className="side-head-button side-import-button"
-          onClick={() => onImportSession?.()} title={TEXT.researchPackage.import} type="button">
-          <img alt="" aria-hidden="true" src={migrationIcon} />
-        </button>
         {onToggleSidebar ? <SidebarToggle onClick={onToggleSidebar} open /> : null}
       </div>
 
@@ -483,19 +479,9 @@ export function Sidebar({
         <img alt="" aria-hidden="true" src={newSessionIcon} />
         <span>{TEXT.sidebar.newTask}</span>
       </button>
-        {onSearch === undefined ? null : (
-          <button
-            aria-keyshortcuts="Control+K Meta+K"
-            aria-label={TEXT.sidebar.searchLabel}
-            className="side-new side-search-entry"
-            onClick={() => setSearchOpen(true)}
-            title={TEXT.sidebar.searchLabelWithShortcut(searchShortcutLabel())}
-            type="button"
-          >
-            <img alt="" aria-hidden="true" src={searchIcon} />
-            <span>{TEXT.sidebar.searchLabel}</span>
-          </button>
-        )}
+        <button className="side-new side-import-button" onClick={() => onImportSession?.()} type="button">
+          <img alt="" aria-hidden="true" src={migrationIcon} /><span>{TEXT.researchPackage.import}</span>
+        </button>
 
       </div>
 
@@ -685,6 +671,20 @@ export function Sidebar({
           <span>{TEXT.feedback.entry}</span>
         </button>
       </div>
+
+        {onSearch === undefined ? null : (
+          <button
+            aria-keyshortcuts="Control+K Meta+K"
+            aria-label={TEXT.sidebar.searchLabel}
+            className="side-new side-search-entry"
+            onClick={() => setSearchOpen(true)}
+            title={TEXT.sidebar.searchLabelWithShortcut(searchShortcutLabel())}
+            type="button"
+          >
+            <img alt="" aria-hidden="true" src={searchIcon} />
+            <span>{TEXT.sidebar.searchLabel}</span>
+          </button>
+        )}
 
       {creating ? (
         <NewProjectDialog

@@ -6527,7 +6527,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 .landing-inner > .session-archived-banner { align-self: stretch; }
 
 /* The title row: 科研会话, then the two controls that belong to the column — the
-   import action and the collapse toggle. Eight pixels keeps them a pair rather
+   collapse toggle. Eight pixels keeps controls a pair rather
    than scattering them across the row. */
 .side-head { align-items: center; display: flex; gap: 8px; }
 .side-head .side-title { flex: 1 1 auto; min-width: 0; }
