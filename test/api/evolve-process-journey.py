@@ -520,7 +520,10 @@ def probe_samples_use_the_median(journey, steps):
     journey.answer = respond
     body = probe_reply(journey, spec, 200)
     assert body == {'baseline': 0.55, 'flat': False, 'label': 'content replaced with empty phrases', 'worsened': 0.2}
-    assert observed == [(draft, seed) for draft in (True, False) for seed in grades]
+    # Each candidate's parallel graders may arrive in any order. Keep the
+    # phase order and require exactly one request per expected seed.
+    assert sorted(observed[:len(grades)]) == [(True, seed) for seed in grades]
+    assert sorted(observed[len(grades):]) == [(False, seed) for seed in grades]
     steps.append({'expected': 'Independent grading repeats contribute to the normalized median', 'actual': body})
 
 
