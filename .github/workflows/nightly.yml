@@ -130,12 +130,18 @@ jobs:
       profile: daily
       release-version: ${{ needs.stamp.outputs.version }}
 
+  st-external:
+    name: External ST
+    needs: [guard, stamp]
+    if: needs.guard.outputs.run == 'true'
+    uses: ./.github/workflows/external-st.yml
+
   # The nightly build is only useful if a failure is visible without opening
   # it, and a scheduled run has no pull request to turn red. This states the
   # outcome of every gate job in the run summary.
   report:
     name: Report the outcome
-    needs: [guard, stamp, gate]
+    needs: [guard, stamp, gate, st-external]
     if: always() && needs.guard.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -149,12 +155,14 @@ jobs:
       - name: Summarize
         env:
           RESULT: ${{ needs.gate.result }}
+          EXTERNAL_ST_RESULT: ${{ needs.st-external.result }}
           VERSION: ${{ needs.stamp.outputs.version }}
         run: |
           {
             echo "### Nightly ${VERSION}"
             echo
             echo "Gate: **${RESULT}** for \`${GITHUB_SHA}\`"
+            echo "Linux external ST: **${EXTERNAL_ST_RESULT}**"
             echo
             echo "Binaries are attached to this run as \`binary-release-x86_64\`"
             echo "and \`binary-release-aarch64\`. The macOS DMG is in \`package-macos-arm64-${GITHUB_SHA}\`."
@@ -164,4 +172,4 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
           # A skipped or cancelled gate is not a pass either; only success is.
-          [[ "${RESULT}" == "success" ]]
+          [[ "${RESULT}" == "success" && "${EXTERNAL_ST_RESULT}" == "success" ]]

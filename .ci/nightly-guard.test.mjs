@@ -204,9 +204,10 @@ test('the guard uses actions:read with the workflow token and no new secret', ()
   assert.doesNotMatch(nightly.replace('    secrets: inherit\n', ''), /\$\{\{ secrets\./);
 });
 
-test('stamp, gate and report keep their work and are skipped when the guard says no', () => {
+test('stamp, gate, external ST and report obey the nightly guard', () => {
   const stamp = jobBlock(nightly, 'stamp');
   const gate = jobBlock(nightly, 'gate');
+  const external = jobBlock(nightly, 'st-external');
   const report = jobBlock(nightly, 'report');
   assert.match(stamp, /needs: guard\n    if: needs\.guard\.outputs\.run == 'true'/);
   assert.match(stamp, /date=\$\(TZ=Asia\/Shanghai date \+%Y%m%d\)/);
@@ -214,7 +215,7 @@ test('stamp, gate and report keep their work and are skipped when the guard says
   assert.match(gate, /needs: \[guard, stamp\]\n    if: needs\.guard\.outputs\.run == 'true'/);
   assert.match(gate, /profile: daily/);
   assert.match(gate, /release-version: \$\{\{ needs\.stamp\.outputs\.version \}\}/);
-  assert.match(report, /needs: \[guard, stamp, gate\]\n    if: always\(\) && needs\.guard\.outputs\.run == 'true'/);
-  // The report's own pass/fail rule is unchanged once it does run.
-  assert.match(report, /\[\[ "\$\{RESULT\}" == "success" \]\]/);
+  assert.match(external, /needs: \[guard, stamp\]\n    if: needs\.guard\.outputs\.run == 'true'/);
+  assert.match(report, /needs: \[guard, stamp, gate, st-external\]\n    if: always\(\) && needs\.guard\.outputs\.run == 'true'/);
+  assert.match(report, /\[\[ "\$\{RESULT\}" == "success" && "\$\{EXTERNAL_ST_RESULT\}" == "success" \]\]/);
 });

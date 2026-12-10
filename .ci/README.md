@@ -29,8 +29,8 @@ No workflow maintains its own list of case titles.
 | Tier | Event / authorization | Workflow jobs | Gate / job ceiling |
 | --- | --- | --- | --- |
 | L1 | PR opened, synchronized or reopened (including drafts), or marked ready for review | Architecture, docs, test catalog and E2E metadata checks; no service or browser startup | Required before L2; 10 minutes |
-| L2 (`pr`) | Non-draft PR opened, synchronized, reopened or marked ready for review, after L1; default manual dispatch | L1 + reviewed hermetic UT/ST + Linux binary and Docker distribution gates; selected mocked browser checks run based on the diff, with no external model credentials | Required before enqueue; UT 60, ST 60 minutes |
-| L3 (`merge`) | Maintainer reviews the current head and selects **Merge when ready**; `merge_group: checks_requested` | L1/UT/ST rerun on the group SHA + mocked E2E + nine short real API journeys (including Runner wait/finish decisions); Linux binary, Windows desktop and Docker jobs are skipped | Required before automatic merge. ST 60 minutes, mock E2E 90 minutes, basic worker 60 minutes including setup, target 10–15 minutes of test time |
+| L2 (`pr`) | Non-draft PR opened, synchronized, reopened or marked ready for review, after L1; default manual dispatch | L1 + reviewed hermetic UT/ST + Linux binary and Docker distribution gates; selected mocked browser checks run based on the diff, with no external model credentials | Required before enqueue; UT 60, ST 90 minutes |
+| L3 (`merge`) | Maintainer reviews the current head and selects **Merge when ready**; `merge_group: checks_requested` | L1/UT/ST rerun on the group SHA + mocked E2E + nine short real API journeys (including Runner wait/finish decisions); Linux binary, Windows desktop and Docker jobs are skipped | Required before automatic merge. ST 90 minutes, mock E2E 90 minutes, basic worker 60 minutes including setup, target 10–15 minutes of test time |
 | L4 (`daily`) | Nightly workflow at 16:00 UTC, or explicit dispatch | L3 + Linux binary, Windows desktop installer and Docker distribution gates + twelve nightly cases: DRB-58/59/62/64/75, research team, PUCT compression, J5 statistics, two provenance/card journeys, Biomni DA-13-3/DA-14-1 | Daily failure signal; each research worker 240 minutes including setup |
 | L5 (`release`) | Version release tag push or explicit dispatch | Current L4 set + 45 active BiomniBench-DA tasks with score, tool rounds, RSS, time and token metrics; five retired cases are excluded; the result is an unapproved baseline candidate | Blocks creating the draft Release and its assets, not the already-created tag; a person publishes the draft from the Releases page; Biomni workers 360 minutes, other research workers 240 minutes |
 
@@ -667,15 +667,19 @@ visible without changing the final gate semantics for cases that remain failed.
 
 For a full L5 CI run, open **Actions → Release → Run workflow** and select
 the branch to validate. The workflow uses `application/package.json` from
-that branch to stamp the binary artifacts. **Actions → CI → Run workflow**
-with `profile=release` runs the same L5 test plan. Version tag pushes also create a
+that branch to stamp the binary artifacts. Both the Nightly and Release
+workflows require the `standard`, `sdk`, and `privileged` Linux external ST groups.
+**Actions → CI → Run workflow** with `profile=release` runs the reusable
+L5 gates and records UT/ST coverage. It does not invoke the separate Linux
+external ST workflow. Use **Release** to verify the entire release gate.
+Version tag pushes also create a
 draft Release after the gate passes. Release validation uses its own
 concurrency group, independent of the branch's ordinary CI.
 
 The release profile runs the cumulative CI gates and complete real E2E suite,
 including the L3/L4 cases and all 45 active public BiomniBench-DA tasks.
 The shared real E2E workflow defaults to two concurrent workers across the
-whole matrix. Both manual entries accept `max-parallel` values of 1, 2 or 4.
+whole matrix. The Release dispatch accepts `max-parallel` values of 1, 2 or 4.
 Invalid reusable-workflow inputs fail planning before any worker starts.
 Merge queue, nightly and release-tag runs use two workers.
 
@@ -835,9 +839,10 @@ test driving it end to end — and merges records for one file line by line.
 Built output, installed dependencies, the test harness and the tests
 themselves are not attributed. The run page shows the merged figure for Node.js
 and Python, then what each layer contributed on its own, its job result and
-counts, and any Python process that could not be measured. There is no
-diff-based selection: pull requests, nightly runs and both manual L5 entries
-report on the whole plan the gate ran. The mocked browser E2E is not measured.
+counts, and any Python process that could not be measured. The coverage report
+reflects the plan that executed, including affected ST selection on PR and merge
+queue runs. Nightly and both manual release-profile entries run the full eligible
+plan in the reusable CI workflow. The mocked browser E2E is not measured.
 Tag-triggered release validation skips both coverage recording and reporting.
 
 A case the plan leaves out is missing from coverage for one reason, the
