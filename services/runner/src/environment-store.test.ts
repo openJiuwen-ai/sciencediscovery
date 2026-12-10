@@ -1398,3 +1398,35 @@ test("an external environment below the recommended Python is saved with a warni
   assert.equal(environment.external?.validation.status, "warning");
   assert.match(environment.external?.validation.warning ?? "", /below the recommended 3\.12/);
 });
+
+test("external environments refuse a Runner without a usable bubblewrap", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = new EnvironmentStore({
+    allowedChannels: [],
+    bwrapPath: resolve(fixture.root, "missing-bwrap"),
+    enabled: true,
+    platform: "linux",
+    root: fixture.storeRoot,
+    runnerVersion: "test",
+  });
+  await store.initialize();
+  assert.equal(store.externalCapability.supported, false);
+  assert.equal(store.externalCapability.readOnlyEnforced, false);
+  assert.match(store.externalCapability.reason ?? "", /bubblewrap/);
+  await assert.rejects(
+    () => store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" }),
+    /bubblewrap/,
+  );
+});
+
+test("an external environment whose interpreter disappeared reports stale, not ready", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  await rm(fixture.interpreter, { force: true });
+  await assert.rejects(
+    () => store.withRuntime(environment.id, async () => "unreachable"),
+    /stale: .*missing or not executable/,
+  );
+});

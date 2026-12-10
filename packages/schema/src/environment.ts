@@ -49,7 +49,7 @@ export interface ExternalEnvironmentDetails {
   architecture: string;
   /** Absolute path the user supplied, kept for display and support. */
   inputPath: string;
-  /** Realpath of the interpreter that is executed and audited. */
+  /** The path that is executed; a venv's bin/python symlink is kept unresolved on purpose. */
   interpreterPath: string;
   /** Environment root; the directory that holds `bin/` or `python.exe`. */
   prefixPath: string;
