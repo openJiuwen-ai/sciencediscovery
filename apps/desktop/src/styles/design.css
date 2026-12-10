@@ -1854,9 +1854,12 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 /* ── permission ───────────────────────────────────────────────────────────────── */
 
 .permission-card {
-  display: block;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 16px;
   margin: 10px 0 0;
-  padding: 14px 16px;
+  padding: 12px 16px;
   border: 1px solid #ececec;
   border-radius: 14px;
   background: #fff;
@@ -1865,20 +1868,21 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 
 .permission-head,
 .permission-body {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  display: contents;
 }
 
 .permission-eyebrow {
+  grid-column: 1;
+  grid-row: 1;
   color: #191919;
   font-size: 14px;
   font-weight: 500;
 }
 
 .permission-card h4 {
-  margin: 6px 0 0;
+  grid-column: 1 / -1;
+  grid-row: 2;
+  margin: 0;
   font-size: 13px;
   font-weight: 400;
   line-height: 20px;
@@ -1892,8 +1896,11 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 
 .permission-actions {
   display: flex;
+  grid-column: 2;
+  grid-row: 1;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
-  margin-left: auto;
 }
 
 .permission-actions button {
@@ -1915,14 +1922,19 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 }
 
 .permission-details {
-  display: none;
+  grid-column: 1 / -1;
+  font-size: 12px;
+  color: #6b6b6b;
 }
+
+.permission-details summary { cursor: pointer; }
+.permission-details dl { margin: 8px 0 0; }
 
 /* How long this question is waited for, stated under the resource. It takes a
    full row of the wrapping body so it never sits beside the eyebrow. */
 .permission-wait {
-  flex: 1 0 100%;
-  margin: 6px 0 0;
+  grid-column: 1 / -1;
+  margin: 0;
   color: #8c8c8c;
   font-size: 12px;
   line-height: 18px;
@@ -1954,6 +1966,12 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 
 .permission-actions button:disabled:hover {
   background: #fff;
+}
+
+@media (max-width: 600px) {
+  .permission-card { grid-template-columns: minmax(0, 1fr); }
+  .permission-actions { grid-column: 1; grid-row: 2; justify-content: flex-start; }
+  .permission-card h4 { grid-column: 1; grid-row: 3; }
 }
 
 /* ── composer ───────────────────────────────────────────────────────────── */
