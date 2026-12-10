@@ -6544,6 +6544,19 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   overflow-wrap: anywhere;
 }
 
+/* #2139: the model row's thinking block, under the timeout field. */
+.model-thinking {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 14px;
+}
+
+.model-thinking-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
 /* #2139: the effective thinking pair the next run uses, above the model list. */
 .model-menu-thinking {
   border-bottom: 1px solid var(--border-soft);
