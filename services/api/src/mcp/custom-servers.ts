@@ -166,19 +166,10 @@ export class CustomMcpServers {
 
   async load(): Promise<void> {
     await mkdir(this.dataDir, { recursive: true });
-    this.wikiUrl = process.env.SCIENCE_AGENT_LLM_WIKI_URL ?? "";
-    this.wikiToken = process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN ?? "";
-    try {
-      const encryptedWiki = await readFile(this.wikiPath, "utf8");
-      this.key = await modelSecretKey(resolve(this.dataDir, "model-secrets.key"));
-      const saved = JSON.parse(decryptSecretValue(this.key, "llm-wiki", encryptedWiki)) as { url: string; token: string };
-      this.wikiUrl = saved.url;
-      this.wikiToken = saved.token;
-      process.env.SCIENCE_AGENT_LLM_WIKI_URL = saved.url;
-      process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN = saved.token;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
+    // The LLM Wiki settings are their own ciphertext and keep the same laziness
+    // as the custom-server file below: a data dir without one must not resolve
+    // the model-secret key just because this feature exists (W34 ordering).
+    await this.loadWikiSettings();
     // [W33-1] Lazy key resolution: only users who actually have a saved
     // encrypted configuration pay the DPAPI unwrap (a powershell.exe child
     // measured ~5s under the startup CPU-contention window — the 13th
@@ -231,6 +222,26 @@ export class CustomMcpServers {
     this.oauthReady = true;
     this.sync();
     for (const operationId of Object.keys(this.pendingConfigurationDeletions)) { await this.finishConfigurationDeletion(operationId); }
+  }
+
+  /** Read the LLM Wiki ciphertext before touching the key, so a data dir without
+   *  one keeps `load()` free of secret-key resolution (W34 contract). */
+  private async loadWikiSettings(): Promise<void> {
+    this.wikiUrl = process.env.SCIENCE_AGENT_LLM_WIKI_URL ?? "";
+    this.wikiToken = process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN ?? "";
+    let encryptedWiki: string | undefined;
+    try {
+      encryptedWiki = await readFile(this.wikiPath, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    if (encryptedWiki === undefined) return;
+    this.key = await modelSecretKey(resolve(this.dataDir, "model-secrets.key"));
+    const saved = JSON.parse(decryptSecretValue(this.key, "llm-wiki", encryptedWiki)) as { url: string; token: string };
+    this.wikiUrl = saved.url;
+    this.wikiToken = saved.token;
+    process.env.SCIENCE_AGENT_LLM_WIKI_URL = saved.url;
+    process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN = saved.token;
   }
 
   wikiSettings(): { url: string; hasToken: boolean } {
