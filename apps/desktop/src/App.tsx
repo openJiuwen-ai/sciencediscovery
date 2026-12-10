@@ -227,6 +227,7 @@ export function App({ initialToken }: Props) {
   /** Which view fills the session area. The trajectory board reads the
    *  Session it was opened for, so switching Sessions returns to the chat. */
   const [sessionView, setSessionView] = useState<"conversation" | "trajectory">("conversation");
+  const [permissionHost, setPermissionHost] = useState<HTMLDivElement | null>(null);
   /** One input or result block of a tool call, shown in the panel. Like the
    *  subagent, it is a mode of the panel rather than a tab, and the two are
    *  mutually exclusive: one panel can only show one record. */
@@ -2187,6 +2188,7 @@ export function App({ initialToken }: Props) {
                   </>}
                   loading={state.loadingSession}
                   onDecidePermission={decidePermission}
+                  permissionHost={permissionHost}
                   onOpenArtifactPanel={openArtifactPanel}
                   onOpenSubagent={openSubagentDetails}
                   onOpenWorkspaceFile={openWorkspaceFile}
@@ -2220,6 +2222,7 @@ export function App({ initialToken }: Props) {
                 the caret and the palette survive the queue emptying or
                 filling mid-sentence. */
             <div className={state.queuedRuns.length > 0 ? "queue-card-frame" : "composer-seat"}>
+              <div className="permission-seat" ref={setPermissionHost} />
               {state.queuedRuns.length > 0 ? (
                 <QueueCard
                   onCancel={sessionReadOnly(state.detail) === undefined ? actions.cancelQueuedRun : undefined}

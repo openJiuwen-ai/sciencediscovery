@@ -2209,6 +2209,11 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   max-width: calc(100% - 48px);
 }
 
+.permission-seat:empty { display: none; }
+.permission-seat:not(:empty) { margin-bottom: 8px; }
+.permission-seat .permission-card { margin-top: 0; }
+.permission-seat .permission-card + .permission-card { margin-top: 8px; }
+
 .composer-seat .composer {
   width: auto;
   max-width: none;
