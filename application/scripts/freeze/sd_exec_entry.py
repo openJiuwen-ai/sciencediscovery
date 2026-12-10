@@ -49,6 +49,9 @@ Design notes:
 - Exit-code discipline: die() prints to stderr and exits 2 (usage) /
   3 (unknown entry) / 1 (entry crash re-raise). Node treats non-zero
   uniformly -- no caller distinguishes 1 vs 2 today, and none may.
+- Stdio encoding: reconfigured to UTF-8 at module top, before the static
+  import surface (see [SD-D3 4b] below). A frozen exe ignores PYTHON*, so
+  this is the ONLY place a Windows frozen child's encoding can be fixed.
 """
 
 from __future__ import annotations
@@ -56,6 +59,44 @@ from __future__ import annotations
 import runpy
 import sys
 from pathlib import Path
+
+# [SD-D3 4b] Frozen stdio encoding.
+#
+# PyInstaller runs the app in an ISOLATED embedded interpreter that
+# deliberately ignores PYTHON* environment variables -- the docs state it
+# outright: "the typical means of passing options to Python interpreter do
+# not apply, including environment variables (such as PYTHONUTF8 ...)".
+# So the two env levers this repo already pulls (ci.yml's PYTHONUTF8=1 and
+# start-stack.mjs's PYTHONIOENCODING ??= "utf-8") are both no-ops inside a
+# frozen exe, and Windows stdio falls back to the ANSI code page
+# (cp1252/cp936). The FIRST non-ASCII print then kills the process with
+# UnicodeEncodeError.
+#
+# That is not hypothetical: `sd-jw.exe init` died on jiuwenswarm
+# common/utils.py:1900 (`将使用语言`, position 19-23) before it could write
+# instances.yaml, so the packaged app's first run never reached jw-ready and
+# hung for the full 300 s budget. jw has ~840 non-ASCII output statements
+# across 95 files (utils.py alone 45), so fixing that one line would only
+# move the crash to the next one.
+#
+# Reconfigure HERE, before the static import surface below: those imports
+# execute third-party module bodies, and a module-level print must not be
+# what decides whether the exe starts. UTF-8 is a superset of every code page
+# we would otherwise get, so ASCII-only streams (stdio MCP JSON-RPC, argv
+# echo, usage text) stay byte-identical; `errors=` keeps a lone surrogate
+# from being fatal. Upstream already does exactly this for its own CLI
+# (jiuwenswarm/cli/_terminal.py:34-37), so this follows intent, not novelty.
+for _stream in (sys.stdout, sys.stderr):
+    _reconfigure = getattr(_stream, "reconfigure", None)
+    if _reconfigure is None:
+        continue
+    try:
+        _reconfigure(encoding="utf-8", errors="backslashreplace")
+    except Exception:
+        # Fail open: a stream that refuses reconfiguration (already replaced
+        # by a non-TextIOWrapper, closed, detached) must never be the reason
+        # the exe fails to start.
+        pass
 
 # Which tree this exe dispatches for: fixed by the spec via the
 # SD_EXEC_TREE runtime-hook env or the exe name at build time. The
