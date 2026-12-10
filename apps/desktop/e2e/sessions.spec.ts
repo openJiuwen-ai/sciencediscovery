@@ -265,12 +265,37 @@ test("an empty Session with a configuration request keeps the header", async ({ 
   await page.route("**/configuration-requests", async (route) => {
     const id = new URL(route.request().url()).pathname.split("/")[3];
     if (id === existing) return route.fallback();
+    // A complete ConfigurationRequestView: the card is rendered as soon as the
+    // header appears, and a partial object throws in classifyDesktopConfiguration
+    // and unmounts the tree (review F7). Kept in sync with the unit fixture in
+    // apps/desktop/tests/configuration-conversation.test.tsx.
     return route.fulfill({
       json: {
         items: [{
-          activation: { state: "active" }, capabilityId: "model.connect", id: `request-${id}`,
-          resumption: { state: "not_required" }, revision: 1, sessionId: id,
-          state: "awaiting_confirmation", stateVersion: 1,
+          activation: { mode: "next_run", state: "not_requested" },
+          adapterVersion: 1,
+          allowedActions: ["preview", "apply", "dismiss"],
+          capabilityId: "model.select",
+          changes: [{ after: "model", before: "old", field: "modelId" }],
+          createdAt: "2026-10-01T09:30:00.000Z",
+          fields: [{
+            choices: [{ id: "model", label: "Model" }], id: "modelId", kind: "enum",
+            label: "Task model", required: true, value: "model",
+          }],
+          id: `request-${id}`,
+          impact: { effectiveScope: "This session", message: "No other sessions change", resourceLocation: "Model registry" },
+          previewDigest: "sha256:preview",
+          projectId: "project-1",
+          reason: { code: "MODEL_REQUIRED", message: "Review the model change" },
+          resumption: { state: "not_requested" },
+          revision: 1,
+          schemaVersion: 1,
+          scope: { id, kind: "session" },
+          sessionId: id,
+          state: "awaiting_confirmation",
+          stateVersion: 1,
+          updatedAt: "2026-10-01T09:30:00.000Z",
+          verificationPlan: { actions: [], maxRequests: 0, mayCharge: false, targets: [] },
         }],
       },
     });
