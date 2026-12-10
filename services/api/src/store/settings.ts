@@ -623,6 +623,12 @@ export function normalizeIdeaTreeSettings(
     "assessorSustainability",
   ].find((field) => hasOwn(input, field));
   if (retiredField) throw new Error(`${retiredField} is configured by the selected template and exploration intensity`);
+  if (input.templateId !== undefined && input.templateId !== "scientific-hypothesis-general/v1" && input.templateId !== "water-treatment-materials/v1") {
+    throw Object.assign(new Error("templateId must name a supported Idea Tree template"), { code: "INVALID_IDEA_TREE_SETTINGS" });
+  }
+  if (input.explorationIntensity !== undefined && input.explorationIntensity !== "quick" && input.explorationIntensity !== "standard" && input.explorationIntensity !== "deep") {
+    throw Object.assign(new Error("explorationIntensity must be quick, standard or deep"), { code: "INVALID_IDEA_TREE_SETTINGS" });
+  }
   const templateId = input.templateId ?? current.templateId;
   const explorationIntensity = input.explorationIntensity ?? current.explorationIntensity;
   const maxTokens = input.maxTokens === null ? null : input.maxTokens === undefined ? current.maxTokens ?? null

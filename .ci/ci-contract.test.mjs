@@ -606,6 +606,25 @@ test("Hyperbot E2E provision creates the Worker venv without requiring .venv fir
   assert.match(commands, /uv pip install --python /);
 });
 
+test("the GitCode upload keeps the storage response body out of its status file", async () => {
+  // curl writes the response body to stdout next to the -w fields unless -o
+  // names a file. The PUT in `start_upload` left the object storage's
+  // `success` there, so result-<name>.txt started with it, the status parsed
+  // as `success200`, and the job failed after every asset was attached
+  // (#2339). A later edit that drops -o must fail here instead of in a live
+  // publish where 30+ minutes of uploading look like a failure.
+  const workflow = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "package.yml"), "utf8");
+  const job = workflowJobs(workflow)["publish-gitcode"];
+  assert.ok(job, "publish-gitcode job was not found");
+  const uploads = job.split(/\n(?=\s*curl )/).filter((block) => /-X PUT -T "\$f"/.test(block));
+  assert.equal(uploads.length, 1, "one storage PUT upload is expected");
+  const [put] = uploads;
+  assert.match(put, /-o "body-\$name\.txt"/,
+    "the response body must go to its own file, not into result-<name>.txt");
+  assert.match(put, /> "result-\$name\.txt"/,
+    "the -w status fields must stay the only content of result-<name>.txt");
+});
+
 async function filesBelow(root, relative = "") {
   const files = [];
   for (const entry of await readdir(join(root, relative), { withFileTypes: true })) {

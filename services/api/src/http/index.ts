@@ -153,6 +153,7 @@ import {
 } from "@sciencediscovery/schema";
 import { createMainAgentProfile, createSubagentProfile, resolveSubagentConfig } from "@sciencediscovery/orchestration";
 import { findWindowsReservedDeviceSegment, normalizeWorkspaceRelativePath, resolveWorkspaceFile } from "@sciencediscovery/workspace";
+import { stopEvolveRunsForSessions } from "../evolution/deletion.js";
 import { handleEvolveCompletion } from "../evolution/llm-proxy.js";
 import { handleEvolveRunner } from "../evolution/runner-proxy.js";
 import {
@@ -304,7 +305,7 @@ import { createMemoryWatch } from "../memory-watch.js";
 import { heapBudget } from "../heap-budget.js";
 import { shortErrorMessage } from "@sciencediscovery/operational-logging";
 import { createPromptManifest } from "../prompt-manifest.js";
-import { createMcpWorkspaceTools } from "@sciencediscovery/artifact-manager";
+import { ArtifactDownloadCommitInProgressError, createMcpWorkspaceTools } from "@sciencediscovery/artifact-manager";
 import { createWebWorkspaceTools } from "@sciencediscovery/data-source";
 import {
   BUNDLED_SKILL_IDS,
@@ -1152,7 +1153,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         });
         if (task.origin === "artifact_registered" && !result.reviews.length) return { skipped: true };
         await store.updateReviewerCheckpointMessage(task.sessionId, task.checkpointMessageId, {
-          content: reviewerCheckpointPromptContent(result.reviews), status: "completed",
+          content: reviewerCheckpointPromptContent(result.reviews), status: "running",
         });
         return result.reviews;
       } catch (error) {
@@ -2254,10 +2255,15 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
       const artifactJobActionMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/mcp\/artifact-jobs\/([^/]+)\/(cancel|retry)$/);
       if (artifactJobActionMatch && request.method === "POST") {
-        const job = artifactJobActionMatch[3] === "cancel"
-          ? await artifactManager.cancel(artifactJobActionMatch[1]!, artifactJobActionMatch[2]!)
-          : await artifactManager.retry(artifactJobActionMatch[1]!, artifactJobActionMatch[2]!);
-        sendJson(response, 200, job);
+        try {
+          const job = artifactJobActionMatch[3] === "cancel"
+            ? await artifactManager.cancel(artifactJobActionMatch[1]!, artifactJobActionMatch[2]!)
+            : await artifactManager.retry(artifactJobActionMatch[1]!, artifactJobActionMatch[2]!);
+          sendJson(response, 200, job);
+        } catch (error) {
+          if (!(error instanceof ArtifactDownloadCommitInProgressError)) throw error;
+          sendError(response, 409, error.message, "ARTIFACT_DOWNLOAD_COMMITTING");
+        }
         return;
       }
       const artifactExtractionJobsMatch = url.pathname.match(
@@ -2623,7 +2629,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           const password = store.getMemoryGraphNeo4jPassword();
           if (password) {
             mgLog.info("GET /api/memory/settings: auto-repushing stored password (health=%s)", health);
-            await memoryGraphClient.pushNeo4jPassword(password).catch((error: unknown) => {
+            await memoryGraphClient.pushNeo4jPassword(password, { httpUri: details.neo4jHttp, user: details.neo4jUser }).catch((error: unknown) => {
               mgLog.warn("GET /api/memory/settings: auto-repush failed (non-fatal): %s",
                 error instanceof Error ? error.message : String(error));
             });
@@ -3912,6 +3918,19 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           }
         }
         const body = await readJson<DeleteResourceRequest>(request);
+        // Refuse a mismatch before the sweep: stopping a search is irreversible,
+        // and a delete that the store will reject must not end one.
+        if ((body.confirmationId ?? "") !== projectMatch[1]!) {
+          return sendError(response, 400, "Project deletion confirmation does not match the target");
+        }
+        // The 409 guard above only sees conversation runs. A live evolution
+        // search under these Sessions would outlive the records it was started
+        // for and keep spending, so stop it before anything is removed. The
+        // memory-graph mirror is fire-and-forget, so records still arriving
+        // from a stopping sidecar can briefly re-create nodes after cleanup;
+        // that residue is known, and the spend is what this sweep ends.
+        await stopEvolveRunsForSessions(evolutionStore, evolveOrchestrator, impact.sessionIds,
+          "the Project was deleted; this search was stopped");
         const health = await runnerClient.health().catch(() => undefined);
         if (health?.scientificEnvs?.available) {
           for (const sessionId of impact.sessionIds) {
@@ -4264,6 +4283,18 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           return sendError(response, 409, "Cannot delete a Session during an active run");
         }
         const body = await readJson<DeleteResourceRequest>(request);
+        // Refuse a mismatch before the sweep: stopping a search is
+        // irreversible, and a delete the store will reject must not end one.
+        if ((body.confirmationId ?? "") !== sessionMatch[1]!) {
+          return sendError(response, 400, "Session deletion confirmation does not match the target");
+        }
+        // The 409 guard only sees conversation runs. A live evolution search
+        // owned by this Session is stopped before the record it belongs to
+        // disappears, or the sidecar keeps spending where nobody can see it.
+        // The graph mirror is fire-and-forget, so a late record can briefly
+        // re-create nodes after cleanup; that residue is known.
+        await stopEvolveRunsForSessions(evolutionStore, evolveOrchestrator, [sessionMatch[1]!],
+          "the Session was deleted; this search was stopped");
         const ideaTreeState = (await store.listSessionRuns(sessionMatch[1]!))
           .some((run) => run.settingsSnapshot.ideaTreeEnabled)
           ? ideaTreeRepository(sessionMatch[1]!)
@@ -5782,6 +5813,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       // later edit could reword. Only the validation is tagged: a catalog write
       // failure in the same save keeps its 500 and the log line below.
       else if (code === "INVALID_SANDBOX_NETWORK_SETTINGS") sendError(response, 400, message);
+      else if (code === "INVALID_IDEA_TREE_SETTINGS") sendError(response, 400, message);
       // A refused upload name is the caller's own input, whatever the wording of
       // the guard that refused it: `sanitizeUploadFilename` tags every branch with
       // this code, so the status follows the code rather than the prose of a
@@ -5834,6 +5866,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   let resolveClosed!: () => void;
   const closed = new Promise<void>((resolveClose) => { resolveClosed = resolveClose; });
   const cleanup = () => cleanupPromise ??= (async () => {
+    reviewerAuditCoordinator.close();
     // Startup may still be opening stores when a short-lived test server is
     // closed. Wait for that work to settle before closing the store; otherwise
     // its async writers can access a data directory after the caller removes it.

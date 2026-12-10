@@ -184,11 +184,17 @@ try {
         const path = resolve(dataDir, "projects", project.id, "sessions", session.id, "workspace", "attempt.txt");
         assert.equal(await fs.readFile(path, "utf8"), "initial-side-effect\n", "the side-effecting first command must never be replayed");
         const activity = await json(`/api/sessions/${session.id}/agent-activity`);
-        assert.equal(activity.executions.filter(x => x.state === "failed").length, 1);
-        assert.equal(activity.executions.filter(x => x.state === "completed").length, 1);
-        const stdout = await json(`/api/sessions/${session.id}/agent-activity/executions/${activity.executions.find(x => x.state === "completed").id}/logs`);
+        // The refused attempt ran and exited non-zero, so the lifecycle state is
+        // `completed` and `outcome` is the verdict (#2058). Selecting by state
+        // would now pick either execution and read the wrong logs.
+        const settled = activity.executions.map(x => ({ id: x.id, state: x.state, outcome: x.outcome }));
+        const refused = activity.executions.filter(x => x.outcome === "command-failed");
+        const approved = activity.executions.filter(x => x.outcome === "succeeded");
+        assert.equal(refused.length, 1, `expected one refused attempt: ${JSON.stringify(settled)}`);
+        assert.equal(approved.length, 1, `expected one approved retrieval: ${JSON.stringify(settled)}`);
+        const stdout = await json(`/api/sessions/${session.id}/agent-activity/executions/${approved[0].id}/logs`);
         assert.match(stdout.chunks.map(x => x.text).join(""), /LOCAL_RETRIEVAL_OK/);
-        return "Denied execution recorded as failed; one approved new retrieval reached local target exactly once; first command was never replayed; configured host remains available on retry";
+        return "Denied execution recorded as a finished command that exited non-zero; one approved new retrieval reached local target exactly once; first command was never replayed; configured host remains available on retry";
       }
       return "Explicit consent produced one new scoped execution; global none unchanged";
     });

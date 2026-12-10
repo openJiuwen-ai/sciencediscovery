@@ -98,6 +98,29 @@ describe("the feedback history row", () => {
     assert.match(html, /aria-label="刷新进展"/);
   });
 
+  it("offers a follow-up control beside refresh", () => {
+    const html = renderToStaticMarkup(
+      <FeedbackHistoryRow
+        record={{
+          kind: "bug",
+          receipt: "FB-AAAA-2345",
+          status: "received",
+          submittedAt: "2026-12-02T03:34:53.398Z",
+          title: "导出流程卡住",
+        }}
+        deleteLabel="删除"
+        followUpLabel="补充信息"
+        kindLabel="遇到问题"
+        statusLabel="已受理"
+        onDelete={noop}
+        onFollowUp={noop}
+        onRefresh={noop}
+      />,
+    );
+    assert.match(html, /aria-label="补充信息"/);
+    assert.match(html, /feedback-followup/);
+  });
+
   it("hides the stored result when the caller marks the lookup as failed", () => {
     const upstream = {
       kind: "bug",

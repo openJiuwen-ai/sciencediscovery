@@ -14,7 +14,12 @@
 
 import {
   FEEDBACK_FOLLOW_UP_PATH,
+  FEEDBACK_MAIN_ISSUE_MARKER,
+  FEEDBACK_MAIN_ISSUE_PATTERN,
   FEEDBACK_MAX_BYTES,
+  FEEDBACK_PUBLIC_NOTE_MAX_BYTES,
+  FEEDBACK_PUBLIC_NOTES_MAX_BYTES,
+  FEEDBACK_PUBLIC_NOTE_MARKER,
   FEEDBACK_STATUS_MAX_RESULT,
   FEEDBACK_STATUS_PATH,
   generateReceipt,
@@ -22,10 +27,21 @@ import {
   validateFeedbackFollowUp,
   validateFeedbackSubmission,
   type FeedbackFollowUpSubmission,
+  type FeedbackPublicNote,
   type FeedbackStatus,
   type FeedbackSubmission,
 } from "@sciencediscovery/operational-logging/feedback";
-import { createIssue, createIssueComment, deleteFeedbackImage, followUpCommentBody, getIssue, uploadFeedbackImage, GitHubIssueError } from "./github.js";
+import {
+  createIssue,
+  createIssueComment,
+  deleteFeedbackImage,
+  followUpCommentBody,
+  getIssue,
+  listIssueComments,
+  uploadFeedbackImage,
+  GitHubIssueError,
+  type IssueCommentSnapshot,
+} from "./github.js";
 import type { CoordinationNamespace, CoordinatedFollowUp, CoordinatedSubmission } from "./coordinator.js";
 export { FeedbackCoordinator } from "./coordinator.js";
 
@@ -89,6 +105,8 @@ export interface WorkerEnv {
   DAILY_ISSUE_LIMIT?: string;
   DEDUP_TTL_SECONDS?: string;
   RECEIPT_TTL_SECONDS?: string;
+  /** PENDING CONTRACT: extra logins (bot) allowed to write public notes. */
+  PUBLIC_NOTE_AUTHORS?: string;
   ALLOWED_ORIGINS?: string;
 }
 
@@ -105,6 +123,7 @@ export interface WorkerConfig {
   dailyIssueLimit: number;
   dedupTtlSeconds: number;
   legacyDrainedBefore: string;
+  publicNoteAuthors: string[];
 }
 
 export interface FeedbackDeps {
@@ -232,6 +251,8 @@ export function readConfig(env: WorkerEnv): WorkerConfig | undefined {
     dailyIssueLimit: dailyIssueLimit!,
     dedupTtlSeconds: dedupTtlSeconds!,
     legacyDrainedBefore: legacyDrainedBefore!,
+    publicNoteAuthors: (readString(env, "PUBLIC_NOTE_AUTHORS") ?? "")
+      .split(",").map((login) => login.trim().toLowerCase()).filter(Boolean),
   };
 }
 
@@ -270,6 +291,42 @@ export function statusFromIssue(state: string, labels: string[]): FeedbackStatus
 export function publicResultFromBody(body: string): string | undefined {
   const text = PUBLIC_RESULT_PATTERN.exec(body)?.[1]?.trim();
   return text ? text.slice(0, FEEDBACK_STATUS_MAX_RESULT) : undefined;
+}
+
+/** PENDING CONTRACT: the sync job writes this block into the feedback issue. */
+export function mainIssueUrlFromBody(body: string): string | undefined {
+  // Reporter text is stripped before the issue is written; lastIndexOf keeps
+  // the sync job's later block authoritative even if one slips through.
+  const index = body.lastIndexOf(FEEDBACK_MAIN_ISSUE_MARKER);
+  if (index < 0) return undefined;
+  const text = /^(https:\/\/github\.com\/[^\s<>]+)/u.exec(body.slice(index + FEEDBACK_MAIN_ISSUE_MARKER.length).trimStart())?.[1];
+  return text && FEEDBACK_MAIN_ISSUE_PATTERN.test(text) ? text : undefined;
+}
+
+const TRUSTED_COMMENT_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+
+function isTrustedComment(comment: IssueCommentSnapshot, allowedAuthors: string[]): boolean {
+  return TRUSTED_COMMENT_ASSOCIATIONS.has(comment.authorAssociation)
+    || allowedAuthors.includes(comment.author);
+}
+
+/** Only marker-bearing comments from trusted authors become notes. */
+export function publicNotesFromComments(
+  comments: IssueCommentSnapshot[],
+  allowedAuthors: string[] = [],
+): FeedbackPublicNote[] {
+  return comments
+    .filter((comment) => comment.body.includes(FEEDBACK_PUBLIC_NOTE_MARKER) && isTrustedComment(comment, allowedAuthors))
+    .map((comment) => ({
+      id: comment.id,
+      body: comment.body.split(FEEDBACK_PUBLIC_NOTE_MARKER).join("").trim(),
+      createdAt: comment.createdAt,
+    }))
+    // PENDING CONTRACT: a note over the 20 KB cap needs the Worker-proxied
+    // document link; until that exists, skip it rather than truncate silently.
+    .filter((note) => note.body.length > 0
+      && new TextEncoder().encode(note.body).length <= FEEDBACK_PUBLIC_NOTE_MAX_BYTES)
+    .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt));
 }
 
 /** `GET /api/feedback/status` — read-only, receipt + install id, one issue. */
@@ -314,7 +371,8 @@ async function handleStatusRequest(
   }
 
   try {
-    const issue = await getIssue(deps.fetchImpl ?? fetch, {
+    const fetchImpl = deps.fetchImpl ?? fetch;
+    const issue = await getIssue(fetchImpl, {
       token: config.token,
       owner: config.repoOwner,
       repo: config.repoName,
@@ -327,6 +385,50 @@ async function handleStatusRequest(
     };
     const result = publicResultFromBody(issue.body);
     if (result) body.result = result;
+
+    const issueUrl = mainIssueUrlFromBody(issue.body);
+    if (issueUrl) body.issueUrl = issueUrl;
+
+    // A comments failure must not hide the status: the status is the primary
+    // answer, notes are an addition.
+    try {
+      // The whole marked set is returned on every read: a retracted note
+      // disappears, and there is no cursor write on a quiet issue. An
+      // incremental read needs a removal channel first.
+      const comments = await listIssueComments(fetchImpl, {
+        token: config.token,
+        owner: config.repoOwner,
+        repo: config.repoName,
+        number: mapping.issueNumber,
+      });
+      const allNotes = publicNotesFromComments(comments, config.publicNoteAuthors);
+      // Fill from the newest note: the latest maintainer reply is what the
+      // user opens 我的反馈 for. Stop at the first note that does not fit, so
+      // the response is a contiguous newest prefix and only older notes are
+      // omitted.
+      const kept: FeedbackPublicNote[] = [];
+      let bytes = 0;
+      let truncated = false;
+      for (let index = allNotes.length - 1; index >= 0; index -= 1) {
+        const note = allNotes[index]!;
+        const size = new TextEncoder().encode(note.body).length;
+        if (bytes + size > FEEDBACK_PUBLIC_NOTES_MAX_BYTES) {
+          truncated = true;
+          break;
+        }
+        kept.push(note);
+        bytes += size;
+      }
+      kept.reverse();
+      body.notes = kept;
+      if (truncated) body.notesTruncated = true;
+    } catch (error) {
+      console.error(
+        "feedback: comment read failed —",
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+
     return json(body, 200, corsOrigin, { "Cache-Control": "no-store" });
   } catch (error) {
     console.error(

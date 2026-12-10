@@ -86,6 +86,10 @@ for (const managed of [true, false]) for (const token of [undefined, "token"]) t
   const result = await tools.find(t => t.name === "run_shell")!.execute("shell", { command: "printf partial", ...(token ? { network_authorization_id: token } : {}) });
   assert.equal(submissions, 1); assert.equal(result.isError, true, "caught HTTP denial must not become success");
   assert.match(JSON.stringify(result.content), /Inspect files before retry/);
+  // The approved token is the only way the model can make the NEW call the
+  // instruction asks for; audit details stay free of it.
+  assert.match(result.content[0]!.text, /"authorizationId":"retry"/);
+  assert.doesNotMatch(JSON.stringify(result.details), /authorizationId/);
 });
 
 test("a completed legacy execution carrying a caught network denial is still a tool error", async () => {
@@ -116,4 +120,16 @@ test("an ordinary offline shell result needs no network permission and remains s
   });
   assert.match(JSON.stringify(result.content), /local result/);
   assert.doesNotMatch(JSON.stringify(result.content), /authorizationId|networkPermission/);
+});
+
+test("execution_status list keeps the approved network token out of details", async () => {
+  const permission = { state: "allowed" as const, hosts: ["pypi.org:443"], authorizationId: "retry", instruction: "Inspect files before retry" };
+  const execution = { id: "exec", state: "completed", result: { exitCode: 1, networkDeniedHosts: ["pypi.org:443"], networkPermission: permission } } as AgentShellExecution;
+  const tools = createWorkspaceTools(process.cwd(), { enabledConnectorIds: [], executePython: async () => { throw Error("unused"); },
+    executeShell: async () => { throw Error("unused"); },
+    shellExecutions: { start: async () => execution, wait: async () => execution, get: async () => execution, list: () => [execution],
+      logs: async () => { throw Error("unused"); }, cancel: async () => execution } });
+  const result = await tools.find(t => t.name === "execution_status")!.execute("status", {});
+  assert.match(result.content[0]!.text, /"authorizationId":"retry"/);
+  assert.doesNotMatch(JSON.stringify(result.details), /authorizationId/);
 });

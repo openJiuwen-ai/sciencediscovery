@@ -87,6 +87,9 @@ export interface LedgerInputRequest {
   systemChanged?: boolean;
   toolsChanged?: boolean;
   systemPrompt?: string;
+  requestConfig?: unknown;
+  entryId?: string;
+  previousEntryId?: string;
   toolCount?: number;
   messageCount?: number;
   rows?: readonly LedgerInputRow[];
@@ -120,7 +123,11 @@ export interface LedgerRow {
   source?: string;
   /** Index entry this row opens, when it has one. */
   entryId?: string;
+  /** Update rows: the previous request's entry, for the prompt/tool diff. */
+  previousEntryId?: string;
   requestId?: string;
+  /** Request/update rows: the provider/model configuration recorded for the call. */
+  requestConfig?: unknown;
   /** The request's 1-based number in this Agent's ledger. */
   requestNumber?: number;
   /** Tool rows: the per-Agent run id the event carries. */
@@ -407,6 +414,7 @@ export function buildLedger(
         requestId: request.id,
         ...(numberOfRequest === undefined ? {} : { requestNumber: numberOfRequest }),
         ...(entryRepresentative.get(request.id) === undefined ? {} : { entryId: entryRepresentative.get(request.id) }),
+        ...(request.requestConfig === undefined ? {} : { requestConfig: request.requestConfig }),
         turn: turnOfRequest,
         time,
         ...(reply === undefined ? {} : { usage: reply.usage }),
@@ -430,6 +438,9 @@ export function buildLedger(
           kind: "update",
           text: "",
           requestId: request.id,
+          ...(entryRepresentative.get(request.id) === undefined ? {} : { entryId: entryRepresentative.get(request.id) }),
+          ...(request.previousEntryId === undefined ? {} : { previousEntryId: request.previousEntryId }),
+          ...(request.requestConfig === undefined ? {} : { requestConfig: request.requestConfig }),
           turn: turnOfRequest,
           time,
           ...(request.systemChanged === true ? { systemChanged: true } : {}),

@@ -274,3 +274,26 @@ POST /api/feedback/follow-up
 - 预约、去重和限流都走 `FeedbackCoordinator` 的原子存储：并发双击只会产生一条评论；5xx/丢响应会留下 `unverified` 记录，重试返回 503 `delivery_unverified`，不会追加第二条评论，也不会删除已上传的截图。
 - 限流使用 `FOLLOWUP_INSTALL_DAILY_LIMIT` 与 `FOLLOWUP_IP_HOURLY_LIMIT`，与提交、状态查询分开计数。
 - 评论正文在 Worker 侧再做一次 `redactFeedbackText`，即使调用方漏了脱敏也不会把 key/token/家目录带进仓库。
+## 对外评论与主仓链接（合同基线；bot 接入后如需调整走新 PR）
+
+> 这一节的 marker、作者白名单和 20 KB 上限是当前基线。feedback 仓的 bot 接入后如格式不符，按新 PR 调整本节与 `operational-logging/src/feedback.ts` 中的常量。
+
+状态响应在原有 `receipt / status / result / updatedAt` 基础上增加：
+
+```json
+{
+  "notes": [
+    { "id": "123", "body": "请补充复现步骤。", "createdAt": "2026-12-09T10:00:00Z" }
+  ],
+  "issueUrl": "https://github.com/openJiuwen-ai/sciencediscovery/issues/123"
+}
+```
+
+- `notes`：只包含带 `<!-- sd-feedback:public-note -->` 标记、且作者是以下之一；每次返回当前完整集合（上限 100 条）：
+  - 私有仓里 `OWNER` / `MEMBER` / `COLLABORATOR` 的评论；
+  - 环境变量 `PUBLIC_NOTE_AUTHORS` 中列出的登录名（逗号分隔，用于 bot）。
+  未标记评论、外部作者评论一律不返回。单条超过 20 KB 目前会跳过（不截断），后续改为 Worker 代理的文档下载。
+- `issueUrl`：从 feedback issue body 的 `<!-- sd-feedback:main-issue -->` 块中提取，只接受 `https://github.com/<owner>/<repo>/issues/<n>`。同步任务负责写入该块。
+- **每次读取都返回当前全部对外评论**（GitHub comments 单页最多 100 条，正文合计最多 256 KB）。客户端用返回的集合替换本地 `notes`：维护者去掉标记或删除评论后，下一次读取里就不再有它。`notes` 缺失表示评论读取失败（保留本地副本）；`notes: []` 表示当前没有对外评论。超过字节预算时优先保留**最新**的评论，并置 `notesTruncated: true`（更旧的评论被省略）；超过 100 条评论需要分页，另行补。
+- 没有 KV 游标写入：静默轮询不会产生额外写。
+- 评论读取失败不会影响状态返回（状态仍 200，只是没有 `notes`）。

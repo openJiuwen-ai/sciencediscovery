@@ -8321,6 +8321,93 @@ test("hierarchical settings and Project/Session lifecycle APIs preserve and dele
   await waitForRemoval(resolve(tempRoot, "projects", project.body.id));
 });
 
+test("deleting a Session or Project settles the evolution searches it owns", async (context) => {
+  // A live evolve run is not a conversation run, so the existing 409 guard
+  // never sees it. Deleting its Session must stop it and leave no record
+  // "running" with its owner gone — and a finished record must survive
+  // untouched, or the deletion would rewrite history it did not make.
+  const tempRoot = resolve(process.cwd(), ".tmp", `evolve-deletion-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const seedRun = async (sessionId: string, id: string, status: "running" | "succeeded"): Promise<string> => {
+    const directory = resolve(tempRoot, "evolution", "runs", id);
+    await mkdir(directory, { recursive: true });
+    const file = resolve(directory, "run.json");
+    await writeFile(file, JSON.stringify({
+      algorithm: "puct", candidates: 0, costCents: 0,
+      createdAt: new Date().toISOString(),
+      goal: { algorithm: "puct" }, id, lastSeq: 0, sessionId, status, tokens: 0,
+    }));
+    return file;
+  };
+  const readRun = async (file: string): Promise<{ status: string; finishedAt?: string; error?: string }> =>
+    JSON.parse(await readFile(file, "utf8"));
+
+  const { origin } = await startTestApi(context, tempRoot);
+  const headers = { ...authorization, "content-type": "application/json" };
+
+  // A Project with two Sessions: deleting it must reach the runs of both.
+  const project = await jsonRequest<CreateProjectResponse>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Evolve deletion project" }), headers, method: "POST",
+  });
+  const secondSession = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ title: "Second live search" }), headers, method: "POST",
+  });
+  const liveFirst = await seedRun(project.body.firstSession.id, "run-live-first", "running");
+  const liveSecond = await seedRun(secondSession.body.id, "run-live-second", "running");
+  const finished = await seedRun(project.body.firstSession.id, "run-finished", "succeeded");
+
+  const deletedProject = await fetch(`${origin}/api/projects/${project.body.id}`, {
+    body: JSON.stringify({ confirmationId: project.body.id }), headers, method: "DELETE",
+  });
+  assert.equal(deletedProject.status, 200);
+  for (const file of [liveFirst, liveSecond]) {
+    const record = await readRun(file);
+    assert.equal(record.status, "stopped", `${file} was left with a live search after its Project was deleted`);
+    assert.ok(record.finishedAt);
+    assert.equal(record.error, undefined, "a deletion is not a failure and must not render as one");
+  }
+  assert.equal((await readRun(finished)).status, "succeeded");
+
+  // Deleting one Session stops that Session's search only.
+  const soloProject = await jsonRequest<CreateProjectResponse>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Evolve deletion solo" }), headers, method: "POST",
+  });
+  const other = await jsonRequest<Session>(`${origin}/api/projects/${soloProject.body.id}/sessions`, {
+    body: JSON.stringify({ title: "Survives the delete" }), headers, method: "POST",
+  });
+  const soloRun = await seedRun(soloProject.body.firstSession.id, "run-solo", "running");
+  const otherRun = await seedRun(other.body.id, "run-other-session", "running");
+
+  const deletedSession = await fetch(`${origin}/api/sessions/${soloProject.body.firstSession.id}`, {
+    body: JSON.stringify({ confirmationId: soloProject.body.firstSession.id }), headers, method: "DELETE",
+  });
+  assert.equal(deletedSession.status, 200);
+  assert.equal((await readRun(soloRun)).status, "stopped");
+  assert.equal((await readRun(otherRun)).status, "running");
+
+  // A refused delete must not end a search: the confirmation is checked
+  // before the sweep, not left to the store after it.
+  const wrongConfirmation = await fetch(`${origin}/api/sessions/${other.body.id}`, {
+    body: JSON.stringify({ confirmationId: soloProject.body.firstSession.id }), headers, method: "DELETE",
+  });
+  assert.equal(wrongConfirmation.status, 400);
+  assert.equal((await readRun(otherRun)).status, "running");
+
+  // One corrupt evolution record must not make deletion impossible.
+  const corruptProject = await jsonRequest<CreateProjectResponse>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Evolve deletion corrupt" }), headers, method: "POST",
+  });
+  await seedRun(corruptProject.body.firstSession.id, "run-victim", "running");
+  const corrupt = resolve(tempRoot, "evolution", "runs", "run-corrupt");
+  await mkdir(corrupt, { recursive: true });
+  await writeFile(resolve(corrupt, "run.json"), "{ not json");
+  const deletedDespiteCorruption = await fetch(`${origin}/api/sessions/${corruptProject.body.firstSession.id}`, {
+    body: JSON.stringify({ confirmationId: corruptProject.body.firstSession.id }), headers, method: "DELETE",
+  });
+  assert.equal(deletedDespiteCorruption.status, 200);
+});
+
 test("deleting a session/project mirrors the cleanup to the memory-graph sidecar", async (context) => {
   // Verifies the handler wiring: after deleteSession/deleteProject commit on
   // the store, the fire-and-forget sink posts /cleanup/session and

@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import type { ServerResponse } from "node:http";
+import type { ReviewerAuditTask, ReviewFeedback, ScientificArtifact, ScientificArtifactVersion, SessionRun } from "@sciencediscovery/schema";
+import { apiFixture, ownedHttp } from "./http.fixture.js";
+import type { ApiServerDependencies, ServerConfig } from "./http/index.js";
+
+
+export async function waitFor<T>(read: () => Promise<T>, matches: (value: T) => boolean, timeoutMs = 15000): Promise<T> {
+  const deadline = performance.now() + timeoutMs; let last: T | undefined;
+  while (performance.now() < deadline) { last = await read(); if (matches(last)) { return last; } await new Promise(done => setTimeout(done, 75)); }
+  throw new Error(`Owned system wait timed out: ${JSON.stringify(last)}`);
+}
+
+export async function nativeArtifactFixture(context: { after(fn: () => Promise<unknown>): void }, overrides: Partial<ServerConfig> = {},
+  respondToModelRequest?: (body: Record<string, unknown>, response: ServerResponse) => boolean | Promise<boolean>, dependencies?: ApiServerDependencies) {
+  type PlannedTool = { name: string; arguments: Record<string, unknown>; rawArguments?: string; id?: string };
+  const planned: Array<PlannedTool | PlannedTool[]> = [];
+  const modelRequests: Array<Record<string, unknown>> = [];
+  const modelAuthorizations: Array<string | undefined> = [];
+  const wireReplies = new Map<number, { text: string; finishReason?: string; status?: number }>();
+  const pending: Array<() => void> = [];
+  const control = { fail: false, hold: false };
+  const model = await ownedHttp(async (request, response) => {
+    request.setEncoding("utf8");
+    let input = ""; for await (const chunk of request) input += chunk;
+    const body = JSON.parse(input) as Record<string, unknown>;
+    if (respondToModelRequest && await respondToModelRequest(body, response)) return;
+    if (body.stream === false) {
+      response.setHeader("content-type", "application/json"); response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: '{"title":"Owned lifecycle"}' }, finish_reason: "stop" }] })); return;
+    }
+    modelRequests.push(body);
+    modelAuthorizations.push(request.headers.authorization);
+    if (control.fail) { response.writeHead(401, { "content-type": "application/json" }); response.end('{"error":{"message":"owned credential refusal"}}'); return; }
+    const reply = wireReplies.get(modelRequests.length - 1);
+    if (reply?.status) {
+      response.writeHead(reply.status, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { message: reply.text } }));
+      return;
+    }
+    const next = reply ? undefined : planned.shift();
+    const tools = Array.isArray(next) ? next : next ? [next] : [];
+    const delta = tools.length
+      ? { role: "assistant", tool_calls: tools.map((tool, index) => ({
+          index, id: tool.id ?? randomUUID(), type: "function",
+          function: { name: tool.name, arguments: tool.rawArguments ?? JSON.stringify(tool.arguments) },
+        })) }
+      : { role: "assistant", content: reply?.text ?? "The owned task is complete." };
+    const finish = () => {
+      if (response.destroyed || response.writableEnded) return;
+      response.setHeader("content-type", "text/event-stream");
+      response.end(`data: ${JSON.stringify({ id: "owned-native", object: "chat.completion.chunk", model: "owned-native", choices: [{ index: 0, delta, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: reply?.finishReason ?? (tools.length ? "tool_calls" : "stop") }] })}\n\ndata: [DONE]\n\n`);
+    };
+    if (control.hold) pending.push(finish); else finish();
+  }); context.after(model.close);
+  const api = await apiFixture(context, overrides, dependencies);
+  const profile = await api.json("/api/models", { name: "owned native artifact", model: "owned-native", apiProtocol: "openai-chat-completions", apiVariant: "openai", apiToken: "owned-native-token", baseUrl: `${model.url}/v1` }, "POST");
+  assert.equal(profile.status, 201);
+  const created = await api.json("/api/projects", { name: "owned native artifact lifecycle" }, "POST");
+  assert.equal(created.status, 201);
+  const project = await created.json() as { id: string; firstSession: { id: string } }; const sessionId = project.firstSession.id;
+  assert.equal((await api.json(`/api/sessions/${sessionId}/reviewer-specialist/settings`, { level: "quick", automaticReviewEnabled: true })).status, 200);
+  const start = async (content: string) => {
+    const response = await api.json(`/api/sessions/${sessionId}/runs`, { content }, "POST");
+    assert.equal(response.status, 201, await response.clone().text()); return await response.json() as SessionRun;
+  };
+  const settle = (run: SessionRun, timeoutMs = 15_000) => waitFor(
+    async () => await (await api.request(`/api/sessions/${sessionId}/runs/${run.id}`)).json() as SessionRun,
+    value => !["queued", "running"].includes(value.status), timeoutMs,
+  );
+  const upload = async (name: string, content: string) => {
+    const form = new FormData(); form.append("files", new Blob([content], { type: "text/markdown" }), name);
+    const response = await api.request(`/api/sessions/${sessionId}/workspace/upload?conflict=rename`, { method: "POST", body: form });
+    assert.equal(response.status, 201, await response.clone().text());
+    return (await response.json() as { uploaded: Array<{ path: string }> }).uploaded[0]!.path;
+  };
+  const declare = async (sourcePath: string, name: string, forceNewVersion = false) => {
+    planned.push({ name: "declare_artifact", arguments: { path: sourcePath, name, ...(forceNewVersion ? { force_new_version: true } : {}) } });
+    const run = await start(`Publish the prepared owned file as ${name}.`);
+    assert.equal((await settle(run)).status, "completed"); assert.equal(planned.length, 0);
+    const artifacts = await (await api.request(`/api/sessions/${sessionId}/artifacts`)).json() as ScientificArtifact[];
+    const artifact = artifacts.find(row => row.logicalName === name); assert.ok(artifact, JSON.stringify(artifacts));
+    const versions = await (await api.request(`/api/sessions/${sessionId}/artifacts/${artifact.id}/versions`)).json() as ScientificArtifactVersion[];
+    return { run, artifact, version: versions.at(-1)! };
+  };
+  const publish = async (name: string, content = "# Owned report\nA preliminary observation for follow-up.\n") => declare(await upload(`input-${randomUUID()}.md`, content), name, true);
+  const tasks = async () => await (await api.request(`/api/sessions/${sessionId}/reviewer-audit-tasks`)).json() as ReviewerAuditTask[];
+  const feedback = async () => await (await api.request(`/api/sessions/${sessionId}/review-feedback`)).json() as ReviewFeedback[];
+  return { api, project, sessionId, control, planned, wireReplies, modelUrl: `${model.url}/v1`, modelRequests, modelAuthorizations, pending, release() { for (const finish of pending.splice(0)) finish(); }, start, settle, upload, declare, publish, tasks, feedback };
+}

@@ -344,6 +344,17 @@ else
       TEMP_KEYCHAIN_SAVED_ARGS=($KEYCHAIN_SAVED_STR)
       security create-keychain -p "$SD_MAC_P12_PASS" "$TEMP_KEYCHAIN" \
         || die "failed to create temporary keychain $TEMP_KEYCHAIN"
+      # Issue #2304: `security create-keychain` gives the keychain macOS's
+      # default `lock-on-sleep timeout=300s`. The DMG is signed by dmg.sign
+      # only AFTER the afterSign re-seal, notarization and staple — 16-25 min
+      # later — and on a headless runner a locked keychain makes codesign
+      # wait instead of failing, until the job cap kills it. electron-builder
+      # cannot fix this for us: CSC_KEYCHAIN is exported below, so it reuses
+      # THIS keychain instead of running its own unlock/set-keychain-settings.
+      security set-keychain-settings "$TEMP_KEYCHAIN" \
+        || die "failed to disable the auto-lock on $TEMP_KEYCHAIN"
+      security unlock-keychain -p "$SD_MAC_P12_PASS" "$TEMP_KEYCHAIN" \
+        || die "failed to unlock $TEMP_KEYCHAIN"
       security import "$SD_MAC_P12" -k "$TEMP_KEYCHAIN" -P "$SD_MAC_P12_PASS" \
         -T /usr/bin/codesign -T /usr/bin/security \
         || die "failed to import p12 into $TEMP_KEYCHAIN"

@@ -105,6 +105,30 @@ export const FEEDBACK_STATUS_PATH = "/api/feedback/status";
 export const FEEDBACK_STATUS_TIMEOUT_MS = 15_000;
 export const FEEDBACK_STATUS_MAX_RESULT = 500;
 
+/**
+ * PENDING CONTRACT (feedback bot not wired yet): marker texts, the author
+ * allowlist and the 20 KB note cap below are placeholders. Keep them here so
+ * the bot integration changes one file, not the Worker and both clients.
+ */
+export const FEEDBACK_PUBLIC_NOTE_MARKER = "<!-- sd-feedback:public-note -->";
+export const FEEDBACK_MAIN_ISSUE_MARKER = "<!-- sd-feedback:main-issue -->";
+export const FEEDBACK_PUBLIC_NOTE_MAX_BYTES = 20 * 1024;
+export const FEEDBACK_PUBLIC_NOTES_LIMIT = 100;
+export const FEEDBACK_PUBLIC_NOTES_MAX_BYTES = 256 * 1024;
+
+/** Removes every internal marker from reporter-controlled text, so only the
+ *  Worker/sync job can write a block the status route will read. */
+export function stripFeedbackMarkers(text: string): string {
+  return text.replace(/<!--\s*sd-feedback:[^>]*-->/giu, "");
+}
+export const FEEDBACK_MAIN_ISSUE_PATTERN = /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/\d+$/;
+
+export interface FeedbackPublicNote {
+  id: string;
+  body: string;
+  createdAt: string;
+}
+
 export const FEEDBACK_STATUSES = ["received", "in-progress", "resolved", "declined", "closed"] as const;
 export type FeedbackStatus = (typeof FEEDBACK_STATUSES)[number];
 
@@ -113,6 +137,13 @@ export interface FeedbackStatusResponse {
   status: FeedbackStatus;
   /** Maintainer-approved text from the tracker; never the report body. */
   result?: string;
+  /** PENDING CONTRACT: comments the bot/maintainers marked as public. Absent
+   *  means the read failed; an empty array means there are none right now. */
+  notes?: FeedbackPublicNote[];
+  /** PENDING CONTRACT: the byte budget stopped the list before it was complete. */
+  notesTruncated?: boolean;
+  /** PENDING CONTRACT: the public main-repo issue the user can open themselves. */
+  issueUrl?: string;
   updatedAt: string;
 }
 
@@ -136,6 +167,27 @@ export function parseFeedbackStatus(value: unknown): FeedbackStatusResponse | un
     updatedAt: record.updatedAt,
   };
   if (record.result) parsed.result = record.result;
+  if (record.notes !== undefined) {
+    if (!Array.isArray(record.notes) || record.notes.length > FEEDBACK_PUBLIC_NOTES_LIMIT) return undefined;
+    const notes: FeedbackPublicNote[] = [];
+    for (const note of record.notes) {
+      if (typeof note !== "object" || note === null) return undefined;
+      const item = note as Partial<FeedbackPublicNote>;
+      if (typeof item.id !== "string" || item.id.length === 0) return undefined;
+      if (typeof item.body !== "string" || new TextEncoder().encode(item.body).length > FEEDBACK_PUBLIC_NOTE_MAX_BYTES) return undefined;
+      if (typeof item.createdAt !== "string" || Number.isNaN(Date.parse(item.createdAt))) return undefined;
+      notes.push({ id: item.id, body: item.body, createdAt: item.createdAt });
+    }
+    parsed.notes = notes;
+  }
+  if (record.notesTruncated !== undefined) {
+    if (typeof record.notesTruncated !== "boolean") return undefined;
+    if (record.notesTruncated) parsed.notesTruncated = true;
+  }
+  if (record.issueUrl !== undefined) {
+    if (typeof record.issueUrl !== "string" || !FEEDBACK_MAIN_ISSUE_PATTERN.test(record.issueUrl)) return undefined;
+    parsed.issueUrl = record.issueUrl;
+  }
   return parsed;
 }
 

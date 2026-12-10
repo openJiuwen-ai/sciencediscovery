@@ -183,10 +183,6 @@ jobs:
             echo "::error::no package artefact matched the expected names"
             exit 1
           fi
-          # One checksum file for exactly the names this job publishes; the
-          # per-architecture SHA256SUMS the gate wrote cannot be reused because
-          # each describes a different set of files.
-          ( cd upload && sha256sum ScienceDiscovery-* > "ScienceDiscovery-${BUILD_LABEL}-SHA256SUMS" )
           ls -lh upload
 
           api="https://api.gitcode.com/api/v5/repos/${GC_REPO}"
@@ -246,7 +242,12 @@ jobs:
             local hdrs=()
             while IFS=$'\t' read -r k v; do hdrs+=(-H "$k: $v"); done \
               < <(printf '%s' "$meta" | jq -r '.headers | to_entries[] | "\(.key)\t\(.value)"')
-            curl -sS --fail --connect-timeout 30 --max-time 3600 --retry 3 --retry-delay 5 \
+            # -o keeps the storage response body out of result-$name.txt, where
+            # it used to be glued to the -w status ("success200"), and the
+            # retry budget stays below timeout-minutes so a slow attempt still
+            # reaches the error branch below.
+            curl -sS --fail -o "body-$name.txt" --connect-timeout 30 --max-time 5400 \
+              --retry 3 --retry-delay 5 --retry-max-time 6600 \
               -X PUT -T "$f" "${hdrs[@]}" "$url" \
               -w '%{http_code} %{size_upload} %{speed_upload} %{time_total}' \
               > "result-$name.txt" 2> "error-$name.log" &
@@ -296,10 +297,11 @@ jobs:
               expected=$(stat -c%s "upload/$name")
               case "${code:-}" in
                 2??) ;;
-                *) echo "::error::${name} returned HTTP ${code:-none}"; rc=1; continue ;;
+                *) echo "::error::${name} returned HTTP ${code:-none}"; cat "body-$name.txt" 2>/dev/null || true; rc=1; continue ;;
               esac
               if [ -z "${size:-}" ] || [ "$size" -ne "$expected" ]; then
                 echo "::error::${name} uploaded ${size:-0} of ${expected} bytes"
+                cat "body-$name.txt" 2>/dev/null || true
                 rc=1
                 continue
               fi
