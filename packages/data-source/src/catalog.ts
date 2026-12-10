@@ -145,7 +145,7 @@ export class McpSourceCatalog {
     for (const source of this.registry.list()) {
       const id = source.manifest.id;
       const current = this.statuses.get(id);
-      if (!current || current.status !== "ready") continue;
+      if (!current) continue;
       const down = (status: SourceReadinessOverride["status"], error?: string): void => {
         this.statuses.set(id, {
           ...current, availableTools: [], missingTools: Object.keys(source.manifest.tools),
@@ -153,10 +153,14 @@ export class McpSourceCatalog {
         });
       };
       try {
+        // Probes run for every source, not only the ready ones: a connector whose
+        // transport the catalog could not start (an unconfigured Wiki hides its
+        // server from the bundled gateway) is exactly the state the app layer has
+        // to explain, and skipping it made that override unreachable (#2043 F3/F5).
         const override = await this.readinessProbe(id);
         if (override) down(override.status, override.error);
       } catch (error) {
-        down("unavailable", error instanceof Error ? error.message : String(error));
+        if (current.status === "ready") down("unavailable", error instanceof Error ? error.message : String(error));
       }
     }
   }

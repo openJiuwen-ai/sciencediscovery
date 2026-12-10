@@ -139,7 +139,7 @@ export function ConnectorPicker({
             // not applied, so it is shown as such instead of as checked.
             const notApplied = replacesSession && !inherited && enabledIds.includes(connector.id);
             const selected = effectiveIds.has(connector.id);
-            const unavailable = connector.id !== "web" && !!status && status.status !== "ready";
+            const unavailable = selected && connector.id !== "web" && (!status || status.status !== "ready" || !status.availableTools.length);
             // A source that cannot be used is disabled until it is usable; an
             // unknown status is "not known yet", not a refusal. This is a rule
             // over statuses, so another source can rely on it too (review F6).
@@ -157,7 +157,7 @@ export function ConnectorPicker({
                   {inherited ? <small>{t("connectors.specialist")}</small> : null}
                   {notApplied ? <small className="connector-picker-not-applied">{t("connectors.specialistReplaces")}</small> : null}
                   {unavailable ? <small className="connector-picker-status" role="status">
-                    {!status ? t("connectors.catalogUnknown") : status.status === "ready" ? t("connectors.catalogEmpty") : status.status === "misconfigured" ? t("connectors.status.misconfigured") : t(status.status === "degraded" ? "connectors.catalogDegraded" : "connectors.catalogUnavailable", { error: status.error ?? "" })}
+                    {!status ? t("connectors.catalogUnknown") : status.status === "ready" ? t("connectors.catalogEmpty") : status.status === "misconfigured" ? `${t("connectors.status.misconfigured")}: ${status.error ?? ""}` : t(status.status === "degraded" ? "connectors.catalogDegraded" : "connectors.catalogUnavailable", { error: status.error ?? "" })}
                     {status && status.status !== "ready" ? <> {status.missingTools.length ? t("connectors.omittedTools", { tools: status.missingTools.join(", ") }) : t("connectors.unknownTools")}</> : null}
                   </small> : null}
                   {/* Readiness kept reporting `ready` after every call to a dead
