@@ -285,8 +285,14 @@ const FIRST_CHAT_NESTED_GLOSS = {
 function rowHtml(r, unit = "ms") {
   const val = unit === "MB" ? fmtMB(r.durationMs) : fmtMs(r.durationMs);
   const note = r.note || r.missing || (r.blockedBy ? `blocked by ${r.blockedBy}` : "");
+  // The gloss travels with the row. A reader looking at "agent-build 2.6s"
+  // should not have to scroll to a separate table to learn what it brackets,
+  // and a collapsed card at the bottom of the page is not a place anyone
+  // looks while reading a number. The component name's own markup is left
+  // exactly as it was — existing row-shape assertions match `<td>name</td>`.
+  const gloss = COMPONENT_GLOSS[r.component];
   return `<tr>
-  <td>${esc(r.component)}</td>
+  <td>${esc(r.component)}${gloss ? `<div class="row-gloss">${esc(gloss)}</div>` : ""}</td>
   <td>${val}</td>
   <td>${esc(r.budget ?? "—")}</td>
   <td>${verdictBadge(r.verdict)}</td>
@@ -1057,11 +1063,14 @@ function accountingHtml(acct, apiRows) {
 }
 
 // The glossary: every component name that appears anywhere in the report,
-// with the two events its span is taken between. Rendered once, collapsed —
-// it answers "what does this row mean" without repeating the text per card.
+// with the two events its span is taken between. Rendered once, OPEN — the
+// reader who wants to know what a row means is usually reading a number at
+// the top of the page, and a collapsed card at the bottom is not where they
+// will look. Each row also carries its own gloss inline (see rowHtml), so
+// this table is the full reference, not the only place the answer exists.
 function glossaryHtml() {
   const entry = ([name, text]) => `<tr><td><code>${esc(name)}</code></td><td>${esc(text)}</td></tr>`;
-  return `<details class="card wide gloss">
+  return `<details class="card wide gloss" open>
   <summary><span class="title">指标释义：每一行测的是什么</span><span class="chev">▾</span></summary>
   <p class="hint">每一行都是<b>两个埋点事件之间的墙钟差</b>，不是采样也不是累加。起点 / 终点事件写在释义里，可回查日志原文。</p>
   <table>
@@ -1567,6 +1576,9 @@ const html = `<!DOCTYPE html>
     font-size: 12px; margin: 8px 0 0; padding: 8px 10px; line-height: 1.7;
     background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; color: #92400e;
   }
+  /* the gloss under each component name: what the span is taken between */
+  .row-gloss { font-size: 11px; color: #64748b; line-height: 1.5; margin-top: 2px; }
+  .row-gloss::before { content: "↳ "; color: #cbd5e1; }
   /* the glossary fold: every component name, with the events its span brackets */
   details.card.gloss { padding: 0; overflow: hidden; }
   details.card.gloss > summary {

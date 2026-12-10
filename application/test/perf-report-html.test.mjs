@@ -402,7 +402,10 @@ test("F29: the two-round smoke renders each ⑤ component ONCE — never duplica
     const chatCard = cards.find((s) => s.includes("⑤ 首对话"));
     assert.ok(chatCard, "the ⑤ card renders");
     const rowsHtml = chatCard.split("<tbody>")[1];
-    const runEnqueueRows = (rowsHtml.match(/<tr>\s*<td>run-enqueue<\/td>/g) || []).length;
+    // The component cell now carries a gloss div after the name, so the row
+    // no longer ends at `</td>` right after it. The assertion is about how
+    // many ROWS carry the component, not about the cell's inner markup.
+    const runEnqueueRows = (rowsHtml.match(/<tr>\s*<td>run-enqueue(?:<div class="row-gloss">.*?<\/div>)?<\/td>/g) || []).length;
     assert.equal(runEnqueueRows, 1, "F29: run-enqueue appears exactly ONCE in the ⑤ table (pooling both rounds used to double it)");
     // the ⑤ rows come from ONE session only — the warm round's own
     // measurements must not leak into the ⑤ table
@@ -503,7 +506,10 @@ test("F30: a warm-round api hang never vanishes — merged into ⑤ and counted 
     const chatCard = cards.find((s) => s.includes("⑤ 首对话"));
     assert.ok(chatCard, "the ⑤ card renders");
     const rowsHtml = chatCard.split("<tbody>")[1];
-    const runEnqueueRows = (rowsHtml.match(/<tr>\s*<td>run-enqueue<\/td>/g) || []).length;
+    // The component cell now carries a gloss div after the name, so the row
+    // no longer ends at `</td>` right after it. The assertion is about how
+    // many ROWS carry the component, not about the cell's inner markup.
+    const runEnqueueRows = (rowsHtml.match(/<tr>\s*<td>run-enqueue(?:<div class="row-gloss">.*?<\/div>)?<\/td>/g) || []).length;
     assert.equal(runEnqueueRows, 1, "merged: one row per component");
     assert.ok(chatCard.includes("超时/超标"), "the hang verdict wins the merge");
   } finally {
@@ -561,7 +567,10 @@ test("maintainer-round: the warm round's no-chat skipped never buries the first 
     const chatCard = cards.find((s) => s.includes("⑤ 首对话"));
     assert.ok(chatCard, "the ⑤ card renders");
     const rowsHtml = chatCard.split("<tbody>")[1];
-    const runEnqueueRows = (rowsHtml.match(/<tr>\s*<td>run-enqueue<\/td>/g) || []).length;
+    // The component cell now carries a gloss div after the name, so the row
+    // no longer ends at `</td>` right after it. The assertion is about how
+    // many ROWS carry the component, not about the cell's inner markup.
+    const runEnqueueRows = (rowsHtml.match(/<tr>\s*<td>run-enqueue(?:<div class="row-gloss">.*?<\/div>)?<\/td>/g) || []).length;
     assert.equal(runEnqueueRows, 1, "merged: one row per component");
     assert.ok(chatCard.includes("310"), "the first round's measured duration renders");
     assert.ok(chatCard.includes("first 轮判定（warm 轮 skipped）"), "the warm round's exemption is noted, not laundered into the verdict");
@@ -2894,6 +2903,56 @@ test("the glossary explains every component the report can show", () => {
       );
     }
     assert.match(html, /两个埋点事件之间的墙钟差/, "the glossary states what a row IS");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("every component row carries its own gloss, so the answer is where the number is", () => {
+  const dir = tmp();
+  try {
+    // SESSIONS_E2E carries skills-list ONLY inside the ledger's `nested`
+    // list, never as a row — so the ⑤ table has no skills-list row to gloss
+    // and an assertion about it fails for want of a row, not for want of a
+    // gloss. This test needs the row itself, so it builds its own fixture
+    // rather than widening the shared one (every other case depends on
+    // SESSIONS_E2E's exact row set, incl. the column-sum arithmetic).
+    const withNestedRow = JSON.parse(JSON.stringify(SESSIONS_E2E));
+    withNestedRow.sessions[0].rows.splice(2, 0, {
+      component: "skills-list", durationMs: 500, verdict: "ok", budget: 30000, sessionKind: "first",
+    });
+    withNestedRow.sessions[0].summary.ok += 1;
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(withNestedRow));
+    writeFileSync(join(dir, "perf-1-installer-size-linux.json"), JSON.stringify(SIZE_OK));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+
+    // The first pass put the glossary in a collapsed card at the bottom of the
+    // page. A reader looking at "agent-build 2.6s" never finds it there, and a
+    // gloss that must be hunted for is not an explanation. Each row now carries
+    // its own, and the fold is open.
+    const rows = html.match(/<td>[a-z0-9:>-]+<div class="row-gloss">/gi) || [];
+    assert.ok(rows.length > 0, "rows render an inline gloss, not only the bottom table");
+    assert.match(html, /<details class="card wide gloss" open>/, "the glossary fold is open by default");
+
+    // The gloss under a row must be that row's own meaning, not a shared
+    // blurb. The text asserted here is COMPONENT_GLOSS's — the per-component
+    // table rowHtml reads. FIRST_CHAT_PARTITION_GLOSS carries a NEARLY
+    // IDENTICAL wording for the same key ("构建 agent（内含两个 skills 段）"),
+    // and this assertion first pinned THAT one, so it failed against a
+    // renderer that was already correct. Two tables, one key, similar prose:
+    // a reader of this test has to know which table the row gloss comes from.
+    assert.match(
+      html,
+      /<td>agent-build<div class="row-gloss">构建 agent → 构建完成（内含 skills-list 与 skills-import）<\/div>/,
+      "agent-build's row explains agent-build",
+    );
+    assert.match(
+      html,
+      /<td>skills-list<div class="row-gloss">[^<]*嵌套在 agent-build 内[^<]*<\/div>/,
+      "skills-list's row says it is nested, so nobody adds it to the total",
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
