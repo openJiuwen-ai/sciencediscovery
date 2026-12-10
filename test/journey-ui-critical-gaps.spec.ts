@@ -32,7 +32,9 @@ async function openDesktop(page: Page, fixture: Pick<JourneyFixture, "project" |
   if (await project.getAttribute("aria-expanded") === "false") await project.click();
   const row = sidebar.locator(".side-session").filter({ has: page.getByText(fixture.session.title, { exact: true }) });
   await row.click({ timeout: 30_000 });
-  await expect(page.locator(".task-head-title")).toContainText(fixture.session.title);
+  // These fixtures open with an empty transcript, which is the welcome page and
+  // draws no task header (#2217): the active row is what says the Session opened.
+  await expect(page.locator(".side-row.side-sub.is-active").filter({ hasText: fixture.session.title }).first()).toBeVisible({ timeout: 30_000 });
   await expect(page.locator("#composer-textarea")).toBeEditable();
 }
 
