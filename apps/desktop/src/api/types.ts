@@ -40,6 +40,7 @@ export type {
   Environment,
   EnvironmentInstallStatus,
   EnvironmentPackageManager,
+  ExternalEnvironmentValidationResult,
   InstallEnvironmentRequest,
   ResolvedProxy,
   ScientificEnvironmentSetup,
