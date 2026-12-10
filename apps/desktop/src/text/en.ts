@@ -2659,8 +2659,6 @@ export const EN: Text = {
     },
     empty: "No artifacts yet.",
     filesEmpty: "No files in the workspace yet.",
-    unopenedArtifacts: "No artifact is open yet.",
-    unopenedFiles: "No file is open yet.",
     /** The heading over the open Session's group of artifacts. */
     currentSession: "Current session",
     /** The heading of a group whose Session the app has no title for. */

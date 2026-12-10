@@ -2697,10 +2697,6 @@ export const ZH = {
      *  project has none rather than this session. */
     empty: "还没有产物。",
     filesEmpty: "工作区里还没有文件。",
-    /** The document column before anything is opened. The lists beside it can
-     *  be full, so this says what the screen is missing, not the session. */
-    unopenedArtifacts: "还没有打开产物。",
-    unopenedFiles: "还没有打开文件。",
     /** The note beside the heading of the open session's group. */
     currentSession: "当前会话",
     /** The heading of a group whose session the app has no title for. */
