@@ -5413,6 +5413,40 @@
           "complexity": "C2"
         }
       ]
+    },
+    {
+      "source": "services/api/src/testing/data-dir-quiet.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/testing/test-hygiene.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/mcp/transport-fault-st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/testing/temp-dir.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/testing/test-hygiene.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/mcp/transport-fault-st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        }
+      ]
     }
   ]
 }

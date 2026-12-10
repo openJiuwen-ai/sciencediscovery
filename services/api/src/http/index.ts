@@ -1294,6 +1294,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   // closes early kills the chain.
   const WEB_SYNC_RETRY_DELAYS_MS = [3_000, 3_000, 5_000, 10_000, 20_000];
   const jiuwenSwarmWebSyncAbort = new AbortController();
+  // Boot companions that outlive a short-lived server's first request: the
+  // delayed model-secret-key warm and the first MCP catalog refresh. A test
+  // server can be closed well inside their delay, and both write into the data
+  // directory when they wake up (the refresh connects through the MCP gateway,
+  // which logs into `logs/`, and the key warm may create its key file). Teardown
+  // aborts this before it waits for the companions, so `closeApiServer()` really
+  // means "this process is done writing here" (#2365).
+  const bootWorkAbort = new AbortController();
   // [W33-1] The model-secret key is now resolved lazily ([W33-1] in
   // store.ts / custom-servers.ts: fresh installs skip the DPAPI unwrap —
   // a powershell.exe child measured ~5s inside the startup contention
@@ -1303,7 +1311,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   // surfaces only when real usage hits the same memoized promise, and
   // short-lived test servers simply never reach the 10s delay.
   void ready.then(async () => {
-    await delay(10_000, undefined, undefined).catch(() => undefined);
+    await delay(10_000, undefined, { signal: bootWorkAbort.signal }).catch(() => undefined);
+    // Aborted: a closing server must not start a key-file write of its own.
+    if (bootWorkAbort.signal.aborted) return;
     await modelSecretKey(resolve(config.dataDir, "model-secrets.key")).catch(() => undefined);
   }).catch(() => undefined);
   // [W37-②] Two boot-window companions now wait for `ready` instead of
@@ -1320,7 +1330,12 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   // stay serialized on the settingsMutationQueue, and a mid-seed failure
   // still rolls back for the next start to retry.
   const catalogBootRefresh = ready.then(async () => {
-    await delay(2_000, undefined, undefined).catch(() => undefined);
+    await delay(2_000, undefined, { signal: bootWorkAbort.signal }).catch(() => undefined);
+    // Teardown aborts this hook and then awaits it, so a closed server neither
+    // starts a catalog refresh nor opens gateway connections after the close
+    // (#2365: the refresh used to connect and log into the data directory while
+    // the caller was already removing it).
+    if (bootWorkAbort.signal.aborted) return;
     // [W37-② regression, CFG-T31] Await the refresh before any recovery that
     // compares resource versions: the configuration outbox tick starts as
     // soon as the catalog's first refresh lands (see catalogBootRefresh below),
@@ -5816,9 +5831,16 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     // closed. Wait for that work to settle before closing the store; otherwise
     // its async writers can access a data directory after the caller removes it.
     await ready.catch(() => undefined);
+    // Cancel the boot companions before waiting for them: the order is "cancel
+    // the external waits, then drain". Aborting first is what keeps
+    // `catalogBootRefresh` from starting a refresh while teardown is running;
+    // awaiting it afterwards is what keeps its own logging out of the window
+    // between this close returning and the caller removing the directory.
+    bootWorkAbort.abort();
+    jiuwenSwarmWebSyncAbort.abort();
+    await catalogBootRefresh;
     await exportPreviews.close();
     await packageExports.close();
-    jiuwenSwarmWebSyncAbort.abort();
     // Deletions answer from the catalog and reclaim files afterwards; leaving
     // them mid-flight would hand the next start a journal to finish.
     await store.whenDeletionsSettle();
