@@ -30,7 +30,12 @@ test.describe("@ui-st continuous UI state transitions", () => {
     const mock = await installMockApi(page, { sessions: [makeSession()] });
     await page.goto("/");
     await expect(page.locator(".app-shell")).toBeVisible();
-    await page.locator(".task-head-title").dblclick();
+    const title = page.locator(".task-head-title");
+    // The element is there before the session is: double-clicking a title the
+    // page has not loaded yet is a click on a span with no handler.
+    await expect(title).toHaveText("晶体结构分析");
+    await expect(title).toHaveAttribute("role", "button");
+    await title.dblclick();
     const dialog = page.getByRole("dialog");
     await dialog.getByLabel("会话名称").fill("恢复后的研究");
     await dialog.getByLabel("会话名称").press("Enter");
