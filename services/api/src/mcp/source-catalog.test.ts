@@ -121,7 +121,38 @@ test("source catalog marks missing MCP tools as degraded", async () => {
     }],
   };
   const gateway = { async catalog() { return remoteCatalog; } } as McpTransportClient;
-  const catalog = new McpSourceCatalog(registry, gateway);
+  // The readiness decision belongs to the app layer now, so this test supplies
+  // the same probe `bootstrap/platform.ts` does: env check, a health search
+  // through the gateway, and the reason mapping (review F14).
+  const wikiReadiness = async (sourceId: string) => {
+    if (sourceId !== "llm-wiki") return undefined;
+    if (!process.env.SCIENCE_AGENT_LLM_WIKI_URL?.trim()) {
+      return { error: "LLM Wiki origin is not configured", status: "misconfigured" as const };
+    }
+    try {
+      const source = registry.get("llm-wiki");
+      const tool = source.manifest.tools.search!;
+      const response = await gateway.invoke({
+        arguments: { query: "health", limit: 1 },
+        context: { projectId: "", sessionId: "", toolCallId: "readiness", turnId: "readiness" },
+        execution: { maxResponseBytes: 2_000_000, retryPolicy: { ...tool.retryPolicy, maxAttempts: 1 }, timeoutMs: 5000 },
+        requestId: "llm-wiki-readiness", serverId: "llm-wiki", toolName: "search",
+      });
+      if (response.isError) throw new Error("upstream request failed");
+      await source.normalizeResult({ source: source.manifest, tool, retrievedAt: new Date().toISOString() }, {
+        content: response.content, isError: response.isError,
+        ...(response.structuredContent !== undefined ? { structuredContent: response.structuredContent } : {}),
+      });
+      return undefined;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const reason = /\b(401|403)\b/.test(message) ? "authentication failed"
+        : /timeout|timed out|deadline/i.test(message) ? "timed out"
+          : /Invalid LLM Wiki|must contain pages|JSON/i.test(message) ? "invalid search response" : "request failed";
+      return { error: `LLM Wiki upstream check failed: ${reason}`, status: "unavailable" as const };
+    }
+  };
+  const catalog = new McpSourceCatalog(registry, gateway, undefined, undefined, undefined, undefined, wikiReadiness);
   await catalog.refresh();
 
   assert.equal(catalog.getStatus("demo").status, "degraded");

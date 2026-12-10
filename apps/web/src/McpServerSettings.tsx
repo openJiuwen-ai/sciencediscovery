@@ -249,6 +249,9 @@ export function McpServerSettings({ client, sources, statuses, sessionId, sessio
           event.preventDefault();
           void run("wiki", async () => {
             const result = await client.saveLlmWikiSettings({ url: wikiUrl, token: wikiTokenTouched ? wikiToken : null });
+            // A cleared field is "stop overriding": show the deployment value the
+            // API restored, not the empty string that was typed (review F15).
+            setWikiUrl(result.url);
             setWikiHasToken(result.hasToken);
             setWikiToken("");
             setWikiTokenTouched(false);

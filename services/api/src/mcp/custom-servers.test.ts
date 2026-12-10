@@ -597,3 +597,34 @@ test("LLM Wiki settings validate the origin, encrypt the token, preserve it on e
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("clearing the LLM Wiki setting gives the deployment value back instead of pinning an empty override", async () => {
+  const previousUrl = process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+  const previousToken = process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
+  const dir = await mkdtemp(join(tmpdir(), "wiki-clear-"));
+  try {
+    process.env.SCIENCE_AGENT_LLM_WIKI_URL = "http://deployment.test:8100";
+    process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN = "deployment-token";
+    const manager = new CustomMcpServers(dir, createMcpSourceRegistry(), () => undefined, async () => undefined);
+    await manager.load();
+    await manager.saveWikiSettings({ url: "http://override.test:8200", token: "override-token" });
+    assert.deepEqual(manager.wikiSettings(), { url: "http://override.test:8200", hasToken: true });
+
+    const cleared = await manager.saveWikiSettings({ url: "", token: null });
+    assert.deepEqual(cleared, { url: "http://deployment.test:8100", hasToken: true },
+      "clearing means stop overriding, so the deployment origin comes back");
+    assert.equal(process.env.SCIENCE_AGENT_LLM_WIKI_URL, "http://deployment.test:8100");
+    await assert.rejects(readFile(join(dir, "llm-wiki.enc"), "utf8"), /ENOENT/,
+      "the override file is gone, so a later boot cannot re-apply the empty value");
+
+    const restored = new CustomMcpServers(dir, createMcpSourceRegistry(), () => undefined, async () => undefined);
+    await restored.load();
+    assert.deepEqual(restored.wikiSettings(), { url: "http://deployment.test:8100", hasToken: true });
+  } finally {
+    if (previousUrl === undefined) delete process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+    else process.env.SCIENCE_AGENT_LLM_WIKI_URL = previousUrl;
+    if (previousToken === undefined) delete process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
+    else process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN = previousToken;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
