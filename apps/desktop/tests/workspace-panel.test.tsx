@@ -512,7 +512,7 @@ test("nothing open gives the list the panel, not a list beside an empty page", (
 test("the compact width is the list's, not the reading panel's minimum", () => {
   // The panel's floor is 480 because a reading column needs it; the compact
   // state is not a reading column, so it is sized by the list and must not be
-  // clamped up to that floor. It is a rendered width, never a stored one.
+  // clamped up to that floor. The shell publishes it; the panel reads it.
   assert.equal(PANEL_COMPACT_WIDTH, 272, "compact is the 240 list plus its 16px sides");
   assert.ok(PANEL_COMPACT_WIDTH < PANEL_MIN_WIDTH, "the compact panel stays below the reading minimum");
 
@@ -520,10 +520,10 @@ test("the compact width is the list's, not the reading panel's minimum", () => {
     activeGroup: "artifacts",
     outputs: [artifactOutput("v1", "a1", "app/report.md", 1)] as never,
   });
-  assert.match(compact, /--panel-width:\s*272px/u, "the panel carries the compact width only while compact");
+  assert.match(compact, /workspace-panel is-compact/u);
 
   const reading = render(document());
-  assert.doesNotMatch(reading, /--panel-width:\s*272px/u, "an open document uses the shell's reading width");
+  assert.doesNotMatch(reading, /workspace-panel is-compact/u, "an open document uses the reading width");
 });
 
 test("the artifact list shows every session's output, the open one first", () => {

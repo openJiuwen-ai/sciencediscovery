@@ -67,7 +67,8 @@ import { followSubagent } from "./app/follow-subagent.js";
 import { useFileDrop } from "./app/use-file-drop.js";
 import { startUpload, uploadBlocked } from "./app/upload.js";
 import { useLanguage } from "./app/use-language.js";
-import { panelCanShow, panelStandsOpen } from "./app/panel-width.js";
+import { panelIsCompact } from "./app/panel-compact.js";
+import { PANEL_COMPACT_WIDTH, panelCanShow, panelStandsOpen } from "./app/panel-width.js";
 import { usePanelWidth } from "./app/use-panel-width.js";
 import { useSidebarWidth } from "./app/use-sidebar-width.js";
 import { useWorkspace } from "./app/use-workspace.js";
@@ -1545,9 +1546,18 @@ export function App({ initialToken }: Props) {
   // the inset and the column cannot disagree about what is on screen.
   outputsRef.current = state.outputs;
 
+  // The shell publishes the width the panel is actually laid out at, not the
+  // remembered reading width: the toast stack stops at the panel's edge and
+  // reads the same property. Compact means no document is open in the group on
+  // screen; the remembered width is still what `resize` hands back when a
+  // document opens.
+  const panelCompact = !panelFullscreen && panelIsCompact(state.tabs, panelGroup, {
+    subagent: openSubagent !== undefined,
+    tool: openTool !== undefined,
+  });
   const shellStyle = {
     "--d-sidebar": `${sidebar.width}px`,
-    "--panel-width": `${resize.width}px`,
+    "--panel-width": `${panelCompact ? PANEL_COMPACT_WIDTH : resize.width}px`,
   } as CSSProperties;
 
   // The archived row belongs to the Session page in both of its shapes. An
