@@ -51,7 +51,7 @@ interface Props {
   pollMs?: number;
 }
 
-type DetailTab = "overview" | "raw" | "system" | "tools" | "content" | "preview"
+type DetailTab = "overview" | "raw" | "update" | "system" | "tools" | "content" | "preview"
   | "args" | "result" | "schema" | "timing" | "options" | "usage";
 
 interface FlatItem {
@@ -296,6 +296,7 @@ function detailTabs(row: LedgerRow | undefined): { id: DetailTab; label: string 
   if (row === undefined) return [overview, raw];
   switch (row.kind) {
     case "system": return [overview, { id: "system", label: labels.systemPrompt }, { id: "tools", label: labels.toolList }, raw];
+    case "update": return [overview, { id: "update", label: labels.update }, { id: "system", label: labels.systemPrompt }, { id: "tools", label: labels.toolList }, raw];
     case "context":
       return row.toolCount !== undefined && row.source === undefined
         ? [overview, { id: "tools", label: labels.toolList }, raw]
@@ -332,6 +333,8 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
   const [detail, setDetail] = useState<TrajectoryDetail>();
   const [detailError, setDetailError] = useState<string>();
   const [detailLoading, setDetailLoading] = useState(false);
+  const [previousDetail, setPreviousDetail] = useState<TrajectoryDetail>();
+  const [previousLoading, setPreviousLoading] = useState(false);
   const [resultDetail, setResultDetail] = useState<TrajectoryDetail>();
   const [resultError, setResultError] = useState<string>();
   const [resultLoading, setResultLoading] = useState(false);
@@ -743,9 +746,11 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
 
   const selectedKey = selected?.key;
   const selectedResultEntryId = selected?.resultEntryId;
+  const selectedPreviousEntryId = selected?.previousEntryId;
   useEffect(() => {
     setDetail(undefined);
     setDetailError(undefined);
+    setPreviousDetail(undefined);
     setTaskDetail(undefined);
     setShowAllRaw(false);
     setTab("overview");
@@ -761,6 +766,12 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
         .catch((reason) => {
           if (!controller.signal.aborted) { setDetailError(messageOf(reason)); setDetailLoading(false); }
         });
+    }
+    setPreviousLoading(current.previousEntryId !== undefined);
+    if (current.previousEntryId !== undefined) {
+      void fetchTrajectoryDetail(client, sessionId, current.previousEntryId, controller.signal)
+        .then((value) => { if (!controller.signal.aborted) { setPreviousDetail(value); setPreviousLoading(false); } })
+        .catch(() => { if (!controller.signal.aborted) setPreviousLoading(false); });
     }
     if (current.taskResultEntryId !== undefined) {
       void fetchTrajectoryDetail(client, sessionId, current.taskResultEntryId, controller.signal)
@@ -914,6 +925,37 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
     const labels = TEXT.trajectoryView.inspector;
     const loadingDetail = detailLoading && detail === undefined;
     const notice = (text: string): ReactNode => <p className="trajectory-notice">{text}</p>;
+    if (tab === "update") {
+      if ((detailLoading && detail === undefined) || (previousLoading && previousDetail === undefined)) return notice(labels.loading);
+      const beforePrompt = snapshotInput(previousDetail).systemPrompt;
+      const afterPrompt = snapshotInput(detail).systemPrompt;
+      const promptBefore = typeof beforePrompt === "string" ? beforePrompt : "";
+      const promptAfter = typeof afterPrompt === "string" ? afterPrompt : "";
+      const beforeTools = toolDefinitions(previousDetail).map((tool) => String(tool.name ?? tool.id ?? ""));
+      const afterTools = toolDefinitions(detail).map((tool) => String(tool.name ?? tool.id ?? ""));
+      const added = afterTools.filter((name) => !beforeTools.includes(name));
+      const removed = beforeTools.filter((name) => !afterTools.includes(name));
+      return (
+        <div className="trajectory-update">
+          <h4>{labels.systemPrompt}</h4>
+          {promptBefore === promptAfter ? <p className="trajectory-notice">{labels.unchanged}</p> : (
+            <>
+              <h5>{labels.before}</h5>
+              <pre className="trajectory-raw">{promptBefore}</pre>
+              <h5>{labels.after}</h5>
+              <pre className="trajectory-raw">{promptAfter}</pre>
+            </>
+          )}
+          <h4>{labels.toolList}</h4>
+          {added.length === 0 && removed.length === 0 ? <p className="trajectory-notice">{labels.unchanged}</p> : (
+            <ul className="trajectory-tools">
+              {added.map((name) => <li key={`added:${name}`}><strong>+ {name}</strong></li>)}
+              {removed.map((name) => <li key={`removed:${name}`}><strong>− {name}</strong></li>)}
+            </ul>
+          )}
+        </div>
+      );
+    }
     if (tab === "system") {
       if (loadingDetail) return notice(labels.loading);
       const prompt = snapshotInput(detail).systemPrompt;
@@ -978,19 +1020,9 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
       );
     }
     if (tab === "options") {
-      const toolCalls = selected.toolCalls ?? 0;
-      return (
-        <dl className="trajectory-overview">
-          <div><dt>{labels.model}</dt><dd>{model ?? "—"}</dd></div>
-          <div><dt>{labels.turn}</dt><dd>{selected.turn ?? "—"}</dd></div>
-          <div><dt>{labels.messages}</dt><dd>{selected.messageCount ?? "—"}</dd></div>
-          <div><dt>{labels.tools}</dt><dd>{selected.toolCount ?? "—"}</dd></div>
-          <div><dt>{labels.toolCalls}</dt><dd>{toolCalls}</dd></div>
-          <div><dt>{labels.status}</dt><dd>{selected.status ?? "—"}</dd></div>
-          <div><dt>{TEXT.trajectoryView.firstBadge}</dt><dd>{selected.first === true ? TEXT.trajectoryView.firstBadge : TEXT.trajectoryView.timeUnknown}</dd></div>
-          <div><dt>{TEXT.trajectoryView.retryBadge}</dt><dd>{selected.retry === true ? TEXT.trajectoryView.retryBadge : TEXT.trajectoryView.timeUnknown}</dd></div>
-        </dl>
-      );
+      return selected.requestConfig === undefined
+        ? notice(labels.noConfig)
+        : <pre className="trajectory-raw">{pretty(selected.requestConfig)}</pre>;
     }
     if (tab === "usage") {
       const usage = selected.usage;

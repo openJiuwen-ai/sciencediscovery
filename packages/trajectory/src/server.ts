@@ -14,7 +14,7 @@ export interface SessionTrajectorySource {
 /** One recorded request in the order the Agent made it. */
 export interface TrajectoryRequestRef { id: string; agentId: string; turn?: number; runId?: string }
 /** The exact model input of one request, plus the compaction policy statistics it recorded. */
-export interface TrajectoryModelInput { input: unknown; compaction?: unknown }
+export interface TrajectoryModelInput { input: unknown; config?: unknown; compaction?: unknown }
 interface Assembly { capturedAt?: string; state: AgentStateRef; modelContext: AgentStateRef; turn: number; trace?: unknown }
 /** What the index shows inline for a payload: its first line and reported usage. */
 type EntryMeta = { preview?: string; usage?: TrajectoryEntry["usage"] };
@@ -468,7 +468,11 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
       // records used `rendered`. Accept both, as the system-prompt reader does.
       const rendered = object(trace.renderedContext ?? trace.rendered);
       const compaction = object(rendered.compaction);
-      return { input: redact(snapshot.input), ...(Object.keys(compaction).length === 0 ? {} : { compaction }) };
+      return {
+        input: redact(snapshot.input),
+        ...(snapshot.config === undefined ? {} : { config: redact(snapshot.config) }),
+        ...(Object.keys(compaction).length === 0 ? {} : { compaction }),
+      };
     })();
     inputs.set(id, pending);
     return pending;

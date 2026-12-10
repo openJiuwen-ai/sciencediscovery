@@ -116,6 +116,12 @@ export interface TrajectoryInputRequest {
   unknownPrevious?: true;
   retry?: true;
   systemPrompt?: string;
+  /** Provider/model and sampling configuration recorded for this call. */
+  requestConfig?: unknown;
+  /** Entry that opens this request's full recorded input. */
+  entryId?: string;
+  /** The previous request's entry, for a prompt/tool diff. */
+  previousEntryId?: string;
   toolCount?: number;
   messageCount?: number;
   systemChanged?: boolean;

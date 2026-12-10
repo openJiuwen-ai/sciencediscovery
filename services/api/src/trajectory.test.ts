@@ -117,7 +117,9 @@ test("input rows align each request against the previous one of its Agent", asyn
   const request = async (trajectoryId: string, turn: number, attempt: number, history: unknown[], legacyTrace = false) => {
     const state = await version.putRecord("AgentStateSnapshot", { agentId, trajectoryId, turn, phase: "before" });
     const modelContext = await version.putRecord("ModelContextSnapshot", {
-      boundary: "ProviderModelClient.invoke", input: { systemPrompt: "rules", history, tools: [] },
+      boundary: "ProviderModelClient.invoke",
+      config: { model: "test-model", thinkingEffort: "high" },
+      input: { systemPrompt: "rules", history, tools: [] },
     });
     const compaction = legacyTrace
       ? { summarizedMessages: 3, prunedToolResults: 1, reason: "message-count" }
@@ -149,6 +151,7 @@ test("input rows align each request against the previous one of its Agent", asyn
   assert.equal(initial.requests[0]!.systemPrompt, "rules");
   assert.equal(initial.requests[0]!.toolCount, 0);
   assert.equal(initial.requests[0]!.messageCount, 1);
+  assert.deepEqual(initial.requests[0]!.requestConfig, { model: "test-model", thinkingEffort: "high" });
   assert.deepEqual(initial.requests[0]!.rows, [{ kind: "user", text: "q1", position: 0 }]);
   const next = await view.inputRows([ids[1]!]);
   assert.equal(next.requests[0]!.first, undefined);

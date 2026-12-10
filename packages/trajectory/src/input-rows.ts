@@ -66,6 +66,12 @@ export interface TrajectoryInputRequest {
   systemPrompt?: string;
   /** Tool definitions the request carried. */
   toolCount?: number;
+  /** Provider/model and sampling configuration recorded for this call, when present. */
+  requestConfig?: unknown;
+  /** The recorded entry that opens this request's full input. */
+  entryId?: string;
+  /** The same entry for the previous request, for a prompt/tool diff. */
+  previousEntryId?: string;
   /** Messages the model input carried, including invocation-local context. */
   messageCount?: number;
   systemChanged?: boolean;
