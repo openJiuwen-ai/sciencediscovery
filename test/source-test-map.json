@@ -1136,6 +1136,18 @@
       ]
     },
     {
+      "source": "packages/governance/src/auto-approval-policy.ts",
+      "risk": "P1",
+      "owner": "governance",
+      "tests": [
+        {
+          "source": "packages/governance/src/auto-approval-policy.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "packages/governance/src/decision-queue.ts",
       "risk": "P1",
       "owner": "governance",

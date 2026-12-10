@@ -24,7 +24,7 @@ import type {
 } from "@sciencediscovery/schema";
 import type { WorkspaceAgentOptions } from "@sciencediscovery/workspace";
 import { RunnerUnavailableError } from "@sciencediscovery/workspace";
-import { epochSandboxNetworkAccess } from "@sciencediscovery/schema";
+import { epochSandboxNetworkAccess, redactPermissionCommand } from "@sciencediscovery/schema";
 import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
@@ -363,6 +363,7 @@ export function createWorkspaceExecutionBindings(
           ...(toolCallId ? { toolCallId } : {}),
           summary: `Run a shell script ${target.remoteHostAlias ? `on ${target.remoteHostAlias} ` : ""}${options.permissionScopeLabel}`,
           description: {
+            command: redactPermissionCommand(code),
             kind: "shell",
             ...(target.remoteHostAlias ? { remoteHostAlias: target.remoteHostAlias } : {}),
             ...permissionScope(),
@@ -730,6 +731,7 @@ export function createWorkspaceExecutionBindings(
         ...(toolCallId ? { toolCallId } : {}),
         summary: `Run Python code ${target.remoteHostAlias ? `on ${target.remoteHostAlias} ` : ""}${options.permissionScopeLabel}`,
         description: {
+          command: redactPermissionCommand(code),
           kind: "python",
           ...(target.remoteHostAlias ? { remoteHostAlias: target.remoteHostAlias } : {}),
           ...permissionScope(),
