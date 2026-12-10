@@ -46,6 +46,13 @@ test("a group with no document is compact, and a group with one is not", () => {
   assert.equal(panelIsCompact(tabs(file), "artifacts", noDetails), true);
   assert.equal(panelIsCompact(tabs(artifact), "artifacts", noDetails), false);
   assert.equal(panelIsCompact(tabs(artifact), "files", noDetails), true);
+
+  // A group can hold a tab while the active tab id names the other group's
+  // tab. Nothing is on screen to read there, so the panel is compact; the
+  // group that owns the active tab is not.
+  const acrossGroups: TabState = { activeTabId: "artifact-1", tabs: [file, artifact] };
+  assert.equal(panelIsCompact(acrossGroups, "files", noDetails), true);
+  assert.equal(panelIsCompact(acrossGroups, "artifacts", noDetails), false);
 });
 
 test("a document belongs to the group it was opened from", () => {
