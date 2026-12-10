@@ -9,7 +9,7 @@ import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writ
 import { delimiter, join } from "node:path";
 import { spawnService } from "../../../scripts/lib/stack-platform.mjs";
 
-const HYPERBOT_REVISION = "dabfe63c074b6e163a8c65b266b7ab86d11f81e1";
+const HYPERBOT_REVISION = "cbc34a399153c77af62cd8e6539434f5097228eb";
 const NODE_VERSION = "24.22.0";
 const NODE_DISTRIBUTIONS = new Map([
   ["darwin-arm64", {

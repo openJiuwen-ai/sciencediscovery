@@ -3,12 +3,14 @@
 import { createHash } from "node:crypto";
 
 const prefix = "fixture-discovery-";
+const readProgress = /^Hyperbot read progress: \d+ consecutive read receipts added no new evidence \(/;
 
-/** Keep discovery round trips out of a fixture's scientific scenario cursor. */
+/** Keep discovery and internal read progress out of the scripted scenario cursor. */
 export function scenarioMessages(messages = []) {
   return messages.filter(message => !(message.role === "tool" && message.tool_call_id?.startsWith(prefix))
     && !(message.role === "assistant" && message.tool_calls?.length
-      && message.tool_calls.every(call => call.id?.startsWith(prefix))));
+      && message.tool_calls.every(call => call.id?.startsWith(prefix)))
+    && !(message.role === "user" && typeof message.content === "string" && readProgress.test(message.content)));
 }
 
 /** Discover only requested tools the product has advertised for discovery.

@@ -54,6 +54,14 @@ test("failed discovery remains a fixture error rather than advancing to executio
   assert.deepEqual(scenarioMessages(history), body.messages);
 });
 
+test("Hyperbot read progress leaves the last scripted user turn and its tool reply intact", () => {
+  const history = [...messages("read_file"), { role: "tool", content: "Permission denied", tool_call_id: "denied" }];
+  const progress = { role: "user", content: "Hyperbot read progress: 2 consecutive read receipts added no new evidence (read_file). Stop repeating those lookups for the same fact." };
+  assert.deepEqual(scenarioMessages([...history, progress]), history);
+  const followup = { role: "user", content: "Hyperbot read progress: what did you find?" };
+  assert.deepEqual(scenarioMessages([...history, progress, followup]), [...history, followup]);
+});
+
 test("research fixture discovers, executes and advances from scientific results only", async () => {
   const stub = await researchModel({ main: [
     { tools: [{ name: "mcp__owned__search", arguments: { query: "fixture" } }] },
