@@ -224,10 +224,50 @@ if ($SkipSmoke) {
 # still on disk - a REAL uninstall check on top: run the NSIS uninstaller
 # and confirm the dir disappears (any leftover would be its own note,
 # not a (6) verdict overwrite).
+#
+# THE UNINSTALLER IS ONLY RUN WHEN THE REGISTRY AGREES IT IS OURS.
+# NSIS records the product under one Uninstall entry per user, and installing
+# again OVERWRITES that entry with the new location. So the uninstaller sitting
+# in this run's temp tree is not necessarily the uninstaller for this run's
+# tree: if the developer also has ScienceDiscovery installed, the entry may
+# point at their real install, and running it removes THEIR application.
+# Measured on a dev box: a real install under D:\ProgramData\SD was removed by
+# this step while the chain was only trying to clean up %TEMP%. The entry also
+# carries no InstallLocation to compare against, so the UninstallString itself
+# is the only thing that says which tree it will remove -- and it has to be the
+# one under THIS run's install dir, or the step reports and skips.
 if ($installDir -and (Test-Path $installDir)) {
-  Step "4b/5 NSIS-uninstalling the install gate's tree (install-dir hygiene)"
   $uninst = Get-ChildItem -Path $installDir -Recurse -Filter "Uninstall*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($uninst) {
+  # The entry the uninstaller will act on, read from the same place NSIS reads it.
+  $registered = $null
+  foreach ($root in @(
+    'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+    'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
+  )) {
+    if ($registered) { break }
+    Get-ChildItem $root -ErrorAction SilentlyContinue | ForEach-Object {
+      if ($registered) { return }
+      $entry = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue
+      if ($entry.DisplayName -and $entry.DisplayName -like "*ScienceDiscovery*" -and $entry.UninstallString) {
+        $registered = $entry
+      }
+    }
+  }
+  # UninstallString is `"<path>\Uninstall ScienceDiscovery.exe" /currentuser` --
+  # quote-stripped and compared by resolved prefix.
+  $registeredExe = $null
+  if ($registered) {
+    $raw = [string]$registered.UninstallString
+    $m = [regex]::Match($raw, '"([^"]+)"')
+    $registeredExe = if ($m.Success) { $m.Groups[1].Value } else { ($raw -split '\s+')[0] }
+  }
+  $ours = $false
+  if ($registeredExe -and $uninst) {
+    try { $ours = [IO.Path]::GetFullPath($registeredExe) -eq [IO.Path]::GetFullPath($uninst.FullName) } catch { $ours = $false }
+  }
+  if ($uninst -and $ours) {
+    Step "4b/5 NSIS-uninstalling the install gate's tree (install-dir hygiene)"
     Write-Host "[perf-local-win] running uninstaller: $($uninst.FullName) /S"
     Start-Process -FilePath $uninst.FullName -ArgumentList "/S" -Wait
     # NSIS relaunch race (F16): child deletes after parent exits - bounded
@@ -237,6 +277,11 @@ if ($installDir -and (Test-Path $installDir)) {
     } else {
       Write-Host "[perf-local-win] install tree uninstalled cleanly"
     }
+  } elseif ($uninst) {
+    Step "4b/5 SKIPPED the NSIS uninstaller - it is not registered against this run's tree"
+    Write-Host "[perf-local-win] the uninstaller at $($uninst.FullName) would remove:" -ForegroundColor Yellow
+    Write-Host "[perf-local-win]   $(if ($registeredExe) { $registeredExe } else { '(nothing - no ScienceDiscovery Uninstall entry found)' })" -ForegroundColor Yellow
+    Write-Host "[perf-local-win] which is not this run's install dir ($installDir), so running it could remove a real installation on this machine. Leaving the tree in %TEMP% instead." -ForegroundColor Yellow
   } else {
     Write-Host "[perf-local-win] no Uninstall*.exe under the install dir - leaving the tree (install-gate.log has its rc)" -ForegroundColor Yellow
   }
