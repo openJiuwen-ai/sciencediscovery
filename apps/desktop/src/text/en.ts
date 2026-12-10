@@ -3321,6 +3321,7 @@ export const EN: Text = {
     back: "Back",
     followUp: {
       title: "Add details",
+      receiptLabel: "Receipt",
       label: "Additional details",
       placeholder: "Reproduction steps, logs or screenshots you want to add…",
       banner: (receipt: string) => `This will be added to ${receipt}; it does not create a new report.`,

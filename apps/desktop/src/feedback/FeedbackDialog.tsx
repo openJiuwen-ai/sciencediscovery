@@ -273,13 +273,15 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
   }
 
   function titleForPayload(): string {
+    if (followUpReceipt) return `${fb.followUp.title} ${followUpReceipt}`;
     return seed?.title ?? deriveFeedbackTitle(body);
   }
 
   function fullText(): string {
     const lines: string[] = [];
-    // Follow-up mode hides the compose-only fields, so its GitHub fallback
-    // must not publish them either.
+    // A failed follow-up still has to name the report it belongs to; the
+    // compose-only fields stay hidden.
+    if (followUpReceipt) lines.push(`${fb.followUp.receiptLabel}: ${followUpReceipt}`);
     if (!followUpReceipt) {
       lines.push(`${fb.kind.label}: ${KIND_LABELS[kind]}`);
       if (showTriage && reproducibility) lines.push(`${fb.reproducibility.label}: ${optionLabel(REPRODUCIBILITY_LABELS, reproducibility)}`);

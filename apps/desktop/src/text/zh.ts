@@ -3388,6 +3388,7 @@ export const ZH = {
     back: "返回",
     followUp: {
       title: "补充信息",
+      receiptLabel: "回执码",
       label: "补充内容",
       placeholder: "请补充需要的复现步骤、日志或截图…",
       banner: (receipt: string) => `这条补充会追加到 ${receipt}，不会新建反馈。`,
