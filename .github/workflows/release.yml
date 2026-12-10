@@ -43,7 +43,7 @@ on:
   workflow_dispatch:
     inputs:
       backend:
-        description: "Real E2E backend"
+        description: "Agent test backend for manual validation. Release packages use Hyperbot."
         type: choice
         options: [hyperbot, jiuwenswarm, legacy]
         default: hyperbot

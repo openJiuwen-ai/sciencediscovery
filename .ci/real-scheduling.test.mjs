@@ -54,6 +54,26 @@ function runnable(name, needs, options = {}) {
   return eligible(condition(jobs[name]), needs, { ...options, success: deps.every(result => result === 'success') });
 }
 
+test('test backend honors the repository override without selecting the package or Docker backend', () => {
+  const expression = jobs.policy.match(/CI_REQUESTED_BACKEND: \$\{\{ (.*?) \}\}/)?.[1];
+  assert.ok(expression, 'the policy must receive a test backend');
+  for (const [input, variable, expected] of [['', '', 'hyperbot'], ['', 'jiuwenswarm', 'jiuwenswarm'], ['legacy', 'jiuwenswarm', 'legacy']]) {
+    assert.equal(runInNewContext(expression, { inputs: { backend: input }, vars: { CI_E2E_BACKEND: variable } }), expected);
+  }
+  for (const name of ['binary', 'windows-desktop', 'macos-desktop']) {
+    const packageBackend = jobs[name].match(/SD_PACKAGE_BACKEND: \$\{\{ (.*?) \}\}/)?.[1];
+    assert.ok(packageBackend, name);
+    for (const [input, expected] of [['', 'hyperbot'], ['jiuwenswarm', 'jiuwenswarm']]) {
+      assert.equal(runInNewContext(packageBackend, { inputs: { 'package-backend': input }, needs: { policy: { outputs: { backend: 'legacy' } } } }), expected, name);
+    }
+  }
+  for (const profile of ['pr', 'daily', 'release']) {
+    assert.equal(runnable('docker', results(profile)), true, profile);
+  }
+  assert.match(jobs.docker, /\.agentExecutor == "jiuwenswarm"/);
+  assert.equal(runnable('docker', results('merge')), false);
+});
+
 for (const profile of ['daily', 'release']) {
   test(`${profile}: real suite starts while L1/L2 are still running, even after failures`, () => {
     assert.deepEqual(dependencies('real-scheduled'), ['policy']);

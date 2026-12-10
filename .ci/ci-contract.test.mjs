@@ -15,7 +15,8 @@
 import { createTest } from "../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +36,34 @@ import { coverageSourceMapStep, resultsLabel } from "../test/support/tagged/shar
 // Repository-local, like the other script tests, so a fixture never lands
 // outside the checkout CI cleans up.
 const testRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", ".tmp", "ci-script-tests");
+
+test("the Hyperbot SBOM covers both vendored API dependencies at the bundled server revision", async () => {
+  const root = defaultRepositoryRoot;
+  const dir = join(root, "vendor", "hyperbot");
+  const bom = JSON.parse(await readFile(join(dir, "hyperbot.cdx.json"), "utf8"));
+  const api = JSON.parse(await readFile(join(root, "services", "api", "package.json"), "utf8"));
+  const lock = await readFile(join(root, "pnpm-lock.yaml"), "utf8");
+  const revision = execFileSync(process.execPath, [join(root, ".ci", "hyperbot-revision.mjs")], { encoding: "utf8" }).trim();
+  assert.equal(bom.bomFormat, "CycloneDX");
+  assert.equal(bom.specVersion, "1.5");
+  const names = bom.components.map(component => `${component.group}/${component.name}`).sort();
+  assert.deepEqual(names, ["@hyperbot/contracts", "@hyperbot/sdk"]);
+  for (const component of bom.components) {
+    const name = `${component.group}/${component.name}`;
+    const filename = `hyperbot-${component.name}-${component.version}.tgz`;
+    const archive = join(dir, filename);
+    const bytes = await readFile(archive);
+    assert.equal(api.dependencies[name], `file:../../vendor/hyperbot/${filename}`);
+    const manifest = JSON.parse(execFileSync("tar", ["-xOzf", archive, "package/package.json"], { encoding: "utf8" }));
+    assert.equal(manifest.name, name);
+    assert.equal(manifest.version, component.version);
+    assert.equal(component.hashes.find(hash => hash.alg === "SHA-256")?.content, createHash("sha256").update(bytes).digest("hex"));
+    const integrity = createHash("sha512").update(bytes).digest("base64");
+    assert.ok(lock.includes(`integrity: sha512-${integrity}, tarball: file:vendor/hyperbot/${filename}`));
+    assert.ok(component.externalReferences.some(ref =>
+      ref.type === "vcs" && ref.url === `https://github.com/ThinkFlowLab/hyperbot/tree/${revision}/packages/${component.name}`));
+  }
+});
 
 test("coverage source-map preparation selects TypeScript workspaces, not source-loaded JavaScript", async t => {
   await mkdir(testRoot, { recursive: true });

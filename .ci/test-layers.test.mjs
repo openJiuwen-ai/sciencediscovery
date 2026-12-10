@@ -87,15 +87,16 @@ test('PRs without selected Web cases require builds; merge requires E2E; daily a
   }
 });
 
-test('Hyperbot distribution keeps Linux binaries and skips the JW Docker image',()=>{
+test('all distribution profiles require the JiuwenSwarm Docker image independently of the test backend',()=>{
   for (const profile of ['pr','daily','release']) {
-    const hyperbot = route('workflow_dispatch', profile, 'hyperbot');
-    assert.equal(hyperbot.backend, 'hyperbot');
-    assert.equal(hyperbot.distribution, true);
-    assert.equal(hyperbot.binary, true);
-    assert.equal(hyperbot.docker, false);
-    const jiuwen = route('workflow_dispatch', profile, 'jiuwenswarm');
-    assert.equal(jiuwen.docker, true);
+    for (const backend of ['hyperbot', 'jiuwenswarm', 'legacy']) {
+      const policy = route('workflow_dispatch', profile, backend);
+      assert.equal(policy.backend, backend);
+      assert.equal(policy.distribution, true);
+      assert.equal(policy.binary, true);
+      assert.equal(policy.docker, true);
+    }
+    const hyperbot = route('workflow_dispatch', profile);
     const needs = Object.fromEntries(['policy','l1','ut','st','e2e-plan','e2e','desktop-mocked','real-merge','real-scheduled','binary','docker','windows-desktop','macos-desktop'].map(n=>[n,{result:'success'}]));
     needs.policy = { result: 'success', outputs: Object.fromEntries(Object.entries(hyperbot).map(([k,v])=>[k,String(v)])) };
     if (profile === 'pr') {
@@ -103,9 +104,10 @@ test('Hyperbot distribution keeps Linux binaries and skips the JW Docker image',
     } else {
       needs['real-merge'] = { result: 'skipped' };
     }
-    needs.docker = { result: 'skipped' };
     assert.deepEqual(gate(profile, needs), [], profile);
-    assert.ok(gate(profile, { ...needs, docker: { result: 'success' } }).some(problem => problem.startsWith('docker:')), profile);
+    for (const result of ['skipped', 'failure', 'cancelled', undefined]) {
+      assert.ok(gate(profile, { ...needs, docker: { result } }).some(problem => problem.startsWith('docker:')), profile);
+    }
   }
   assert.equal(route('workflow_dispatch', 'pr').backend, 'hyperbot');
 });

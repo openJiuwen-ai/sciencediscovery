@@ -82,12 +82,18 @@ configuration uses one worker and zero retries. Real runs require
 `E2E_LLM_TOKEN` credentials, and every repetition incurs model usage.
 Omitting `CI_E2E_REPEAT_EACH` leaves normal gate execution unchanged.
 
-Use `--backend jiuwenswarm|legacy|hyperbot`, `CI_E2E_BACKEND`, or the workflow's `backend`
-input. `legacy` selects the native loop. GitHub Actions defaults to Hyperbot.
-The local test CLI defaults to JiuwenSwarm. The backend
-changes execution identity, not selection. Run each backend explicitly if both
-must gate; one backend's pass never certifies another. An explicit CLI backend
-wins over the environment. No automatic second backend or fallback is added.
+Use `--backend jiuwenswarm|legacy|hyperbot` or `CI_E2E_BACKEND` locally.
+`legacy` selects the native loop. The local test CLI defaults to JiuwenSwarm.
+An explicit CLI backend wins over the environment. In GitHub Actions, an
+explicit `backend` input takes precedence over the `CI_E2E_BACKEND` repository
+variable, followed by the Hyperbot default. The repository variable can restore
+JiuwenSwarm validation in automatic CI and Nightly runs. Version-tag Release
+gates explicitly select Hyperbot. Each run selects one test backend.
+
+The test backend sets execution identity while preserving the case selection.
+Run each backend explicitly to obtain evidence for both. Distribution binaries
+and installers default to Hyperbot regardless of the test backend. To build
+JiuwenSwarm installers, use the Package workflow's `package-backend` input.
 
 A browser identity contains case ID, OS/architecture and backend. The plan also
 records candidate SHA, model and judge names and an evaluator/input fingerprint.
@@ -307,6 +313,8 @@ Require approval of the current PR head and dismiss stale approvals. Start
 with queue build concurrency 1 and **Only merge non-failing pull requests**.
 Allow enough queue status-check time for L1/UT/ST + mocked and real setup/testing.
 Linux binary and Docker distribution jobs run in PR and daily/release profiles.
+Docker checks the shipped JiuwenSwarm image independently of the selected test
+backend and verifies JiuwenSwarm through the authenticated health endpoint.
 The `daily` and `release` gates also build and verify the ad-hoc signed macOS
 ARM64 DMG and updater ZIP. The Actions installer artifact contains only the DMG.
 The Windows desktop installer runs in `daily`, `release`, and the
