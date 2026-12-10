@@ -109,7 +109,16 @@ if ($env:SD_SMOKE_SKIP_LOCK -ne "1") {
 
 # --- throwaway dirs ---------------------------------------------------------------
 $Keep = if ($env:SD_SMOKE_KEEP) { $env:SD_SMOKE_KEEP } else { "0" }
-$SmokeDir = Join-Path $env:TEMP ("sd-perf-smoke." + [guid]::NewGuid().ToString("N").Substring(0, 8))
+# The prefix is deliberately short. Everything under this dir is a copy of the
+# packaged install, and the packaged install already carries paths 196
+# characters deep; a long prefix here pushes the deepest one past MAX_PATH (260)
+# on any host whose TEMP is not unusually short. Measured on this repo's
+# Windows package: "sd-perf-smoke.<8>" + "\App" put the deepest file at 256 --
+# inside the limit by 4 characters, which is not a margin, it is a coin flip on
+# the next payload that ships one deeper directory. "s.<8>" + "\A" puts it at
+# 242. The name is still recognisable in a process listing and in the residue
+# sweep, which is all it has to do.
+$SmokeDir = Join-Path $env:TEMP ("s." + [guid]::NewGuid().ToString("N").Substring(0, 8))
 # SD_SMOKE_DATA_DIR: reuse an already-warmed data dir instead of the throwaway
 # one. The first launch of a fresh data dir pays the JiuwenSwarm instance cold
 # init (a few minutes on a cold machine); that cost is provisioning, not the
@@ -120,9 +129,9 @@ if ($env:SD_SMOKE_DATA_DIR) {
   $DataDir = $env:SD_SMOKE_DATA_DIR
   New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 } else {
-  $DataDir = Join-Path $SmokeDir "data"
+  $DataDir = Join-Path $SmokeDir "d"
 }
-$AppDir = Join-Path $SmokeDir "App"
+$AppDir = Join-Path $SmokeDir "A"
 New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
 
 # --- state the cleanup needs ------------------------------------------------------
@@ -201,8 +210,26 @@ try {
   # --- fresh copy of the install (first-launch shape) ----------------------------------
   Step "copying install -> $AppDir"
   $installRoot = Split-Path -Parent $ExePath   # exe sits at the NSIS root
-  $targetRoot = Join-Path $AppDir (Split-Path -Leaf $installRoot)
-  Copy-Item -Recurse -Force $installRoot $targetRoot
+  # MAX_PATH: the tree is copied under a temp prefix, so every path in it grows
+  # by (target root - source root) characters. The deepest file in the packaged
+  # install measures 196 characters below the install root, and Windows refuses
+  # any path over 260 unless LongPathsEnabled is set -- which a CI runner and
+  # most dev boxes do not have. Two things keep this under the limit:
+  #   - the copy is placed AT $AppDir, not at $AppDir\<source leaf>. Reusing the
+  #     source directory's own name ("sd-install-gate.<guid>", 25 characters)
+  #     under the temp prefix bought nothing and cost 25 characters on every
+  #     path in the tree.
+  #   - robocopy, not Copy-Item. Copy-Item aborts the whole copy on the first
+  #     path it cannot create; robocopy reports the count and keeps going, and
+  #     it is the tool that ships with every Windows runner this script targets.
+  # Measured before this change: source root 37 -> deepest 233; the old target
+  # root 85 -> deepest 281, over the limit, and the smoke died mid-copy with
+  # DirectoryNotFoundException on the deepest .xsd. After: target root 49 ->
+  # deepest 245, all 29639 files copied.
+  $targetRoot = $AppDir
+  $rc = robocopy $installRoot $targetRoot /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1
+  # robocopy exit codes: 0-7 are success (1 = files copied), 8+ are failures.
+  if ($LASTEXITCODE -ge 8) { Die "copying the install tree failed (robocopy exit $LASTEXITCODE): $installRoot -> $targetRoot" 2 }
   $Bin = Join-Path $targetRoot "ScienceDiscovery.exe"
   if (-not (Test-Path $Bin)) { Die "copied install lost its exe at $Bin" 2 }
   # rail 2: the smoke's copied install logs to <copy>\logs\shell.log
