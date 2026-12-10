@@ -28,13 +28,15 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:st", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "isolation:fresh"] });
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { createApiServer, closeApiServer } from "../http/index.js";
 import type { ServerConfig } from "../bootstrap/config.js";
+import { watchDataDirQuiet } from "../testing/data-dir-quiet.js";
+import { cleanupTempDir } from "../testing/temp-dir.js";
 
 type Mode = "ok" | "delay" | "close" | "typed" | "text";
 
@@ -126,10 +128,26 @@ async function fixture(context: { after: (fn: () => Promise<void>) => void }) {
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   context.after(async () => {
     fault.release();
-    await closeApiServer(server);
-    fault.server.closeAllConnections();
-    await new Promise<void>((done) => fault.server.close(() => done()));
-    await rm(root, { force: true, recursive: true, maxRetries: 10, retryDelay: 100 });
+    // The close must leave the data directory quiet: the cleanup below removes
+    // it immediately, and a write landing between the two is what produced the
+    // `ENOTEMPTY` this suite used to report (#2365). The watcher is started
+    // before the close so nothing it needs is missed.
+    const quiet = watchDataDirQuiet(root);
+    try {
+      await closeApiServer(server);
+      quiet.markQuiet();
+      await quiet.assertQuiet();
+    } finally {
+      // Everything is released even when the quiet assertion fails, so a
+      // violation names its writer instead of leaking the fault server or the
+      // directory into the next case.
+      quiet.stop();
+      fault.server.closeAllConnections();
+      await new Promise<void>((done) => fault.server.close(() => done()));
+      // Best-effort: a leftover is a warning that names the directory, never a
+      // failed case and never a red ST job for an unrelated pull request.
+      await cleanupTempDir(root, { label: "transport-fault-st dataDir" });
+    }
   });
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const call = async (path: string, init: RequestInit = {}) => {

@@ -166,7 +166,14 @@ test("the trajectory board opens from the header, reads a request and returns to
   await expect(board.locator(".trajectory-row[data-kind='assistant']")).toHaveCount(0);
   await expect(board).toContainText("第 1 轮");
   const search = board.getByRole("searchbox");
+  await expect(search).toHaveAttribute("title", /搜索标题/);
+  const unfocused = await search.boundingBox();
+  await search.focus();
+  await page.waitForTimeout(200);
+  const focused = await search.boundingBox();
+  expect(focused?.width ?? 0).toBeGreaterThan((unfocused?.width ?? 0) + 40);
   await search.fill("run_shell");
+  await expect(search).toHaveAttribute("title", "run_shell");
   await expect(board.locator(".trajectory-row[data-kind='tool']")).toHaveCount(1);
   await expect(board.locator(".trajectory-row[data-kind='assistant']")).toHaveCount(0);
   // The fold those buttons control is suspended while a query is active.

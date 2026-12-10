@@ -24,6 +24,22 @@ import { collapseHint } from "./collapse-hint.js";
 import { ToolIoBlock } from "./ToolIoBlock.js";
 
 function statusLabel(trace: ToolTrace): string {
+  let args = trace.args;
+  if ((args === undefined || Object.keys(args).length === 0) && trace.input) {
+    try {
+      const parsed: unknown = JSON.parse(trace.input);
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
+    } catch { /* Input can also be an unstructured command, not JSON. */ }
+  }
+  const query = typeof args?.query === "string" ? args.query.trim() : "";
+  const path = typeof args?.path === "string" ? args.path.trim() : "";
+  const name = trace.name.toLowerCase();
+  const action = name === "web_search"
+    ? TEXT.conversation.searchAction(query)
+    : name === "list_files"
+      ? TEXT.conversation.listFilesAction(path)
+      : undefined;
+  if (action !== undefined) return trace.status === "failed" ? TEXT.conversation.toolFailed(action) : action;
   if (trace.status === "running") return trace.name;
   return trace.status === "failed" ? TEXT.conversation.toolFailed(trace.name) : TEXT.conversation.toolCompleted(trace.name);
 }
@@ -97,6 +113,7 @@ export function ToolCard({
   }, [client, loaded, open, runId, sessionId, streamId, trace.output, trace.status]);
 
   const inputText = formatToolInput(trace);
+  const label = statusLabel(trace);
   // Only a call that is still running is the thing the run is parked on; a
   // finished call keeps its own result wording.
   const blockedNote = trace.status !== "running" || blockedReason === undefined
@@ -104,6 +121,11 @@ export function ToolCard({
     : blockedReason.kind === "permission"
       ? TEXT.conversation.blockedPermission
       : TEXT.conversation.blockedConfiguration;
+  // A parked run waits on this call, so the announced state is the wait the
+  // body shows rather than a claim that the call is still running.
+  const stateLabel = trace.status === "running"
+    ? blockedNote ?? TEXT.conversation.toolRunning
+    : trace.status === "failed" ? TEXT.conversation.toolFailed(trace.name) : TEXT.conversation.toolCompleted(trace.name);
   const outputText = trace.output ?? fetched ?? trace.summary;
   // Section markers are wire format, so strip them first: an egress reason that
   // happens to be the first `stderr:` line is then a line of its own for the
@@ -132,7 +154,7 @@ export function ToolCard({
     >
       <summary>
         <span className="collapse-icon">{trace.status === "running" ? "◇" : trace.status === "failed" ? "!" : "✓"}</span>
-        <span className="collapse-title">{statusLabel(trace)}</span>
+        <span aria-label={`${label} · ${trace.name} · ${stateLabel}`} className="collapse-title" title={trace.name}>{label}</span>
         <span className="collapse-meta" {...collapseHint()}>{TEXT.conversation.toolCall}</span>
         {authorized ? <span className="tool-authorized">{TEXT.conversation.authorized}</span> : null}
         <span aria-hidden="true" className="collapse-chev">›</span>

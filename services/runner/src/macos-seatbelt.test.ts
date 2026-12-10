@@ -259,6 +259,48 @@ test("macOS Seatbelt opens a workspace file through the path the shell reports",
   }
 });
 
+test("macOS Seatbelt lets a command use its own file descriptors and /dev/zero, and no other device", async (context) => {
+  if (process.platform !== "darwin" || !seatbeltUsable) {
+    assert.fail("Seatbelt is unavailable on this host");
+    return;
+  }
+  // #2280: process substitution, /dev/std* and `dd if=/dev/zero` are routine
+  // shell idioms that the profile used to deny. They go through the real
+  // executor and the real profile here, because no CI host runs Seatbelt.
+  const gateways = new EgressGatewayRegistry(dataDir, undefined, async () => [
+    { address: "127.0.0.1", family: 4 },
+  ]);
+  try {
+    const result = await executeShell(config(), {
+      agentId: "main",
+      code: [
+        // Reading a descriptor the process already holds.
+        "printf here > input.txt",
+        "cat /dev/stdin < input.txt; printf .",
+        "/usr/bin/python3 -c \"print(open('/dev/stdin').read().strip())\" < input.txt; printf .",
+        "cat <(printf substitute); printf .",
+        // Writing one reaches the pipe the Runner already captures.
+        "printf out > /dev/stdout; printf .",
+        "dd if=/dev/zero of=zeros.bin bs=1024 count=2 2>/dev/null; wc -c < zeros.bin | tr -d ' \\n'; printf .",
+        "ls /dev/fd > /dev/null && printf listed",
+        // Nothing else under /dev opens, and the zero source is not writable. The
+        // shell reports a refused redirection on its own stderr, which the
+        // grouping discards.
+        "{ if printf x > /dev/zero; then printf wrote-zero; fi; } 2>/dev/null",
+        "if ls /dev > /dev/null 2>&1; then printf listed-dev; fi",
+      ].join("\n"),
+      executionId: "macos-seatbelt-dev-nodes",
+      permissionEpoch: epoch("macos-dev-nodes"),
+      workspaceRoot,
+    }, undefined, undefined, gateways);
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.equal(result.stdout, "here.here\n.substitute.out.2048.listed");
+    assert.equal(result.stderr, "", "no command may be refused by the sandbox");
+  } finally {
+    await gateways.close();
+  }
+});
+
 test("macOS Seatbelt reads the shim cache without opening or writing the temp directory", async (context) => {
   if (process.platform !== "darwin" || !seatbeltUsable) {
     assert.fail("Seatbelt is unavailable on this host");
