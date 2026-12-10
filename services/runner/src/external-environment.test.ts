@@ -148,16 +148,30 @@ test("probeExternalEnvironment warns below the recommended Python instead of fai
 
 test("probeExternalEnvironment reports a broken interpreter without creating a record", async (context) => {
   const fixture = await makeEnvironment(context, { exitCode: 2 });
-  const result = await probeExternalEnvironment(fixture.interpreter, { platform: "linux" });
+  const result = await probeExternalEnvironment(fixture.interpreter, {
+    bwrapPath: process.env.SCIENCE_AGENT_BWRAP_PATH?.trim() || "bwrap",
+    platform: "linux",
+  });
   assert.equal(result.status, "invalid");
-  assert.match(result.error ?? "", /could not run python -c/);
+  assert.match(result.error ?? "", /sandbox cannot execute this interpreter/);
 });
 
 test("probeExternalEnvironment times out instead of hanging", async (context) => {
   const fixture = await makeEnvironment(context, { hang: true });
-  const result = await probeExternalEnvironment(fixture.interpreter, { platform: "linux", timeoutMs: 100 });
+  const result = await probeExternalEnvironment(fixture.interpreter, {
+    bwrapPath: process.env.SCIENCE_AGENT_BWRAP_PATH?.trim() || "bwrap",
+    platform: "linux",
+    timeoutMs: 100,
+  });
   assert.equal(result.status, "invalid");
-  assert.match(result.error ?? "", /did not answer within/);
+  assert.match(result.error ?? "", /timed out/);
+});
+
+test("probeExternalEnvironment refuses Linux without a bubblewrap path", async (context) => {
+  const fixture = await makeEnvironment(context);
+  const result = await probeExternalEnvironment(fixture.interpreter, { platform: "linux" });
+  assert.equal(result.status, "invalid");
+  assert.match(result.error ?? "", /require a usable bubblewrap/);
 });
 
 test("probeExternalEnvironment rejects a platform this release does not support", async (context) => {
@@ -169,11 +183,13 @@ test("probeExternalEnvironment rejects a platform this release does not support"
   }
 });
 
-test("provenance id is stable for one interpreter and changes with its version", () => {
-  const first = externalEnvironmentProvenanceId("/env/bin/python", "3.12.4", "linux", "x86_64");
-  const same = externalEnvironmentProvenanceId("/env/bin/python", "3.12.4", "linux", "x86_64");
-  const upgraded = externalEnvironmentProvenanceId("/env/bin/python", "3.13.0", "linux", "x86_64");
+test("provenance id is stable for one interpreter and changes with its version or packages", () => {
+  const first = externalEnvironmentProvenanceId("/env/bin/python", "3.12.4", "linux", "x86_64", [{ name: "numpy", version: "1.26.0" }]);
+  const same = externalEnvironmentProvenanceId("/env/bin/python", "3.12.4", "linux", "x86_64", [{ name: "numpy", version: "1.26.0" }]);
+  const upgraded = externalEnvironmentProvenanceId("/env/bin/python", "3.13.0", "linux", "x86_64", [{ name: "numpy", version: "1.26.0" }]);
+  const packageChanged = externalEnvironmentProvenanceId("/env/bin/python", "3.12.4", "linux", "x86_64", [{ name: "numpy", version: "2.0.0" }]);
   assert.equal(first, same);
   assert.notEqual(first, upgraded);
+  assert.notEqual(first, packageChanged);
   assert.match(externalEnvironmentRevisionId(first), /^external-rev-[a-f0-9]{32}$/);
 });

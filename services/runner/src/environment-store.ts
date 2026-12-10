@@ -15,9 +15,9 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { constants, existsSync } from "node:fs";
+import { constants, existsSync, accessSync } from "node:fs";
 import { access, chmod, copyFile, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
 import type {
@@ -521,6 +521,8 @@ export async function executeEnvironmentCommand(executable: string, args: string
 export class EnvironmentStore {
   private catalog = emptyCatalog();
   private externalEnvironments: Environment[] = [];
+  private externalIsolationAvailable = false;
+  private readonly pendingExternalValidations = new Map<string, Promise<ExternalEnvironmentValidationResult>>();
   private initialized = false;
   private readonly catalogPath: string;
   private readonly externalCatalogPath: string;
@@ -637,7 +639,28 @@ export class EnvironmentStore {
     if (!this.initialized) {
       return { ...externalEnvironmentSupport(this.platform), reason: "The Runner is still starting", supported: false };
     }
-    return externalEnvironmentSupport(this.platform);
+    const support = externalEnvironmentSupport(this.platform);
+    if (support.supported && !this.externalIsolationAvailable) {
+      return {
+        ...support,
+        readOnlyEnforced: false,
+        reason: "External environments require a usable bubblewrap sandbox on this Runner",
+        supported: false,
+      };
+    }
+    return support;
+  }
+
+  private async commandAvailable(command: string | undefined): Promise<boolean> {
+    if (!command) return false;
+    if (isAbsolute(command)) {
+      return await access(command, constants.X_OK).then(() => true, () => false);
+    }
+    for (const directory of (process.env.PATH ?? "").split(delimiter)) {
+      if (!directory) continue;
+      if (await access(resolve(directory, command), constants.X_OK).then(() => true, () => false)) return true;
+    }
+    return false;
   }
 
   get setup(): ScientificEnvironmentSetup {
@@ -701,6 +724,8 @@ export class EnvironmentStore {
     await mkdir(this.revisionsRoot, { recursive: true });
     await mkdir(this.snapshotsRoot, { recursive: true });
     await mkdir(this.wheelsRoot, { recursive: true });
+    this.externalIsolationAvailable = this.platform === "linux"
+      && await this.commandAvailable(this.config.bwrapPath);
     await this.loadExternalEnvironments();
     if (!this.config.enabled) return void (this.initialized = true);
     await mkdir(resolve(this.config.root, "provisioner", "pkgs"), { recursive: true });
@@ -825,10 +850,17 @@ export class EnvironmentStore {
 
   async validateExternal(interpreterPath: string): Promise<ExternalEnvironmentValidationResult> {
     this.assertExternalAvailable();
-    return await probeExternalEnvironment(interpreterPath, {
+    const key = interpreterPath.trim();
+    const pending = this.pendingExternalValidations.get(key);
+    if (pending) return pending;
+    const operation = probeExternalEnvironment(interpreterPath, {
       ...(this.config.bwrapPath ? { bwrapPath: this.config.bwrapPath } : {}),
       platform: this.platform,
+    }).finally(() => {
+      if (this.pendingExternalValidations.get(key) === operation) this.pendingExternalValidations.delete(key);
     });
+    this.pendingExternalValidations.set(key, operation);
+    return await operation;
   }
 
   async createExternal(input: { interpreterPath: string; name: string }): Promise<Environment> {
@@ -849,11 +881,13 @@ export class EnvironmentStore {
       throw new Error(`This interpreter is already registered: ${validation.interpreterPath}`);
     }
     const architecture = validation.architecture ?? process.arch;
+    const packages = validation.packages ?? [];
     const provenanceId = externalEnvironmentProvenanceId(
       validation.interpreterPath,
       validation.pythonVersion,
       validation.platform,
       architecture,
+      packages,
     );
     const createdAt = new Date().toISOString();
     const details: ExternalEnvironmentDetails = {
@@ -903,6 +937,18 @@ export class EnvironmentStore {
     } catch (error) {
       this.externalEnvironments.push(environment);
       throw error;
+    }
+  }
+
+  private assertExternalRuntimeUsable(environment: Environment): void {
+    const interpreterPath = environment.external?.interpreterPath;
+    if (!interpreterPath) throw new Error(`External environment ${environment.id} has no interpreter details`);
+    try {
+      accessSync(interpreterPath, constants.X_OK);
+    } catch {
+      throw new Error(
+        `External environment ${environment.id} is stale: ${interpreterPath} is missing or not executable; revalidate it in settings`,
+      );
     }
   }
 
@@ -1004,6 +1050,7 @@ export class EnvironmentStore {
       const external = this.externalEnvironments.find((environment) => environment.currentRevisionId === revisionId);
       if (external) {
         this.assertExternalAvailable();
+        this.assertExternalRuntimeUsable(external);
         if (language !== "python") {
           throw new Error(`External environment ${external.id} is Python-only`);
         }
@@ -1021,6 +1068,7 @@ export class EnvironmentStore {
       // External environments do not depend on the managed starter being ready.
       if (environment.kind === "external") {
         this.assertExternalAvailable();
+        this.assertExternalRuntimeUsable(environment);
         return operation(this.externalRuntime(environment));
       }
       this.assertAvailable();

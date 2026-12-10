@@ -32,7 +32,6 @@ const execFileAsync = promisify(execFile);
 /** The version the product recommends, not a hard floor (see #2252 decisions). */
 export const RECOMMENDED_PYTHON = "3.12";
 
-const HOST_PROBE_TIMEOUT_MS = 5_000;
 const SANDBOX_PROBE_TIMEOUT_MS = 10_000;
 
 /**
@@ -168,15 +167,17 @@ export async function resolveExternalInterpreter(
   return { inputPath, interpreterPath, platform: platformName, prefixPath };
 }
 
-/** Stable identity for audit; changes only when path, version, platform or arch changes. */
+/** Stable identity for audit; changes when the path, version, platform, arch or package inventory changes. */
 export function externalEnvironmentProvenanceId(
   interpreterPath: string,
   pythonVersion: string,
   platform: ExternalEnvironmentPlatform,
   architecture: string,
+  packages: readonly ExternalEnvironmentPackage[] = [],
 ): string {
+  const inventory = packages.map((item) => `${item.name}\u0000${item.version}`).join("\u0001");
   const hash = createHash("sha256")
-    .update([interpreterPath, pythonVersion, platform, architecture].join("\u0000"))
+    .update([interpreterPath, pythonVersion, platform, architecture, inventory].join("\u0000"))
     .digest("hex");
   return `external-${hash.slice(0, 32)}`;
 }
@@ -233,11 +234,36 @@ export async function probeExternalEnvironment(
     return invalid(input.trim(), platform, errorMessage(error), checkedAt);
   }
 
+  // The selected executable comes from the caller. Run it only inside the
+  // read-only sandbox: on the host, with process.env, `validate-external`
+  // would be an arbitrary execution primitive for the Runner user.
+  if (platform !== "linux") {
+    return invalid(input.trim(), platform, support.reason ?? "External environments are not supported on this Runner", checkedAt);
+  }
+  if (!options.bwrapPath) {
+    return invalid(
+      location.inputPath,
+      platform,
+      "External environments require a usable bubblewrap sandbox on this Runner",
+      checkedAt,
+    );
+  }
   let inventory: HostProbeOutput;
   try {
-    inventory = await probeOnHost(location, options.timeoutMs ?? HOST_PROBE_TIMEOUT_MS);
+    const stdout = await probeInSandbox(
+      location,
+      options.bwrapPath,
+      options.timeoutMs ?? SANDBOX_PROBE_TIMEOUT_MS,
+      INVENTORY_SCRIPT,
+    );
+    inventory = parseInventory(stdout);
   } catch (error) {
-    return invalid(location.inputPath, platform, errorMessage(error), checkedAt);
+    return invalid(
+      location.inputPath,
+      platform,
+      `The sandbox cannot execute this interpreter read-only: ${errorMessage(error)}`,
+      checkedAt,
+    );
   }
   const pythonVersion = typeof inventory.version === "string" ? inventory.version : "";
   if (!/^\d+\.\d+/u.test(pythonVersion)) {
@@ -247,19 +273,6 @@ export async function probeExternalEnvironment(
     ? inventory.machine.trim()
     : process.arch;
   const packages = parsePackages(inventory.packages);
-
-  if (platform === "linux" && options.bwrapPath) {
-    try {
-      await probeInSandbox(location, options.bwrapPath, options.timeoutMs ?? SANDBOX_PROBE_TIMEOUT_MS);
-    } catch (error) {
-      return invalid(
-        location.inputPath,
-        platform,
-        `The sandbox cannot execute this interpreter read-only: ${errorMessage(error)}`,
-        checkedAt,
-      );
-    }
-  }
 
   const warning = versionWarning(pythonVersion);
   return {
@@ -276,31 +289,7 @@ export async function probeExternalEnvironment(
   };
 }
 
-async function probeOnHost(location: ExternalInterpreterLocation, timeoutMs: number): Promise<HostProbeOutput> {
-  let stdout: string;
-  try {
-    const result = await execFileAsync(location.interpreterPath, ["-I", "-c", INVENTORY_SCRIPT], {
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        ...(await pathExists(resolve(location.prefixPath, "conda-meta")) ? { CONDA_PREFIX: location.prefixPath } : {}),
-        PYTHONNOUSERSITE: "1",
-      },
-      killSignal: "SIGTERM",
-      maxBuffer: 8 * 1024 * 1024,
-      timeout: timeoutMs,
-    });
-    stdout = result.stdout;
-  } catch (error) {
-    const detail = error as { code?: unknown; killed?: unknown; stderr?: unknown; stdout?: unknown };
-    if (detail.killed) throw new Error(`The interpreter did not answer within ${timeoutMs / 1000}s`);
-    const stderr = typeof detail.stderr === "string" ? detail.stderr.trim() : "";
-    throw new Error(
-      stderr
-        ? `The interpreter could not run python -c: ${stderr.split("\n").slice(-3).join(" ")}`
-        : `The interpreter could not run python -c (exit ${String(detail.code ?? "unknown")})`,
-    );
-  }
+function parseInventory(stdout: string): HostProbeOutput {
   let parsed: unknown;
   try {
     parsed = JSON.parse(stdout.trim());
@@ -317,8 +306,14 @@ async function probeOnHost(location: ExternalInterpreterLocation, timeoutMs: num
  * A minimal bubblewrap run: the same read-only mount the execution will use,
  * without workspace or network. `--clearenv` keeps the host's Python setup out.
  */
-async function probeInSandbox(location: ExternalInterpreterLocation, bwrapPath: string, timeoutMs: number): Promise<void> {
+async function probeInSandbox(
+  location: ExternalInterpreterLocation,
+  bwrapPath: string,
+  timeoutMs: number,
+  script: string,
+): Promise<string> {
   const path = [resolve(location.prefixPath, "bin"), "/usr/bin", "/bin"].join(":");
+  const condaPrefix = await pathExists(resolve(location.prefixPath, "conda-meta"));
   const hostFiles = ["/etc/passwd", "/etc/group", "/etc/ld.so.cache"]
     .filter((file) => existsSync(file))
     .flatMap((file) => ["--ro-bind", file, file]);
@@ -342,15 +337,17 @@ async function probeInSandbox(location: ExternalInterpreterLocation, bwrapPath: 
     "--setenv", "PATH", path,
     "--setenv", "HOME", "/tmp",
     "--setenv", "PYTHONNOUSERSITE", "1",
-    location.interpreterPath, "-I", "-c", "print('ok')",
+    ...(condaPrefix ? ["--setenv", "CONDA_PREFIX", location.prefixPath] : []),
+    location.interpreterPath, "-I", "-c", script,
   ];
   try {
-    await execFileAsync(bwrapPath, args, {
+    const result = await execFileAsync(bwrapPath, args, {
       encoding: "utf8",
       killSignal: "SIGTERM",
-      maxBuffer: 1024 * 1024,
+      maxBuffer: 8 * 1024 * 1024,
       timeout: timeoutMs,
     });
+    return result.stdout;
   } catch (error) {
     const detail = error as { killed?: unknown; stderr?: unknown; message?: unknown };
     if (detail.killed) throw new Error(`sandbox probe timed out after ${timeoutMs / 1000}s`);
