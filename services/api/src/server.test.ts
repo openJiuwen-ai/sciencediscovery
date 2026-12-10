@@ -2120,7 +2120,7 @@ async function startSubagentModel(
 }
 
 async function startTextModel(context: TestContext, delayed = false, fixture?: {
-  observeMessages?: (messages: Array<{ content?: string; role?: string }>) => void;
+  observeMessages?: (messages: Array<{ content?: string | Array<{ text?: string }>; role?: string }>) => void;
   responseText: string;
   requests: Array<{ authorization?: string; model?: string }>;
 }): Promise<{
@@ -2133,12 +2133,12 @@ async function startTextModel(context: TestContext, delayed = false, fixture?: {
   let release: () => void = () => undefined;
   const gate = delayed ? new Promise<void>((resolveGate) => { release = resolveGate; }) : Promise.resolve();
   const modelServer = createHttpServer(async (request, response) => {
-    let body = "";
-    for await (const chunk of request) body += String(chunk);
+    const body: Buffer[] = [];
+    for await (const chunk of request) body.push(Buffer.from(chunk));
     if (fixture) {
-      const { messages, model } = JSON.parse(body);
+      const { messages, model } = JSON.parse(Buffer.concat(body).toString("utf8"));
       fixture.requests.push({ authorization: request.headers.authorization, model });
-      fixture.observeMessages?.(messages);
+      fixture.observeMessages?.(messages ?? []);
     }
     signalRequested();
     await gate;
@@ -3961,7 +3961,9 @@ test("an uploaded attachment reaches the first model request at its stored path"
   context.after(() => removeTestRoot(tempRoot));
   const modelInputs: string[] = [];
   const modelServer = await startTextModel(context, false, {
-    observeMessages: (messages) => modelInputs.push(...messages.filter((message) => message.role === "user").map((message) => message.content ?? "")),
+    observeMessages: (messages) => modelInputs.push(messages.filter((message) => message.role === "user")
+      .map(({ content }) => Array.isArray(content) ? content.map((part) => part.text ?? "").join("") : content ?? "")
+      .join("\n")),
     requests: [],
     responseText: "The attachment is available.",
   });
@@ -4004,8 +4006,9 @@ test("an uploaded attachment reaches the first model request at its stored path"
   assert.equal(response.status, 200);
   assert.match(await response.text(), /The attachment is available/);
   const firstUserInput = modelInputs[0] ?? "";
-  assert.ok(firstUserInput.includes(text));
-  assert.ok(firstUserInput.includes(`Uploaded workspace file: ${JSON.stringify(attachment.path)}`));
+  assert.ok(firstUserInput.includes(text), "the first task request carries the user's question");
+  assert.ok(firstUserInput.includes(`Uploaded workspace file: ${JSON.stringify(attachment.path)}`),
+    "the first task request carries the authoritative attachment path");
   assert.match(firstUserInput, /pass this exact path to read_file/);
   assert.ok(!firstUserInput.includes("Content of this attachment"));
   const { body: detail } = await jsonRequest<SessionDetail>(sessionUrl, { headers: authorization });

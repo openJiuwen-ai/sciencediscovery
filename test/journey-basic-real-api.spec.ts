@@ -132,7 +132,7 @@ for (const [id,title] of scenarios) {
           expect(await readFile(page, fixture!.session.id, 'note.txt')).toBe(original.replace('status=draft', 'status=final'));
           expect(await readFile(page, fixture!.session.id, 'untouched.txt')).toBe(untouched);
         } else if (id === 'memory') {
-          await submit(`Remember the code ${marker}. Just acknowledge it.`);
+          await submit(`The code for this conversation is ${marker}. Acknowledge it in plain text without using tools or saving it to Bot memory.`);
           // Reopen through the product and verify stored history before the
           // next model request. This covers client reconnection, not a server restart.
           await page.goto('about:blank');
