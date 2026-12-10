@@ -55,6 +55,47 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
+test("two models from one provider share one card that states the provider", async ({ page }) => {
+  await installMockApi(page, {
+    models: MODELS,
+    // The fixture's other settings cases leave providers empty, which is the
+    // standalone path; this one supplies the provider record that grouping
+    // keys on (#2368).
+    providers: [{
+      apiProtocol: "openai-chat-completions",
+      apiVariant: "dashscope",
+      baseUrl: "https://dashscope.example.test/v1",
+      hasApiToken: true,
+      id: "provider-1",
+      modelDiscovery: "listed",
+      name: "Qwen",
+      presetId: "dashscope",
+      proxyPolicy: "none",
+      tokenOptional: false,
+    }],
+    sessions: [],
+  });
+  await page.goto("/");
+
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await dialog.getByTitle("模型档案与服务商凭据").click();
+
+  // Two models, one provider: one card, and both rows live inside it.
+  const cards = dialog.locator(".model-provider-card");
+  await expect(cards).toHaveCount(1);
+  const card = cards.first();
+  await expect(card.locator(".model-provider-title")).toContainText("Qwen");
+  await expect(card).toContainText("2 个模型");
+  await expect(card).toContainText("已保存 API key");
+  await expect(card.locator(".model-row")).toHaveCount(2);
+  // The actions stay on the rows, not on the provider heading.
+  await expect(
+    card.locator(".model-row").filter({ hasText: "Qwen2.5" }).getByRole("button", { name: "设为主模型" }),
+  ).toBeVisible();
+});
+
 test("a default model chosen in 设置 is still the default after a reload", async ({ page }) => {
   const mock = await installMockApi(page, { models: MODELS, sessions: [] });
   await page.goto("/");

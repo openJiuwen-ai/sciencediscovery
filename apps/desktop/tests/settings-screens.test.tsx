@@ -46,8 +46,8 @@ const actions = {
   toast: noop,
 } as unknown as WorkspaceActions;
 
-function profile(id: string, name: string, model: string): ModelProfile {
-  return { id, model, name } as unknown as ModelProfile;
+function profile(id: string, name: string, model: string, over: Partial<ModelProfile> = {}): ModelProfile {
+  return { id, model, name, ...over } as unknown as ModelProfile;
 }
 
 function state(over: Partial<WorkspaceState> = {}): WorkspaceState {
@@ -137,6 +137,94 @@ describe("the model list", () => {
     assert.ok(!signedIn.includes("is-unavailable"));
     assert.ok(!signedIn.includes(TEXT.settings.model.requiresSignIn));
     assert.ok(signedIn.includes(`aria-label="${TEXT.settings.model.test}"`));
+  });
+
+  it("groups a provider's models into one card headed by the provider's state", () => {
+    const provider = {
+      hasApiToken: true,
+      id: "p1",
+      name: "DeepSeek",
+      tokenOptional: false,
+    } as unknown as ModelProvider;
+    const tested = (latencyMs: number, testedAt: string) => ({
+      category: "ok",
+      destination: { apiProtocol: "openai-chat-completions", baseUrl: "https://api.example.test/v1" },
+      latencyMs,
+      message: "ok",
+      ok: true,
+      testedAt,
+      timeoutMs: 30_000,
+    });
+    const markup = renderToStaticMarkup(
+      <ModelSettings
+        actions={actions}
+        adding={false}
+        client={client}
+        onAddingChange={noop}
+        signedIn
+        state={state({
+          defaultModelId: "m1",
+          models: [
+            profile("m1", "DeepSeek · probe-x", "probe-x", {
+              lastConnectivityTest: tested(99, "2026-12-01T00:00:00.000Z"),
+              providerId: "p1",
+            }),
+            profile("m2", "DeepSeek · probe-y", "probe-y", {
+              lastConnectivityTest: tested(12, "2026-12-10T00:00:00.000Z"),
+              providerId: "p1",
+            }),
+          ],
+          providers: [provider],
+        })}
+      />,
+    );
+
+    // Two models, one provider: one card and two rows inside it.
+    assert.equal(markup.split('class="model-provider-card').length - 1, 1);
+    assert.equal(markup.match(/class="model-row(?: |")/gu)?.length, 2);
+    assert.match(markup, /class="model-provider-title"><h3>DeepSeek<\/h3>/u);
+    assert.ok(markup.includes(TEXT.settings.model.modelCount(2)));
+    assert.ok(markup.includes(TEXT.settings.model.tokenSaved));
+    // The heading states the newest probe, not the first model's result.
+    const head = markup.slice(markup.indexOf("model-provider-head"), markup.indexOf("model-provider-rows"));
+    assert.ok(head.includes(TEXT.settings.model.testOk(12)));
+    assert.ok(!head.includes(TEXT.settings.model.testOk(99)));
+    // The actions stayed on the rows: the default tag and the test/delete
+    // controls are still per model.
+    assert.equal(markup.split(`settings-tag is-primary">${TEXT.settings.model.default}<`).length - 1, 1);
+    assert.equal(markup.split(`aria-label="${TEXT.settings.model.test}"`).length - 1, 2);
+    assert.equal(markup.split(`aria-label="${TEXT.settings.model.delete}"`).length - 1, 2);
+  });
+
+  it("keeps a profile with no provider record and shows a provider with no models", () => {
+    const emptyProvider = {
+      hasApiToken: false,
+      id: "p-empty",
+      name: "Empty gateway",
+      tokenOptional: false,
+    } as unknown as ModelProvider;
+    const markup = renderToStaticMarkup(
+      <ModelSettings
+        actions={actions}
+        adding={false}
+        client={client}
+        onAddingChange={noop}
+        signedIn
+        state={state({
+          models: [profile("m1", "Probe 不可达 · probe-model", "probe-model", { providerId: "gone" })],
+          providers: [emptyProvider],
+        })}
+      />,
+    );
+
+    // The provider record still gets its card, and the providerless profile
+    // keeps its own card with the actions it had (#2368).
+    assert.equal(markup.split('class="model-provider-card').length - 1, 2);
+    assert.match(markup, /class="model-provider-card is-standalone"/u);
+    assert.ok(markup.includes(TEXT.settings.model.providerEmpty));
+    assert.ok(markup.includes(TEXT.settings.model.tokenMissing));
+    assert.ok(markup.includes(TEXT.settings.model.setDefault));
+    assert.equal(markup.split(`aria-label="${TEXT.settings.model.test}"`).length - 1, 1);
   });
 
   it("explains an empty catalog instead of showing an empty list", () => {

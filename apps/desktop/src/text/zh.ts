@@ -1665,6 +1665,15 @@ export const ZH = {
           settings: "项目或全局设置",
         },
       },
+      /** #2368：服务商卡片的标题、凭据状态与最近一次测试；模型行保留各自的操作。 */
+      modelCount: (count: number) => `${count} 个模型`,
+      tokenSaved: "已保存 API key",
+      tokenMissing: "缺少 API key",
+      tokenOptional: "无需 API key",
+      providerEmpty: "这个服务商下还没有模型。",
+      standalone: "独立模型",
+      /** 没有对应服务商记录的 profile 的卡片说明。 */
+      standaloneHint: "这个模型没有服务商记录，原有操作仍然可用。",
     },
     skills: {
       detail: "详情",

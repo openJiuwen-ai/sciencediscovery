@@ -1623,6 +1623,16 @@ export const EN: Text = {
           settings: "project or deployment setting",
         },
       },
+      /** #2368: the provider card's heading, its credential state and its
+       *  newest probe. The model rows inside keep the per-model actions. */
+      modelCount: (count: number) => `${count} ${count === 1 ? "model" : "models"}`,
+      tokenSaved: "API key saved",
+      tokenMissing: "API key missing",
+      tokenOptional: "API key optional",
+      providerEmpty: "No models under this provider yet.",
+      standalone: "Standalone",
+      /** The heading of a profile whose provider record is gone. */
+      standaloneHint: "This model has no provider record; its actions still work.",
     },
     skills: {
       detail: "Details",

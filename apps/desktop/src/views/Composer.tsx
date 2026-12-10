@@ -42,7 +42,7 @@ import { AttachmentTray } from "./AttachmentTray.js";
 import { EvolveGlyph, EvolveTreeGlyph } from "./evolve/glyphs.js";
 import { filterExperts } from "./expert-catalog.js";
 import { modelBrand } from "./model-brand.js";
-import { modelLabel, providerName } from "./provider-name.js";
+import { modelDisplayName } from "./provider-name.js";
 import { ProjectPicker } from "./ProjectPicker.js";
 import { SessionEnvironmentRow } from "./SessionEnvironmentRow.js";
 import { useFlyoutPlacement } from "./use-flyout-placement.js";
@@ -970,9 +970,10 @@ function Chevron({ down = true }: { down?: boolean }) {
 /**
  * The model menu's contents: the models, a hairline, and the way to add one.
  *
- * One row per model, each row a single line — the provider is its icon, so the
- * words only have to say which model. Exported because the menu only exists
- * while it is open, and the rows are the part worth testing.
+ * One row per model, each row a single line. The line names the provider too —
+ * `provider · model` — because the brand mark alone cannot tell two providers
+ * with the same brand apart (#2368); the same string is the row's accessible
+ * name. The composer pill uses the same derivation, so the two agree.
  */
 export function ModelMenu({
   models,
@@ -1017,11 +1018,12 @@ export function ModelMenu({
       )}
       <div className="model-menu-list" ref={list}>
         {models.map((model) => {
-          const name = providerName(model.name);
+          const name = modelDisplayName(model, providers);
           const current = model.id === selectedId;
           return (
             <button
               aria-current={current ? "true" : undefined}
+              aria-label={name}
               className="model-option"
               key={model.id}
               onClick={() => onSelect(model.id)}
@@ -1033,7 +1035,7 @@ export function ModelMenu({
                 className="model-option-icon"
                 data-brand={modelBrand(model, providers)}
               />
-              <span className="model-option-label">{modelLabel(name)}</span>
+              <span className="model-option-label">{name}</span>
               {current ? (
                 <span className="model-option-check">
                   <CheckGlyph />
@@ -1269,9 +1271,9 @@ export function Composer({
   };
 
   const selected = models.find((model) => model.id === selectedModelId);
-  /** The stored name is the server's; the pill shows it in the interface's
-   *  language. */
-  const selectedName = selected ? providerName(selected.name) : undefined;
+  /** The pill and the menu rows use one naming rule: the provider from its
+   *  current record, then the model half of the stored name. */
+  const selectedName = selected ? modelDisplayName(selected, providers) : undefined;
   // A run in flight does not block sending: the message joins the queue
   // behind it (the server owns the ordering), so the composer stays usable
   // and the key just changes its meaning — see the button row below. The
