@@ -196,9 +196,34 @@ export interface JiuwenSwarmEndpoints {
 
 /** How long a port probe waits for the kernel to answer before counting it as closed. */
 const PORT_PROBE_TIMEOUT_MS = 1_000;
-/** How long to keep probing the two ports after `--status` reports the instance running. */
-const PORT_READY_TIMEOUT_MS = 60_000;
+/**
+ * How long to keep probing the two ports after `--status` reports the instance
+ * running.
+ *
+ * Not shorter than the status budget above it (90 attempts x 2s = 180s): the
+ * pid file is written when JiuwenSwarm forks its children, BEFORE it waits
+ * for its own services, so this window covers everything the stack does
+ * between the fork and the web channel's bind. A bound below the status
+ * budget would turn a slow-but-working first launch (cold machine, slow disk)
+ * into a hard "did not accept connections" failure — a new failure mode, where
+ * the fixed delay it replaced only raced the first management call.
+ *
+ * Overridable the same way the evolve health wait is
+ * (SCIENCE_DISCOVERY_HEALTH_TIMEOUT_SECONDS): a loaded self-hosted runner
+ * whose web channel binds later than this can raise it without a rebuild.
+ */
+export const PORT_READY_TIMEOUT_MS = 180_000;
 const PORT_READY_INTERVAL_MS = 250;
+
+/** Same shape as evolveStartupTimeoutMs: positive whole seconds, else throw. */
+export function resolvePortReadyTimeoutMs(env: NodeJS.ProcessEnv): number {
+  const seconds = Number(env.SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS?.trim() || PORT_READY_TIMEOUT_MS / 1000);
+  const milliseconds = seconds * 1000;
+  if (!Number.isSafeInteger(seconds) || !Number.isSafeInteger(milliseconds) || seconds <= 0) {
+    throw new Error("SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS must be positive whole seconds");
+  }
+  return milliseconds;
+}
 
 /** Can a TCP connection be opened to a loopback port? Used only for readiness, never for traffic. */
 async function portAccepts(port: number, timeoutMs = PORT_PROBE_TIMEOUT_MS): Promise<boolean> {
@@ -257,7 +282,7 @@ export async function waitForGateway(
   const delay = options.delay ?? ((ms: number) => new Promise((resolveDelay) => setTimeout(resolveDelay, ms)));
   const readStatus = options.readStatus
     ?? (() => runEntryPoint(paths, baseEnv, "jiuwenswarm.start_services", ["--status", INSTANCE_NAME]));
-  const portReadyTimeoutMs = options.portReadyTimeoutMs ?? PORT_READY_TIMEOUT_MS;
+  const portReadyBudgetMs = options.portReadyTimeoutMs ?? resolvePortReadyTimeoutMs(baseEnv);
   for (let attempt = 0; attempt < 90; attempt += 1) {
     if (isSettled()) throw new Error("JiuwenSwarm exited before its gateway came up. See the output above.");
     const status = await readStatus();
@@ -266,7 +291,7 @@ export async function waitForGateway(
       const webMatch = /^\s*web:\s*(\d+)/m.exec(status.stdout);
       if (gatewayMatch?.[1] && webMatch?.[1]) {
         const endpoints = { gatewayPort: Number(gatewayMatch[1]), webPort: Number(webMatch[1]) };
-        const deadline = Date.now() + portReadyTimeoutMs;
+        const deadline = Date.now() + portReadyBudgetMs;
         for (;;) {
           if (isSettled()) throw new Error("JiuwenSwarm exited before its ports came up. See the output above.");
           // Probed together rather than in sequence: the web channel is the
@@ -276,7 +301,7 @@ export async function waitForGateway(
           if (gatewayUp && webUp) return endpoints;
           if (Date.now() >= deadline) {
             throw new Error(
-              `JiuwenSwarm reported running but did not accept connections within ${portReadyTimeoutMs}ms `
+              `JiuwenSwarm reported running but did not accept connections within ${portReadyBudgetMs}ms `
               + `(gateway ${endpoints.gatewayPort}: ${gatewayUp ? "open" : "closed"}, `
               + `web ${endpoints.webPort}: ${webUp ? "open" : "closed"}). See the output above.`,
             );

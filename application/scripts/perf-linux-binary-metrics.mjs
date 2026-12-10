@@ -367,6 +367,15 @@ export async function collectLinuxBinaryMetrics({
   // appCopy/dataDir are the desktop hand-off's field names, kept so the report
   // renderer's existing "smoke 交接" line reads this file without a special
   // case; `app` is the string the process sweep actually matched on.
+  //
+  // `dataDir` is the payload cache this gate HANDS to the product via
+  // SCIENCE_DISCOVERY_PAYLOAD_CACHE_DIR, and it is NOT part of the residue
+  // verdict: the process sweep matches extractDir only and the footprint row
+  // is existsSync(extractDir). Listing it here without saying so would make
+  // a clean verdict read against a scope wider than the one examined. It is
+  // not swept for a reason — this gate creates the directory, so an existence
+  // check on it would be true by construction and judge nothing. `scanned`
+  // names what the verdict actually covers.
   const scanTargetsDoc = {
     machine,
     generatedAt: now().toISOString(),
@@ -375,6 +384,10 @@ export async function collectLinuxBinaryMetrics({
     app: extractDir,
     appCopy: extractDir,
     dataDir: payloadCacheDir,
+    // What the residue rows above were judged against. Anything not listed
+    // here was provided to the product but never examined.
+    scanned: { processes: extractDir, dataFootprint: extractDir },
+    notScanned: { dataDir: payloadCacheDir },
     workParent,
     binary,
     rows: [],

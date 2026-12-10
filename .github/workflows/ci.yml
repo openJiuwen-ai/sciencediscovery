@@ -921,8 +921,15 @@ jobs:
       # to settle once real daily numbers exist — not a silent default.
       #
       # --hang-only: this runner has no baseline measured on ITS hardware, so
-      # only the absolute hang layer is judged here; the regression layer is
-      # the trend chain's job, and it reads the same file this step files.
+      # only the absolute hang layer is judged here. Say what that means for
+      # the regression layer rather than crediting it to the chain: with
+      # --hang-only, judgeComponent rewrites every non-hang row to `ok`
+      # (lib/perf-verdict.mjs), and the chain only strikes on `regression`,
+      # so a ⑤ regression is reported `ok` and never escalated. On Linux the
+      # ⑤ regression band is NOT enforced — only the 180s hang line is.
+      # Closing that needs baselines measured on the CI machine itself
+      # (README-perf-budget.md's build-machine rule), which is its own change
+      # and not a silent default.
       #
       # The step name leads with the platform, for the same reason the two
       # Linux steps above do: the Windows D7 ordering guard locates its own
@@ -970,21 +977,36 @@ jobs:
           BRANCH="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
           PREV_DIR=""
           # Find the previous run that ACTUALLY carries a perf-metrics
-          # artifact for this architecture. Two traps fixed here:
+          # artifact for this architecture. Three traps fixed here:
           #  (1) the binary job runs under every profile including pr, so a
           #      run with no artifact (docs-only, draft, skipped) must be
           #      walked past, not treated as "fresh chain".
-          #  (2) matching by branch name alone lets two forks sharing a
-          #      head-branch name share one chain — but runs listed by
-          #      -R <this repo> only ever carry this repo's head, so the
-          #      repo scoping IS the fork guard.
+          #  (2) `gh run list` is NOT scoped to one workflow. package.yml
+          #      reaches this same ci.yml through `uses:` and uploads the
+          #      SAME perf-metrics-linux-* artifact name, so a Package run on
+          #      this branch would be picked up as "the previous run" and its
+          #      chain read as this chain's history. Filtered on workflow id.
+          #  (3) matching by branch name alone lets two forks sharing a
+          #      head-branch name share one chain — and a fork branch called
+          #      `main` would match the base repo's own main runs. Filtered on
+          #      head_repository, compared against THIS run's own head repo
+          #      (not GITHUB_REPOSITORY): a fork PR's run lives in the base
+          #      repository while its head is the fork, so comparing against
+          #      the base name would drop every fork PR's chain.
           # The architecture is part of the pattern: the two binaries are
           # different machines and must not read each other's chain.
           PREV_RUN_ID=""
           if command -v gh >/dev/null 2>&1; then
-            CANDIDATES="$(gh run list -R "${GITHUB_REPOSITORY}" -b "${BRANCH}" \
-              --status completed --limit 15 --json databaseId \
-              --jq "[.[] | select(.databaseId != ${GITHUB_RUN_ID})] | .[].databaseId" 2>/dev/null || true)"
+            # The REST list, not `gh run list`: it is the only one of the two
+            # that returns head_repository and the workflow name together.
+            HEAD_REPO="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+              --jq '.head_repository.full_name // ""' 2>/dev/null || true)"
+            CANDIDATES="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?branch=${BRANCH}&status=completed&per_page=30" \
+              --jq "[.workflow_runs[]
+                     | select(.id != ${GITHUB_RUN_ID})
+                     | select(.name == \"CI\")
+                     | select(\"${HEAD_REPO}\" == \"\" or .head_repository.full_name == \"${HEAD_REPO}\")
+                     | .id] | .[]" 2>/dev/null || true)"
             for RID in ${CANDIDATES}; do
               if gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RID}/artifacts?per_page=100" \
                    --jq 'any(.artifacts[]; .name | startswith("perf-metrics-linux-${{ matrix.sea_dir }}"))' 2>/dev/null \
