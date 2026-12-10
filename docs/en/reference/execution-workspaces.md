@@ -28,11 +28,11 @@ Three fields answer three different questions, and they are not interchangeable:
 
 | Field | Question it answers | A command that exits 7 |
 |---|---|---|
-| `state` | Did the process run and produce a result? | `completed` |
+| `state` | Did the execution end with a published result? | `completed` |
 | `outcome` | What did the command's own exit say? | `command-failed` |
 | provenance `status` | Does the recorded run count as a success? | `failed` |
 
-`state: "failed"` therefore means the execution produced no result at all: a rejected submission, a sandbox that could not start, a quota breach, or a storage error. A non-zero exit code is the command's verdict, not the Runner's, so it arrives as `completed` with `outcome: "command-failed"`; the exit code and stderr are in the result, and the tool call is not reported as an error. Read `outcome` to tell a failed command from a broken execution. It is also `network-denied` when the command exited 0 but the sandbox refused at least one outbound host, and `cancelled` when cancellation stopped it. Only `command-failed` can be continued from a checkpoint: every other outcome leaves nothing to resume.
+For an execution that records `outcome`, `state: "failed"` means it ended without a published result: nothing ran (a rejected submission, a sandbox that could not start, a quota breach), or its result could not be committed. Two shapes still carry a result under `state: "failed"`, so read `outcome` and the result before concluding that nothing ran. A record written before `outcome` existed stores a command that ran and exited non-zero as `state: "failed"` with its exit code and stderr in the result, and is read as `command-failed`. A run whose result could not be committed after the process exited ends as `state: "failed"` with `outcome: "infrastructure-failed"`, with its result still on the record. A non-zero exit code is the command's verdict, not the Runner's, so it arrives as `completed` with `outcome: "command-failed"`; the exit code and stderr are in the result, and the tool call is not reported as an error. Read `outcome` to tell a failed command from a broken execution. It is also `network-denied` when the command exited 0 but the sandbox refused at least one outbound host, and `cancelled` when cancellation stopped it. Only `command-failed` can be continued from a checkpoint: every other outcome leaves nothing to resume.
 
 ## Files and attribution
 
