@@ -84,6 +84,10 @@ for (const managed of [true, false]) for (const token of [undefined, "token"]) t
   const result = await tools.find(t => t.name === "run_shell")!.execute("shell", { command: "printf partial", ...(token ? { network_authorization_id: token } : {}) });
   assert.equal(submissions, 1); assert.equal(result.isError, true, "caught HTTP denial must not become success");
   assert.match(JSON.stringify(result.content), /Inspect files before retry/);
+  // The approved token is the only way the model can make the NEW call the
+  // instruction asks for; audit details stay free of it.
+  assert.match(result.content[0]!.text, /"authorizationId":"retry"/);
+  assert.doesNotMatch(JSON.stringify(result.details), /authorizationId/);
 });
 
 test("a completed legacy execution carrying a caught network denial is still a tool error", async () => {
