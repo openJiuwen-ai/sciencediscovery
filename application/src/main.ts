@@ -1048,6 +1048,14 @@ async function startupFlow(proxyEnv: NodeJS.ProcessEnv | null): Promise<void> {
   // wizard park-time before this moment is user think-time, not startup.
   startupFlowEnteredAt ??= Date.now();
   SD_PERF("startupFlow-enter");
+  // [copy-first/daily] Resolve the data dir and the first-run flag BEFORE the
+  // loading page loads. The page reads the flag synchronously while parsing
+  // (preload.firstRun), so deciding it after showLoading() would render the
+  // daily copy on a real first run — the exact reverse of the bug being fixed.
+  // The page's own "connect" stage reporting also needs the step total, which
+  // depends on the same flag.
+  const dataDir = effectiveDataDir(process.env, persistedWizard);
+  provisioningThisRun = !!(packaged && dataDir && needsUnpack(dataDir, packaged.resourcesPath));
   // The window shows the local loading page while we probe and (if needed)
   // cold-start the stack; loadUi replaces it once healthy.
   void showLoading();
@@ -1058,10 +1066,6 @@ async function startupFlow(proxyEnv: NodeJS.ProcessEnv | null): Promise<void> {
   // settings row is where the user reads it. The per-run confirmation door
   // stays armed regardless.
   SD_PERF("seatbelt-probe-prewired");
-  // Resolve the data dir first so the "connect" stage already reports the
-  // correct step total (first run = 10 steps, daily = 8).
-  const dataDir = effectiveDataDir(process.env, persistedWizard);
-  provisioningThisRun = !!(packaged && dataDir && needsUnpack(dataDir, packaged.resourcesPath));
   pushStage("connect");
   const endpoints = await startupEndpoints(dataDir);
   SD_PERF("startupEndpoints-done", `epoch=${endpoints.epoch ?? "env"} ui=${endpoints.ui}`);
@@ -1091,6 +1095,13 @@ ipcMain.handle("sd-shell:build-identity", () => buildIdentity(
   packaged?.resourcesPath ?? null,
   { appVersion: app.getVersion(), platform: process.platform },
 ));
+
+ipcMain.on("sd-shell:first-run", (event) => {
+  // Synchronous by design: the loading page reads this while parsing, before
+  // its onLoadingStage listener exists (see preload.firstRun). Answering from
+  // the memoised flag keeps it off the loadFile critical path.
+  event.returnValue = provisioningThisRun;
+});
 
 ipcMain.handle("sd-shell:retry-backend", () => {
   if (startupFlowInFlight || wizardMode) return;

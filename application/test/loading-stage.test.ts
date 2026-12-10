@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  FIRST_RUN_STAGES, provisioningLineToStage, STAGE_ESTIMATE_SEC, STAGE_SEQUENCE, STAGE_TEXTS, stackLineToStage,
-  stageProgress,
+  BACKGROUND_STAGES, FIRST_RUN_STAGES, loadingCopy, provisioningLineToStage, READY_PATH_LAST_STAGE, STAGE_ESTIMATE_SEC,
+  STAGE_SEQUENCE, STAGE_TEXTS, stackLineToStage, stageProgress,
 } from "../src/loading-stage.ts";
 
 test("maps start-stack say() lines (with the [stack:err] prefix) to stages", () => {
@@ -108,17 +108,49 @@ test("the daily and first-run sequences list every stage exactly once", () => {
 });
 
 test("stageProgress: daily run — 9 steps, 1-based, shrinking estimate", () => {
-  // Re-calibrated against field timing: warm boot ≈ 55s end-to-end.
-  assert.deepEqual(stageProgress("connect", false), { current: 1, total: 9, estimateSec: 51 });
+  // [copy-first/daily] The estimate now excludes the stages that keep running
+  // after the window is usable (jiuwenswarm, agent), so it tracks the measured
+  // ready path instead of the old 51s that counted both background stages.
+  // Blocking sum = connect+stack+runner+memory-graph+evolve+adapter+api
+  //               = 1+1+1+2+2+2+2 = 11
+  const connect = stageProgress("connect", false);
+  assert.deepEqual({ current: connect.current, total: connect.total }, { current: 1, total: 9 });
+  assert.equal(connect.estimateSec, 11);
+  // The two background stages alone account for 40s of the old 51s.
+  assert.ok(
+    connect.estimateSec < STAGE_ESTIMATE_SEC.jiuwenswarm + STAGE_ESTIMATE_SEC.agent,
+    "estimate must exclude the background stages",
+  );
+
   const api = stageProgress("api", false);
   assert.equal(api.current, 8);
   assert.equal(api.total, 9);
-  // "api" is no longer the final stage; "agent" follows it.
-  assert.ok(api.estimateSec > 0 && api.estimateSec <= STAGE_ESTIMATE_SEC.api + STAGE_ESTIMATE_SEC.agent);
+  // "api" is no longer the final stage; "agent" follows it in the sequence,
+  // but only api's own cost remains on the blocking path.
+  assert.equal(api.estimateSec, STAGE_ESTIMATE_SEC.api);
+});
+
+test("stageProgress: background stages never inflate the blocking countdown", () => {
+  // jiuwenswarm is displayed early (before adapter/api) but starts in the
+  // background — the shell loads the UI on /api/health 200, not on the agent
+  // cluster. Summing it by position was the bug.
+  assert.ok(BACKGROUND_STAGES.includes("jiuwenswarm"));
+  assert.ok(BACKGROUND_STAGES.includes("agent"));
+  assert.ok(STAGE_SEQUENCE.indexOf("jiuwenswarm") < STAGE_SEQUENCE.indexOf("api"));
+  assert.equal(READY_PATH_LAST_STAGE, "api");
+  // Reaching jiuwenswarm leaves only the blocking stages after it (adapter+api).
+  assert.equal(stageProgress("jiuwenswarm", false).estimateSec, STAGE_ESTIMATE_SEC.adapter + STAGE_ESTIMATE_SEC.api);
+  // The countdown still has live estimates for the background stages
+  // themselves (the page shows their own stage text), it just does not
+  // promise them as part of the wait.
+  assert.ok(STAGE_ESTIMATE_SEC.jiuwenswarm > 0);
+  assert.ok(STAGE_ESTIMATE_SEC.agent > 0);
+  assert.equal(stageProgress("agent", false).estimateSec, 0);
 });
 
 test("stageProgress: first run — provisioning prepended, 10 steps (precompile moved to build time)", () => {
-  const totalFirstRun = 80 + 51; // unpack + the daily sequence
+  const blockingDaily = 11; // connect…api, excluding jiuwenswarm/agent
+  const totalFirstRun = 80 + blockingDaily; // unpack + the blocking daily sum
   assert.deepEqual(stageProgress("unpack", true), { current: 1, total: 10, estimateSec: totalFirstRun });
   assert.deepEqual(stageProgress("connect", true), { current: 2, total: 10, estimateSec: totalFirstRun - 80 });
   assert.equal(stageProgress("api", true).total, 10);
@@ -165,4 +197,50 @@ test("provisioningLineToStage surfaces partial precompile results as progress, n
     ),
     { stage: "precompile", text: "字节码预热部分完成：jw venv（45s，其余首启时自动编译）" },
   );
+});
+
+// --- First-run vs daily loading page copy (issue #1849 symptom A) --------
+
+test("daily start copy does not claim a first-run runtime preparation", () => {
+  // The regression this guards: every restart showed
+  // 「首次启动需要准备运行时（Python 环境与依赖）…」, so a routine restart read
+  // as if the whole runtime were being installed again.
+  const daily = loadingCopy(false);
+  for (const text of [daily.heading, daily.sub, daily.hint]) {
+    assert.doesNotMatch(text, /首次/);
+    assert.doesNotMatch(text, /Python/);
+    assert.doesNotMatch(text, /运行时/);
+    assert.doesNotMatch(text, /几分钟|十几分钟/);
+  }
+  // It must still say what is happening, and name no fixed countdown — the
+  // measured ready path is ~15s and varies by machine.
+  assert.match(daily.heading, /启动/);
+  assert.match(daily.sub, /本地服务/);
+  assert.doesNotMatch(daily.sub, /\d+\s*(秒|分钟)/);
+});
+
+test("first-run copy keeps the provisioning language and the Windows caveat", () => {
+  const win = loadingCopy(true, "win32");
+  assert.match(win.heading, /准备工作环境/);
+  assert.match(win.sub, /首次/);
+  assert.match(win.sub, /Python/);
+  assert.match(win.sub, /杀毒软件/);
+  assert.match(win.hint, /首次/);
+});
+
+test("first-run copy on macOS swaps the antivirus caveat for the built-in sandbox note", () => {
+  const mac = loadingCopy(true, "darwin");
+  assert.match(mac.sub, /首次/);
+  assert.match(mac.sub, /macOS 内置/);
+  assert.doesNotMatch(mac.sub, /杀毒软件/);
+  // Same first-run heading on both platforms.
+  assert.equal(mac.heading, loadingCopy(true, "win32").heading);
+});
+
+test("the two copies are genuinely different", () => {
+  const daily = loadingCopy(false);
+  const first = loadingCopy(true, "win32");
+  assert.notEqual(daily.heading, first.heading);
+  assert.notEqual(daily.sub, first.sub);
+  assert.notEqual(daily.hint, first.hint);
 });

@@ -201,6 +201,26 @@ contextBridge.exposeInMainWorld("sdShell", {
    *  configuration instead of re-asking workspace/boot. A plain browser has
    *  no shell → the SPA keeps its full three-step flow. */
   wizardIntroDone: true,
+  /** Loading page: is this launch a first run that provisions the runtime?
+   *
+   *  Read synchronously (sendSync) on purpose. The first `pushStage("connect")`
+   *  fires from startupFlow within a frame or two of loadFile, and the page
+   *  registers its onLoadingStage listener asynchronously — a stage payload
+   *  carrying this flag would be dropped on exactly the launch that needs it
+   *  (issue #1849). A synchronous read at script-parse time cannot be missed.
+   *
+   *  Cheap: the main process memoises the needsUnpack() answer per launch, so
+   *  this is a boolean lookup, not a filesystem probe. Returns false when the
+   *  answer is unknown (plain browser, or before the flow decided) — the
+   *  daily copy is the safe default, since guessing "first run" would show a
+   *  multi-minute warning on a routine start. */
+  firstRun: ((): boolean => {
+    try {
+      return ipcRenderer.sendSync("sd-shell:first-run") === true;
+    } catch {
+      return false;
+    }
+  })(),
   /** Fallback page: persist a user-provided token, then reconnect. */
   saveToken: (token: string): Promise<boolean> => ipcRenderer.invoke("sd-shell:save-token", token),
   /** Open an http(s) URL in the system browser. The main process rejects

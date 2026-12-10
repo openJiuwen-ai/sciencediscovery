@@ -42,6 +42,13 @@ export const FIRST_RUN_STAGES = ["unpack"] as const;
  * Rough per-stage seconds (SSD-class) for the "≈Xs left" hint. Estimates:
  * unpack runs a 16-way concurrent copy; the build-time precompile made the
  * first-run compile step a no-op.
+ *
+ * [copy-first/daily] `jiuwenswarm` and `agent` are deliberately NOT in this
+ * table. They run in the background: the shell swaps the loading page for the
+ * main UI as soon as /api/health returns 200 (main.ts loadUi), so neither is on
+ * the "double-click to usable window" path. Counting them made every daily
+ * start open with "about 51 seconds left" while the measured cost is ~15s.
+ * stageProgress therefore sums only up to `api` — see READY_PATH_LAST_STAGE.
  */
 export const STAGE_ESTIMATE_SEC: Record<string, number> = {
   connect: 1,
@@ -53,21 +60,82 @@ export const STAGE_ESTIMATE_SEC: Record<string, number> = {
   runner: 1,
   "memory-graph": 2,
   evolve: 2,
-  // jiuwenswarm + agent together are the long pole of daily warm boot.
-  // Calibrated against field timing: warm boot ≈ 55s end-to-end.
   jiuwenswarm: 25,
   adapter: 2,
   api: 2,
   agent: 15,
 };
 
+/** The last stage on the "window becomes usable" path: /api/health 200. */
+export const READY_PATH_LAST_STAGE = "api";
+
+/**
+ * Stages that keep running AFTER the window is already usable.
+ *
+ * `jiuwenswarm` sits before `adapter`/`api` in STAGE_SEQUENCE purely for
+ * display order, but the shell starts the agent cluster in the background
+ * (SCIENCE_AGENT_LAZY_JIUWEN) and swaps in the main UI on the health 200 —
+ * it never waits for it. `agent` is the readiness watch that continues after
+ * the swap. Summing either into the countdown is what made every daily start
+ * open with "about 51 seconds left" against a measured ~15s ready path.
+ */
+export const BACKGROUND_STAGES: readonly string[] = ["jiuwenswarm", "agent"];
+
 /** 1-based step number, total steps, and remaining-seconds estimate. */
 export function stageProgress(stage: string, firstRun: boolean): { current: number; total: number; estimateSec: number } {
   const seq: string[] = firstRun ? [...FIRST_RUN_STAGES, ...STAGE_SEQUENCE] : [...STAGE_SEQUENCE];
   const idx = seq.indexOf(stage);
   if (idx < 0) return { current: 0, total: seq.length, estimateSec: 0 };
-  const estimateSec = seq.slice(idx).reduce((sum, s) => sum + (STAGE_ESTIMATE_SEC[s] ?? 0), 0);
+  // Sum only the stages that actually block the window. Selection is by
+  // "does this stage block readiness", not by position: jiuwenswarm is
+  // displayed early but runs in the background.
+  const estimateSec = seq
+    .slice(idx)
+    .filter(s => !BACKGROUND_STAGES.includes(s))
+    .reduce((sum, s) => sum + (STAGE_ESTIMATE_SEC[s] ?? 0), 0);
   return { current: idx + 1, total: seq.length, estimateSec };
+}
+
+export interface LoadingCopy {
+  heading: string;
+  sub: string;
+  hint: string;
+}
+
+/**
+ * Static copy for the two very different launches that share this page.
+ *
+ * A daily start does NOT provision Python or unpack anything — the runtime was
+ * prepared at install time. Showing the first-run wording on every launch made
+ * a routine restart read as "it is reinstalling everything", which is the
+ * complaint in issue #1849 (its symptom A). The stage line below was already
+ * accurate ("starting the main service"), so only this static header
+ * contradicted it.
+ *
+ * Deliberately no fixed second count in the daily copy: the measured
+ * ready-path cost is ~15s on a first launch and less on a warm one, and the
+ * in-page countdown already carries a live estimate. Naming a number here
+ * would go stale the moment a machine differs.
+ */
+export function loadingCopy(firstRun: boolean, platform?: string): LoadingCopy {
+  if (!firstRun) {
+    return {
+      heading: "正在启动 ScienceDiscovery",
+      sub: "正在拉起本地服务，通常十几秒即可进入工作台。",
+      hint: "启动期间可以最小化窗口，服务准备好后会自动进入。",
+    };
+  }
+  // macOS ships its sandbox with the OS, so the Windows-only antivirus caveat
+  // is replaced with that advantage on the one screen every first-run user
+  // stares at while the environment provisions.
+  const sub = platform === "darwin"
+    ? "首次启动需要准备运行时（Python 环境与依赖），可能需要几分钟到十几分钟，取决于磁盘速度。无需安装任何其他依赖（沙箱为 macOS 内置）。"
+    : "首次启动需要准备运行时（Python 环境与依赖），可能需要几分钟到十几分钟，取决于磁盘速度与杀毒软件。";
+  return {
+    heading: "正在准备工作环境",
+    sub,
+    hint: "启动期间可以最小化窗口，首次准备环境不会中断。",
+  };
 }
 
 /** say() literals from scripts/start-stack.mjs (contract with the stack script). */
