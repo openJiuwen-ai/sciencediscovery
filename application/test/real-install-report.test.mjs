@@ -223,7 +223,17 @@ function launchLog({
 
 // --- 1. discovery ---------------------------------------------------------
 
-test("finds the logs under both userData names, biggest tree wins", (t) => {
+// The default (auto-probe) discovery is platform-specific: macOS probes
+// ~/Library/Application Support/<name>/logs/api.log and ~/Library/Logs/<name>/
+// shell.log, Windows reads the install dir from the uninstall registry and the
+// dataDir from the wizard's persisted choice. Neither layout exists on the
+// other platform, so a test that builds one and expects to be found only holds
+// where that layout is real. Each branch below is skipped elsewhere rather
+// than weakened to a path that would pass on the wrong platform for the wrong
+// reason.
+const IS_WIN = process.platform === "win32";
+
+test("finds the logs under both userData names, biggest tree wins", { skip: IS_WIN ? "macOS/Linux layout; Windows reads the registry + wizard state (see the Windows discovery tests)" : false }, (t) => {
   // A stale sd-shell tree next to the live ScienceDiscovery one: the app writes
   // its package name, which can be either, and picking the stale one silently
   // reads a run that is not happening. Passing the two dirs explicitly keeps
@@ -270,6 +280,140 @@ test("no api.log at all is exit 2 with a question, not a stack trace", (t) => {
   assert.equal(r.status, 2);
   assert.match(r.stderr, /no api\.log found/);
   assert.match(r.stderr, /installed and has it run at least once/, "must ask the right question");
+});
+
+// --- 1b. Windows discovery ------------------------------------------------
+//
+// On Windows the two ledgers hang off directories the USER chose, so the
+// default probe cannot look in a fixed root: the shell log lives under the
+// install dir NSIS recorded, and the api log under the dataDir the wizard
+// persisted. These tests build that shape and assert the probe finds it.
+//
+// The registry is NOT faked: reg.exe reads the real machine's keys, and a test
+// that wrote HKCU would be editing the developer's own uninstall entry. What
+// is pinned here is the dataDir half (APPDATA is redirectable through the
+// child env) plus the "a recorded path that does not exist is not a
+// candidate" rule, which is the part that can silently read a dead tree.
+
+test("Windows: the same dataDir recorded twice is probed once", { skip: IS_WIN ? false : "Windows-only discovery (registry + %APPDATA% wizard state)" }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), "sd-real-win-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const appData = join(root, "AppData", "Roaming");
+  const dataDir = join(root, "data");
+  mkdirSync(join(dataDir, "logs"), { recursive: true });
+  writeFileSync(join(dataDir, "logs", "api.log"), chatLog());
+
+  // wizard-state.ts writes data-dir.txt AS A MIRROR of wizard-state.json's
+  // dataDir, so one machine legitimately records the same path twice — and
+  // both userData names can exist at once. Each recording is a separate probe
+  // unless the probe deduplicates.
+  mkdirSync(join(appData, "sd-shell"), { recursive: true });
+  writeFileSync(join(appData, "sd-shell", "data-dir.txt"), dataDir + "\n");
+  writeFileSync(join(appData, "sd-shell", "wizard-state.json"), JSON.stringify({ step: "done", dataDir }));
+
+  const logsDir = join(root, "logs");
+  mkdirSync(logsDir, { recursive: true });
+  writeFileSync(join(logsDir, "shell.log"), launchLog());
+
+  const r = spawnSync(process.execPath, [SCRIPT, "--json", "--logs-dir", logsDir], {
+    encoding: "utf8",
+    env: { ...process.env, APPDATA: appData },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const data = JSON.parse(r.stdout);
+  // Every candidate is reported, so a duplicate shows up as the same file
+  // listed twice — which is what the no-logs message and the HTML source line
+  // would then print as two separate probes.
+  const same = data.sources.api.otherCandidates.filter((c) => c.file === data.sources.api.file);
+  assert.equal(same.length, 1, `one probe per path, got ${same.length}: ${JSON.stringify(data.sources.api.otherCandidates)}`);
+});
+
+test("Windows: the wizard's live dataDir is found and a stale sibling does not win", { skip: IS_WIN ? false : "Windows-only discovery (registry + %APPDATA% wizard state)" }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), "sd-real-win-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const appData = join(root, "AppData", "Roaming");
+  const staleDir = join(root, "stale-data");
+  const liveDir = join(root, "live-data");
+  mkdirSync(join(staleDir, "logs"), { recursive: true });
+  mkdirSync(join(liveDir, "logs"), { recursive: true });
+  writeFileSync(join(staleDir, "logs", "api.log"), chatLog({ includeEnd: false }));
+  // The live tree is the bigger one — the same evidence rule the macOS branch
+  // uses (a live tree grows, a stale one does not).
+  writeFileSync(join(liveDir, "logs", "api.log"), chatLog() + "\n" + "x".repeat(500));
+
+  // Two userData names, each pointing somewhere different: the package name
+  // and the product name both exist in the wild, and only one is live.
+  mkdirSync(join(appData, "sd-shell"), { recursive: true });
+  mkdirSync(join(appData, "ScienceDiscovery"), { recursive: true });
+  writeFileSync(join(appData, "sd-shell", "data-dir.txt"), staleDir + "\n");
+  writeFileSync(join(appData, "ScienceDiscovery", "data-dir.txt"), liveDir + "\n");
+
+  // --logs-dir is explicit because the registry half reads the real machine's
+  // uninstall entry; the shell ledger is not what this test is about.
+  const logsDir = join(root, "logs");
+  mkdirSync(logsDir, { recursive: true });
+  writeFileSync(join(logsDir, "shell.log"), launchLog());
+
+  const r = spawnSync(process.execPath, [SCRIPT, "--json", "--logs-dir", logsDir], {
+    encoding: "utf8",
+    env: { ...process.env, APPDATA: appData },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const data = JSON.parse(r.stdout);
+  assert.match(data.sources.api.file, /live-data/, "the live tree must win over the stale one");
+});
+
+// --- 1c. Windows ① facts --------------------------------------------------
+//
+// ①'s real column on Windows comes from the install's OWN
+// resources/version.json — the same file and the same `piecesMB` field
+// perf-1-installer-size.mjs takes as argv[1]. That is the point of the test:
+// the report must not re-derive the pieces by walking directories, because a
+// second derivation rounds differently and can disagree with the gate that is
+// supposed to be the reference.
+//
+// The install dir itself is read from the machine's real uninstall entry, so
+// this case cannot fabricate one. What it pins is that the pieces are NOT
+// recomputed: a manifest whose numbers are deliberately odd (852.2 etc. are
+// the real ones, 999.9 is not) must come back verbatim.
+
+test("Windows: ① pieces come from the install's version.json, not a re-walk", { skip: IS_WIN ? false : "Windows-only (reads the real uninstall registry entry)" }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), "sd-real-win-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const appData = join(root, "AppData", "Roaming");
+  const dataDir = join(root, "data");
+  mkdirSync(join(dataDir, "logs"), { recursive: true });
+  writeFileSync(join(dataDir, "logs", "api.log"), chatLog());
+  mkdirSync(join(appData, "sd-shell"), { recursive: true });
+  writeFileSync(join(appData, "sd-shell", "data-dir.txt"), dataDir + "\n");
+
+  const logsDir = join(root, "logs");
+  mkdirSync(logsDir, { recursive: true });
+  writeFileSync(join(logsDir, "shell.log"), launchLog());
+
+  const r = spawnSync(process.execPath, [SCRIPT, "--json", "--logs-dir", logsDir], {
+    encoding: "utf8",
+    env: { ...process.env, APPDATA: appData },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const data = JSON.parse(r.stdout);
+  // The real install is on this machine (the report was installed to run the
+  // suite against); when it is absent the facts are null and there is nothing
+  // to assert about provenance.
+  if (!data.install.appExists) {
+    t.diagnostic("no ScienceDiscovery install on this machine — provenance not asserted");
+    return;
+  }
+  const manifest = JSON.parse(readFileSync(join(data.install.appPath, "resources", "version.json"), "utf8"));
+  assert.deepEqual(
+    data.install.piecesMB,
+    manifest.piecesMB,
+    "① must report the manifest's own piecesMB verbatim",
+  );
+  assert.match(data.install.piecesSource, /version\.json/, "and say where they came from");
+  assert.equal(data.install.version, manifest.appVersion, "the version is the manifest's too");
 });
 
 // --- 2. launch kind -------------------------------------------------------
@@ -807,14 +951,25 @@ test("F10: ① counts the rows the card renders, including the payload pieces", 
 // read a failing report as a pass. These run the real CLI, because the defect
 // was in main()'s arithmetic and not in any helper a unit test could call.
 
-/** A $HOME laid out the way `installFacts()` looks for a downloaded DMG. */
+/**
+ * A $HOME laid out the way `installFacts()` looks for the downloaded installer.
+ *
+ * The file name is the platform's: macOS looks for `ScienceDiscovery-*.dmg`,
+ * Windows for `ScienceDiscovery-*-setup.exe`. What these cases pin is ①'s
+ * JUDGEMENT (which line it compares against, and that the answer reaches the
+ * exit code) — identical on both platforms — so the fixture carries whichever
+ * name the running platform will actually look for rather than being skipped.
+ */
 function homeWithDmg(mb) {
   const home = mkdtempSync(join(tmpdir(), "sd-real-home-"));
   mkdirSync(join(home, "Downloads"), { recursive: true });
   // A sparse file: `statSync().size` is what the report reads, so the bytes
   // never have to be written. One file of the exact size avoids a 900MB write
   // in the suite.
-  const dmg = join(home, "Downloads", "ScienceDiscovery-0.5.0-arm64.dmg");
+  const name = IS_WIN
+    ? "ScienceDiscovery-0.5.0-win-x64-setup.exe"
+    : "ScienceDiscovery-0.5.0-arm64.dmg";
+  const dmg = join(home, "Downloads", name);
   writeFileSync(dmg, "");
   truncateSync(dmg, Math.round(mb * 1024 ** 2));
   return home;

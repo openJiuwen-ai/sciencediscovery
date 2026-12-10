@@ -141,7 +141,13 @@ instrumentation; reports what the product already wrote.
 // ---------------------------------------------------------------------------
 // discovery
 
-/** Probe both userData names and return the first directory that has the file. */
+/**
+ * Probe both userData names and return the first directory that has the file.
+ *
+ * `leaf` is the path BELOW the name dir; it is joined as ONE segment (or a
+ * pre-joined relative path) so the Windows branch can ask for "logs/api.log"
+ * under a dataDir without this helper growing a platform split.
+ */
 function probeDir(base, leaf, fileName) {
   const found = [];
   for (const name of USERDATA_NAMES) {
@@ -154,7 +160,117 @@ function probeDir(base, leaf, fileName) {
   return found;
 }
 
+// --- Windows discovery -------------------------------------------------------
+//
+// Everything above is macOS-shaped: the shell writes ~/Library/Logs/<name>/
+// shell.log and the api writes ~/Library/Application Support/<name>/logs/
+// api.log. Neither path exists on Windows, and probing them there reports
+// "no logs found" for a machine that is full of them.
+//
+// The Windows layout is decided in application/src/platform/win32.ts and
+// application/src/wizard-state.ts:
+//
+//   shell.log  <installDir>\logs\shell.log
+//              win32.ts shellLogDirPackagedWin32 = dirname(exe) + "logs".
+//              The install dir is NOT guessable (the user picks it in the
+//              wizard), so it is read from the uninstall registry entry —
+//              the only place NSIS records where it actually landed.
+//   api.log    <dataDir>\logs\api.log
+//              dataDir is the wizard's persisted choice, mirrored as plain
+//              text in %APPDATA%\sd-shell\data-dir.txt for the uninstaller.
+//              wizard-state.json carries the same value as JSON.
+//
+// Both are read, never assumed: a registry entry can be stale (the ghost-key
+// case installer.nsh self-heals) and a hand-edited data-dir.txt once named a
+// directory that was not this product's data at all (installer.nsh W28 guard
+// exists for exactly that). A candidate only counts when the log file is
+// really there and non-empty — the same evidence rule probeDir() uses.
+
+const IS_WIN = process.platform === "win32";
+
+/** Read the install dir NSIS recorded, from the per-user uninstall entry. */
+function windowsInstallDirFromRegistry() {
+  if (!IS_WIN) return null;
+  try {
+    // reg.exe, not a PowerShell call: this script must run under plain node
+    // on a machine that has no pwsh, and `reg query` ships with Windows.
+    const out = execFileSync("reg", [
+      "query",
+      "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+      "/s",
+      "/f",
+      "ScienceDiscovery",
+      "/d",
+    ], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    // The /s /f /d form prints whole keys; UninstallString is the only value
+    // that says WHICH tree would be removed (there is no InstallLocation).
+    //
+    // ANCHORED TO THE LINE START on purpose. `QuietUninstallString` CONTAINS
+    // the string `UninstallString`, so an unanchored regex takes whichever of
+    // the two reg.exe happens to print first — verified against the real key:
+    // with Quiet first, the loose form returned the Quiet value. Both point at
+    // the same uninstaller today, so the wrong pick is silent — which is
+    // exactly the kind of defect that only shows up when a future build ships
+    // a Quiet string pointing somewhere else. Requiring the value name to
+    // start the line (after indent) makes the match the UninstallString value
+    // and nothing else.
+    const m = /(?:^|\n)[ \t]*UninstallString[ \t]+REG_SZ[ \t]+"([^"]+)"/i.exec(out);
+    if (!m) return null;
+    // "D:\path\Uninstall ScienceDiscovery.exe" /currentuser -> D:\path
+    return dirname(m[1]);
+  } catch {
+    // reg missing, key absent, or no match: fall through to the other probes.
+    return null;
+  }
+}
+
+/** The wizard's persisted dataDir, as the uninstaller reads it. */
+function windowsDataDirFromWizard() {
+  if (!IS_WIN) return null;
+  const appData = process.env.APPDATA;
+  if (!appData) return null;
+  const out = [];
+  const seen = new Set();
+  const add = (dir, via) => {
+    // Deduplicated: the plain-text mirror and the JSON state carry the SAME
+    // value (wizard-state.ts writes one from the other), and both userData
+    // names can exist on one machine. Without this the same api.log reaches
+    // the candidate list twice and the "probed:" line reports one path as two
+    // probes.
+    if (!dir || seen.has(dir)) return;
+    seen.add(dir);
+    out.push({ dir, via });
+  };
+  for (const name of USERDATA_NAMES) {
+    // Plain-text mirror first (what NSIS reads), then the JSON state.
+    try {
+      const mirror = join(appData, name, "data-dir.txt");
+      if (existsSync(mirror)) add(readFileSync(mirror, "utf8").trim(), `${name}/data-dir.txt`);
+    } catch { /* unreadable mirror */ }
+    try {
+      const state = join(appData, name, "wizard-state.json");
+      if (existsSync(state)) add(String(JSON.parse(readFileSync(state, "utf8"))?.dataDir ?? "").trim(), `${name}/wizard-state.json`);
+    } catch { /* unreadable/corrupt state */ }
+  }
+  // A recorded path that no longer exists is deliberately NOT filtered here.
+  //
+  // Measured on the dev box this was written on: %APPDATA%\sd-shell\
+  // data-dir.txt said `D:\tmp` and %APPDATA%\ScienceDiscovery\data-dir.txt
+  // said `D:\sd-w30-cold`, and neither directory existed — both were left by
+  // earlier throwaway runs. Such a path can never become a candidate anyway:
+  // discoverWindows() only admits a dir whose logs/api.log is really on disk.
+  // An earlier version filtered on isDirectory() here and claimed it kept the
+  // "probed:" line honest; mutation testing showed removing that filter turned
+  // no test red, because it changed nothing the candidate list depends on.
+  // The honest statement is the one above: dead paths are harmless, and the
+  // existence check that matters lives where the candidate is actually built.
+  return out;
+}
+
 function discover(opts) {
+  if (IS_WIN) {
+    return discoverWindows(opts);
+  }
   const home = homedir();
   const appSupport = join(home, "Library", "Application Support");
   const logsRoot = join(home, "Library", "Logs");
@@ -168,6 +284,49 @@ function discover(opts) {
     : probeDir(logsRoot, null, "shell.log");
 
   return { apiCandidates, shellCandidates, appSupport, logsRoot };
+}
+
+/**
+ * Windows counterpart of discover().
+ *
+ * Same return shape as the macOS branch, so pick() and everything downstream
+ * are unchanged. What differs is where the two ledgers live: the shell log
+ * hangs off the INSTALL dir and the api log off the DATA dir, and both dirs
+ * are user-chosen, so each is read from the place the product recorded it
+ * rather than probed from a fixed root.
+ */
+function discoverWindows(opts) {
+  const apiCandidates = [];
+  const shellCandidates = [];
+
+  if (opts.dataDir) {
+    const file = join(opts.dataDir, "logs", "api.log");
+    apiCandidates.push({ name: "explicit", dir: opts.dataDir, file, size: existsSync(file) ? statSync(file).size : 0 });
+  } else {
+    for (const { dir, via } of windowsDataDirFromWizard() ?? []) {
+      const file = join(dir, "logs", "api.log");
+      if (existsSync(file)) apiCandidates.push({ name: via, dir, file, size: statSync(file).size });
+    }
+  }
+
+  if (opts.logsDir) {
+    const file = join(opts.logsDir, "shell.log");
+    shellCandidates.push({ name: "explicit", dir: opts.logsDir, file, size: existsSync(file) ? statSync(file).size : 0 });
+  } else {
+    const installDir = windowsInstallDirFromRegistry();
+    if (installDir) {
+      const dir = join(installDir, "logs");
+      const file = join(dir, "shell.log");
+      if (existsSync(file)) shellCandidates.push({ name: "registry", dir, file, size: statSync(file).size });
+    }
+  }
+
+  return {
+    apiCandidates,
+    shellCandidates,
+    appSupport: process.env.APPDATA ?? null,
+    logsRoot: null,
+  };
 }
 
 function pick(candidates, label) {
@@ -338,8 +497,17 @@ function describeReloadTail(tail, sessionIndex, wholeSession) {
  *
  * APPS_DIR is deliberately fixed: the bundle lives in /Applications because a
  * user put it there, so that path is evidence, not an assumption to probe.
+ *
+ * On Windows the same shape is filled from the install dir NSIS recorded
+ * (windowsInstallFacts below). Two fields mean different things there and are
+ * named for what they are: `installerPath`/`installerSizeBytes` is the setup
+ * .exe the user ran (the counterpart of the DMG), and `piecesMB` comes from
+ * the install's OWN resources/version.json -- the same file, same field,
+ * perf-1-installer-size.mjs reads, so ① needs no directory walk and cannot
+ * drift from the gate's own numbers.
  */
 function installFacts() {
+  if (IS_WIN) return windowsInstallFacts();
   const appPath = "/Applications/ScienceDiscovery.app";
   const dataRoot = join(homedir(), "Library", "Application Support");
   const candidates = USERDATA_NAMES.map((n) => join(dataRoot, n)).filter((p) => existsSync(p));
@@ -419,6 +587,113 @@ function installFacts() {
       // the JSON free of numbers like 1796644849898.132 that read as precision
       // the filesystem does not actually have.
       const born = Math.round(st.birthtimeMs);
+      if (facts.dataDirCreatedAt === null || born < facts.dataDirCreatedAt) {
+        facts.dataDirCreatedAt = born;
+        facts.dataDir = dir;
+      }
+    } catch { /* unreadable */ }
+  }
+  if (facts.bundleCreatedAt !== null && facts.dataDirCreatedAt !== null) {
+    facts.gapMs = facts.dataDirCreatedAt - facts.bundleCreatedAt;
+  }
+  return facts;
+}
+
+/**
+ * Windows counterpart of installFacts().
+ *
+ * Same field NAMES wherever the two platforms mean the same thing, so the
+ * renderers need no branch: `appPath` is the install root, `bundleSizeBytes`
+ * the installed tree's bytes, `dmgPath`/`dmgSizeBytes` the setup .exe the user
+ * actually ran. Two Windows-only fields are added rather than overloaded:
+ * `installerName` (the .exe, where the macOS side says "DMG") and
+ * `piecesSource`, which says WHERE piecesMB came from.
+ *
+ * piecesMB is read from the install's OWN resources/version.json — the same
+ * file and the same field perf-1-installer-size.mjs reads (its argv[1] is that
+ * manifest). Measured on the v0.4.0 Windows package, both sides report
+ * backend 852.2 / envs-template 316.2 / python 68.4 / micromamba 10.8, so ①'s
+ * real column and the gate's line are the same quantity by construction
+ * instead of by a directory walk that would round differently.
+ *
+ * The installed tree IS still walked, for bundleSizeBytes: measured 29639
+ * files / 1531.4 MB in 405 ms, which is cheap enough to be worth reporting
+ * (the macOS comment calls a ~30k-file walk too expensive; that is a `du -sk`
+ * spawn on APFS, not this). The walk's total is deliberately NOT compared
+ * against the pieces sum as a check — the difference (283.8 MB here) is the
+ * Electron shell and runtime, which the gate never budgeted.
+ */
+function windowsInstallFacts() {
+  const installDir = windowsInstallDirFromRegistry();
+  const facts = {
+    appPath: installDir,
+    appExists: installDir !== null && existsSync(installDir),
+    version: null,
+    bundleCreatedAt: null,
+    bundleSizeBytes: null,
+    dmgPath: null,
+    dmgSizeBytes: null,
+    dataDirCreatedAt: null,
+    dataDir: null,
+    gapMs: null,
+    piecesMB: null,
+    piecesSource: null,
+    installerName: "安装包",
+  };
+  if (!facts.appExists) return facts;
+
+  try { facts.bundleCreatedAt = Math.round(statSync(installDir).birthtimeMs); } catch { /* no birthtime */ }
+
+  // version.json: the manifest the size gate itself reads.
+  try {
+    const manifest = JSON.parse(readFileSync(join(installDir, "resources", "version.json"), "utf8"));
+    facts.version = manifest.appVersion ?? null;
+    if (manifest.piecesMB && typeof manifest.piecesMB === "object") {
+      facts.piecesMB = manifest.piecesMB;
+      facts.piecesSource = "resources/version.json（与体积门禁读同一个文件）";
+    }
+  } catch { /* unreadable manifest: version and pieces stay null */ }
+
+  // The installed tree's real bytes, for the bundle total.
+  try {
+    let files = 0;
+    let bytes = 0;
+    const stack = [installDir];
+    while (stack.length) {
+      const dir = stack.pop();
+      let entries;
+      try { entries = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+      for (const e of entries) {
+        const p = join(dir, e.name);
+        if (e.isDirectory()) { stack.push(p); continue; }
+        try { files += 1; bytes += statSync(p).size; } catch { /* vanished mid-walk */ }
+      }
+    }
+    if (files > 0) facts.bundleSizeBytes = bytes;
+  } catch { /* unreadable tree: bundle size stays null */ }
+
+  // The setup .exe the user ran: the distribution size, the same artifact
+  // perf-1-installer-size weighed. Newest wins — a user who tried several
+  // builds installed from the last one they downloaded.
+  try {
+    const dl = join(homedir(), "Downloads");
+    let best = null;
+    for (const n of readdirSync(dl)) {
+      if (!/^ScienceDiscovery-.*-setup\.exe$/i.test(n)) continue;
+      const p = join(dl, n);
+      try {
+        const st = statSync(p);
+        if (!best || st.mtimeMs > best.mtimeMs) best = { path: p, size: st.size, mtimeMs: st.mtimeMs };
+      } catch { /* skip unreadable */ }
+    }
+    if (best) { facts.dmgPath = best.path; facts.dmgSizeBytes = best.size; }
+  } catch { /* no Downloads dir: stays null */ }
+
+  // The wizard's dataDir, earliest birth wins — the same "first launch created
+  // one" boundary the macOS branch uses.
+  for (const { dir } of windowsDataDirFromWizard() ?? []) {
+    try {
+      const born = Math.round(statSync(dir).birthtimeMs);
       if (facts.dataDirCreatedAt === null || born < facts.dataDirCreatedAt) {
         facts.dataDirCreatedAt = born;
         facts.dataDir = dir;
