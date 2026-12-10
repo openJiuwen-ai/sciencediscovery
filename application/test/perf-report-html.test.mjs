@@ -1711,6 +1711,22 @@ test("win smoke: Settle-Jw waits for the jw IS-UP pair in BOTH rounds before kil
   // the floor exists for a broken NUMBER, not for a broken READ. The WARN
   // string is unique to jw, but the floor line is not — Settle-Warmup has the
   // same shape with $warmupBudget, so scope it to the body.
+  //
+  // F7: pin the COMPARISON, not just the message. [int]::TryParse writes 0 to
+  // the out parameter when parsing fails (measured on PS 5.1), so the original
+  // `-lt 0` guard could never be true — the WARN line was unreachable and this
+  // message-text assertion passed on a line that could never execute, which is
+  // the exact failure mode this test's own comment says it guards against. Every
+  // value the reader can legitimately return is > 0, so `-le 0` is the guard
+  // that actually fires. Asserting the operator is what makes removing it red.
+  assert.ok(
+    /if \(\$jwBudget -le 0\)/.test(body),
+    "win: a failed read is detected by `-le 0` — `-lt 0` can never fire, because a failed TryParse leaves 0 (F7)",
+  );
+  assert.ok(
+    !/if \(\$jwBudget -lt 0\)/.test(body),
+    "win: the unreachable `-lt 0` guard is gone (F7)",
+  );
   assert.ok(
     body.includes("WARN: cannot read the jw-ready budget"),
     "win: an unreadable jw-ready budget falls to the 20s floor with a WARN (F55/F61 contract)",
@@ -1718,6 +1734,18 @@ test("win smoke: Settle-Jw waits for the jw IS-UP pair in BOTH rounds before kil
   assert.ok(
     /if \(\$jwBudget -lt 20000\) \{ \$jwBudget = 20000 \}/.test(body),
     "win: the 20s floor applies to a sub-floor number too, not only to a failed read",
+  );
+  // Settle-Warmup carries the identical idiom and had the same dead branch.
+  const warmIdx = ps1.indexOf("function Settle-Warmup");
+  const warmEnd = ps1.indexOf("\n  }", warmIdx);
+  const warmBody = ps1.slice(warmIdx, warmEnd);
+  assert.ok(
+    /if \(\$warmupBudget -le 0\)/.test(warmBody),
+    "win: Settle-Warmup's copy of the same guard is fixed too — a dead branch there is the same silent 20s (F7)",
+  );
+  assert.ok(
+    !/if \(\$warmupBudget -lt 0\)/.test(warmBody),
+    "win: Settle-Warmup's unreachable `-lt 0` guard is gone (F7)",
   );
 
   // ORDER: the jw settle must run BEFORE the kill, in both rounds. Waiting

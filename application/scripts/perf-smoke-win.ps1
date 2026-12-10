@@ -525,9 +525,15 @@ try {
     # parses the remains as ESM; see the chat-bound site's note). The window is
     # still the budget's own sessions.warm["warmup-done"].hangMs.
     $warmupRaw = & node $budgetReader "warmup-done" $budgetPath
+    # `-le 0`, NOT `-lt 0`: [int]::TryParse writes 0 to the out parameter when
+    # parsing fails (measured on PS 5.1: a failed TryParse leaves 0, not the
+    # seed), so the old `-lt 0` guard could never be true -- the WARN line was
+    # unreachable and a broken read silently fell through to the 20s floor with
+    # no diagnostic. Every value the reader can legitimately return is > 0, so
+    # 0 is unambiguous.
     $warmupBudget = -1
     $null = [int]::TryParse([string]$warmupRaw, [ref]$warmupBudget)
-    if ($warmupBudget -lt 0) {
+    if ($warmupBudget -le 0) {
       Write-Host "[perf-smoke-win] WARN: cannot read the warmup budget ($budgetPath) - settling by the 20s floor"
       $warmupBudget = 20000
     }
@@ -574,9 +580,15 @@ try {
     $budgetPath = Join-Path $ScriptDir "perf-budget.json"
     $budgetReader = Join-Path $ScriptDir "read-perf-budget.cjs"
     $jwRaw = & node $budgetReader "jw-ready" $SessionKind $budgetPath
+    # `-le 0`, NOT `-lt 0`  --  see Settle-Warmup's note above: a failed TryParse
+    # leaves 0 in the out parameter, so `-lt 0` made this WARN unreachable and a
+    # broken read silently shortened the window from jw-ready's own 120 s to the
+    # 20 s floor. The measured round-2 probe loop takes ~17 s, so that floor
+    # leaves ~3 s of margin and a loaded runner would truncate the pair again  -- 
+    # reproducing the very false HANG this function exists to remove.
     $jwBudget = -1
     $null = [int]::TryParse([string]$jwRaw, [ref]$jwBudget)
-    if ($jwBudget -lt 0) {
+    if ($jwBudget -le 0) {
       Write-Host "[perf-smoke-win] WARN: cannot read the jw-ready budget ($budgetPath) - settling by the 20s floor"
       $jwBudget = 20000
     }
