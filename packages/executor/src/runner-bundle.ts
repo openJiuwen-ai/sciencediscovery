@@ -20,10 +20,9 @@ import { gzipSync } from "node:zlib";
 
 /**
  * The runner the product deploys to an SSH host is the runner it ships with:
- * its built JavaScript plus the built JavaScript of the workspace packages it
- * imports. None of those packages has a third-party dependency, so the whole
- * deployable tree is a few hundred kilobytes of `dist/` and can be shipped over
- * the same SSH session that starts it — no package manager runs on the target.
+ * its JavaScript and the runtime files of the packages it imports. The
+ * deployable tree is shipped over the same SSH session that starts it, so no
+ * package manager runs on the target.
  */
 const RUNNER_PACKAGE = "@sciencediscovery/runner";
 const WORKSPACE_SCOPE = "@sciencediscovery/";
@@ -37,7 +36,12 @@ const WORKSPACE_SCOPE = "@sciencediscovery/";
 const RUNNER_BUNDLE_PREFIX = "services/runner";
 
 /** Directories of a package that a running runner actually reads. */
-const PACKAGE_DIRECTORIES = new Map([[RUNNER_PACKAGE, ["dist", "workloads"]]]);
+const PACKAGE_DIRECTORIES = new Map([
+  [RUNNER_PACKAGE, ["dist", "workloads"]],
+  ["@sciencediscovery/network", ["src"]],
+  ["undici", ["lib"]],
+]);
+const PACKAGE_ROOT_FILES = new Map([["undici", ["index.js", "index-fetch.js", "LICENSE"]]]);
 const DEFAULT_PACKAGE_DIRECTORIES = ["dist"];
 
 /** The runner entry point, relative to the deploy root. */
@@ -140,7 +144,7 @@ async function collectFiles(root: string, subdirectory: string, prefix: string):
     if (relative(join(root, subdirectory), absolute).split(sep)[0] === "sea") continue;
     // Types, source maps and the runner's own test files are never loaded by a
     // running runner; leaving them out keeps the SSH transfer small.
-    if (/\.(?:d\.ts|map)$/.test(entry.name) || /\.test\.js$/.test(entry.name)) continue;
+    if (/\.(?:d\.[cm]?ts|map)$/.test(entry.name) || /\.test\.[cm]?js$/.test(entry.name)) continue;
     files.push({
       content: await readFile(absolute),
       path: posix.join(prefix, subdirectory, relative(join(root, subdirectory), absolute).split(sep).join("/")),
@@ -178,9 +182,12 @@ export async function packRunnerBundle(from = import.meta.url): Promise<RunnerBu
     for (const directory of PACKAGE_DIRECTORIES.get(name) ?? DEFAULT_PACKAGE_DIRECTORIES) {
       files.push(...await collectFiles(root, directory, prefix));
     }
+    for (const file of PACKAGE_ROOT_FILES.get(name) ?? []) {
+      files.push({ content: await readFile(join(root, file)), path: `${prefix}/${file}` });
+    }
     const manifest = JSON.parse(manifestSource) as { dependencies?: Record<string, string> };
     for (const dependency of Object.keys(manifest.dependencies ?? {})) {
-      if (dependency.startsWith(WORKSPACE_SCOPE)) {
+      if (dependency.startsWith(WORKSPACE_SCOPE) || PACKAGE_ROOT_FILES.has(dependency)) {
         pending.push({ name: dependency, resolveFrom: join(root, "package.json") });
       }
     }

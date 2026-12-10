@@ -103,7 +103,7 @@ async function stopProcess(child, outcomePromise) {
   return await outcomePromise;
 }
 
-async function runServe(binary, context, timeoutMs, verifyPersisted = false, agentBackend) {
+async function runServe(binary, context, timeoutMs, verifyPersisted, manifest) {
   const [port, runnerPort, gatewayPort, memoryPort] = await availablePorts(4);
   const memoryToken = randomBytes(32).toString("hex");
   const args = [
@@ -165,13 +165,20 @@ async function runServe(binary, context, timeoutMs, verifyPersisted = false, age
     if (healthStatus === undefined || healthStatus < 200 || healthStatus >= 300) {
       throw new Error(`serve did not become ready within ${timeoutMs} ms.\n${output}`);
     }
-    if (agentBackend === "hyperbot") {
+    if (manifest.agentBackend === "hyperbot") {
       const response = await fetch(`http://127.0.0.1:${port}/api/health`, {
         headers: { authorization: `Bearer ${context.env.SCIENCE_AGENT_AUTH_TOKEN}` },
         signal: AbortSignal.timeout(5_000),
       });
-      if (!response.ok || (await response.json()).agentExecutor !== "hyperbot") {
+      const executorHealth = response.ok ? await response.json() : undefined;
+      if (executorHealth?.agentExecutor !== "hyperbot") {
         throw new Error("Hyperbot binary did not start with the packaged executor.");
+      }
+      // The control API can start even when the bundled service fails. A
+      // successful UI health check alone cannot verify the shipped executor.
+      if (manifest.hyperbot?.home && (executorHealth.hyperbotConfigured !== true
+        || !/^Bundled Hyperbot is ready at http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/m.test(output))) {
+        throw new Error("Bundled Hyperbot did not become ready through the packaged serve entry point.");
       }
     }
     const memoryUrl = `http://127.0.0.1:${memoryPort}`;
@@ -262,6 +269,9 @@ export async function smokeBinary(options) {
         if (error.code !== "ENOENT") throw error;
         return false;
       });
+      if (manifest.hyperbot?.home && !bundledRuntime) {
+        throw new Error("Hyperbot payload declares a bundled runtime that is missing its Node executable.");
+      }
       Object.assign(context.env, {
         SCIENCE_AGENT_AUTH_TOKEN: randomBytes(32).toString("hex"),
       });
@@ -323,8 +333,11 @@ export async function smokeBinary(options) {
       process.stdout.write(`PASS run no-serve: reported ECONNREFUSED\n`);
     }
 
-    const serve = await runServe(options.binary, context, options.timeoutMs, false, manifest.agentBackend);
-    await runServe(options.binary, context, options.timeoutMs, true, manifest.agentBackend);
+    const serve = await runServe(options.binary, context, options.timeoutMs, false, manifest);
+    await runServe(options.binary, context, options.timeoutMs, true, manifest);
+    if (manifest.agentBackend === "hyperbot" && manifest.hyperbot?.home) {
+      process.stdout.write("PASS bundled Hyperbot: cold and warm starts reached readiness without an external service\n");
+    }
     process.stdout.write("PASS memory graph: bundled service, authentication, write/query, restart persistence and shutdown cleanup\n");
     process.stdout.write(
       `PASS serve exit=0 after SIGTERM, health=${serve.healthStatus}: ${serve.readyLine}\n`,
