@@ -1,12 +1,16 @@
 // Copyright (C) 2026 Huawei Technologies Co., Ltd
 // SPDX-License-Identifier: Apache-2.0
-// [D3 P1-3] Frozen-exe spawn contract tests: resolveVenvEntry's frozen
+// [D3 P1-3] Frozen-exe contract tests: resolveVenvEntry's frozen
 // short-circuit, the SD_JW_FREEZE=0 venv rail, and the entry-name map.
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTest } from "../test/support/tagged/compat.mjs";
+// [F2 review follow-up] The file keeps the pure layout/entry-map cases and
+// its os:windows declaration; the two spawn-based instanceStatus cases
+// moved to jiuwenswarm-frozen-spawn.test.mjs, whose tags declare only
+// POSIX hosts (the .cmd-less execFile stub cannot run on win32).
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:windows", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 import { jwConfig, frozenJwExe, resolveVenvEntry } from "./jiuwenswarm.mjs";
 
@@ -38,8 +42,7 @@ test("frozen onedir short-circuits the venv entry resolution", () => {
     assert.deepEqual(spec.args, ["start"]);
     assert.equal(spec.frozen, true);
   } finally {
-    // rmSync not imported here on purpose? No — keep the temp tree for
-    // failure forensics; CI tmp is ephemeral.
+    // Keep the temp tree for failure forensics; CI tmp is ephemeral.
   }
 });
 

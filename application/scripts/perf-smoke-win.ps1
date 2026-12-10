@@ -46,6 +46,15 @@
 #   SD_SMOKE_NO_CHAT=1    skip the chat (launch-only; (5) = no-chat exemption)
 #   SD_SMOKE_SKIP_LOCK=1  bypass the single-instance preflight (mock runs)
 #   SD_SMOKE_LOG_OUT=path also copy the judged delta to <path>
+#   SD_SMOKE_DATA_DIR=dir reuse a WARM data dir instead of the throwaway one.
+#                         Off by default so CI keeps the first-run shape. The
+#                         first launch on a fresh dir pays the JiuwenSwarm
+#                         instance cold init (minutes on a cold machine) -
+#                         provisioning cost, not the startup path the budgets
+#                         judge, and it makes every run a cold run. Point this
+#                         at a warmed dir to measure the steady-state path.
+#                         Cleanup still removes only the throwaway smoke dir,
+#                         never this one.
 #
 # Usage:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File perf-smoke-win.ps1 [-ExePath <ScienceDiscovery.exe>] [-GateArgs <string[]>]
@@ -101,9 +110,20 @@ if ($env:SD_SMOKE_SKIP_LOCK -ne "1") {
 # --- throwaway dirs ---------------------------------------------------------------
 $Keep = if ($env:SD_SMOKE_KEEP) { $env:SD_SMOKE_KEEP } else { "0" }
 $SmokeDir = Join-Path $env:TEMP ("sd-perf-smoke." + [guid]::NewGuid().ToString("N").Substring(0, 8))
-$DataDir = Join-Path $SmokeDir "data"
+# SD_SMOKE_DATA_DIR: reuse an already-warmed data dir instead of the throwaway
+# one. The first launch of a fresh data dir pays the JiuwenSwarm instance cold
+# init (a few minutes on a cold machine); that cost is provisioning, not the
+# startup path these budgets judge, and it makes every run a cold run. Point
+# this at a warm dir to measure the steady-state path. Off by default so CI
+# keeps the first-run shape.
+if ($env:SD_SMOKE_DATA_DIR) {
+  $DataDir = $env:SD_SMOKE_DATA_DIR
+  New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+} else {
+  $DataDir = Join-Path $SmokeDir "data"
+}
 $AppDir = Join-Path $SmokeDir "App"
-New-Item -ItemType Directory -Force -Path $DataDir, $AppDir | Out-Null
+New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
 
 # --- state the cleanup needs ------------------------------------------------------
 $script:AppProc = $null
@@ -342,8 +362,8 @@ try {
       Write-Host "[perf-smoke-win] session settings PUT failed: $($_.Exception.Message)"
       return $false
     }
-    # 5. open the SSE run and drain it - bounded by the SUM of the eight
-    #    api hang budgets (F39: one number for the wait and the read).
+    # 5. open the SSE run and drain it - bounded by the first-chat END-TO-END
+    #    window budget (F39: one number for the wait and the read).
     # F55: the budget file path must ride ARGV, not the JS source - in
     #    PowerShell "\\\\" is a TWO-character literal (the .Replace never
     #    matches Join-Path's single backslashes), so an embedded path
@@ -351,19 +371,51 @@ try {
     #    and the require throws into the silent fallback.
     # F54: the one-liner prints MILLISECONDS; divide to seconds once and
     #    use the seconds everywhere (a raw ms value in FromSeconds() bounds
-    #    a stalled stream at ~90 hours, not 325 s). A budget file that
-    #    cannot be read fails LOUDLY - a silent 325 fallback would silently
+    #    a stalled stream at ~50 hours, not 180 s). A budget file that
+    #    cannot be read fails LOUDLY - a silent fallback would silently
     #    shorten the F14-class settle windows (the mac twin derives the
     #    same number from the same file).
+    # F71b: the JS moved to a script file. PowerShell 5.1 does NOT preserve an
+    #    inline `node -e '<js>'` as one argument - the quotes are stripped
+    #    before the native call, so node receives mangled source and dies with
+    #    "Unexpected token ','" (parsed as ESM) or "warmup is not defined".
+    #    Measured on 5.1.26100.9818: the smoke then reported "cannot read the
+    #    budget file" and never measured the chat, which reads like a broken
+    #    chain. A file takes argument quoting out of the picture entirely.
+    #    That file takes the budget path from argv (require(process.argv[1])
+    #    semantics), never from the JS source (F55).
     $budgetPath = Join-Path $ScriptDir "perf-budget.json"
-    $budgetMs = & node -e ('const b=require(process.argv[1]).sessions.first; const api=["run-enqueue","run-schedule","agent-build","skills-list","skills-import","model-dispatch","first-byte","recording-done"]; console.log(api.reduce((s,c)=>s+((b[c]||{}).hangMs||0),0))') $budgetPath
+    # (a) WHAT is read. The chat bound is the END-TO-END first-chat window
+    #     budget, not a sum of the eight segment budgets. Summing them was
+    #     wrong on its own terms: the segments are nested (agent-build wraps
+    #     skills-list and skills-import, first-byte contains model-dispatch,
+    #     recording-done sits in the tail), so the total counted the same
+    #     milliseconds several times and bounded nothing real. The window
+    #     budget is the figure the gate actually enforces (see
+    #     scripts/lib/parse-perf-timeline.mjs firstChatAccounting), and the
+    #     mac twin reads the same key.
+    # (b) HOW it is read. F71b moved the read out of an inline `node -e` into
+    #     scripts/read-perf-budget.cjs, because PowerShell 5.1 strips the
+    #     single quotes before the native call and node then dies on the
+    #     mangled source. The reader already carries a "first-chat-bound"
+    #     mode, so both facts hold at once: the reader stays, and it is asked
+    #     the window question.
+    $budgetReader = Join-Path $ScriptDir "read-perf-budget.cjs"
+    $budgetMs = & node $budgetReader "first-chat-bound" $budgetPath
+    if ($LASTEXITCODE -eq 0 -and ([string]$budgetMs -match '^\s*0\s*$')) {
+      # The reader returns 0 when the window key is absent (a budget file that
+      # predates the window marker). 180000 is the window budget the file
+      # carried before it grew the key - NOT a silent guess at a different
+      # number, and not the old eight-segment sum.
+      $budgetMs = 180000
+    }
     if ($LASTEXITCODE -ne 0 -or -not $budgetMs) {
       Write-Host "[perf-smoke-win] FAIL: cannot read the budget file ($budgetPath) - the chat bound MUST come from perf-budget.json, refusing the fallback"
       return $false
     }
     $budgetMsVal = 0
     if (-not ([int]::TryParse([string]$budgetMs, [ref]$budgetMsVal)) -or $budgetMsVal -lt 1) {
-      Write-Host "[perf-smoke-win] FAIL: budget file returned a non-numeric sum ('$budgetMs') - refusing the fallback"
+      Write-Host "[perf-smoke-win] FAIL: budget file returned a non-numeric window bound ('$budgetMs') - refusing the fallback"
       return $false
     }
     $budgetS = [int]($budgetMsVal / 1000)
@@ -395,9 +447,13 @@ try {
           if ($line -match '"status":"(completed|failed|cancelled|interrupted)"' -or $line -match "run\.(completed|failed|cancelled|interrupted)") { break }
         }
       }
-      $sb.ToString() | Set-Content -Path $sseLog -Encoding utf8
+      # F71: BOM-less like the judged log. This file is read with -match only,
+      # so a BOM would not change the verdict - but it ships as evidence, and
+      # an EF BB BF prefix in a captured artifact is the same defect as the one
+      # the judged log had. One writer shape for every file this script emits.
+      [System.IO.File]::WriteAllText($sseLog, $sb.ToString(), $script:utf8NoBom)
     } catch {
-      "SSE error: $($_.Exception.Message)" | Set-Content -Path $sseLog -Encoding utf8
+      [System.IO.File]::WriteAllText($sseLog, "SSE error: $($_.Exception.Message)", $script:utf8NoBom)
     } finally {
       $cts.Dispose()
       $client.Dispose()
@@ -464,7 +520,11 @@ try {
   function Settle-Warmup {
     param([Parameter(Mandatory=$true)][string]$Label)
     $budgetPath = Join-Path $ScriptDir "perf-budget.json"
-    $warmupRaw = & node -e ('const b=require(process.argv[1]).sessions.warm; console.log((b && b["warmup-done"] && b["warmup-done"].hangMs) || 0)') $budgetPath
+    $budgetReader = Join-Path $ScriptDir "read-perf-budget.cjs"
+    # F71b: script file, not inline -e (PS 5.1 strips the quotes and node then
+    # parses the remains as ESM; see the chat-bound site's note). The window is
+    # still the budget's own sessions.warm["warmup-done"].hangMs.
+    $warmupRaw = & node $budgetReader "warmup-done" $budgetPath
     $warmupBudget = -1
     $null = [int]::TryParse([string]$warmupRaw, [ref]$warmupBudget)
     if ($warmupBudget -lt 0) {
@@ -506,7 +566,16 @@ try {
 
   # --- extract the delta and judge --------------------------------------------------
   $deltaMain = Get-LogDelta $LogPath $LogOffset
-  if ($deltaMain) { Set-Content -Path $JudgeLog -Value $deltaMain -Encoding utf8 }
+  # F71: the judged log MUST be written BOM-less. This is the one file the gate
+  # parses, and Set-Content -Encoding utf8 prepends EF BB BF on PS 5.1 - which
+  # makes the FIRST line ("[perf] module-load") fail the parser's ^-anchored
+  # ISO timestamp, drop that event, and leave splitSessions with no session
+  # start at all. Measured: same content, BOM copy -> "perf-gate: no perf
+  # sessions found", exit 2 (a USAGE error, so it reports "the tool is broken"
+  # instead of "the build is slow"). WriteAllText + UTF8Encoding($false) is the
+  # only BOM-less form available on PS 5.1 (-Encoding utf8NoBOM is PS 7+).
+  # Appends below stay Add-Content: it does not write a BOM either.
+  if ($deltaMain) { [System.IO.File]::WriteAllText($JudgeLog, $deltaMain, $script:utf8NoBom) }
   if (-not (Test-Path $JudgeLog) -or -not (Get-Content -Raw $JudgeLog -ErrorAction SilentlyContinue)) {
     Die "app produced no log delta at $LogPath (see $stdoutLog)" 6
   }

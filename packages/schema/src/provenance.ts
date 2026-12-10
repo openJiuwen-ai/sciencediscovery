@@ -24,6 +24,8 @@ export interface CasObjectRef {
 }
 
 export interface ExecutionRun {
+  /** Immutable file tree in the API's local VersionStore. Historical runs may omit it. */
+  workspaceSnapshot?: import("./environment.js").ScientificExecutionResult["workspaceSnapshot"];
   /** Canonical immutable shell context/result digest; rejects conflicting recovery commits. */
   resultDigest?: string;
   /** Historical runs recorded the accelerator device used, if any. */
@@ -90,9 +92,11 @@ export interface ExecutionRun {
   toolVersion: string;
   turnId: string;
   /**
-   * Sandbox-internal working directory the runner reported (e.g.
-   * `/workspace/subdir`). Historical runs recorded the placeholder
-   * `workspace`; `unavailable` marks runs that failed before execution.
+   * Working directory the runner reported: `/workspace/subdir` where the
+   * sandbox mounts the workspace there, and the workspace's host path under
+   * Seatbelt, which mounts nothing (#2071). Historical runs recorded the
+   * placeholder `workspace`; `unavailable` marks runs that failed before
+   * execution.
    */
   workingDirectory: string;
 }
@@ -504,6 +508,10 @@ export interface ExecutionFileLines {
 /** One execution record as the read route answers it: the stored record plus
  *  the line counts of the files it wrote, keyed by each file's workspace path. */
 export interface SessionExecutionRun extends ExecutionRun {
+  /** Whether each path the execution wrote is still in the Session workspace,
+   *  from its live provenance record. A path omitted here is unknown (an older
+   *  server), not absent. */
+  existingFiles?: Record<string, boolean>;
   lineChanges?: Record<string, ExecutionFileLines>;
   /** The run's net change to each file it wrote, over the same span the file
    *  comparison opens. A run that writes a file twice shows one change here. */

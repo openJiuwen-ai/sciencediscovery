@@ -19,7 +19,7 @@ import { mkdir, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 
 
-import type { PermissionRequest, RunStreamEvent, SessionRun } from "@sciencediscovery/schema";
+import type { PermissionRequest, RunStreamEvent, ScientificArtifact, ScientificArtifactVersion, SessionRun } from "@sciencediscovery/schema";
 
 import { installApiTestModelCatalog } from "../model-catalog.fixture.js";
 import { SessionStore } from "../store.js";
@@ -35,6 +35,8 @@ import {
   firstUserAuthoredMessage,
   resolveSpecialistCapabilities,
   hasConversation,
+  createRunChipBuffer,
+  resolveArtifactCitations,
   skillAuthoringCommandPrompt,
   splitArtifactVersionSuffix,
 } from "./index.js";
@@ -127,6 +129,108 @@ test("a path-only declaration forwards force_new_version to the recorder", () =>
     artifactDeclarationBindingOptions({ toolCallId: "call-1", forceNewArtifact: true }, "run-1"),
     { forceNewArtifact: true },
   );
+});
+
+function artifactFixture(overrides: Partial<ScientificArtifact> = {}): ScientificArtifact {
+  return {
+    createdAt: "2026-12-01T00:00:00Z",
+    createdInSessionId: "sess-owner",
+    createdInSessionTitle: "Owner",
+    currentVersion: 4,
+    id: "art-cross",
+    kind: "figure",
+    logicalName: "figure.svg",
+    name: "figure.svg",
+    origin: "llm_declared",
+    projectId: "proj-1",
+    sessionId: "sess-owner",
+    updatedAt: "2026-12-02T00:00:00Z",
+    ...overrides,
+  };
+}
+
+function versionFixture(version: number, overrides: Partial<ScientificArtifactVersion> = {}): ScientificArtifactVersion {
+  return {
+    artifactId: "art-cross",
+    content: { hash: `hash-${version}`, size: 10 },
+    createdAt: `2026-12-0${version}T00:00:00Z`,
+    executionRunIds: [`exec-${version}`],
+    id: `version-${version}`,
+    inputArtifactVersionIds: [],
+    mediaType: "image/svg+xml",
+    projectId: "proj-1",
+    sessionId: version === 1 ? "sess-owner" : "sess-owner",
+    sourcePath: `figures/figure-v${version}.svg`,
+    turnId: `turn-${version}`,
+    version,
+    ...overrides,
+  };
+}
+
+function citationStore(artifacts: ScientificArtifact[], versions: ScientificArtifactVersion[]) {
+  return {
+    getProjectArtifact: (projectId: string, artifactId: string) =>
+      artifacts.find((candidate) => candidate.projectId === projectId && candidate.id === artifactId),
+    listProjectArtifactVersions: (projectId: string, artifactId: string) =>
+      versions.filter((candidate) => candidate.projectId === projectId && candidate.artifactId === artifactId),
+  };
+}
+
+test("resolveArtifactCitations pins a cross-Session cite to the latest version and carries its catalog record", () => {
+  const artifact = artifactFixture();
+  const versions = [versionFixture(1), versionFixture(4, {
+    content: { hash: "hash-4", size: 20 },
+    sessionId: "sess-owner",
+  })];
+  const resolved = resolveArtifactCitations(citationStore([artifact], versions), "proj-1", {
+    artifact1: "art-cross",
+  });
+  assert.ok(!("error" in resolved));
+  assert.deepEqual(resolved.aliases, { artifact1: "art-cross" });
+  assert.deepEqual(resolved.versions, { artifact1: 4 });
+  // The record travels with the claim so the sidecar can rebuild a missing
+  // Artifact node; the owning Session (not the declaring one) rides along.
+  assert.deepEqual(resolved.metadata.artifact1, {
+    artifactId: "art-cross",
+    version: 4,
+    sessionId: "sess-owner",
+    projectId: "proj-1",
+    path: "figures/figure-v4.svg",
+    logicalName: "figure.svg",
+    mediaType: "image/svg+xml",
+    contentHash: "hash-4",
+    turnId: "turn-4",
+    executionRunId: "exec-4",
+  });
+});
+
+test("resolveArtifactCitations honors an explicit #vN and falls back to the artifact name for a missing sourcePath", () => {
+  const artifact = artifactFixture();
+  const versions = [versionFixture(1, { sourcePath: undefined }), versionFixture(4)];
+  const resolved = resolveArtifactCitations(citationStore([artifact], versions), "proj-1", {
+    artifact1: "art-cross#v1",
+  });
+  assert.ok(!("error" in resolved));
+  assert.deepEqual(resolved.versions, { artifact1: 1 });
+  assert.equal(resolved.metadata.artifact1!.path, "figure.svg");
+});
+
+test("resolveArtifactCitations reports a catalog miss as artifact_version_not_found before the sidecar runs", () => {
+  const resolved = resolveArtifactCitations(citationStore([], []), "proj-1", {
+    artifact1: "art-absent",
+  });
+  assert.ok("error" in resolved);
+  assert.equal(resolved.error.code, "artifact_version_not_found");
+  assert.match(resolved.error.message, /not in this Project/);
+});
+
+test("resolveArtifactCitations refuses a deleted artifact", () => {
+  const artifact = artifactFixture({ deletedAt: "2026-12-06T00:00:00Z" });
+  const resolved = resolveArtifactCitations(citationStore([artifact], [versionFixture(1)]), "proj-1", {
+    artifact1: "art-cross",
+  });
+  assert.ok("error" in resolved);
+  assert.equal(resolved.error.code, "artifact_version_not_found");
 });
 
 test("Skill authoring slash commands expand into guarded Agent workflows", () => {
@@ -261,6 +365,28 @@ test("subagent tool steps retain cloneable details through the assembly path", (
     toolCallId: "call-2",
     toolName: "mcp__papers__search",
   });
+});
+
+test("a command that exited non-zero is a failed step in both transcripts", () => {
+  type Ended = Parameters<typeof buildSubagentToolStep>[0];
+  // #2058: the model receives a non-zero exit as a result rather than a tool
+  // error, so `isError` alone would record the failed command as completed.
+  const failedCommand: Ended = { isError: false, toolCallId: "shell-1", toolName: "run_shell", type: "tool_execution_end",
+    result: { content: [{ type: "text", text: '{"outcome":"command-failed","exitCode":1}' }],
+      details: { exitCode: 1, outcome: "command-failed", state: "completed" } } };
+  assert.equal(buildCompletedToolTrace(failedCommand).status, "failed");
+  assert.equal(buildSubagentToolStep(failedCommand).status, "failed");
+  // The lifecycle state is kept as the Runner reported it.
+  assert.deepEqual(buildSubagentToolStep(failedCommand).details, { exitCode: 1, outcome: "command-failed", state: "completed" });
+
+  const succeeded: Ended = { ...failedCommand, result: { content: [{ type: "text", text: "ok" }],
+    details: { exitCode: 0, outcome: "succeeded", state: "completed" } } };
+  assert.equal(buildCompletedToolTrace(succeeded).status, "completed");
+  assert.equal(buildSubagentToolStep(succeeded).status, "completed");
+  // A result that carries no verdict keeps following the error flag.
+  const unmarked: Ended = { ...failedCommand, result: { content: [{ type: "text", text: "ok" }] } };
+  assert.equal(buildSubagentToolStep(unmarked).status, "completed");
+  assert.equal(buildSubagentToolStep({ ...unmarked, isError: true }).status, "failed");
 });
 
 test("tool trace assembly omits details that cannot be cloned or serialized", () => {
@@ -663,3 +789,33 @@ test("a request with no run to own it is skipped rather than failing the decisio
   await publishResolvedPermissions(store, "session-f", [permissionRequest("request-6", "nothing")]);
   assert.deepEqual(published, []);
 });
+
+test("a run's chip buffer drains only its own context and keeps the rest", () => {
+  const buffer = createRunChipBuffer();
+  const chip = (label: string) => ({ id: `art-${label}`, kind: "artifact" as const, label });
+  buffer.pushChipReference("run-a", chip("a1"));
+  buffer.pushChipReference("run-a", chip("a1"));
+  buffer.pushChipReference("child-b", chip("b1"));
+  buffer.pushClaimId("run-a", "claim-a");
+  buffer.pushClaimId("child-b", "claim-b");
+
+  const drainedA = buffer.drain("run-a");
+  assert.deepEqual(drainedA.references.map(reference => reference.label), ["a1"], "duplicates land once");
+  assert.deepEqual(drainedA.claimIds, ["claim-a"]);
+
+  const drainedB = buffer.drain("child-b");
+  assert.deepEqual(drainedB.references.map(reference => reference.label), ["b1"]);
+  assert.deepEqual(drainedB.claimIds, ["claim-b"], "a subagent's claim id is not absorbed by the leader's drain");
+
+  assert.deepEqual(buffer.drain("run-a"), { references: [], claimIds: [] }, "a second drain finds nothing");
+});
+
+test("two runs get separate chip buffers", () => {
+  const first = createRunChipBuffer();
+  const second = createRunChipBuffer();
+  first.pushChipReference("run-1", { id: "art-1", kind: "artifact", label: "one" });
+  first.pushClaimId("run-1", "claim-1");
+  assert.deepEqual(second.drain(), { references: [], claimIds: [] }, "another run never sees this run's buffer");
+  assert.equal(first.drain().references.length, 1);
+});
+

@@ -27,6 +27,7 @@ import { TEXT } from "../src/text.js";
 import { searchShortcutLabel, Sidebar } from "../src/views/Sidebar.js";
 
 import { act, create } from "./support/dom-renderer.js";
+import { sidebarResize } from "./support/sidebar-resize.js";
 import type { ReactTestRenderer } from "./support/dom-renderer.js";
 
 // `act` states its warnings only when the environment says it may be used; the
@@ -45,7 +46,7 @@ function project(id: string, name: string) {
 
 function render(over: Partial<Parameters<typeof Sidebar>[0]> = {}): string {
   return renderToStaticMarkup(
-    <Sidebar actions={actions} projects={[]} recent={[]} sessionsByProject={{}} {...over} />,
+    <Sidebar actions={actions} projects={[]} recent={[]} resize={sidebarResize()} sessionsByProject={{}} {...over} />,
   );
 }
 
@@ -203,11 +204,22 @@ test("the section labels take a row title's size, not its weight, in the muted c
   // muted asides whose contrast hint-contrast.test.ts holds at WCAG AA.
   assert.match(label, /color: var\(--text-hint\);/);
   assert.doesNotMatch(label, /color: #[0-9a-f]{3,6};/i);
-  // The `+` beside 项目 is the label's own size and weight, so it reads as a mark
-  // on the heading rather than as a louder control beside it.
+  // The `+` beside 项目 is the shared 16px / 1.8-stroke glyph, not a text `+`
+  // sized by the heading's own type: it has to match 新建会话 and a Project row's
+  // `+` (#2213). So the rule no longer sizes a glyph, and the control itself is
+  // drawn with the same SVG as the other two add buttons.
   const add = rule(".side-label-row .side-mini-button.is-add");
-  assert.equal(size(add), "14");
-  assert.match(add, /font-weight: 400;/);
+  assert.doesNotMatch(add, /font-size:|font-weight:/, "the rule no longer sizes a glyph");
+  const addMarkup = render({ projects: [project("p1", "Catalyst")] })
+    .split("<button")
+    .map((chunk) => chunk.split("</button>")[0]!)
+    .find((chunk) => chunk.includes("is-add") && chunk.includes(`aria-label="${TEXT.sidebar.newProject}"`));
+  assert.ok(addMarkup, "the heading draws its add control");
+  assert.match(addMarkup!, /<svg[^>]*height="16"[^>]*width="16"/u, "it is the shared 16x16 glyph");
+  assert.match(addMarkup!, /viewBox="0 0 24 24"/u, "with the shared viewBox");
+  assert.match(addMarkup!, /stroke-width="1.8"/u, "and the shared stroke");
+  assert.match(addMarkup!, /<path d="M12 5v14M5 12h14"/u, "with the same path");
+  assert.doesNotMatch(addMarkup!, />\s*\+\s*</u, "not a text plus");
   // 新建项目 waits out of the way until the heading is pointed at, and comes
   // back for the keyboard too: `opacity` keeps it in the tab order, where
   // `display: none` would not.
@@ -321,6 +333,7 @@ test("pressing a project's name folds and unfolds its sessions, and aria-expande
           actions={actions}
           projects={[project("p1", "脓毒症研究")]}
           recent={[]}
+          resize={sidebarResize()}
           sessionsByProject={{ p1: [session("s1", "文献综述", undefined, "p1")] }}
         />,
       );
@@ -400,4 +413,53 @@ test("the advertised shortcut follows the platform, and both keys really open th
   // naming only one of them is not a lie.
   const source = readFileSync(new URL("../src/views/Sidebar.tsx", import.meta.url), "utf8");
   assert.match(source, /event\.metaKey \|\| event\.ctrlKey/u, "Meta+K still works next to Ctrl+K");
+});
+
+test("the splitter states the bounds it moves between", () => {
+  // The separator is the only control that changes the column's width, so its
+  // accessible values have to describe the same range the drag enforces.
+  const markup = render({ resize: sidebarResize({ width: 360 }) });
+  assert.match(markup, /class="sidebar-splitter"/u);
+  assert.match(markup, /role="separator"/u);
+  assert.match(markup, /aria-orientation="vertical"/u);
+  assert.match(markup, /aria-valuemin="240"/u);
+  assert.match(markup, /aria-valuemax="480"/u);
+  assert.match(markup, /aria-valuenow="360"/u);
+  assert.match(markup, /aria-label="调整任务列表宽度"/u);
+});
+
+test("the splitter's keys ask for the width they name", async () => {
+  const calls: string[] = [];
+  const resize = sidebarResize({
+    jumpTo: (width) => calls.push(`jump:${width}`),
+    nudge: (delta) => calls.push(`nudge:${delta}`),
+    reset: () => calls.push("reset"),
+  });
+  let renderer: ReactTestRenderer | undefined;
+  try {
+    await act(async () => {
+      renderer = create(
+        <Sidebar actions={actions} projects={[]} recent={[]} resize={resize} sessionsByProject={{}} />,
+      );
+    });
+    const splitter = renderer!.root.findAll(
+      (node) => (node.props as { className?: string }).className === "sidebar-splitter",
+    )[0];
+    assert.ok(splitter, "the splitter is not rendered");
+    const press = (key: string, shiftKey = false) => {
+      splitter.props.onKeyDown({ key, preventDefault() {}, shiftKey });
+    };
+    press("ArrowRight");
+    press("ArrowLeft");
+    press("ArrowRight", true);
+    press("Home");
+    press("End");
+    press("Enter");
+    splitter.props.onDoubleClick();
+    assert.deepEqual(calls, [
+      "nudge:16", "nudge:-16", "nudge:64", "jump:240", "jump:480", "reset", "reset",
+    ]);
+  } finally {
+    await act(async () => { renderer?.unmount(); });
+  }
 });

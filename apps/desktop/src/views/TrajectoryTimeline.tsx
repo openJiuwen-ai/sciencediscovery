@@ -15,7 +15,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
-  clampDomain, domainOf, downsampleBlocks, isZoomed, layoutLane, panDomain, selectionRange,
+  clampDomain, domainOf, downsampleBlocks, isZoomed, layoutLane, panDomain, selectionBox, selectionRange,
   timeAt, zoomDomain, type TimeBlock, type TimeDomain,
 } from "../app/trajectory-time-scale.js";
 import { TEXT } from "../text.js";
@@ -31,6 +31,10 @@ interface Props {
   selectedRowKey?: string;
   selection?: TimeDomain;
   actualDuration: boolean;
+  /** Requests before the loaded page are not on screen. */
+  hasEarlier?: boolean;
+  loadingEarlier?: boolean;
+  onLoadEarlier?: () => void;
   onSelect(rowKey: string): void;
   onSelectionChange(range: TimeDomain | undefined): void;
 }
@@ -56,7 +60,8 @@ function duration(milliseconds: number): string {
  * Interaction state lives here; every calculation is in the pure module.
  */
 export function TrajectoryTimeline({
-  blocks, lanes, selectedRowKey, selection, actualDuration, onSelect, onSelectionChange,
+  blocks, lanes, selectedRowKey, selection, actualDuration, hasEarlier = false,
+  loadingEarlier = false, onLoadEarlier, onSelect, onSelectionChange,
 }: Props) {
   const full = useMemo(() => domainOf(blocks), [blocks]);
   const [domain, setDomain] = useState<TimeDomain | undefined>(full);
@@ -115,14 +120,40 @@ export function TrajectoryTimeline({
     const start = dragStart.current;
     dragStart.current = undefined;
     setDrag(undefined);
-    if (start === undefined || !moved.current || !actualDuration) return;
+    if (start === undefined || !moved.current) return;
     const from = Math.min(start.x, pixelOf(clientX)), to = Math.max(start.x, pixelOf(clientX));
     if (to - from < DRAG_THRESHOLD) return;
-    onSelectionChange(selectionRange(from, to, start.domain, trackWidth));
+    if (actualDuration) {
+      onSelectionChange(selectionRange(from, to, start.domain, trackWidth));
+      return;
+    }
+    // Equal-width blocks are not a time axis, so select the blocks the drag
+    // covers and use their recorded span.
+    const hits = laneViews.flatMap((view) => view.placed)
+      .filter((placed) => placed.x <= to && placed.x + placed.width >= from);
+    if (hits.length === 0) return;
+    onSelectionChange({
+      start: Math.min(...hits.map((placed) => placed.block.start)),
+      end: Math.max(...hits.map((placed) => placed.block.end)),
+    });
   };
 
   return (
     <section className="trajectory-timeline" aria-label={TEXT.trajectoryView.timelineAria}>
+      {hasEarlier ? (
+        <div className="trajectory-timeline-header">
+          <button
+            aria-label={TEXT.trajectoryView.loadEarlier}
+            className="trajectory-timeline-earlier"
+            disabled={loadingEarlier}
+            onClick={onLoadEarlier}
+            title={TEXT.trajectoryView.clickToLoadEarlier}
+            type="button"
+          >
+            …
+          </button>
+        </div>
+      ) : null}
       <div
         className="trajectory-timeline-lanes"
         ref={container}
@@ -149,7 +180,7 @@ export function TrajectoryTimeline({
             return;
           }
           const start = dragStart.current;
-          if (start === undefined || !actualDuration) return;
+          if (start === undefined) return;
           const from = Math.min(start.x, pixelOf(event.clientX)), to = Math.max(start.x, pixelOf(event.clientX));
           if (to - from >= DRAG_THRESHOLD) { moved.current = true; setDrag({ from, to }); }
         }}
@@ -172,7 +203,11 @@ export function TrajectoryTimeline({
           setDomain(zoomDomain(domain, full, factor, anchor));
         }}
       >
-        {laneViews.map(({ lane, placed }, laneIndex) => (
+        {laneViews.map(({ lane, placed }, laneIndex) => {
+          const highlight = selection === undefined
+            ? undefined
+            : selectionBox(placed, selection, actualDuration, xOf);
+          return (
           <div className="trajectory-timeline-lane" key={lane.id}>
             <span className="trajectory-timeline-label" title={lane.label}>{lane.label}</span>
             <div className="trajectory-timeline-track">
@@ -201,10 +236,10 @@ export function TrajectoryTimeline({
                   title={block.label}
                 />
               ))}
-              {selection === undefined ? null : (
+              {highlight === undefined ? null : (
                 <div
                   className="trajectory-timeline-selection"
-                  style={{ left: xOf(selection.start), width: Math.max(1, xOf(selection.end) - xOf(selection.start)) }}
+                  style={{ left: highlight.left, width: highlight.width }}
                 />
               )}
               {drag === undefined ? null : (
@@ -215,7 +250,8 @@ export function TrajectoryTimeline({
               )}
             </div>
           </div>
-        ))}
+          );
+        })}
         {tooltip === undefined ? null : (
           <div className="trajectory-timeline-tooltip" style={{ left: tooltip.x + LABEL_WIDTH, top: tooltip.y }}>
             {tooltip.text}

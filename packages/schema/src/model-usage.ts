@@ -105,6 +105,9 @@ export interface ModelProfile {
   facts?: ModelFactOverrides;
   hasApiToken: boolean;
   id: string;
+  /** The last connectivity probe, kept so a failure survives leaving the
+   *  settings page. Diagnostic state only: it never holds a credential. */
+  lastConnectivityTest?: ModelConnectivityTestRecord;
   model: string;
   name: string;
   /** Provider this profile belongs to. Connection fields (base URL, protocol,
@@ -159,6 +162,27 @@ export interface ModelConnectivityTestResult {
     tools: ModelCompatibilityOutcome;
     usage: "available" | "unknown";
   }>;
+}
+
+/**
+ * The last probe kept on a profile, success or failure.
+ *
+ * It carries the destination it measured because the profile can be edited
+ * afterwards: "timed out" has to keep meaning "timed out against this
+ * endpoint", not against whatever the row points at today (#1750).
+ */
+export interface ModelConnectivityTestRecord extends ModelConnectivityTestResult {
+  destination: {
+    apiProtocol: ModelApiProtocol;
+    apiVariant?: ModelApiVariant;
+    baseUrl: string;
+  };
+  /** Fixed copy: the probe only ever writes its own sentences here. The record
+   *  is stored in plaintext and copied to the clipboard, so never splice
+   *  provider text, a response body or a token into this field. */
+  message: string;
+  /** The limit the probe ran under, so a timeout can be explained. */
+  timeoutMs: number;
 }
 
 export interface ModelRunInfo {

@@ -23,7 +23,7 @@ import type { TestContext } from "node:test";
 // injected fake protector (the real DPAPI round trip is covered by
 // platform/os/win32.test.ts), keeping these tests host-platform-agnostic.
 import type { SecretProtector } from "../platform/os/types.js";
-import { loadOrCreateModelSecretKey, modelSecretKey, warmModelSecretKey } from "./secrets.js";
+import { loadOrCreateModelSecretKey, modelSecretKey, normalizeModelConnectivityTestRecord, warmModelSecretKey } from "./secrets.js";
 
 const MAGIC = Buffer.from([0xde, 0xad, 0xbe, 0xef]);
 const RAW_KEY = Buffer.alloc(32, 7);
@@ -152,4 +152,41 @@ test("modelSecretKey memo rejection is not cached", async (context) => {
   // any later retry) observes the current state, not the sticky rejection.
   await writeFile(path, Buffer.concat([MAGIC, RAW_KEY]), { mode: 0o600 });
   assert.deepEqual(await modelSecretKey(path, fakeProtector(true)), RAW_KEY);
+});
+
+const connectivityRecord = {
+  category: "timeout" as const,
+  destination: { apiProtocol: "openai-chat-completions" as const, apiVariant: "openai" as const, baseUrl: "https://models.example.test/v1" },
+  latencyMs: 45_000,
+  message: "The endpoint did not answer before the probe limit",
+  ok: false,
+  testedAt: "2026-01-01T00:00:00.000Z",
+  timeoutMs: 45_000,
+};
+const compatibilityProtocol = {
+  apiProtocol: "openai-chat-completions" as const,
+  basic: { category: "timeout" as const, message: "basic", ok: false },
+  streaming: { category: "ok" as const, message: "streaming", ok: true },
+  tools: { category: "ok" as const, message: "tools", ok: true },
+  usage: "unknown" as const,
+};
+
+test("a stored compatibility matrix survives the catalog load when every entry is well-shaped", () => {
+  const normalized = normalizeModelConnectivityTestRecord({ ...connectivityRecord, protocols: [compatibilityProtocol] });
+  assert.equal(normalized?.protocols?.length, 1);
+});
+
+test("a malformed compatibility matrix drops only the matrix, not the record", () => {
+  const malformed = [
+    [{}],
+    [null],
+    [compatibilityProtocol, { ...compatibilityProtocol, apiProtocol: "not-a-protocol" }],
+    [{ ...compatibilityProtocol, usage: "sometimes" }],
+  ];
+  for (const protocols of malformed) {
+    const normalized = normalizeModelConnectivityTestRecord({ ...connectivityRecord, protocols });
+    assert.equal(normalized?.protocols, undefined, `${JSON.stringify(protocols)} was kept`);
+    assert.equal(normalized?.category, "timeout");
+    assert.equal(normalized?.timeoutMs, 45_000);
+  }
 });

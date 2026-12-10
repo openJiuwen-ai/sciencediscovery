@@ -72,7 +72,11 @@ function evalExpression(expression, { event = 'pull_request', flag, policyFailed
     vars: flag === undefined ? {} : { CI_SELF_HOSTED_MERGE_QUEUE: flag },
     needs: {
       policy: {
-        outputs: policyFailed ? {} : { self_hosted_merge_queue: String(policy.self_hosted_merge_queue) },
+        outputs: policyFailed ? {} : {
+          self_hosted_merge_queue: String(policy.self_hosted_merge_queue),
+          self_hosted: String(policy.self_hosted),
+          light_runner: policy.light_runner,
+        },
       },
     },
     fromJSON: JSON.parse,
@@ -86,7 +90,7 @@ test('lightweight merge-queue jobs route to dedicated light slots only when merg
     const expr = runsOnMatch[1];
 
     if (policyDependentLightKeys.has(key)) {
-      assert.match(expr, /needs\.policy\.outputs\.self_hosted_merge_queue/, `${key} reuses policy output`);
+      assert.match(expr, /needs\.policy\.outputs\.light_runner/, `${key} reuses policy output`);
       assert.doesNotMatch(block, /vars\.CI_SELF_HOSTED_MERGE_QUEUE/, `${key} does not re-read raw toggle`);
     }
 

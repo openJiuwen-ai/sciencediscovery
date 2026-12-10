@@ -31,12 +31,12 @@ const cleanup = (fn: () => unknown) => { cleanups.push(fn); };
 after(async () => { for (const fn of cleanups.splice(0).reverse()) await fn(); });
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { VersionStore, committedWorkspaceSnapshot, withWorkspaceMutation } from "@sciencediscovery/cas";
 import { resolve } from "node:path";
 
 
-import type { EvolveEvent, EvolveEventRecord, EvolveGoal, EvolveRun } from "@sciencediscovery/schema";
+import { isEvolveRunActive, type EvolveEvent, type EvolveEventRecord, type EvolveGoal, type EvolveRun } from "@sciencediscovery/schema";
 
 import { EvolveUnavailableError } from "./availability.js";
 import { configureApiLogging } from "../logging.js";
@@ -109,6 +109,7 @@ interface FakeSidecar {
    *  what an aborted connection looks like on this side of the wire. */
   disconnected: () => boolean;
   /** Run requests as they arrived, so a test can assert what was sent. */
+  probeRequests: () => Array<Record<string, unknown>>;
   requests: () => Array<Record<string, unknown>>;
   /** Stop requests as they arrived, including the cause that tells the sidecar
    *  whether a budget stop may still finalize. */
@@ -132,14 +133,27 @@ async function startFakeSidecar(options: {
   status?: number;
   /** A stop the sidecar refuses; the orchestrator has to record the outcome. */
   stopStatus?: number;
+  /** The discrimination probe's answer; `/probe` is JSON, not NDJSON. */
+  probeResponse?: Record<string, unknown>;
 }): Promise<FakeSidecar> {
   let stopped = false;
   let dropped = false;
   const requests: Array<Record<string, unknown>> = [];
+  const probeRequests: Array<Record<string, unknown>> = [];
   const stops: Array<Record<string, unknown>> = [];
   const stopIds: string[] = [];
   const calls: string[] = [];
   const server: Server = createServer(async (request, response) => {
+    if (request.method === "POST" && request.url === "/probe") {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk as Buffer);
+      try {
+        probeRequests.push(JSON.parse(Buffer.concat(chunks).toString("utf-8")) as Record<string, unknown>);
+      } catch { /* the refusal tests rely on the status, not the body */ }
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify(options.probeResponse ?? { baseline: 0.5, flat: false, label: "probe", worsened: null }));
+      return;
+    }
     if (request.method === "POST" && request.url === "/runs") {
       calls.push("run");
       const chunks: Buffer[] = [];
@@ -222,6 +236,7 @@ async function startFakeSidecar(options: {
     calls: () => calls,
     disconnected: () => dropped,
     stopIds: () => stopIds,
+    probeRequests: () => probeRequests,
     requests: () => requests,
     stops: () => stops,
     stopped: () => stopped,
@@ -377,6 +392,35 @@ test("the terminal attempt count is the count the run record keeps", async () =>
   await waitFor(async () => (await store.readRun(run.id))?.status === "succeeded", "the run to finish");
 
   assert.equal((await store.readRun(run.id))?.candidates, 6, "six rounds, not one folded event");
+});
+
+test("a run that lost every expansion it tried says why", async () => {
+  // Review F1/F3 on #1733: `everythingDropped` used to require `attempts`, which
+  // the PUCT engine never sends — so the provider's own sentence could never
+  // become the failure message for the only engine that reports losses.
+  const reason = 'HTTP 422：{"code":"model_stream_truncated"}';
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      {
+        // Six planned, three tried, all three lost: a planned-count denominator
+        // would call this "not everything dropped" (review F7).
+        attempts: 3, bestNodeIndex: null, candidates: 0,
+        droppedExpansions: 3, droppedReasons: [reason, reason, reason],
+        expansionsPlanned: 6, status: "failed", type: "search_finished",
+      },
+    ],
+  });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-all-dropped");
+
+  const run = await orchestrator.start({ goal: goal(3), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "failed", "the run to fail");
+
+  const settled = await store.readRun(run.id);
+  assert.equal(settled?.droppedExpansions, 3);
+  assert.equal(settled?.failure?.message, reason,
+    "the provider's reason replaces the generic failure sentence");
 });
 
 test("stop is carried through to the sidecar and leaves a resumable watermark", async () => {
@@ -1185,4 +1229,216 @@ test("a budget stop logs that nothing was published", async () => {
   const log = await waitForLog(logDir, expected);
   assert.match(log, expected);
   assert.equal((await store.readRun(run.id))?.status, "budget_exhausted", "the gate still stopped the run");
+});
+
+test("a wall-clock budget of zero or a non-number arms no timer", async () => {
+  for (const maxSeconds of [0, Number.NaN]) {
+    const sidecar = await startFakeSidecar({
+      events: [
+        { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+        FINISHED("succeeded", 1),
+      ],
+    });
+    cleanup(() => sidecar.close());
+    const { orchestrator, store } = await harness(sidecar.url, `evolve-budget-zero-${maxSeconds}`);
+
+    const run = await orchestrator.start({ goal: goal(2, { maxSeconds }), sessionId: "s1" });
+    await waitFor(async () => (await store.readRun(run.id))?.status === "succeeded", "the run to finish");
+    assert.deepEqual(sidecar.stops(), [], "a zero or non-number ceiling must not be armed as a gate");
+    assert.equal((await store.readRun(run.id))?.error, undefined);
+  }
+});
+
+test("a subscriber that throws does not stop the run or its settlement", async () => {
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      FINISHED("succeeded", 1),
+    ],
+  });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-subscriber-throws");
+
+  const run = await orchestrator.start({ goal: goal(2), sessionId: "s1" });
+  // A closed SSE socket is the usual reason a subscriber throws; the run must
+  // keep publishing and settle rather than fail because a reader went away.
+  orchestrator.subscribe(run.id, () => { throw new Error("the browser closed the socket"); });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "succeeded", "the run to finish");
+  assert.equal((await store.readRun(run.id))?.error, undefined);
+});
+
+test("a settlement listener that throws does not fail the settled run", async () => {
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      FINISHED("succeeded", 1),
+    ],
+  });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-settle-listener-throws");
+
+  const run = await orchestrator.start({ goal: goal(2), sessionId: "s1" });
+  orchestrator.subscribe(run.id, () => undefined, () => { throw new Error("consumer is gone"); });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "succeeded", "the run to finish");
+  assert.equal((await store.readRun(run.id))?.error, undefined,
+    "a broken settlement consumer must not rewrite a successful run as failed");
+});
+
+test("a second stop returns before asking the sidecar twice", async () => {
+  const sidecar = await startFakeSidecar({
+    events: [{ algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" }],
+    holdUntilStop: true,
+  });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-double-stop");
+
+  const run = await orchestrator.start({ goal: goal(2), sessionId: "s1" });
+  const first = await orchestrator.stop(run.id);
+  const second = await orchestrator.stop(run.id, { cause: "budget", reason: "a later gate" });
+  assert.equal(first, true);
+  assert.equal(second, true, "the second stop is acknowledged, not re-sent");
+  assert.equal(sidecar.stopIds().filter((id) => id === run.id).length, 1,
+    "the sidecar is asked to stop this search once");
+  await waitFor(async () => (await store.readRun(run.id))?.status === "stopped", "the run to settle");
+});
+
+test("a winner whose source never arrived is not published", async () => {
+  // The search names node 1 as the winner but never sent its `expanded`
+  // record, so there is no source to save. Publishing an empty result, or
+  // re-using the seed's, would hand the caller a program that was never
+  // scored as the winner.
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { baselineScore: 0.5, codeHash: "sha256:seed", nodeIndex: 0, type: "seeded" },
+      FINISHED("succeeded", 1),
+    ],
+  });
+  cleanup(() => sidecar.close());
+
+  const published: string[] = [];
+  const { orchestrator, store } = await harness(sidecar.url, "publish-missing-winner", {
+    publishResult: async ({ winnerCodeHash }) => { published.push(winnerCodeHash); },
+  });
+  const run = await orchestrator.start({ goal: goal(), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "succeeded", "the run to finish");
+  assert.deepEqual(published, [], "a winner without its source must not be published");
+});
+
+test("when token and cost gates trip together, the token gate is the one recorded", async () => {
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { cents: 9_000, tokens: 9_000, type: "cost" },
+    ],
+    holdUntilStop: true,
+  });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-gate-priority");
+
+  const run = await orchestrator.start({
+    goal: goal(6, { maxTokens: 4_000, maxCostCents: 500 }),
+    sessionId: "s1",
+  });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "budget_exhausted", "the gate");
+  const settled = await store.readRun(run.id);
+  assert.match(settled?.error ?? "", /token budget reached \(4000\)/,
+    "the first gate checked wins, so one event cannot report two reasons");
+  assert.deepEqual(sidecar.stops(), [{ cause: "budget", reason: "token budget reached (4000)" }],
+    "the sidecar is stopped once, for the gate that fired first");
+});
+
+test("a terminal event that still says running is not accepted as success", async () => {
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      FINISHED("running", 1),
+    ],
+  });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-terminal-running");
+  const run = await orchestrator.start({ goal: goal(2), sessionId: "s1" });
+  await waitFor(async () => {
+    const status = (await store.readRun(run.id))?.status;
+    return status !== undefined && !isEvolveRunActive(status);
+  }, "the run to settle");
+  const settled = await store.readRun(run.id);
+  assert.equal(settled?.status, "failed", "a search that ended while reporting 'running' did not succeed");
+  assert.match(String(settled?.error ?? ""), /running|stopped|finish/i);
+});
+
+test("a judged probe issues its grader token and revokes every token afterwards", async () => {
+  const sidecar = await startFakeSidecar({
+    probeResponse: { baseline: 0.42, flat: false, label: "after one step", worsened: 0.4 },
+  });
+  cleanup(() => sidecar.close());
+  const tokens = new RunTokenRegistry();
+  const issued: string[] = [];
+  const revoked: string[] = [];
+  const issue = tokens.issue.bind(tokens);
+  const revoke = tokens.revoke.bind(tokens);
+  tokens.issue = (...args: Parameters<RunTokenRegistry["issue"]>) => {
+    const token = issue(...args);
+    issued.push(token);
+    return token;
+  };
+  tokens.revoke = (runId: string) => {
+    revoked.push(runId);
+    revoke(runId);
+  };
+  const { orchestrator } = await harness(sidecar.url, "evolve-probe-judged-token", {
+    cas: { read: async (hash: string) => Buffer.from(hash.includes("e".repeat(64)) ? "Is the conclusion up front? 0-9." : "starting draft", "utf-8") },
+    runTokens: tokens,
+  });
+
+  const result = await orchestrator.probe(judgedGoal(), "s1");
+  assert.deepEqual(result, { baseline: 0.42, flat: false, label: "after one step", worsened: 0.4 });
+  assert.ok(issued.length >= 1, "the probe must issue a model token before it runs");
+  assert.ok(revoked.length >= 1, "the probe must revoke its run when it ends");
+  assert.equal(tokens.size, 0, "no probe token may outlive the probe");
+  const sent = sidecar.probeRequests()[0]!;
+  assert.match(String(sent.rubric), /conclusion up front/, "the rubric is read from CAS before the probe");
+});
+
+test("a probe whose rubric is missing fails cleanly and releases its token", async () => {
+  const sidecar = await startFakeSidecar({});
+  cleanup(() => sidecar.close());
+  const tokens = new RunTokenRegistry();
+  const { orchestrator } = await harness(sidecar.url, "evolve-probe-missing-rubric", {
+    cas: {
+      read: async (hash: string) => {
+        if (hash.includes("e".repeat(64))) throw new Error("ENOENT: rubric blob is gone");
+        return Buffer.from("starting draft", "utf-8");
+      },
+    },
+    runTokens: tokens,
+  });
+  const issued: string[] = [];
+  const revoked: string[] = [];
+  const issue = tokens.issue.bind(tokens);
+  const revoke = tokens.revoke.bind(tokens);
+  tokens.issue = (...args: Parameters<RunTokenRegistry["issue"]>) => { const t = issue(...args); issued.push(t); return t; };
+  tokens.revoke = (runId: string) => { revoked.push(runId); revoke(runId); };
+
+  await assert.rejects(() => orchestrator.probe(judgedGoal(), "s1"), /ENOENT|rubric/i);
+  assert.ok(issued.length >= 1, "the probe issues its model token before reading the rubric");
+  assert.ok(revoked.length >= 1, "the failed probe still revokes what it issued");
+  assert.equal(tokens.size, 0, "a failed probe must not leave a grader token alive");
+  assert.equal(sidecar.probeRequests().length, 0, "the sidecar is never asked to probe without a rubric");
+});
+
+test("a dataset-backed probe stages its shards and removes the staging directory", async () => {
+  const sidecar = await startFakeSidecar({ probeResponse: { baseline: 0.5, flat: false, label: "probe", worsened: null } });
+  cleanup(() => sidecar.close());
+  const csv = ["y", ...Array.from({ length: 240 }, (_, index) => String(index % 2))].join("\n");
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-probe-staging", {
+    cas: { read: async () => Buffer.from(csv, "utf-8") },
+  });
+  const datasetGoal = { ...goal(2), engine: "puct" as const };
+
+  await orchestrator.probe(datasetGoal, "s1");
+  const sent = sidecar.probeRequests()[0]!;
+  const datasetDir = String(sent.dataset_dir ?? "");
+  assert.ok(datasetDir.length > 0, "a dataset-backed probe must hand the sidecar staged shards");
+  await assert.rejects(access(datasetDir), "the staged shards must be removed after the probe");
 });

@@ -31,13 +31,22 @@ import {
   PANEL_SIDEBAR_WIDTH,
   PANEL_THREE_COLUMN_MIN_CHAT_WIDTH,
   PANEL_THREE_COLUMN_MIN_WIDTH,
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+  boundedSidebarWidth,
   clampPanelWidth,
+  clampSidebarWidth,
   panelCanShow,
   panelCeiling,
   panelShellReserve,
   panelStandsOpen,
   panelWidthFromDrag,
+  sidebarCeiling,
+  sidebarWidthFromDrag,
   storedPanelWidth,
+  storedSidebarWidth,
+  threeColumnMinWidth,
   threeColumnsFit,
 } from "../src/app/panel-width.js";
 import { usePanelWidth, type PanelResize } from "../src/app/use-panel-width.js";
@@ -269,24 +278,80 @@ test("three columns are only drawn while the composer row still fits (#1634 P2)"
   assert.equal(panelStandsOpen(true, true, 1150), false, "with it up, the band cannot");
   assert.equal(panelStandsOpen(false, true, 1280), false, "a closed panel stays closed");
 
-  // The stylesheet drops the panel at that width, and only while the task
-  // column is up — the guard is what makes the rule sidebar-aware.
+  // The stylesheet drops the panel below the narrowest three-column window,
+  // and only while the task column is up — the guard is what makes the rule
+  // sidebar-aware. 1144 = 76 + 240 (the column's floor) + 480 + 348.
   const shell = readFileSync(new URL("../src/styles/shell.css", import.meta.url), "utf8");
   assert.match(
     shell,
-    /@media \(max-width: 1199px\) \{\s*\.app-shell:not\(\.sidebar-hidden\) \.workspace-panel \{ display: none !important; \}/u,
-    "shell.css drops the third column below PANEL_THREE_COLUMN_MIN_WIDTH with the sidebar up",
+    /@media \(max-width: 1143px\) \{\s*\.app-shell:not\(\.sidebar-hidden\) \.workspace-panel \{ display: none !important; \}/u,
+    "shell.css drops the third column below threeColumnMinWidth(SIDEBAR_MIN_WIDTH) with the sidebar up",
   );
+  assert.equal(threeColumnMinWidth(SIDEBAR_MIN_WIDTH), 1144);
 });
 
 test("the sidebar width is the one design.css lays out", () => {
   // A drift guard for the copied constant, like the rail's: `.sidebar` is the
   // column the panel now shares the row with, so the arithmetic above is only
-  // right while these two numbers agree.
+  // right while these two numbers agree. The width is a variable now (the user
+  // drags it), so the sheet carries the default as the variable's fallback.
   const design = stylesheet("design.css");
   const sidebar = declarations(design, ".sidebar");
-  assert.equal(lengthOf(sidebar, "width", PANEL_RAIL_WIDTH), PANEL_SIDEBAR_WIDTH);
-  assert.equal(flexBasis(sidebar, PANEL_RAIL_WIDTH), PANEL_SIDEBAR_WIDTH);
+  assert.equal(declaration(sidebar, "width"), `var(--d-sidebar, ${PANEL_SIDEBAR_WIDTH}px)`);
+  assert.equal(declaration(sidebar, "flex"), `0 0 var(--d-sidebar, ${PANEL_SIDEBAR_WIDTH}px)`);
+  assert.equal(SIDEBAR_DEFAULT_WIDTH, PANEL_SIDEBAR_WIDTH);
+  // The other two side columns keep the literal the task column used to have.
+  const settings = declarations(design, ".settings-side");
+  assert.equal(lengthOf(settings, "width", PANEL_RAIL_WIDTH), PANEL_SIDEBAR_WIDTH);
+  assert.equal(flexBasis(settings, PANEL_RAIL_WIDTH), PANEL_SIDEBAR_WIDTH);
+});
+
+test("the task column's drag follows the pointer and folds into its bounds", () => {
+  // The column is on the left, so its edge moves with the pointer: dragging
+  // right widens it. The panel's edge moves the other way, and mixing the two
+  // makes the column run away from the cursor.
+  assert.equal(sidebarWidthFromDrag(296, 1000, 1064), 360);
+  assert.equal(sidebarWidthFromDrag(296, 1000, 936), 232);
+  assert.equal(sidebarWidthFromDrag(296, 1000, 1000), 296);
+  assert.equal(boundedSidebarWidth(120), SIDEBAR_MIN_WIDTH);
+  assert.equal(boundedSidebarWidth(900), SIDEBAR_MAX_WIDTH);
+});
+
+test("the task column keeps the conversation and the panel their floors", () => {
+  // Alone beside the conversation, the column stops where the transcript would
+  // fall under 512: 900 - 76 - 512 = 312.
+  assert.equal(sidebarCeiling(900), 312);
+  assert.equal(clampSidebarWidth(480, 900), 312);
+  // Below 828 even the column's floor leaves the transcript under 512; the
+  // floor wins, because a 240px list is better than a hidden one.
+  assert.equal(sidebarCeiling(821), 233);
+  assert.equal(clampSidebarWidth(480, 821), SIDEBAR_MIN_WIDTH);
+  // With the panel on screen the row also owes it 480 and the composer 348:
+  // 1300 - 76 - 480 - 348 = 396, and 1384 is the first width that gives the
+  // column its own maximum.
+  assert.equal(sidebarCeiling(1300, true), 396);
+  assert.equal(clampSidebarWidth(480, 1300, true), 396);
+  assert.equal(clampSidebarWidth(480, 1384, true), SIDEBAR_MAX_WIDTH);
+  // A window far wider than the column's own maximum still stops at 480.
+  assert.equal(clampSidebarWidth(480, 2400), SIDEBAR_MAX_WIDTH);
+});
+
+test("the panel's budget is arithmetic on the rendered sidebar width", () => {
+  // The regression this guards: a 480px column at 1300 leaves the row
+  // 64 + 480 + 12 + 480 + 348 = 1384, so three columns do not fit even though
+  // they did at the old fixed 296. Reading the constant instead of the
+  // rendered width would let the composer be squeezed (F4 on #1634).
+  assert.equal(threeColumnMinWidth(SIDEBAR_MAX_WIDTH), 1384);
+  assert.equal(threeColumnsFit(1300, SIDEBAR_MAX_WIDTH), false);
+  assert.equal(threeColumnsFit(1384, SIDEBAR_MAX_WIDTH), true);
+  assert.equal(threeColumnsFit(1300, SIDEBAR_MIN_WIDTH), true);
+  assert.equal(panelShellReserve(true, SIDEBAR_MAX_WIDTH), PANEL_SHELL_RESERVE + SIDEBAR_MAX_WIDTH);
+  assert.equal(panelStandsOpen(true, true, 1300, SIDEBAR_MAX_WIDTH), false);
+  assert.equal(panelStandsOpen(true, true, 1384, SIDEBAR_MAX_WIDTH), true);
+  // 1400 - 76 - 480 - 512 = 332, under the panel's own floor, so the floor is
+  // what it renders at — the same rule as the fixed-width case.
+  assert.equal(panelCeiling(1400, true, SIDEBAR_MAX_WIDTH), 332);
+  assert.equal(clampPanelWidth(PANEL_MAX_WIDTH, 1400, true, SIDEBAR_MAX_WIDTH), PANEL_MIN_WIDTH);
 });
 
 test("the ceiling and the transcript's minimum meet at the binding edge", () => {
@@ -398,6 +463,10 @@ test("a stored width is only trusted as far as its type", () => {
   assert.equal(storedPanelWidth(undefined), PANEL_DEFAULT_WIDTH);
   assert.equal(storedPanelWidth(null), PANEL_DEFAULT_WIDTH);
   assert.equal(storedPanelWidth(Number.NaN), PANEL_DEFAULT_WIDTH);
+  assert.equal(storedSidebarWidth(360), 360);
+  assert.equal(storedSidebarWidth("360"), SIDEBAR_DEFAULT_WIDTH);
+  assert.equal(storedSidebarWidth(undefined), SIDEBAR_DEFAULT_WIDTH);
+  assert.equal(storedSidebarWidth(Number.NaN), SIDEBAR_DEFAULT_WIDTH);
 });
 
 test("the ceiling counts both gutters and stops at the panel's own maximum", () => {

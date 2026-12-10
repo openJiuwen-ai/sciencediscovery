@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Huawei Technologies Co., Ltd
 // SPDX-License-Identifier: Apache-2.0
 
+import { remainingRequestTimeout } from "./request-budget.ts";
+
 export interface ShutdownRun { id: string; status: string }
 export interface ShutdownExecution { id: string; state: string }
 export interface ShutdownTimer { id: string; state: string }
@@ -73,7 +75,7 @@ export async function stopAndVerifySession<R extends ShutdownRun>(
   let lastReadFailed = false;
   let quietSince: number | undefined;
 
-  const remaining = () => Math.max(1, deadline - now());
+  const remaining = () => remainingRequestTimeout(deadline, now);
   const record = (operation: string, error: unknown) => {
     if (errors.length < 20) errors.push(`${operation}: ${error instanceof Error ? error.message : String(error)}`);
   };

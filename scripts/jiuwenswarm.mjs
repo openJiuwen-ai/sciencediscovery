@@ -132,8 +132,12 @@ function frozenJwExeCandidates(cfg) {
   // SD_JW_FROZEN_EXE injection.
   const src = process.env.JIUWENSWARM_SRC;
   if (src) {
-    const cand = join(src, "frozen", "sd-jw", "sd-jw", "sd-jw.exe");
-    if (existsSync(cand)) return cand;
+    // [W39/D3 follow-up] The suffix is extension-less on darwin and .exe on
+    // win32 — try both spellings so the fallback actually hits on mac.
+    for (const leaf of ["sd-jw", "sd-jw.exe"]) {
+      const cand = join(src, "frozen", "sd-jw", "sd-jw", leaf);
+      if (existsSync(cand)) return cand;
+    }
   }
   return undefined;
 }
@@ -318,18 +322,25 @@ export function instanceConfigPath(cfg) {
   return join(instanceWorkspace(cfg), "config", "config.yaml");
 }
 
-/** `jiuwenswarm-start --status` → { raw, running, ports: {gateway, web, agent_server} } */
+/** `jiuwenswarm-start --status` → { raw, running, ports: {gateway, web, agent_server} }
+ *  [W39/D3 follow-up] Parse BOTH streams: the frozen exe (PyInstaller
+ *  bootloader pre-attaches a root stderr handler, so jw's
+ *  basicConfig(stream=sys.stdout) is a no-op) prints the status table on
+ *  stderr, while the venv rail prints it on stdout. Reading stdout only
+ *  made jwEnv fail with "Could not read the instance ports" on every
+ *  frozen build — the adapter then starts without its endpoints. */
 export async function instanceStatus(cfg) {
   const entry = jwEntry(cfg, "jiuwenswarm-start");
-  const { stdout } = await runLogged(cfg, "status", entry.exe, [...entry.args, "--status", cfg.instance], {
+  const { stdout, stderr } = await runLogged(cfg, "status", entry.exe, [...entry.args, "--status", cfg.instance], {
     env: { JIUWENSWARM_DATA_DIR: cfg.dataDir, ...(cfg.home ? { JIUWENSWARM_HOME: cfg.home } : {}) },
   });
+  const combined = `${stdout ?? ""}\n${stderr ?? ""}`;
   const ports = {};
-  for (const line of stdout.split(/\r?\n/)) {
+  for (const line of combined.split(/\r?\n/)) {
     const match = /^\s+(gateway|web|agent_server):\s*(\S+)\s*$/.exec(line);
     if (match) ports[match[1]] = match[2];
   }
-  return { raw: stdout, running: /^\s*Status:\s+running\s*$/m.test(stdout), ports };
+  return { raw: combined, running: /^\s*Status:\s+running\s*$/m.test(combined), ports };
 }
 
 /** is_up: all three instance ports answer. Fast path probes the .env ports
@@ -572,6 +583,31 @@ export async function cmdSetup(cfg = jwConfig()) {
         ...(process.env.SCIENCE_AGENT_PYPI_INDEX ? { UV_DEFAULT_INDEX: process.env.SCIENCE_AGENT_PYPI_INDEX } : {}),
       },
     });
+    // [W39] assemble-backend's freeze build runs PyInstaller FROM THIS venv
+    // ("Build contract: PyInstaller runs from the staged tree's OWN venv
+    // python"), but PyInstaller lives in the jw pyproject's `dev` extra —
+    // which --no-default-groups just excluded. The Node twin of the bash
+    // fix (27bc07a): install the build tool exactly as the jw uv.lock pins
+    // BOTH halves (pyinstaller 6.20.0 + hooks-contrib 2026.4 — the assemble
+    // preflight compares the staged venv against that lock; a >= range or
+    // an unpinned dependency resolves to a newer release and fails the
+    // preflight); the dev group stays out. The import check makes the
+    // install self-healing for venvs staged before this fix (the uv cache
+    // can hand back a pre-W39 venv): a stale slim venv heals here instead
+    // of dying at assemble with "No module named PyInstaller" (run
+    // 47995254953, the mac CI path that drives this .mjs twin).
+    const venvPy = venvPython(venvDir(cfg));
+    const probe = spawnSync(venvPy, ["-c", "import PyInstaller"], { stdio: "ignore", windowsHide: true });
+    if (probe.status !== 0) {
+      process.stderr.write("JiuwenSwarm: installing the freeze build tool (pyinstaller 6.20.0, hooks-contrib 2026.4)...\n");
+      await run("uv", ["pip", "install", "--python", venvPy, "pyinstaller==6.20.0", "pyinstaller-hooks-contrib==2026.4"], {
+        cwd: cfg.src,
+        env: {
+          UV_HTTP_TIMEOUT: process.env.UV_HTTP_TIMEOUT ?? "300",
+          ...(process.env.SCIENCE_AGENT_PYPI_INDEX ? { UV_DEFAULT_INDEX: process.env.SCIENCE_AGENT_PYPI_INDEX } : {}),
+        },
+      });
+    }
   }
   await mkdir(cfg.dataDir, { recursive: true });
   if (!existsSync(instanceWorkspace(cfg))) {

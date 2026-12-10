@@ -193,6 +193,12 @@ test("deleting a Project asks first, then removes its fold", async ({ page }) =>
 
   await expect(page.locator(".side-project-toggle")).toHaveCount(0);
   await expect(page.getByText("还没有项目", { exact: true })).toBeVisible();
+  // The menu item that opened the confirmation went away with the Project, so
+  // the focus falls back to the workspace's new-session button instead of
+  // <body>: the same-commit opener removal the unit layer cannot stage (#1853).
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement?.matches(".side-new-split > .side-new") ?? false))
+    .toBe(true);
   await expect.poll(() => mock.state.projects.length).toBe(0);
   expect(
     mock.calls.some(
@@ -311,4 +317,95 @@ test("a sentence saved for a conversation survives a reload", async ({ page }) =
 
   await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
   await expect(composer).toHaveValue("刷新之后还要看到这句话");
+});
+
+/**
+ * #2213: the two things the column got wrong about its own hierarchy. A
+ * Project's name names the block its Sessions hang under, so it must start on
+ * the same guide as theirs; and the `+` beside 项目 is the same control as the
+ * other two add buttons, so it has to be drawn the same way. Measured on the
+ * rendered column — a static read of the stylesheet is what predicted the
+ * offset, and it was off by a pixel.
+ */
+test("a Project name and its child Session names share one text guide, and 项目's + is the shared icon", async ({ page }) => {
+  const longProject = "超长项目名称".repeat(8);
+  const longSession = "超长会话名称".repeat(6);
+  await installMockApi(page, {
+    projects: [{ ...DEFAULT_PROJECT, name: longProject }],
+    sessions: [
+      makeSession({ id: "s1", title: "晶体结构分析" }),
+      makeSession({ id: "s2", title: longSession }),
+    ],
+  });
+  await page.goto("/");
+
+  const projectLabel = page.locator(".side-row.side-project .side-project-toggle .label").first();
+  await expect(projectLabel).toBeVisible();
+  if (!(await page.locator(".side-session-name").first().isVisible().catch(() => false))) {
+    await page.locator(".side-project-toggle").first().click();
+  }
+  const sessionLabel = page.locator(".side-session-name").first();
+  await expect(sessionLabel).toBeVisible();
+
+  const edges = () =>
+    page.evaluate(() => {
+      const left = (selector: string) => {
+        const node = document.querySelector(selector);
+        return node === null ? null : node.getBoundingClientRect().left;
+      };
+      return {
+        project: left(".side-row.side-project .side-project-toggle .label"),
+        session: left(".side-session-name"),
+      };
+    });
+
+  const assertSharedGuide = async (state: string) => {
+    const { project, session } = await edges();
+    expect(project, `${state}: the Project name is rendered`).not.toBeNull();
+    expect(session, `${state}: a child Session name is rendered`).not.toBeNull();
+    assert.ok(
+      Math.abs((project as number) - (session as number)) <= 1,
+      `${state}: the Project name starts at ${project}, its child Session at ${session}`,
+    );
+  };
+
+  await assertSharedGuide("at rest");
+
+  // The long names are what the report asked to hold too: a name that truncates
+  // keeps the same start, because the edge belongs to the row, not the text.
+  const clipping = await projectLabel.evaluate((node) => ({
+    ellipsis: getComputedStyle(node).textOverflow === "ellipsis",
+    truncated: node.scrollWidth > node.clientWidth,
+  }));
+  assert.deepEqual(clipping, { ellipsis: true, truncated: true });
+
+  await page.locator(".side-row.side-project").first().hover();
+  await assertSharedGuide("hovered");
+
+  await sessionLabel.click();
+  await page.mouse.move(5, 5);
+  await assertSharedGuide("with the child Session selected");
+
+  // 项目's `+`: the same 16px / 1.8 stroke glyph as 新建会话 and the Project
+  // row's own `+`, in the same 26px target, still revealed only on hover.
+  const add = page.locator(".side-label-row .side-mini-button.is-add");
+  const box = await add.boundingBox();
+  assert.deepEqual(box === null ? null : { height: box.height, width: box.width }, { height: 26, width: 26 });
+  const glyph = add.locator("svg");
+  await expect(glyph).toHaveCount(1);
+  assert.deepEqual(
+    await glyph.evaluate((node) => ({
+      stroke: node.getAttribute("stroke-width"),
+      viewBox: node.getAttribute("viewBox"),
+      width: node.getBoundingClientRect().width,
+    })),
+    { stroke: "1.8", viewBox: "0 0 24 24", width: 16 },
+  );
+  assert.equal(await add.evaluate((node) => getComputedStyle(node).opacity), "0", "quiet until the heading is pointed at");
+  await page.locator(".side-label-row").hover();
+  await expect
+    .poll(() => add.evaluate((node) => getComputedStyle(node).opacity))
+    .toBe("1");
+  await add.click();
+  await expect(page.getByRole("dialog")).toBeVisible();
 });

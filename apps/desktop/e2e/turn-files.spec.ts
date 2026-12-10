@@ -200,6 +200,14 @@ test("a finished turn names the files it wrote, in the session workspace", async
     contentType: "application/json",
     status: 200,
   }));
+  await page.route(`**/api/sessions/${SESSION}/runs/${DELEGATED}/file-diff?*`, route => route.fulfill({
+    body: JSON.stringify({
+      added: 2, before: false, deleted: 0, kind: "text", path: "main-notes.md",
+      hunks: [{ lines: ["+first", "+second"], newLines: 2, newStart: 1, oldLines: 0, oldStart: 0 }],
+    }),
+    contentType: "application/json",
+    status: 200,
+  }));
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
@@ -290,4 +298,14 @@ test("a finished turn names the files it wrote, in the session workspace", async
   // The delegated turn lists its own file only.
   const delegated = page.locator(".turn-files").filter({ hasText: "已编辑 main-notes.md" });
   await expect(delegated).toHaveCount(1);
+
+  // A created file's comparison is one-sided and stays one line per row: the
+  // split view's two-column grid must not apply to the unified view.
+  await delegated.locator("button.turn-file-head").click();
+  const created = page.locator(".file-diff-unified");
+  await expect(created).toBeVisible();
+  await expect(created.locator(".file-diff-unified-line")).toHaveCount(2);
+  const tops = await created.locator(".file-diff-unified-line").evaluateAll((rows) =>
+    rows.map((row) => row.getBoundingClientRect().top));
+  expect(new Set(tops).size).toBe(tops.length);
 });

@@ -4,7 +4,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { after, before, test } = createTest(import.meta.url, { tags: ["category:ut", "os:macos", "arch:amd64", "arch:arm64", "sandbox:seatbelt"] });
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 
@@ -173,15 +173,38 @@ test("macOS persistent shell retains cwd and exports inside one Seatbelt", async
     });
     assert.equal(first.stdout, "first");
     assert.equal(second.stdout, "kept");
-    assert.equal(second.workingDirectory, "/workspace/nested");
+    // Seatbelt mounts nothing, so the shell reports the directory it really runs
+    // in, by its physical path (#2071).
+    assert.equal(second.workingDirectory, await realpath(join(workspaceRoot, "nested")));
     assert.equal(second.environmentRevisionId, "system-shell-seatbelt-v1");
+    // A cwd the shell stored as a host path is where the next ephemeral Shell
+    // and Python start.
+    const profile = profiles.get("macos-session", "main", permissionEpoch.id);
+    const ephemeral = await executeShell(config(), {
+      agentId: "main",
+      code: "pwd -P",
+      executionId: "macos-shell-3",
+      permissionEpoch,
+      workspaceRoot,
+    }, undefined, profile, gateways);
+    assert.equal(ephemeral.exitCode, 0, ephemeral.stderr);
+    assert.equal(ephemeral.stdout.trim(), second.workingDirectory);
+    const python = await executePython(config(), {
+      agentId: "main",
+      code: "import os; print(os.getcwd())",
+      executionId: "macos-shell-4",
+      permissionEpoch,
+      workspaceRoot,
+    }, undefined, undefined, profile, gateways);
+    assert.equal(python.exitCode, 0, python.stderr);
+    assert.equal(python.stdout.trim(), second.workingDirectory);
   } finally {
     await manager.close();
     await gateways.close();
   }
 });
 
-test("macOS ephemeral shell reports logical workspace provenance", async (context) => {
+test("macOS ephemeral shell reports the workspace's host path", async (context) => {
   if (process.platform !== "darwin" || !seatbeltUsable) {
     assert.fail("Seatbelt is unavailable on this host");
     return;
@@ -198,8 +221,81 @@ test("macOS ephemeral shell reports logical workspace provenance", async (contex
       workspaceRoot,
     }, undefined, undefined, gateways);
     assert.equal(result.exitCode, 0, result.stderr);
-    assert.equal(result.workingDirectory, "/workspace");
+    assert.equal(result.workingDirectory, workspaceRoot);
     assert.equal(result.environmentRevisionId, "system-shell-seatbelt-v1");
+  } finally {
+    await gateways.close();
+  }
+});
+
+test("macOS Seatbelt opens a workspace file through the path the shell reports", async (context) => {
+  if (process.platform !== "darwin" || !seatbeltUsable) {
+    assert.fail("Seatbelt is unavailable on this host");
+    return;
+  }
+  const gateways = new EgressGatewayRegistry(dataDir, undefined, async () => [
+    { address: "127.0.0.1", family: 4 },
+  ]);
+  try {
+    // #2071: `pwd` used to answer /workspace, a name only `cd` could translate.
+    // The path a Shell reports has to be one any command can open.
+    const result = await executeShell(config(), {
+      agentId: "main",
+      code: [
+        "printf notes > notes.md",
+        "here=$(pwd)",
+        `cat "$here/notes.md"`,
+        `ls "$here/notes.md" >/dev/null && printf opened`,
+      ].join("\n"),
+      executionId: "macos-seatbelt-reported-path",
+      permissionEpoch: epoch("macos-reported-path"),
+      workspaceRoot,
+    }, undefined, undefined, gateways);
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.equal(result.stdout, "notesopened");
+    assert.equal(await realpath(result.workingDirectory), await realpath(workspaceRoot));
+  } finally {
+    await gateways.close();
+  }
+});
+
+test("macOS Seatbelt lets a command use its own file descriptors and /dev/zero, and no other device", async (context) => {
+  if (process.platform !== "darwin" || !seatbeltUsable) {
+    assert.fail("Seatbelt is unavailable on this host");
+    return;
+  }
+  // #2280: process substitution, /dev/std* and `dd if=/dev/zero` are routine
+  // shell idioms that the profile used to deny. They go through the real
+  // executor and the real profile here, because no CI host runs Seatbelt.
+  const gateways = new EgressGatewayRegistry(dataDir, undefined, async () => [
+    { address: "127.0.0.1", family: 4 },
+  ]);
+  try {
+    const result = await executeShell(config(), {
+      agentId: "main",
+      code: [
+        // Reading a descriptor the process already holds.
+        "printf here > input.txt",
+        "cat /dev/stdin < input.txt; printf .",
+        "/usr/bin/python3 -c \"print(open('/dev/stdin').read().strip())\" < input.txt; printf .",
+        "cat <(printf substitute); printf .",
+        // Writing one reaches the pipe the Runner already captures.
+        "printf out > /dev/stdout; printf .",
+        "dd if=/dev/zero of=zeros.bin bs=1024 count=2 2>/dev/null; wc -c < zeros.bin | tr -d ' \\n'; printf .",
+        "ls /dev/fd > /dev/null && printf listed",
+        // Nothing else under /dev opens, and the zero source is not writable. The
+        // shell reports a refused redirection on its own stderr, which the
+        // grouping discards.
+        "{ if printf x > /dev/zero; then printf wrote-zero; fi; } 2>/dev/null",
+        "if ls /dev > /dev/null 2>&1; then printf listed-dev; fi",
+      ].join("\n"),
+      executionId: "macos-seatbelt-dev-nodes",
+      permissionEpoch: epoch("macos-dev-nodes"),
+      workspaceRoot,
+    }, undefined, undefined, gateways);
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.equal(result.stdout, "here.here\n.substitute.out.2048.listed");
+    assert.equal(result.stderr, "", "no command may be refused by the sandbox");
   } finally {
     await gateways.close();
   }

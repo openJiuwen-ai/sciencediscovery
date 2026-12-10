@@ -51,7 +51,7 @@ const PERMISSION_DESCRIPTIONS: PermissionDescriptionRenderers = {
     `DIRECT HOST EXECUTION: Runner ${runnerId}, ${target}, account ${account}, workspace ${workspaceRoot}, cwd ${cwd || "."}`
     + `${subagentId ? `, subagent ${subagentId}` : ""}. No sandbox filesystem, process or network isolation; host credentials may be accessible.`
     + ` The sandbox network mode and domain allowlist do not apply here, so a host just denied in the sandbox may still be reached through this channel.`
-    + ` Host effects cannot all be tracked or rolled back. Matching consent covers only this exact command and scope during this Agent run, with no fixed TTL.`
+    + ` Host effects cannot all be tracked or rolled back. Allow similar covers this kind of command — the program plus the subcommands its CLI declares (for example gh issue edit, kubectl get pods), or this exact line for a program with no declared subcommand — for the rest of this Session on the same Runner, target, account, workspace and cwd, until it is revoked in settings; a flag before the subcommand is complete, a chained line or a wrapped line is covered only as itself. There is no fixed TTL.`
     + ` Approval does not execute. Command:\n${command}`,
   "specialist-runtime": ({ runtime, workspaceRoot }) =>
     `Run ${runtime} directly on the API host in ${workspaceRoot}. This removes the outer sandbox for this task; platform tools retain their own permissions.`,
@@ -122,6 +122,16 @@ function compactCount(value: number): string {
   return Math.round(value).toLocaleString("en-US");
 }
 
+/** A stage failure the engine prefixes with its role, e.g. `ideate: ...`. */
+const IDEA_RESEARCH_STAGE_REASONS: Record<string, string> = {
+  ideate: "The ideate stage produced no usable hypothesis, so the research was interrupted. Start a new research to keep exploring.",
+};
+
+function ideaResearchStageReason(reason: string): string | undefined {
+  const stage = /^([a-z_]+):\s/u.exec(reason)?.[1];
+  return stage === undefined ? undefined : IDEA_RESEARCH_STAGE_REASONS[stage];
+}
+
 export const EN: Text = {
   configurationLegacy: {
     title: "Enable connector", awaiting: "Awaiting confirmation", change: "Change", scope: "Scope", session: "This session only",
@@ -149,7 +159,7 @@ export const EN: Text = {
           hint: { artifact: "A version of this artifact was not carried in the package.", cas: "The package references object content that is missing.", evolve: "The evolution search's candidate trees, scores or budgets were not carried.", review: "A review record could not be written or read while packaging.", run: "The record of this run is incomplete.", trajectory: "A trajectory entry of this session could not be read.", version: "The original content of a file version is missing.", workspace: "A workspace file's content could not be read or is missing.", unparsed: "The package manifest carries this entry, but it is not readable text." },
           unrepresentable: "unrepresentable value",
           unparsed: (raw: string) => `${raw} (not readable text)`,
-        }, importHint: "Restore conversation, files and evidence as a read-only snapshot. Continuing research creates an independent new session. The original record is preserved.", branchHint: "Choose a completed reply. The branch inherits the prefix and recoverable evidence, excluding later research.", reply: "Branch starting point", working: "Working…", startExport: "Start export", cancelAction: "Cancel", chooseFile: "Choose a file", reselect: "Choose another", confirmImport: "Import", exportSaving: "Saving package…", exportSaved: "Package saved", exportSaveFailed: "Failed to save the package", exportCanceled: "Export canceled", openLocation: "Open file location", exportsInProgress: (count: number) => `${count} export${count === 1 ? "" : "s"} in progress`, retrySave: "Retry save", savedExports: "Saved packages",
+        }, importHint: "Restore conversation, files and evidence as a read-only snapshot. Continuing research creates an independent new session. The original record is preserved.", branchHint: "Choose a completed reply. The branch inherits the prefix and recoverable evidence, excluding later research.", reply: "Branch starting point", working: "Working…", startExport: "Start export", cancelAction: "Cancel", chooseFile: "Choose a file", reselect: "Choose another", confirmImport: "Import", importedSuccess: "Research package imported.", importedSessionCount: (count: number) => `Research package imported: ${count} sessions.`, importedAlreadyInProject: "This research package is already in this project. The original session was opened and no duplicate copy was created.", exportSaving: "Saving package…", exportSaved: "Package saved", exportSaveFailed: "Failed to save the package", exportCanceled: "Export canceled", openLocation: "Open file location", exportsInProgress: (count: number) => `${count} export${count === 1 ? "" : "s"} in progress`, exportStageQueued: "Queued to pack", exportStagePackaging: "Packing…", exportRecords: "Export records", retrySave: "Retry save",
   },
   /** Export history: the study packages this machine has saved, reachable again
    *  after the export dialog closed or the app restarted (#1154). */
@@ -216,6 +226,11 @@ export const EN: Text = {
     subtitle: "Signing in with HUAWEI ID grants credits you can spend on the free model. The sign-in button below opens the HUAWEI account page in your default browser (this application does not access or retain the HUAWEI ID phone number).",
     huaweiButton: "Continue with HUAWEI ID",
     skipToModel: "Skip for now and configure a custom model",
+    localTokenLink: "Use a local access token",
+    localTokenTitle: "Connect to the local service",
+    localTokenBody:
+      "This browser has no access credential yet. On the machine running ScienceDiscovery, read secrets/auth-token in the data directory (by default .sciencediscovery-data/secrets/auth-token) and paste it below; if SCIENCE_AGENT_AUTH_TOKEN is set, use that value.",
+    localTokenRejected: "The local service refused this credential. Copy it again from secrets/auth-token on that machine and retry.",
     entering: "Entering the workspace…",
     redirecting: "Waiting for HUAWEI ID…",
     verifying: "Confirming your session…",
@@ -326,6 +341,9 @@ export const EN: Text = {
   },
   sidebar: {
     title: "Research sessions",
+    /** The splitter's accessible name; the current width is announced through
+     *  `aria-valuenow`, so it is not repeated here. */
+    resizeLabel: "Resize task list",
     githubStar: "Star this project on GitHub",
     newTask: "New session",
     project: "Projects",
@@ -414,7 +432,6 @@ export const EN: Text = {
     title: "Trajectory",
     summary: (turns: number, entries: number, agents: number) => `${turns} turns · ${entries} records · ${agents} agents`,
     refresh: "Refresh",
-    back: "Back to chat",
     loading: "Reading the trajectory…",
     loadError: "Could not read the trajectory",
     retry: "Retry",
@@ -440,6 +457,7 @@ export const EN: Text = {
       update: "Update",
     },
     requestMeta: (messages: number, tools: number) => `${messages} messages · ${tools} tools`,
+    requestAria: (number: number) => `Request ${number}: open this call's complete snapshot`,
     retryBadge: "Retry",
     firstBadge: "First request",
     systemPromptRow: "System prompt",
@@ -449,6 +467,8 @@ export const EN: Text = {
     trimmedRow: (messages: number | undefined, pruned: number | undefined) =>
       ["Older history changed", messages === undefined ? "" : `${messages} messages dropped`, pruned === undefined ? "" : `${pruned} tool results pruned`].filter(Boolean).join(" · "),
     uncomparedRow: "The previous request's input could not be read, so this request was not compared.",
+    updateRow: (systemChanged: boolean, toolsChanged: boolean) =>
+      [systemChanged ? "System prompt updated" : "", toolsChanged ? "Tool definitions updated" : ""].filter(Boolean).join(" · "),
     duration: "Duration",
     actualDuration: "Actual duration",
     equalWidth: "Equal width",
@@ -462,6 +482,8 @@ export const EN: Text = {
     searchPlaceholder: "Search titles, tools, agents, status or content",
     searchEmpty: "No matching records.",
     searchEarlier: "The matching record may be on an earlier page; load earlier records.",
+    clickToLoadEarlier: "Click to load earlier records",
+    gapRows: (count: number) => `${count} earlier requests are not loaded`,
     timelineAria: "Trajectory timeline",
     laneMain: "Main Agent",
     subCalls: "Subcalls",
@@ -502,11 +524,38 @@ export const EN: Text = {
       input: "Input",
       output: "Output",
       thinking: "Think",
+      systemPrompt: "System prompt",
+      toolList: "Tools",
+      content: "Content",
+      preview: "Preview",
+      args: "Arguments",
+      schema: "Schema",
+      timing: "Timing",
+      options: "Options",
+      update: "Update",
+      before: "Before",
+      after: "After",
+      toolsAdded: "Tools added",
+      toolsRemoved: "Tools removed",
+      unchanged: "No change",
+      noConfig: "Options not recorded",
+      comparisonUnavailable: "The previous request could not be read, so this comparison is unavailable",
+      usage: "Usage",
+      model: "Model",
+      toolCalls: "Tool calls",
+      loading: "Reading…",
+      noTools: "This request has no tool definitions.",
+      noArgs: "No arguments were recorded.",
+      noResult: "No result was recorded.",
+      noSchema: "No definition of this tool was found.",
+      noContent: "No content was recorded.",
+      time: "Time",
     },
     contextSource: {
       durable: (channel: string) => `Durable state · ${channel}`,
       attachment: (source: string) => `Attachment · ${source}`,
       runtime: "Runtime context",
+      systemReminder: "Session reminder",
       other: (source: string) => source,
     },
     errors: {
@@ -579,16 +628,15 @@ export const EN: Text = {
     permissionFull: "Full access",
     permissionFullDesc: "Access the internet and any file on your computer without restriction",
     /** The pill stays usable during a run (#1330): the switch applies to the
-     *  tool calls that have not run yet. It settles a waiting approval only
-     *  when the new policy covers it: `direct_code` keeps asking, even under
-     *  full access. */
+     *  tool calls that have not run yet. It settles every waiting approval the
+     *  new policy covers, including a direct-host command under full access. */
     permissionModeRunning: "Permission mode (this run is going; changes affect later tool calls)",
     /** Says what the server actually does: the switch waits for an executing
      *  tool to finish, then stops the session's kernels and shell sessions and
      *  loses their in-memory state; it settles a waiting approval only when the
      *  new policy covers it. Allow once is the safe path for a run that only
      *  needs the current request released. */
-    permissionRunningHint: "Still running: the change affects later tool calls and stops this session's kernels and shell sessions (their in-memory state is lost; an executing tool finishes first, then the switch takes effect); only approvals the new policy covers are settled, direct-on-machine requests still ask separately; to release only this request, use Allow once.",
+    permissionRunningHint: "Still running: the change affects later tool calls and stops this session's kernels and shell sessions (their in-memory state is lost; an executing tool finishes first, then the switch takes effect); only approvals the new policy covers are settled; to release only this request, use Allow once.",
     attachHint: (limit?: string) => limit === undefined
       ? "Files go into this session's workspace, where the agent can read them. You can also drag files onto the window."
       : `Files go into this session's workspace, where the agent can read them. A single file may be up to ${limit}. You can also drag files onto the window.`,
@@ -959,6 +1007,8 @@ export const EN: Text = {
     toolOutput: "Output",
     toolError: "Error",
     openInPanel: "Open in panel",
+    searchAction: (query: string) => query ? `Search the web: ${query}` : "Search the web",
+    listFilesAction: (path: string) => path && path !== "." ? `List files: ${path}` : "List workspace files",
     toolCompleted: (name: string) => `Called ${name}`,
     toolFailed: (name: string) => `Call failed: ${name}`,
     inputTruncated: "The input was truncated by the retention policy.",
@@ -1013,6 +1063,7 @@ export const EN: Text = {
     imageLoading: (label: string) => `Loading image: ${label}`,
     imageMissing: (label: string) => `Image not found: ${label}`,
     imageFailed: (label: string) => `This image cannot be shown: ${label}`,
+    imageUnreadable: (label: string) => `Could not read this image: ${label}`,
     imageOpen: "Open the image in the panel",
     fileOpen: (path: string) => `Open ${path} in the panel`,
     /** A fenced block with no info string. */
@@ -1383,10 +1434,11 @@ export const EN: Text = {
     retest: "Test again",
     finish: "Start using",
     testing: "Testing…",
-    testOk: (latency: number) => `✓ Basic check passed (${latency} ms)`,
-    // A pass proves the provider answers one minimal request — nothing about
-    // the session run path, thinking, or tool use (issue #824).
-    basicCheckNotice: "Basic check only: it does not verify the full session run path, thinking, or tool use.",
+    testOk: (latency: number) => `✓ Connected (${latency} ms)`,
+    // A pass proves only that the provider answered one minimal request. One
+    // visible line says what it does not cover; the full sentence stays in the
+    // row's title. #1535 supersedes #824's "Basic check passed" verdict.
+    basicCheckNotice: "Connectivity only; no session run, thinking or tool use.",
     missingKey: "Enter an API key first.",
     missingModel: "Choose or enter a model name first.",
     testCategories: {
@@ -1475,13 +1527,24 @@ export const EN: Text = {
       defaultFailed: "Could not make this the default model. Try again.",
       test: "Test connection",
       testFailed: (message: string) => `✕ ${message}`,
-      testOk: (latency: number) => `✓ Basic check passed (${latency} ms)`,
-      testOkNotice: "Basic check only: it does not verify the full session run path, thinking, or tool use.",
-      testOkShort: "Basic check only",
+      testOk: (latency: number) => `✓ Connected (${latency} ms)`,
+      testOkNotice: "Connectivity only: it does not verify the full session run path, thinking, or tool use.",
+      testOkShort: "Connectivity only; no session run, thinking or tool use.",
       timeout: "Test timeout (seconds)",
       timeoutHint: "How long one test may wait: a whole number of seconds from 1 to 60. It applies to this model only; without a value of its own, a model uses the default.",
       timeoutInvalid: "The test timeout must be a whole number of seconds from 1 to 60.",
       timeoutSaveFailed: "Could not save the test timeout. Try again.",
+      lastTest: "Last test",
+      lastTestPassed: "passed",
+      lastTestFailed: "failed",
+      lastTestLimit: (seconds: number) => `limit ${seconds} s`,
+      lastTestProviderStatus: (status: number) => `provider status ${status}`,
+      lastTestDestinationChanged: "The address or protocol changed after this test. Run it again.",
+      copyDiagnostics: "Copy diagnostics",
+      copied: "Copied",
+      copyFailed: "Copy failed. Try again.",
+      dismissResult: "Dismiss result",
+      dismissFailed: "Could not clear the last result. Try again.",
       requiresSignIn: "Sign-in required",
       delete: "Delete",
       deleteConfirm: (name: string) => `Delete the model "${name}"?`,
@@ -2101,7 +2164,7 @@ export const EN: Text = {
         "sandbox-network": { label: "Sandbox network", description: "Network access for run_shell" },
         remote: { label: "Runtime environments", description: "Runner connections, resources, scientific environments and global package sources" },
         quotas: { label: "Run quotas", description: "Concurrency, output, workspace and upload limits" },
-        web: { label: "Web search", description: "JiuwenSwarm search services and webpage reading" },
+        web: { label: "Web search", description: "Search, webpage fetching and cache for the active backend" },
         proxies: { label: "Network proxies", description: "Default proxy, servers and module policies" },
         timeouts: { label: "Timeouts", description: "Wall-clock limits and unlimited mode" },
         "session-management": { label: "Session management", description: "Archived sessions, to restore or delete for good" },
@@ -2491,16 +2554,30 @@ export const EN: Text = {
           details: "Environment details",
         },
         web: {
-          help: "Configure search and webpage reading for JiuwenSwarm.",
+          help: "Configure web search, fetching and cache for the active backend; JiuwenSwarm uses only its compatible subset.",
           unsupported: "This page currently supports only the JiuwenSwarm backend.",
           free: "Free search",
           freeHint: "No key required. Keep an engine enabled to search without paid credentials.",
           paid: "Paid search services",
           paidHint: "Saved keys make services available to JiuwenSwarm paid search. The backend determines attempt order; calls may incur charges.",
+          paidNativeHint: "Enabled services with a saved key join search; the backend determines the attempt order. Calls may incur charges.",
+          deepseekEnable: "Enable DeepSeek search and fetching",
+          deepseekEnableHint: "Configure the DeepSeek API key first; when off, DeepSeek is not used for search or fetching.",
+          deepseekDisabled: "DeepSeek is not enabled; saving its key does not turn it on.",
           fetchHeading: "Webpage fetching",
           fetchProvider: "Fetch with",
           fetchDefault: "JiuwenSwarm default",
+          fetchNativeDefault: "Jina (default)",
           fetchCost: "Fetching with DeepSeek incurs charges.",
+          fetchNativeHint: "Configure the matching API key before fetching with a paid provider; DeepSeek also needs the switch above.",
+          fetchUnavailable: "The saved reader has no usable key or is not enabled; configure it above or choose another reader.",
+          cacheHeading: "Fetch and cache",
+          cacheHint: "Cached results are reused until they expire; 0 disables caching.",
+          searchCache: "Search cache (seconds)",
+          fetchCache: "Fetch cache (seconds)",
+          proxyHeading: "Proxy policy",
+          proxyMoved: "Web search and fetch use the proxy policy managed on the Network proxies page.",
+          nativeActivation: "Saving applies to later web operations; saved status does not verify service connectivity.",
           keyRequired: "Configure the DeepSeek API key above before using it.",
           deepseekKeyHint: "Saving enables search and shares the key with webpage fetching. Leave blank to keep the saved key.",
           searchInactive: "Search inactive",
@@ -2522,8 +2599,8 @@ export const EN: Text = {
           scope: "Proxy settings apply on the backend host.",
           swarmNote: "JiuwenSwarm search and webpage reading use separate network settings and are unaffected here.",
           test: "Test connection",
-          testOk: "Connected",
-          testFailed: "Connection failed",
+          testOk: "✓ Connected",
+          testFailed: "✕ Connection failed",
           systemTest: "Connection testing is unavailable for system proxies.",
           deleteBody: "A proxy in use cannot be deleted. Change the settings that reference it first.",
           modules: "Module proxies",
@@ -2645,6 +2722,10 @@ export const EN: Text = {
     download: "Download",
     fullscreen: "Read full screen",
     exitFullscreen: "Exit full screen",
+    /** The three type sizes offered in full screen for Markdown and plain
+     *  text; the number is the size in CSS pixels. */
+    readerFont: "Text size",
+    readerFontSize: (size: number) => `Text size ${size} pixels`,
     version: "Version",
     searchArtifacts: "Search artifacts",
     searchFiles: "Search files",
@@ -2680,8 +2761,11 @@ export const EN: Text = {
    *
    *  The run card and the full panel share this block; the wording is written
    *  for the panel and shortened for the card, so a run is called the same
-   *  thing in both places. */
-  evolve: {
+   *  thing in both places. */  evolve: {
+    /** A provider failure cost the run expansions; the score came from fewer
+     *  attempts than planned (#1669). */
+    droppedExpansions: (count: number) => `${count} expansion${count === 1 ? "" : "s"} lost to a provider error (HTTP 422) — this score comes from fewer attempts.`,
+    droppedExpansionsFailed: (count: number) => `${count} expansion${count === 1 ? "" : "s"} lost to a provider error (HTTP 422).`,
     title: "Program evolution",
     open: "Program evolution",
     moreRuns: (count: number) => `${count} more`,
@@ -2750,11 +2834,27 @@ export const EN: Text = {
        create_evolve_run and no search was created. The conversation stops
        there with nothing to press, so it says the search has not started and
        writes out the sentence that continues it. The button sends exactly the
-       sentence the client sends when it can carry the design itself. */
+       sentence the client sends when it can carry the design itself.
+
+       A design started with pauses uses the same block for the same gap: when
+       the model wrote the checkpoint as prose there is no card and no confirm
+       button, though the design is in fact waiting for the reader. The block
+       says only that the card is missing and writes the confirmation sentence
+       out; the client never confirms on the reader's behalf. */
     stall: {
       title: "The search has not started",
       stopped: "Auto-continue stopped on this step: it was already carried once, so the client will not push it again.",
       unstarted: "This turn called create_evolve_run, but no search was created.",
+      confirmTitle: "This checkpoint has no card",
+      confirmDetail: (step: number, total?: number) =>
+        (total === undefined ? `The design is waiting for your confirmation: checkpoint ${step} arrived as plain text, with no button to press.`
+          : `The design is waiting for your confirmation: checkpoint ${step}/${total} arrived as plain text, with no button to press.`),
+      /* A prose checkpoint with a title and a reply instruction but no ask in
+         its closing paragraph cannot prove which step is waiting. Naming none
+         is the safe sentence: confirming the wrong step is worse than a
+         step-free nudge. */
+      confirmGenericDetail: "This checkpoint arrived as text without a card; send the sentence below to continue.",
+      confirmGenericReply: "Confirm and continue.",
       send: "Send this sentence to continue:",
       action: "Send this sentence",
     },
@@ -3011,12 +3111,18 @@ export const EN: Text = {
     batch: (done: number, total: number) => `${done}/${total} this round`,
     tokens: (tokens: number) => `${tokens} tokens`,
     tokensUnknown: "Token usage not reported",
-    reason: (reason: string) => reason,
+    reason: (reason: string) => ideaResearchStageReason(reason) ?? reason,
+    /** The engine's own sentence, shown under the localized summary when that
+     *  summary replaces a stage failure; otherwise the summary is already the
+     *  raw reason and there is nothing secondary to add. */
+    reasonDetail: (reason: string) => ideaResearchStageReason(reason) === undefined ? undefined : reason,
     budgetExhausted: (used: number | null, limit: number | null) => {
       const spent = used === null ? "used tokens were not reported" : `${used} tokens used`;
       const cap = limit === null ? "no limit set" : `limit ${limit} tokens`;
       return `The token budget is used up and the research has ended (${spent}, ${cap}). To keep exploring, raise the token limit and start a new research.`;
     },
+    roundBudgetSpent: (round: number, maxRounds: number) =>
+      `The round budget is used up (${round} of ${maxRounds} rounds, with no pending batch). To keep exploring, start a new research.`,
     pause: "Pause",
     resume: "Continue",
     end: "End",
@@ -3268,11 +3374,42 @@ export const EN: Text = {
       openIssue: "Open GitHub issue instead",
     },
     back: "Back",
+    followUp: {
+      title: "Add details",
+      receiptLabel: "Receipt",
+      label: "Additional details",
+      placeholder: "Reproduction steps, logs or screenshots you want to add…",
+      banner: (receipt: string) => `This will be added to ${receipt}; it does not create a new report.`,
+      submit: "Send details",
+      submitting: "Sending…",
+      successTitle: "Details sent",
+      successNote: "They were appended to the same report, so the maintainer sees them together.",
+      done: "Done",
+      notFound: "This report no longer exists; it may have been removed.",
+      processing: "This follow-up is still being submitted; refresh in a moment.",
+      unverified: "The follow-up may already be submitted; refresh before retrying, do not resend it.",
+    },
     history: {
       empty: "No feedback submitted yet",
       delete: "Delete",
+      followUp: "Add details",
+      refresh: "Refresh progress",
+      result: "Result",
+      notes: "Updates",
+      notesExpand: "Show full text",
+      notesCollapse: "Show less",
+      notesTruncated: "Earlier updates are on GitHub",
+      issue: "View progress on GitHub",
       status: {
         submitted: "Submitted",
+        received: "Received",
+        "in-progress": "In progress",
+        resolved: "Completed",
+        declined: "Not planned",
+        closed: "Closed",
+        checking: "Checking…",
+        failed: "Could not check",
+        noRecord: "No record",
       },
     },
     pii: {

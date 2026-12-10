@@ -29,8 +29,8 @@ No workflow maintains its own list of case titles.
 | Tier | Event / authorization | Workflow jobs | Gate / job ceiling |
 | --- | --- | --- | --- |
 | L1 | PR opened, synchronized or reopened (including drafts), or marked ready for review | Architecture, docs, test catalog and E2E metadata checks; no service or browser startup | Required before L2; 10 minutes |
-| L2 (`pr`) | Non-draft PR opened, synchronized, reopened or marked ready for review, after L1; default manual dispatch | L1 + reviewed hermetic UT/ST + Linux binary and Docker distribution gates; selected mocked browser checks run based on the diff, with no external model credentials | Required before enqueue; UT 60, ST 30 minutes |
-| L3 (`merge`) | Maintainer reviews the current head and selects **Merge when ready**; `merge_group: checks_requested` | L1/UT/ST rerun on the group SHA + mocked E2E + nine short real API journeys (including Runner wait/finish decisions); Linux binary, Windows desktop and Docker jobs are skipped | Required before automatic merge; mock E2E 90 minutes; basic worker 60 minutes including setup, target 10–15 minutes of test time |
+| L2 (`pr`) | Non-draft PR opened, synchronized, reopened or marked ready for review, after L1; default manual dispatch | L1 + reviewed hermetic UT/ST + Linux binary and Docker distribution gates; selected mocked browser checks run based on the diff, with no external model credentials | Required before enqueue; UT 60, ST 60 minutes |
+| L3 (`merge`) | Maintainer reviews the current head and selects **Merge when ready**; `merge_group: checks_requested` | L1/UT/ST rerun on the group SHA + mocked E2E + nine short real API journeys (including Runner wait/finish decisions); Linux binary, Windows desktop and Docker jobs are skipped | Required before automatic merge. ST 60 minutes, mock E2E 90 minutes, basic worker 60 minutes including setup, target 10–15 minutes of test time |
 | L4 (`daily`) | Nightly workflow at 16:00 UTC, or explicit dispatch | L3 + Linux binary, Windows desktop installer and Docker distribution gates + twelve nightly cases: DRB-58/59/62/64/75, research team, PUCT compression, J5 statistics, two provenance/card journeys, Biomni DA-13-3/DA-14-1 | Daily failure signal; each research worker 240 minutes including setup |
 | L5 (`release`) | Version release tag push or explicit dispatch | Current L4 set + 45 active BiomniBench-DA tasks with score, tool rounds, RSS, time and token metrics; five retired cases are excluded; the result is an unapproved baseline candidate | Blocks creating the draft Release and its assets, not the already-created tag; a person publishes the draft from the Releases page; Biomni workers 360 minutes, other research workers 240 minutes |
 
@@ -357,8 +357,9 @@ their workspace between jobs, each of them removes what it wrote there
 (`.ci-runtime`, `.ci-results`, `.ci-desktop-real`, `.tmp`) after uploading its
 evidence, and the runner's job-completed hook clears `RUNNER_TEMP` and `/tmp`.
 Real planning and accounting, which hold no credentials, stay on the light
-slots; no credentialed job targets them. `pull_request` (including forks),
-`workflow_dispatch`, `schedule`, `push`, the long real research shards and
+slots; no credentialed job targets them. `pull_request` runs (except trusted
+pull requests on their own `sciencediscovery-pr` pool, below), `workflow_dispatch`,
+`schedule`, `push`, the long real research shards and
 distribution jobs (binaries, Docker, Windows and macOS installers) always stay
 on GitHub-hosted runners. Clearing or
 changing `CI_SELF_HOSTED_MERGE_QUEUE` returns newly created merge-queue runs to
@@ -421,6 +422,52 @@ to `ubuntu-latest`, while jobs already queued waiting for
 `sciencediscovery-light` continue waiting for that label. During a light-runner
 outage, clear `CI_SELF_HOSTED_MERGE_QUEUE` first, then cancel and re-run the
 affected `merge_group` runs (or re-enqueue any PR ejected by the merge queue).
+
+#### Self-hosted routing for trusted pull requests
+
+Because GitHub Actions blanks out `vars.*` on `pull_request` events from fork
+repositories, trusted pull requests route directly in `tier-policy.mjs` without
+a repository variable, targeting the dedicated PR pool labelled
+`[self-hosted, Linux, X64, sciencediscovery-pr]`. The `policy` job, which
+stays GitHub-hosted for every pull request, decides from the event
+(`pullRequestTrust` in `tier-policy.mjs`). A pull request is trusted only when
+all three hold:
+
+1. its author's `author_association` is `OWNER`, `MEMBER` or `COLLABORATOR`;
+2. its head branch is in the author's own fork (`head.repo.owner.login` is the
+   author);
+3. the push that triggered the run was made by the author (`GITHUB_ACTOR` is
+   the author). A push by a collaborator of the author's fork, or by a
+   maintainer through "Allow edits by maintainers", runs on GitHub-hosted
+   runners.
+
+Everything else, including every contributor and first-time contributor pull
+request, stays on GitHub-hosted runners. The `policy` log prints the decision
+and its reason (`self-hosted PR routing: ON|OFF (...)`). An organization member
+whose membership is private may be reported as `CONTRIBUTOR`; that pull request
+simply stays hosted. Keep the repository's **Settings → Actions → General →
+Fork pull request workflows** set to **Require approval for all external
+contributors** so untrusted fork PRs require maintainer approval before running
+a workflow that edits `.github/workflows/ci.yml` or `.ci/tier-policy.mjs`.
+
+For a trusted pull request, `l1`, `e2e-plan`, `coverage`, `merge-gate`, `UT`,
+`ST`, `Desktop UI-ST and mocked E2E` and the selected mocked E2E shards use
+`[self-hosted, Linux, X64, sciencediscovery-pr]`, with the same local-cache
+and no-sudo adaptations as the merge-queue pool. Distribution jobs (`Binary
+release` for `x86_64` and `aarch64`, `Docker image`, and outside the PR profile
+the Windows and macOS installers) always stay on GitHub-hosted runners.
+
+Deployment rules for `sciencediscovery-pr`:
+
+- Register PR runners with `--labels sciencediscovery-pr` only (never
+  `sciencediscovery` or `sciencediscovery-light`).
+- Mount a dedicated `/ci-cache-pr` host directory into `/ci-cache` and dedicated
+  `/runner-state` directories (`docker-runner-pr`) so PR runs never share
+  persistent cache or runner state with the merge-queue pools.
+- Keep `tmpfs` for `_work` and `/tmp` with the `job-completed.sh` hook so
+  per-job workspaces and temporary files are cleared between runs.
+- If the `sciencediscovery-pr` pool goes offline, pause or revert the PR
+  routing in `tier-policy.mjs` and re-run affected PRs.
 
 ### Isolated JiuwenSwarm state
 
@@ -864,10 +911,35 @@ pnpm ci:run -- --case e2e.mocked
 `ci:run` requires at least one positive `--tag` or `--case`, verifies the
 native architecture, and preflights every selected case before starting any
 of them. Live cases additionally require `CI_ALLOW_REAL=1` and their documented
-credential variables. The NPU smoke
-requires `CI_ALLOW_NPU=1` and an explicit `SCIENCE_AGENT_NPU_PYTHON` from the
-dedicated NPU environment; it fails closed in this generic image. Its catalog
-entry explains the host requirement.
+credential variables.
+
+The NPU layer is the tagged plan too. `pnpm ci:st:npu` runs
+`node test/support/tagged/shared.mjs run --profile npu --slice st`, the `npu`
+policy of `test/support/tagged/profiles.mjs`: every `npu:required` ST case on
+Linux/amd64, instead of a hand-written script list. Today
+`services/runner/workloads/npu-smoke-test.py` is the only source that carries the
+tag, so the plan holds one case; the evolve NPU scoring chain joins the layer
+when #2237 lands it with the same tag. It fails closed rather than skipping: the
+layer needs `CI_ALLOW_NPU=1` and an explicit `SCIENCE_AGENT_NPU_PYTHON` from the
+dedicated NPU environment, and its preflight runs that interpreter to prove
+MindSpore selects an Ascend target — an exported variable cannot answer for a
+host without a device, and a host without the device or the variable fails the
+layer with `UNVERIFIED_CAPABILITY`/`BLOCKED` instead of reporting a pass.
+`services/runner/workloads/npu-smoke-test.py` asserts `device_target=Ascend` and
+`result=[4,4,4]` itself and exits non-zero otherwise, so a CPU build cannot
+leave the layer green.
+
+The strictness differs by entry point. The layer requires
+`SCIENCE_AGENT_NPU_PYTHON`; the probe and the workload argv fall back to
+`python3`, which is what the raw tag query uses on a prepared host:
+
+```bash
+node test/support/tagged/shared.mjs run --npu required
+```
+
+Its catalog entry (`st.npu-smoke`, Linux/amd64) explains the host requirement;
+the generic image has no device, driver or MindSpore runtime, so it remains
+blocked there.
 
 E2E agent turns run on JiuwenSwarm behind the adapter, `run-e2e.sh`'s
 default and the backend the product ships; after the journeys the layer runs
@@ -1158,7 +1230,7 @@ container cannot safely or reliably provide.
 |---|---|---|
 | `test/api/run_real_smoke.sh` | Live model endpoint, credential, outbound network, billable/rate-limited calls | Separate secret-bearing job with `CI_ALLOW_REAL=1` and `SCIENCE_AGENT_LLM_BASE_URL`, `SCIENCE_AGENT_LLM_MODEL`, `SCIENCE_AGENT_LLM_API_TOKEN`; select `st.agent-loop-real` |
 | `npm --prefix .e2e run test:real` and `journey-real-request.spec.ts` | Live OpenAI-compatible endpoint and `E2E_LLM_*`; the real project is deliberately absent by default | Dedicated job with `CI_ALLOW_REAL=1` and the three `E2E_LLM_*` variables; select `e2e.real`, never add it to `pnpm ci:e2e` |
-| Real NPU workloads such as `services/runner/workloads/npu-smoke-test.py` | Vendor device nodes, drivers, runtime libraries, model/data assets, and usually a native aarch64/NPU host | Hardware-specific runner with explicit device mounts and its own acceptance record |
+| Real NPU workloads such as `services/runner/workloads/npu-smoke-test.py` | Vendor device nodes, drivers, runtime libraries, model/data assets, and a dedicated Linux/amd64 NPU host | Hardware-specific runner with explicit device mounts and its own acceptance record; select the opt-in `st-npu` layer (`CI_ALLOW_NPU=1 pnpm ci:st:npu`), which runs the `npu` profile of the tagged plan |
 | Full bubblewrap execution when the host denies unprivileged user namespaces | Docker flags cannot override a host kernel/AppArmor policy that rejects user namespace creation | Run on a Linux worker with user namespaces enabled; record UT/E2E as BLOCKED if the bwrap preflight fails |
 | Host-only sandbox fallback/full-profile validation | A container cannot reproduce every host `/proc/sys`, AppArmor, LXC, and distribution-specific bwrap combination | Keep the existing stubbed capability/unit tests in UT; run real preflight/fallback checks on representative native hosts |
 | Docker Desktop on macOS/Windows | The product runner requires Linux user/mount namespaces and bubblewrap | Use a native Linux CI worker or VM |
@@ -1166,9 +1238,20 @@ container cannot safely or reliably provide.
 The tag catalog keeps unsupported generic-container capabilities discoverable
 instead of silently dropping them. For example,
 `pnpm ci:list -- --tag npu:required` lists `st.npu-smoke` with its limitation.
-On a dedicated amd64 or arm64 NPU environment, set `CI_ALLOW_NPU=1` and point
-`SCIENCE_AGENT_NPU_PYTHON` at the MindSpore-enabled interpreter before running
-that selection. The generic image has neither dependency and remains blocked.
+On a dedicated Linux/amd64 NPU environment, set `CI_ALLOW_NPU=1` and point
+`SCIENCE_AGENT_NPU_PYTHON` at the MindSpore-enabled interpreter, then run
+`pnpm ci:st:npu`: the layer runs the tagged `npu` policy — every `npu:required`
+ST case, which today means the smoke workload until #2237 adds the evolve chain
+— and its preflight fails the whole run unless that interpreter reports an
+Ascend device target. An arm64 NPU host needs a wider policy and wider source
+tags first, because the policy targets Linux/amd64.
+
+The shared runner prepares the workspace itself (`pnpm install
+--frozen-lockfile`, `pnpm build`), so the host needs a package registry or a
+warm pnpm store and network access; it does not install the Python services on
+the ST slice, so a case that starts a sidecar (the evolve chain starts
+`services/evolve` with `uv run --frozen`) also needs a warm `uv` cache. The
+generic image has none of these dependencies and remains blocked.
 
 The hermetic `test/api/run_m1_smoke.sh` is supported and is the ST entry. A
 missing historical/example command such as `test/gateway/run_m0_smoke.sh` is

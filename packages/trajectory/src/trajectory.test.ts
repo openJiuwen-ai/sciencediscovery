@@ -519,6 +519,8 @@ test("the index carries each reply's preview and reported usage, and nothing whe
     const tool = all.find((entry) => entry.kind === "tool" && entry.id.startsWith("action:"));
     assert.equal(tool?.preview, 'run_shell {"command":"ls"}');
     assert.equal(tool?.usage, undefined, "a payload's usage is not attached to a row that is not a completed request");
+    assert.equal(tool?.callId, "c1");
+    assert.equal(tool?.resultPreview, "a.txt");
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -559,4 +561,28 @@ test("a reply payload is read once per process, not once per index build", async
     VersionStore.prototype.readRecord = originalRead;
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("tool events share a call id, and the completion carries its output", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "trajectory-tool-preview-"));
+  const store = new VersionStore(directory), agentId = "main:s";
+  try {
+    const stateRef = await store.putRecord("AgentStateSnapshot", { agentId, trajectoryId: "agent-run" });
+    const modelContext = await store.putRecord("ModelContextSnapshot", { input: { systemPrompt: "rules", history: [], tools: [] } });
+    const contextRef = await store.putRecord("ContextAssemblyRecord", { state: stateRef, modelContext, turn: 0 });
+    const evidence = { agentId, agentRunId: "agent-run", turn: 0, contextRef, stateRef, recordedAt: "2026-12-08T10:00:00.000Z" };
+    const events = [
+      { type: "tool.started", trace: { id: "c1", name: "run_shell", args: { command: "ls" } }, evidence },
+      { type: "tool.completed", trace: { id: "c1", name: "run_shell", details: { stdout: "a.txt\n" } },
+        evidence: { ...evidence, recordedAt: "2026-12-08T10:00:02.000Z", endedAt: "2026-12-08T10:00:02.000Z" } },
+    ].map((event, index) => ({ id: `tool-${index}`, agentId, runId: "agent-run", streamId: "main", sequence: index + 1,
+      createdAt: "2026-12-08T10:00:02.000Z", event }));
+    const view = await openSessionTrajectory(directory, { sessionId: "s", agents: [{ id: agentId, label: "Main" }], events }, new AbortController().signal);
+    const call = view.index.entries.find((entry) => entry.eventType === "tool.started");
+    const done = view.index.entries.find((entry) => entry.eventType === "tool.completed");
+    assert.equal(call?.callId, "c1");
+    assert.equal(call?.preview, 'run_shell {"command":"ls"}');
+    assert.equal(done?.callId, "c1");
+    assert.equal(done?.resultPreview, "a.txt");
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });

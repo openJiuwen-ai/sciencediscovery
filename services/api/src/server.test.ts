@@ -36,6 +36,7 @@ import { PermissionWaitExpiredError, resolveModelFacts } from "@sciencediscovery
 import type {
   ApiError,
   ArtifactDerivation,
+  ArtifactReviewRun,
   ArtifactVersionProvenance,
   ArtifactVersionDiff,
   ConfirmSkillReviewDraftResult,
@@ -72,6 +73,8 @@ import type {
   RunStreamEvent,
   PromptManifest,
   Project,
+  ReviewFeedback,
+  ReviewerAuditTask,
   RuntimeSettingsDetails,
   RuntimeStatus,
   RemoteHostTarget,
@@ -7724,10 +7727,13 @@ test("failed subagent tool steps retain raw input and the full error result", { 
   );
   const toolStep = subagents.body[0]?.steps.find((step) => step.kind === "tool");
   assert.equal(toolStep?.input, pythonCommand(subagentPythonCode));
-  const execution = toolStep?.details as { state?: string; exitCode?: number } | undefined;
-  assert.equal(execution?.state, "failed");
+  const execution = toolStep?.details as { state?: string; outcome?: string; exitCode?: number } | undefined;
+  // #2058: the Runner completed the execution, and the command's own exit is
+  // what failed. The lifecycle state says the first, the outcome the second.
+  assert.equal(execution?.state, "completed");
+  assert.equal(execution?.outcome, "command-failed");
   assert.equal(execution?.exitCode, 1);
-  assert.equal(toolStep?.status, "failed", "Failed Shell result must remain failed in the subagent timeline");
+  assert.equal(toolStep?.status, "failed", "A command that exited non-zero must remain a failed step in the subagent timeline");
   assert.ok((toolStep?.content.length ?? 0) > 400);
   assert.match(toolStep?.content ?? "", /RuntimeError/);
   assert.match(toolStep?.content ?? "", /y{650}/);
@@ -8226,6 +8232,93 @@ test("hierarchical settings and Project/Session lifecycle APIs preserve and dele
   await waitForRemoval(resolve(tempRoot, "projects", project.body.id));
 });
 
+test("deleting a Session or Project settles the evolution searches it owns", async (context) => {
+  // A live evolve run is not a conversation run, so the existing 409 guard
+  // never sees it. Deleting its Session must stop it and leave no record
+  // "running" with its owner gone — and a finished record must survive
+  // untouched, or the deletion would rewrite history it did not make.
+  const tempRoot = resolve(process.cwd(), ".tmp", `evolve-deletion-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const seedRun = async (sessionId: string, id: string, status: "running" | "succeeded"): Promise<string> => {
+    const directory = resolve(tempRoot, "evolution", "runs", id);
+    await mkdir(directory, { recursive: true });
+    const file = resolve(directory, "run.json");
+    await writeFile(file, JSON.stringify({
+      algorithm: "puct", candidates: 0, costCents: 0,
+      createdAt: new Date().toISOString(),
+      goal: { algorithm: "puct" }, id, lastSeq: 0, sessionId, status, tokens: 0,
+    }));
+    return file;
+  };
+  const readRun = async (file: string): Promise<{ status: string; finishedAt?: string; error?: string }> =>
+    JSON.parse(await readFile(file, "utf8"));
+
+  const { origin } = await startTestApi(context, tempRoot);
+  const headers = { ...authorization, "content-type": "application/json" };
+
+  // A Project with two Sessions: deleting it must reach the runs of both.
+  const project = await jsonRequest<CreateProjectResponse>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Evolve deletion project" }), headers, method: "POST",
+  });
+  const secondSession = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ title: "Second live search" }), headers, method: "POST",
+  });
+  const liveFirst = await seedRun(project.body.firstSession.id, "run-live-first", "running");
+  const liveSecond = await seedRun(secondSession.body.id, "run-live-second", "running");
+  const finished = await seedRun(project.body.firstSession.id, "run-finished", "succeeded");
+
+  const deletedProject = await fetch(`${origin}/api/projects/${project.body.id}`, {
+    body: JSON.stringify({ confirmationId: project.body.id }), headers, method: "DELETE",
+  });
+  assert.equal(deletedProject.status, 200);
+  for (const file of [liveFirst, liveSecond]) {
+    const record = await readRun(file);
+    assert.equal(record.status, "stopped", `${file} was left with a live search after its Project was deleted`);
+    assert.ok(record.finishedAt);
+    assert.equal(record.error, undefined, "a deletion is not a failure and must not render as one");
+  }
+  assert.equal((await readRun(finished)).status, "succeeded");
+
+  // Deleting one Session stops that Session's search only.
+  const soloProject = await jsonRequest<CreateProjectResponse>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Evolve deletion solo" }), headers, method: "POST",
+  });
+  const other = await jsonRequest<Session>(`${origin}/api/projects/${soloProject.body.id}/sessions`, {
+    body: JSON.stringify({ title: "Survives the delete" }), headers, method: "POST",
+  });
+  const soloRun = await seedRun(soloProject.body.firstSession.id, "run-solo", "running");
+  const otherRun = await seedRun(other.body.id, "run-other-session", "running");
+
+  const deletedSession = await fetch(`${origin}/api/sessions/${soloProject.body.firstSession.id}`, {
+    body: JSON.stringify({ confirmationId: soloProject.body.firstSession.id }), headers, method: "DELETE",
+  });
+  assert.equal(deletedSession.status, 200);
+  assert.equal((await readRun(soloRun)).status, "stopped");
+  assert.equal((await readRun(otherRun)).status, "running");
+
+  // A refused delete must not end a search: the confirmation is checked
+  // before the sweep, not left to the store after it.
+  const wrongConfirmation = await fetch(`${origin}/api/sessions/${other.body.id}`, {
+    body: JSON.stringify({ confirmationId: soloProject.body.firstSession.id }), headers, method: "DELETE",
+  });
+  assert.equal(wrongConfirmation.status, 400);
+  assert.equal((await readRun(otherRun)).status, "running");
+
+  // One corrupt evolution record must not make deletion impossible.
+  const corruptProject = await jsonRequest<CreateProjectResponse>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Evolve deletion corrupt" }), headers, method: "POST",
+  });
+  await seedRun(corruptProject.body.firstSession.id, "run-victim", "running");
+  const corrupt = resolve(tempRoot, "evolution", "runs", "run-corrupt");
+  await mkdir(corrupt, { recursive: true });
+  await writeFile(resolve(corrupt, "run.json"), "{ not json");
+  const deletedDespiteCorruption = await fetch(`${origin}/api/sessions/${corruptProject.body.firstSession.id}`, {
+    body: JSON.stringify({ confirmationId: corruptProject.body.firstSession.id }), headers, method: "DELETE",
+  });
+  assert.equal(deletedDespiteCorruption.status, 200);
+});
+
 test("deleting a session/project mirrors the cleanup to the memory-graph sidecar", async (context) => {
   // Verifies the handler wiring: after deleteSession/deleteProject commit on
   // the store, the fire-and-forget sink posts /cleanup/session and
@@ -8472,7 +8565,7 @@ test("model connectivity endpoint uses the encrypted saved credential", async (c
   assert.doesNotMatch(JSON.stringify(tested.body), /encrypted-connectivity-token/);
 });
 
-test("model connectivity test takes its limit from the profile and a request override", async (context) => {
+test("model connectivity test takes its limit from the profile and stores the last result", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `model-connectivity-timeout-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
@@ -8543,6 +8636,14 @@ test("model connectivity test takes its limit from the profile and a request ove
   });
   assert.equal(timedOut.response.status, 200);
   assert.equal(timedOut.body.category, "timeout");
+  // The failure is stored with the destination and limit it ran under, and the
+  // profile revision stays put so this page may test again.
+  const afterTimeout = await jsonRequest<ModelProfile[]>(`${origin}/api/models`, { headers: authorization });
+  const timedOutProfile = afterTimeout.body.find((profile) => profile.id === created.body.id)!;
+  assert.equal(timedOutProfile.lastConnectivityTest?.category, "timeout");
+  assert.equal(timedOutProfile.lastConnectivityTest?.timeoutMs, 300);
+  assert.equal(timedOutProfile.lastConnectivityTest?.destination.baseUrl, `${providerOrigin}/v1`);
+  assert.equal(timedOutProfile.updatedAt, created.body.updatedAt, "recording a result must not move the revision");
   // One retry may raise the limit without editing the saved profile.
   const retried = await jsonRequest<ModelConnectivityTestResult>(endpoint, {
     headers: authorization,
@@ -8551,6 +8652,68 @@ test("model connectivity test takes its limit from the profile and a request ove
   });
   assert.equal(retried.response.status, 200);
   assert.equal(retried.body.ok, true);
+  const afterRetry = await jsonRequest<ModelProfile[]>(`${origin}/api/models`, { headers: authorization });
+  const retriedProfile = afterRetry.body.find((profile) => profile.id === created.body.id)!;
+  assert.equal(retriedProfile.lastConnectivityTest?.ok, true);
+  assert.equal(retriedProfile.lastConnectivityTest?.timeoutMs, 5_000);
+  // 「忽略这次结果」 clears it without running another probe.
+  assert.equal((await fetch(`${origin}/api/models/missing/test-result`, { headers: authorization, method: "DELETE" })).status, 404);
+  const cleared = await fetch(`${origin}/api/models/${created.body.id}/test-result`, { headers: authorization, method: "DELETE" });
+  assert.equal(cleared.status, 200);
+  const afterClear = await jsonRequest<ModelProfile[]>(`${origin}/api/models`, { headers: authorization });
+  assert.equal(afterClear.body.find((profile) => profile.id === created.body.id)?.lastConnectivityTest, undefined);
+});
+
+test("overlapping tests of one revision keep the limit each run measured", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `model-connectivity-key-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const provider = createHttpServer(async (request, response) => {
+    for await (const _chunk of request) {
+      // Drain the probe body; the delay is the only variable.
+    }
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 1_200));
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ choices: [{ message: { content: "OK" }, finish_reason: "stop" }] }));
+  });
+  await new Promise<void>((resolveListen) => provider.listen(0, "127.0.0.1", resolveListen));
+  context.after(() => new Promise<void>((resolveClose) => provider.close(() => resolveClose())));
+  const providerOrigin = `http://127.0.0.1:${(provider.address() as AddressInfo).port}`;
+  const { origin } = await startTestApi(context, tempRoot);
+  const created = await jsonRequest<ModelProfile>(`${origin}/api/models`, {
+    body: JSON.stringify({
+      apiToken: "overlap-token",
+      baseUrl: `${providerOrigin}/v1`,
+      model: "overlap-model",
+      name: "Overlap model",
+      proxyPolicy: "none",
+    }),
+    headers: authorization,
+    method: "POST",
+  });
+  assert.equal(created.response.status, 201);
+  const endpoint = `${origin}/api/models/${created.body.id}/test`;
+  // The short run is in flight when the long one starts. A coordinator key
+  // that leaves the limit out would hand the long run the short run's timeout
+  // and then store its own 5 s deadline beside that result.
+  const shortRun = jsonRequest<ModelConnectivityTestResult>(endpoint, {
+    headers: authorization,
+    body: JSON.stringify({ connectivityTimeoutMs: 300, consent: true }),
+    method: "POST",
+  });
+  await new Promise((resolveDelay) => setTimeout(resolveDelay, 100));
+  const longRun = jsonRequest<ModelConnectivityTestResult>(endpoint, {
+    headers: authorization,
+    body: JSON.stringify({ connectivityTimeoutMs: 5_000, consent: true }),
+    method: "POST",
+  });
+  const [shortResult, longResult] = await Promise.all([shortRun, longRun]);
+  assert.equal(shortResult.body.category, "timeout");
+  assert.equal(longResult.body.ok, true, "the long run was served the short run's result");
+  const listed = await jsonRequest<ModelProfile[]>(`${origin}/api/models`, { headers: authorization });
+  const record = listed.body.find((profile) => profile.id === created.body.id)?.lastConnectivityTest;
+  assert.equal(record?.category, "ok");
+  assert.equal(record?.timeoutMs, 5_000, "the stored limit does not belong to the run that produced the result");
 });
 
 test("provider REST discovers models, reports upstream failure, and keeps manual fallback honest", async (context) => {
@@ -8558,7 +8721,7 @@ test("provider REST discovers models, reports upstream failure, and keeps manual
   await mkdir(tempRoot, { recursive: true });
   context.after(() => removeTestRoot(tempRoot));
 
-  let failDiscovery = false;
+  let discoveryFailure: { body: unknown; status: number } | undefined;
   const receivedAuth: Array<string | undefined> = [];
   const upstream = createHttpServer((request, response) => {
     receivedAuth.push(request.headers.authorization);
@@ -8567,9 +8730,9 @@ test("provider REST discovers models, reports upstream failure, and keeps manual
       response.end(JSON.stringify({ error: "not found" }));
       return;
     }
-    if (failDiscovery) {
-      response.writeHead(403, { "content-type": "application/json" });
-      response.end(JSON.stringify({ error: { message: "model-list permission denied" } }));
+    if (discoveryFailure) {
+      response.writeHead(discoveryFailure.status, { "content-type": "application/json" });
+      response.end(JSON.stringify(discoveryFailure.body));
       return;
     }
     response.writeHead(200, { "content-type": "application/json" });
@@ -8657,20 +8820,68 @@ test("provider REST discovers models, reports upstream failure, and keeps manual
   const afterPreview = await jsonRequest<{ providers: ModelProvider[] }>(`${origin}/api/providers`, { headers: authorization });
   assert.equal(afterPreview.body.providers.length, 1, "a preview never saves a provider");
 
-  failDiscovery = true;
-  const failedPreview = await jsonRequest<{ error: string }>(`${origin}/api/providers/preview-models`, {
+  // A permission failure is honest and has no stable code: only a rejected
+  // credential tells the client to rotate the account session.
+  discoveryFailure = { body: { error: { message: "model-list permission denied" } }, status: 403 };
+  const failedPreview = await jsonRequest<{ code?: string; error: string }>(`${origin}/api/providers/preview-models`, {
     body: previewBody,
     headers: { ...authorization, "content-type": "application/json" },
     method: "POST",
   });
   assert.equal(failedPreview.response.status, 502);
   assert.match(failedPreview.body.error, /403.*model-list permission denied/);
-  const failedRefresh = await jsonRequest<{ error: string }>(
+  assert.equal(failedPreview.body.code, undefined);
+  const failedRefresh = await jsonRequest<{ code?: string; error: string }>(
     `${origin}/api/providers/${provider.body.id}/models?refresh=1`,
     { headers: authorization },
   );
   assert.equal(failedRefresh.response.status, 502);
   assert.match(failedRefresh.body.error, /403.*model-list permission denied/);
+  assert.equal(failedRefresh.body.code, undefined);
+
+  // The credits model authenticates with the account session token. A gateway
+  // 401 is the one failure a client can heal: rotate the rejected token, write
+  // it to the provider and retry. The stable code is what says so.
+  discoveryFailure = {
+    body: { error: { code: "invalid_token", message: "access token is not valid" } },
+    status: 401,
+  };
+  const rejectedPreview = await jsonRequest<{ code?: string; error: string }>(`${origin}/api/providers/preview-models`, {
+    body: previewBody,
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "POST",
+  });
+  assert.equal(rejectedPreview.response.status, 502);
+  assert.match(rejectedPreview.body.error, /401.*invalid_token/);
+  assert.equal(rejectedPreview.body.code, undefined,
+    "a preview lists an unsaved draft with no stored session to refresh");
+  const rejectedRefresh = await jsonRequest<{ code?: string; error: string }>(
+    `${origin}/api/providers/${provider.body.id}/models?refresh=1`,
+    { headers: authorization },
+  );
+  assert.equal(rejectedRefresh.response.status, 502);
+  assert.match(rejectedRefresh.body.error, /401.*invalid_token/);
+  assert.equal(rejectedRefresh.body.code, "PROVIDER_CREDENTIAL_REJECTED");
+
+  // Every other upstream answer keeps its plain 502.
+  discoveryFailure = { body: { error: { message: "rate limited" } }, status: 429 };
+  const rateLimitedRefresh = await jsonRequest<{ code?: string; error: string }>(
+    `${origin}/api/providers/${provider.body.id}/models?refresh=1`,
+    { headers: authorization },
+  );
+  assert.equal(rateLimitedRefresh.response.status, 502);
+  assert.match(rateLimitedRefresh.body.error, /429.*rate limited/);
+  assert.equal(rateLimitedRefresh.body.code, undefined);
+
+  discoveryFailure = { body: { error: { message: "upstream exploded" } }, status: 500 };
+  const failedUpstreamRefresh = await jsonRequest<{ code?: string; error: string }>(
+    `${origin}/api/providers/${provider.body.id}/models?refresh=1`,
+    { headers: authorization },
+  );
+  assert.equal(failedUpstreamRefresh.response.status, 502);
+  assert.match(failedUpstreamRefresh.body.error, /500.*upstream exploded/);
+  assert.equal(failedUpstreamRefresh.body.code, undefined);
+  discoveryFailure = undefined;
 
   const fallback = await jsonRequest<ModelProfile>(`${origin}/api/providers/${provider.body.id}/models`, {
     body: JSON.stringify({ model: "verified-manual-id", vision: true }),
@@ -11763,4 +11974,132 @@ test("Git Skill review rejects changed refs and duplicate names, and restores dr
   assert.equal(restored.commit, updated);
   assert.equal(restored.drafts[0]?.draftId, result.drafts[0]?.draftId);
   assert.equal((await readDrafts()).length, saved.length + 1);
+});
+
+test("Reviewer HTTP routes refuse invalid starts and expose filtered, stale, and queued records", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `reviewer-http-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+
+  // Seed the same on-disk SessionStore the API will open, so the routes can be
+  // exercised without driving a real run to publish a report.
+  const seed = new SessionStore(tempRoot);
+  await seed.load();
+  const project = await seed.createProject("Reviewer HTTP");
+  const session = await seed.createSession(project.id, "HTTP audit", {}, {}, { allowUnconfiguredModel: true });
+  const first = await seed.createArtifactVersion({
+    content: { hash: "a".repeat(64), size: 1 }, kind: "markdown", logicalName: "report.md", mediaType: "text/markdown",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "report.md",
+  });
+  const second = await seed.createArtifactVersion({
+    artifactId: first.artifact.id,
+    baseVersionId: first.version.id,
+    content: { hash: "b".repeat(64), size: 2 }, kind: "markdown", logicalName: "report.md", mediaType: "text/markdown",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "report.md",
+  });
+  const code = await seed.createArtifactVersion({
+    content: { hash: "c".repeat(64), size: 3 }, kind: "other", logicalName: "analysis.py", mediaType: "text/x-python",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "analysis.py",
+  });
+  const review = (version: typeof first.version, id: string): ArtifactReviewRun => ({
+    artifactContentHash: version.content.hash,
+    artifactId: version.artifactId,
+    artifactLogicalName: version.artifactId === code.artifact.id ? "analysis.py" : "report.md",
+    artifactVersionId: version.id,
+    checkpointId: "checkpoint-http",
+    createdAt: "2026-09-09T00:00:00.000Z",
+    decision: "ACCEPT_AND_PROCEED",
+    findings: [],
+    finishedAt: "2026-09-09T00:00:01.000Z",
+    id,
+    reviewerSpecialistVersion: "test",
+    reviewLevel: "quick",
+    sessionId: session.id,
+    status: "completed",
+  });
+  await seed.appendArtifactReview(review(first.version, "review-report-v1"));
+  await seed.appendArtifactReview(review(code.version, "review-code"));
+  const checkpointMessageId = randomUUID();
+  const task: ReviewerAuditTask = {
+    artifactVersionIds: [second.version.id],
+    checkpointMessageId,
+    createdAt: "2026-09-09T00:00:00.000Z",
+    feedbackPolicy: "record",
+    id: randomUUID(),
+    inputFingerprint: "http-task-fingerprint",
+    origin: "manual",
+    reviewLevel: "quick",
+    sessionId: session.id,
+    status: "queued",
+    toolCallId: `manual-review:${checkpointMessageId}`,
+  };
+  await seed.createReviewerAuditTask(task);
+  const feedback: ReviewFeedback = {
+    artifactVersionIds: [second.version.id],
+    createdAt: "2026-09-09T00:00:00.000Z",
+    feedbackFingerprint: "http-feedback-fingerprint",
+    findings: [],
+    id: randomUUID(),
+    policy: "record",
+    reviewIds: [task.id],
+    sessionId: session.id,
+    status: "ready",
+    summary: { critical: 0, inconclusive: 0, warning: 0 },
+    taskId: task.id,
+  };
+  await seed.appendReviewFeedback(feedback);
+  seed.close();
+
+  const { origin } = await startTestApi(context, tempRoot);
+  const jsonHeaders = { ...authorization, "content-type": "application/json" };
+
+  const invalidMessage = await fetch(`${origin}/api/sessions/${session.id}/reviewer-specialist/review`, {
+    body: JSON.stringify({ messageId: "not-a-uuid" }),
+    headers: jsonHeaders,
+    method: "POST",
+  });
+  assert.equal(invalidMessage.status, 400);
+  assert.match((await invalidMessage.json() as ApiError).error, /valid reviewer message id/u);
+
+  const invalidLevel = await fetch(`${origin}/api/sessions/${session.id}/reviewer-specialist/settings`, {
+    body: JSON.stringify({ automaticReviewEnabled: true, level: "smart" }),
+    headers: jsonHeaders,
+    method: "PUT",
+  });
+  assert.equal(invalidLevel.status, 400);
+  assert.match((await invalidLevel.json() as ApiError).error, /quick or deep/u);
+
+  const disabled = await jsonRequest<{ enabled: boolean }>(`${origin}/api/reviewer-specialist/settings`, {
+    body: JSON.stringify({ enabled: false }),
+    headers: jsonHeaders,
+    method: "PUT",
+  });
+  assert.equal(disabled.response.status, 200);
+  const disabledStart = await fetch(`${origin}/api/sessions/${session.id}/reviewer-specialist/review`, {
+    body: JSON.stringify({ messageId: randomUUID() }),
+    headers: jsonHeaders,
+    method: "POST",
+  });
+  assert.equal(disabledStart.status, 409);
+  assert.match((await disabledStart.json() as ApiError).error, /Reviewer Specialist is off/u);
+
+  const reviews = await jsonRequest<ArtifactReviewRun[]>(`${origin}/api/sessions/${session.id}/artifact-reviews`, {
+    headers: authorization,
+  });
+  assert.equal(reviews.response.status, 200);
+  assert.deepEqual(reviews.body.map((item) => item.id), ["review-report-v1"], "a code Artifact review is not a report verdict");
+  assert.equal(reviews.body[0]?.stale, true);
+  assert.equal(reviews.body[0]?.staleSinceVersionId, second.version.id);
+
+  const tasks = await jsonRequest<ReviewerAuditTask[]>(`${origin}/api/sessions/${session.id}/reviewer-audit-tasks`, {
+    headers: authorization,
+  });
+  assert.equal(tasks.response.status, 200);
+  assert.deepEqual(tasks.body.map((item) => item.id), [task.id]);
+
+  const feedbackList = await jsonRequest<ReviewFeedback[]>(`${origin}/api/sessions/${session.id}/review-feedback`, {
+    headers: authorization,
+  });
+  assert.equal(feedbackList.response.status, 200);
+  assert.deepEqual(feedbackList.body.map((item) => item.id), [feedback.id]);
 });

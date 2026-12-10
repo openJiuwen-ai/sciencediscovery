@@ -336,6 +336,73 @@ describe("a configured model row", () => {
       await act(async () => row.renderer.unmount());
     }
   });
+
+  // #1750: the stored compatibility matrix is part of the diagnosis, and the
+  // open row is where the reader sees it without copying anything.
+  it("[#1750] shows the stored compatibility matrix in the open row", async () => {
+    const withMatrix = {
+      ...profile,
+      effectiveConnectivityTimeoutMs: 45_000,
+      lastConnectivityTest: {
+        category: "timeout",
+        destination: { apiProtocol: "openai-chat-completions", baseUrl: "https://api.example.com/v1" },
+        latencyMs: 45_000,
+        message: "The endpoint did not answer before the probe limit",
+        ok: false,
+        protocols: [
+          {
+            apiProtocol: "openai-chat-completions",
+            basic: { category: "timeout", message: "basic", ok: false },
+            streaming: { category: "ok", message: "streaming", ok: true },
+            tools: { category: "ok", message: "tools", ok: true },
+            usage: "unknown",
+          },
+          {
+            apiProtocol: "anthropic-messages",
+            basic: { category: "ok", message: "basic", ok: true },
+            streaming: { category: "ok", message: "streaming", ok: true },
+            tools: { category: "ok", message: "tools", ok: true },
+            usage: "available",
+          },
+        ],
+        testedAt: "2026-01-01T00:00:00.000Z",
+        timeoutMs: 45_000,
+      },
+    } as unknown as ModelProfile;
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(
+        <ModelSettings
+          actions={actions}
+          adding={false}
+          client={new StubClient().asClient()}
+          onAddingChange={noConfirm}
+          signedIn
+          state={{ ...state, models: [withMatrix] } as unknown as WorkspaceState}
+        />,
+      );
+    });
+    try {
+      const row = renderer.root.findAll(
+        (node) => String((node.props as { className?: string })?.className ?? "").split(" ").includes("model-row-main"),
+      );
+      await act(async () => {
+        (row[0]!.props as { onClick: () => void }).onClick();
+      });
+      const matrix = renderer.root.findAll(
+        (node) => String((node.props as { className?: string })?.className ?? "").includes("model-test-record-matrix"),
+      );
+      assert.equal(matrix.length, 1, "the open row does not render the stored matrix");
+      const lines = matrix[0]!.findAll((node) => node.type === "li")
+        .map((li) => li.children.filter((child) => typeof child === "string").join(""));
+      assert.deepEqual(lines, [
+        "openai-chat-completions: basic=timeout streaming=ok tools=ok usage=unknown",
+        "anthropic-messages: basic=ok streaming=ok tools=ok usage=available",
+      ]);
+    } finally {
+      await act(async () => renderer.unmount());
+    }
+  });
 });
 
 describe("the settings directory", () => {
@@ -1587,7 +1654,7 @@ describe("the model row's failed probe", () => {
   });
   // #1635: a pass used to print its caveat on the row and share the failure's
   // grey, so the line read long and said nothing about which state it was.
-  it("[#1635] a passing probe is one grey-free clause, green, caveat in the title", async () => {
+  it("[#1535] a passing probe is a short verdict with a muted caveat line", async () => {
     const renderer = await pressedTest({ latencyMs: 42, ok: true });
     try {
       const found = renderer.root.findAll(
@@ -1598,18 +1665,26 @@ describe("the model row's failed probe", () => {
       assert.ok(props.className.includes("is-ok"), `a passing probe is not marked as a pass: ${props.className}`);
       assert.ok(!props.className.includes("is-fail"), `a passing probe is marked as a failure: ${props.className}`);
       assert.equal(props.title, TEXT.settings.model.testOkNotice,
-        "the caveat is no longer reachable from the passing row");
-      const visible = found[0]!.children.filter((child) => typeof child === "string").join("");
-      assert.ok(visible.includes(TEXT.settings.model.testOk(42)), `the pass line lost its latency: ${visible}`);
-      const note = found[0]!.findAll(
-        (node) => String((node.props as { className?: string })?.className ?? "").includes("model-row-probe-note"),
+        "the full caveat is no longer reachable from the passing row");
+      const verdict = found[0]!.children.filter((child) => typeof child === "string").join("");
+      assert.ok(verdict.includes(TEXT.settings.model.testOk(42)), `the pass line lost its verdict: ${verdict}`);
+      // #1535: the caveat is a muted line of its own, not a clause appended to
+      // the verdict, so the verdict stays the short answer to the button.
+      const caveat = renderer.root.findAll(
+        (node) => String((node.props as { className?: string })?.className ?? "").includes("model-row-probe-caveat"),
       );
-      assert.equal(note.length, 1, "the pass row lost its visible limit on what the probe proves (#824)");
-      assert.equal((note[0]!.children.filter((child) => typeof child === "string").join("")).trim(),
-        "· " + TEXT.settings.model.testOkShort,
-        "the visible clause is not the short one, so the line is long again");
-      assert.ok(!visible.includes(TEXT.settings.model.testOkNotice),
-        `the full sentence is printed on the row again, which is what made it long: ${visible}`);
+      assert.equal(caveat.length, 1, "the pass row lost its visible limit on what the probe proves (#824)");
+      assert.equal((caveat[0]!.children.filter((child) => typeof child === "string").join("")).trim(),
+        TEXT.settings.model.testOkShort,
+        "the visible caveat is not the short sentence");
+      // The caveat may wrap or clip on a narrow row; the full sentence is its
+      // own fallback rather than only the verdict's title.
+      assert.equal((caveat[0]!.props as { title?: string }).title, TEXT.settings.model.testOkNotice,
+        "the caveat carries no title for a clipped line");
+      assert.ok(!verdict.includes(TEXT.settings.model.testOkNotice),
+        `the full sentence is printed on the verdict line again: ${verdict}`);
+      assert.ok(!verdict.includes(TEXT.settings.model.testOkShort),
+        `the caveat is appended to the verdict line again: ${verdict}`);
     } finally {
       await act(async () => renderer.unmount());
     }

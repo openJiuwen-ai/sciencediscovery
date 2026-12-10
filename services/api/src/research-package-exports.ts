@@ -31,9 +31,18 @@ export type ResearchPackageExportStatus = {
   createdAt: string;
   updatedAt: string;
   error?: string;
+  /**
+   * Compressed bytes the task has written to its archive so far (#2174). It is
+   * runtime progress, not task metadata: `persist` keeps it out of the JSON so a
+   * restart cannot resurrect a stale count.
+   */
+  bytesWritten?: number;
 };
 type StoredTask = ResearchPackageExportStatus & { projectId: string; outputPath?: string };
 const RETENTION_MS = 24 * 60 * 60 * 1000;
+/** How often a running writer's byte count is copied onto the task. The status
+ *  route is polled about once a second, so this only has to be finer than that. */
+const PROGRESS_SAMPLE_MS = 100;
 
 /** Runs heavyweight package creation independently of the browser request. */
 export class ResearchPackageExports {
@@ -102,7 +111,9 @@ export class ResearchPackageExports {
     // same task concurrently, and a shared `.tmp` name would let one writer's
     // rename consume the other's temp file (ENOENT).
     const temporary = resolve(this.root, `${task.id}.${randomUUID()}.json.tmp`);
-    await writeFile(temporary, JSON.stringify({ ...task, outputPath: undefined }), "utf8");
+    // Progress is live state: a persisted count would survive a restart and
+    // report bytes for an archive the interrupted task no longer has.
+    await writeFile(temporary, JSON.stringify({ ...task, outputPath: undefined, bytesWritten: undefined }), "utf8");
     await rename(temporary, resolve(this.root, `${task.id}.json`));
   }
 
@@ -112,7 +123,7 @@ export class ResearchPackageExports {
     const now = this.timestamp(), id = randomUUID();
     const active = [...this.tasks.values()].filter((task) => task.status === "queued" || task.status === "running").length;
     if (active >= 8) throw new Error("后台证据包导出任务较多，请稍后重试。");
-    const task: StoredTask = { id, status: "queued", projectId: options.projectId, filename, createdAt: now, updatedAt: now };
+    const task: StoredTask = { id, status: "queued", projectId: options.projectId, filename, createdAt: now, updatedAt: now, bytesWritten: 0 };
     this.tasks.set(id, task);
     await this.persist(task);
     const work = this.queue.then(() => this.run(task, structuredClone(options)));
@@ -145,11 +156,19 @@ export class ResearchPackageExports {
       outputPath = resolve(this.root, `${task.id}.sdresearch`);
       const destination = createWriteStream(outputPath, { flags: "wx" });
       const writeStarted = performance.now();
+      // The status route must answer where the pack is while it is still packing
+      // (#2174). The writer itself has no progress hook, but the file stream's
+      // own `bytesWritten` is exactly the compressed bytes that reached disk.
+      task.bytesWritten = 0;
+      const progressSampler = setInterval(() => { task.bytesWritten = destination.bytesWritten; }, PROGRESS_SAMPLE_MS);
+      progressSampler.unref();
       let writeOk = false;
       try {
         await this.createPackage(options, destination);
         writeOk = true;
       } finally {
+        clearInterval(progressSampler);
+        task.bytesWritten = destination.bytesWritten;
         apiLog.info("research-package.stage", { projectId: options.projectId, sessionId: options.sessionId, level: options.level,
           mode: "export-task", phase: "write", ms: Math.round((performance.now() - writeStarted) * 10) / 10,
           bytes: destination.bytesWritten, ok: writeOk });
@@ -211,7 +230,8 @@ export class ResearchPackageExports {
   async close(): Promise<void> { await this.queue; }
 
   private publicTask(task: StoredTask): ResearchPackageExportStatus {
-    const { id, status, filename, createdAt, updatedAt, error } = task;
-    return { id, status, filename, createdAt, updatedAt, ...(error ? { error } : {}) };
+    const { id, status, filename, createdAt, updatedAt, error, bytesWritten } = task;
+    return { id, status, filename, createdAt, updatedAt, ...(error ? { error } : {}),
+      ...(bytesWritten !== undefined ? { bytesWritten } : {}) };
   }
 }

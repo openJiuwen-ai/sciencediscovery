@@ -37,6 +37,8 @@ needs_neo4j = pytest.mark.science_tags(status="external")
 
 def _wipe_session(session_id: str) -> None:
     from sciencediscovery_memory_graph.backend import handle
+    if handle().kind == "local":
+        return  # each test owns a disposable store
     if not handle().is_reachable():
         return
     with handle().session() as s:
@@ -74,17 +76,17 @@ def live_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     return TestClient(server.app)
 
 
+
 # --- the four contract cases ---------------------------------------------
 
-@needs_neo4j
-def test_webpage_product_with_content_hash_writes_node_state(live_client: TestClient) -> None:
+def test_webpage_product_with_content_hash_writes_node_state(local_client: TestClient) -> None:
     """A fetched product (content_hash present) lands: ``content_hash`` set,
     ``has_full_content = true``."""
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-pr9-with-hash"
     _wipe_session(sid)
     fetch_hash = "f" * 64
-    r = live_client.post(
+    r = local_client.post(
         "/observe/tool-call",
         json={
             "task_id": "subtask:web-fetch:pr9-with-hash",
@@ -114,9 +116,8 @@ def test_webpage_product_with_content_hash_writes_node_state(live_client: TestCl
     assert rows[0]["has_full_content"] is True
 
 
-@needs_neo4j
 def test_webpage_product_without_content_hash_stays_snippet_only(
-    live_client: TestClient,
+    local_client: TestClient,
 ) -> None:
     """A snippet-only search product carries no content_hash; ``has_full_content``
     is false and the hash stays null. Migrated search nodes from the cutover stay in
@@ -124,7 +125,7 @@ def test_webpage_product_without_content_hash_stays_snippet_only(
     headers = {"authorization": "Bearer test-token"}
     sid = "sess-pr9-snippet"
     _wipe_session(sid)
-    r = live_client.post(
+    r = local_client.post(
         "/observe/tool-call",
         json={
             "task_id": "subtask:mcp:pr9-snippet",
@@ -154,8 +155,7 @@ def test_webpage_product_without_content_hash_stays_snippet_only(
     assert rows[0]["has_full_content"] is False
 
 
-@needs_neo4j
-def test_on_match_coalesce_keeps_existing_hash(live_client: TestClient) -> None:
+def test_on_match_coalesce_keeps_existing_hash(local_client: TestClient) -> None:
     """Search-then-fetch on the same URL: a fetch lands content_hash first,
     then a snippet-only search must NOT overwrite it (ON MATCH COALESCE).
     The single node still carries the original hash."""
@@ -164,7 +164,7 @@ def test_on_match_coalesce_keeps_existing_hash(live_client: TestClient) -> None:
     _wipe_session(sid)
     fetch_hash = "1" * 64
     # Step 1: fetch lands the body.
-    live_client.post(
+    local_client.post(
         "/observe/tool-call",
         json={
             "task_id": "subtask:web-fetch:pr9-coalesce-1",
@@ -182,7 +182,7 @@ def test_on_match_coalesce_keeps_existing_hash(live_client: TestClient) -> None:
     )
     # Step 2: same URL surfaces again via plain search (snippet only) — must
     # not drop the body.
-    live_client.post(
+    local_client.post(
         "/observe/tool-call",
         json={
             "task_id": "subtask:mcp:pr9-coalesce-2",
@@ -214,8 +214,7 @@ def test_on_match_coalesce_keeps_existing_hash(live_client: TestClient) -> None:
     assert rows[0]["has_full_content"] is True
 
 
-@needs_neo4j
-def test_declare_evidence_gate_field_is_content_hash(live_client: TestClient) -> None:
+def test_declare_evidence_gate_field_is_content_hash(local_client: TestClient) -> None:
     """The dormancy gate now keys on ``content_hash`` (not the legacy
     ``content`` field):
 
@@ -234,7 +233,7 @@ def test_declare_evidence_gate_field_is_content_hash(live_client: TestClient) ->
     # Case A: snippet-only page → 422
     sid_a = "sess-pr9-gate-no"
     _wipe_session(sid_a)
-    live_client.post(
+    local_client.post(
         "/observe/tool-call",
         json={
             "task_id": "subtask:mcp:pr9-gate-no",
@@ -250,7 +249,7 @@ def test_declare_evidence_gate_field_is_content_hash(live_client: TestClient) ->
         },
         headers=headers,
     )
-    r = live_client.post(
+    r = local_client.post(
         "/persist/evidence",
         json={
             **base,
@@ -265,7 +264,7 @@ def test_declare_evidence_gate_field_is_content_hash(live_client: TestClient) ->
     # Case B: fetched page → 200 ok
     sid_b = "sess-pr9-gate-yes"
     _wipe_session(sid_b)
-    live_client.post(
+    local_client.post(
         "/observe/tool-call",
         json={
             "task_id": "subtask:web-fetch:pr9-gate-yes",
@@ -281,7 +280,7 @@ def test_declare_evidence_gate_field_is_content_hash(live_client: TestClient) ->
         },
         headers=headers,
     )
-    r = live_client.post(
+    r = local_client.post(
         "/persist/evidence",
         json={
             **base,
@@ -302,8 +301,7 @@ def test_declare_evidence_gate_field_is_content_hash(live_client: TestClient) ->
     assert rows[0]["swl"] is not None
 
 
-@needs_neo4j
-def test_identifier_form_page_also_carries_content_hash(live_client: TestClient) -> None:
+def test_identifier_form_page_also_carries_content_hash(local_client: TestClient) -> None:
     """The llm-wiki identifier-keyed WebPage path must write content_hash
     identically to the url-only path — the gate and the read side both
     resolve via identifier or url."""
@@ -311,7 +309,7 @@ def test_identifier_form_page_also_carries_content_hash(live_client: TestClient)
     sid = "sess-pr9-idform"
     _wipe_session(sid)
     fetch_hash = "7" * 64
-    live_client.post(
+    local_client.post(
         "/observe/tool-call",
         json={
             "task_id": "subtask:mcp:pr9-idform",

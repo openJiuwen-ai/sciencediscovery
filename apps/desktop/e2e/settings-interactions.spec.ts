@@ -1631,7 +1631,7 @@ test.describe("模型", () => {
     await modal.getByLabel("API key").fill("sk-test");
     await modal.getByPlaceholder("例如 deepseek-chat").fill("deepseek-chat");
     await modal.getByRole("button", { name: "测试连接" }).click();
-    await expect(modal.locator(".test-result")).toContainText("✓ 基础检查通过（12 ms）");
+    await expect(modal.locator(".test-result")).toContainText("✓ 连接成功（12 ms）");
 
     // The passing probe tested the draft, not a saved profile: it wrote
     // nothing, and it carried the values typed into the form.
@@ -1679,7 +1679,7 @@ test.describe("模型", () => {
     await modal.getByLabel("API key").fill("sk-test");
     await modal.getByPlaceholder("例如 deepseek-chat").fill("proxy-model");
     await modal.getByRole("button", { name: "测试连接" }).click();
-    await expect(modal.locator(".test-result")).toContainText("✓ 基础检查通过");
+    await expect(modal.locator(".test-result")).toContainText("✓ 连接成功");
 
     // The probe must resolve the route the reused provider already saves. The
     // form's body used to omit proxyPolicy, so the probe resolved "inherit"
@@ -1756,7 +1756,7 @@ test.describe("模型", () => {
       await modal.getByLabel("API key").fill("sk-ghost");
       await modal.getByPlaceholder("例如 deepseek-chat").fill(model);
       await modal.getByRole("button", { name: "测试连接" }).click();
-      await expect(modal.locator(".test-result")).toContainText("✓ 基础检查通过");
+      await expect(modal.locator(".test-result")).toContainText("✓ 连接成功");
       return modal;
     };
 
@@ -1805,7 +1805,7 @@ test.describe("模型", () => {
     await modal.getByLabel("API key").fill("sk-test");
     await modal.getByPlaceholder("例如 deepseek-chat").fill("deepseek-chat");
     await modal.getByRole("button", { name: "测试连接" }).click();
-    await expect(modal.locator(".test-result")).toContainText("✓ 基础检查通过");
+    await expect(modal.locator(".test-result")).toContainText("✓ 连接成功");
 
     await modal.getByRole("button", { name: "保存", exact: true }).click();
 

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join, sep, dirname, posix } from "node:path";
 
 import {
-  bootstrapPackaged, compileallArgs, copyTreeConcurrent, countBytecode, dirWritable, needsUnpack, packagedEnv, packagedPaths,
+  bootstrapPackaged, compileallArgs, copyTreeConcurrent, countBytecode, dirWritable, frozenExeName, needsUnpack, packagedEnv, packagedPaths,
   precompileTargets, readPayloadBytecodeManifest, rewriteEditablePth, rewritePyvenvHome, stampPath, treeHasPycache,
 } from "../src/bootstrap.ts";
 import { resolveRepoRoot } from "../src/config.ts";
@@ -864,8 +864,11 @@ test("packagedEnv uses in-place venv paths when SCIENCE_AGENT_IN_PLACE_ENVS=1", 
   const env = packagedEnv(paths, join(root, "data"), platform);
   assert.equal(env.SCIENCE_AGENT_ENVS_DIR, join(root, "resources", "envs-template"));
   // [D3 P3-4 early retirement] in-place or not, the sidecar runtime is the
-  // frozen dispatcher exe from the payload's envs-template.
-  const sdServicesExe = platform === "win32" ? "sd-services.exe" : "sd-services";
+  // frozen dispatcher exe from the payload's envs-template. [W39/D3
+  // follow-up, rebased onto 304d18f] main pins the host platform and the
+  // assertion here; keep its shape and route the leaf through frozenExeName
+  // so the expectation cannot drift from the production spelling again.
+  const sdServicesExe = frozenExeName("sd-services", platform);
   assert.equal(env.SCIENCE_AGENT_SD_SERVICES_EXE,
     join(root, "resources", "envs-template", "frozen", "sd-services", "sd-services", sdServicesExe));
   assert.equal(env.SCIENCE_AGENT_PAPER_PYTHON_PATH, env.SCIENCE_AGENT_SD_SERVICES_EXE);

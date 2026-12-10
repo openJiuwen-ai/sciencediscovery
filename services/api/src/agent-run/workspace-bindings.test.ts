@@ -129,6 +129,67 @@ for (const scenario of [
     assert.doesNotMatch(result.suggestions.join(" "), /Managed Bash is/);
   });
 
+  test("sandboxKindFor reads each Runner's capability once, forgets a failure and ends with the run", async t => {
+    const queue = new ExecutionBlocks();
+    t.after(() => queue.close());
+    const capability = (sandbox: RunnerExecutionCapability["sandbox"]): RunnerExecutionCapability => ({
+      instanceId: "runner", checkedAt: new Date().toISOString(), dependencyAvailable: true, sandboxUsable: true,
+      sandbox, ready: true, reason: "ready",
+    });
+    const localProbes: { refresh: boolean; signal?: AbortSignal }[] = [];
+    let remoteReachable = false;
+    const options = {
+      agentId: "main", executionId: "run", sessionId: "s", workspaceRoot: "/workspace", permissionScopeLabel: "test",
+      permission: {} as AgentPermissionRuntime,
+      provenanceRecorder: {} as ProvenanceRecorder,
+      store: { executionBlocks: queue, assertSessionWritable() {}, assertSessionAllowsRunner() {} } as unknown as SessionStore,
+    };
+    const bindings = createWorkspaceExecutionBindings({
+      ...options,
+      runnerClient: {
+        executionCapability: async (refresh = false, signal?: AbortSignal) => {
+          localProbes.push({ refresh, ...(signal ? { signal } : {}) });
+          return capability("seatbelt");
+        },
+      } as RunnerClient,
+      remoteTargets: [{ runnerId: "remote", hostAlias: "Lab", workspaceKey: "remote-workspace",
+        runnerClient: () => ({ executionCapability: async () => {
+          if (!remoteReachable) throw new Error("Disconnected");
+          return capability("bubblewrap");
+        } } as RunnerClient) }],
+    });
+    assert.ok(bindings.sandboxKindFor);
+    // The answer only changes when the machine is replaced, so one read serves the run.
+    assert.equal(await bindings.sandboxKindFor(), "seatbelt");
+    assert.equal(await bindings.sandboxKindFor("local"), "seatbelt");
+    assert.equal(localProbes.length, 1);
+    assert.equal(localProbes[0]?.refresh, false, "a forced refresh would run the sandbox checks again");
+    assert.equal(await bindings.sandboxKindFor("remote"), undefined, "a Runner that cannot be asked has no answer");
+    remoteReachable = true;
+    assert.equal(await bindings.sandboxKindFor("remote"), "bubblewrap", "a failure is not remembered");
+    assert.equal(await bindings.sandboxKindFor("other"), undefined, "a Runner the Session may not use is not asked");
+
+    // A Runner that has not answered when the run stops is abandoned, not waited for.
+    let asked: AbortSignal | undefined;
+    const silent = createWorkspaceExecutionBindings({
+      ...options,
+      runnerClient: {
+        executionCapability: (_refresh = false, signal?: AbortSignal) => new Promise<RunnerExecutionCapability>((_resolve, reject) => {
+          asked = signal;
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+      } as unknown as RunnerClient,
+    });
+    assert.ok(silent.sandboxKindFor);
+    const controller = new AbortController();
+    const answer = silent.sandboxKindFor("local", controller.signal);
+    for (let attempt = 0; attempt < 50 && asked === undefined; attempt++) await new Promise(resolve => setImmediate(resolve));
+    assert.ok(asked, "the probe receives a signal");
+    controller.abort(new Error("run stopped"));
+    const settled = await Promise.race([answer, new Promise<string>(resolve => setTimeout(() => resolve("still waiting"), 2_000))]);
+    assert.equal(settled, undefined, "a stopped run does not wait for the Runner");
+  });
+
   test("a Shell refusal on a sandboxed Runner reports the sandbox, not a Shell gap", async t => {
     // `readyFor.shell` is false here because the sandbox is unusable, and an
     // absent `shell` field must not be described as a dead managed Shell

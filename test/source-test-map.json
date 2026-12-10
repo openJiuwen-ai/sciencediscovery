@@ -2,6 +2,167 @@
   "version": 1,
   "entries": [
     {
+      "source": "services/api/src/runner-review.fixture.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/reviewer-e4-runner.st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/review-source-http.fixture.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/review-source-http.st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/real-paper.fixture.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/paper-review-bounds.st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/native-artifact.fixture.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/artifact-annotation-diff.st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/http.fixture.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/artifact-annotation-diff.st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/evolve.fixture.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/conversation-evolve.st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/download.fixture.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/artifact-download-recovery.st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/deep-review.fixture.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/deep-review.st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/automatic-deep.fixture.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/automatic-review-lane.st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/api-process.fixture.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/download-restart.st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "packages/feedback-worker/src/coordinator.ts",
+      "risk": "P1",
+      "owner": "feedback-worker",
+      "tests": [
+        {
+          "source": "packages/feedback-worker/src/feedback-concurrency.st.test.ts",
+          "layer": "st",
+          "complexity": "C4"
+        },
+        {
+          "source": "packages/feedback-worker/src/feedback-delivery.st.test.ts",
+          "layer": "st",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "apps/web/src/FeedbackHistoryRow.tsx",
+      "risk": "P2",
+      "owner": "web",
+      "tests": [
+        {
+          "source": "apps/web/tests/FeedbackHistoryRow.test.tsx",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/feedback/FeedbackHistoryRow.tsx",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/feedback-history-row.test.tsx",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
       "source": "apps/web/src/MemoryGraphCanvas.tsx",
       "risk": "P1",
       "owner": "web",
@@ -194,6 +355,37 @@
           "source": "services/api/src/idea-tree/idea-tree-st.test.ts",
           "layer": "st",
           "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/mcp/transport-fault-st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/mcp/recovery-ledger-st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/mcp/model-view-retention-st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        }]
+    },
+    {
+      "source": "services/api/src/evolution/deletion.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/evolution/deletion.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "test/api/evolve-lifecycle.st.test.ts",
+          "layer": "st",
+          "complexity": "C4"
         }
       ]
     },
@@ -503,6 +695,11 @@
         },
         {
           "source": "apps/desktop/e2e/panel-fullscreen.spec.ts",
+          "layer": "e2e",
+          "complexity": "C4"
+        },
+        {
+          "source": "apps/desktop/e2e/artifact-reader.spec.ts",
           "layer": "e2e",
           "complexity": "C4"
         }
@@ -2259,6 +2456,11 @@
           "source": "apps/desktop/e2e/idea-tree-fullscreen.spec.ts",
           "layer": "ui-st",
           "complexity": "C3"
+        },
+        {
+          "source": "apps/desktop/e2e/idea-tree-journey.spec.ts",
+          "layer": "ui-st",
+          "complexity": "C3"
         }
       ]
     },
@@ -2628,6 +2830,18 @@
           "source": "apps/desktop/tests/evolve-ui.test.tsx",
           "layer": "ut",
           "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/evolve/resume-policy.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/evolve-resume-policy.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
@@ -3725,6 +3939,11 @@
           "source": "apps/desktop/tests/remaining-ui-coverage.test.tsx",
           "layer": "ut",
           "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/e2e/artifact-reader.spec.ts",
+          "layer": "e2e",
+          "complexity": "C4"
         }
       ]
     },
@@ -4195,6 +4414,18 @@
       ]
     },
     {
+      "owner": "desktop",
+      "risk": "P1",
+      "source": "apps/desktop/src/views/use-restore-focus.ts",
+      "tests": [
+        {
+          "complexity": "C2",
+          "layer": "ut",
+          "source": "apps/desktop/tests/dialog-focus-restore.test.tsx"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/use-dialog-escape.ts",
       "risk": "P1",
       "owner": "desktop",
@@ -4202,6 +4433,11 @@
         {
           "source": "apps/desktop/tests/use-dialog-escape.test.tsx",
           "layer": "ut",
+          "complexity": "C3"
+        },
+        {
+          "source": "apps/desktop/e2e/artifact-reader.spec.ts",
+          "layer": "e2e",
           "complexity": "C3"
         }
       ]
@@ -4287,6 +4523,23 @@
           "source": "apps/desktop/e2e/projects.spec.ts",
           "layer": "e2e",
           "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/app/use-sidebar-width.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/sidebar-width.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/tests/sidebar.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
@@ -4859,6 +5112,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/views/model-test-record.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/model-test-record.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/auth/run-session.ts",
       "risk": "P1",
       "owner": "desktop",
@@ -4877,6 +5142,18 @@
       "tests": [
         {
           "source": "services/api/src/agent-run/sd-perf.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "packages/account-session/src/index.ts",
+      "risk": "P1",
+      "owner": "account-session",
+      "tests": [
+        {
+          "source": "packages/account-session/src/index.test.ts",
           "layer": "ut",
           "complexity": "C2"
         }
@@ -4925,6 +5202,23 @@
           "source": "apps/desktop/tests/archived-session-banner.test.tsx",
           "layer": "ut",
           "complexity": "C1"
+        }
+      ]
+    },
+    {
+      "source": "apps/web/src/auth/rejected-credential.ts",
+      "risk": "P1",
+      "owner": "web",
+      "tests": [
+        {
+          "source": "apps/web/tests/CreditsCredentialRecovery.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/web/tests/CreditsSessionRecovery.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
         }
       ]
     },
@@ -5085,6 +5379,76 @@
         {
           "source": "services/api/src/transient-read.test.ts",
           "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/FullscreenIcon.tsx",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/e2e/artifact-reader.spec.ts",
+          "layer": "e2e",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/ReaderFontControls.tsx",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/e2e/artifact-reader.spec.ts",
+          "layer": "e2e",
+          "complexity": "C4"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/app/reader-font.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/reader-font.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/testing/data-dir-quiet.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/testing/test-hygiene.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/mcp/transport-fault-st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/testing/temp-dir.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/testing/test-hygiene.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/mcp/transport-fault-st.test.ts",
+          "layer": "st",
           "complexity": "C2"
         }
       ]

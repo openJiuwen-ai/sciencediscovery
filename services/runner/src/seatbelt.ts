@@ -164,18 +164,22 @@ export async function buildSeatbeltProfile(options: SeatbeltProfileOptions): Pro
   (literal "/dev/null")
   (literal "/dev/random")
   (literal "/dev/urandom"))
+; The devices a command routinely needs, and no others under /dev. /dev/fd/N
+; names a descriptor the process already holds, so reading it (process
+; substitution, cat /dev/stdin) and writing it (> /dev/stdout, which only
+; reaches the pipe the Runner already captures) add no access the workload did
+; not have. /dev/stdin, /dev/stdout and /dev/stderr are links to /dev/fd/0..2,
+; and Seatbelt matches the resolved path, so they need no rule of their own.
+; /dev/zero is read-only. /dev/tty and every other device stay denied: a rule
+; for the whole of /dev would also name the disks (#2280). The pattern is a
+; Scheme #"..." literal rather than seatbeltRegex, which would escape the
+; characters that make it a pattern.
+(allow file-read* (literal "/dev/zero") (literal "/dev/fd") (regex #"^/dev/fd/[0-9]+$"))
 ${pathRules("file-read*", [...readPaths, ...writePaths])}
-(allow file-write* (literal "/dev/null"))
+(allow file-write* (literal "/dev/null") (regex #"^/dev/fd/[0-9]+$"))
 ${pathRules("file-write*", writePaths)}${shimsCacheRules}
 ${networkRules}
 `;
-}
-
-export interface WorkspacePathMapping {
-  hostCwd: string;
-  logicalCwd: string;
-  toHostPath(logicalPath: string): string;
-  toLogicalPath(hostPath: string): string;
 }
 
 function descendant(root: string, path: string): string | undefined {
@@ -185,89 +189,25 @@ function descendant(root: string, path: string): string | undefined {
   return result;
 }
 
-/** Translate the stable `/workspace` API path to the real macOS host path. */
-export function seatbeltWorkspaceMapping(
+/**
+ * The host directory a Seatbelt execution starts in.
+ *
+ * Seatbelt performs no mounts, so there is no `/workspace` to chdir into: the
+ * cwd the API names has to be resolved against the real workspace root. A
+ * configured read-only parent is what the bubblewrap bind exposes as
+ * `/workspace`, so it is the root a logical cwd resolves against (#2071).
+ */
+export function seatbeltHostCwd(
   workspaceRoot: string,
   readOnlyWorkspaceRoot: string | undefined,
-  logicalCwd: string,
-): WorkspacePathMapping {
-  const logicalRoot = readOnlyWorkspaceRoot && descendant(readOnlyWorkspaceRoot, workspaceRoot) !== undefined
+  cwd: string,
+): string {
+  const root = readOnlyWorkspaceRoot && descendant(readOnlyWorkspaceRoot, workspaceRoot) !== undefined
     ? readOnlyWorkspaceRoot
     : workspaceRoot;
-  const relativeCwd = logicalCwd === "/workspace" ? "" : logicalCwd.slice("/workspace/".length);
-  const hostCwd = resolve(logicalRoot, relativeCwd);
-  return {
-    hostCwd,
-    logicalCwd,
-    toHostPath(logicalPath: string): string {
-      if (logicalPath === "/workspace") return logicalRoot;
-      if (logicalPath.startsWith("/workspace/")) return resolve(logicalRoot, logicalPath.slice(11));
-      return logicalPath;
-    },
-    toLogicalPath(hostPath: string): string {
-      const relativePath = descendant(logicalRoot, resolve(hostPath));
-      if (relativePath === undefined) return logicalCwd;
-      return relativePath ? `/workspace/${relativePath.split(sep).join("/")}` : "/workspace";
-    },
-  };
-}
-
-/**
- * Bash prelude that makes `pwd` report — and `cd` accept — the stable
- * `/workspace` path.
- *
- * Seatbelt cannot mount a workspace at `/workspace`, so the shell really runs
- * in the host directory. Commands that print or compare their cwd (`pwd -P`)
- * would otherwise disagree with the path the API and the agent were told
- * about; and a model-generated `cd /workspace` — the Linux/bubblewrap
- * convention the prompt suggests — would fail against a path that does not
- * exist on the host. The shim keeps `pwd` translating host paths back to
- * `/workspace` and rewrites a `cd /workspace...` argument to the host root,
- * leaving every other `cd` untouched — including a bare `cd`, which still
- * goes to `$HOME`.
- *
- * Path arguments are rebuilt from the same single-quoted `root` the `pwd`
- * half uses: single quotes disable command substitution and every other
- * expansion, so a host root containing backticks or backslashes cannot
- * break out of the generated prelude. Dot segments after the prefix are
- * normalized the way the kernel would resolve them — under the bubblewrap
- * convention `/workspace/..` is `/` and `/workspace/../x` is `/x`, not the
- * host parent of the workspace root — so the rewrite can never smuggle a
- * path that escapes to the host directory holding the workspace.
- */
-export function seatbeltPwdShim(hostRoot: string): string {
-  const root = `'${hostRoot.replaceAll("'", "'\\''")}'`;
-  return `pwd() { local __p; __p=$(builtin pwd "$@") || return; `
-    + `case "$__p" in ${root}) __p=/workspace;; ${root}/*) __p=/workspace\${__p#${root}};; esac; `
-    + `printf '%s\\n' "$__p"; }\n`
-    + `cd() { local __a __s __seg __out __above; local -a __w=(); for __a in "$@"; do `
-    + `case "$__a" in `
-    + `/workspace) __w+=(${root});; `
-    + `/workspace/*) __out=""; __above=0; __s=\${__a#/workspace}; `
-    + `while [[ -n "\$__s" ]]; do __s=\${__s#/}; __seg=\${__s%%/*}; `
-    + `if [[ "\$__seg" == ".." ]]; then `
-    + `if [[ "\$__above" == 1 ]]; then `
-    + `if [[ "\$__out" == /*/* ]]; then __out=\${__out%/*}; else __out=/; fi; `
-    + `elif [[ -n "\$__out" ]]; then `
-    + `if [[ "\$__out" == */* ]]; then __out=\${__out%/*}; else __out=""; fi; `
-    + `else __above=1; __out=/; fi; `
-    + `elif [[ -n "\$__seg" && "\$__seg" != "." ]]; then `
-    + `if [[ -z "\$__out" ]]; then `
-    + `if [[ "\$__above" == 1 ]]; then __out="/\$__seg"; else __out="\$__seg"; fi; `
-    + `elif [[ "\$__out" == "/" ]]; then __out="/\$__seg"; `
-    + `else __out="\$__out/\$__seg"; fi; fi; `
-    + `if [[ "\$__s" == */* ]]; then __s=\${__s#*/}; else __s=""; fi; done; `
-    // A normalization that leaves the prefix and re-enters it (e.g.
-    // /workspace/../workspace or /workspace/sub/../../workspace/x) lands on
-    // the logical name again; translate that back through the root so the
-    // cd never targets a literal /workspace (F6).
-    + `if [[ "\$__above" == 1 ]]; then `
-    + `case "\$__out" in `
-    + `/workspace) __w+=(${root});; `
-    + `/workspace/*) __w+=(${root}/"\${__out#/workspace}");; `
-    + `*) __w+=("\$__out");; esac; `
-    + `elif [[ -z "\$__out" ]]; then __w+=(${root}); `
-    + `else __w+=(${root}/"\$__out"); fi;; `
-    + `*) __w+=("\$__a");; esac; done; `
-    + `if [[ \${#__w[@]} -eq 0 ]]; then builtin cd; else builtin cd "\${__w[@]}"; fi; }\n`;
+  if (cwd === "/workspace") return root;
+  // A cwd that already names a host path (the Runner reports those since #2071)
+  // is resolved as it is; `resolve` keeps an absolute path absolute.
+  if (cwd.startsWith("/workspace/")) return resolve(root, cwd.slice("/workspace/".length));
+  return resolve(root, cwd);
 }

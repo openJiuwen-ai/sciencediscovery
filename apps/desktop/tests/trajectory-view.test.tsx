@@ -35,8 +35,8 @@ const index = {
   agents: [{ id: "main:s", label: "Main" }],
   entries: [
     entry,
-    { id: "entry-t1", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "bash", timestamp: "2026-12-04T10:00:03.000Z", turn: 1, contextId: "context:one" },
-    { id: "entry-t2", agentId: "main:s", kind: "tool", eventType: "tool.completed", label: "bash", timestamp: "2026-12-04T10:00:04.000Z", endTime: "2026-12-04T10:00:05.000Z", turn: 1, contextId: "context:one" },
+    { id: "entry-t1", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "bash", timestamp: "2026-12-04T10:00:03.000Z", turn: 1, contextId: "context:one", callId: "c1" },
+    { id: "entry-t2", agentId: "main:s", kind: "tool", eventType: "tool.completed", label: "bash", timestamp: "2026-12-04T10:00:04.000Z", endTime: "2026-12-04T10:00:05.000Z", turn: 1, contextId: "context:one", callId: "c1", resultPreview: "ok" },
   ],
   warnings: [],
 };
@@ -84,11 +84,21 @@ function subRows(renderer: ReactTestRenderer) {
 }
 
 function buttonWith(renderer: ReactTestRenderer, label: string) {
-  return renderer.root.findAll((node) => node.type === "button" && JSON.stringify(node.children).includes(label));
+  return renderer.root.findAll((node) => node.type === "button"
+    && node.children.some((child) => typeof child === "string" && child.includes(label)));
 }
 
 function searchInput(renderer: ReactTestRenderer) {
   return renderer.root.findAll((node) => node.type === "input")[0]!;
+}
+
+function requestDots(renderer: ReactTestRenderer) {
+  return renderer.root.findAll((node) => node.props?.className === "trajectory-request-dot");
+}
+
+async function openRequest(renderer: ReactTestRenderer): Promise<void> {
+  await act(async () => { requestDots(renderer)[0]!.props.onClick({ stopPropagation: () => undefined }); });
+  await settle();
 }
 
 async function type(renderer: ReactTestRenderer, value: string): Promise<void> {
@@ -99,6 +109,10 @@ async function type(renderer: ReactTestRenderer, value: string): Promise<void> {
 async function settle(): Promise<void> {
   await act(async () => {});
   await act(async () => {});
+}
+
+async function wait(milliseconds: number): Promise<void> {
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, milliseconds)); });
 }
 
 /** The component listens for Esc on `window`; this suite has no DOM, so the
@@ -133,7 +147,7 @@ describe("trajectory board", () => {
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
     });
     try {
       await settle();
@@ -141,19 +155,16 @@ describe("trajectory board", () => {
       assert.equal(split(stub.calls[0]!).pathname, "/api/sessions/s/trajectory");
       assert.equal(split(stub.calls[1]!).pathname, "/api/sessions/s/trajectory/input-rows");
       const painted = markup(view);
-      assert.match(painted, /Demo/);
       assert.match(painted, new RegExp(TEXT.trajectoryView.turn(1)));
       assert.match(painted, /question one/);
       assert.match(painted, /skills/);
       assert.match(painted, /bash/);
-      assert.match(painted, new RegExp(TEXT.trajectoryView.requestMeta(4, 2)));
-      assert.match(painted, new RegExp(TEXT.trajectoryView.toolsRow(2)));
-      assert.match(painted, new RegExp(TEXT.trajectoryView.firstBadge));
       assert.equal(view.root.findAll((node) => node.props?.className === "trajectory-timeline").length, 1);
       assert.ok(view.root.findAll((node) => node.props?.className === "trajectory-timeline-block").length > 0);
-      assert.ok(rows(view, "request").length === 1);
-      assert.ok(rows(view, "tool").length === 1);
-      assert.ok(rows(view, "tool-result").length === 1);
+      assert.equal(rows(view, "request").length, 0, "the request is a dot, not a row");
+      assert.equal(requestDots(view).length, 1);
+      assert.equal(rows(view, "tool").length, 1, "the call and its result share one row");
+      assert.equal(rows(view, "tool-result").length, 0);
       // Every ledger row shows the three token cells; an unreported one is a dash.
       const reply = rows(view, "assistant")[0]!;
       const replyCells = reply.findAll((node) => node.props?.className === "trajectory-tokens");
@@ -162,7 +173,16 @@ describe("trajectory board", () => {
       assert.equal(rows(view, "tool")[0]!.findAll((node) => node.props?.className === "trajectory-tokens").length, 0,
         "a row that carries no request usage leaves the cells empty");
       assert.equal(view.root.findAll((node) => node.props?.className === "trajectory-columns").length, 1, "the column titles are shown");
-      assert.equal(rows(view, "tool-result")[0]!.props["data-indent"], undefined, "tool results align with their call");
+      assert.match(painted, new RegExp(TEXT.trajectoryView.inspector.time), "the time column is labelled");
+      assert.equal(buttonWith(view, TEXT.trajectoryView.duration)[0]!.props["aria-pressed"], false,
+        "equal-width blocks are the default");
+      // The dot opens the request's own inspector, with the metadata the row used to carry.
+      await openRequest(view);
+      assert.equal(stub.calls.length, 3, "the dot reads the request's recorded detail");
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.messages));
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.tools));
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.options)[0]!.props.onClick(); });
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.noConfig));
     } finally {
       await act(async () => { view.unmount(); });
       host.restore();
@@ -175,12 +195,11 @@ describe("trajectory board", () => {
     let closed = 0;
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => { closed += 1; }} sessionId="s" title="Demo" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => { closed += 1; }} sessionId="s" />);
     });
     try {
       await settle();
-      await act(async () => { rows(view, "request")[0]!.props.onClick(); });
-      await settle();
+      await openRequest(view);
       assert.equal(stub.calls.length, 3, "selecting a request reads its recorded detail");
       assert.equal(split(stub.calls[2]!).pathname, "/api/sessions/s/trajectory/detail");
       assert.equal(split(stub.calls[2]!).query.get("id"), "entry-a1");
@@ -259,7 +278,7 @@ describe("trajectory board", () => {
   const childInputs = {
     schemaVersion: 1, sessionId: "s",
     requests: [{
-      id: "context:sub", agentId: "subagent:child", turn: 1, first: true, systemPrompt: "child rules", toolCount: 1, messageCount: 2,
+      id: "context:sub", agentId: "subagent:child", turn: 1, first: true, systemPrompt: "child rules", toolCount: 1, messageCount: 7,
       rows: [{ kind: "user", text: "核查这个结构", position: 0 }],
     }],
   };
@@ -273,7 +292,7 @@ describe("trajectory board", () => {
   const host = keyboardHost();
   let view!: ReactTestRenderer;
   await act(async () => {
-    view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
   });
   try {
     await settle();
@@ -298,6 +317,38 @@ describe("trajectory board", () => {
     assert.match(painted, /general/);
     assert.match(painted, /completed/);
     assert.match(painted, /核对完成/);
+
+    // The sub-agent keeps its own request boundary, and its inspector numbers
+    // the request in that sub-ledger. Reopen the section the fold test closed.
+    const reopen = view.root.findAll((node) => node.props?.className === "trajectory-expand");
+    await act(async () => { reopen[0]!.props.onClick({ stopPropagation: () => undefined }); });
+    await settle();
+    const dots = view.root.findAll((node) => node.props?.className === "trajectory-request-dot");
+    const subDots = dots.filter((node) => {
+      for (let parent = node.parent; parent !== null; parent = parent.parent) {
+        if (typeof parent.props?.className === "string" && parent.props.className.includes("trajectory-sub-row")) return true;
+      }
+      return false;
+    });
+    assert.equal(subDots.length, 1, "the sub-agent request keeps its dot");
+    await act(async () => { subDots[0]!.props.onClick({ stopPropagation: () => undefined }); });
+    await settle();
+    const inspectors = view.root.findAll((node) => node.props?.className === "trajectory-inspector");
+    assert.equal(inspectors.length, 1);
+    const requestDt = inspectors[0]!.findAll((node) =>
+      node.type === "dt" && node.children.join("") === TEXT.trajectoryView.inspector.request);
+    assert.equal(requestDt.length, 1);
+    const requestDd = requestDt[0]!.parent!.findAll((node) => node.type === "dd");
+    assert.deepEqual(requestDd[0]!.children, ["1"], "the sub request keeps its own number");
+    const inspectorTitles = inspectors[0]!.findAll((node) => node.props?.className === "trajectory-kind");
+    assert.deepEqual(inspectorTitles[0]!.children, [TEXT.trajectoryView.kind.request(1)]);
+    const inspectorMarkup = markup(view);
+    assert.match(inspectorMarkup, new RegExp(TEXT.trajectoryView.inspector.messages));
+    assert.match(inspectorMarkup, /"7"/);
+
+    // The options tab shows the recorded configuration, or says none exists.
+    await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.options)[0]!.props.onClick(); });
+    assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.noConfig));
   } finally {
     await act(async () => { view.unmount(); });
     host.restore();
@@ -309,7 +360,7 @@ describe("trajectory board", () => {
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
     });
     try {
       await settle();
@@ -320,7 +371,6 @@ describe("trajectory board", () => {
 
       await type(view, "bash");
       assert.equal(rows(view, "tool").length, 1, "the tool call matches by its recorded label");
-      assert.equal(rows(view, "tool-result").length, 1);
       assert.equal(rows(view, "request").length, 0, "rows the query does not name stay out");
       assert.equal(markup(view).includes("careful scientist"), false, "the header filters with the rest");
 
@@ -344,7 +394,7 @@ describe("trajectory board", () => {
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
     });
     try {
       await settle();
@@ -358,12 +408,10 @@ describe("trajectory board", () => {
 
       await act(async () => { buttonWith(view, TEXT.trajectoryView.calls)[0]!.props.onClick(); });
       assert.equal(rows(view, "tool").length, 0, "the call fold hides tool calls");
-      assert.equal(rows(view, "tool-result").length, 0);
       assert.equal(rows(view, "assistant").length, 1, "the reply that made them stays");
 
       await act(async () => { buttonWith(view, TEXT.trajectoryView.calls)[0]!.props.onClick(); });
       assert.equal(rows(view, "tool").length, 1);
-      assert.equal(rows(view, "tool-result").length, 1);
     } finally {
       await act(async () => { view.unmount(); });
       host.restore();
@@ -373,11 +421,11 @@ describe("trajectory board", () => {
   it("opens a sub-agent when the search hit is inside it, and keeps its delegation row under the call fold", async () => {
     const call = {
       id: "task-call", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "task",
-      timestamp: "2026-12-04T10:00:01.000Z", turn: 1, contextId: "context:one", runId: "agent-run-1", requestExecutionId: "run-1",
+      timestamp: "2026-12-04T10:00:01.000Z", turn: 1, contextId: "context:one", runId: "agent-run-1", requestExecutionId: "run-1", callId: "task-1",
     };
     const result = {
       id: "task-result", agentId: "main:s", kind: "tool", eventType: "tool.completed", label: "task",
-      timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one", runId: "agent-run-1", requestExecutionId: "run-1",
+      timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one", runId: "agent-run-1", requestExecutionId: "run-1", callId: "task-1",
     };
     const childTool = {
       id: "child-tool", agentId: "subagent:child", kind: "tool", eventType: "tool.started",
@@ -407,7 +455,7 @@ describe("trajectory board", () => {
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
     });
     try {
       await settle();
@@ -422,7 +470,6 @@ describe("trajectory board", () => {
       await type(view, "");
       await act(async () => { buttonWith(view, TEXT.trajectoryView.calls)[0]!.props.onClick(); });
       assert.equal(rows(view, "tool").length, 1, "the delegation row keeps its own control");
-      assert.equal(rows(view, "tool-result").length, 0, "its result folds with the call");
       assert.equal(view.root.findAll((node) => node.props?.className === "trajectory-expand").length, 1);
     } finally {
       await act(async () => { view.unmount(); });
@@ -468,7 +515,7 @@ describe("trajectory board", () => {
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
     });
     try {
       await settle();
@@ -483,6 +530,607 @@ describe("trajectory board", () => {
       assert.equal(stub.calls.length, 4, "the page holding the hit was read");
       assert.equal(subRows(view).length, 1, "only the matching record is drawn");
       assert.equal(markup(view).includes(TEXT.trajectoryView.searchEarlier), false, "the hit is on screen now");
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("re-reads a running session and appends the records that landed", async () => {
+    const landed = {
+      id: "entry-a2", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "write_file",
+      timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one", preview: "write_file b.cif",
+    };
+    const nextIndex = { ...index, entries: [...index.entries, landed] };
+    const stub = client().reply(nextIndex);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={30} running sessionId="s" />);
+    });
+    try {
+      await settle();
+      assert.equal(markup(view).includes("write_file"), false);
+      await wait(90);
+      assert.match(markup(view), /write_file/);
+      assert.equal(rows(view, "tool").length, 2, "the new call is drawn beside the recorded one");
+      assert.ok(stub.calls.length >= 3, "the board asked again without a refresh click");
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("stops reading once the session is no longer running", async () => {
+    const stub = client();
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={20} running sessionId="s" />);
+    });
+    try {
+      await settle();
+      await wait(50);
+      const beforeStop = stub.calls.length;
+      await act(async () => {
+        view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={20} running={false} sessionId="s" />);
+      });
+      await wait(120);
+      const afterStop = stub.calls.length;
+      assert.equal(afterStop, beforeStop + 1, "one final read after the run ended");
+      await wait(120);
+      assert.equal(stub.calls.length, afterStop, "and no more");
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("re-reads the detail of a selected record that has not ended", async () => {
+    const toolEntry = {
+      id: "entry-t1", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "bash",
+      timestamp: "2026-12-04T10:00:03.000Z", turn: 1, contextId: "context:one",
+    };
+    const detail = (result: string) => ({
+      entry: toolEntry, value: { result }, context: { input: {}, blocks: [], assembly: {}, state: {} },
+    });
+    const liveIndex = { ...index, entries: index.entries.map((entry) => entry.id === "entry-t1" ? toolEntry : entry) };
+    // The refreshed detail lands after a render, as a real request does, so a
+    // controller torn down by this tick would abort it and the test would fail.
+    const delayed = new Promise((resolve) => setTimeout(() => resolve(detail("still running")), 20));
+    const stub = new StubClient().reply(liveIndex).reply(inputs).reply(detail("partial")).reply(liveIndex).reply(delayed);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={120} sessionId="s" />);
+    });
+    try {
+      await settle();
+      await act(async () => { rows(view, "tool")[0]!.props.onClick(); });
+      await settle();
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.raw)[0]!.props.onClick(); });
+      assert.match(markup(view), /partial/);
+      // Only now does the run report itself: the board starts reading, and the
+      // selected record that has not ended gets its detail again.
+      await act(async () => {
+        view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={120} running sessionId="s" />);
+      });
+      await wait(150);
+      await settle();
+      const details = stub.calls.filter((call) => split(call).pathname.endsWith("/trajectory/detail"));
+      assert.ok(details.length >= 2, "the selected record was read again");
+      assert.equal(split(details[1]!).query.get("id"), "entry-t1");
+      assert.match(markup(view), /still running/);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("updates the selected row when its record ends during a tick", async () => {
+    const runningEntry = {
+      id: "entry-t1", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "bash",
+      timestamp: "2026-12-04T10:00:03.000Z", turn: 1, contextId: "context:one",
+    };
+    const endedEntry = { ...runningEntry, eventType: "tool.completed", endTime: "2026-12-04T10:00:05.000Z" };
+    const liveIndex = (entry: typeof runningEntry) => ({
+      ...index, entries: index.entries.map((candidate) => candidate.id === "entry-t1" ? entry : candidate),
+    });
+    const detail = (result: string) => ({
+      entry: runningEntry, value: { result }, context: { input: {}, blocks: [], assembly: {}, state: {} },
+    });
+    const stub = new StubClient()
+      .reply(liveIndex(runningEntry)).reply(inputs).reply(detail("running"))
+      .reply(liveIndex(endedEntry)).reply(detail("done"));
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={120} sessionId="s" />);
+    });
+    try {
+      await settle();
+      await act(async () => { rows(view, "tool")[0]!.props.onClick(); });
+      await settle();
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.raw)[0]!.props.onClick(); });
+      await act(async () => {
+        view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={120} running sessionId="s" />);
+      });
+      await wait(150);
+      await settle();
+      // Replacing the row must not reset the panel the reader has open.
+      assert.equal(buttonWith(view, TEXT.trajectoryView.inspector.raw)[0]!.props["aria-selected"], true);
+      assert.match(markup(view), /done/);
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.overview)[0]!.props.onClick(); });
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.ended));
+      assert.match(markup(view), /2\.0 s/);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("reads once more when the run ends", async () => {
+    const tick = { id: "entry-tick", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "tick_record", timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one" };
+    const final = { id: "entry-final", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "final_record", timestamp: "2026-12-04T10:00:07.000Z", turn: 1, contextId: "context:one" };
+    const stub = client()
+      .reply({ ...index, entries: [...index.entries, tick] })
+      .reply({ ...index, entries: [...index.entries, final] });
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={40} running sessionId="s" />);
+    });
+    try {
+      await settle();
+      await wait(80);
+      assert.match(markup(view), /tick_record/);
+      assert.equal(markup(view).includes("final_record"), false);
+      await act(async () => {
+        view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={40} running={false} sessionId="s" />);
+      });
+      await wait(250);
+      assert.match(markup(view), /final_record/);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("keeps polling when the first request-rows read fails", async () => {
+    const late = { id: "entry-late", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "late_record", timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one" };
+    const stub = new StubClient()
+      .reply(index)
+      .fail(new Error("rows unavailable"))
+      .reply({ ...index, entries: [...index.entries, late] })
+      .reply(inputs);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={30} running sessionId="s" />);
+    });
+    try {
+      await settle();
+      await wait(90);
+      assert.match(markup(view), /late_record/, "the tick recovered without the first batch");
+      assert.equal(markup(view).includes(TEXT.trajectoryView.errors.inputs), false, "the recovered read cleared the banner");
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("shows the system prompt and every tool definition from the request snapshot", async () => {
+    const detail = {
+      entry,
+      value: { result: "answer" },
+      context: {
+        input: { systemPrompt: "Rules for the run.", history: [], tools: [{ name: "run_shell", description: "Run a command." }] },
+        blocks: [], assembly: {}, state: {},
+      },
+    };
+    const stub = new StubClient().reply(index).reply(inputs).reply(detail);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
+    });
+    try {
+      await settle();
+      await act(async () => { rows(view, "system")[0]!.props.onClick(); });
+      await settle();
+      assert.ok(buttonWith(view, TEXT.trajectoryView.inspector.systemPrompt).length > 0);
+      assert.ok(buttonWith(view, TEXT.trajectoryView.inspector.toolList).length > 0);
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.systemPrompt)[0]!.props.onClick(); });
+      assert.match(markup(view), /Rules for the run\./);
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.toolList)[0]!.props.onClick(); });
+      assert.match(markup(view), /run_shell/);
+      assert.match(markup(view), /Run a command\./);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("shows a user's own words and an assistant message's text", async () => {
+    const detail = {
+      entry,
+      value: { assistantMessage: { anthropic_content: [{ type: "text", text: "Full answer." }] } },
+      context: { input: { systemPrompt: "", history: [{ role: "user", content: "question one" }], tools: [] }, blocks: [], assembly: {}, state: {} },
+    };
+    const stub = new StubClient().reply(index).reply(inputs).reply(detail).reply(detail);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
+    });
+    try {
+      await settle();
+      await act(async () => { rows(view, "user")[0]!.props.onClick(); });
+      await settle();
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.content)[0]!.props.onClick(); });
+      assert.match(markup(view), /question one/);
+      await act(async () => { rows(view, "assistant")[0]!.props.onClick(); });
+      await settle();
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.preview)[0]!.props.onClick(); });
+      assert.match(markup(view), /Full answer\./);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("shows a tool's arguments, result, schema and timing", async () => {
+    const toolEntry = { ...index.entries[1]!, label: "bash · turn 1" };
+    const detail = {
+      entry: toolEntry,
+      value: { trace: { id: "c1", name: "bash", args: { command: "ls" } } },
+      context: { input: { systemPrompt: "", history: [], tools: [{ name: "bash", description: "Run bash." }] }, blocks: [], assembly: {}, state: {} },
+    };
+    const resultDetail = {
+      entry: index.entries[2],
+      value: { trace: { id: "c1", name: "bash", output: "a.txt" } },
+      context: { input: { systemPrompt: "", history: [], tools: [] }, blocks: [], assembly: {}, state: {} },
+    };
+    // The completion read fails here; the row's own recorded preview is still
+    // the result, so it must be shown instead of an error or "no result".
+    const stub = new StubClient().reply(index).reply(inputs).reply(detail).fail(new Error("missing"));
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
+    });
+    try {
+      await settle();
+      await act(async () => { rows(view, "tool")[0]!.props.onClick(); });
+      await settle();
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.args)[0]!.props.onClick(); });
+      assert.match(markup(view), /command/);
+      assert.match(markup(view), /ls/);
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.result)[0]!.props.onClick(); });
+      await settle();
+      assert.match(markup(view), /"ok"/, "the recorded preview is the result");
+      assert.equal(markup(view).includes(TEXT.trajectoryView.inspector.noResult), false, "the recorded preview is the fallback");
+      assert.equal(markup(view).includes(TEXT.trajectoryView.errors.detail), false, "a failed read does not hide the preview");
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.schema)[0]!.props.onClick(); });
+      assert.match(markup(view), /Run bash\./);
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.timing)[0]!.props.onClick(); });
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.started));
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("says the result is loading while its completion read is pending", async () => {
+    const toolEntry = { ...index.entries[1]!, label: "bash · turn 1" };
+    const detail = {
+      entry: toolEntry,
+      value: { trace: { id: "c1", name: "bash", args: { command: "ls" } } },
+      context: { input: { systemPrompt: "", history: [], tools: [{ name: "bash", description: "Run bash." }] }, blocks: [], assembly: {}, state: {} },
+    };
+    // The completion read never settles; the tab must keep saying it is
+    // loading instead of claiming nothing was recorded.
+    const stub = new StubClient().reply(index).reply(inputs).reply(detail).reply(new Promise<never>(() => undefined));
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      await act(async () => { rows(view, "tool")[0]!.props.onClick(); });
+      await settle();
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.result)[0]!.props.onClick(); });
+      await settle();
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.loading));
+      assert.equal(markup(view).includes(TEXT.trajectoryView.inspector.noResult), false, "a pending read is not a missing result");
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("an unpaired tool completion shows its name before the output, not the output twice", async () => {
+    const completion = {
+      id: "entry-done", agentId: "main:s", kind: "tool", eventType: "tool.completed", label: "bash",
+      timestamp: "2026-12-04T10:00:04.000Z", turn: 1, contextId: "context:one", callId: "missing",
+      preview: "lattice", resultPreview: "lattice",
+    };
+    const stub = new StubClient()
+      .reply({ ...index, entries: [completion] })
+      .reply(inputs);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      assert.match(markup(view), /bash → lattice/);
+      assert.equal(markup(view).includes("lattice → lattice"), false);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("lets Escape leave the request dot instead of swallowing it", async () => {
+    const stub = client();
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      const dots = view.root.findAll((node) => node.props?.className === "trajectory-request-dot");
+      assert.equal(dots.length, 1);
+      let escapeStopped = false;
+      let enterStopped = false;
+      dots[0]!.props.onKeyDown({ key: "Escape", stopPropagation: () => { escapeStopped = true; } });
+      dots[0]!.props.onKeyDown({ key: "Enter", stopPropagation: () => { enterStopped = true; } });
+      assert.equal(escapeStopped, false, "Escape must reach the window handler");
+      assert.equal(enterStopped, true, "Enter is the row's activation key");
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("finds a request boundary by its number", async () => {
+    const twoRequests = {
+      ...index,
+      entries: [
+        { ...index.entries[0]!, id: "entry-one", contextId: "context:one" },
+        { ...index.entries[0]!, id: "entry-two", contextId: "context:two", turn: 2, timestamp: "2026-12-04T10:01:00.000Z" },
+      ],
+    };
+    const twoInputs = {
+      schemaVersion: 1, sessionId: "s",
+      requests: [
+        {
+          id: "context:one", agentId: "main:s", turn: 1, first: true, systemPrompt: "rules",
+          toolCount: 1, messageCount: 1, rows: [{ kind: "user", text: "first question", position: 0 }],
+        },
+        {
+          id: "context:two", agentId: "main:s", turn: 2, systemPrompt: "rules",
+          toolCount: 1, messageCount: 1, rows: [{ kind: "user", text: "second question", position: 0 }],
+        },
+      ],
+    };
+    const stub = new StubClient().reply(twoRequests).reply(twoInputs);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      assert.equal(searchInput(view).props.title, TEXT.trajectoryView.searchPlaceholder);
+      await type(view, "请求 2");
+      assert.equal(searchInput(view).props.title, "请求 2");
+      assert.match(markup(view), /second question/);
+      assert.equal(markup(view).includes("first question"), false);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("shows a prompt/tool update and the recorded request options", async () => {
+    const firstEntry = { ...entry, id: "entry-one", contextId: "context:one" };
+    const secondEntry = { ...entry, id: "entry-two", contextId: "context:two", timestamp: "2026-12-04T10:01:00.000Z" };
+    const updateIndex = {
+      ...index,
+      entries: [firstEntry, secondEntry],
+    };
+    const updateInputs = {
+      schemaVersion: 1 as const, sessionId: "s",
+      requests: [
+        {
+          id: "context:one", agentId: "main:s", turn: 1, first: true, systemPrompt: "old rules",
+          toolCount: 1, messageCount: 1, rows: [{ kind: "user" as const, text: "q1", position: 0 }],
+        },
+        {
+          id: "context:two", agentId: "main:s", turn: 2, systemPrompt: "new rules",
+          systemChanged: true, toolsChanged: true, previousEntryId: "entry-one",
+          requestConfig: { model: "test-model", thinkingEffort: "high" },
+          toolCount: 1, messageCount: 1, rows: [{ kind: "user" as const, text: "q2", position: 0 }],
+        },
+      ],
+    };
+    const currentDetail = {
+      entry: secondEntry,
+      value: { result: "answer" },
+      context: {
+        input: { systemPrompt: "new rules", history: [], tools: [{ name: "new_tool", description: "New." }] },
+        blocks: [], assembly: {}, state: {},
+      },
+    };
+    const previousDetail = {
+      entry: firstEntry,
+      value: { result: "old answer" },
+      context: {
+        input: { systemPrompt: "old rules", history: [], tools: [{ name: "old_tool", description: "Old." }] },
+        blocks: [], assembly: {}, state: {},
+      },
+    };
+    const stub = new StubClient().reply(updateIndex).reply(updateInputs).reply(currentDetail).reply(previousDetail);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      await act(async () => { rows(view, "update")[0]!.props.onClick(); });
+      await settle();
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.update)[0]!.props.onClick(); });
+      const painted = markup(view);
+      assert.match(painted, /old rules/);
+      assert.match(painted, /new rules/);
+      assert.match(painted, /old_tool/);
+      assert.match(painted, /new_tool/);
+      await act(async () => { requestDots(view)[1]!.props.onClick({ stopPropagation: () => undefined }); });
+      await settle();
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.options)[0]!.props.onClick(); });
+      assert.match(markup(view), /test-model/);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("does not invent a diff when the previous request cannot be read", async () => {
+    const currentEntry = { ...entry, id: "entry-two", contextId: "context:two" };
+    const updateIndex = { ...index, entries: [entry, currentEntry] };
+    const updateInputs = {
+      schemaVersion: 1 as const, sessionId: "s",
+      requests: [
+        { id: "context:one", agentId: "main:s", turn: 1, first: true, systemPrompt: "old", toolCount: 1, messageCount: 1, rows: [] },
+        {
+          id: "context:two", agentId: "main:s", turn: 2, systemPrompt: "new", previousEntryId: "entry-one",
+          systemChanged: true, toolsChanged: true, toolCount: 1, messageCount: 1,
+          rows: [{ kind: "user" as const, text: "q", position: 0 }],
+        },
+      ],
+    };
+    const currentDetail = {
+      entry: currentEntry,
+      value: { result: "answer" },
+      context: { input: { systemPrompt: "new", history: [], tools: [{ name: "new_tool" }] }, blocks: [], assembly: {}, state: {} },
+    };
+    const stub = new StubClient().reply(updateIndex).reply(updateInputs).reply(currentDetail).fail(new Error("missing"));
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      await act(async () => { rows(view, "update")[0]!.props.onClick(); });
+      await settle();
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.update)[0]!.props.onClick(); });
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.comparisonUnavailable));
+      assert.equal(markup(view).includes("new_tool"), false, "no tool is reported as added against nothing");
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("does not invent a diff when the current request cannot be read", async () => {
+    const currentEntry = { ...entry, id: "entry-two", contextId: "context:two" };
+    const updateIndex = { ...index, entries: [entry, currentEntry] };
+    const updateInputs = {
+      schemaVersion: 1 as const, sessionId: "s",
+      requests: [
+        { id: "context:one", agentId: "main:s", turn: 1, first: true, systemPrompt: "old", toolCount: 1, messageCount: 1, rows: [] },
+        {
+          id: "context:two", agentId: "main:s", turn: 2, systemPrompt: "new", previousEntryId: "entry-one",
+          systemChanged: true, toolsChanged: true, toolCount: 1, messageCount: 1,
+          rows: [{ kind: "user" as const, text: "q", position: 0 }],
+        },
+      ],
+    };
+    const stub = new StubClient().reply(updateIndex).reply(updateInputs).fail(new Error("current")).fail(new Error("previous"));
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      await act(async () => { rows(view, "update")[0]!.props.onClick(); });
+      await settle();
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.update)[0]!.props.onClick(); });
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.comparisonUnavailable));
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("unwraps a native prompt by its payload, not the sentence above it", async () => {
+    const envelope = 'A message arrived:\n{"source": "tui", "type": "user input", "content": "run it"}';
+    const wrappedInputs = {
+      ...inputs,
+      requests: [{ ...inputs.requests[0]!, rows: [{ kind: "user", text: "run it", position: 0 }] }],
+    };
+    const detail = {
+      entry,
+      value: { result: "answer" },
+      context: { input: { systemPrompt: "", history: [{ role: "user", content: envelope }], tools: [] }, blocks: [], assembly: {}, state: {} },
+    };
+    const stub = new StubClient().reply(index).reply(wrappedInputs).reply(detail);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
+    });
+    try {
+      await settle();
+      await act(async () => { rows(view, "user")[0]!.props.onClick(); });
+      await settle();
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.content)[0]!.props.onClick(); });
+      assert.match(markup(view), /run it/);
+      assert.equal(markup(view).includes("A message arrived"), false);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("marks the requests that sit between the first page and the loaded tail", async () => {
+    const entries = Array.from({ length: 25 }, (_, index) => ({
+      id: `entry-${index}`, agentId: "main:s", kind: "output", eventType: "model.completed",
+      label: "model.completed", timestamp: new Date(Date.UTC(2026, 11, 4, 10, 0, index)).toISOString(),
+      turn: index + 1, contextId: `context:${index}`,
+    }));
+    const requests = Array.from({ length: 25 }, (_, index) => ({
+      id: `context:${index}`, agentId: "main:s", turn: index + 1, rows: [{ kind: "user", text: `q${index}`, position: 0 }],
+    }));
+    const stub = new StubClient()
+      .reply({ schemaVersion: 1, sessionId: "s", capturedAt: "2026-12-04T11:00:00.000Z",
+        agents: [{ id: "main:s", label: "Main" }], entries, warnings: [] })
+      .reply({ schemaVersion: 1, sessionId: "s", requests: [requests[0]!, ...requests.slice(5)] })
+      .reply({ schemaVersion: 1, sessionId: "s", requests: requests.slice(0, 5) });
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
+    });
+    try {
+      await settle();
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.gapRows(5)));
+      assert.equal(rows(view, "system").length, 1, "the header still shows request 1's prompt row");
+      const gapRow = view.root.findAll((node) => node.props?.className === "trajectory-row trajectory-status-row trajectory-gap")[0];
+      assert.ok(gapRow, "the gap row stands above the loaded history");
+      const load = gapRow.findAll((node) => node.type === "button")[0]!;
+      await act(async () => { load.props.onClick(); });
+      await settle();
+      assert.equal(markup(view).includes(TEXT.trajectoryView.gapRows(5)), false, "loading the page closes the gap");
+      assert.equal(stub.calls.length, 3);
     } finally {
       await act(async () => { view.unmount(); });
       host.restore();

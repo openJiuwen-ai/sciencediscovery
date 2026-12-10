@@ -52,6 +52,11 @@ export class CandidateSources {
     this.root = override ?? resolve(dataDir, "evolve-candidates");
   }
 
+  /** Metadata-only revision checks need the same location as the source reader. */
+  directory(runId: string): string | undefined {
+    return RUN_ID.test(runId) ? resolve(this.root, runId) : undefined;
+  }
+
   async read(runId: string, hash: string): Promise<string | undefined> {
     // A run id reaches the path too. Both halves are validated here rather than
     // at the route, so a second caller cannot forget.

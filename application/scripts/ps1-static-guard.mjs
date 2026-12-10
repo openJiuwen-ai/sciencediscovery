@@ -5,7 +5,7 @@
 // user's win machine):
 //   1. single-quote balance OUTSIDE double-quoted strings (comment-stripped)
 //   2. brace balance on code
-//   3. BOM-unsafe .json writes (Set-Content -Encoding utf8)
+//   3. BOM-unsafe writes (Set-Content / Out-File -Encoding utf8, ANY target)
 //   4. .NET -f format strings riding node -e/-p source (FormatException)
 //   5. node -p + console.log double-print
 //   6. non-ASCII anywhere (PS 5.1 ANSI mojibake class)
@@ -13,6 +13,9 @@
 //      qualifier ambiguity — a ParseError in both PS 5.1 and 7)
 //   8. trailing comma in a param() list (ParseError before the
 //      parameter block can bind)
+//   9. a native call interposed between a pipeline and its $LASTEXITCODE read
+//      (& hosts, bare `cmd /c`, and the standalone kill/util verbs this tree
+//      uses — see the rule's own note on what it still cannot see)
 // Exit 0 = clean; nonzero with findings = fix before shipping.
 import { readFileSync } from "node:fs";
 
@@ -59,12 +62,25 @@ for (const f of files) {
   });
   if (depth !== 0) fails.push(`${f}: unbalanced braces depth=${depth}`);
 
-  // 3. BOM-unsafe .json writes
+  // 3. BOM-unsafe writes: Set-Content / Out-File with -Encoding utf8 writes an
+  //    EF BB BF prefix on PS 5.1, and the SAME hazard applies whatever the
+  //    target's extension is. This rule used to say ".json" only, on the
+  //    reasoning that JSON.parse was the consumer that choked - which missed
+  //    the worse case: a .log written that way loses its FIRST line to any
+  //    ^-anchored parser, and the perf gate's session splitter is exactly
+  //    that (measured: same content, BOM copy -> "no perf sessions found",
+  //    exit 2, i.e. it reports a broken TOOL for a perfectly good build).
+  //    So the check is on the WRITE VERB, not the filename.
+  //    Add-Content is deliberately NOT here: it does not write a BOM on
+  //    PS 5.1 (measured), and it is the correct append-side form.
   rawLines.forEach((l, idx) => {
     const code = stripComment(l);
-    if (/Set-Content[\s\S]*\.json/.test(code) && /utf8/i.test(code)) {
-      fails.push(`${f} L${idx + 1}: BOM-unsafe .json write (Set-Content utf8)`);
-    }
+    if (!/\b(Set-Content|Out-File)\b/i.test(code)) return;
+    // The BOM-less forms are fine and must not be flagged: they either name a
+    // .NET API (WriteAllText) or PS 7's utf8NoBOM / utf8BOM encodings.
+    if (!/-Encoding\s+(utf8|"utf8"|'utf8')\b/i.test(code)) return;
+    if (/WriteAllText|utf8NoBOM|UTF8Encoding/i.test(code)) return;
+    fails.push(`${f} L${idx + 1}: BOM-unsafe write (Set-Content/Out-File -Encoding utf8) — use WriteAllText + UTF8Encoding($false)`);
   });
 
   // 4. -f format strings inside node -e/-p source
@@ -175,6 +191,60 @@ for (const f of files) {
       prevTrailing = /,\s*$/.test(code);
     });
   }
+
+  // 9. $LASTEXITCODE clobbered by an interposed native call.
+  //    PS 5.1 KEEPS $LASTEXITCODE across a pipeline (measured: `& node -e "exit 3"
+  //    | Out-String` still leaves 3, assigned or not), so piping is not the
+  //    hazard. The hazard is that any LATER native command overwrites it.
+  //    Tee-Run captures a block's exit code to decide whether the chain
+  //    continues, so a native command slipping in between the pipeline and the
+  //    read makes it record a different gate's verdict — silently.
+  //
+  //    Scope is deliberately ONE LINE. A multi-line back-scan cannot tell
+  //    "the pipeline this read belongs to" from "the previous step's pipeline",
+  //    and flagged exactly that correct shape on its first run
+  //    (perf-real-first-chat-win.ps1: `& node $Gate ... | Tee-Object` then
+  //    `$gateRc = $LASTEXITCODE` — right code, false positive). A guard that
+  //    cries wolf on the prescribed form is worse than no guard.
+  //    The single-line form it does catch is a real mistake:
+  //      & $Block | Out-String; & node -e "exit 0"; $rc = $LASTEXITCODE
+  //
+  //    WHAT THIS RULE DOES NOT SEE (recorded so "clean" is not read as "no
+  //    interposed call"): the matcher knows the &-invoked hosts and the bare
+  //    `node -e/-p` form, plus the bare `cmd /c` and the standalone kill/util
+  //    verbs this tree actually uses (see NATIVE_STANDALONE below). A clobber
+  //    by an arbitrary native binary — `& $exe`, `& git`, `& uv`, a bare
+  //    `python x.py` — is still invisible. That gap is the trade this rule
+  //    makes to avoid firing on the prescribed shapes; it is not an oversight.
+  //
+  //    NATIVE_STANDALONE anchors at a STATEMENT START (after `;`, `|`, or the
+  //    beginning) on purpose. An unanchored `.exe`/`python` token matches
+  //    inside quoted DATA — a line like
+  //      & $Block | Out-String; $note = "see setup.exe"; $rc = $LASTEXITCODE
+  //    is correct code and was flagged by the first draft of this widening.
+  //    A guard that fires on the prescribed shape teaches authors to route
+  //    around it, so the token must be in command position to count.
+  //    `& <anything>` is in command position by construction: the call
+  //    operator cannot introduce data, so every `& x` after the pipe is a
+  //    native-or-cmdlet execution. Cmdlets do not touch $LASTEXITCODE, but
+  //    distinguishing them needs type knowledge this static pass does not
+  //    have — and a cmdlet there is pointless anyway, so flag the shape.
+  const NATIVE_STANDALONE =
+    /(?:^|[;|]\s*)(?:&(?!\s*")|cmd(?:\.exe)?\s+\/[cCkK]\b|taskkill\b|tasklist\b|stop-process\b|git\s+\w|uv\s+\w|python\b|py\s+\w|\S+\.exe\b)/i;
+  rawLines.forEach((l, idx) => {
+    const code = stripComment(l);
+    if (!/\$LASTEXITCODE/.test(code)) return;
+    const pipeAt = code.search(/\|[^|]*Out-String|Tee-Object/);
+    if (pipeAt < 0) return;
+    // a native invocation AFTER the pipe and BEFORE the read, on the same line
+    const after = code.slice(pipeAt);
+    if (
+      /\b&\s*(node|pwsh|powershell|cmd)\b|\bnode\s+(-e|-p|"|\()/.test(after) ||
+      NATIVE_STANDALONE.test(after)
+    ) {
+      fails.push(`${f} L${idx + 1}: native call after the pipeline and before the $LASTEXITCODE read — it overwrites the code being captured (measured: it reads as the SECOND command's code)`);
+    }
+  });
 }
 
 if (fails.length) {

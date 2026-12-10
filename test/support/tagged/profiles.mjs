@@ -30,9 +30,15 @@ const L3 = [...L2, { ...real, tier: 'l3', judge: 'none' }];
 const L4 = [...L3, { ...real, tier: 'l4' }];
 // L5 adds the full public BiomniBench-DA corpus and its metrics gate.
 const L5 = [...L4, { ...real, tier: 'l5' }];
+// The hardware policy: the ST cases that declare an Ascend NPU, selected by the
+// opt-in `st-npu` layer. It is deliberately not cumulative (an NPU host does
+// not run UT or E2E) and no other profile names `npu:required`, so the tag
+// cannot leak into a PR, merge-queue or nightly plan.
+const npu = [{ category: 'st', os: 'linux', arch: 'amd64', npu: 'required', model: ['none', 'mock'], judge: 'none', status: 'reviewed', tier: 'l2' }];
 
 const policies = {
   l1: L1, l2: L2, l3: L3, l4: L4, l5: L5,
+  npu,
   pr: L2, merge: L3, daily: L4, release: L5,
 };
 

@@ -26,6 +26,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { PermissionRequest } from "../src/api/types.js";
 import { formatPermissionRequest } from "../src/permission-summary.js";
 import { setLanguage } from "../src/text.js";
+import { EN } from "../src/text/en.js";
+import { ZH } from "../src/text/zh.js";
 import { PermissionCard } from "../src/views/PermissionCard.js";
 
 // The language store is module state: leave it in the default for the next test
@@ -66,7 +68,7 @@ test("a direct-host request keeps its command and warning in Chinese", () => {
   }, "DIRECT HOST EXECUTION: Runner local, machine:instance, account user:1000:1000"));
   assert.match(html, /直接在主机上执行/);
   assert.match(html, /不会隔离文件系统、进程或网络/);
-  assert.match(html, /同类授权只覆盖本次 Agent 运行中的这条命令和这个范围/);
+  assert.match(html, /「允许同类操作」覆盖本会话内同一类命令/);
   assert.match(html, /账号 user:1000:1000/);
   // The command is the most consequential line of the card: its newline must
   // survive rendering, which needs the pre-wrap the summary used to lack.
@@ -167,4 +169,50 @@ test("a direct-host card says the sandbox network policy and its allowlist do no
   const english = card(value);
   assert.match(english, /sandbox network mode and domain allowlist do not apply/);
   assert.match(english, /a host just denied in the sandbox may still be reached/);
+});
+
+test("every permission card offers all three answers, including a host command (#2136)", () => {
+  const directHost = {
+    action: "direct_code",
+    createdAt: "2026-12-08T00:00:00Z",
+    description: {
+      account: "user:1000:1000",
+      command: "gh issue edit 2136",
+      cwd: "",
+      kind: "direct-host",
+      runnerId: "local",
+      target: "machine:instance",
+      workspaceRoot: "/data/projects/session-1/workspace",
+    },
+    id: "permission-direct",
+    resource: "direct:sha256:9f2c1d",
+    state: "pending",
+    summary: "DIRECT HOST EXECUTION",
+  } as const;
+  const specialist = {
+    action: "direct_code",
+    createdAt: "2026-12-08T00:00:00Z",
+    description: { kind: "specialist-runtime", runtime: "codex", workspaceRoot: "/data/specialists/codex-1" },
+    id: "permission-specialist",
+    resource: "specialist-runtime:codex-1:/data/specialists/codex-1",
+    state: "pending",
+    summary: "Run the specialist",
+  } as const;
+  const sandboxed = request({ kind: "shell" }, "Run a shell script");
+
+  // 「允许同类操作」 is honored again: the grant covers the command's class, so
+  // the card does not protest that the answer cannot keep its promise (#2136).
+  for (const value of [directHost, specialist, sandboxed]) {
+    const html = card(value as never);
+    assert.match(html, new RegExp(ZH.permission.allowOnce));
+    assert.match(html, new RegExp(ZH.permission.allowMatching));
+    assert.match(html, new RegExp(ZH.permission.deny));
+  }
+});
+
+test("the Full access description promises no direct-host exception (#2136)", () => {
+  // The exception was removed from the backend, so the copy must not keep
+  // announcing it: Always Allow means Always Allow.
+  assert.doesNotMatch(ZH.composer.permissionFullDesc, /仍会每次询问/u);
+  assert.doesNotMatch(EN.composer.permissionFullDesc, /still ask each time/u);
 });

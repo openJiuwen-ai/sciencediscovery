@@ -773,19 +773,23 @@ test.describe("列表分隔条", () => {
 test.describe("三栏的窄端", () => {
   // #1634 F4/F6/F7: the three-column row needs the middle one to hold the
   // widest composer footer this build draws (English's 273px, plus the 12px the
-  // job measured it over, so a 348 column and a 1200 window). Below that the
-  // panel is *closed*, not hidden, and below 1101
-  // it cannot be on screen at all, so its control is not offered.
+  // job measured it over, so a 348 column). The window needed for that now
+  // depends on the task column's width, which the user can drag: 1200 at the
+  // default 296. Below the width the current column needs, `App` closes the
+  // panel; below 1101 it cannot be on screen at all, so its control is not
+  // offered.
   const LOCALE_KEY = "sciencediscovery-desktop:locale";
   const toggleName = { en: "Workspace panel", zh: "工作区面板" } as const;
 
   for (const locale of ["zh", "en"] as const) {
     const toggle = toggleName[locale];
 
-    test(`${locale}: narrowing into the band keeps the panel and folds the column`, async ({ page }) => {
-      // The fold is derived from what is open, not from how it was opened, so a
-      // panel that is already up keeps the column when the window narrows into
-      // the band and the task column folds instead (F11 on #1634).
+    test(`${locale}: narrowing into the band keeps the panel and narrows the column`, async ({ page }) => {
+      // The constraint is derived from what is open, not from how it was
+      // opened: a panel that is already up keeps the column, and the column
+      // gives back only the pixels the three-column budget needs (F11 on
+      // #1634). The column's width is now the user's, so the budget takes it
+      // from the column rather than folding the column away.
       await page.addInitScript(
         ([key, value]) => localStorage.setItem(key, value),
         [LOCALE_KEY, locale === "en" ? "en" : "zh-CN"] as const,
@@ -799,7 +803,11 @@ test.describe("三栏的窄端", () => {
 
       await page.setViewportSize({ width: 1199, height: 800 });
       await expect(page.locator(".workspace-panel")).toBeVisible();
-      await expect(page.locator(".sidebar")).toBeHidden();
+      await expect(page.locator(".sidebar")).toBeVisible();
+      // 1199 - 76 - 480 - 348 = 295: the column gives back exactly one pixel.
+      const column = await page.locator(".sidebar").boundingBox();
+      expect(column).not.toBeNull();
+      expect(column!.width).toBeLessThan(296);
       await expect(page.locator(".app-shell")).toHaveClass(/panel-open/u);
       // The bar's toggle is gone because the panel is the one on screen.
       await expect(page.getByRole("button", { name: toggle })).toHaveCount(0);
@@ -808,7 +816,7 @@ test.describe("三栏的窄端", () => {
       expect(await footer.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
     });
 
-    test(`${locale}: in the band the toggle takes the sidebar's place`, async ({ page }) => {
+    test(`${locale}: in the band opening the panel narrows the column`, async ({ page }) => {
       await page.addInitScript(
         ([key, value]) => localStorage.setItem(key, value),
         [LOCALE_KEY, locale === "en" ? "en" : "zh-CN"] as const,
@@ -821,7 +829,10 @@ test.describe("三栏的窄端", () => {
 
       await page.getByRole("button", { name: toggle }).click();
       await expect(page.locator(".workspace-panel")).toBeVisible();
-      await expect(page.locator(".sidebar")).toBeHidden();
+      await expect(page.locator(".sidebar")).toBeVisible();
+      const column = await page.locator(".sidebar").boundingBox();
+      expect(column).not.toBeNull();
+      expect(column!.width).toBeLessThan(296);
 
       const footer = page.locator(".composer-footer").first();
       expect(await footer.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
@@ -888,4 +899,46 @@ test.describe("三栏的窄端", () => {
       await expect(page.locator(".workspace-panel")).toBeHidden();
     });
   }
+});
+
+
+// #2090 I04: the settings row seeds the Idea Tree command only when both
+// preconditions hold — the parameters were actually read, and a Session is open
+// to carry them. A failed read must leave the composer untouched and write
+// nothing, rather than seeding a token that would run on deployment defaults.
+test("研究思路树 seeds nothing and writes nothing when its settings cannot be read", async ({ page }) => {
+  const mock = await installMockApi(page, { sessions: [makeSession({ messages: [] })] });
+  // The card reads the global settings on open; answer that read as a failure.
+  // Only the read: a later-registered route wins over installMockApi for this
+  // path, so fulfilling every method here would also swallow the writes this
+  // case exists to prove absent.
+  await page.route("**/api/settings/idea-tree", route => {
+    if (route.request().method() !== "GET") return route.fallback();
+    return route.fulfill({ json: { error: "settings unavailable" }, status: 503 });
+  });
+  await page.route("**/api/sessions/*/settings", route => route.fulfill({ json: { settings: {} } }));
+
+  await page.goto("/");
+  const sessionsBefore = mock.state.sessions.length;
+  await page.getByRole("button", { name: "会话设置", exact: true }).click();
+  await page.getByRole("button", { name: "研究思路树", exact: true }).click();
+
+  const card = page.locator(".idea-tree-card");
+  await expect(card).toBeVisible();
+  // The read failed, so the card says so and offers no way to confirm.
+  await expect(card.locator(".evolve-create-blocked")).toBeVisible();
+  await expect(card.locator(".evolve-create-submit")).toBeDisabled();
+
+  // Nothing was seeded into the composer, and cancelling writes nothing at all.
+  await expect(page.locator("#composer-textarea")).toHaveValue("");
+  await card.locator(".modal-close").click();
+  await expect(card).toHaveCount(0);
+  await expect(page.locator("#composer-textarea")).toHaveValue("");
+
+  // Nothing that could start the research or change settings: no message send,
+  // no session create, no idea-tree write. (The shell's own reads are not writes.)
+  const writes = mock.calls.filter((call) => call.method !== "GET" && call.method !== "HEAD");
+  const relevant = writes.filter((call) => /\/messages$|\/api\/sessions$|settings\/idea-tree|idea-tree\/research$/.test(call.path));
+  expect(relevant.map((call) => `${call.method} ${call.path}`)).toEqual([]);
+  expect(mock.state.sessions.length).toBe(sessionsBefore);
 });

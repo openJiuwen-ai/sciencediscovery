@@ -106,6 +106,40 @@ test("restart reports interrupted exports as failed rather than leaving them per
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test("a running export publishes the compressed bytes it has written", async () => {
+  // #2174: the client can only draw a determinate bar if the task reports where
+  // the writer is. The count is live state sampled from the archive stream.
+  const root = await mkdtemp(join(tmpdir(), "research-exports-"));
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let firstChunk!: () => void;
+  const wroteFirst = new Promise<void>((resolve) => { firstChunk = resolve; });
+  const create = async (_input: ResearchPackageExportOptions, destination: Writable) => {
+    destination.write(Buffer.from([1, 2, 3]), () => firstChunk());
+    await gate;
+    await pipeline(Readable.from([Buffer.from([4, 5])]), destination);
+  };
+  const exports = new ResearchPackageExports(root, async () => "r1", create);
+  try {
+    const task = await exports.start(options, "progress.sdresearch");
+    await wroteFirst;
+    let status = await exports.get(task.id, "project");
+    // The sampler runs every 100 ms; give the tick that observes the write time
+    // to happen without making the case depend on a fixed sleep.
+    for (let attempt = 0; attempt < 200 && status?.bytesWritten !== 3; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      status = await exports.get(task.id, "project");
+    }
+    assert.equal(status?.status, "running");
+    assert.equal(status?.bytesWritten, 3, "the poll says how much of the archive exists");
+    release();
+    await exports.close();
+    const done = await exports.get(task.id, "project");
+    assert.equal(done?.status, "completed");
+    assert.equal(done?.bytesWritten, 5);
+  } finally { release?.(); await exports.close(); await rm(root, { recursive: true, force: true }); }
+});
+
 test("cancel removes a queued export without packaging and leaves completed exports untouched", async () => {
   const root = await mkdtemp(join(tmpdir(), "research-exports-"));
   let creates = 0;

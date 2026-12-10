@@ -1,0 +1,976 @@
+// Pins the real-install-report CLI contract.
+//
+// This script reads logs a human's own installation wrote — not a throwaway
+// world a harness built — and judges them against the real-scenario budget.
+// The tests below pin the things that are easy to get subtly wrong and that a
+// green run would hide:
+//
+//   1. discovery   — both userData names are probed, and the live (bigger)
+//                    tree wins over a stale one; a missing log is exit 2
+//                    with a message that asks the right question
+//   2. launch kind — sessions split at module-load are labelled from evidence
+//                    (unpacked => first, short-circuited => warm), never
+//                    from an assumed order
+//   3. chat ledger — the window balances against its parts, and the parts
+//                    sum to the window with residual 0
+//   4. incomplete  — a ledger missing its terminal pair reports the missing
+//                    EVENT and exits non-zero instead of printing a partial
+//                    sum that looks like a measurement
+//   5. judgement   — a duration over the real line is `regression`; the same
+//                    duration under the mock line is not, which is the whole
+//                    reason a separate real table exists
+//   6. json        — --json emits machine-readable data and writes no file
+//   7. launches    — a launch is judged against ITS OWN kind's table, so a
+//                    boot regression is reported instead of being dropped on
+//                    the floor while the report only talks about chats
+//   8. reload      — a second window load inside one module-load session is
+//                    cut off and named, never averaged in as a 20-minute
+//                    startup
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> application/
+
+// ①'s judgement, imported rather than re-implemented: the card and the exit code
+// run this same function, and a copy here could agree with itself while the
+// script it is supposed to pin drifted away.
+// pathToFileURL for the same reason as in the perf-gate test: import() takes a
+// URL, and a bare `D:\...` path is not one on Windows.
+const { sizeVerdict, sizeRows, sizeFailureCount, worstOf } = await import(pathToFileURL(join(here, "scripts", "real-install-report.mjs")).href);
+const SCRIPT = join(here, "scripts", "real-install-report.mjs");
+
+/**
+ * process.env for a child that must see `home` as its home directory.
+ *
+ * The script finds logs and the downloaded DMG through os.homedir(), and
+ * which variable that reads depends on the platform: HOME on macOS and Linux,
+ * USERPROFILE on Windows. Setting the wrong one leaves the child looking in
+ * the real home directory — the fixture is never found, and the assertions
+ * fail on the real machine's contents instead of on the script.
+ */
+function envWithHome(home) {
+  return { ...process.env, [process.platform === "win32" ? "USERPROFILE" : "HOME"]: home };
+}
+
+/**
+ * Run the script with an ISOLATED history tree.
+ *
+ * The report reads its automation reference line from <history-root>/
+ * perf-local/ and writes its own snapshot to <history-root>/real-install/.
+ * Without a redirect every test run would write a real snapshot into the
+ * repository's release dir — polluting the chain that the next real report
+ * reads, so a green suite would silently move the numbers in the next report.
+ * `historyRoot` defaults to a throwaway temp dir: no chain means every test
+ * asserts the CURRENT run's behaviour and nothing else.
+ */
+function run(args, historyRoot) {
+  const root = historyRoot ?? mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  return spawnSync(process.execPath, [SCRIPT, "--history-root", root, ...args], { encoding: "utf8" });
+}
+
+/** A temp dir holding <root>/app/logs/api.log and <root>/logs/shell.log. */
+function fixture({ api = "", shell = "", appName = "ScienceDiscovery", logsName = "sd-shell" } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "sd-real-report-"));
+  const dataDir = join(root, "app");
+  const logsDir = join(root, "logs");
+  mkdirSync(join(dataDir, "logs"), { recursive: true });
+  mkdirSync(logsDir, { recursive: true });
+  if (api) writeFileSync(join(dataDir, "logs", "api.log"), api);
+  if (shell) writeFileSync(join(logsDir, "shell.log"), shell);
+  return { root, dataDir, logsDir, appName, logsName };
+}
+
+// Takes the FIXTURE, not the `node:test` TestContext. `t.after(() => cleanup(t))`
+// reads as "clean up after this test" and silently does not: the context has no
+// `root`, so the hook threw ERR_INVALID_ARG_TYPE and failed the test even when
+// its body passed. The assert makes that mistake loud instead of green-then-red.
+const cleanup = (f) => {
+  assert.equal(typeof f?.root, "string", "cleanup takes the fixture object, not the TestContext");
+  rmSync(f.root, { recursive: true, force: true });
+};
+
+// --- log builders ----------------------------------------------------------
+
+const ts = (sec, ms = 0) => {
+  const s = String(sec).padStart(2, "0");
+  const m = String(ms).padStart(3, "0");
+  return `2026-12-07T12:00:${s}.${m}Z`;
+};
+
+/** A chat ledger whose window balances. Overrides let a test bend one row. */
+function chatLog({ firstByteMs = 3000, skillsImportMs = 1400, tailMs = 2000, includeEnd = true } = {}) {
+  const lines = [];
+  let t = 0;
+  const at = () => {
+    const base = Date.parse("2026-12-07T12:00:00Z");
+    const d = new Date(base + t);
+    return d.toISOString().replace("T", "T").replace(/\.(\d{3})Z$/, ".$1Z");
+  };
+  const mark = (component, phase, elapsed) => {
+    lines.push(`${at()} INFO [api] event=sd-perf component=${component} phase=${phase} elapsed=${Math.round(elapsed)}ms`);
+  };
+
+  mark("run-enqueue", "enter", 0); t += 10;
+  mark("run-enqueue", "done", 10);
+  mark("run-schedule", "enter", 0); t += 10;
+  mark("run-schedule", "done", 10);
+  mark("agent-build", "enter", 0);
+  mark("skills-import", "enter", 0); t += skillsImportMs;
+  mark("skills-import", "done", skillsImportMs);
+  mark("agent-build", "done", skillsImportMs + 10);
+  t += 10;
+  mark("first-byte", "enter", 0); t += firstByteMs;
+  mark("model-dispatch", "enter", 0);
+  mark("model-dispatch", "done", 60);
+  mark("first-byte", "done", firstByteMs);
+  t += tailMs;
+  if (includeEnd) {
+    mark("first-chat-run-end", "mark", 10 + 10 + skillsImportMs + 10 + firstByteMs + tailMs);
+  }
+  return lines.join("\n") + "\n";
+}
+
+/**
+ * A launch session as the product writes it.
+ *
+ * sessionKind() reads `bootstrapPackaged-enter ... provisioning=<bool>`, so the
+ * fixture MUST carry that line for a kind to exist at all — the log shape is
+ * the contract, not an incidental detail.
+ *
+ * It must also carry the WHOLE chain, not just the four lines a glance
+ * suggests: a launch is judged on ten components, and a component whose pair
+ * is missing reads as `hang` (that is the point — a ready event that never
+ * arrives IS the hang signal). A fixture with only unpack + AGENT-READY would
+ * therefore report eight hangs on a perfectly healthy launch, and the test
+ * would be asserting the fixture's gaps rather than the code.
+ *
+ * Offsets are the elapsed values the shell writes (all measured from module
+ * load), so component durations are differences of those offsets. The two
+ * cross-domain pairs (api-ready, warmup-done) are wall-clock differences, so
+ * their ISO timestamps are what encode the intended duration.
+ */
+function launchLog({
+  unpackMs = null,
+  agentReadyMs = 8000,
+  provisioning = unpackMs !== null,
+  shellBootMs = null,
+  runnerReadyMs = 210,
+  memoryGraphMs = 420,
+  evolveMs = 613,
+  apiReadyMs = 900,
+  jwReadyMs = 2500,
+  shellUiMs = 40,
+  warmupMs = 280,
+  startAt = "2026-12-07T11:59:00.000Z",
+} = {}) {
+  const base = Date.parse(startAt);
+  const at = (ms) => new Date(base + ms).toISOString();
+  // stack-spawned closes shell-boot (module-load -> stack-spawned), so it has
+  // to land after the bootstrap block. 500ms of slack is enough for any
+  // unpackMs a test passes and keeps the value out of the other pairs' way.
+  const spawnAt = shellBootMs ?? 400 + (unpackMs ?? 5) + 500;
+  const unpackDone = unpackMs === null ? null : 4 + unpackMs;
+  const lines = [
+    `${at(0)} [perf] module-load elapsed=0ms`,
+    `${at(400)} [perf] bootstrapPackaged-enter elapsed=400ms provisioning=${provisioning}`,
+  ];
+  if (unpackMs !== null) {
+    lines.push(`${at(404)} [perf] bootstrap unpack-enter +4ms`);
+    // unpack is the PAIR (enter +4ms -> done +unpackMs), so the measured value
+    // is unpackMs - 4. Callers pass the done line's offset, matching how the
+    // real log reads.
+    lines.push(`${at(404 + unpackMs)} [perf] bootstrap unpack-done +${unpackMs}ms self=${unpackMs}ms`);
+  } else {
+    lines.push(`${at(404)} [perf] bootstrap short-circuit +5ms unpackNeeded=false`);
+  }
+  lines.push(`${at(spawnAt)} [perf] bootstrapPackaged-done elapsed=${spawnAt}ms`);
+  lines.push(`${at(spawnAt)} [perf] stack-spawned elapsed=${spawnAt}ms pid=46233`);
+
+  // stack-domain pairs: same process, so the +Nms offsets are the operands.
+  lines.push(`${at(spawnAt + 20)} [SD-PERF] stack runner-spawn +20ms`);
+  lines.push(`${at(spawnAt + 20 + runnerReadyMs)} [SD-PERF] stack runner-healthy +${20 + runnerReadyMs}ms`);
+  lines.push(`${at(spawnAt + 30)} [SD-PERF] stack memory-graph-spawn +30ms`);
+  lines.push(`${at(spawnAt + 30 + memoryGraphMs)} [SD-PERF] stack memory-graph-healthy +${30 + memoryGraphMs}ms`);
+  lines.push(`${at(spawnAt + 40)} [SD-PERF] stack evolve-spawn +40ms`);
+  lines.push(`${at(spawnAt + 40 + evolveMs)} [SD-PERF] stack evolve-healthy +${40 + evolveMs}ms`);
+
+  // jw-domain pair (its own process, own clock).
+  lines.push(`${at(spawnAt + 50)} [SD-PERF] jw spawn-jw-app +5ms`);
+  lines.push(`${at(spawnAt + 50 + jwReadyMs)} [SD-PERF] jw IS-UP +${5 + jwReadyMs}ms`);
+
+  // api-ready is cross-domain (stack api-spawn -> shell HEALTH-200): the wall
+  // clock is the only legal arithmetic, so the two ISO stamps carry it.
+  const apiSpawnAt = spawnAt + 60;
+  lines.push(`${at(apiSpawnAt)} [SD-PERF] stack api-spawn +60ms`);
+  lines.push(`${at(apiSpawnAt + apiReadyMs)} [perf] HEALTH-200 elapsed=${apiSpawnAt + apiReadyMs}ms url=http://127.0.0.1:4410/api/health`);
+
+  // shell-ui pairs AGENT-READY -> loadUi-loadURL. The real log emits
+  // loadUi-loadURL ~2ms BEFORE AGENT-READY (concurrent emitters, F13); the
+  // fixture puts it after so the value is positive and the test reads as the
+  // duration it means.
+  lines.push(`${at(agentReadyMs)} [perf] loadUi elapsed=${agentReadyMs}ms`);
+  lines.push(`${at(agentReadyMs + 2)} [perf] loadUi-loadURL elapsed=${agentReadyMs + shellUiMs}ms ui=http://127.0.0.1:4310`);
+  lines.push(`${at(agentReadyMs + 3)} [perf] AGENT-READY elapsed=${agentReadyMs}ms watchAttempts=10`);
+  // warmup-done is cross-domain (shell AGENT-READY -> the renderer's warmup).
+  lines.push(`${at(agentReadyMs + warmupMs)} [warmup] first-chat /api/mcp/sources/reload -> 200 elapsed=${warmupMs}ms`);
+  return lines.join("\n") + "\n";
+}
+
+// --- 1. discovery ---------------------------------------------------------
+
+test("finds the logs under both userData names, biggest tree wins", (t) => {
+  // A stale sd-shell tree next to the live ScienceDiscovery one: the app writes
+  // its package name, which can be either, and picking the stale one silently
+  // reads a run that is not happening. Passing the two dirs explicitly keeps
+  // the test on the discovery logic rather than on $HOME layout.
+  const root = mkdtempSync(join(tmpdir(), "sd-real-disc-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const staleData = join(root, "stale", "logs");
+  const liveData = join(root, "live", "logs");
+  mkdirSync(staleData, { recursive: true });
+  mkdirSync(liveData, { recursive: true });
+  writeFileSync(join(staleData, "api.log"), chatLog({ includeEnd: false }));
+  writeFileSync(join(liveData, "api.log"), chatLog() + "\n" + "x".repeat(500));
+
+  const shellDir = join(root, "Logs");
+  mkdirSync(shellDir, { recursive: true });
+  writeFileSync(join(shellDir, "shell.log"), launchLog());
+
+  // --data-dir/--logs-dir are the "explicit" path; to exercise the default
+  // probe, run with HOME pointing at a tree laid out like macOS's.
+  const home = join(root, "home");
+  const appSupport = join(home, "Library", "Application Support");
+  mkdirSync(join(appSupport, "sd-shell", "logs"), { recursive: true });
+  mkdirSync(join(appSupport, "ScienceDiscovery", "logs"), { recursive: true });
+  writeFileSync(join(appSupport, "sd-shell", "logs", "api.log"), chatLog({ includeEnd: false }));
+  writeFileSync(join(appSupport, "ScienceDiscovery", "logs", "api.log"), chatLog() + "\n" + "x".repeat(500));
+  const homeLogs = join(home, "Library", "Logs", "sd-shell");
+  mkdirSync(homeLogs, { recursive: true });
+  writeFileSync(join(homeLogs, "shell.log"), launchLog());
+
+  const r = spawnSync(process.execPath, [SCRIPT, "--json"], {
+    encoding: "utf8",
+    env: envWithHome(home),
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const data = JSON.parse(r.stdout);
+  assert.match(data.sources.api.file, /ScienceDiscovery/, "the live tree must win over the stale one");
+});
+
+test("no api.log at all is exit 2 with a question, not a stack trace", (t) => {
+  const f = fixture({ shell: launchLog() });
+  t.after(() => cleanup(f));
+  const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--no-html"]);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /no api\.log found/);
+  assert.match(r.stderr, /installed and has it run at least once/, "must ask the right question");
+});
+
+// --- 2. launch kind -------------------------------------------------------
+
+test("launch sessions are labelled from evidence: unpacked=first, short-circuit=warm", (t) => {
+  const f = fixture({
+    api: chatLog(),
+    shell: launchLog({ unpackMs: null }) + "\n" + launchLog({ unpackMs: 720 }),
+  });
+  t.after(() => cleanup(f));
+  const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]);
+  assert.equal(r.status, 0, r.stderr);
+  const data = JSON.parse(r.stdout);
+  assert.equal(data.launches.length, 2);
+  assert.equal(data.launches[0].kind, "warm", "no unpack pair => warm");
+  assert.equal(data.launches[1].kind, "first", "unpack pair present => first");
+  // unpack is the PAIR (enter +4ms -> done +720ms), i.e. 716ms of work, not the
+  // 720ms cumulative offset on the done line. Asserting the difference pins
+  // that the pair semantics are honoured rather than the raw elapsed copied.
+  assert.equal(data.launches[1].durations.unpack, 716);
+});
+
+// --- 7. launch judgement --------------------------------------------------
+
+test("each launch is judged against its own kind's table, not the chat scenario", (t) => {
+  // agent-ready 30000ms: the first table's line is 18780 x 1.4 = 26292, so this
+  // is a regression; the warm table's line is 8317 x 1.4 = 11644, so the same
+  // value is a far bigger regression there. What matters is that BOTH are
+  // reported: a launch that regressed must not exit 0 just because the chat
+  // ledger was clean, which is exactly the hole the report had when it only
+  // rendered chats.
+  const f = fixture({ api: chatLog(), shell: launchLog({ unpackMs: 720, agentReadyMs: 30000 }) });
+  t.after(() => cleanup(f));
+  const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]);
+  const data = JSON.parse(r.stdout);
+  const row = data.launches[0].rows.find((x) => x.component === "agent-ready");
+  assert.equal(row.verdict, "regression", "agent-ready 30000ms is over the first table's 26292ms line");
+  assert.equal(r.status, 1, "a boot regression must fail the run, not just the chat column");
+  assert.ok(data.failures.launches >= 1, "the failure count must attribute it to launches");
+});
+
+test("a launch's api-domain rows are left to the chat sections, not printed as skipped", (t) => {
+  const f = fixture({ api: chatLog(), shell: launchLog({ unpackMs: 720 }) });
+  t.after(() => cleanup(f));
+  const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]);
+  const data = JSON.parse(r.stdout);
+  const names = data.launches[0].rows.map((x) => x.component);
+  assert.equal(names.includes("first-byte"), false, "first-byte cannot exist in a shell slog slice");
+  assert.equal(names.includes("agent-ready"), true, "the shell rows must survive the filter");
+});
+
+// --- 8. reload tails ------------------------------------------------------
+
+test("a second window load in one module-load session is cut off and named", (t) => {
+  // The real shape: one module-load, a healthy launch (watchAttempts=10), then
+  // the window re-shown 21 minutes later on the SAME process. loadUi's elapsed
+  // still counts from the first launch, so without a cut shell-ui pairs a
+  // healthy AGENT-READY with a line 21 minutes in its future and reports
+  // 1246569ms -- a number that belongs to no launch.
+  const shell = [
+    `2026-12-07T12:11:07.752Z [perf] module-load elapsed=0ms`,
+    `2026-12-07T12:11:09.149Z [perf] bootstrapPackaged-enter elapsed=1398ms provisioning=false`,
+    `2026-12-07T12:11:09.155Z [perf] bootstrap short-circuit +5ms unpackNeeded=false`,
+    `2026-12-07T12:11:09.200Z [perf] bootstrapPackaged-done elapsed=1404ms`,
+    `2026-12-07T12:11:09.300Z [perf] HEALTH-200 elapsed=1500ms url=http://127.0.0.1:4410/api/health`,
+    `2026-12-07T12:11:12.794Z [perf] loadUi elapsed=5041ms`,
+    `2026-12-07T12:11:12.794Z [perf] loadUi-loadURL elapsed=5043ms ui=http://127.0.0.1:4310`,
+    `2026-12-07T12:11:12.852Z [perf] AGENT-READY elapsed=5101ms watchAttempts=10`,
+    // --- the re-show, 21 minutes later, no module-load in between ---
+    `2026-12-07T12:31:59.421Z [perf] loadUi elapsed=1251668ms`,
+    `2026-12-07T12:31:59.421Z [perf] loadUi-loadURL elapsed=1251670ms ui=http://127.0.0.1:4310`,
+    `2026-12-07T12:31:59.426Z [perf] AGENT-READY elapsed=1251675ms watchAttempts=0`,
+    ``,
+  ].join("\n");
+  const f = fixture({ api: chatLog(), shell });
+  t.after(() => cleanup(f));
+  const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]);
+  const data = JSON.parse(r.stdout);
+
+  assert.equal(data.launches.length, 1, "the re-show is not a second launch");
+  assert.equal(data.reloadTails.length, 1, "and it must be reported, not silently dropped");
+  // shell-ui on the kept launch is the real 4ms (5043 - 5101 would be negative
+  // but the pair is out of order here; what must NOT appear is 1251669).
+  assert.notEqual(data.launches[0].durations["shell-ui"], 1251669);
+  assert.equal(data.reloadTails[0].agentReadyElapsed[0], 1251675, "the evidence must be carried");
+  assert.match(data.reloadTails[0].reason, /second loadUi/);
+  // And the absurd value must not be judged as a hang.
+  const ui = data.launches[0].rows.find((x) => x.component === "shell-ui");
+  assert.notEqual(ui?.verdict, "hang", "a re-show must never hang the launch it was cut from");
+});
+
+// --- 3. chat ledger -------------------------------------------------------
+
+test("the chat window balances against its parts (residual 0)", (t) => {
+  const f = fixture({ api: chatLog({ firstByteMs: 3000, skillsImportMs: 1400, tailMs: 2000 }), shell: launchLog() });
+  t.after(() => cleanup(f));
+  const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]);
+  assert.equal(r.status, 0, r.stderr);
+  const data = JSON.parse(r.stdout);
+  const acc = data.chats[0].accounting;
+  assert.equal(acc.complete, true);
+  assert.equal(acc.residualMs, 0, "window must equal the sum of its disjoint parts");
+  assert.equal(r.stdout.includes("LEDGER INCOMPLETE"), false);
+});
+
+test("two chats in one api.log become two ledgers, split at run-enqueue-enter", (t) => {
+  const f = fixture({ api: chatLog() + chatLog({ firstByteMs: 1000 }), shell: launchLog() });
+  t.after(() => cleanup(f));
+  const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]);
+  assert.equal(r.status, 0, r.stderr);
+  const data = JSON.parse(r.stdout);
+  assert.equal(data.chats.length, 2);
+  assert.equal(data.chats[0].accounting.residualMs, 0);
+  assert.equal(data.chats[1].accounting.residualMs, 0);
+});
+
+// --- 4. incomplete ledger -------------------------------------------------
+
+test("a ledger with no terminal mark reports the missing event and exits non-zero", (t) => {
+  const f = fixture({ api: chatLog({ includeEnd: false }), shell: launchLog() });
+  t.after(() => cleanup(f));
+  const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--no-html"]);
+  assert.notEqual(r.status, 0, "an incomplete ledger must not exit 0");
+  assert.match(r.stdout, /LEDGER INCOMPLETE/);
+  assert.match(r.stdout, /first-chat-run-end-mark/, "the missing event must be named");
+  assert.match(r.stdout, /DOES NOT BALANCE|INCOMPLETE/, "must never print a clean partial sum");
+});
+
+// --- 5. judgement ---------------------------------------------------------
+
+test("over the real line is a regression; the same value passes under the mock line", (t) => {
+  // skills-import 5000ms: over real (1400 x 1.4 = 1960) and over first (800 x 1.4
+  // = 1120) too, so use a value that separates the two tables: 1500ms is over
+  // the mock line (1120) but under the real one (1960). This is the whole
+  // reason the real table exists — a genuine first-install cost must not be
+  // reported as a regression forever.
+  const f = fixture({ api: chatLog({ skillsImportMs: 1500 }), shell: launchLog() });
+  t.after(() => cleanup(f));
+
+  const real = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json", "--budget", "real"]);
+  const realData = JSON.parse(real.stdout);
+  const realRow = realData.chats[0].rows.find((r) => r.component === "skills-import");
+  assert.equal(realRow.verdict, "ok", "1500ms is under the real line 1960ms");
+  assert.equal(real.status, 0);
+
+  const mock = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json", "--budget", "first"]);
+  const mockData = JSON.parse(mock.stdout);
+  const mockRow = mockData.chats[0].rows.find((r) => r.component === "skills-import");
+  assert.equal(mockRow.verdict, "regression", "1500ms is over the mock line 1120ms");
+  assert.equal(mock.status, 1);
+});
+
+test("a hang over the hard ceiling fails even on the real table", (t) => {
+  const f = fixture({ api: chatLog({ firstByteMs: 130_000, tailMs: 10 }), shell: launchLog() });
+  t.after(() => cleanup(f));
+  const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]);
+  const data = JSON.parse(r.stdout);
+  const row = data.chats[0].rows.find((c) => c.component === "first-byte");
+  assert.equal(row.verdict, "hang", "first-byte hangMs is 120000");
+  assert.equal(r.status, 1);
+});
+
+// --- 6. json --------------------------------------------------------------
+
+test("--json writes no file and prints one parseable document", (t) => {
+  const f = fixture({ api: chatLog(), shell: launchLog() });
+  t.after(() => cleanup(f));
+  const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--json"]);
+  assert.equal(r.status, 0, r.stderr);
+  const data = JSON.parse(r.stdout); // throws if not one document
+  assert.equal(data.budgetName, "real");
+  assert.ok(data.sources.api.file);
+  assert.ok(Array.isArray(data.chats));
+  assert.doesNotMatch(r.stdout, /report written/, "--json must not write the HTML");
+});
+
+test("--out writes the HTML where asked, and it names the scenario", (t) => {
+  const f = fixture({ api: chatLog(), shell: launchLog() });
+  t.after(() => cleanup(f));
+  const out = join(f.root, "out", "report.html");
+  const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--out", out]);
+  assert.equal(r.status, 0, r.stderr);
+  const html = readFileSync(out, "utf8");
+  assert.match(html, /真实安装实测报告/);
+  assert.match(html, /real 场景/);
+  assert.match(html, new RegExp(escRe(f.dataDir)), "the report must name which log it read");
+});
+
+
+// --- 9. the report's shape: trend + six cards -----------------------------
+//
+// The deliverable is report 1's SHAPE filled with this machine's numbers:
+// a 历史趋势曲线 section with six cards, an 六指标卡片 section with six cards,
+// and — the part that is easy to lose — the same number of cards in both. A
+// reader counts them, and one short means they cannot tell whether a metric
+// is missing from the product or from the picture.
+
+/** Render into a throwaway history root and return the HTML. */
+function renderHtmlFor(t, { api = chatLog(), shell = launchLog(), historyRoot } = {}) {
+  const f = fixture({ api, shell });
+  t.after(() => cleanup(f));
+  const hist = historyRoot ?? mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  const out = join(f.root, "real_report.html");
+  const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--out", out], hist);
+  assert.equal(r.status, 0, r.stderr);
+  const html = readFileSync(out, "utf8");
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+  return { html, dataDir: f.dataDir, hist, out };
+}
+
+test("six trend cards and six metric cards, in report 1's two sections", (t) => {
+  const { html } = renderHtmlFor(t);
+  assert.match(html, /历史趋势曲线/, "the trend section must exist by that name");
+  assert.match(html, /六指标卡片/, "and the metric section by its name");
+
+  const trend = html.match(/<details class="card trend"/g) ?? [];
+  const cards = html.match(/<section class="card">/g) ?? [];
+  assert.equal(trend.length, 6, "one trend card per metric");
+  assert.equal(cards.length, 6, "one metric card per metric — counting them must not come up short");
+
+  for (const n of ["①", "②", "③", "④", "⑤", "⑥"]) {
+    assert.ok(html.includes(`${n} `), `metric ${n} must be present`);
+  }
+});
+
+test("every metric card carries a 预算 column next to 实测值", (t) => {
+  const { html } = renderHtmlFor(t);
+  const heads = html.match(/<thead><tr><th>组件<\/th><th class="num">实测值<\/th><th class="num">预算<\/th>/g) ?? [];
+  assert.equal(heads.length, 6, "all six tables need 组件 / 实测值 / 预算");
+});
+
+test("the trend plots the real and the automation series on ONE time axis", (t) => {
+  // A real snapshot in the history root must surface as a point on the real
+  // line, and the automation chain next to it as the grey line. Both carry
+  // time labels — the axis is time, not a run index, because the two chains
+  // have different lengths and no shared index.
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+
+  // one automation run
+  const autoDir = join(hist, "perf-local", "20261201-110000");
+  mkdirSync(autoDir, { recursive: true });
+  writeFileSync(join(autoDir, "size.json"), JSON.stringify({
+    machine: "local-macos-ref", generatedAt: "2026-12-01T03:00:00.000Z", kind: "size",
+    rows: [{ component: "installer", durationMs: 555.4, verdict: "ok", budget: 830, sessionKind: "size" }],
+  }));
+  // two real snapshots -> a real LINE, not a lone dot
+  for (const [stamp, iso, mb] of [["20261202-100000", "2026-12-02T02:00:00.000Z", 550], ["20261203-100000", "2026-12-03T02:00:00.000Z", 551]]) {
+    const d = join(hist, "real-install", stamp);
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, "real.json"), JSON.stringify({
+      generatedAt: iso, metrics: { size: { v: mb, unit: "MB", budget: 830, verdict: "ok" } },
+    }));
+  }
+
+  const { html } = renderHtmlFor(t, { historyRoot: hist });
+  assert.match(html, /实测/, "the real series must be named");
+  assert.match(html, /自动化/, "and the automation series too");
+  const titles = html.match(/<title>(自动化|实测) · [^<]+<\/title>/g) ?? [];
+  assert.ok(titles.length >= 3, `expected points from both chains, saw ${titles.length}`);
+  assert.ok(titles.some((x) => x.includes("实测")), "the real chain must contribute a point");
+  assert.ok(titles.some((x) => x.includes("自动化")), "the automation chain must contribute a point");
+});
+
+test("the run writes its own snapshot, and the next run reads it back", (t) => {
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+
+  const f = fixture({ api: chatLog(), shell: launchLog() });
+  t.after(() => cleanup(f));
+
+  const r1 = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--out", join(f.root, "a.html")], hist);
+  assert.equal(r1.status, 0, r1.stderr);
+  assert.match(r1.stdout, /snapshot written/, "a real run must persist its numbers");
+
+  const dirs = readdirSync(join(hist, "real-install"));
+  assert.equal(dirs.length, 1);
+  const snap = JSON.parse(readFileSync(join(hist, "real-install", dirs[0], "real.json"), "utf8"));
+  assert.ok(snap.metrics, "the snapshot carries the six metrics");
+  for (const id of ["size", "install", "session-first", "session-warm", "first-chat", "uninstall"]) {
+    assert.ok(id in snap.metrics, `metric ${id} must be in the snapshot`);
+  }
+  assert.equal(snap.metrics.install.verdict, "missing", "② stays missing in the snapshot too");
+
+  // second run: the first snapshot is now history, so the trend has a real past
+  const r2 = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--out", join(f.root, "b.html")], hist);
+  assert.equal(r2.status, 0, r2.stderr);
+  const html2 = readFileSync(join(f.root, "b.html"), "utf8");
+  assert.match(html2, /真机历史 1 次/, "the second run sees the first as history");
+});
+
+test("two runs in the same second do not overwrite each other's snapshot", (t) => {
+  // The stamp is second-resolution, so `a && b` (or this very test) collides on
+  // one directory. Both runs are separate measurements; letting the second
+  // overwrite the first means the curve loses a run, which reads as "only one
+  // real run ever happened". Measured before the fix: this test's second run
+  // reported 真机历史 0 次.
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+  const f = fixture({ api: chatLog(), shell: launchLog() });
+  t.after(() => cleanup(f));
+
+  for (const name of ["a.html", "b.html", "c.html"]) {
+    const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--out", join(f.root, name)], hist);
+    assert.equal(r.status, 0, r.stderr);
+  }
+  const dirs = readdirSync(join(hist, "real-install")).sort();
+  assert.equal(dirs.length, 3, `three runs need three dirs, saw ${dirs.join(", ")}`);
+  assert.equal(new Set(dirs).size, 3, "the stamp must differ per run");
+
+  // and the latest report counts the other two as history
+  const html = readFileSync(join(f.root, "c.html"), "utf8");
+  assert.match(html, /真机历史 2 次/, "both earlier runs must be on the curve");
+});
+
+test("--no-html writes no file, not even a snapshot", (t) => {
+  // The flag promises "text summary only, write no file". The snapshot used to
+  // be written outside the `opts.html` guard, so a look-but-do-not-record run
+  // still pinned a point on the trend — history fabricated by a preview, with
+  // no report behind it. Measured before the fix: running --no-html created
+  // release/real-install/<stamp>/real.json.
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+  const f = fixture({ api: chatLog(), shell: launchLog() });
+  t.after(() => cleanup(f));
+
+  const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--no-html"], hist);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /verdict:/, "the text summary still prints");
+  assert.equal(existsSync(join(hist, "real-install")), false,
+    "--no-html must leave the history chain untouched");
+});
+
+test("the default output is real_report.html, the automation's is perf_report.html", (t) => {
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+  const f = fixture({ api: chatLog(), shell: launchLog() });
+  t.after(() => cleanup(f));
+  const r = run(["--data-dir", f.dataDir, "--logs-dir", f.logsDir], hist);
+  assert.equal(r.status, 0, r.stderr);
+  const dirs = readdirSync(join(hist, "real-install"));
+  const files = readdirSync(join(hist, "real-install", dirs[0])).sort();
+  assert.deepEqual(files, ["real.json", "real_report.html"],
+    "the two reports must not share a filename — a directory holding both would make report 1 and report 2 indistinguishable");
+});
+
+test("② install duration is 缺失, never the automation's ditto number", (t) => {
+  // install-dit 28000ms is `ditto` into a temp dir. Printing it under 实测
+  // would be the exact lie this report exists to prevent: a number that is
+  // real, measured by someone else, for a different operation.
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  t.after(() => rmSync(hist, { recursive: true, force: true }));
+  const autoDir = join(hist, "perf-local", "20261201-110000");
+  mkdirSync(autoDir, { recursive: true });
+  writeFileSync(join(autoDir, "install.json"), JSON.stringify({
+    machine: "local-macos-ref", generatedAt: "2026-12-01T03:00:00.000Z", kind: "install",
+    rows: [{ component: "install-dit", durationMs: 28000, verdict: "ok", budget: 180000, sessionKind: "install" }],
+  }));
+
+  const { html } = renderHtmlFor(t, { historyRoot: hist });
+  // the METRIC card (a <section>, not the trend card above it — the title
+  // appears in both, and slicing on the bare title picks whichever comes first)
+  const card = html.match(/<section class="card">\s*<header><span class="title">② 安装时长<\/span>.*?<\/section>/s);
+  assert.ok(card, "② metric card must exist");
+  assert.match(card[0], /缺失/, "② must read 缺失");
+  assert.doesNotMatch(card[0], /28\.0s|28000/, "the ditto number must not appear as the measured value");
+});
+
+test("⑥ reads the platform's own verdict, never a fabricated clean sweep", (t) => {
+  // The card must report what THIS platform can know. On macOS nothing is
+  // swept (not-applicable); elsewhere no uninstall ran (missing). Matching the
+  // prose instead of the verdict is what let a hard-coded "macOS" hint stay
+  // green on Linux CI, so the assertion is on the verdict cell itself.
+  const { html } = renderHtmlFor(t);
+  const isMac = process.platform === "darwin";
+  const card = html.split("⑥ 卸载残留").slice(-1)[0].slice(0, 900);
+  if (isMac) {
+    assert.match(card, /无需看护/, "macOS has nothing to sweep");
+  } else {
+    assert.match(card, /缺失/, "a platform that never uninstalled must say 缺失");
+    assert.doesNotMatch(card, /无需看护/, "do not claim macOS semantics on another platform");
+  }
+  // "0 residue, passed" would be reporting a test nobody ran.
+  assert.doesNotMatch(card, />通过</, "⑥ must not wear a 通过 badge when no sweep happened");
+});
+
+function escRe(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// --- F5/F6: ① reads the size gate's own lines, and its verdict counts ------
+//
+// The mac installer row is baseline 554 / regression 776 / hang 830. The old
+// code RECOVERED the regression line from `budget` as round(budget/1.4/1.4*1.4),
+// which yielded 593 — so a 700MB DMG read 通过 here while the gate called it a
+// regression, and ① never reached the exit code at all. Driven through the
+// exported helper: the judgement is pure, and a real DMG on disk is not needed
+// to pin which line it compares against.
+
+const SIZE_ROW = {
+  component: "installer", durationMs: 555.4, verdict: "ok", budget: 830,
+  baselineMB: 554, regressionMB: 776, hangMB: 830, sessionKind: "size",
+};
+const sizeHistory = (row) => [{ size: { rows: [row] } }];
+const judgeAt = (mb, row = SIZE_ROW) =>
+  sizeVerdict({ install: { dmgSizeBytes: Math.round(mb * 1024 ** 2) } }, sizeHistory(row));
+
+test("① uses the row's regression line, not a budget/1.4 inversion", () => {
+  // 700MB sits ABOVE the old formula's 593 and BELOW the gate's 776. It is ok.
+  assert.equal(judgeAt(700).verdict, "ok", "700MB is under the gate's 776MB line");
+  assert.equal(judgeAt(700).regressionLine, 776, "and the line is the row's own, not 593");
+  assert.equal(judgeAt(700).baseline, 554);
+  assert.equal(judgeAt(700).budget, 830, "budget keeps meaning the HANG line");
+});
+
+test("① flags above the regression line and hangs above the hang line", () => {
+  assert.equal(judgeAt(800).verdict, "regression", "800MB is over 776, under 830");
+  assert.equal(judgeAt(900).verdict, "hang", "900MB is over the 830 hang line");
+  assert.equal(judgeAt(500).verdict, "ok");
+});
+
+test("① does not trust a row whose budget holds the REGRESSION line", () => {
+  // A history row that was itself a regression carries budget = 776. The old
+  // inversion would read that as budget/1.4 = 554... and then divide again,
+  // inventing a line the gate never had. The named fields remove the question.
+  const regressed = { ...SIZE_ROW, verdict: "regression", budget: 776 };
+  assert.equal(judgeAt(800, regressed).verdict, "regression");
+  assert.equal(judgeAt(700, regressed).verdict, "ok", "700MB is still under 776");
+});
+
+test("① says not-judged when the chain carries no size row", () => {
+  const v = sizeVerdict({ install: { dmgSizeBytes: 700 * 1024 ** 2 } }, []);
+  assert.equal(v.verdict, "not-judged", "no table means no verdict, never a silent ok");
+  assert.equal(v.budget, null);
+});
+
+test("① falls back to `budget` for a row recorded before the named fields existed", () => {
+  // The eight-segment rows written by the previous release carry only `budget`.
+  const legacy = { component: "installer", durationMs: 555.4, verdict: "ok", budget: 830, sessionKind: "size" };
+  assert.equal(judgeAt(900, legacy).verdict, "hang", "budget still reads as the hang line");
+  assert.equal(judgeAt(700, legacy).verdict, "ok", "and with no regression line, under hang is ok");
+});
+
+test("F11: the installer note names only the line the judgement actually used", () => {
+  // The note exists to reconcile the 预算 column (the hang line) with a green
+  // badge, so naming a line the judgement did not have is worse than saying
+  // nothing: it invites exactly the trust it cannot support.
+  const legacy = { component: "installer", durationMs: 555.4, verdict: "ok", budget: 830, sessionKind: "size" };
+  const rows = sizeRows({ install: { dmgSizeBytes: 600 * 1024 ** 2, dmgPath: "/x/a.dmg" } }, sizeHistory(legacy));
+  const installer = rows.find((r) => r.component === "installer");
+  assert.equal(installer.verdict, "ok");
+  assert.equal(installer.regressionLine, null, "a legacy row has no regression line");
+  assert.doesNotMatch(installer.note, /判定依据 回归线/, "so the note must not claim it compared against one");
+  assert.match(installer.note, /超标线/, "it says which line it did use");
+
+  // And on a row that DOES carry the named fields the note still says 回归线 —
+  // otherwise "never name a regression line" would satisfy the assertion above.
+  const modern = sizeRows({ install: { dmgSizeBytes: 700 * 1024 ** 2, dmgPath: "/x/a.dmg" } }, sizeHistory(SIZE_ROW));
+  assert.match(modern.find((r) => r.component === "installer").note, /判定依据 回归线/);
+});
+
+test("F9: reaching the script through a symlink still runs it", (t) => {
+  // argv[1] keeps the spelling the caller used while import.meta.url is the
+  // module's real path, so comparing them raw made `invokedDirectly` false and
+  // the process printed nothing and exited 0 — a successful-looking run that
+  // did no work. macOS makes this the normal path: /tmp and /var are symlinks
+  // to /private/..., which this PR's own shell script already had to handle.
+  const dir = mkdtempSync(join(tmpdir(), "sd-real-link-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const link = join(dir, "rr-link.mjs");
+  // Creating a symlink is a privilege on Windows: without it the call fails
+  // with EPERM and there is no link to reach the script through, so the case
+  // cannot be exercised here. Where it is allowed (Developer Mode, or an
+  // elevated shell) the case runs unchanged.
+  try {
+    symlinkSync(SCRIPT, link);
+  } catch (e) {
+    if (e.code !== "EPERM" && e.code !== "EACCES") throw e;
+    t.skip(`creating a symlink is not permitted on this machine (${e.code}); the symlink case needs it`);
+    return;
+  }
+
+  const viaLink = spawnSync(process.execPath, [link, "--help"], { encoding: "utf8" });
+  // --help exits 2 (usage is the "you asked for nothing" path here), so the
+  // assertion is on the TEXT — the bug was that no output appeared at all.
+  assert.match(viaLink.stdout + viaLink.stderr, /Usage:/, "the usage text must not be swallowed by the guard");
+
+  // The direct path keeps working, and a genuine import still fires nothing —
+  // otherwise a guard that always returns true would satisfy the case above.
+  const direct = spawnSync(process.execPath, [SCRIPT, "--help"], { encoding: "utf8" });
+  assert.match(direct.stdout + direct.stderr, /Usage:/);
+  const imported = spawnSync(process.execPath, ["--input-type=module", "-e",
+    `const m = await import(${JSON.stringify(pathToFileURL(link).href)}); console.log("exports:" + Object.keys(m).join(","));`], { encoding: "utf8" });
+  assert.equal(imported.status, 0, imported.stderr);
+  for (const name of ["sizeVerdict", "sizeRows", "worstOf"]) {
+    assert.ok(imported.stdout.includes(name), `importing must still expose ${name}`);
+  }
+  assert.doesNotMatch(imported.stdout, /Usage:/, "and it must not have run main()");
+});
+
+test("F10: ① counts the rows the card renders, including the payload pieces", () => {
+  // worstOf(rows) ranks the installer row TOGETHER with the pieces, so a piece
+  // over its budget paints ① and the banner red. Counting sizeVerdict() alone
+  // (the installer row) left that red card paired with `failures.size: 0` and
+  // exit 0 — the same disagreement, in the rows the first fix added.
+  const installer = { component: "installer", budget: 830, baselineMB: 554, regressionMB: 776, hangMB: 830, verdict: "ok" };
+  const backend = { component: "backend", budget: 500, verdict: "ok" };
+  const automation = [{ size: { rows: [installer, backend] } }];
+
+  const overData = { install: { dmgSizeBytes: 554 * 1024 ** 2, piecesMB: { backend: 600 } } };
+  assert.equal(sizeVerdict(overData, automation).verdict, "ok",
+    "the installer row alone is ok — that is why a verdict-only count missed this");
+  assert.equal(sizeFailureCount(overData, automation), 1,
+    "but the number the exit code uses must see the piece");
+  assert.equal(worstOf(sizeRows(overData, automation)), "hang", "and that is what paints ① red");
+  // The count and the card are the same question, so they must answer together.
+  assert.equal(
+    sizeFailureCount(overData, automation),
+    sizeRows(overData, automation).filter((r) => r.verdict === "hang" || r.verdict === "regression").length,
+  );
+
+  const underData = { install: { dmgSizeBytes: 554 * 1024 ** 2, piecesMB: { backend: 400 } } };
+  assert.equal(sizeFailureCount(underData, automation), 0,
+    "under budget counts nothing — the assertion above must not be satisfied by always counting one");
+});
+
+// --- F6's other half: ① reaches the EXIT CODE, not only the card -----------
+//
+// The five cases above pin which line ① compares against. They do not pin that
+// the answer is acted on: `failures` was `launchFailures + chatFailures`, so a
+// DMG over its line coloured the card and the banner red while the process
+// exited 0 and the text said `verdict: pass`. A script trusting the exit code
+// read a failing report as a pass. These run the real CLI, because the defect
+// was in main()'s arithmetic and not in any helper a unit test could call.
+
+/** A $HOME laid out the way `installFacts()` looks for a downloaded DMG. */
+function homeWithDmg(mb) {
+  const home = mkdtempSync(join(tmpdir(), "sd-real-home-"));
+  mkdirSync(join(home, "Downloads"), { recursive: true });
+  // A sparse file: `statSync().size` is what the report reads, so the bytes
+  // never have to be written. One file of the exact size avoids a 900MB write
+  // in the suite.
+  const dmg = join(home, "Downloads", "ScienceDiscovery-0.5.0-arm64.dmg");
+  writeFileSync(dmg, "");
+  truncateSync(dmg, Math.round(mb * 1024 ** 2));
+  return home;
+}
+
+/** The ① card's installer table row — the one with the judgement, not the trend badge. */
+function installerRow(html) {
+  const at = html.indexOf('<td class="mono">installer</td>');
+  assert.ok(at > 0, "the ① card must render an installer row");
+  const open = html.lastIndexOf("<tr", at);
+  const close = html.indexOf("</tr>", at);
+  return html.slice(open, close);
+}
+
+/** An automation chain whose newest size row is the mac installer's real one. */
+function sizeChain(hist) {
+  const dir = join(hist, "perf-local", "20261201-110000");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "size.json"), JSON.stringify({
+    machine: "local-macos-ref", generatedAt: "2026-12-01T03:00:00.000Z", kind: "size",
+    rows: [{
+      component: "installer", durationMs: 555.4, verdict: "ok", budget: 830,
+      baselineMB: 554, regressionMB: 776, hangMB: 830, sessionKind: "size",
+    }],
+  }));
+}
+
+test("F6: a DMG over the hang line fails the run, with no launch or chat overrun", (t) => {
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  const home = homeWithDmg(900); // over 830
+  t.after(() => { rmSync(hist, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); });
+  sizeChain(hist);
+  const f = fixture({ api: chatLog(), shell: launchLog() });
+  t.after(() => cleanup(f));
+
+  const r = spawnSync(process.execPath, [
+    SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--json",
+  ], { encoding: "utf8", env: envWithHome(home) });
+
+  assert.equal(r.status, 1, "① over its line is a failing report; exit 0 is the bug this pins");
+  const data = JSON.parse(r.stdout);
+  assert.ok(data.install.dmgSizeBytes > 0, "the fixture DMG must be the one discovered");
+  assert.equal(data.failures.size, 1, "① is counted in failures, and named separately");
+  assert.equal(data.failures.launches, 0, "and it is the ONLY failure — no launch overran");
+  assert.equal(data.failures.chats, 0, "and no chat overran");
+  assert.equal(data.verdict, "fail", "the text/JSON verdict agrees with the exit code");
+});
+
+test("F6: the card and the exit code cannot disagree about ①", (t) => {
+  // The defect was exactly this disagreement, and it survived the first fix:
+  // the card built its row from budgetFor() + the raw `budget` field (the HANG
+  // line) while main() counted sizeVerdict(), which reads the named lines. In
+  // the band between the regression and hang lines the two answered
+  // differently — exit 1 with a green 通过 badge.
+  //
+  // 800MB is that band, so the test runs there rather than at 900MB where both
+  // helpers happen to agree.
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  const home = homeWithDmg(800); // over 776, under 830
+  t.after(() => { rmSync(hist, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); });
+  sizeChain(hist);
+  const f = fixture({ api: chatLog(), shell: launchLog() });
+  t.after(() => cleanup(f));
+
+  const out = join(f.root, "r.html");
+  const r = spawnSync(process.execPath, [
+    SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--out", out,
+  ], { encoding: "utf8", env: envWithHome(home) });
+
+  assert.equal(r.status, 1, "the run that renders a red ① must exit non-zero");
+  const html = readFileSync(out, "utf8");
+  // The ① card's own table row, isolated: the badge in it must not say 通过.
+  // The installer TABLE ROW, taken from the table rather than from the card
+  // header: `① 安装包大小` also titles the trend section, whose badge is a
+  // different element that would satisfy the wrong assertion.
+  const row = installerRow(html);
+  assert.doesNotMatch(row, /通过/, "an 800MB DMG is over the 776MB regression line, so 通过 is the bug");
+  assert.match(row, /回归预警|超标/, "and the row says which line it exceeded");
+  assert.match(row, /回归线/, "the note names the line the badge came from");
+});
+
+test("F6: the text breakdown accounts for every failure it totals", (t) => {
+  // `verdict: fail` followed by "1 row(s) over their line (启动 0, 对话 0)" was
+  // a total its own parts did not add up to: the size failure was counted but
+  // not named, so the reader went looking for a launch or chat that overran.
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  const home = homeWithDmg(900);
+  t.after(() => { rmSync(hist, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); });
+  sizeChain(hist);
+  const f = fixture({ api: chatLog(), shell: launchLog() });
+  t.after(() => cleanup(f));
+
+  const r = spawnSync(process.execPath, [
+    SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--no-html",
+  ], { encoding: "utf8", env: envWithHome(home) });
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stdout, /安装包 1/, "the size failure must be named in the breakdown, not only counted");
+});
+
+test("F6: the pieces rows take the newest budget, not the oldest", (t) => {
+  // The chain is ascending and `budgetFor()` used to take the FIRST match — the
+  // oldest run. A chain whose budget was re-baselined then judged a piece
+  // against a table nobody uses any more.
+  //
+  // Driven through sizeRows() rather than the whole CLI because the installer
+  // row now comes from sizeVerdict(); the pieces' rows are the only consumers
+  // of budgetFor() left, so this is the lookup the fix is about.
+  const old = { component: "backend", budget: 2000, sessionKind: "size" };
+  const now = { component: "backend", budget: 1430, sessionKind: "size" };
+  const chain = [
+    { size: { rows: [old] } },
+    { size: { rows: [now] } },
+  ];
+  const rows = sizeRows({ install: { piecesMB: { backend: 1500 } } }, chain);
+  const backend = rows.find((r) => r.component === "backend");
+  assert.equal(backend.budget, 1430, "the newest row is the table of record");
+  assert.equal(backend.verdict, "hang", "1500MB is over the NEW 1430 line, under the OLD 2000 one");
+
+  // The assertion above only has force if the two rows actually differ: judged
+  // against the OLD row this DMG would be ok, which is what the bug reported.
+  const againstOld = sizeRows({ install: { piecesMB: { backend: 1500 } } }, [chain[0]]);
+  assert.equal(againstOld.find((r) => r.component === "backend").verdict, "ok",
+    "1500MB is under the old 2000 line — the two answers differ, so the case is real");
+});
+
+test("F6: a regression-sized DMG also fails, and a DMG under the line still passes", (t) => {
+  const hist = mkdtempSync(join(tmpdir(), "sd-real-hist-"));
+  const home = homeWithDmg(800); // over 776, under 830
+  t.after(() => { rmSync(hist, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); });
+  sizeChain(hist);
+  const f = fixture({ api: chatLog(), shell: launchLog() });
+  t.after(() => cleanup(f));
+
+  const over = spawnSync(process.execPath, [
+    SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--json",
+  ], { encoding: "utf8", env: envWithHome(home) });
+  assert.equal(over.status, 1, "a regression-sized DMG is a failing report too");
+  assert.equal(JSON.parse(over.stdout).failures.size, 1);
+
+  // The same run with the DMG under the regression line must pass — otherwise
+  // the previous assertion would be satisfied by failing everything.
+  const under = homeWithDmg(700); // over the old formula's 593, under the real 776
+  t.after(() => rmSync(under, { recursive: true, force: true }));
+  const ok = spawnSync(process.execPath, [
+    SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--json",
+  ], { encoding: "utf8", env: envWithHome(under) });
+  assert.equal(ok.status, 0, "700MB is under the gate's 776 line, so nothing failed");
+  const okData = JSON.parse(ok.stdout);
+  assert.equal(okData.failures.size, 0);
+  assert.equal(okData.verdict, "pass");
+
+  // And the card must agree with that pass. Asserting only the failing
+  // direction would be satisfied by a card that always renders red.
+  const okOut = join(f.root, "ok.html");
+  const rendered = spawnSync(process.execPath, [
+    SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--out", okOut,
+  ], { encoding: "utf8", env: envWithHome(under) });
+  assert.equal(rendered.status, 0, rendered.stderr);
+  assert.match(installerRow(readFileSync(okOut, "utf8")), /通过/,
+    "700MB is under the regression line, so the card must say 通过");
+});

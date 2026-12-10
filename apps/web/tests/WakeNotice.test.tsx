@@ -140,3 +140,22 @@ test("a generic wake notice carries no interruption text", () => {
   assert.doesNotMatch(html, /previous run did not reach a completed state/);
   assert.doesNotMatch(html, /Interrupted run:/);
 });
+
+test("a command that exited non-zero is filed with the failures and says which it was", () => {
+  // #2058: the Runner completed the execution, so `state` alone would count a
+  // failed command as finished work.
+  const html = renderToStaticMarkup(createElement(WakeNotice, {
+    notice: {
+      executions: 2, timers: 0, prompt: PROMPT,
+      records: [
+        { agentId: "main", kind: "execution", outcome: "succeeded", runnerId: "local", sourceId: "exec-ok", state: "completed" },
+        { agentId: "main", kind: "execution", outcome: "command-failed", runnerId: "local", sourceId: "exit-1", state: "completed" },
+      ],
+    },
+  }));
+  assert.match(html, /1 completed · 1 failed/);
+  assert.match(html, /activity-badge failed">command failed</);
+  assert.match(html, /activity-badge completed">completed</);
+  // The badge names the command rather than the execution: the Runner finished.
+  assert.doesNotMatch(html, /activity-badge completed">command failed/);
+});

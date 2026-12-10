@@ -7,6 +7,7 @@ import React from "react";
 
 import { act, create } from "./support/dom-renderer.js";
 import type { ReactTestRenderer } from "./support/dom-renderer.js";
+import { sidebarResize } from "./support/sidebar-resize.js";
 import type { WorkbenchSearchResponse, WorkbenchSearchResult } from "../src/api/types.js";
 import type { WorkspaceActions } from "../src/app/use-workspace.js";
 import { SearchDialog } from "../src/views/SearchDialog.js";
@@ -125,6 +126,7 @@ const noop = () => {};
 
 /** The tree a modal search sits in: a panel inside an overlay inside a page. */
 async function mount(over: {
+  error?: string;
   onPick?: (result: WorkbenchSearchResult) => void;
   query?: string;
   results?: WorkbenchSearchResponse;
@@ -153,6 +155,7 @@ async function mount(over: {
   await act(async () => {
     view = create(
       <SearchDialog
+        error={over.error}
         kind="all"
         onClose={noop}
         onKind={noop}
@@ -314,7 +317,7 @@ test("Cmd/Ctrl+K does not open the search over a dialog that is already open", a
   globalThis.fetch = (async () => ({ ok: false })) as unknown as typeof fetch;
   let view: ReactTestRenderer | undefined;
   const sidebar = () => (
-    <Sidebar actions={actions} onSearch={() => {}} projects={[]} recent={[]} sessionsByProject={{}} />
+    <Sidebar actions={actions} onSearch={() => {}} projects={[]} recent={[]} resize={sidebarResize()} sessionsByProject={{}} />
   );
   const press = async () => {
     const event = {
@@ -421,5 +424,132 @@ test("Cmd/Ctrl+K does not open the search over a dialog that is already open", a
     }
     globalThis.fetch = realFetch;
     windowKeys.length = 0;
+  }
+});
+
+/** Deliver a key to the field, the way the browser does while the reader walks
+ *  the list: the focus stays in the input and `aria-activedescendant` moves. */
+async function pressKey(view: ReactTestRenderer, key: string) {
+  const field = view.root.findByProps({ className: "search-panel-input" });
+  const event = {
+    defaultPrevented: false,
+    key,
+    preventDefault() {
+      event.defaultPrevented = true;
+    },
+  };
+  await act(async () => field.props["onKeyDown"](event));
+  return event;
+}
+
+const TWO_HITS = {
+  hasMore: false,
+  limit: 20,
+  offset: 0,
+  results: [
+    { detail: "p1", id: "s1", kind: "session", label: "晶体实验", projectId: "p1", updatedAt: "2026-01-03T00:00:00.000Z" },
+    { detail: "p1", id: "f1", kind: "artifact", label: "figure.png", projectId: "p1", updatedAt: "2026-01-04T00:00:00.000Z" },
+  ],
+  total: 2,
+} as unknown as WorkbenchSearchResponse;
+
+test("the field points at the highlighted hit instead of moving the focus into the list", async () => {
+  // #1791: ArrowDown only changed a React state, so a screen reader had no way
+  // to know which row was highlighted. The field is a combobox now and names the
+  // row with aria-activedescendant; the focus itself never leaves the input.
+  const picked: WorkbenchSearchResult[] = [];
+  const stage = await mount({ onPick: (hit) => picked.push(hit), query: "晶体", results: TWO_HITS });
+  try {
+    const field = () => stage.view.root.findByProps({ className: "search-panel-input" }).props;
+    assert.equal(field()["role"], "combobox", "the field is the combobox");
+    assert.equal(field()["aria-autocomplete"], "list");
+    assert.equal(field()["aria-controls"], "search-results");
+    assert.equal(field()["aria-expanded"], true, "a drawn list means expanded");
+    assert.equal(field()["aria-activedescendant"], undefined, "nothing is highlighted at rest");
+
+    await pressKey(stage.view, "ArrowDown");
+    assert.equal(field()["aria-activedescendant"], "search-option-session-s1", "the first hit is named");
+    const first = stage.view.root.findByProps({ id: "search-option-session-s1" });
+    assert.equal(first.props["role"], "option");
+    assert.equal(first.props["aria-selected"], true, "and reads as selected");
+
+    await pressKey(stage.view, "ArrowUp");
+    assert.equal(field()["aria-activedescendant"], "search-option-artifact-f1", "the walk wraps backwards");
+    assert.equal(
+      stage.view.root.findByProps({ id: "search-option-artifact-f1" }).props["aria-selected"],
+      true,
+    );
+    assert.equal(first.props["aria-selected"], false, "only one row is selected at a time");
+
+    // Enter acts on that row, as before.
+    await pressKey(stage.view, "Enter");
+    assert.equal(picked.length, 1);
+    assert.equal(picked[0]!.id, "f1", "Enter picks the highlighted hit");
+
+    // One listbox, one id per option.
+    const listbox = stage.view.root.findAll((node) => node.props["role"] === "listbox");
+    assert.equal(listbox.length, 1, "one list");
+    // A listbox owns only option and group children: each kind is one labelled
+    // group, and no other wrapper sits between them and the listbox.
+    const groups = listbox[0]!.children.filter((child) => typeof child !== "string");
+    assert.equal(groups.length, 2, "one group per kind");
+    for (const group of groups) {
+      assert.equal(group.props["role"], "group", "a kind is a group");
+      assert.ok(String(group.props["aria-label"] ?? "").length > 0, "and the group has a name");
+    }
+    const options = stage.view.root.findAll((node) => node.props["role"] === "option");
+    assert.equal(options.length, 2);
+    const ids = new Set(options.map((node) => node.props["id"]));
+    assert.equal(ids.size, 2, "ids are unique");
+  } finally {
+    await act(async () => stage.view.unmount());
+  }
+});
+
+test("no list means no listbox: an empty answer, a failure or an untouched field", async () => {
+  for (const state of [
+    { label: "empty answer", query: "nothing", results: { hasMore: false, limit: 20, offset: 0, results: [], total: 0 } },
+    { label: "failure", error: "boom", query: "晶体", results: TWO_HITS },
+    { label: "untouched field", query: "" },
+  ]) {
+    const stage = await mount(state as never);
+    try {
+      const field = stage.view.root.findByProps({ className: "search-panel-input" }).props;
+      assert.equal(field["aria-expanded"], false, `${state.label}: nothing is expanded`);
+      assert.equal(field["aria-controls"], undefined, `${state.label}: nothing to control`);
+      assert.equal(field["aria-activedescendant"], undefined, `${state.label}: nothing to point at`);
+      assert.equal(
+        stage.view.root.findAll((node) => node.props["role"] === "listbox").length,
+        0,
+        `${state.label}: no listbox is drawn`,
+      );
+    } finally {
+      await act(async () => stage.view.unmount());
+    }
+  }
+});
+
+test("an error with retained results removes the list and the active descendant", async () => {
+  const stage = await mount({ error: "boom", query: "晶体", results: TWO_HITS });
+  try {
+    const field = () => stage.view.root.findByProps({ className: "search-panel-input" }).props;
+    assert.equal(field()["aria-expanded"], false, "the error note replaces the list");
+    assert.equal(field()["aria-controls"], undefined);
+    assert.equal(
+      stage.view.root.findAll((node) => node.props["role"] === "listbox").length,
+      0,
+      "no listbox is drawn beside the error",
+    );
+    // The rows are still retained in `results`; walking the keyboard must not
+    // point at one of them now that they are not rendered.
+    await pressKey(stage.view, "ArrowDown");
+    assert.equal(field()["aria-activedescendant"], undefined, "nothing is named while the note is shown");
+    assert.equal(
+      stage.view.root.findAll((node) => node.props["className"] === "search-hit").length,
+      0,
+      "and no row is drawn",
+    );
+  } finally {
+    await act(async () => stage.view.unmount());
   }
 });

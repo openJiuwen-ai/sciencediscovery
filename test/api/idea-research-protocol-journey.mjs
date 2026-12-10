@@ -145,8 +145,14 @@ export async function runIdeaResearchProtocolJourney({ pythonExecutable = resolv
           assert.equal(pausing.body.research.stopPollMs, 250);
           // `end` queued behind the pause must not be lost to an intermediate paused state.
           const ending = await api(`/api/sessions/${session.id}/idea-tree/research`, { operation: 'end', researchId: held.id });
-          assert.equal(ending.body.research.status, 'pausing');
-          assert.equal(ending.body.research.pendingStop, 'end');
+          // Over HTTP the two commands are separate requests, so the engine's
+          // 250 ms stop poll can settle the pause before `end` arrives. The
+          // cross-process path deliberately does not pin that intermediate
+          // answer: it is either `pausing` with the end still queued, or the end
+          // already won and answered `ended`. Any other answer (a lost end
+          // leaving `paused`, for example) still fails below.
+          assert.ok(['pausing', 'ended'].includes(ending.body.research.status), `unexpected end answer: ${JSON.stringify(ending.body.research)}`);
+          if (ending.body.research.status === 'pausing') assert.equal(ending.body.research.pendingStop, 'end');
           const settled = await until(async () => {
             const r = await api(`/api/sessions/${session.id}/idea-tree/research`, { operation: 'get', researchId: held.id });
             return r.body.research.status === 'ended' ? r.body.research : null;

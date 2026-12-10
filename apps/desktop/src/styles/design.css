@@ -177,7 +177,28 @@ body.is-resizing {
 
 /* ── sidebars ─────────────────────────────────────────────────────────────────── */
 
-.sidebar,
+/* The task column's width is the value `App` publishes on the shell, because
+   the panel's budget and the full-screen inset are arithmetic on the same
+   number. `position: relative` is what the splitter inside it is positioned
+   against; the shell does not scroll, so nothing is lost by not being sticky. */
+.sidebar {
+  width: var(--d-sidebar, 296px);
+  flex: 0 0 var(--d-sidebar, 296px);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0 16px 18px;
+  background: #f5f5f5;
+  /* The column has no line on its right edge. The shell separates it from the
+     white card by a 6px gutter of body background (`.main-area`'s own left
+     margin, `PANEL_SHELL_GUTTER`), so a border here would be drawn inside that
+     gutter with the same colour on both sides. `shell.css`'s
+     `border-right: 1px solid var(--border)` is what used to paint it. */
+  border-right: 0;
+}
+
+/* The two side columns that are not the task column keep the fixed width. */
 .settings-side,
 .artifacts-side {
   width: 296px;
@@ -188,6 +209,39 @@ body.is-resizing {
   padding: 0 16px 18px;
   background: #f5f5f5;
 }
+
+/* The task column's splitter sits inside its own right edge: the column clips
+   its overflow, so a handle hanging into the gutter would be clipped away.
+   Six pixels is the whole hot zone; the line it draws on hover or focus is
+   two. It is a real focus stop, so a keyboard user can reach the width too. */
+.sidebar-splitter {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 6px;
+  z-index: 5;
+  cursor: col-resize;
+  background: transparent;
+}
+
+.sidebar-splitter::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 2px;
+  background: transparent;
+}
+
+.sidebar-splitter:hover::after,
+.sidebar-splitter:focus-visible::after,
+body.is-resizing-sidebar .sidebar-splitter::after {
+  background: var(--primary, #2563eb);
+}
+
+.sidebar-splitter:focus-visible { outline: none; }
 
 .side-head {
   display: flex;
@@ -268,16 +322,15 @@ body.is-resizing {
   line-height: 1;
 }
 
-/* The 新建项目 `+` is set at the label's own size and weight, so it reads as a
-   mark on the heading rather than as a louder control beside it; and it waits
-   out of the way until the heading is pointed at. `opacity` rather than
-   `display: none` keeps the row's height steady and keeps the button in the tab
-   order: a `display: none` control cannot be focused, so the keyboard would lose
-   it entirely. `:focus-within` is what keeps it reachable without a mouse —
+/* The 新建项目 control is the same 16px / 1.8 stroke `+` as the other add
+   buttons in the column (the New Task button above and a Project row's own
+   `+`), so the three read as one control drawn three times. It waits out of the
+   way until the heading is pointed at. `opacity` rather than `display: none`
+   keeps the row's height steady and keeps the button in the tab order: a
+   `display: none` control cannot be focused, so the keyboard would lose it
+   entirely. `:focus-within` is what keeps it reachable without a mouse —
    tabbing onto the row reveals the button, exactly as the pointer does. */
 .side-label-row .side-mini-button.is-add {
-  font-size: 14px;
-  font-weight: 400;
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.12s ease;
@@ -352,9 +405,10 @@ body.is-resizing {
 /* A folded Project states its own rule — the newest six are shown — on a
    quiet line above the page, so the size of the cut is visible before the
    reader presses anything. It is a caption, not a row: it must not compete
-   with the Project's name or its `+`/`⋯` in the row above. */
+   with the Project's name or its `+`/`⋯` in the row above. Its text stands on
+   the Session guide below it (38px), like the names it describes. */
 .side-project-rule {
-  padding: 2px 12px 4px 32px;
+  padding: 2px 12px 4px 38px;
   color: var(--text-hint);
   font-size: 12px;
   line-height: 1.4;
@@ -458,6 +512,12 @@ body.is-resizing {
   padding-left: 12px;
 }
 
+/* A Project's name stands at 12px row inset + the 16px folder + the toggle's
+   10px gap, and its child Sessions stand on that same guide (38px), so the
+   names read as one column with the folder hanging to the left of it. The rows
+   stopped at 32px, which put every Session name 6px to the left of the Project
+   it belongs to — measured on the rendered column, not read off these numbers
+   (#2213). Sessions outside a Project keep the column's own 12px indent. */
 .side-session {
   flex: 1;
   min-width: 0;
@@ -465,7 +525,7 @@ body.is-resizing {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 12px 0 32px;
+  padding: 0 12px 0 38px;
   border-radius: 8px;
   font-size: 14px;
   color: #4d4d4d;
@@ -581,12 +641,14 @@ body.is-resizing {
   font-size: 13px;
 }
 
+/* The count of Sessions still folded away is one of the rows it closes, so it
+   stands on the same guide as their names (38px). */
 .side-more {
   width: 100%;
   height: 34px;
   display: flex;
   align-items: center;
-  padding: 0 12px 0 32px;
+  padding: 0 12px 0 38px;
   border-radius: 12px;
   color: var(--text-hint);
   font-size: 13px;
@@ -1160,6 +1222,20 @@ body.is-resizing {
   user-select: none;
 }
 
+/* An answer-only run has no fold, but its duration occupies the same quiet
+ * line above the answer that a folded run uses: the muted-light token (a
+ * shade lighter than the summary's literal #9a9a9a), and normal tracking
+ * rather than the old status row's wider .03em. */
+.message.assistant .body > .run-duration {
+  margin: 8px 0 10px;
+  padding: 0;
+  color: var(--muted-light);
+  font-size: 14.5px;
+  font-weight: 400;
+  letter-spacing: normal;
+  line-height: 22px;
+}
+
 .msg-collapse > summary::-webkit-details-marker {
   display: none;
 }
@@ -1328,10 +1404,17 @@ body.is-resizing {
   font-size: 13px;
 }
 
+/* The summary now carries the argument text the model actually passed, which
+ *  is free-form and can be wider than the transcript column. The row is
+ *  shrink-to-fit, so the title is cut at the column edge instead of running
+ *  past it; the full text stays reachable through the card's input fold. */
 .msg-collapse.tool-card > summary .collapse-title {
+  min-width: 0;
+  overflow: hidden;
   color: #8c8c8c;
   font-size: 13px;
   font-weight: 400;
+  text-overflow: ellipsis;
 }
 
 /* The glyph carries the state by itself. The older soft tiles were the
@@ -2995,17 +3078,20 @@ body.is-resizing {
   initial-value: 0px;
 }
 
-.workspace-panel.is-fullscreen .doc-body .text {
+.workspace-panel.is-fullscreen .doc-body .text,
+.artifact-dialog.is-fullscreen .doc-body .text {
   --doc-measure: 70ch;
 }
 
-.workspace-panel.is-fullscreen .doc-body .text :is(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote) {
+.workspace-panel.is-fullscreen .doc-body .text :is(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote),
+.artifact-dialog.is-fullscreen .doc-body .text :is(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote) {
   max-width: var(--doc-measure);
   margin-right: auto;
   margin-left: auto;
 }
 
-.workspace-panel.is-fullscreen .tab-content-source.is-prose {
+.workspace-panel.is-fullscreen .tab-content-source.is-prose,
+.artifact-dialog.is-fullscreen .tab-content-source.is-prose {
   margin-right: auto;
   margin-left: auto;
 }
@@ -3013,22 +3099,59 @@ body.is-resizing {
 /* A PDF, a table or a workbook fills the height as well as the width. Each
    one scrolls inside a box bounded by the document area, which is also what
    keeps a table's header in view while its rows scroll. */
-.workspace-panel.is-fullscreen .doc-body:has(.pdf-view, .data-view) {
+.workspace-panel.is-fullscreen .doc-body:has(.pdf-view, .data-view),
+.artifact-dialog.is-fullscreen .doc-body:has(.pdf-view, .data-view) {
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
 .workspace-panel.is-fullscreen .doc-body:has(.pdf-view, .data-view) > .artifact-canvas,
-.workspace-panel.is-fullscreen :is(.pdf-view, .data-view) {
+.workspace-panel.is-fullscreen :is(.pdf-view, .data-view),
+.artifact-dialog.is-fullscreen .doc-body:has(.pdf-view, .data-view) > .artifact-canvas,
+.artifact-dialog.is-fullscreen :is(.pdf-view, .data-view) {
   flex: 1;
   min-height: 0;
 }
 
-.workspace-panel.is-fullscreen :is(.pdf-view iframe, .data-scroll) {
+.workspace-panel.is-fullscreen :is(.pdf-view iframe, .data-scroll),
+.artifact-dialog.is-fullscreen :is(.pdf-view iframe, .data-scroll) {
   flex: 1;
   height: auto;
   min-height: 0;
+}
+
+/* The reader's three type sizes. Small squares so the group sits beside the
+   document's other controls without pushing them aside; the chosen one keeps a
+   ring, which is the only state it has. */
+.reader-font {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 2px;
+}
+
+.reader-font-button {
+  min-width: 24px;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: #6b6b6b;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.reader-font-button:hover {
+  background: #e8e8e8;
+  color: #191919;
+}
+
+.reader-font-button.is-active {
+  border-color: currentColor;
+  color: var(--accent, #2563eb);
 }
 
 .workspace-splitter {
@@ -3684,9 +3807,13 @@ body.is-resizing {
   background: #dedede;
 }
 
+/* The body's type is the reading mode's to change; the defaults are what the
+   document has always been set at, so a reader who never touches the control
+   sees no difference. `--doc-line-height` is a length because the measure
+   below is resolved in the body's own type. */
 .doc-body .text {
-  font-size: 15px;
-  line-height: 26px;
+  font-size: var(--doc-font-size, 15px);
+  line-height: var(--doc-line-height, 26px);
 }
 
 .doc-body .text h1 {
@@ -3709,8 +3836,8 @@ body.is-resizing {
 
 .doc-body .text p,
 .doc-body .text li {
-  font-size: 15px;
-  line-height: 26px;
+  font-size: var(--doc-font-size, 15px);
+  line-height: var(--doc-line-height, 26px);
 }
 
 .doc-body .text table {
@@ -3760,8 +3887,8 @@ body.is-resizing {
   background: transparent;
   color: #333;
   font-family: var(--font-sans);
-  font-size: 14px;
-  line-height: 1.9;
+  font-size: var(--doc-font-size, 14px);
+  line-height: var(--doc-line-height, 1.9);
 }
 
 .doc-placeholder {
@@ -5176,12 +5303,10 @@ body.is-resizing {
 
 /* ── responsive ───────────────────────────────────────────────────────────────── */
 
-@media (max-width: 1080px) {
-  .sidebar {
-    width: 256px;
-    flex-basis: 256px;
-  }
-}
+/* The task column used to drop to 256px here. It no longer does: its width is
+   now the user's, and the ceiling in `sidebarCeiling` already narrows it
+   whenever the conversation would otherwise be squeezed. A second fixed rule
+   here would disagree with the width the shell published. */
 
 @media (max-width: 820px) {
   .sidebar {
@@ -5341,6 +5466,18 @@ body.is-resizing {
   color: #c23b3b;
 }
 
+/* The visible limit on what a pass proves, on its own muted line so the
+ * verdict above stays one short phrase (#824, #1535). It wraps rather than
+ * clips: #1535 and #824 exist so a reader who never hovers still sees this
+ * line, and a cut tail is the loss `9a466be9` already fixed on the verdict. */
+.model-row-probe-caveat {
+  flex: 1 0 100%;
+  min-width: 0;
+  white-space: normal;
+  color: var(--text-hint);
+  font-size: 11.5px;
+}
+
 .model-row-actions {
   display: flex;
   align-items: center;
@@ -5391,6 +5528,39 @@ body.is-resizing {
   display: flex;
   gap: 8px;
   margin-top: 4px;
+}
+
+/* The stored last test (#1750): its own block so the date, the diagnosis and
+ * the two actions stay one unit when the row is open. */
+.model-test-record {
+  display: grid;
+  gap: 4px;
+  padding-top: 10px;
+  border-top: 1px solid #f0f0f0;
+}
+
+.model-test-record-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.model-test-record-title > small {
+  margin-left: auto;
+}
+
+.model-test-record .is-ok { color: #1a8a5a; }
+.model-test-record .is-fail { color: #c23b3b; }
+
+/* The per-protocol rows of a stored compatibility run: the same text the
+ * copied diagnosis carries, aligned so the `=` columns line up. */
+.model-test-record-matrix {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-variant-numeric: tabular-nums;
 }
 
 .model-field {

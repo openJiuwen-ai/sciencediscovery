@@ -114,7 +114,16 @@ Omit `compatibility` for only the selected protocol's basic check. Missing
 explicit consent returns HTTP 400 without contacting a provider. The result's
 `protocols` array contains `apiProtocol`, `basic`, `streaming`, `tools` and
 `usage`; the top-level outcome describes the saved selection's basic check.
-Results are ephemeral. Saving credentials alone never invokes these requests.
+
+The result is kept as the profile's `lastConnectivityTest`, success or failure:
+`category`, `message`, `latencyMs`, `providerStatus`, `testedAt`, the tested
+`destination` and the `timeoutMs` the probe ran under, plus `protocols` in
+compatibility mode. `message` is fixed copy written by the probe, never
+provider text. The next test replaces it, editing another profile field does
+not clear it, and the profile revision does not move, so the same page may
+test again without a new confirmation. `GET /api/models` returns it with each
+profile. `DELETE /api/models/:id/test-result` clears it and answers 404 for an
+unknown model. Saving credentials alone never invokes these requests.
 
 `POST /api/providers/test-connection` runs the same basic check for a
 configuration the user has typed but not saved. Its body carries the provider
@@ -159,6 +168,10 @@ remain deterministic 422 failures. IdeaTree gives an empty or truncated stage th
 same single correction a malformed answer gets: the model is asked again, and that
 call's reported usage is accounted like any other. A second empty or truncated
 answer still fails the stage, with the role named in the reason.
+
+The evolve sidecar follows the same one-correction rule for its own stream calls:
+a `model_stream_truncated` 422 is retried once, and if the retry is truncated too
+the call fails with the second response's own body.
 
 ## Basic limits and setup
 

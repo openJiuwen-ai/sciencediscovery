@@ -14,6 +14,7 @@
 
 import type {
   RunnerCheckResult,
+  SandboxKind,
   AgentShellExecution,
   Environment,
   KernelMode,
@@ -40,7 +41,7 @@ import { readPreparedSkillBundle, readPreparedSkillManifest } from "../skill-san
 
 type ExecutionBindings = Pick<
   WorkspaceAgentOptions,
-  "sandboxNetwork" | "directExecution" | "environmentManagement" | "executePython" | "executeScientific" | "executeShell" | "npuBroker" | "observeNpuJob" | "workspaceTransfers" | "shellExecutions" | "timers" | "runnerReadiness"
+  "sandboxNetwork" | "directExecution" | "environmentManagement" | "executePython" | "executeScientific" | "executeShell" | "npuBroker" | "observeNpuJob" | "workspaceTransfers" | "shellExecutions" | "sandboxKindFor" | "timers" | "runnerReadiness"
 >;
 
 /**
@@ -95,6 +96,14 @@ export interface WorkspaceExecutionBindingOptions {
    * SubTask instead of a per-execution SubTask. Absent in main-agent context. */
   parentSubagentId?: string;
 }
+
+/**
+ * How long `run_shell` waits to learn a target Runner's sandbox kind (#2071).
+ * The answer only decides how one path is spelled, and the Runner serves it
+ * from its cached capability, so waiting anywhere near the minute a first
+ * capability probe may take would only hold up the Shell's permission card.
+ */
+const SANDBOX_KIND_TIMEOUT_MS = 5_000;
 
 /** Build the shared governed handlers; only identity and observability policy differ. */
 export function createWorkspaceExecutionBindings(
@@ -194,6 +203,30 @@ export function createWorkspaceExecutionBindings(
   const blockedOperations = new Map<string, { runner: RunnerCheckResult; toolCallId?: string; summary: string;
     requiresShell?: boolean }>();
   const waitingOperations = new Set<string>();
+  /**
+   * Which sandbox the target Runner runs, for the tool layer's path spelling
+   * (#2071). The capability probe is a round trip, so the answer is cached per
+   * Runner for this run; it only changes when the machine is replaced. A
+   * failure is not cached: an unreachable Runner answers later, when it is
+   * reachable. The tool layer asks only for a command that names the workspace
+   * by its host path, and asks before the user's Shell decision, so the wait
+   * ends with the run and is bounded by SANDBOX_KIND_TIMEOUT_MS.
+   */
+  const sandboxKinds = new Map<string, SandboxKind>();
+  const sandboxKindFor = async (runnerId?: string, signal?: AbortSignal): Promise<SandboxKind | undefined> => {
+    const key = runnerId?.trim() || "local";
+    const known = sandboxKinds.get(key);
+    if (known) return known;
+    try {
+      const bounded = AbortSignal.timeout(SANDBOX_KIND_TIMEOUT_MS);
+      const capability = await resolveExecutionTarget(key).runnerClient
+        .executionCapability(false, signal ? AbortSignal.any([signal, bounded]) : bounded);
+      sandboxKinds.set(key, capability.sandbox);
+      return capability.sandbox;
+    } catch {
+      return undefined;
+    }
+  };
   /**
    * `requiresShell` narrows readiness to the managed Shell as well, so a
    * `wait_for_runner` recheck and its alternative machines answer the same
@@ -450,7 +483,7 @@ export function createWorkspaceExecutionBindings(
           run: options.executionId, agent: options.agentId, session: options.sessionId, command: input.command })).digest("hex");
         const authorization = await options.permission.requirePrivilege({ action: "direct_code", executionId: options.executionId,
           toolCallId, resource, signal,
-          summary: `DIRECT HOST EXECUTION: Runner ${scope.runnerId}, ${scope.target}, account ${scope.account}, workspace ${scope.workspaceRoot}, cwd ${scope.cwd}. No sandbox filesystem, process or network isolation; host credentials may be accessible. Host effects cannot all be tracked or rolled back. Matching consent covers only this exact command and scope during this Agent run, with no fixed TTL. Approval does not execute. Command:\n${input.command}`,
+          summary: `DIRECT HOST EXECUTION: Runner ${scope.runnerId}, ${scope.target}, account ${scope.account}, workspace ${scope.workspaceRoot}, cwd ${scope.cwd}. No sandbox filesystem, process or network isolation; host credentials may be accessible. Host effects cannot all be tracked or rolled back. Allow similar covers this kind of command — the program plus its declared subcommands, or the exact line for a program with no declared subcommand — for the rest of this Session on this same Runner, target, account, workspace and cwd, until it is revoked; a flag before the subcommand is complete, a chained line or a wrapped line is covered only as itself. There is no fixed TTL. Approval does not execute. Command:\n${input.command}`,
           description: {
             account: scope.account, command: input.command, cwd: scope.cwd, kind: "direct-host",
             runnerId: scope.runnerId, target: scope.target, workspaceRoot: scope.workspaceRoot, ...permissionScope(),
@@ -733,6 +766,7 @@ export function createWorkspaceExecutionBindings(
       return networkConsent.observe(await options.provenanceRecorder.executeShell(prepared), prepared.runnerId, args[2],
         { code: prepared.code, cwd: prepared.cwd ?? "" }, shellApprovalSource);
     },
+    sandboxKindFor,
     shellExecutions: {
       start: async (code, environment, signal, toolCallId, runnerId) => {
         const { prepared, shellApprovalSource } = await prepareShell(code, "ephemeral", signal, toolCallId, runnerId, environment);

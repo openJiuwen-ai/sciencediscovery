@@ -111,6 +111,8 @@ declare_claim(content, cites_artifact_aliases={"artifact1": artifact_id}, …)
 
 > `declare_claim` 的 `cites_*_aliases` 两件套（evidence/artifact）是对称设计：alias 是 LLM 写进报告的短 token，对应的 id（evidence_id / artifact_id）在图里解析。代码生成的文件必须先经 `declare_artifact` 取得稳定 `artifact_id`，未声明文件不能成为图谱 Artifact。最终报告文件同样必须显式声明；声明时会把本轮 claims 与报告版本通过 `stated_in` 边（Claim → 报告 Artifact）关联。
 
+> 被引用的 Artifact 版本可以来自同一 Project 的另一个 Session：Artifact 身份是 Project 级（`list_artifacts` / `read_artifact` 列出整个 Project），所以新 Session 的报告可以引用旧 Session 产出的版本。Node 侧按 Project catalog 解析 `cites_artifact_aliases`，并把该版本的 catalog 记录作为 `cites_artifact_metadata` 随 `declare_claim` 发送；如果图谱镜像没有写过这个版本（fire-and-forget 失败、没有 execution run、研究包导入或后端切换），sidecar 先按该记录 MERGE Artifact 节点，再写 `supports`。catalog 里没有的版本返回工具错误 `artifact_version_not_found`；catalog 有但图里缺失的返回 `artifact_version_not_mirrored`，指示模型重试或省略该引用，而不是去查 `list_artifacts`。没有 execution run 的版本也会在注册时通过 `POST /observe/artifact-version` 补齐。
+
 ### 2.3 前端渲染与点击分发
 
 报告打开时（`MarkdownRenderer` + `version.references`），`remarkGraphChips` 插件把 `[alias]` token 替换成 `graph://<kind>/<id>` 链接，渲染成可点 button（`Markdown.tsx`）。`App.tsx` 的 `handleChipClick` 按 `reference.kind` 分发：
@@ -174,11 +176,12 @@ reviewer 据返回的 `broken` 派生 `decision`：`broken:false` → `ACCEPT_AN
 | 方法 + 路径 | 作用 |
 |-------------|------|
 | `POST /observe/execution` | 镜像一次代码执行 → ToolCall + Code；仅 `declare_artifact` 后重放的已声明版本携带 Artifact + produces；并重建 next 链 |
+| `POST /observe/artifact-version` | 按 Project catalog 记录重建一个 Artifact 版本节点（在 `(artifact_id, version)` 上幂等 MERGE；保留归属 Session，Code 节点仍在时恢复 `Code -[:produces]-> Artifact`）。用于没有 execution run 的注册（上传、MCP 下载、读者发布）以及执行镜像从未写过的版本 |
 | `POST /observe/mcp-search` | 镜像一次文献检索 → ToolCall + Papers + produces |
 | `POST /observe/subagent` | 镜像 subagent 生命周期 → 一个 scope `Task`（`task_type='subagent'`）；其子执行/检索通过 `contains` + `next` 挂到 scope 下 |
 | `POST /observe/session-first-message` | 写 Session + ResearchGoal + has_goal |
 | `POST /persist/evidence` | CREATE Evidence + extracts→Paper（Paper 不存在 → 422 `source_paper_not_found`） |
-| `POST /persist/claim` | CREATE Claim + supports（Evidence/Artifact→Claim）+ 可选 produces + 可选 stated_in；返回 `chip_map`。无支撑目标 → 422 `no_cites_target`（在降级分支前触发，图挂了也报） |
+| `POST /persist/claim` | CREATE Claim + supports（Evidence/Artifact→Claim）+ 可选 produces + 可选 stated_in；返回 `chip_map`。被引用的 Artifact 版本可携带 `cites_artifact_metadata`（Project catalog 记录）：sidecar 在写 `supports` 前先按 `(artifact_id, version)` MERGE 缺失的 Artifact 节点，跨 Session 引用不会因镜像缺失被挡住。catalog 没有该版本 → `artifact_version_not_found`（Node 侧判定）；catalog 有但图里没有记录 → `artifact_version_not_mirrored`。无支撑目标 → 422 `no_cites_target`（在降级分支前触发，图挂了也报） |
 | `POST /persist/stated_in` | MERGE stated_in（Claim→报告 Artifact）；Artifact 可能尚未镜像，轮询等待最多 10×0.3s |
 | `POST /delete/node` | 物理删除一个白名单节点（当前仅 `Evidence`）及其全部边；可选 `session_id` 限定归属。节点不存在 → HTTP 404 `node_not_found`；类型不在白名单 → HTTP 400 `node_type_not_deletable`；图不可达 → HTTP 200 `{status:"degraded",reason:"memory_graph_unreachable"}`。同一 Session / project 的其他节点与边保持不变 |
 | `POST /internal/backend` | 选择存储后端（`local` 或 `neo4j`） |

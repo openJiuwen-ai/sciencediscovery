@@ -69,10 +69,12 @@ import type {
   ArtifactCandidate,
   AnalyzePaperVisionRequest,
   ApprovalMode,
+  ArtifactVersionMirror,
   CancelRunResult,
   ChatMessage,
   ComposerReference,
   DeclareChipEntry,
+  DeclareError,
   MemoryGraphEdgeType,
   MemoryGraphNodeLabel,
   MemoryGraphTraceResult,
@@ -184,7 +186,7 @@ import {
 } from "../artifact-dashboard.js";
 import { inferDomain, MemoryGraphClient, MemoryGraphSink, mgLog } from "@sciencediscovery/memory";
 import { runLog } from "../logging.js";
-import { sdPerfApi } from "../agent-run/sd-perf.js";
+import { sdPerfApi, sdPerfApiMark } from "../agent-run/sd-perf.js";
 import { createPromptManifest } from "../prompt-manifest.js";
 import type { SkillLibraryCatalog } from "../skill-library-catalog.js";
 import { createBuiltinMcpSourceRegistry } from "@sciencediscovery/mcp-sources";
@@ -338,6 +340,16 @@ function completedToolEvidence(text: string): Pick<ToolTrace, "preview" | "paper
   return { preview, ...(paperCount !== undefined ? { paperCount } : {}) };
 }
 
+/** Whether a finished tool call is a failed step in the transcript. A Shell
+ * command that ran and exited non-zero reaches the model as a result, not a
+ * tool error (#2058), so `isError` alone would record it as completed. The
+ * transcript is the record of what the run did: the step failed, and
+ * `details.outcome` says it was the command rather than the execution. */
+function toolStepFailed(event: ToolExecutionEndRunEvent): boolean {
+  if (event.isError) return true;
+  return (event.result.details as { outcome?: unknown } | undefined)?.outcome === "command-failed";
+}
+
 export function buildCompletedToolTrace(event: ToolExecutionEndRunEvent, text = aggregateToolText(event.result)): ToolTrace {
   return {
     id: event.toolCallId,
@@ -346,7 +358,7 @@ export function buildCompletedToolTrace(event: ToolExecutionEndRunEvent, text = 
     ...(text !== undefined
       ? { outputChars: text.length, outputStream: toolOutputStreamId(event.toolCallId), ...completedToolEvidence(text) }
       : {}),
-    status: event.isError ? "failed" : "completed",
+    status: toolStepFailed(event) ? "failed" : "completed",
   };
 }
 
@@ -358,7 +370,7 @@ export function appendToolProgress(previous: string, chunk: string): string {
 
 export function buildSubagentToolStep(event: ToolExecutionEndRunEvent, runningStep?: SubagentStep): SubagentStep {
   return {
-    content: aggregateToolText(event.result) ?? (event.isError ? "Tool failed" : "Tool completed"),
+    content: aggregateToolText(event.result) ?? (toolStepFailed(event) ? "Tool failed" : "Tool completed"),
     ...(runningStep?.progress ? { progress: runningStep.progress } : {}),
     createdAt: runningStep?.createdAt ?? new Date().toISOString(),
     ...clonedDetailsEntry(event.result.details),
@@ -366,7 +378,7 @@ export function buildSubagentToolStep(event: ToolExecutionEndRunEvent, runningSt
     ...(runningStep ? { input: runningStep.input ?? runningStep.content } : {}),
     ...(runningStep?.args ? { args: structuredClone(runningStep.args) } : {}),
     kind: "tool",
-    status: event.isError ? "failed" : "completed",
+    status: toolStepFailed(event) ? "failed" : "completed",
     toolCallId: event.toolCallId,
     toolName: event.toolName,
   };
@@ -638,6 +650,45 @@ export async function emitWorkspaceChanges(options: {
  * explicit version the LLM intended survives rather than falling back to latest).
  * A bare UUID with no suffix returns ``version: undefined``.
  */
+
+export interface RunChipBuffer {
+  pushChipReference: (turnId: string, reference: ComposerReference) => void;
+  pushClaimId: (turnId: string, claimId: string) => void;
+  drain: (turnId?: string) => { references: ComposerReference[]; claimIds: string[] };
+}
+
+/** The per-run accumulator of chips and claim ids that a report version drains. */
+export function createRunChipBuffer(): RunChipBuffer {
+  const chipMapBuffer: Array<{ turnId: string; reference: ComposerReference }> = [];
+  const claimIds: Array<{ turnId: string; claimId: string }> = [];
+  const referenceKey = (reference: ComposerReference): string =>
+    `${reference.id}#${reference.version ?? ""}#${reference.label}`;
+  const pushChipReference = (turnId: string, reference: ComposerReference): void => {
+    const key = `${turnId}#${referenceKey(reference)}`;
+    if (chipMapBuffer.some((entry) => `${entry.turnId}#${referenceKey(entry.reference)}` === key)) return;
+    chipMapBuffer.push({ turnId, reference });
+  };
+  const pushClaimId = (turnId: string, claimId: string): void => {
+    const key = `${turnId}#${claimId}`;
+    if (claimIds.some((entry) => `${entry.turnId}#${entry.claimId}` === key)) return;
+    claimIds.push({ turnId, claimId });
+  };
+  const drain = (turnId?: string): { references: ComposerReference[]; claimIds: string[] } => {
+    const drainAll = turnId === undefined;
+    const matching = (entry: { turnId: string }): boolean => drainAll || entry.turnId === turnId;
+    const references = chipMapBuffer.filter(matching).map((entry) => entry.reference);
+    const drainedClaimIds = claimIds.filter(matching).map((entry) => entry.claimId);
+    const keepRefs = chipMapBuffer.filter((entry) => !matching(entry));
+    const keepClaims = claimIds.filter((entry) => !matching(entry));
+    chipMapBuffer.length = 0;
+    chipMapBuffer.push(...keepRefs);
+    claimIds.length = 0;
+    claimIds.push(...keepClaims);
+    return { references, claimIds: drainedClaimIds };
+  };
+  return { drain, pushChipReference, pushClaimId };
+}
+
 export function splitArtifactVersionSuffix(raw: string): { id: string; version: number | undefined } {
   const match = /^(.*)#v(\d+)$/i.exec(raw);
   if (match) {
@@ -646,6 +697,90 @@ export function splitArtifactVersionSuffix(raw: string): { id: string; version: 
     return Number.isFinite(version) ? { id, version } : { id: raw, version: undefined };
   }
   return { id: raw, version: undefined };
+}
+
+export interface ResolvedArtifactCitations {
+  aliases: Record<string, string>;
+  metadata: Record<string, ArtifactVersionMirror>;
+  versions: Record<string, number>;
+}
+
+/**
+ * Resolve every ``cites_artifact_aliases`` entry against the Project catalog.
+ *
+ * Artifact identity is Project-scoped, not Session-scoped: ``list_artifacts``
+ * already lists the whole Project, so a report in a newer Session may cite a
+ * version an earlier Session produced. Alongside the id/version, collect the
+ * version's authoritative catalog record. The memory graph is a mirror that can
+ * lag or miss a version entirely (fire-and-forget failure, a version with no
+ * execution run, a package import, or a local/Neo4j backend switch), and the
+ * sidecar rebuilds the node from this record before it writes the ``supports``
+ * edge.
+ *
+ * A missing catalog entry returns a tool error instead of reaching the
+ * sidecar, so the LLM is told the artifact does not exist rather than that it
+ * is "not mirrored" — and the instruction may safely point at
+ * ``list_artifacts``, which reads the same catalog.
+ */
+export function resolveArtifactCitations(
+  store: Pick<SessionStore, "getProjectArtifact" | "listProjectArtifactVersions">,
+  projectId: string,
+  aliases: Record<string, string>,
+): ResolvedArtifactCitations | { error: DeclareError } {
+  const resolved: ResolvedArtifactCitations = { aliases: {}, metadata: {}, versions: {} };
+  for (const [alias, rawArtifactId] of Object.entries(aliases)) {
+    if (!rawArtifactId) continue;
+    const { id: artifactId, version: suffixVersion } = splitArtifactVersionSuffix(rawArtifactId);
+    const artifact = store.getProjectArtifact(projectId, artifactId);
+    if (!artifact || artifact.deletedAt) {
+      return {
+        error: {
+          status: "error",
+          code: "artifact_version_not_found",
+          message: `artifact ${artifactId} is not in this Project`,
+          instruction: "list_artifacts lists this Project's artifacts; re-call declare_claim with an artifact_id it lists, or remove the [alias] token from the report.",
+        },
+      };
+    }
+    const versions = store.listProjectArtifactVersions(projectId, artifactId);
+    const latest = versions.at(-1);
+    // Prefer an explicit version the model encoded; fall back to the latest
+    // when it passed a bare id or an out-of-range suffix, so the cite pins a
+    // real version node instead of 422'ing on a typo.
+    const version = suffixVersion != null && suffixVersion >= 1 && suffixVersion <= (latest?.version ?? 0)
+      ? suffixVersion
+      : latest?.version;
+    const record = version == null ? undefined : versions.find((candidate) => candidate.version === version);
+    if (!record) {
+      return {
+        error: {
+          status: "error",
+          code: "artifact_version_not_found",
+          message: latest
+            ? `artifact ${artifactId} has no version ${suffixVersion ?? version} in this Project`
+            : `artifact ${artifactId} has no versions in this Project`,
+          instruction: "list_artifacts and read_artifact address the Project catalog; re-call declare_claim with a version it contains.",
+        },
+      };
+    }
+    resolved.aliases[alias] = artifactId;
+    resolved.versions[alias] = record.version;
+    resolved.metadata[alias] = {
+      artifactId,
+      version: record.version,
+      // The owning Session, not the declaring one: the chip card reads the
+      // version where it lives.
+      sessionId: record.sessionId,
+      projectId: record.projectId,
+      path: record.sourcePath ?? artifact.name,
+      logicalName: artifact.logicalName ?? artifact.name,
+      mediaType: record.mediaType,
+      contentHash: record.content.hash,
+      ...(record.turnId ? { turnId: record.turnId } : {}),
+      ...(record.executionRunIds.at(-1) ? { executionRunId: record.executionRunIds.at(-1) } : {}),
+    };
+  }
+  return resolved;
 }
 
 /**
@@ -1262,10 +1397,9 @@ async function executeAgentRun(
   // entries whose turnId matches the declaring context, so a subagent's claims
   // are not absorbed by a report the leader declares (and vice versa). Deduped
   // by (id, version, label) so a claim cited N times does not push N copies.
-  const chipMapBuffer: Array<{ turnId: string; reference: ComposerReference }> = [];
-  const claimIds: Array<{ turnId: string; claimId: string }> = [];
-  const referenceKey = (reference: ComposerReference): string =>
-    `${reference.id}#${reference.version ?? ""}#${reference.label}`;
+  const chipBuffer = createRunChipBuffer();
+  const pushChipReference = chipBuffer.pushChipReference;
+  const pushClaimId = chipBuffer.pushClaimId;
   /** A chip_map entry as the report version stores it. The owning Session
    *  travels with it so the citation card reads a node created in another
    *  Session where it actually lives. */
@@ -1276,41 +1410,10 @@ async function executeAgentRun(
     ...(entry.sessionId === undefined ? {} : { sessionId: entry.sessionId }),
     ...(entry.version === undefined ? {} : { version: entry.version }),
   });
-  const pushChipReference = (turnId: string, reference: ComposerReference): void => {
-    // Dedup within the buffer: the same alias→node from multiple declare_claim
-    // calls in one context should land once on the report, not N times.
-    const key = `${turnId}#${referenceKey(reference)}`;
-    if (chipMapBuffer.some((entry) => `${entry.turnId}#${referenceKey(entry.reference)}` === key)) return;
-    chipMapBuffer.push({ turnId, reference });
-  };
-  const pushClaimId = (turnId: string, claimId: string): void => {
-    const key = `${turnId}#${claimId}`;
-    if (claimIds.some((entry) => `${entry.turnId}#${entry.claimId}` === key)) return;
-    claimIds.push({ turnId, claimId });
-  };
   // Per-run drain closure: returns + clears only the entries tagged with this
   // turnId, leaving other execution contexts buffered for a later report in
-  // that context. Without a turnId (legacy callers / non-contextual drain),
-  // drain everything to preserve prior behavior. Passed per-call into
-  // declareWorkspaceArtifact so concurrent runs in one process never overwrite
-  // each other's accumulator (the prior singleton instance field was stomped
-  // by whichever run called setReferencesProvider last).
-  const drainReferences = (turnId?: string): { references: ComposerReference[]; claimIds: string[] } => {
-    const drainAll = turnId === undefined;
-    const matching = (entry: { turnId: string }): boolean => drainAll || entry.turnId === turnId;
-    const references = chipMapBuffer.filter(matching).map((entry) => entry.reference);
-    const claimIdsDrained = claimIds.filter(matching).map((entry) => entry.claimId);
-    // Keep only the entries that did NOT match; rebuild so the index access is
-    // well-typed under noUncheckedIndexedAccess (splice-by-index widens to
-    // ``T | undefined``).
-    const keepRefs = chipMapBuffer.filter((entry) => !matching(entry));
-    const keepClaims = claimIds.filter((entry) => !matching(entry));
-    chipMapBuffer.length = 0;
-    chipMapBuffer.push(...keepRefs);
-    claimIds.length = 0;
-    claimIds.push(...keepClaims);
-    return { references, claimIds: claimIdsDrained };
-  };
+  // that context. Without a turnId, drain everything to preserve prior behavior.
+  const drainReferences = chipBuffer.drain;
   let assistantText = "";
   let turnTruncated = false;
   let workspaceSnapshot = new Map<string, string>();
@@ -1718,41 +1821,15 @@ async function executeAgentRun(
       if (!memoryGraphClient || !memoryGraphSink.enabled) {
         return { status: "error", code: "memory_graph_disabled", message: "memory graph not available" };
       }
-      const citesArtifactVersions: Record<string, number> = {};
-      const citesArtifactAliases: Record<string, string> = {};
-      for (const [alias, rawArtifactId] of Object.entries(input.citesArtifactAliases)) {
-        // Some models collapse the artifact_id and version into one string
-        // ("uuid#v1"). Split the suffix so the bare id is used to look up the
-        // version and reaches the sidecar's composite-key MATCH (which keys
-        // on a bare artifact_id), and so the version the LLM intended is
-        // honored instead of silently falling back to latest.
-        const { id: artifactId, version: suffixVersion } = splitArtifactVersionSuffix(rawArtifactId);
-        citesArtifactAliases[alias] = artifactId;
-        try {
-          const latest = store.listArtifactVersions(sessionId, artifactId).at(-1);
-          if (latest) {
-            // Prefer the explicit version the model encoded; fall back to the
-            // store's latest when the model passed a bare id or an out-of-range
-            // version, so the cite still pins a real version node.
-            const resolved = suffixVersion != null && suffixVersion >= 1 && suffixVersion <= latest.version
-              ? suffixVersion
-              : latest.version;
-            citesArtifactVersions[alias] = resolved;
-          } else if (suffixVersion != null) {
-            citesArtifactVersions[alias] = suffixVersion;
-          }
-        } catch (error) {
-          console.debug(
-            "declareClaim: could not resolve version for alias=%s artifact=%s: %s",
-            alias,
-            artifactId,
-            error instanceof Error ? error.message : String(error),
-          );
-          if (suffixVersion != null) citesArtifactVersions[alias] = suffixVersion;
-        }
-      }
+      const resolved = resolveArtifactCitations(store, session.projectId, input.citesArtifactAliases);
+      if ("error" in resolved) return resolved.error;
       const result = await memoryGraphClient.declareClaim(
-        { ...input, citesArtifactAliases, citesArtifactVersions },
+        {
+          ...input,
+          citesArtifactAliases: resolved.aliases,
+          citesArtifactMetadata: resolved.metadata,
+          citesArtifactVersions: resolved.versions,
+        },
         sessionId,
       );
       if (result.status === "ok") {
@@ -2266,27 +2343,15 @@ async function executeAgentRun(
                   if (!memoryGraphClient || !memoryGraphSink.enabled) {
                     return { status: "error", code: "memory_graph_disabled", message: "memory graph not available" };
                   }
-                  const citesArtifactVersions: Record<string, number> = {};
-                  const citesArtifactAliases: Record<string, string> = {};
-                  for (const [alias, rawArtifactId] of Object.entries(input.citesArtifactAliases)) {
-                    const { id: artifactId, version: suffixVersion } = splitArtifactVersionSuffix(rawArtifactId);
-                    citesArtifactAliases[alias] = artifactId;
-                    try {
-                      const latest = store.listArtifactVersions(sessionId, artifactId).at(-1);
-                      if (latest) {
-                        const resolved = suffixVersion != null && suffixVersion >= 1 && suffixVersion <= latest.version
-                          ? suffixVersion
-                          : latest.version;
-                        citesArtifactVersions[alias] = resolved;
-                      } else if (suffixVersion != null) {
-                        citesArtifactVersions[alias] = suffixVersion;
-                      }
-                    } catch {
-                      if (suffixVersion != null) citesArtifactVersions[alias] = suffixVersion;
-                    }
-                  }
+                  const resolved = resolveArtifactCitations(store, session.projectId, input.citesArtifactAliases);
+                  if ("error" in resolved) return resolved.error;
                   const result = await memoryGraphClient.declareClaim(
-                    { ...input, citesArtifactAliases, citesArtifactVersions },
+                    {
+                      ...input,
+                      citesArtifactAliases: resolved.aliases,
+                      citesArtifactMetadata: resolved.metadata,
+                      citesArtifactVersions: resolved.versions,
+                    },
                     sessionId,
                   );
                   if (result.status === "ok") {
@@ -4243,6 +4308,19 @@ export function scheduleSessionRuns(
           currentRun = finished;
           await publishRunEvent(store, sessionId, next.id, { run: finished, status, type: "run.status" });
           const durationMs = Math.max(0, Date.now() - Date.parse(startedAt));
+          // [SD-PERF] first-chat window close: the run reached a terminal
+          // state, so no further turn can extend this window. One marker per
+          // run (every terminal branch below shares this site), paired by the
+          // parser against run-enqueue's enter — the window's own start,
+          // emitted before the run row existed. durationMs is carried for
+          // line-level readability; the judged window is wall-clock from the
+          // enqueue enter, which also spans enqueue work and the scheduler
+          // hand-off that the run row's own startedAt already sits after.
+          // Emitted for every terminal status on purpose: a run that failed or
+          // was cancelled after a chat WOULD have shown a first-chat window in
+          // the product, and a missing marker there would read as a hang
+          // instead of the failure the run row already reports.
+          sdPerfApiMark("first-chat-run-end", durationMs);
           if (status === "completed") {
             runLog.info("run_completed", { durationMs, runId: next.id, sessionId });
           } else if (status === "blocked" || status === "interrupted") {

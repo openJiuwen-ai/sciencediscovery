@@ -254,6 +254,22 @@ describe("a run folds into one line", () => {
     assert.equal((html.match(/>用时 /gu) ?? []).length, 1);
   });
 
+  it("places the duration before the answer with and without thinking", () => {
+    const response = { content: "你好！", responseId: "a", settled: true, truncated: false };
+    for (const thinking of ["", "a thought"]) {
+      const html = render({
+        finishedAt: 7_000,
+        startedAt: 0,
+        status: "completed",
+        terminal: true,
+        turns: [turn({ responses: [response], thinking })],
+      });
+      assert.ok(html.indexOf("用时 7 秒") < html.indexOf("你好！"), `duration follows the answer when thinking=${JSON.stringify(thinking)}`);
+      assert.equal((html.match(/>用时 7 秒</gu) ?? []).length, 1);
+      assert.equal(html.includes('class="msg-collapse run-fold"'), thinking !== "");
+    }
+  });
+
   it("falls back to the status word when the run has no measured span", () => {
     // A record written before the times existed still has to say something.
     const html = render({ status: "completed", terminal: true, turns: [turn(answered)] });
@@ -352,6 +368,8 @@ describe("a run folds into one line", () => {
     assert.match(html, /run_shell/);
     assert.match(html, /等待权限确认/);
     assert.doesNotMatch(html, /工具正在运行/);
+    // The announced state has to be the wait too, not only the visible note.
+    assert.match(html, /aria-label="[^"]*等待权限确认/);
     // One fold line plus one tool-card note: the same long sentence must not be
     // repeated across the card's summary and body. The fold's tooltip copy is an
     // attribute, not a third rendered body.

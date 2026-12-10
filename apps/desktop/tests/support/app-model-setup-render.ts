@@ -6,13 +6,24 @@ import { register } from "node:module";
 import React from "react";
 import { DEFAULT_REVIEWER_SPECIALIST_LEVEL } from "@sciencediscovery/schema";
 import { act, create, type ReactTestInstance } from "./dom-renderer.js";
-import type { ModelProfile, ModelProvider, ModelUsageBucket, Project, Session, SessionUsageSummary } from "../../src/api/types.js";
+import type {
+  ModelProfile,
+  ModelProvider,
+  ModelUsageBucket,
+  Project,
+  ScientificArtifact,
+  ScientificArtifactVersion,
+  Session,
+  SessionArtifactOutput,
+  SessionUsageSummary,
+  WorkbenchSearchResult,
+} from "../../src/api/types.js";
 import { GUIDE_STORAGE_KEY, LOCALE_STORAGE_KEY, RIGHT_PANEL_STORAGE_KEY, SIDEBAR_STORAGE_KEY } from "../../src/state/storage.js";
 
 const [language, scenario] = process.argv.slice(2);
 assert.ok(language === "zh-CN" || language === "en");
 assert.ok(scenario);
-const initialToken = randomUUID();
+const initialToken = scenario === "auth-callback-failed" ? "" : randomUUID();
 const storage = new Map<string, string>([[GUIDE_STORAGE_KEY, "1"], [LOCALE_STORAGE_KEY, language]]);
 if (scenario === "sidebar-collapsed") storage.set(SIDEBAR_STORAGE_KEY, "0");
 if (scenario === "sidebar-and-panel") storage.set(RIGHT_PANEL_STORAGE_KEY, "1");
@@ -33,9 +44,16 @@ const fakeWindow = Object.assign(new EventTarget(), {
   clearTimeout,
 });
 const fakeDocument = Object.assign(new EventTarget(), { documentElement: { lang: "" }, visibilityState: "visible" });
+// The search dialog narrows `document.activeElement` with `instanceof
+// HTMLElement`; the harness's refs are null, so the branch only needs the
+// global to exist.
+class FakeHTMLElement {}
+// A HUAWEI callback that failed returns to the app as a fresh page load with
+// the error in the fragment, before any local token exists.
+if (scenario === "auth-callback-failed") fakeWindow.location.hash = "#error=access_denied";
 // tsx's classic JSX transform also needs React in modules that use only named
 // hook imports. These globals exist only for this rendering child process.
-Object.assign(globalThis, { React, window: fakeWindow, document: fakeDocument, localStorage, IS_REACT_ACT_ENVIRONMENT: true });
+Object.assign(globalThis, { HTMLElement: FakeHTMLElement, React, window: fakeWindow, document: fakeDocument, localStorage, IS_REACT_ACT_ENVIRONMENT: true });
 register("./render-css-loader.mjs", import.meta.url);
 const { SESSION_STORAGE_KEY } = await import("@sciencediscovery/account-session");
 const { App } = await import("../../src/App.js");
@@ -123,6 +141,84 @@ if (scenario === "credits-refresh-send" || scenario === "credits-session-switch"
   globalModel = creditsModel.id;
 }
 
+/** The search scenarios and what each one seeds. */
+const SEARCH_SCENARIOS = new Set([
+  "search-artifact-hit",
+  "search-artifact-hit-files-group",
+  "search-artifact-hit-cross-session",
+  "search-artifact-hit-no-session",
+]);
+let searchHit: WorkbenchSearchResult | undefined;
+let searchOtherSessionId: string | undefined;
+let searchArtifacts = (_sessionId: string): SessionArtifactOutput[] => [];
+const artifactContents = new Map<string, string>([
+  ["figure-v1", "The first figure revision."],
+  ["figure-v2", "The newest figure revision."],
+]);
+if (SEARCH_SCENARIOS.has(scenario)) {
+  data.models = [first];
+  // Two conversations so the cross-session case has somewhere else to live.
+  // The current one is newer, which is what the boot resume opens.
+  const project: Project = { ...inbox, id: "search-project", name: "Search project", kind: undefined };
+  data.projects.push(project);
+  const currentSession = newSession("inbox");
+  currentSession.title = "Current conversation";
+  currentSession.updatedAt = new Date(Date.parse(now) + 2_000).toISOString();
+  const otherSession = newSession(project.id);
+  otherSession.title = "Other conversation";
+  searchOtherSessionId = otherSession.id;
+
+  const hitSession = scenario === "search-artifact-hit-cross-session" ? otherSession : currentSession;
+  const artifact: ScientificArtifact = {
+    createdAt: now,
+    createdInSessionId: hitSession.id,
+    createdInSessionTitle: hitSession.title,
+    currentVersion: 2,
+    id: "figure",
+    kind: "markdown",
+    logicalName: "figure.md",
+    name: "figure.md",
+    origin: "llm_declared",
+    projectId: hitSession.projectId,
+    sessionId: hitSession.id,
+    updatedAt: now,
+  };
+  const versionOf = (id: string, number: number): ScientificArtifactVersion => ({
+    artifactId: artifact.id,
+    content: { hash: `sha256:${id}`, size: 12 },
+    createdAt: now,
+    executionRunIds: [],
+    id,
+    inputArtifactVersionIds: [],
+    mediaType: "text/markdown",
+    projectId: hitSession.projectId,
+    sessionId: hitSession.id,
+    sourcePath: "figure.md",
+    version: number,
+  });
+  const outputs: SessionArtifactOutput[] = [
+    { artifact, version: versionOf("figure-v1", 1) },
+    { artifact, version: versionOf("figure-v2", 2) },
+  ];
+  searchArtifacts = (sessionId) => sessionId === hitSession.id ? outputs : [];
+  searchHit = {
+    detail: "",
+    id: `artifact:${artifact.id}`,
+    kind: "artifact",
+    label: artifact.name,
+    path: artifact.name,
+    projectId: hitSession.projectId,
+    projectName: project.name,
+    sessionId: hitSession.id,
+    sessionTitle: hitSession.title,
+    updatedAt: now,
+  };
+  if (scenario === "search-artifact-hit-files-group") storage.set(RIGHT_PANEL_STORAGE_KEY, "1");
+  // The Session was deleted between the search and the click: the hit still
+  // reaches the app, but it names no Session to read.
+  if (scenario === "search-artifact-hit-no-session") searchHit = { ...searchHit, sessionId: undefined };
+}
+
 globalThis.fetch = async (input, init = {}) => {
   const url = new URL(String(input), "http://render.example.test");
   const path = url.pathname;
@@ -183,7 +279,35 @@ globalThis.fetch = async (input, init = {}) => {
 const state = url.searchParams.get("state") ?? "active";
     result = method === "POST" ? newSession(projectId) : data.sessions.filter(session => session.projectId === projectId
       && (state === "archived" ? Boolean(session.archivedAt) : !session.archivedAt));
-  } else if (/^\/api\/sessions\/[^/]+\/(artifact-outputs|execution-runs|files|runs)$/u.test(path)) result = [];
+  } else if (path === "/api/search") {
+    result = {
+      hasMore: false,
+      limit: 20,
+      offset: 0,
+      results: searchHit === undefined ? [] : [searchHit],
+      total: searchHit === undefined ? 0 : 1,
+    };
+  } else if (/^\/api\/sessions\/[^/]+\/artifact-outputs$/u.test(path)) {
+    const sessionId = path.split("/")[3];
+    assert.ok(sessionId);
+    result = searchArtifacts(sessionId);
+  } else if (/^\/api\/sessions\/[^/]+\/artifacts$/u.test(path)) {
+    const sessionId = path.split("/")[3];
+    assert.ok(sessionId);
+    result = [...new Map(searchArtifacts(sessionId).map((entry) => [entry.artifact.id, entry.artifact])).values()];
+  } else if (/^\/api\/sessions\/[^/]+\/artifacts\/[^/]+\/versions$/u.test(path)) {
+    const [, , , sessionId, artifactId] = path.split("/");
+    assert.ok(sessionId);
+    result = searchArtifacts(sessionId)
+      .filter((entry) => entry.artifact.id === artifactId)
+      .map((entry) => entry.version);
+  } else if (/^\/api\/sessions\/[^/]+\/artifact-versions\/[^/]+\/content$/u.test(path)) {
+    const versionId = path.split("/")[5];
+    assert.ok(versionId);
+    return new Response(artifactContents.get(versionId) ?? "", {
+      headers: { "content-type": "text/markdown" },
+    });
+  } else if (/^\/api\/sessions\/[^/]+\/(artifact-outputs|artifacts|execution-runs|files|runs)$/u.test(path)) result = [];
   // Opening a session reads its Idea Tree researches, and asks the legacy graph
   // route when there are none; both are product calls rather than unexpected
   // ones. Starting a research is not expected in these scenarios, so a POST
@@ -289,6 +413,35 @@ async function typeDraft(value: string): Promise<void> {
     | ((event: { target: { value: string } }) => void)
     | undefined;
   await act(async () => { onChange?.({ target: { value } }); });
+}
+function classNames(className: unknown): string[] {
+  return String(className ?? "").split(" ").filter(Boolean);
+}
+function activeGroupText(): string {
+  const active = root().findAllByType("button").filter(node => classNames(node.props.className).includes("is-active")
+    && classNames(node.props.className).includes("panel-group-tab"));
+  assert.equal(active.length, 1, "the panel must have exactly one active group");
+  return text(active[0]!);
+}
+function activeDocName(): string | undefined {
+  const active = root().findAllByType("div").filter(node => classNames(node.props.className).includes("doc-tab")
+    && classNames(node.props.className).includes("is-active"));
+  if (active.length === 0) return undefined;
+  const name = active[0]!.findAllByProps({ className: "doc-tab-name" })[0];
+  return name === undefined ? undefined : text(name);
+}
+/** Open the sidebar search, type the seeded query and pick the 产物 hit. */
+async function openArtifactSearchHit(): Promise<void> {
+  const entry = root().findAllByProps({ className: "side-head-button" })[0];
+  assert.ok(entry, "the sidebar has no search entry");
+  await click(entry);
+  const input = root().findByProps({ className: "search-panel-input" });
+  const onChange = input.props.onChange as ((event: { target: { value: string } }) => void) | undefined;
+  assert.ok(typeof onChange === "function");
+  await act(async () => { onChange({ target: { value: "figure" } }); });
+  await waitFor(() => root().findAllByProps({ className: "search-hit" }).length > 0,
+    "the artifact search hit; requests: " + calls.slice(-8).join(", "));
+  await click(root().findAllByProps({ className: "search-hit" })[0]!);
 }
 try {
   await act(async () => { renderer = create(React.createElement(App, { initialToken })); });
@@ -519,6 +672,71 @@ try {
     assert.ok(!shellClasses().includes("sidebar-hidden"));
     assert.equal(panel(), 1, "showing the sidebar must not close the panel");
     assert.equal(root().findAllByProps({ className: "side-new" }).length, 1);
+  } else if (scenario === "auth-callback-failed") {
+    // The browser-served Linux build has no Electron shell to hand over the
+    // local credential. A failed HUAWEI callback arrives as a fresh page load,
+    // and this failure panel is what the reader sees; the documented token
+    // path has to be reachable from it without another reload.
+    const entryLinks = () => root().findAllByType("button")
+      .filter(node => text(node) === TEXT.login.localTokenLink);
+    await waitFor(() => entryLinks().length >= 1, "the local token entry on the failure panel");
+    assert.ok(text(root()).includes(TEXT.login.errorBody), "the failure panel is not the page that landed");
+    await click(entryLinks()[0]!);
+    assert.ok(text(root()).includes(TEXT.login.localTokenTitle), "the token form did not open");
+    assert.ok(text(root()).includes(TEXT.login.localTokenBody), "the token form is missing the location hint");
+    // Submitting a valid token has to release the callback latch as well:
+    // otherwise boot becomes ready behind a settling branch that still renders
+    // the sign-in page, with the token form already gone. One configured model
+    // keeps this about the latch rather than the first-run model wizard.
+    data.models = [first];
+    const tokenInput = root().findByType("input");
+    const onChange = tokenInput.props.onChange as ((event: { target: { value: string } }) => void) | undefined;
+    assert.ok(typeof onChange === "function");
+    await act(async () => { onChange({ target: { value: "pasted-local-token" } }); });
+    const onSubmit = root().findByType("form").props.onSubmit as ((event: { preventDefault: () => void }) => void) | undefined;
+    assert.ok(typeof onSubmit === "function");
+    await act(async () => { onSubmit({ preventDefault: () => {} }); });
+    const onWorkspace = () => root().findAllByType("div")
+      .some(node => String(node.props.className ?? "").split(" ").includes("app-shell"));
+    await act(async () => {
+      await waitFor(onWorkspace, "the workspace after a pasted token", 15_000);
+    });
+  } else if (scenario === "search-artifact-hit-no-session") {
+    assertModel();
+    await openArtifactSearchHit();
+    assert.ok(shellClasses().includes("workspace-hidden"),
+      "a hit with no Session must not open an empty 产物 panel");
+    assert.equal(activeDocName(), undefined, "and no document may appear for it");
+  } else if (SEARCH_SCENARIOS.has(scenario)) {
+    assertModel();
+    if (scenario === "search-artifact-hit-files-group") {
+      const filesTab = root().findAllByProps({ className: "panel-group-tab" })
+        .find(node => text(node) === TEXT.workspace.groups.files);
+      assert.ok(filesTab, "the panel has no 工作区 group tab");
+      await click(filesTab);
+      assert.equal(activeGroupText(), TEXT.workspace.groups.files);
+    }
+    await openArtifactSearchHit();
+    await act(async () => {
+      await waitFor(() => activeGroupText() === TEXT.workspace.groups.artifacts, "the 产物 group");
+      await waitFor(() => activeDocName() === "figure.md", "the hit's document tab");
+      await waitFor(() => text(root()).includes("The newest figure revision."), "the newest version");
+    });
+    assert.ok(!text(root()).includes("The first figure revision."), "v1 must not be what the hit renders");
+    assert.ok(!shellClasses().includes("workspace-hidden"), "the hit must open the panel");
+    assert.ok(shellClasses().includes("panel-open"), "the panel has to report itself open");
+    if (scenario === "search-artifact-hit-cross-session") {
+      const title = root().findAllByProps({ className: "task-head-title" });
+      assert.equal(title.length, 1);
+      assert.equal(text(title[0]!), "Current conversation", "the open conversation must not switch to the hit's Session");
+      assert.ok(searchOtherSessionId !== undefined);
+      assert.ok(!calls.includes(`GET /api/sessions/${searchOtherSessionId}`),
+        "opening the hit must not read the other Session's detail: " + calls.slice(-8).join(", "));
+      assert.ok(calls.includes(`GET /api/sessions/${searchOtherSessionId}/artifact-outputs`),
+        "the hit Session's artifact list has to be read");
+      assert.ok(calls.includes(`GET /api/sessions/${searchOtherSessionId}/artifacts`),
+        "the hit Session's artifact directory has to be read");
+    }
   } else assert.fail(`Unknown scenario: ${scenario}`);
   assert.equal(fakeDocument.documentElement.lang, language);
   assert.deepEqual(unexpected, []);

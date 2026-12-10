@@ -18,7 +18,7 @@ import { randomUUID } from "node:crypto";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { ApiClient } from "../src/api/client.js";
 import { runnerEnvironmentApi } from "../src/api/settings.js";
-import type { Environment, ProxySettingsDetails, ScientificEnvironmentSetup, SystemQuotaSettings, RunnerTarget, UpdateWebSettingsRequest, WebSettingsDetails } from "../src/api/types.js";
+import type { Environment, ProxySettingsDetails, ScientificEnvironmentSetup, SystemQuotaSettings, RunnerTarget, UpdateWebSettingsRequest, WebKeyProvider, WebSettingsDetails } from "../src/api/types.js";
 import type { ConfirmRequest } from "../src/app/use-workspace.js";
 import { setLanguage, TEXT } from "../src/text.js";
 import { QuotaSettings } from "../src/views/settings/QuotaSettings.js";
@@ -70,6 +70,15 @@ function web(): WebSettingsDetails { return {
   backend: "jiuwenswarm", deepseekEnabled: false, fetchProvider: "jina", searchCacheTtlSeconds: 789, fetchCacheTtlSeconds: 456,
   freeSearchEngines: { bing: true, duckduckgo: true, "brave-html": false, keenable: false }, paidSearchProviders: ["exa", "deepseek"],
   proxyPolicy: "inherit", providers: [{ provider: "jina", hasApiKey: true }],
+}; }
+/** The product Web matrix under JiuwenSwarm: `webBackend` is native while the executor stays JiuwenSwarm. */
+function nativeWeb(overrides: Partial<WebSettingsDetails> = {}): WebSettingsDetails { return {
+  backend: "jiuwenswarm", webBackend: "native", deepseekEnabled: false, fetchProvider: "jina",
+  searchCacheTtlSeconds: 789, fetchCacheTtlSeconds: 456,
+  freeSearchEngines: { bing: true, duckduckgo: true, "brave-html": true, keenable: true },
+  paidSearchProviders: ["tavily", "deepseek"], proxyPolicy: "inherit",
+  providers: [{ provider: "jina", hasApiKey: true }, { provider: "tavily", hasApiKey: true }, { provider: "exa", hasApiKey: true }, { provider: "deepseek", hasApiKey: true }],
+  ...overrides,
 }; }
 const setup: ScientificEnvironmentSetup = {
   state: "ready", phase: "complete", allowedChannels: [], completedAt: null, components: {
@@ -187,13 +196,290 @@ test("Swarm search hides native fields and patches only the selected engine", as
   } finally { await close(view); }
 });
 
-test("a product-owned Web backend shows the native notice instead of the Swarm controls", async () => {
-  const settings = { ...web(), webBackend: "native" as const };
-  const client = new Client(() => settings);
+test("the native matrix renders every configurable Web field", async () => {
+  const settings = nativeWeb(); const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.migrated.web;
+  try {
+    assert.equal(view.root.findAllByProps({ role: "switch" }).length, 9,
+      "four free engines, four paid opt-ins and the DeepSeek master switch");
+    for (const label of ["Keenable", "DuckDuckGo", "Bing", "Brave HTML", "Tavily", "Exa", "Brave", "DeepSeek", text.deepseekEnable]) {
+      assert.ok(view.root.findByProps({ "aria-label": label, role: "switch" }), `Missing switch: ${label}`);
+    }
+    for (const provider of ["Jina", "Tavily", "Exa", "Brave", "DeepSeek"]) {
+      assert.ok(view.root.findByProps({ "aria-label": `${provider} · ${text.configure}` }), `Missing key control: ${provider}`);
+    }
+    const fetch = view.root.findByProps({ "aria-label": text.fetchProvider });
+    assert.equal(fetch.props.value, "jina");
+    assert.deepEqual(fetch.findAllByType("option").map(node => node.props.value), ["jina", "tavily", "exa", "deepseek"]);
+    assert.equal(view.root.findByProps({ "aria-label": text.searchCache }).props.value, "789");
+    assert.equal(view.root.findByProps({ "aria-label": text.fetchCache }).props.value, "456");
+    assert.ok(markup(view).includes(text.paidNativeHint));
+    assert.ok(markup(view).includes(text.proxyMoved));
+    assert.ok(markup(view).includes(text.nativeActivation));
+    assert.ok(!markup(view).includes(text.unsupported), "the native matrix is supported");
+  } finally { await close(view); }
+});
+
+test("the effective Web backend selects the matrix, and no mode renders the unsupported notice", async () => {
+  const text = TEXT.settings.system.migrated.web;
+  for (const [label, settings, switches, visible, hidden] of [
+    ["executor native", nativeWeb({ backend: "native", webBackend: undefined }), 9, "Keenable", "Bocha"],
+    ["swarm with product tools", nativeWeb(), 9, "Keenable", "Bocha"],
+    ["swarm with its own tools", nativeWeb({ webBackend: "jiuwenswarm" }), 2, "Bocha", "Keenable"],
+  ] as const) {
+    const view = await mount(<WebSearchSettings client={nativeClient(settings)} onConfirm={noConfirm} />);
+    try {
+      assert.equal(view.root.findAllByProps({ role: "switch" }).length, switches, label);
+      assert.ok(markup(view).includes(visible), `${label} must show ${visible}`);
+      assert.ok(!markup(view).includes(hidden), `${label} must not show ${hidden}`);
+      assert.ok(!markup(view).includes(text.unsupported), `${label} must not render the unsupported notice`);
+    } finally { await close(view); }
+  }
+});
+
+test("every native free engine switch writes the complete map", async () => {
+  const settings = nativeWeb(); const client = nativeClient(settings);
   const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
   try {
-    assert.ok(markup(view).includes(TEXT.settings.system.migrated.web.unsupported));
-    assert.equal(view.root.findAllByProps({ role: "switch" }).length, 0);
+    for (const [label, engine] of [["Keenable", "keenable"], ["DuckDuckGo", "duckduckgo"], ["Bing", "bing"], ["Brave HTML", "brave-html"]] as const) {
+      await act(async () => { handler(view.root.findByProps({ "aria-label": label, role: "switch" }), "onClick"); });
+      const body = writes(client).at(-1)?.body as { freeSearchEngines: Record<string, boolean> };
+      assert.deepEqual(body, { freeSearchEngines: { ...settings.freeSearchEngines } });
+      assert.equal(body.freeSearchEngines[engine], false, `${label} is off after one press`);
+    }
+  } finally { await close(view); }
+});
+
+test("paid opt-ins keep the fixed order and never touch the free engines", async () => {
+  const settings = nativeWeb(); const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  try {
+    for (const [label, expected] of [
+      ["Exa", ["tavily", "exa", "deepseek"]],
+      ["Brave", ["tavily", "exa", "brave", "deepseek"]],
+      ["Tavily", ["exa", "brave", "deepseek"]],
+      ["DeepSeek", ["exa", "brave"]],
+    ] as const) {
+      await act(async () => { handler(view.root.findByProps({ "aria-label": label, role: "switch" }), "onClick"); });
+      assert.deepEqual(writes(client).at(-1)?.body, { paidSearchProviders: expected }, label);
+    }
+  } finally { await close(view); }
+});
+
+test("the DeepSeek master switch and every fetch choice are separate writes", async () => {
+  const settings = nativeWeb(); const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.migrated.web;
+  try {
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.deepseekEnable, role: "switch" }), "onClick"); });
+    assert.deepEqual(writes(client).at(-1)?.body, { deepseekEnabled: true });
+    for (const value of ["tavily", "exa", "deepseek", "jina"]) {
+      await act(async () => { handler(view.root.findByProps({ "aria-label": text.fetchProvider }), "onChange", { target: { value } }); });
+      assert.deepEqual(writes(client).at(-1)?.body, { fetchProvider: value });
+    }
+  } finally { await close(view); }
+});
+
+test("the fetch reader choices stay disabled until a key (and the DeepSeek switch) allows them", async () => {
+  const text = TEXT.settings.system.migrated.web;
+  const settings = nativeWeb({
+    deepseekEnabled: false,
+    providers: [{ provider: "jina", hasApiKey: true }, { provider: "tavily", hasApiKey: true }],
+  });
+  const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  const readerOptions = () => Object.fromEntries(view.root.findByProps({ "aria-label": text.fetchProvider })
+    .findAllByType("option").map(option => [option.props.value, option.props.disabled === true]));
+  try {
+    assert.deepEqual(readerOptions(), { jina: false, tavily: false, exa: true, deepseek: true },
+      "a keyless paid reader cannot be chosen");
+    for (const provider of ["Exa", "DeepSeek"]) {
+      await act(async () => { handler(view.root.findByProps({ "aria-label": `${provider} · ${text.configure}` }), "onClick"); });
+      await act(async () => { handler(view.root.findByProps({ "aria-label": text.key }), "onChange", { target: { value: `key-${provider}` } }); });
+      await act(async () => { await handler(view.root.findByType("form"), "onSubmit", { preventDefault() {} }); });
+    }
+    assert.deepEqual(readerOptions(), { jina: false, tavily: false, exa: false, deepseek: true },
+      "a saved DeepSeek key does not make the reader legal while the switch is off");
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.deepseekEnable, role: "switch" }), "onClick"); });
+    assert.deepEqual(readerOptions(), { jina: false, tavily: false, exa: false, deepseek: false });
+  } finally { await close(view); }
+});
+
+test("a stored reader that lost its key or switch is shown as unavailable", async () => {
+  const text = TEXT.settings.system.migrated.web;
+  for (const settings of [
+    nativeWeb({ fetchProvider: "exa", providers: [{ provider: "jina", hasApiKey: true }] }),
+    nativeWeb({ fetchProvider: "deepseek", deepseekEnabled: false }),
+  ]) {
+    const view = await mount(<WebSearchSettings client={nativeClient(settings)} onConfirm={noConfirm} />);
+    try {
+      assert.ok(markup(view).includes(text.fetchUnavailable), "the page must explain why the saved reader cannot run");
+      assert.equal(view.root.findByProps({ "aria-label": text.fetchProvider }).props.value, settings.fetchProvider);
+    } finally { await close(view); }
+  }
+});
+
+test("turning the DeepSeek switch off releases a DeepSeek reader in the same write", async () => {
+  const text = TEXT.settings.system.migrated.web;
+  const settings = nativeWeb({ deepseekEnabled: true, fetchProvider: "deepseek" });
+  const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  try {
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.deepseekEnable, role: "switch" }), "onClick"); });
+    assert.deepEqual(writes(client).at(-1)?.body, { deepseekEnabled: false, fetchProvider: "jina" });
+  } finally { await close(view); }
+});
+
+test("removing the active paid reader's key falls back to Jina", async () => {
+  const common = TEXT.settings.system.migrated.common;
+  for (const [provider, name] of [["tavily", "Tavily"], ["exa", "Exa"]] as const) {
+    const settings = nativeWeb({ fetchProvider: provider });
+    const client = nativeClient(settings); let confirmation: ConfirmRequest | undefined;
+    const view = await mount(<WebSearchSettings client={client} onConfirm={request => { confirmation = request; }} />);
+    try {
+      await act(async () => { handler(view.root.findByProps({ "aria-label": `${name} · ${common.remove}` }), "onClick"); });
+      await act(async () => { await confirmation?.onAccept(); });
+      assert.deepEqual(writes(client).at(-1)?.body, { providerApiKeys: { [provider]: null }, fetchProvider: "jina" }, provider);
+      assert.equal(settings.fetchProvider, "jina");
+    } finally { await close(view); }
+  }
+});
+
+test("a run through every group leaves the fields independent and the reader legal", async () => {
+  const text = TEXT.settings.system.migrated.web;
+  const settings = nativeWeb({ paidSearchProviders: ["tavily", "deepseek"] });
+  const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  const commitCache = async (label: string, value: string) => {
+    await act(async () => { handler(view.root.findByProps({ "aria-label": label }), "onChange", { target: { value } }); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": label }), "onBlur"); });
+  };
+  try {
+    for (const engine of ["Keenable", "Bing"]) {
+      await act(async () => { handler(view.root.findByProps({ "aria-label": engine, role: "switch" }), "onClick"); });
+    }
+    await act(async () => { handler(view.root.findByProps({ "aria-label": "Exa", role: "switch" }), "onClick"); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.fetchProvider }), "onChange", { target: { value: "exa" } }); });
+    await commitCache(text.searchCache, "120");
+    await commitCache(text.fetchCache, "240");
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.deepseekEnable, role: "switch" }), "onClick"); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.fetchProvider }), "onChange", { target: { value: "deepseek" } }); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.deepseekEnable, role: "switch" }), "onClick"); });
+
+    assert.deepEqual(settings.freeSearchEngines, { bing: false, duckduckgo: true, "brave-html": true, keenable: false });
+    assert.deepEqual(settings.paidSearchProviders, ["tavily", "exa", "deepseek"]);
+    assert.equal(settings.deepseekEnabled, false, "the switch is off after the last press");
+    assert.equal(settings.fetchProvider, "jina", "turning DeepSeek off released its reader");
+    assert.equal(settings.searchCacheTtlSeconds, 120);
+    assert.equal(settings.fetchCacheTtlSeconds, 240);
+    assert.equal(writes(client).length, 9, "each control wrote exactly once");
+  } finally { await close(view); }
+});
+
+test("cache fields commit valid values and reject out-of-range input", async () => {
+  const settings = nativeWeb(); const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.migrated.web;
+  const commit = async (label: string, value: string) => {
+    const input = view.root.findByProps({ "aria-label": label });
+    await act(async () => { handler(input, "onChange", { target: { value } }); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": label }), "onBlur"); });
+  };
+  try {
+    await commit(text.searchCache, "120");
+    assert.deepEqual(writes(client).at(-1)?.body, { searchCacheTtlSeconds: 120 });
+    await commit(text.searchCache, "2592001");
+    assert.equal(view.root.findByProps({ "aria-label": text.searchCache }).props["aria-invalid"], true);
+    assert.equal(writes(client).length, 1, "an out-of-range value writes nothing");
+    await commit(text.searchCache, "0");
+    assert.deepEqual(writes(client).at(-1)?.body, { searchCacheTtlSeconds: 0 });
+    await commit(text.fetchCache, "3600");
+    assert.deepEqual(writes(client).at(-1)?.body, { fetchCacheTtlSeconds: 3600 });
+    await commit(text.fetchCache, "3600");
+    assert.equal(writes(client).length, 3, "committing the stored value writes nothing");
+  } finally { await close(view); }
+});
+
+test("every native provider key can be saved and then removed without being rendered", async () => {
+  const text = TEXT.settings.system.migrated.web; const common = TEXT.settings.system.migrated.common;
+  const names = { jina: "Jina", tavily: "Tavily", exa: "Exa", brave: "Brave", deepseek: "DeepSeek" } as const;
+  for (const provider of ["jina", "tavily", "exa", "brave", "deepseek"] as const) {
+    const settings = nativeWeb(); const client = nativeClient(settings); let confirmation: ConfirmRequest | undefined;
+    const view = await mount(<WebSearchSettings client={client} onConfirm={request => { confirmation = request; }} />);
+    try {
+      await act(async () => { handler(view.root.findByProps({ "aria-label": `${names[provider]} · ${text.configure}` }), "onClick"); });
+      const credential = randomUUID();
+      await act(async () => { handler(view.root.findByProps({ "aria-label": text.key }), "onChange", { target: { value: ` ${credential} ` } }); });
+      await act(async () => { await handler(view.root.findByType("form"), "onSubmit", { preventDefault() {} }); });
+      assert.deepEqual(writes(client).at(-1)?.body, { providerApiKeys: { [provider]: credential } }, provider);
+      assert.equal(view.root.findAllByType("form").length, 0, "the dialog closes on success");
+      assert.ok(!markup(view).includes(credential), "the key never reaches the rendered page");
+      await act(async () => { handler(view.root.findByProps({ "aria-label": `${names[provider]} · ${common.remove}` }), "onClick"); });
+      assert.ok(confirmation, `removal asks for confirmation: ${provider}`);
+      await act(async () => { await confirmation?.onAccept(); });
+      assert.equal((writes(client).at(-1)?.body as UpdateWebSettingsRequest).providerApiKeys?.[provider], null, provider);
+    } finally { await close(view); }
+  }
+});
+
+test("the native key dialog can be cancelled or submitted empty without writing", async () => {
+  const settings = nativeWeb(); const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.migrated.web; const common = TEXT.settings.system.migrated.common;
+  try {
+    await act(async () => { handler(view.root.findByProps({ "aria-label": `Tavily · ${text.configure}` }), "onClick"); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.key }), "onChange", { target: { value: "typed-but-cancelled" } }); });
+    await act(async () => { handler(button(view, common.cancel), "onClick"); });
+    assert.equal(view.root.findAllByType("form").length, 0);
+    await act(async () => { handler(view.root.findByProps({ "aria-label": `Tavily · ${text.configure}` }), "onClick"); });
+    await act(async () => { await handler(view.root.findByType("form"), "onSubmit", { preventDefault() {} }); });
+    assert.equal(view.root.findAllByType("form").length, 0);
+    assert.equal(writes(client).length, 0, "neither cancel nor an empty submit writes");
+  } finally { await close(view); }
+});
+
+test("removing the DeepSeek key releases the master switch and the DeepSeek fetcher", async () => {
+  const settings = nativeWeb({ deepseekEnabled: true, fetchProvider: "deepseek", paidSearchProviders: ["tavily", "deepseek"] });
+  const client = nativeClient(settings); let confirmation: ConfirmRequest | undefined;
+  const view = await mount(<WebSearchSettings client={client} onConfirm={request => { confirmation = request; }} />);
+  const common = TEXT.settings.system.migrated.common;
+  try {
+    await act(async () => { handler(view.root.findByProps({ "aria-label": `DeepSeek · ${common.remove}` }), "onClick"); });
+    await act(async () => { await confirmation?.onAccept(); });
+    assert.deepEqual(writes(client).at(-1)?.body, {
+      providerApiKeys: { deepseek: null }, deepseekEnabled: false, paidSearchProviders: ["tavily"], fetchProvider: "jina",
+    });
+  } finally { await close(view); }
+});
+
+test("a failed native Web write reports the error, keeps the dialog open and does not reload", async () => {
+  const settings = nativeWeb(); const client = nativeClient(settings, () => true);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.migrated.web;
+  try {
+    await act(async () => { handler(view.root.findByProps({ "aria-label": `Tavily · ${text.configure}` }), "onClick"); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": text.key }), "onChange", { target: { value: "will-fail" } }); });
+    await act(async () => { await handler(view.root.findByType("form"), "onSubmit", { preventDefault() {} }); });
+    assert.match(markup(view), /Synthetic write failure/);
+    assert.equal(view.root.findAllByType("form").length, 1, "the dialog stays open");
+    assert.equal(view.root.findByProps({ "aria-label": text.key }).props.value, "will-fail");
+    assert.equal(client.calls.filter(call => call.method === "GET").length, 1, "a failed write does not reload");
+  } finally { await close(view); }
+});
+
+test("every engine can be switched off together, leaving the aggregation without a free or paid source", async () => {
+  const settings = nativeWeb(); const client = nativeClient(settings);
+  const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
+  try {
+    for (const label of ["Keenable", "DuckDuckGo", "Bing", "Brave HTML"]) {
+      await act(async () => { handler(view.root.findByProps({ "aria-label": label, role: "switch" }), "onClick"); });
+    }
+    assert.deepEqual((writes(client).at(-1)?.body as { freeSearchEngines: Record<string, boolean> }).freeSearchEngines,
+      { bing: false, duckduckgo: false, "brave-html": false, keenable: false });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": "Tavily", role: "switch" }), "onClick"); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": "DeepSeek", role: "switch" }), "onClick"); });
+    assert.deepEqual(writes(client).at(-1)?.body, { paidSearchProviders: [] });
   } finally { await close(view); }
 });
 
@@ -216,11 +502,15 @@ test("Swarm credentials support keep, replace and explicit removal without expos
   } finally { await close(view); }
 });
 
-test("a native backend does not offer Swarm-only controls", async () => {
+test("a native backend renders the native matrix instead of Swarm-only controls", async () => {
   const client = new Client(() => ({ ...web(), backend: "native" }));
   const view = await mount(<WebSearchSettings client={client} onConfirm={noConfirm} />);
-  try { assert.equal(view.root.findAllByProps({ role: "switch" }).length, 0); assert.ok(markup(view).includes(TEXT.settings.system.migrated.web.unsupported)); }
-  finally { await close(view); }
+  try {
+    assert.equal(view.root.findAllByProps({ role: "switch" }).length, 9);
+    assert.ok(markup(view).includes("Keenable"));
+    assert.ok(!markup(view).includes("Bocha"));
+    assert.ok(!markup(view).includes(TEXT.settings.system.migrated.web.unsupported));
+  } finally { await close(view); }
 });
 
 test("Runner changes discard late local answers and keep source preferences global", async () => {
@@ -511,6 +801,21 @@ test("two immediate setting writes cannot race each other", async () => {
   } finally { await close(view); }
 });
 
+function nativeClient(settings: WebSettingsDetails, fail: (call: Call) => boolean = () => false) {
+  return new Client(call => {
+    if (call.method === "PUT" && fail(call)) throw new Error("Synthetic write failure");
+    if (call.method === "PUT") {
+      const { providerApiKeys, ...values } = call.body as UpdateWebSettingsRequest;
+      Object.assign(settings, values);
+      for (const [provider, value] of Object.entries(providerApiKeys ?? {})) {
+        const state = settings.providers.find(item => item.provider === provider);
+        if (state) state.hasApiKey = value !== null;
+        else if (value !== null) settings.providers.push({ provider: provider as WebKeyProvider, hasApiKey: true });
+      }
+    }
+    return settings;
+  });
+}
 function editableWebClient(settings: WebSettingsDetails) {
   return new Client(call => {
     if (call.method === "PUT") {

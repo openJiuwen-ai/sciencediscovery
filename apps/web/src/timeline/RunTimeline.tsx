@@ -1028,6 +1028,7 @@ export function RunTimeline({
                 <PermissionDecisionActions
                   action={entry.request.action}
                   resource={entry.request.resource}
+                  description={entry.request.description}
                   busy={decidingPermissionIds.includes(entry.request.id)
                     || decidingPermissionMatchers.includes(permissionMatchingKey(entry.request))}
                   onDecision={(decision) => void decidePermission(entry.request, decision)}

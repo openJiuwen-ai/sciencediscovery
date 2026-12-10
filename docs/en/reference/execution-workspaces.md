@@ -22,6 +22,18 @@ Foreground `wait_ms` is a response-wait budget (default 10 seconds, maximum 30 s
 
 The Session file panel's **Executions & reminders** section shows jobs, logs, transfers and timers. `unknown` means the final outcome could not be confirmed, for example after a lost response or API restart. It does not mean the command failed to run: inspect the Runner state before deciding whether to retry explicitly. After the Runner accepts a command, the API retries transient status-query failures against the original Execution ID without resubmitting it. Five consecutive retryable query failures also leave the outcome `unknown`; a successful query resets that count.
 
+### Reading a finished execution
+
+Three fields answer three different questions, and they are not interchangeable:
+
+| Field | Question it answers | A command that exits 7 |
+|---|---|---|
+| `state` | Did the execution end with a published result? | `completed` |
+| `outcome` | What did the command's own exit say? | `command-failed` |
+| provenance `status` | Does the recorded run count as a success? | `failed` |
+
+For an execution that records `outcome`, `state: "failed"` means it ended without a published result: nothing ran (a rejected submission, a sandbox that could not start, a quota breach), or its result could not be committed. Two shapes still carry a result under `state: "failed"`, so read `outcome` and the result before concluding that nothing ran. A record written before `outcome` existed stores a command that ran and exited non-zero as `state: "failed"` with its exit code and stderr in the result, and is read as `command-failed`. A run whose result could not be committed after the process exited ends as `state: "failed"` with `outcome: "infrastructure-failed"`, with its result still on the record. A non-zero exit code is the command's verdict, not the Runner's, so it arrives as `completed` with `outcome: "command-failed"`; the exit code and stderr are in the result, and the tool call is not reported as an error. Read `outcome` to tell a failed command from a broken execution. It is also `network-denied` when the command exited 0 but the sandbox refused at least one outbound host, and `cancelled` when cancellation stopped it. Only `command-failed` can be continued from a checkpoint: every other outcome leaves nothing to resume.
+
 ## Files and attribution
 
 One Workspace admits one writer at a time, including Shell, edits, uploads, transfers and

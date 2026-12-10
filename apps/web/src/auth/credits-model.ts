@@ -28,7 +28,7 @@
 import type { ModelProfile } from "@sciencediscovery/schema";
 
 import type { ApiClient } from "../api.js";
-import { accountsBaseUrl } from "./account.js";
+import { AccountApiError, accountsBaseUrl } from "./account.js";
 import type { UserSession } from "./session.js";
 
 /** Fixed name so the provider can be recognized across launches. */
@@ -44,7 +44,9 @@ async function listGatewayModels(session: UserSession): Promise<string[]> {
   const response = await fetch(`${accountsBaseUrl()}/v1/models`, {
     headers: { authorization: `Bearer ${session.accessToken}` },
   });
-  if (!response.ok) throw new Error(`account gateway returned ${response.status}`);
+  // A 401 is the one answer a caller can heal: the account session still has a
+  // refresh token, so the rejection is typed instead of flattened into prose.
+  if (!response.ok) throw new AccountApiError(`account gateway returned ${response.status}`, response.status);
   const body = (await response.json()) as ModelsResponse;
   return (body.data ?? [])
     .map((entry) => (typeof entry.id === "string" ? entry.id.trim() : ""))
@@ -73,14 +75,19 @@ export async function ensureCreditsModel(client: ApiClient, session: UserSession
   const modelsOfProvider = existing ? models.filter((model) => model.providerId === existing.id) : [];
   if (!existing && models.length > 0) return undefined;
 
+  if (existing) {
+    // The token rotates on every sign-in, so the stored copy is refreshed
+    // instead of asking the user to edit the provider by hand. Write it before
+    // asking the gateway: after a rejected token this is what makes the retry
+    // through the API carry the refreshed token.
+    await client.updateProvider(existing.id, { apiToken: session.accessToken });
+  }
+
   const gatewayModels = await listGatewayModels(session);
   const model = preferredModel(gatewayModels);
   if (!model) throw new Error("the account gateway listed no model");
 
   if (existing) {
-    // The token rotates on every sign-in, so the stored copy is refreshed
-    // instead of asking the user to edit the provider by hand.
-    await client.updateProvider(existing.id, { apiToken: session.accessToken });
     if (modelsOfProvider.some((entry) => entry.model === model)) return undefined;
     await client.addProviderModel(existing.id, { label: model, model, setGlobalDefault: models.length === 0 });
     return client.listModels();

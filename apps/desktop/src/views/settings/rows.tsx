@@ -347,7 +347,7 @@ export function Select({
   disabled?: boolean;
   label: string;
   onChange: (next: string) => void;
-  options: { label: string; value: string }[];
+  options: { disabled?: boolean; label: string; value: string }[];
   value: string;
 }) {
   return (
@@ -359,7 +359,7 @@ export function Select({
       value={value}
     >
       {options.map((option) => (
-        <option key={option.value} value={option.value}>
+        <option disabled={option.disabled} key={option.value} value={option.value}>
           {option.label}
         </option>
       ))}

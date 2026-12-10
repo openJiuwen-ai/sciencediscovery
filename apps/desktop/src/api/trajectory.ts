@@ -59,6 +59,10 @@ export interface TrajectoryEntry {
   status?: string;
   /** First line of the record's content, at most 300 characters. */
   preview?: string;
+  /** Tool events: the id the call and its result share, so the two can be one row. */
+  callId?: string;
+  /** Tool completions and recorded call results: the output text, at most 300 characters. */
+  resultPreview?: string;
   usage?: TrajectoryUsage;
 }
 
@@ -112,6 +116,12 @@ export interface TrajectoryInputRequest {
   unknownPrevious?: true;
   retry?: true;
   systemPrompt?: string;
+  /** Provider/model and sampling configuration recorded for this call. */
+  requestConfig?: unknown;
+  /** Entry that opens this request's full recorded input. */
+  entryId?: string;
+  /** The previous request's entry, for a prompt/tool diff. */
+  previousEntryId?: string;
   toolCount?: number;
   messageCount?: number;
   systemChanged?: boolean;

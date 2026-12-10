@@ -321,6 +321,90 @@ test.describe("GitHub star", () => {
   });
 });
 
+/** The task column's own width, as the shell lays it out. */
+const SIDEBAR_WIDTH_KEY = "sciencediscovery-desktop:sidebar-width";
+const sidebarSplitter = (page: Page) => page.getByRole("separator", { name: "调整任务列表宽度" });
+
+async function sidebarWidth(page: Page): Promise<number> {
+  const box = await page.locator(".sidebar").boundingBox();
+  if (box === null) throw new Error("the task column is not on screen");
+  return Math.round(box.width);
+}
+
+async function dragSidebar(page: Page, deltaX: number): Promise<void> {
+  const box = await sidebarSplitter(page).boundingBox();
+  if (box === null) throw new Error("the task column's splitter is not on screen");
+  const x = box.x + box.width / 2;
+  const y = box.y + Math.min(box.height / 2, 200);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + deltaX, y, { steps: 8 });
+  await page.mouse.up();
+}
+
+/** A screenshot's device-pixel columns, read back through a canvas inside the
+ *  page. A layout bug can leave a 1px line no DOM property describes, and the
+ *  browser that drew it is the cheapest decoder available here. */
+async function screenshotColumns(
+  page: Page,
+  clip: { x: number; y: number; width: number; height: number },
+): Promise<number[][]> {
+  const png = await page.screenshot({ animations: "disabled", clip });
+  return page.evaluate(async ({ src }) => {
+    const image = new Image();
+    image.src = src;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("no 2d context to read the frame with");
+    context.drawImage(image, 0, 0);
+    const columns: number[][] = [];
+    const y = Math.floor(canvas.height / 2);
+    for (let x = 0; x < canvas.width; x += 1) {
+      const data = context.getImageData(x, y, 1, 1).data;
+      columns.push([data[0] ?? 0, data[1] ?? 0, data[2] ?? 0]);
+    }
+    return columns;
+  }, { src: `data:image/png;base64,${png.toString("base64")}` });
+}
+
+/** The pixels a divider between the task column and the card would show at: the
+ *  column's last pixel, the 6px gutter and the card's first one. Returns the
+ *  columns darker than the shell surface, so an assertion on `[]` names what it
+ *  found; the surfaces either side are #f5f5f5 and #fff. The pointer is never
+ *  over the splitter, whose own hover/focus line is drawn inside the column. */
+async function dividerColumns(page: Page, scale: number): Promise<number[][]> {
+  expect(await page.evaluate(() => window.devicePixelRatio)).toBe(scale);
+  const edge = await page.evaluate(() => {
+    const sidebar = document.querySelector<HTMLElement>(".sidebar");
+    const main = document.querySelector<HTMLElement>(".main-area");
+    if (!sidebar || !main) throw new Error("the shell has no task column to measure");
+    return {
+      sidebarRight: sidebar.getBoundingClientRect().right,
+      mainLeft: main.getBoundingClientRect().left,
+      sidebarBackground: getComputedStyle(sidebar).backgroundColor,
+    };
+  });
+  // PANEL_SHELL_GUTTER: the card starts one 6px gutter after the column ends.
+  expect(edge.mainLeft - edge.sidebarRight).toBe(6);
+  expect(edge.sidebarBackground).toBe("rgb(245, 245, 245)");
+
+  const columns = await screenshotColumns(page, {
+    x: edge.sidebarRight - 1,
+    y: 320,
+    width: 8,
+    height: 2,
+  });
+  // The card's white is in the band, so it really crossed the boundary; a band
+  // that stopped short would make the filter below pass for the wrong reason.
+  expect(columns.some((column) => column.every((channel) => channel === 255))).toBe(true);
+  // A painted border is #e6e6e6 (230); whatever part of it lands on a fractional
+  // device pixel at 125%/150% is a blend of that and the surface, still darker.
+  return columns.filter((column) => Math.min(...column) < 244);
+}
+
 test.describe("sidebar", () => {
   test("a folded sidebar is still folded after a reload", async ({ page }) => {
     await installMockApi(page, { sessions: [makeSession()] });
@@ -337,5 +421,126 @@ test.describe("sidebar", () => {
     // The width the reader asked for is still theirs, like the panel's state.
     await expect(shell).toHaveClass(/sidebar-hidden/u);
     await expect(page.getByRole("button", { name: "显示侧栏" })).toBeVisible();
+  });
+
+  test("dragging the column changes its width, and a reload keeps it", async ({ page }) => {
+    await installMockApi(page, { sessions: [makeSession()] });
+    await page.goto("/");
+    expect(await sidebarWidth(page)).toBe(296);
+
+    await dragSidebar(page, 64);
+    const widened = await sidebarWidth(page);
+    expect(widened).toBeGreaterThan(296);
+    expect(
+      await page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? "null"), SIDEBAR_WIDTH_KEY),
+    ).toBe(widened);
+
+    await page.reload();
+
+    // The width the reader dragged is theirs across a restart, like the
+    // column's folded state above.
+    expect(await sidebarWidth(page)).toBe(widened);
+  });
+
+  test("the splitter follows the arrow keys and resets on double-click", async ({ page }) => {
+    await installMockApi(page, { sessions: [makeSession()] });
+    await page.goto("/");
+
+    const splitter = sidebarSplitter(page);
+    const start = Number(await splitter.getAttribute("aria-valuenow"));
+    expect(start).toBe(296);
+
+    await splitter.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(async () => Number(await splitter.getAttribute("aria-valuenow"))).toBe(start + 16);
+    // The ends are the column's own bounds, not the window's ceiling.
+    await page.keyboard.press("Home");
+    await expect.poll(async () => Number(await splitter.getAttribute("aria-valuenow"))).toBe(240);
+    await page.keyboard.press("End");
+    await expect.poll(async () => Number(await splitter.getAttribute("aria-valuenow"))).toBe(480);
+
+    await splitter.dblclick();
+    await expect.poll(async () => Number(await splitter.getAttribute("aria-valuenow"))).toBe(296);
+  });
+
+  test("a narrow window hides the column without overwriting its width", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 800 });
+    await installMockApi(page, { sessions: [makeSession()] });
+    await page.goto("/");
+    await dragSidebar(page, 64);
+    const widened = await sidebarWidth(page);
+
+    // <820px hides both side columns (#2205); the drag is gone with them.
+    await page.setViewportSize({ width: 800, height: 800 });
+    await expect(page.locator(".sidebar")).toBeHidden();
+    await expect(sidebarSplitter(page)).toBeHidden();
+    expect(
+      await page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? "null"), SIDEBAR_WIDTH_KEY),
+    ).toBe(widened);
+
+    await page.setViewportSize({ width: 1440, height: 800 });
+
+    // What is remembered is the width the reader chose, not the width the
+    // narrow window could show.
+    await expect.poll(() => sidebarWidth(page)).toBe(widened);
+  });
+
+  test("an open panel caps the dragged column instead of folding it away", async ({ page }) => {
+    await page.setViewportSize({ width: 1300, height: 800 });
+    await installMockApi(page, { sessions: [makeSession()] });
+    await page.goto("/");
+    await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+    await page.getByRole("button", { name: "工作区面板" }).click();
+    await expect(page.locator(".workspace-panel")).toBeVisible();
+
+    // 1300 - 76 - 480 - 348 = 396: the column stops where the panel's floor
+    // and the composer's floor still fit, and it does not fold itself away.
+    await dragSidebar(page, 400);
+    expect(await sidebarWidth(page)).toBeLessThanOrEqual(396);
+    await expect(page.locator(".workspace-panel")).toBeVisible();
+    await expect(page.locator(".app-shell")).not.toHaveClass(/sidebar-hidden/u);
+
+    // The drag asked past the cap, so closing the panel gives the whole
+    // request back rather than the clamped width.
+    await page.getByRole("button", { name: "收起面板" }).click();
+    await expect.poll(() => sidebarWidth(page)).toBe(480);
+  });
+
+  // The column ends in a colour boundary, not in a line: the column's surface
+  // and the shell's gutter between it and the white card are both #f5f5f5, so a
+  // border here draws a grey line inside the gutter, 6px away from the edge it
+  // is supposed to mark (#2074). One CSS pixel is not a whole number of device
+  // pixels at 125%/150% display scale either, so the line may also arrive as a
+  // blend; every scale is checked because the same defect must be gone in each.
+  for (const scale of [1, 1.25, 1.5] as const) {
+    test.describe(`${scale * 100}% display scale`, () => {
+      test.use({ deviceScaleFactor: scale });
+
+      test("draws no divider between the column and the card", async ({ page }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await installMockApi(page, { sessions: [makeSession()] });
+        await page.goto("/");
+        await expect(page.locator(".sidebar")).toBeVisible();
+
+        expect(await dividerColumns(page, scale)).toEqual([]);
+      });
+    });
+  }
+
+  test("draws no divider beside the narrowest column either", async ({ page }) => {
+    // The width is the reader's now, so the boundary is measured at the floor
+    // of that range (240px) rather than at a breakpoint: a column dragged to
+    // its minimum still ends in the same 6px gutter and nothing else.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(
+      ([key, value]) => localStorage.setItem(key, value),
+      [SIDEBAR_WIDTH_KEY, "240"] as const,
+    );
+    await installMockApi(page, { sessions: [makeSession()] });
+    await page.goto("/");
+    await expect(page.locator(".sidebar")).toBeVisible();
+    expect(await sidebarWidth(page)).toBe(240);
+
+    expect(await dividerColumns(page, 1)).toEqual([]);
   });
 });

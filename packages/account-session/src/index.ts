@@ -129,6 +129,22 @@ export interface AccountClientOptions {
   fetchImpl?: typeof fetch;
 }
 
+export interface EnsureFreshAccountSessionOptions extends AccountClientOptions {
+  /**
+   * Refresh because a request was rejected with this access token, even when
+   * the local clock still says it is valid. A gateway can reject a token that
+   * has not expired locally (a rotated token, a clock that runs slow, or a
+   * server-side lifetime shorter than the one the service announced), and the
+   * refresh timer has no way to notice.
+   *
+   * The token is matched, not a bare flag: refresh tokens rotate and replaying
+   * one ends the session server-side. A caller that finds the stored token has
+   * already changed (another window refreshed it first) gets that session
+   * instead of spending the same refresh token twice.
+   */
+  force?: { rejectedAccessToken: string };
+}
+
 function normalizedBase(baseUrl: string): string {
   return baseUrl.trim().replace(/\/+$/u, "");
 }
@@ -376,21 +392,30 @@ function withRefreshLock(
 }
 
 /**
- * Refreshes the stored session when it is due. Passing the current session
+ * Refreshes the stored session when it is due, or when the caller names an
+ * access token the server has just rejected. Passing the current session
  * avoids reading stale local state while another tab has already rotated it.
  */
 export async function ensureFreshAccountSession(
   current?: UserSession,
-  options: AccountClientOptions = {},
+  options: EnsureFreshAccountSessionOptions = {},
 ): Promise<UserSession | undefined> {
   const candidate = current ?? readSession();
   if (!candidate) return undefined;
-  if (!sessionNeedsRefresh(candidate)) return candidate;
+  const rejectedAccessToken = options.force?.rejectedAccessToken;
+  if (rejectedAccessToken === undefined && !sessionNeedsRefresh(candidate)) return candidate;
 
   return withRefreshLock(async () => {
     const latest = readSession();
     if (!latest) return undefined;
-    if (!sessionNeedsRefresh(latest)) return latest;
+    if (rejectedAccessToken !== undefined) {
+      // Only the token that was actually rejected justifies a refresh. If it
+      // already changed, another caller (or window) rotated the session and
+      // this one adopts that result rather than replaying the refresh token.
+      if (latest.accessToken !== rejectedAccessToken) return latest;
+    } else if (!sessionNeedsRefresh(latest)) {
+      return latest;
+    }
     const account = await refreshAccountSession(latest.refreshToken, options);
     const next = accountSessionToUserSession(account, latest);
     saveSession(next);

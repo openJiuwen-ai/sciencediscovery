@@ -27,7 +27,7 @@
 #
 # OUTPUT: application/release/perf-local/<timestamp>/ holding the D3 JSONs
 # (size.json / install.json / sessions.json / uninstall.json /
-# smoke-paths.json), every gate's captured log (*.log), and report.html.
+# smoke-paths.json), every gate's captured log (*.log), and perf_report.html.
 # Open the report; everything else is evidence.
 #
 # A gate FAILING does not abort the chain (each step's rc is recorded and
@@ -190,5 +190,5 @@ REPORT_RC=0
 node "$SCRIPT_DIR/perf-report-html.mjs" "$OUT" 2>&1 | tee "$OUT/report-build.log" || REPORT_RC=$?
 note_rc "report" "$REPORT_RC"
 
-step "done — report: $OUT/report.html (worst gate code: $worst)"
+step "done — report: $OUT/perf_report.html (worst gate code: $worst)"
 exit "$worst"

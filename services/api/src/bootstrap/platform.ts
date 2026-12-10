@@ -551,7 +551,7 @@ export function createPlatformServices(
       const run = wanted
         ? await evolutionStore.readRun(wanted)
         : runs.sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
-      if (!run) {
+      if (!run || run.sessionId !== turn.sessionId) {
         // The reader is a model deciding what to call next; a bare "not found"
         // leaves it guessing again. The real ids are right here.
         const known = runs.slice(0, 8)

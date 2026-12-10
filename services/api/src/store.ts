@@ -91,6 +91,7 @@ import type {
   MemoryGraphSettingsDetails,
   McpInvocation,
   ModelApiProtocol,
+  ModelConnectivityTestRecord,
   ModelFactOverrides,
   ModelUsageAnalyticsFilters,
   ModelUsageAnalyticsSummary,
@@ -242,6 +243,7 @@ import {
   createPermissionEpoch,
   parsePermissionAuthorization,
   permissionMatcherResource,
+  directCommandClass,
 } from "@sciencediscovery/governance";
 import {
   normalizeSandboxNetworkSettings,
@@ -255,6 +257,7 @@ import {
   encryptSecretValue,
   modelSecretKey,
   normalizeApiToken,
+  normalizeModelConnectivityTestRecord,
   normalizeModelConnectivityTimeoutMs,
   normalizeModelFactOverrides,
   validateLiveModel,
@@ -638,7 +641,8 @@ function normalizeArtifactVersionNumbers(
         seen.add(number);
         continue;
       }
-      while (seen.has(next) || taken.has(next)) next += 1;
+      while (Number.isSafeInteger(next) && (seen.has(next) || taken.has(next))) next += 1;
+      if (!Number.isSafeInteger(next)) throw new Error("Artifact version safe integer range exhausted");
       entry.version = next;
       seen.add(next);
       assigned.add(next);
@@ -1202,20 +1206,26 @@ export class SessionStore {
         const legacy = model as ModelProfile & { builtin?: boolean; demoMode?: boolean };
         return legacy.id !== "builtin-demo" && legacy.demoMode !== true && legacy.model !== "deterministic-demo";
       })
-      .map((model) => ({
-        ...validateLiveModel(model),
-        createdAt: model.createdAt,
-        hasApiToken: modelIdsWithSecrets.has(model.id)
-          || (typeof model.providerId === "string" && providerHasToken.get(model.providerId) === true),
-        id: model.id,
-        // A profile whose provider disappeared keeps working standalone: its
-        // connection fields were always stored on the profile itself.
-        ...(typeof model.providerId === "string" && providerIds.has(model.providerId)
-          ? { providerId: model.providerId }
-          : {}),
-        proxyPolicy: normalizeSavedProxyPolicy(model.proxyPolicy),
-        updatedAt: model.updatedAt,
-      }));
+      .map((model) => {
+        const lastConnectivityTest = normalizeModelConnectivityTestRecord(model.lastConnectivityTest);
+        return {
+          ...validateLiveModel(model),
+          createdAt: model.createdAt,
+          hasApiToken: modelIdsWithSecrets.has(model.id)
+            || (typeof model.providerId === "string" && providerHasToken.get(model.providerId) === true),
+          id: model.id,
+          // `validateLiveModel` is the save whitelist, so diagnostic state it
+          // does not own has to be carried over explicitly or a restart loses it.
+          ...(lastConnectivityTest !== undefined ? { lastConnectivityTest } : {}),
+          // A profile whose provider disappeared keeps working standalone: its
+          // connection fields were always stored on the profile itself.
+          ...(typeof model.providerId === "string" && providerIds.has(model.providerId)
+            ? { providerId: model.providerId }
+            : {}),
+          proxyPolicy: normalizeSavedProxyPolicy(model.proxyPolicy),
+          updatedAt: model.updatedAt,
+        };
+      });
 
     // Profiles that predate the provider registry own their connection fields
     // and used to be edited through a separate "standalone" surface. Group
@@ -2833,9 +2843,12 @@ export class SessionStore {
     const version = (value: unknown) => createHash("sha256").update(canonicalConfiguration(value)).digest("hex");
     // Ciphertext generations, never plaintext token hashes, invalidate old approvals.
     const secretRows = this.getConfigurationDatabase().prepare("SELECT model_id,encrypted_token FROM model_secrets ORDER BY model_id").all();
+    // A probe result is diagnostic state, not a configuration change: recording
+    // one must not invalidate an approval the reader is about to give.
+    const modelsForVersion = this.catalog.models.map(({ lastConnectivityTest: _result, ...profile }) => profile);
     const resourceVersions = {
       settings: version([this.catalog.globalSettings, project.settingsOverrides, session.settingsOverrides]),
-      models: version([this.catalog.models, this.catalog.providers]), credentials: version(secretRows),
+      models: version([modelsForVersion, this.catalog.providers]), credentials: version(secretRows),
       connectors: version([...this.connectorIds].sort()), connectorCatalog: this.configurationConnectorRevisionSource?.() ?? "not_attached",
       policies: version([this.catalog.mcpProxyPolicies, this.catalog.proxyDefaultPolicy, this.catalog.proxyServers, this.catalog.proxyNoProxy]),
       autoConfigurationPolicy: version(session.autoApplyLowRiskConfiguration === true),
@@ -4351,6 +4364,30 @@ export class SessionStore {
     }
     await this.saveCatalog();
     return profile;
+  }
+
+  /**
+   * Keep the last connectivity probe on the profile.
+   *
+   * Deliberately not an `updateModel` call: that path bumps `updatedAt`, and
+   * the settings page that just ran the probe still holds that revision — the
+   * next click would answer 409 "the destination changed". A probe result is
+   * diagnostic state, not a connection edit, so the revision stays put. The
+   * write still goes through `saveCatalog`, so its rollback snapshot covers it.
+   */
+  async recordModelConnectivityTest(modelId: string, record: ModelConnectivityTestRecord): Promise<void> {
+    await this.saveCatalog(() => {
+      const profile = this.getModel(modelId);
+      if (profile) profile.lastConnectivityTest = structuredClone(record);
+    });
+  }
+
+  /** Forget the last probe without running another one (「忽略这次结果」). */
+  async clearModelConnectivityTest(modelId: string): Promise<void> {
+    await this.saveCatalog(() => {
+      const profile = this.getModel(modelId);
+      if (profile) delete profile.lastConnectivityTest;
+    });
   }
 
   async deleteModel(modelId: string, replacementModelId?: string | null): Promise<void> {
@@ -7369,7 +7406,9 @@ export class SessionStore {
         }
       }
     }
-    if (session.approvalMode === "always_allow" && action !== "direct_code") {
+    // Always Allow means what it says: a command that runs on the host is
+    // authorized here like any other action instead of asking forever (#2136).
+    if (session.approvalMode === "always_allow") {
       const authorization = this.createPermissionAuthorization({
         action,
         ...context,
@@ -7383,15 +7422,25 @@ export class SessionStore {
       return { allowed: true, authorization: structuredClone(authorization) };
     }
     const matcherResource = permissionMatcherResource(action, resource);
+    // A direct-host consent names the command's class, so a grant for
+    // `gh issue` answers a different `gh issue …` line without a second card —
+    // but only on the same Runner, target, account, workspace and cwd the grant was
+    // made for, which the class key carries.
+    const directClass = context.description?.kind === "direct-host"
+      ? directCommandClass(context.description.command, context.description)
+      : undefined;
+    const matchesResource = (candidate: string) => candidate === matcherResource
+      || candidate === resource
+      || (directClass !== undefined && candidate === directClass);
     const standing = this.catalog.permissionGrants.find((grant) => grant.action === action
-      && (grant.resource === matcherResource || grant.resource === resource)
+      && matchesResource(grant.resource)
       && grant.state === "active"
       && grant.scope !== "once"
       && (grant.scope === "global"
         || (grant.scope === "project" && grant.projectId === session.projectId)
         || ((grant.scope === "conversation" || grant.scope === "session") && grant.sessionId === session.id)));
     const grant = standing ?? this.catalog.permissionGrants.find((candidate) => candidate.action === action
-      && (candidate.resource === matcherResource || candidate.resource === resource)
+      && matchesResource(candidate.resource)
       && candidate.state === "active"
       && candidate.scope === "once"
       && candidate.sessionId === session.id
@@ -7471,7 +7520,9 @@ export class SessionStore {
         action: request.action,
         createdAt: decidedAt,
         id: randomUUID(),
-        resource: permissionMatcherResource(request.action, request.resource),
+        resource: request.description?.kind === "direct-host"
+          ? directCommandClass(request.description.command, request.description)
+          : permissionMatcherResource(request.action, request.resource),
         scope: "session",
         sessionId: request.sessionId,
         state: "active",
@@ -7483,7 +7534,9 @@ export class SessionStore {
           candidate.state === "pending"
           && candidate.sessionId === session.id
           && candidate.action === request.action
-          && permissionMatcherResource(candidate.action, candidate.resource) === grant!.resource)
+          && (permissionMatcherResource(candidate.action, candidate.resource) === grant!.resource
+            || (candidate.description?.kind === "direct-host"
+              && directCommandClass(candidate.description.command, candidate.description) === grant!.resource)))
       : [request];
     const permissionEpoch = createPermissionEpoch(
       session.id,
@@ -7618,7 +7671,7 @@ export class SessionStore {
     this.catalog.permissionEpochs.push(permissionEpoch);
     const resolvedPendingRequests = approvalMode === "always_allow"
       ? this.catalog.permissionRequests.filter((request) =>
-          request.sessionId === session.id && request.state === "pending" && request.action !== "direct_code")
+          request.sessionId === session.id && request.state === "pending")
       : [];
     const authorizations = resolvedPendingRequests.map((request) => {
       request.decidedAt = permissionEpoch.createdAt;
@@ -8600,10 +8653,7 @@ export class SessionStore {
     if (role === "user" && annotationIds?.length) {
       message.annotations = await this.attachArtifactAnnotations(sessionId, annotationIds, message.id);
     }
-    const messages = await this.readMessages(sessionId);
-    messages.push(message);
-    await mkdir(resolve(this.dataDir, "messages"), { recursive: true });
-    await this.writeArray(this.messagesPath(sessionId), messages);
+    await this.mutateArray<ChatMessage, void>(this.messagesPath(sessionId), messages => { messages.push(message); });
     // The first message names the Session. A run names it as it is queued, but
     // a message can also arrive without a run — an Idea Tree research started
     // from the composer is one — and an unnamed Session that holds messages is
@@ -8627,25 +8677,25 @@ export class SessionStore {
     toolCallId: string,
   ): Promise<ChatMessage> {
     const session = this.assertSessionWritable(sessionId);
-    const messages = await this.readMessages(sessionId);
-    const existing = messages.find((message) => message.id === messageId);
-    if (existing) {
-      if (existing.kind !== "reviewer_checkpoint" || existing.reviewerCheckpoint?.toolCallId !== toolCallId) {
-        throw new Error("Reviewer checkpoint message id is already in use");
+    const message = await this.mutateArray<ChatMessage, ChatMessage>(this.messagesPath(sessionId), messages => {
+      const existing = messages.find((message) => message.id === messageId);
+      if (existing) {
+        if (existing.kind !== "reviewer_checkpoint" || existing.reviewerCheckpoint?.toolCallId !== toolCallId) {
+          throw new Error("Reviewer checkpoint message id is already in use");
+        }
+        return structuredClone(existing);
       }
-      return structuredClone(existing);
-    }
-    const message: ChatMessage = {
-      content: "Reviewer Specialist review",
-      createdAt: new Date().toISOString(),
-      id: messageId,
-      kind: "reviewer_checkpoint",
-      reviewerCheckpoint: { status: "running", toolCallId },
-      role: "assistant",
-    };
-    messages.push(message);
-    await mkdir(resolve(this.dataDir, "messages"), { recursive: true });
-    await this.writeArray(this.messagesPath(sessionId), messages);
+      const message: ChatMessage = {
+        content: "Reviewer Specialist review",
+        createdAt: new Date().toISOString(),
+        id: messageId,
+        kind: "reviewer_checkpoint",
+        reviewerCheckpoint: { status: "running", toolCallId },
+        role: "assistant",
+      };
+      messages.push(message);
+      return structuredClone(message);
+    });
     session.updatedAt = message.createdAt;
     await this.saveCatalog();
     return structuredClone(message);
@@ -8662,24 +8712,24 @@ export class SessionStore {
     },
   ): Promise<ChatMessage> {
     this.assertSessionWritable(sessionId);
-    const messages = await this.readMessages(sessionId);
-    const message = messages.find((candidate) => candidate.id === messageId);
-    if (!message || message.kind !== "reviewer_checkpoint" || !message.reviewerCheckpoint) {
-      throw new Error("Reviewer checkpoint message not found");
-    }
-    // A cancellation may be persisted by a different API process after this
-    // worker has started. Never let a late progress/completion update revive a
-    // checkpoint that has already reached a terminal state.
-    if (message.reviewerCheckpoint.status !== "running") return structuredClone(message);
-    message.reviewerCheckpoint = {
-      ...message.reviewerCheckpoint,
-      status: update.status,
-      ...(update.error ? { error: update.error } : {}),
-      ...(update.skipReason ? { skipReason: update.skipReason } : {}),
-    };
-    message.content = update.content;
-    await this.writeArray(this.messagesPath(sessionId), messages);
-    return structuredClone(message);
+    return await this.mutateArray<ChatMessage, ChatMessage>(this.messagesPath(sessionId), messages => {
+      const message = messages.find((candidate) => candidate.id === messageId);
+      if (!message || message.kind !== "reviewer_checkpoint" || !message.reviewerCheckpoint) {
+        throw new Error("Reviewer checkpoint message not found");
+      }
+      // A cancellation may be persisted by a different API process after this
+      // worker has started. Never let a late progress/completion update revive a
+      // checkpoint that has already reached a terminal state.
+      if (message.reviewerCheckpoint.status !== "running") return structuredClone(message);
+      message.reviewerCheckpoint = {
+        ...message.reviewerCheckpoint,
+        status: update.status,
+        ...(update.error ? { error: update.error } : {}),
+        ...(update.skipReason ? { skipReason: update.skipReason } : {}),
+      };
+      message.content = update.content;
+      return structuredClone(message);
+    });
   }
 
   /** Persist a small reviewer queue snapshot while the checkpoint is running. */
@@ -8689,28 +8739,28 @@ export class SessionStore {
     progress: NonNullable<ChatMessage["reviewerCheckpoint"]>["progress"],
   ): Promise<ChatMessage> {
     this.assertSessionWritable(sessionId);
-    const messages = await this.readMessages(sessionId);
-    const message = messages.find((candidate) => candidate.id === messageId);
-    if (!message || message.kind !== "reviewer_checkpoint" || !message.reviewerCheckpoint) {
-      throw new Error("Reviewer checkpoint message not found");
-    }
-    if (message.reviewerCheckpoint.status !== "running") return structuredClone(message);
-    message.reviewerCheckpoint = { ...message.reviewerCheckpoint, ...(progress ? { progress } : {}) };
-    await this.writeArray(this.messagesPath(sessionId), messages);
-    return structuredClone(message);
+    return await this.mutateArray<ChatMessage, ChatMessage>(this.messagesPath(sessionId), messages => {
+      const message = messages.find((candidate) => candidate.id === messageId);
+      if (!message || message.kind !== "reviewer_checkpoint" || !message.reviewerCheckpoint) {
+        throw new Error("Reviewer checkpoint message not found");
+      }
+      if (message.reviewerCheckpoint.status !== "running") return structuredClone(message);
+      message.reviewerCheckpoint = { ...message.reviewerCheckpoint, ...(progress ? { progress } : {}) };
+      return structuredClone(message);
+    });
   }
 
   /** Remove a transient automatic-audit shell before it reaches the lead Agent. */
   async deleteReviewerCheckpointMessage(sessionId: string, messageId: string): Promise<void> {
     this.assertSessionWritable(sessionId);
-    const messages = await this.readMessages(sessionId);
-    const index = messages.findIndex((message) => message.id === messageId);
-    if (index < 0) return;
-    if (messages[index]!.kind !== "reviewer_checkpoint") {
-      throw new Error("Reviewer checkpoint message id is already in use");
-    }
-    messages.splice(index, 1);
-    await this.writeArray(this.messagesPath(sessionId), messages);
+    return await this.mutateArray<ChatMessage, void>(this.messagesPath(sessionId), messages => {
+      const index = messages.findIndex((message) => message.id === messageId);
+      if (index < 0) return;
+      if (messages[index]!.kind !== "reviewer_checkpoint") {
+        throw new Error("Reviewer checkpoint message id is already in use");
+      }
+      messages.splice(index, 1);
+    });
   }
 
   async appendTimeoutMessage(
@@ -8728,12 +8778,12 @@ export class SessionStore {
       undefined,
       "timeout_notice",
     );
-    const messages = await this.readMessages(sessionId);
-    const stored = messages.find((candidate) => candidate.id === message.id);
-    if (!stored) throw new Error("Timeout message disappeared before metadata persistence");
-    stored.timeout = structuredClone(timeout);
-    await this.writeArray(this.messagesPath(sessionId), messages);
-    return structuredClone(stored);
+    return await this.mutateArray<ChatMessage, ChatMessage>(this.messagesPath(sessionId), messages => {
+      const stored = messages.find((candidate) => candidate.id === message.id);
+      if (!stored) throw new Error("Timeout message disappeared before metadata persistence");
+      stored.timeout = structuredClone(timeout);
+      return structuredClone(stored);
+    });
   }
 
   workspacePath(sessionId: string): string {
