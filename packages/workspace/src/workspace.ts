@@ -1998,7 +1998,9 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
           : manager.list();
         if (Array.isArray(value)) {
           const executions = value.map((execution) => shellExecutionStatusView(execution));
-          return { content: [{ type: "text", text: JSON.stringify({ executions }) }], details: { executions } };
+          // The list branch has no audit view of its own, so the one-use network
+          // token leaves the details here as it does in the single branch below.
+          return { content: [{ type: "text", text: JSON.stringify({ executions }) }], details: { executions: executions.map((execution) => withoutNetworkAuthorization(execution)) } };
         }
         const modelView = shellExecutionStatusView(value);
         return { content: [{ type: "text", text: JSON.stringify(modelView) }], details: shellExecutionAuditView(value, modelView) };
