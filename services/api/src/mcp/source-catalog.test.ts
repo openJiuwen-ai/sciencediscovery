@@ -121,14 +121,35 @@ test("source catalog marks missing MCP tools as degraded", async () => {
     }],
   };
   const gateway = { async catalog() { return remoteCatalog; } } as McpTransportClient;
-  // The readiness decision belongs to the app layer now, so this test supplies
-  // the same probe `bootstrap/platform.ts` does: env check, a health search
-  // through the gateway, and the reason mapping (review F14).
+  const catalog = new McpSourceCatalog(registry, gateway);
+  await catalog.refresh();
+
+  assert.equal(catalog.getStatus("demo").status, "degraded");
+  assert.deepEqual(catalog.getStatus("demo").missingTools, ["search"]);
+});
+
+test("Wiki readiness distinguishes missing configuration, failed upstream, authentication, and recovery", async () => {
+  const previousUrl = process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+  const previousToken = process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
+  const source = createLlmWikiSource("http://127.0.0.1:8100");
+  const registry = createMcpSourceRegistry().register(source);
+  const remoteCatalog: McpCatalog = {
+    loadedAt: "2026-01-01T00:00:00Z", revision: "wiki-test",
+    servers: [{ id: "llm-wiki", enabled: true, transport: "stdio",
+      tools: Object.values(source.manifest.tools).map((tool) => ({ name: tool.mcpToolName ?? tool.id,
+        description: tool.description, inputSchema: tool.inputSchema, schemaHash: "test" })) }],
+  };
+  let upstream: McpTransportClient["invoke"] = async () => { throw new Error("connection refused"); };
+  const gateway = { async catalog() { return remoteCatalog; }, async reload() { return remoteCatalog; }, invoke: (request, signal) => upstream(request, signal) } as McpTransportClient;
+  // The readiness decision belongs to the app layer now, so this test supplies the
+  // same probe `bootstrap/platform.ts` does: configuration state, a health search
+  // through the gateway, and the reason mapping (review F14). The configured flag
+  // is explicit rather than read from the environment, because this file shares a
+  // process with suites that legitimately set the same variables.
+  let configured = false;
   const wikiReadiness = async (sourceId: string) => {
     if (sourceId !== "llm-wiki") return undefined;
-    if (!process.env.SCIENCE_AGENT_LLM_WIKI_URL?.trim()) {
-      return { error: "LLM Wiki origin is not configured", status: "misconfigured" as const };
-    }
+    if (!configured) return { error: "LLM Wiki origin is not configured", status: "misconfigured" as const };
     try {
       const source = registry.get("llm-wiki");
       const tool = source.manifest.tools.search!;
@@ -153,32 +174,13 @@ test("source catalog marks missing MCP tools as degraded", async () => {
     }
   };
   const catalog = new McpSourceCatalog(registry, gateway, undefined, undefined, undefined, undefined, wikiReadiness);
-  await catalog.refresh();
-
-  assert.equal(catalog.getStatus("demo").status, "degraded");
-  assert.deepEqual(catalog.getStatus("demo").missingTools, ["search"]);
-});
-
-test("Wiki readiness distinguishes missing configuration, failed upstream, authentication, and recovery", async () => {
-  const previousUrl = process.env.SCIENCE_AGENT_LLM_WIKI_URL;
-  const previousToken = process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN;
-  const source = createLlmWikiSource("http://127.0.0.1:8100");
-  const registry = createMcpSourceRegistry().register(source);
-  const remoteCatalog: McpCatalog = {
-    loadedAt: "2026-01-01T00:00:00Z", revision: "wiki-test",
-    servers: [{ id: "llm-wiki", enabled: true, transport: "stdio",
-      tools: Object.values(source.manifest.tools).map((tool) => ({ name: tool.mcpToolName ?? tool.id,
-        description: tool.description, inputSchema: tool.inputSchema, schemaHash: "test" })) }],
-  };
-  let upstream: McpTransportClient["invoke"] = async () => { throw new Error("connection refused"); };
-  const gateway = { async catalog() { return remoteCatalog; }, async reload() { return remoteCatalog; }, invoke: (request, signal) => upstream(request, signal) } as McpTransportClient;
-  const catalog = new McpSourceCatalog(registry, gateway);
   try {
     delete process.env.SCIENCE_AGENT_LLM_WIKI_URL;
     await catalog.refresh();
     assert.equal(catalog.getStatus("llm-wiki").status, "misconfigured");
     assert.deepEqual(catalog.getStatus("llm-wiki").availableTools, []);
 
+    configured = true;
     process.env.SCIENCE_AGENT_LLM_WIKI_URL = "http://127.0.0.1:8100";
     await catalog.refresh();
     assert.equal(catalog.getStatus("llm-wiki").status, "unavailable");
