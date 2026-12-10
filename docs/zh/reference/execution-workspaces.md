@@ -27,11 +27,11 @@ Session 文件面板的 **Executions & reminders** 展示执行、日志、复�
 
 | 字段 | 回答的问题 | 命令以 7 退出时 |
 |---|---|---|
-| `state` | 进程是否跑完并产出了结果？ | `completed` |
+| `state` | 执行是否以已发布的结果结束？ | `completed` |
 | `outcome` | 命令自己的退出说明了什么？ | `command-failed` |
 | 溯源记录中的 `status` | 这条执行在溯源上算成功吗？ | `failed` |
 
-因此 `state: "failed"` 只表示这次执行**完全没有产出结果**：提交被拒、沙箱没能启动、配额超限或存储出错。非零退出码是命令自己的判定，不是 Runner 的失败，所以记为 `completed` + `outcome: "command-failed"`；退出码和 stderr 都在结果里，这次工具调用也不会被报成错误。要区分"命令失败"和"执行坏了"，看 `outcome`。当命令以 0 退出、但沙箱拒绝了至少一个外部主机时，它是 `network-denied`；被取消停止时是 `cancelled`。只有 `command-failed` 可以从检查点续跑，其余结果都没有留下可恢复的检查点。
+对记录了 `outcome` 的执行，`state: "failed"` 表示它结束时没有已发布的结果：要么什么都没跑（提交被拒、沙箱没能启动、配额超限），要么结果没能提交。有两种形态仍会在 `state: "failed"` 下带着结果，所以在下"什么都没跑"的结论之前，先看 `outcome` 和结果本身。在 `outcome` 字段出现之前写入的记录，把跑过且非零退出的命令记为 `state: "failed"`，退出码和 stderr 都在结果里，应读作 `command-failed`。进程退出后结果没能提交的执行，记为 `state: "failed"` + `outcome: "infrastructure-failed"`，记录上仍带着结果。非零退出码是命令自己的判定，不是 Runner 的失败，所以记为 `completed` + `outcome: "command-failed"`；退出码和 stderr 都在结果里，这次工具调用也不会被报成错误。要区分"命令失败"和"执行坏了"，看 `outcome`。当命令以 0 退出、但沙箱拒绝了至少一个外部主机时，它是 `network-denied`；被取消停止时是 `cancelled`。只有 `command-failed` 可以从检查点续跑，其余结果都没有留下可恢复的检查点。
 
 ## 文件归因
 
