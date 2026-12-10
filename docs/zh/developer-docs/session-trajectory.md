@@ -57,7 +57,7 @@ Session 入口 ── 认证 TrajectoryPort ── trajectory/web
 |---|---|
 | `GET /api/sessions/:id/trajectory` | Agent 列表、事件 entries、无时间记录 untimedEntries、真实时间和完整性提示；historicalEntries 保留为兼容别名。条目可带可选的 `preview`（内容首行，最多 300 字符）和 `usage`（模型调用报告的 token 用量），子 Agent 可带可选的 `usage`；没有记录时字段缺省 |
 | `GET /api/sessions/:id/trajectory/detail?id=…` | 本 Session 节点及其上下文、状态和组装证据 |
-| `GET /api/sessions/:id/trajectory/input-rows?ids=…` | 一批请求（最多 40 个，取自记录的 `contextId`）各自的新增输入行：用户消息、注入上下文（带来源）、压缩/裁剪标记、系统提示和工具定义变化；每个请求最多 100 行，摘要最多 300 字符；每个请求另带当时的消息数和工具定义数 |
+| `GET /api/sessions/:id/trajectory/input-rows?ids=…` | 一批请求（最多 40 个，取自记录的 `contextId`）各自的新增输入行：用户消息、注入上下文（带来源）、压缩/裁剪标记、系统提示和工具定义变化；每个请求最多 100 行，用户/上下文行摘要最多 300 字符（压缩行携带记录的摘要正文，受写入方 6000 字符渲染上限约束）；每个请求另带当时的消息数和工具定义数 |
 | `GET /api/sessions/:id/trajectory/export` | NDJSON 下载 |
 
 `input-rows` 的对齐在服务端完成，客户端不读取快照、不做比较。每个请求与同一个 Agent 的上一条请求比较：每次请求末尾只属于本次的上下文消息按来源单独比；正文从末尾对齐，对齐点之前仍有内容时返回压缩或裁剪标记而不是把整段历史当新增；同一轮重新组装（输入超限）的后续快照标为 `retry`。没有上一条请求时返回初始内容（截到上限并标 `truncated`），并带上当时的系统提示和工具定义数量。有前一条请求但它的快照读不出时，不把当前请求标成首次请求、也不把快照重新列成新增：返回 `unknownPrevious: true` 和空行。找不到的 ID 返回 `missing`，不猜测。读取失败、没有记录时不补造内容。
