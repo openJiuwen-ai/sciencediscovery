@@ -49,6 +49,8 @@ export function trajectoryMaxEvents(env: NodeJS.ProcessEnv = process.env): numbe
 interface RequestEntry {
   id: string;
   agentId: string;
+  /** The recorded entry that opens this request's input. */
+  entryId?: string;
   turn?: number;
   runId?: string;
   /** Present for imported requests; live requests read it from the version store. */
@@ -93,7 +95,7 @@ function packageInputRequests(archived: PackageTrajectory | undefined): RequestE
     // records used `rendered`.
     const rendered = object(object(assembly.trace).renderedContext ?? object(assembly.trace).rendered);
     requests.push({
-      id: entry.contextId, agentId: entry.agentId,
+      id: entry.contextId, agentId: entry.agentId, entryId: entry.id,
       ...(typeof turn === "number" ? { turn } : {}),
       ...(typeof entry.runId === "string" ? { runId: entry.runId } : {}),
       input: redact(context.input),
@@ -181,6 +183,9 @@ async function trajectoryInputRows(input: {
     const previous = position > 0 ? order[position - 1] : undefined;
     const current = await read(request);
     if (current === undefined) { requests.push({ id, agentId: request.agentId, missing: true }); continue; }
+    const currentEntryId = request.entryId ?? requestEntries.get(id);
+    const previousEntryId = previous === undefined
+      ? undefined : previous.entryId ?? requestEntries.get(previous.id);
     // "First" is a fact about the recorded order, not about whether the
     // predecessor's input happened to be readable.
     const first = previous === undefined;
@@ -195,9 +200,8 @@ async function trajectoryInputRows(input: {
         ...(request.turn === undefined ? {} : { turn: request.turn }),
         ...(retry ? { retry: true } : {}),
         unknownPrevious: true,
-        ...(requestEntries.get(id) === undefined ? {} : { entryId: requestEntries.get(id) }),
-        ...(previous === undefined || requestEntries.get(previous.id) === undefined
-          ? {} : { previousEntryId: requestEntries.get(previous.id) }),
+        ...(currentEntryId === undefined ? {} : { entryId: currentEntryId }),
+        ...(previousEntryId === undefined ? {} : { previousEntryId }),
         ...(current.config === undefined ? {} : { requestConfig: current.config }),
         toolCount: toolCountOf(current.input),
         messageCount: messageCountOf(current.input),
@@ -212,9 +216,8 @@ async function trajectoryInputRows(input: {
       ...(first ? { first: true } : {}),
       ...(retry ? { retry: true } : {}),
       ...(first ? { systemPrompt: systemPromptOf(current.input) } : {}),
-      ...(requestEntries.get(id) === undefined ? {} : { entryId: requestEntries.get(id) }),
-      ...(previous === undefined || requestEntries.get(previous.id) === undefined
-        ? {} : { previousEntryId: requestEntries.get(previous.id) }),
+      ...(currentEntryId === undefined ? {} : { entryId: currentEntryId }),
+      ...(previousEntryId === undefined ? {} : { previousEntryId }),
       ...(current.config === undefined ? {} : { requestConfig: current.config }),
       toolCount: toolCountOf(current.input),
       messageCount: messageCountOf(current.input),

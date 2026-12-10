@@ -414,7 +414,6 @@ export function buildLedger(
         requestId: request.id,
         ...(numberOfRequest === undefined ? {} : { requestNumber: numberOfRequest }),
         ...(entryRepresentative.get(request.id) === undefined ? {} : { entryId: entryRepresentative.get(request.id) }),
-        ...(request.previousEntryId === undefined ? {} : { previousEntryId: request.previousEntryId }),
         ...(request.requestConfig === undefined ? {} : { requestConfig: request.requestConfig }),
         turn: turnOfRequest,
         time,
