@@ -19,6 +19,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Readable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import { access, mkdir, mkdtemp, open, readdir, realpath, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
 import { dirname, delimiter, isAbsolute, relative, resolve, sep } from "node:path";
 
@@ -256,7 +257,39 @@ export async function workspaceUsageBytes(workspaceRoot: string): Promise<number
   return total;
 }
 
-/** Keep the head and tail of oversized text; never throws. */
+/** Length in bytes of the UTF-8 sequence that starts with `lead`. */
+function utf8SequenceLength(lead: number | undefined): number {
+  if (lead === undefined || lead < 0x80) return 1;
+  if (lead < 0xE0) return 2;
+  if (lead < 0xF0) return 3;
+  return 4;
+}
+
+/**
+ * The latest cut at or before `end` that leaves every UTF-8 sequence whole. A
+ * cut inside a multi-byte sequence moves back to where that sequence starts:
+ * decoding its leading bytes would produce U+FFFD, which is longer than the
+ * bytes it replaces and so pushed the result past its budget (#2215).
+ */
+function utf8CutBefore(buffer: Buffer, end: number): number {
+  const limit = Math.min(Math.max(end, 0), buffer.length);
+  let start = limit;
+  while (start > 0 && (buffer[start]! & 0xC0) === 0x80) start -= 1;
+  return start + utf8SequenceLength(buffer[start]) <= limit ? limit : start;
+}
+
+/** The earliest cut at or after `start` that begins a UTF-8 sequence. */
+function utf8CutAfter(buffer: Buffer, start: number): number {
+  let cut = Math.max(start, 0);
+  while (cut < buffer.length && (buffer[cut]! & 0xC0) === 0x80) cut += 1;
+  return cut;
+}
+
+/**
+ * Keep the head and tail of oversized text; never throws.
+ * Each cut falls on a code-point boundary, so neither half gains U+FFFD and
+ * the result never exceeds `maxBytes`.
+ */
 export function truncateHeadTail(text: string, maxBytes: number): string {
   if (maxBytes === 0 || Buffer.byteLength(text) <= maxBytes) return text;
   const marker = OUTPUT_TRUNCATION_MARKER(maxBytes);
@@ -267,9 +300,9 @@ export function truncateHeadTail(text: string, maxBytes: number): string {
   const tailBudget = budget - headBudget;
   const buffer = Buffer.from(text);
   return Buffer.concat([
-    buffer.subarray(0, headBudget),
+    buffer.subarray(0, utf8CutBefore(buffer, headBudget)),
     Buffer.from(marker),
-    buffer.subarray(buffer.length - tailBudget),
+    buffer.subarray(utf8CutAfter(buffer, buffer.length - tailBudget)),
   ]).toString();
 }
 
@@ -297,14 +330,17 @@ const OUTPUT_BUDGET_STARVED_MARKER =
  * A starved stream keeps whatever it already captured — erasing a real error to
  * honour the last few bytes would be the worse trade — and, if it captured
  * nothing, carries a bounded notice rather than an empty string (#2058).
+ *
+ * `addition` is text the caller has already decoded with one `StringDecoder`
+ * per stream. A pipe can end a chunk inside a multi-byte code point, and
+ * decoding chunks one at a time turns both halves into U+FFFD (#2215).
  */
 export function appendBounded(
   current: string,
-  chunk: Buffer,
+  addition: string,
   maxBytes: number,
   otherStreamBytes: number,
 ): { text: string; truncated: boolean } {
-  const addition = chunk.toString();
   if (maxBytes === 0) {
     return { text: current + addition, truncated: false };
   }
@@ -745,6 +781,10 @@ async function runSandboxed(
       let child: ChildProcessWithoutNullStreams | undefined;
       let stdout = "";
       let stderr = "";
+      // One decoder per stream keeps the unfinished tail of a code point until
+      // the next chunk completes it (#2215).
+      const stdoutDecoder = new StringDecoder("utf8");
+      const stderrDecoder = new StringDecoder("utf8");
       let settled = false;
       let checkingQuota = false;
       let stopError: Error | undefined;
@@ -755,6 +795,15 @@ async function runSandboxed(
       const finish = (error?: Error, exitCode = 1) => {
         if (settled) return;
         settled = true;
+        // A stream that ends inside a code point leaves one replacement character
+        // behind, which is what the process wrote. An empty tail changes nothing,
+        // so it cannot re-truncate text that already fits.
+        const tail = (decoder: StringDecoder, text: string, other: string): string => {
+          const rest = decoder.end();
+          return rest ? appendBounded(text, rest, maxOutputBytes, Buffer.byteLength(other)).text : text;
+        };
+        stdout = tail(stdoutDecoder, stdout, stderr);
+        stderr = tail(stderrDecoder, stderr, stdout);
         clearTimeout(timeout);
         clearTimeout(exitTimer);
         clearTimeout(killTimer);
@@ -769,8 +818,8 @@ async function runSandboxed(
       // stream still holds its buffered bytes.
       const settleExited = () => {
         if (settled || !child) return;
-        stdout += drainPaused(child.stdout);
-        stderr += drainPaused(child.stderr);
+        stdout += stdoutDecoder.write(drainPaused(child.stdout));
+        stderr += stderrDecoder.write(drainPaused(child.stderr));
         // A normal exit is the outcome, including exit 0. A signal leaves
         // exitCode null, so the abort, quota, or timeout reason still wins.
         finish(child.exitCode !== null ? undefined : stopError, child.exitCode ?? 1);
@@ -838,19 +887,19 @@ async function runSandboxed(
           // bubblewrap can fail before this listener exists: a missing device
           // node makes it exit while the seccomp fd is still being closed.
           // Leave the streams paused so the buffered bytes are still readable.
-          stdout += drainPaused(child.stdout);
-          stderr += drainPaused(child.stderr);
+          stdout += stdoutDecoder.write(drainPaused(child.stdout));
+          stderr += stderrDecoder.write(drainPaused(child.stderr));
           finish(stopError, child.exitCode ?? 1);
           return;
         }
         child.stdout.on("data", (chunk: Buffer) => {
           try { onOutput?.("stdout", chunk); } catch (error) { stop(error instanceof Error ? error : new Error(String(error))); }
-          const next = appendBounded(stdout, chunk, maxOutputBytes, Buffer.byteLength(stderr));
+          const next = appendBounded(stdout, stdoutDecoder.write(chunk), maxOutputBytes, Buffer.byteLength(stderr));
           stdout = next.text;
         });
         child.stderr.on("data", (chunk: Buffer) => {
           try { onOutput?.("stderr", chunk); } catch (error) { stop(error instanceof Error ? error : new Error(String(error))); }
-          const next = appendBounded(stderr, chunk, maxOutputBytes, Buffer.byteLength(stdout));
+          const next = appendBounded(stderr, stderrDecoder.write(chunk), maxOutputBytes, Buffer.byteLength(stdout));
           stderr = next.text;
         });
         child.once("exit", () => {
@@ -1414,12 +1463,13 @@ export async function assertSandboxWorkspaceLinks(
   const child = await spawnSandboxProcess(config, { ...launch, commandPrefix: [] },
     [sandboxCommandPath(launch, "/usr/bin/bash", "/bin/bash"), "--noprofile", "--norc", "-c", script], "baseline");
   if (child.exitCode !== null || child.signalCode !== null) {
-    const early = drainPaused(child.stderr).trim();
+    const early = drainPaused(child.stderr).toString().trim();
     if ((child.exitCode ?? 1) !== 0) throw new Error(early || "Sandbox workspace symlink validation did not complete");
     return;
   }
+  const stderrDecoder = new StringDecoder("utf8");
   let stderr = "";
-  child.stderr.on("data", (chunk: Buffer) => { stderr = truncateToBudget(stderr + chunk.toString(), 8192); });
+  child.stderr.on("data", (chunk: Buffer) => { stderr = truncateToBudget(stderr + stderrDecoder.write(chunk), 8192); });
   child.stdout.resume();
   child.stdin.on("error", () => { /* An early rejection can close stdin before all links are sent. */ });
   const abort = () => { killSandboxProcess(child); };
@@ -1434,7 +1484,7 @@ export async function assertSandboxWorkspaceLinks(
     child.stdin.end(Buffer.concat(links.flatMap((path) => [path, Buffer.from([0])])));
     const code = await closed;
     signal?.throwIfAborted();
-    if (code !== 0) throw new Error(stderr.trim() || "Sandbox workspace symlink validation did not complete");
+    if (code !== 0) throw new Error((stderr + stderrDecoder.end()).trim() || "Sandbox workspace symlink validation did not complete");
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", abort);
@@ -1450,15 +1500,15 @@ export function sandboxCommandPath(launch: SandboxLaunch, linuxPath: string, hos
 const sandboxProcessGroups = new WeakSet<ChildProcessWithoutNullStreams>();
 
 /** Bytes still sitting in a paused stream after the process has already exited. */
-function drainPaused(stream: Readable): string {
-  if (stream.readableFlowing) return "";
+function drainPaused(stream: Readable): Buffer {
+  if (stream.readableFlowing) return Buffer.alloc(0);
   const chunks: Buffer[] = [];
   let chunk = stream.read() as Buffer | null;
   while (chunk) {
     chunks.push(chunk);
     chunk = stream.read() as Buffer | null;
   }
-  return Buffer.concat(chunks).toString();
+  return Buffer.concat(chunks);
 }
 
 /** Kill the namespace init as well as the monitor, including during bwrap setup. */
