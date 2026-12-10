@@ -106,7 +106,12 @@ function unescapeHtml(value: string): string {
 function checkpointSummary(message: Record<string, unknown>): string {
   const text = messageText(message);
   const match = text.match(/## (?:Scientific task checkpoint|Conversation summary so far)\n([\s\S]*?)\n<\/durable_context_data>/u);
-  return match?.[1] === undefined ? "" : unescapeHtml(match[1].trim());
+  if (match?.[1] !== undefined) return unescapeHtml(match[1].trim());
+  // Older or differently shaped checkpoints have no closing envelope; keep
+  // what follows the marker instead of claiming the record has no text.
+  const lines = text.split(/\r?\n/u);
+  const marker = lines.findIndex((line) => line.includes("summary checkpoint"));
+  return unescapeHtml(lines.slice(marker < 0 ? 0 : marker + 1).join("\n").trim());
 }
 
 function record(value: unknown): Record<string, unknown> {

@@ -114,7 +114,7 @@ function kindLabel(row: LedgerRow, requestNumber: number | undefined): string {
 function rowText(row: LedgerRow): string {
   if (row.kind === "compacted") {
     const counts = TEXT.trajectoryView.compactedRow(row.messages, row.pruned);
-    return row.text === "" ? counts : `${counts} — ${clipLine(row.text)}`;
+    return row.text === "" ? counts : `${counts} — ${summaryPreview(row.text)}`;
   }
   if (row.kind === "trimmed") return TEXT.trajectoryView.trimmedRow(row.messages, row.pruned);
   if (row.kind === "uncompared") return TEXT.trajectoryView.uncomparedRow;
@@ -132,6 +132,12 @@ function rowText(row: LedgerRow): string {
   if (row.preview !== undefined && row.preview !== "") return row.preview;
   if (row.kind === "assistant" && (row.text === "model.completed" || row.text === "Model result")) return "";
   return row.text;
+}
+
+/** A compacted row's first meaningful line, skipping Markdown headings. */
+function summaryPreview(text: string): string {
+  const lines = text.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line.length > 0);
+  return clipLine(lines.find((line) => !/^#{1,6}\s/u.test(line)) ?? lines[0] ?? "");
 }
 
 /** One line of text, shortened for a ledger cell. */
@@ -474,7 +480,7 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
     return matchesQuery(searchableText([
       kindLabel(row, number),
       ...(row.requestStart === true ? [TEXT.trajectoryView.kind.request(number ?? 0)] : []),
-      rowText(row), row.status, row.resultPreview, row.subagentLabel, agentLabel,
+      rowText(row), row.kind === "compacted" ? row.text : "", row.status, row.resultPreview, row.subagentLabel, agentLabel,
     ]), query);
   }, [query, requestNumbers]);
   const entriesByAgent = useMemo(() => {
