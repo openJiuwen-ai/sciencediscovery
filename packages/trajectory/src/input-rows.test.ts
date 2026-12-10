@@ -58,13 +58,13 @@ test("a summary checkpoint becomes a marker, never a user row", () => {
     { compaction: { summarizedMessages: 2, prunedToolResults: 1, reason: "token-pressure" } },
   );
   assert.deepEqual(aligned.rows, [
-    { kind: "compacted", messages: 2, pruned: 1 },
+    { kind: "compacted", text: "[ScienceDiscovery summary checkpoint]\none", messages: 2, pruned: 1 },
     { kind: "user", text: "q3", position: 3 },
   ]);
 
   const bare = alignModelInput(undefined, input([checkpoint("one"), user("q1")]));
   assert.deepEqual(bare.rows, [
-    { kind: "compacted" },
+    { kind: "compacted", text: "[ScienceDiscovery summary checkpoint]\none" },
     { kind: "user", text: "q1", position: 1 },
   ]);
 });

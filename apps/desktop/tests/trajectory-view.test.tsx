@@ -1071,6 +1071,44 @@ describe("trajectory board", () => {
     }
   });
 
+  it("shows the recorded summary of a compacted request", async () => {
+    const compactedInputs = {
+      ...inputs,
+      requests: [{
+        ...inputs.requests[0]!,
+        rows: [
+          { kind: "compacted" as const, text: "## Primary request and intent\nsummary one\n## Next step\nlattice", messages: 2, pruned: 1 },
+          { kind: "user" as const, text: "question one", position: 1 },
+        ],
+      }],
+    };
+    const stub = new StubClient().reply(index).reply(compactedInputs);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      const compactedRow = rows(view, "compacted")[0]!;
+      const rowText = compactedRow.findAll((node) => node.props?.className === "trajectory-text").map((node) => node.children.join("")).join(" ");
+      assert.match(rowText, /summary one/);
+      assert.equal(rowText.includes("## Primary"), false, "the row skips the Markdown heading");
+      await act(async () => { compactedRow.props.onClick(); });
+      await settle();
+      assert.match(markup(view), /summary one/);
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.compactedRow(2, 1)));
+      assert.equal(buttonWith(view, TEXT.trajectoryView.inspector.content)[0]!.props["aria-selected"], true,
+        "a compacted row opens on its content");
+      assert.match(markup(view), /summary one/);
+      await type(view, "lattice");
+      assert.equal(rows(view, "compacted").length, 1, "a body line outside the row preview is searchable");
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
   it("unwraps a native prompt by its payload, not the sentence above it", async () => {
     const envelope = 'A message arrived:\n{"source": "tui", "type": "user input", "content": "run it"}';
     const wrappedInputs = {
