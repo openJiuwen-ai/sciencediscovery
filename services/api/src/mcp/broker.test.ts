@@ -439,6 +439,15 @@ test("registry-gated mirroring — suppressMemoryGraphMirror keeps the reviewer 
 });
 
 test("llm-wiki get_page mirrors web_page with contentHash from the CAS data pool", async (context) => {
+  // The catalogue reports LLM Wiki as unavailable until a service URL is set
+  // (#2043), and an unavailable source is refused at invocation. This case is
+  // about the mirror, so it configures the source for its own duration.
+  const previousWikiUrl = process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+  process.env.SCIENCE_AGENT_LLM_WIKI_URL = "http://127.0.0.1:8100";
+  context.after(() => {
+    if (previousWikiUrl === undefined) delete process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+    else process.env.SCIENCE_AGENT_LLM_WIKI_URL = previousWikiUrl;
+  });
   const dataDir = resolve(process.cwd(), ".tmp", `mcp-pr9-getpage-${Date.now()}-${process.pid}`);
   await mkdir(dataDir, { recursive: true });
   context.after(() => rm(dataDir, { force: true, recursive: true }));
@@ -566,6 +575,12 @@ test("llm-wiki get_page mirrors web_page with contentHash from the CAS data pool
 });
 
 test("search tools (no body) keep their snippet-only web_page products", async (context) => {
+  const previousWikiUrl = process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+  process.env.SCIENCE_AGENT_LLM_WIKI_URL = "http://127.0.0.1:8100";
+  context.after(() => {
+    if (previousWikiUrl === undefined) delete process.env.SCIENCE_AGENT_LLM_WIKI_URL;
+    else process.env.SCIENCE_AGENT_LLM_WIKI_URL = previousWikiUrl;
+  });
   // web_search carries no ``content`` field on the text block → contentHash
   // must NOT appear on the emitted product (the snippet-only state stays
   // intact).
