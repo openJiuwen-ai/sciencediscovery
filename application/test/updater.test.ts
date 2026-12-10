@@ -22,6 +22,7 @@ import {
   setupAutoUpdate,
   type AutoUpdaterLike,
   type CheckResult,
+  type DismissStore,
   type UpdateCardModel,
 } from "../src/updater.ts";
 
@@ -211,6 +212,9 @@ function makeFakeUpdater(): AutoUpdaterLike & {
     downloads: 0,
     installs: [] as { silent?: boolean; forceRunAfter?: boolean }[],
     lastDownload: undefined as unknown,
+    /** The version a check reports, or null for "the updater is inactive"
+     *  (a development build). Set by `reportOnCheck`. */
+    available: null as null | string,
   };
   const updater = {
     autoDownload: true, // deliberately true: setup must force it false
@@ -227,7 +231,18 @@ function makeFakeUpdater(): AutoUpdaterLike & {
       events.set(event, list);
       return updater;
     },
-    async checkForUpdates() { state.checks++; return null; },
+    /** Makes the next check report this version the way the real updater
+     *  does: it emits update-available BEFORE resolving. */
+    reportOnCheck(version: string) { state.available = version; },
+    async checkForUpdates() {
+      state.checks++;
+      const version = state.available;
+      if (version !== null) {
+        for (const l of events.get("update-available") ?? []) l({ version });
+        return { isUpdateAvailable: true, updateInfo: { version } };
+      }
+      return null;
+    },
     async downloadUpdate() { state.downloads++; return state.lastDownload; },
     quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean) {
       state.installs.push({ silent: isSilent, forceRunAfter: isForceRunAfter });
@@ -247,6 +262,7 @@ function makeSetupHarness(opts?: {
   locale?: "zh-CN" | "en";
   stackFacts?: () => { hasHandle: boolean; stopInFlight: boolean };
   stopStack?: () => Promise<void>;
+  dismissStore?: DismissStore;
 }) {
   const updater = makeFakeUpdater();
   const timers: ScheduledFn[] = [];
@@ -262,6 +278,7 @@ function makeSetupHarness(opts?: {
   let cardAction: (() => void) | null = null;
   let cardDismiss: (() => void) | null = null;
   let cardRepaint: (() => void) | null = null;
+  let checkNowHook: (() => void) | null = null;
   let locale: "zh-CN" | "en" = opts?.locale ?? "zh-CN";
   const app = {
     getVersion: () => "0.3.0",
@@ -294,6 +311,9 @@ function makeSetupHarness(opts?: {
     clickDrainRetry() { retryHook?.(); },
     /** Simulates the user clicking "not now" in the F15 drain dialog. */
     clickDrainDismiss() { dismissHook?.(); },
+    /** Simulates the user clicking「检查更新」on the settings page, then lets
+     *  the check settle. Resolves once the result has been reported. */
+    async checkNow() { checkNowHook?.(); await flush(2); },
   };
   setupAutoUpdate({
     app,
@@ -314,6 +334,8 @@ function makeSetupHarness(opts?: {
     registerCardAction: action => { cardAction = action; },
     registerCardDismiss: dismiss => { cardDismiss = dismiss; },
     registerCardRepaint: repaint => { cardRepaint = repaint; },
+    registerCheckNow: checkNow => { checkNowHook = checkNow; },
+    dismissStore: opts?.dismissStore,
     onCheckProgress: step => progressSteps.push(step),
   });
   return harness;
@@ -688,6 +710,80 @@ test("flow (W41): closing the card drops the offer and stops re-offering it", ()
   assert.equal(h.card.visible, true);
   assert.equal(h.card.version, "0.3.2");
 });
+
+// --- design D2, place 1: closing a DOWNLOADED card -----------------------------
+// The close handler used to answer only the "available" phase, so on a ready
+// card the × did nothing at all. The user's decision: close means "put the
+// card away and keep what was downloaded", so a later manual check installs
+// without downloading again.
+
+test("flow (D2-1): closing a ready card hides it and keeps the downloaded update", async () => {
+  const h = makeSetupHarness();
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard(); // starts the download
+  h.fire("update-downloaded");
+  assert.equal(h.card.title, "更新已下载，可以安装", "the card holds a downloaded update");
+  h.clickCardClose();
+  assert.equal(h.card.visible, false, "the card goes away");
+  assert.equal(h.updater.downloads, 1, "closing a ready card starts no new download");
+  // Closing installs nothing: a stray click on the card's action must not
+  // stop the backend or install.
+  h.clickCard();
+  await flush(2);
+  assert.equal(h.updater.installs.length, 0, "closing never installs");
+  assert.equal(h.stopCalls, 0, "the backend is untouched");
+});
+
+test("flow (D2-1): a ready card closed once stays closed after a restart", async () => {
+  // "The user closed this version" is kept on disk, so a restart does not
+  // bring the card back on the first periodic check. The installer that
+  // electron-updater cached is not touched: a manual check offers the version
+  // again and picks the cached file up.
+  const store = new MemoryDismissStore();
+  const first = makeSetupHarness({ dismissStore: store });
+  first.fire("update-available", { version: "0.3.1" });
+  first.clickCard();
+  first.fire("update-downloaded");
+  first.clickCardClose();
+  assert.equal(first.card.visible, false);
+
+  // A new session, reading the same on-disk record.
+  const second = makeSetupHarness({ dismissStore: store });
+  second.fire("update-available", { version: "0.3.1" });
+  assert.equal(second.card.visible, false, "the card must not come back after a restart");
+
+  // The explicit ask is the one path that offers it again, and it needs no
+  // new download because the cached installer is still there.
+  second.updater.reportOnCheck("0.3.1");
+  await second.checkNow();
+  assert.equal(second.card.visible, true, "a manual check brings the card back");
+  assert.equal(second.updater.downloads, 0, "the cached installer is reused");
+});
+
+test("flow (D2-1): a manual check in the same session brings a closed ready card back", async () => {
+  const h = makeSetupHarness({ dismissStore: new MemoryDismissStore() });
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCardClose();
+  assert.equal(h.card.visible, false);
+  h.updater.reportOnCheck("0.3.1");
+  await h.checkNow();
+  assert.equal(h.card.visible, true, "the manual check answers the click with the card");
+  assert.equal(h.card.title, "新版本已就绪", "the card is offered again from the top");
+  // The user clicks: the download is requested again (the second call of
+  // this session), and electron-updater answers it from its cache.
+  h.clickCard();
+  assert.equal(h.updater.downloads, 2, "one download request per click; the cache answers the second");
+});
+
+/** An in-memory stand-in for the on-disk dismiss record, shared between
+ *  harnesses to model "the next app session reads what this one wrote". */
+class MemoryDismissStore {
+  versions = new Set<string>();
+  read(): Set<string> { return new Set(this.versions); }
+  write(versions: Set<string>): void { this.versions = new Set(versions); }
+}
 
 test("flow (W15): the dismiss log says what a dismiss does — the periodic check skips this version", () => {
   const h = makeSetupHarness();

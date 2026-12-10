@@ -12,6 +12,8 @@
 // stays a thin IO layer behind setupAutoUpdate().
 
 import type { App } from "electron";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 /** Policy constants (F11: conservative). Pure. */
 export const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000; // every 6h
@@ -387,6 +389,58 @@ export function updateEnabled(isPackaged: boolean): boolean {
   return isPackaged;
 }
 
+/** The userData-relative file that remembers which update versions the user
+ *  closed the card on. One version per line. Sits beside the `locale` file,
+ *  same best-effort rules as direct-execution.ts. */
+export const UPDATE_DISMISSED_FILE = "update-dismissed";
+
+/** Pure parse: file contents → the remembered versions. Blank and malformed
+ *  lines are dropped, so a hand-edited file can never produce a bogus skip. */
+export function parseDismissedVersions(raw: string | null): Set<string> {
+  const out = new Set<string>();
+  for (const line of (raw ?? "").split(/\r?\n/)) {
+    const version = line.trim();
+    if (version !== "") out.add(version);
+  }
+  return out;
+}
+
+/** Pure render: the remembered versions → what the file holds. */
+export function renderDismissedVersions(versions: Iterable<string>): string {
+  return [...versions].join("\n");
+}
+
+/** Where the update code keeps "the user closed this version" between
+ *  sessions. Read at startup, written whenever the set changes. A store that
+ *  is not given means "remember for this session only". */
+export interface DismissStore {
+  read(): Set<string>;
+  write(versions: Set<string>): void;
+}
+
+/** The on-disk store, for the packaged app. Best-effort on both sides: an
+ *  unreadable file reads as "nothing dismissed" and a failed write leaves
+ *  the old file in place — neither may break an update check. */
+export function fileDismissStore(userDataDir: string): DismissStore {
+  const file = join(userDataDir, UPDATE_DISMISSED_FILE);
+  return {
+    read() {
+      try {
+        return parseDismissedVersions(readFileSync(file, "utf8"));
+      } catch {
+        return new Set();
+      }
+    },
+    write(versions) {
+      try {
+        writeFileSync(file, renderDismissedVersions(versions), "utf8");
+      } catch {
+        // best effort: the next session simply forgets the dismissal
+      }
+    },
+  };
+}
+
 /** Read the app's stack state for the drain gate from main.ts-owned data.
  * Pure adapter (main.ts supplies the raw facts). */
 export function stackStateFrom(
@@ -462,6 +516,10 @@ export interface SetupOptions {
    *  current offer so the next periodic check re-offers it without the card
    *  reappearing the instant the user closed it. */
   registerCardDismiss?: (dismiss: () => void) => void;
+  /** Design D2 place 1: where "the user closed this version" is kept between
+   *  sessions. Without one the record lasts for this session only, which is
+   *  what the tests that do not care about restarts want. */
+  dismissStore?: DismissStore;
   /** [W41] Receives a repaint hook: re-emits the CURRENT card model with the
    *  locale `locale()` returns right now. main.ts calls it when the SPA
    *  reports a different language, so a card on screen switches copy instead
@@ -537,7 +595,11 @@ export function setupAutoUpdate(opts: SetupOptions): void {
   /** Versions the user closed the card on. A re-check skips these so the
    *  card does not pop back within the same session; a NEW version still
    *  shows. */
-  const dismissedVersions = new Set<string>();
+  const dismissedVersions = opts.dismissStore ? opts.dismissStore.read() : new Set<string>();
+  /** Keep the session set and the on-disk record saying the same thing. */
+  const rememberDismissed = (versions: Set<string>): void => {
+    if (opts.dismissStore) opts.dismissStore.write(versions);
+  };
 
   const pushCard = (): void => {
     opts.onCard(updateCardModel(phase, offeredVersion, downloadProgress, opts.locale(), installing));
@@ -619,10 +681,19 @@ export function setupAutoUpdate(opts: SetupOptions): void {
 
   // [W41] Closing the card drops the current offer: the version is
   // remembered as dismissed so the next 6h check does not resurrect it.
+  // Design D2 place 1: this now answers a DOWNLOADED card too. It used to
+  // answer only "available", so the × on a ready card did nothing at all.
+  // Closing a ready card keeps the installer electron-updater cached — the
+  // record is "do not show this version unprompted", not "throw it away".
   opts.registerCardDismiss?.(() => {
-    if (phase === "available" && offeredVersion) {
+    if (installing) return;
+    if ((phase === "available" || phase === "ready") && offeredVersion) {
+      const downloaded = phase === "ready";
       dismissedVersions.add(offeredVersion);
-      log(`update ${offeredVersion}: card dismissed — the periodic check skips this version; a manual check offers it again`);
+      rememberDismissed(dismissedVersions);
+      log(downloaded
+        ? `update ${offeredVersion}: downloaded card dismissed — the installer is kept; the periodic check skips this version, a manual check offers it again`
+        : `update ${offeredVersion}: card dismissed — the periodic check skips this version; a manual check offers it again`);
       offeredVersion = "";
       setPhase("idle");
     }
@@ -746,6 +817,7 @@ export function setupAutoUpdate(opts: SetupOptions): void {
     hasCheckedAlready = true;
     // Clear the dismissals so this explicit ask can surface the offer again.
     dismissedVersions.clear();
+    rememberDismissed(dismissedVersions);
     // Start narrating from the first request, not from the click: a step
     // emitted before any request went out would be a claim, not an
     // observation. `waiting` covers the gap until the first URL arrives.

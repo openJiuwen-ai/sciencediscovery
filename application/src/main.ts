@@ -44,7 +44,7 @@ import {
 import { runSeatbeltProbe, type SeatbeltVerdict } from "./sandbox-probe.ts";
 import { readDirectExecution, writeDirectExecution } from "./direct-execution.ts";
 import { startSignInCallbackServer, type SignInCallbackServer } from "./signin-callback.ts";
-import { setupAutoUpdate, updateEnabled, type CheckResult, type CheckStep, type UpdateCardModel } from "./updater.ts";
+import { setupAutoUpdate, updateEnabled, fileDismissStore, type CheckResult, type CheckStep, type UpdateCardModel } from "./updater.ts";
 import { type AgentInfo } from "./agent-ready.ts";
 // electron-updater exports a PLATFORM SINGLETON (NsisUpdater on win /
 // MacUpdater on darwin) — use it as-is, never `new`. esbuild bundles this
@@ -2638,6 +2638,9 @@ void app.whenReady().then(async () => {
       registerCardAction: (action) => { updateCardAction = action; },
       registerCardDismiss: (dismiss) => { updateCardDismiss = dismiss; },
       registerCardRepaint: (repaint) => { updateCardRepaint = repaint; },
+      // Design D2 place 1: "the user closed this version" outlives the
+      // session, so a restart does not bring a closed card back.
+      dismissStore: fileDismissStore(app.getPath("userData")),
       // [W42] 设置 › 通用 ›「检查更新」. The result is stored so the page can
       // pull it right after the click returns; a manual check is silent in
       // the log-only sense the periodic one is, so this is the only channel.
