@@ -447,7 +447,10 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
           type="button"
         >
           <span className="model-row-title">
-            <strong>{modelLabel(name)}</strong>
+            {/* A provider-backed row speaks the model half because the card's
+              * heading names the provider. Without a provider record the stored
+              * name is the only name, so the row keeps it whole (#2368). */}
+            <strong>{provider === undefined ? name : modelLabel(name)}</strong>
             {isDefault(profile) ? <Tag tone="primary">{TEXT.settings.model.default}</Tag> : null}
             {unavailable ? <Tag tone="off">{TEXT.settings.model.requiresSignIn}</Tag> : null}
           </span>
@@ -783,7 +786,9 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
   /** A profile with no provider record keeps the card it had: its own heading
    *  says which model it is, and its row keeps every action. */
   const renderStandaloneCard = (profile: ModelProfile) => {
-    const name = modelLabel(providerName(profile.name));
+    // No provider record means no current provider name to take the place of
+    // the one stored on the profile; the card keeps the whole stored name.
+    const name = providerName(profile.name);
     return (
       <section aria-label={name} className="model-provider-card is-standalone" key={`standalone:${profile.id}`}>
         <header className="model-provider-head">

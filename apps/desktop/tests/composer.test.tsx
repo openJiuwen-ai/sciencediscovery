@@ -572,8 +572,8 @@ test("the model menu names every row's provider, visibly and accessibly", () => 
   assert.equal(markup.split('data-brand="deepseek"').length - 1, 1);
   // A providerId with no provider record falls back to the model half, so the
   // row does not disappear and does not claim a provider it cannot resolve.
-  assert.match(markup, /class="model-option-label">probe-model</u);
-  assert.match(markup, /aria-label="probe-model"/u);
+  assert.match(markup, /class="model-option-label">Probe 不可达 · probe-model</u);
+  assert.match(markup, /aria-label="Probe 不可达 · probe-model"/u);
   // The model in use is ticked once; the others are not.
   assert.equal(markup.split('class="model-option-check"').length - 1, 1);
   assert.equal(markup.split('aria-current="true"').length - 1, 1);
