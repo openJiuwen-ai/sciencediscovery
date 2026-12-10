@@ -48,6 +48,22 @@ function tmp() {
   return mkdtempSync(join(tmpdir(), "report-html-test."));
 }
 
+// Tag-stripped view of the report. Several assertions look for a PHRASE that
+// the renderer wraps in inline markup (不是 sits inside a <b>), so matching
+// against raw HTML fails on the tags between the words and would pass only
+// because the sentence happened to be unformatted.
+function stripTags(html) {
+  return html
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    // Component keys carry "->" (idle:enqueue->schedule) and the renderer
+    // escapes the ">", so an unescaped view is what the text assertions need.
+    .replace(/&gt;/g, ">")
+    .replace(/&lt;/g, "<")
+    .replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ");
+}
+
 const SIZE_OK = {
   machine: "ci-test", generatedAt: "t", kind: "size", installer: { mb: 554.2 },
   platform: "darwin", rows: [{ component: "installer", durationMs: 554.2, verdict: "ok", budget: 830, sessionKind: "size" }],
@@ -2770,6 +2786,114 @@ test("no doc under either name renders 未测完, never a green headline", () =>
     const html = readFileSync(join(dir, "perf_report.html"), "utf8");
     assert.ok(html.includes("未测完"), "an empty dir must name the unmeasured groups");
     assert.ok(!html.includes("六指标全部通过"), "an empty dir must never claim a pass");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// --- the big metric's provenance (the ⑤ accounting block) ---------------------------
+// The window is a wall-clock span, NOT a sum of the column beneath it. A report
+// that shows the nine rows without saying so invites the reader to add them up,
+// and on a real run that sum is off by ~105%. These pin the three things that
+// make the claim checkable: the span's two endpoints, the partition that DOES
+// add up, and the nested segments that must never be added.
+
+test("⑤ explains the big metric is a span, not a sum of the rows", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(SESSIONS_E2E));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    // The two endpoints are named, so the number can be read back to the log.
+    assert.ok(html.includes("run-enqueue-enter"), "the window's start event is named");
+    assert.ok(html.includes("first-chat-run-end-mark"), "the window's end event is named");
+    assert.match(html, /墙钟跨度/, "it is described as a wall-clock span");
+    // Strip tags first: the sentence wraps 不是 in a <b>, so the raw HTML has
+    // tags between the words and a bare regex over it never matches.
+    assert.match(stripTags(html), /不是\s*下面各行相加/, "and explicitly NOT a sum of the rows below");
+    // The partition is what adds up: segments + named gaps, residual 0.
+    assert.match(html, /不相交分区/, "the disjoint partition is what reconciles");
+    assert.ok(stripTags(html).includes("idle:enqueue->schedule"), "the named gaps appear, not just segments");
+    assert.match(html, /余量 0ms/, "the residual stays visible");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("⑤ names which segments are nested and must not be added", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(SESSIONS_E2E));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    // The fixture nests skills-list inside agent-build; the report must say
+    // which outer segment contains it rather than leaving the row unexplained.
+    assert.ok(html.includes("⊂ agent-build"), "the containing segment is named");
+    assert.match(html, /不参与求和/, "and the nested row is marked as never added");
+    // The overage is computed from THIS run's rows, so the caveat is concrete.
+    assert.match(html, /多算/, "the double-count is quantified, not just warned about");
+    // 100 + 1500 + 3000 + 12000 = 16600 against a 12000 window: 4600 over,
+    // which is 38.3%. Both numbers are computed from THIS fixture's rows, so
+    // a rendering change that quietly alters the arithmetic turns these red.
+    assert.ok(html.includes("16.6s"), "the naive column sum is shown");
+    assert.ok(html.includes("38.3%"), "and the overage percentage follows from it");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an incomplete ledger renders no accounting block at all", () => {
+  // The existing contract: an incomplete sum is never published as a total.
+  // The new block must not weaken it — no partition table, no naive sum, no
+  // percentage, since none of them can be backed when the window is missing.
+  const dir = tmp();
+  try {
+    const broken = JSON.parse(JSON.stringify(SESSIONS_E2E));
+    broken.sessions[0].firstChat = {
+      windowMs: null, sumMs: null, residualMs: null, complete: false,
+      missing: ["window: first-chat-run-end-mark not in log"], parts: [], nested: [],
+    };
+    // A ledger is incomplete because the chat never terminated, so the window
+    // row is a hang naming the absent event — not a measured 12.0s. Without
+    // this the fixture claims a window it has no ledger for.
+    broken.sessions[0].rows = broken.sessions[0].rows.map((r) =>
+      r.component === "first-chat-e2e"
+        ? { ...r, durationMs: null, verdict: "hang", missing: "to event first-chat-run-end-mark (api) not in log" }
+        : r);
+    broken.sessions[0].summary = { hang: 1, regression: 0, ok: 3, blocked: 0, skipped: 0 };
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(broken));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    assert.ok(!html.includes("不相交分区"), "no partition claim without a window");
+    assert.ok(!html.includes("多算"), "no double-count arithmetic without a window");
+    assert.ok(!/各部分之和/.test(html), "no equality is printed when the ledger is incomplete");
+    assert.ok(html.includes("first-chat-run-end-mark"), "the missing event is named instead");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the glossary explains every component the report can show", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(SESSIONS_E2E));
+    writeFileSync(join(dir, "perf-1-installer-size-linux.json"), JSON.stringify(SIZE_OK));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    assert.ok(html.includes("指标释义"), "the glossary section renders");
+    // A component name in a card must have a definition beside it — a row
+    // whose meaning is only guessable from its identifier is not explained.
+    for (const name of ["run-enqueue", "agent-build", "first-byte", "first-chat-e2e", "installer"]) {
+      assert.ok(
+        html.includes(`<code>${name}</code>`),
+        `${name} must appear in the glossary, not only in a card`,
+      );
+    }
+    assert.match(html, /两个埋点事件之间的墙钟差/, "the glossary states what a row IS");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
