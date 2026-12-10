@@ -227,6 +227,31 @@ is_up() {
   [[ -n "$gateway" ]] && (exec 3<>"/dev/tcp/127.0.0.1/$gateway") 2>/dev/null
 }
 
+# Both ports accept connections. Deliberately NOT what is_up asks: is_up
+# answers "is this instance already running" and must stay cheap and narrow,
+# because cmd_start uses it to decide whether to spawn a second copy. This one
+# answers "may a caller start talking to it", which is a different question —
+# the pid file is written when JiuwenSwarm forks its children, BEFORE it waits
+# for its own services, so `--status` reports running while the web channel is
+# still unbound.
+#
+# The web port is the one that matters: every management call the adapter makes
+# (`models.list`, and the whole `rpc()` surface behind it) goes to
+# JIUWENSWARM_MGMT_URL, and the adapter opens that connection once with no
+# retry. Returning before the web channel binds turns a slow-but-working start
+# into the first message failing with a 502 — the packaged launcher's
+# `waitForGateway` probes both ports for exactly this reason.
+ports_accept() {
+  local details gateway web
+  details="$(jw jiuwenswarm-start --status "$jw_instance" 2>/dev/null)" || return 1
+  [[ "$details" =~ (^|$'\n')Status:[[:blank:]]+running($|$'\n') ]] || return 1
+  gateway="$(printf '%s\n' "$details" | sed -n 's/^  gateway: *//p' | head -n1)"
+  web="$(printf '%s\n' "$details" | sed -n 's/^  web: *//p' | head -n1)"
+  [[ -n "$gateway" && -n "$web" ]] || return 1
+  (exec 3<>"/dev/tcp/127.0.0.1/$gateway") 2>/dev/null || return 1
+  (exec 3<>"/dev/tcp/127.0.0.1/$web") 2>/dev/null || return 1
+}
+
 cmd_start() {
   [[ -x "$jw_bin/jiuwenswarm-start" ]] || { echo "Not installed; run: scripts/jiuwenswarm.sh setup" >&2; exit 1; }
   apply_config >/dev/null
@@ -250,8 +275,31 @@ cmd_start() {
   local attempt
   for attempt in $(seq 1 90); do
     if is_up; then
-      # The gateway accepts connections a few seconds before the agent server answers.
-      sleep 6
+      # Reported running: now wait until BOTH ports accept, the same way the
+      # packaged launcher does. This used to sleep a fixed 6s and return, which
+      # raced the web channel's bind — that race is the first-message 502 this
+      # fixes on the shell path too. The budget matches the status budget above
+      # it (90 x 2s = 180s) for the same reason the launcher's does: the window
+      # between the fork and the web channel's bind is not bounded by anything
+      # shorter on a cold machine, and a smaller bound would turn a
+      # slow-but-working start into a hard failure.
+      local ready_budget_s ready_attempt
+      ready_budget_s="${SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS:-180}"
+      [[ "$ready_budget_s" =~ ^[1-9][0-9]*$ ]] || {
+        echo "SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS must be positive whole seconds" >&2
+        exit 1
+      }
+      # 250ms, matching the launcher's PORT_READY_INTERVAL_MS: the web channel
+      # usually binds within a second or two of the gateway, so a 2s poll would
+      # add most of that interval to every start.
+      for ready_attempt in $(seq 1 $(( ready_budget_s * 4 ))); do
+        ports_accept && break
+        sleep 0.25
+      done
+      if ! ports_accept; then
+        echo "JiuwenSwarm reported running but did not accept connections on both ports within ${ready_budget_s}s; see $jw_log" >&2
+        exit 1
+      fi
       echo "JiuwenSwarm instance $jw_instance is up (gateway $(port_of gateway), web $(port_of web))." >&2
       return
     fi

@@ -1157,7 +1157,7 @@ jobs:
           BRANCH="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
           PREV_DIR=""
           # Find the previous run that ACTUALLY carries a perf-metrics
-          # artifact for this architecture. Three traps fixed here:
+          # artifact for this architecture. Four traps handled here:
           #  (1) the binary job runs under every profile including pr, so a
           #      run with no artifact (docs-only, draft, skipped) must be
           #      walked past, not treated as "fresh chain".
@@ -1165,7 +1165,7 @@ jobs:
           #      reaches this same ci.yml through `uses:` and uploads the
           #      SAME perf-metrics-linux-* artifact name, so a Package run on
           #      this branch would be picked up as "the previous run" and its
-          #      chain read as this chain's history. Filtered on workflow id.
+          #      chain read as this chain's history. Excluded BY WORKFLOW NAME.
           #  (3) matching by branch name alone lets two forks sharing a
           #      head-branch name share one chain — and a fork branch called
           #      `main` would match the base repo's own main runs. Filtered on
@@ -1173,19 +1173,48 @@ jobs:
           #      (not GITHUB_REPOSITORY): a fork PR's run lives in the base
           #      repository while its head is the fork, so comparing against
           #      the base name would drop every fork PR's chain.
+          #  (4) the name filter must list exactly the workflows that can RUN
+          #      this job, not one name and not everything-but-one. ci.yml is
+          #      reached by package.yml, nightly.yml and release.yml through
+          #      `uses:`, and a reusable workflow's run answers to the CALLER's
+          #      name — so the runs that carry this artifact are named CI,
+          #      Nightly or Release. Two wrong shapes:
+          #        - allowlisting "CI" only: ci.yml has no `push` trigger, so
+          #          on `main` no CI-named run can exist at all; every run
+          #          there would start a fresh chain and the series a future
+          #          regression band needs would never accumulate.
+          #        - excluding "Package" only: unrelated workflows on the same
+          #          branch (Issue Source runs on every issue event — 24 of the
+          #          30 most recent `main` runs) fill the page and push the
+          #          Nightly run out of it, so the chain breaks again.
+          #      The artifact probe below still walks past any listed run that
+          #      carries no such artifact (docs-only, draft, skipped).
           # The architecture is part of the pattern: the two binaries are
           # different machines and must not read each other's chain.
           PREV_RUN_ID=""
           if command -v gh >/dev/null 2>&1; then
             # The REST list, not `gh run list`: it is the only one of the two
             # that returns head_repository and the workflow name together.
-            HEAD_REPO="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
-              --jq '.head_repository.full_name // ""' 2>/dev/null || true)"
-            CANDIDATES="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?branch=${BRANCH}&status=completed&per_page=30" \
+            #
+            # `-f` under `-X GET` URL-encodes the branch. Interpolating it into
+            # the query string does not, and a branch name containing `#` or
+            # `%` then breaks the request outright.
+            #
+            # An unreadable head repository is a hard stop, not a fallback.
+            # Continuing without it would drop the fork guard and silently
+            # restore the behaviour this block exists to remove — a chain that
+            # reads another fork's history while reporting a clean verdict.
+            if ! HEAD_REPO="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+              --jq '.head_repository.full_name // ""' 2>/dev/null)" || [ -z "$HEAD_REPO" ]; then
+              echo "could not read this run's head repository — the trend chain cannot be scoped to this fork" >&2
+              exit 1
+            fi
+            CANDIDATES="$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/runs" \
+              -f branch="${BRANCH}" -f status=completed -f per_page=30 \
               --jq "[.workflow_runs[]
                      | select(.id != ${GITHUB_RUN_ID})
-                     | select(.name == \"CI\")
-                     | select(\"${HEAD_REPO}\" == \"\" or .head_repository.full_name == \"${HEAD_REPO}\")
+                     | select(.name == \"CI\" or .name == \"Nightly\" or .name == \"Release\")
+                     | select(.head_repository.full_name == \"${HEAD_REPO}\")
                      | .id] | .[]" 2>/dev/null || true)"
             for RID in ${CANDIDATES}; do
               if gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RID}/artifacts?per_page=100" \
