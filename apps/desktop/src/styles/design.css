@@ -1336,10 +1336,17 @@ body.is-resizing {
   font-size: 13px;
 }
 
+/* The summary now carries the argument text the model actually passed, which
+ *  is free-form and can be wider than the transcript column. The row is
+ *  shrink-to-fit, so the title is cut at the column edge instead of running
+ *  past it; the full text stays reachable through the card's input fold. */
 .msg-collapse.tool-card > summary .collapse-title {
+  min-width: 0;
+  overflow: hidden;
   color: #8c8c8c;
   font-size: 13px;
   font-weight: 400;
+  text-overflow: ellipsis;
 }
 
 /* The glyph carries the state by itself. The older soft tiles were the

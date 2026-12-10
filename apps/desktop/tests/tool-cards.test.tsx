@@ -69,6 +69,10 @@ describe("a tool call says what happened in its summary", () => {
     assert.match(card({ trace: trace({ name: "web_search", args: { query: "免疫细胞图谱" } }) }), /搜索网页：免疫细胞图谱/);
     assert.match(card({ trace: trace({ name: "List_files", args: { path: "data" } }) }), /列出文件：data/);
     assert.match(card({ trace: trace({ name: "web_search", input: JSON.stringify({ query: "真实参数" }) }) }), /搜索网页：真实参数/);
+    // A completed record may replace the started args with an empty object while
+    // the serialized input still holds them; the label has to read the same
+    // source the input fold does.
+    assert.match(card({ trace: trace({ name: "web_search", args: {}, input: JSON.stringify({ query: "空参数真实值" }) }) }), /搜索网页：空参数真实值/);
     assert.match(card({ trace: trace({ name: "web_search", input: "plain command" }) }), /搜索网页/);
     assert.match(card({ trace: trace({ name: "List_files", args: { path: "." } }) }), /列出工作区文件/);
     assert.match(card({ trace: trace({ name: "List_files" }) }), /title="List_files"/);

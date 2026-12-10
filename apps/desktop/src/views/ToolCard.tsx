@@ -25,7 +25,7 @@ import { ToolIoBlock } from "./ToolIoBlock.js";
 
 function statusLabel(trace: ToolTrace): string {
   let args = trace.args;
-  if (args === undefined && trace.input) {
+  if ((args === undefined || Object.keys(args).length === 0) && trace.input) {
     try {
       const parsed: unknown = JSON.parse(trace.input);
       if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
@@ -114,9 +114,6 @@ export function ToolCard({
 
   const inputText = formatToolInput(trace);
   const label = statusLabel(trace);
-  const stateLabel = trace.status === "running"
-    ? TEXT.conversation.toolRunning
-    : trace.status === "failed" ? TEXT.conversation.toolFailed(trace.name) : TEXT.conversation.toolCompleted(trace.name);
   // Only a call that is still running is the thing the run is parked on; a
   // finished call keeps its own result wording.
   const blockedNote = trace.status !== "running" || blockedReason === undefined
@@ -124,6 +121,11 @@ export function ToolCard({
     : blockedReason.kind === "permission"
       ? TEXT.conversation.blockedPermission
       : TEXT.conversation.blockedConfiguration;
+  // A parked run waits on this call, so the announced state is the wait the
+  // body shows rather than a claim that the call is still running.
+  const stateLabel = trace.status === "running"
+    ? blockedNote ?? TEXT.conversation.toolRunning
+    : trace.status === "failed" ? TEXT.conversation.toolFailed(trace.name) : TEXT.conversation.toolCompleted(trace.name);
   const outputText = trace.output ?? fetched ?? trace.summary;
   // Section markers are wire format, so strip them first: an egress reason that
   // happens to be the first `stderr:` line is then a line of its own for the
