@@ -19,6 +19,14 @@ starts with `_internal` on `sys.path`. These cases pin the hook's own behaviour
 (install the patch when the module is importable, warn when it is not) and the
 spec's build-time guard that puts the module into the archive, because the
 stand-in tests in `test_memory_tools_patch.py` cannot see either layer.
+
+Loading the hook imports no adapter code, but it does install two meta-path
+finders and it has to be loaded with the real `openjiuwen` /
+`sciencediscovery_adapter` modules absent (that absence is the frozen shape
+being tested). Both effects are undone by the `hook` fixture: the modules are
+put back exactly as they were, because other test modules bound those module
+objects at collection time and would otherwise see a second, unpatched copy
+(`test_llm_proxy.py`'s tool-contract trace is the case that catches it).
 """
 
 import importlib
@@ -45,19 +53,29 @@ class _Loader:
         module.ran = True
 
 
-def _load_hook() -> types.ModuleType:
-    """Load the hook file itself, with the adapter package absent from sys.path."""
-    for name in list(sys.modules):
-        if name.startswith(("openjiuwen", "sciencediscovery_adapter")) or name == "memory_tools_patch":
-            sys.modules.pop(name, None)
+def _is_under_test(name: str) -> bool:
+    return name.startswith(("openjiuwen", "sciencediscovery_adapter")) or name == "memory_tools_patch"
+
+
+@pytest.fixture()
+def hook():
+    """Load the hook file with the adapter package absent, then restore everything."""
+    saved = {name: module for name, module in list(sys.modules.items()) if _is_under_test(name)}
+    for name in saved:
+        sys.modules.pop(name, None)
     spec = importlib.util.spec_from_file_location("sd_runtime_hook_under_test", HOOK)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module
+    try:
+        yield module
+    finally:
+        installed = (module._PatchMemoryToolsFinder, module._PatchBeforePrewarmFinder)
+        sys.meta_path[:] = [finder for finder in sys.meta_path if not isinstance(finder, installed)]
+        # Restore the very objects the rest of the suite bound at collection time.
+        sys.modules.update(saved)
 
 
-def test_the_hook_applies_the_patch_when_the_adapter_is_importable(monkeypatch):
-    hook = _load_hook()
+def test_the_hook_applies_the_patch_when_the_adapter_is_importable(hook, monkeypatch):
     calls = []
     adapter = types.ModuleType("sciencediscovery_adapter")
     adapter.__path__ = []
@@ -74,8 +92,7 @@ def test_the_hook_applies_the_patch_when_the_adapter_is_importable(monkeypatch):
     assert calls == [True], "the wrapped import must install the memory-tools patch"
 
 
-def test_the_hook_warns_instead_of_failing_silently_when_the_adapter_is_missing(monkeypatch):
-    hook = _load_hook()
+def test_the_hook_warns_instead_of_failing_silently_when_the_adapter_is_missing(hook, monkeypatch):
     monkeypatch.setitem(sys.modules, "sciencediscovery_adapter.memory_tools_patch", None)
     monkeypatch.setitem(sys.modules, "memory_tools_patch", None)
 
