@@ -603,6 +603,13 @@ export const ZH = {
     /** Shown under an Idea Tree token, which asks for a research task rather
      *  than a design goal. */
     ideaTreePlaceholder: "请描述要研究的问题和判断依据",
+    /** #2139：模型菜单上方显示的生效思考设置与来源。 */
+    thinkingEffective: (mode: string, effort: string | undefined, source: string) =>
+      `思考：${mode}${effort === undefined ? "" : ` · ${effort}`}（${source}）`,
+    thinkingHint: "这条会话下一次运行会使用这个思考设置；跟随服务商默认时不发送思考参数。模型自己的默认值在 设置 › 模型 里配置。",
+    /** #2139: shown instead of the pair when the endpoint cannot express thinking
+     *  at all, so no field of it goes on the wire. */
+    thinkingUnsent: "思考：不发送（这个端点没有思考控制）",
     /** Beside the disabled send button while the draft is only an Idea Tree
      *  command: the command without a task cannot start a research (#1631). */
     ideaTreeTaskMissing: "请先补充研究任务再发送：只有研究思路树命令无法开始研究。",
@@ -1352,6 +1359,10 @@ export const ZH = {
     /** The wait is unbounded — nothing will time this request out. */
     waitUnlimited: "本次运行的授权等待不限时，直到你做出选择。",
     waitLimited: (seconds: number) => `本次运行最多等待 ${seconds} 秒，超时后该操作不会执行。`,
+    /** 卡片上的「第 N 次请求」：同一能力再问一次时，让人看出这是同一个请求。 */
+    requestCount: (count: number) => `第 ${count} 次请求：`,
+    /** 本回合已经作出的拒绝，折成一行。决定过的卡片原先会消失，下一次询问看起来就又像第一次。 */
+    refusedThisTurn: (count: number) => `本回合已拒绝（${count} 次请求）`,
     /** The action as a noun phrase, for a request whose producer sent no
      *  structured description (a request recorded before #1305, or one from a
      *  client that supplies only `summary`). */
@@ -1595,6 +1606,31 @@ export const ZH = {
       refreshing: "读取中…",
       saving: "正在保存…",
       providerSource: "服务商返回",
+      /** #2139：每个模型的思考默认值、生效值与来源。 */
+      thinking: {
+        title: "思考",
+        mode: "思考模式",
+        effort: "思考强度",
+        modes: {
+          auto: "跟随服务商默认",
+          disabled: "关闭",
+          enabled: "开启",
+        },
+        modeHint: "这是这个模型自己的默认值；会话里没有更具体的设置时，它就会生效。",
+        effortHint: "只在开启思考时使用。强度值是服务商自己的字符串，发送时不翻译。",
+        unsupported: "这个端点不声明思考控制：不会向服务商发送任何思考参数；已保存的模式或强度会保留，但不会生效（换成支持思考的端点后仍会用它）。",
+        mismatch: (saved: string) => `已保存的 ${saved} 这个端点不接受，运行时会换成受支持的值；请重新选择，或改为跟随服务商默认。`,
+        reset: "改为跟随服务商默认",
+        saveFailed: "没能保存思考设置，请重试。",
+        effective: (mode: string, effort: string | undefined) => effort === undefined ? `生效：${mode}` : `生效：${mode} · ${effort}`,
+        source: {
+          endpoint: "该端点不发送思考参数",
+          model: "模型默认",
+          provider: "服务商默认",
+          session: "会话设置",
+          settings: "项目或全局设置",
+        },
+      },
     },
     skills: {
       detail: "详情",
@@ -3501,6 +3537,11 @@ export const ZH = {
       followUp: "补充信息",
       refresh: "刷新进展",
       result: "处理结果",
+      notes: "进展说明",
+      notesExpand: "展开全文",
+      notesCollapse: "收起",
+      notesTruncated: "更早的进展请到 GitHub 上查看",
+      issue: "在 GitHub 查看进展",
       status: {
         submitted: "已提交",
         received: "已受理",

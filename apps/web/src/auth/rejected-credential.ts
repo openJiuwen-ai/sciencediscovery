@@ -33,7 +33,7 @@
 import { ApiRequestError } from "../api.js";
 
 import { AccountApiError } from "./account.js";
-import { CREDITS_PROVIDER_NAME } from "./credits-model.js";
+import { CREDITS_PROVIDER_NAME, isCreditsProvider } from "./credits-model.js";
 import type { UserSession } from "./session.js";
 
 /** Stable API code for "the provider's own credential was refused". */
@@ -77,10 +77,13 @@ export function isRejectedCreditsProviderError(reason: unknown, providerName: st
 /** True when a model profile belongs to the managed HUAWEI credits provider. */
 export function isCreditsModel(
   model: { providerId?: string } | undefined,
-  providers: ReadonlyArray<{ id: string; name: string }>,
+  providers: ReadonlyArray<{ id: string; name: string; baseUrl?: string }>,
 ): boolean {
   if (!model?.providerId) return false;
-  return providers.some((provider) => provider.id === model.providerId && provider.name === CREDITS_PROVIDER_NAME);
+  const provider = providers.find((candidate) => candidate.id === model.providerId);
+  // Name matches on a first launch; the gateway URL keeps it recognized after
+  // the user renames (or duplicates) the provider.
+  return Boolean(provider && isCreditsProvider(provider));
 }
 
 /**

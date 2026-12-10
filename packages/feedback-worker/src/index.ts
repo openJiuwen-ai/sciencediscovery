@@ -305,6 +305,11 @@ export function mainIssueUrlFromBody(body: string): string | undefined {
 
 const TRUSTED_COMMENT_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
+/** HTML comments never belong in text shown to a reporter; see the note body
+ *  builder. Non-greedy so two markers on one line do not swallow the text
+ *  between them. */
+const HTML_COMMENT_PATTERN = /<!--[\s\S]*?-->/g;
+
 function isTrustedComment(comment: IssueCommentSnapshot, allowedAuthors: string[]): boolean {
   return TRUSTED_COMMENT_ASSOCIATIONS.has(comment.authorAssociation)
     || allowedAuthors.includes(comment.author);
@@ -319,7 +324,12 @@ export function publicNotesFromComments(
     .filter((comment) => comment.body.includes(FEEDBACK_PUBLIC_NOTE_MARKER) && isTrustedComment(comment, allowedAuthors))
     .map((comment) => ({
       id: comment.id,
-      body: comment.body.split(FEEDBACK_PUBLIC_NOTE_MARKER).join("").trim(),
+      // Every HTML comment in the body is an annotation, not text for the
+      // reporter: the opt-in marker itself, plus markers the posting platform
+      // appends and the author cannot remove (the feedback bot adds a
+      // `dept-bot-write` one). The body is returned verbatim, so leaving them
+      // in would print raw comments in the dialog.
+      body: comment.body.replace(HTML_COMMENT_PATTERN, "").trim(),
       createdAt: comment.createdAt,
     }))
     // PENDING CONTRACT: a note over the 20 KB cap needs the Worker-proxied

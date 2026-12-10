@@ -158,4 +158,141 @@ describe("the feedback history row", () => {
     assert.equal((html.match(/导出流程卡住/g) ?? []).length, 1);
     assert.doesNotMatch(html, /feedback-history-excerpt/);
   });
+
+  it("shows the newest maintainer update collapsed, the full-text toggle and the public issue link", () => {
+    const labels = {
+      notes: "进展说明",
+      expand: "展开全文",
+      collapse: "收起",
+      issue: "在 GitHub 查看进展",
+      truncated: "更早的进展请到 GitHub 上查看",
+    };
+    const html = renderToStaticMarkup(
+      <FeedbackHistoryRow
+        record={{
+          kind: "bug",
+          receipt: "FB-EEEE-5555",
+          notes: [
+            { id: "1", body: "我们已经收到，正在复现。", createdAt: "2026-12-08T09:00:00Z" },
+            { id: "2", body: "请补充第三步的日志。", createdAt: "2026-12-08T10:00:00Z" },
+          ],
+          issueUrl: "https://github.com/openJiuwen-ai/sciencediscovery/issues/123",
+          status: "in-progress",
+          submittedAt: "2026-12-02T03:34:53.398Z",
+          title: "导出流程卡住",
+        }}
+        deleteLabel="删除"
+        kindLabel="遇到问题"
+        progressLabels={labels}
+        statusLabel="处理中"
+        onDelete={noop}
+      />,
+    );
+
+    assert.match(html, /进展说明/);
+    assert.match(html, /请补充第三步的日志/);
+    assert.doesNotMatch(html, /我们已经收到，正在复现/, "the collapsed row only previews the newest note");
+    assert.match(html, /feedback-history-note-body clamped/);
+    assert.match(html, /aria-expanded="false"/);
+    assert.match(html, /展开全文/);
+    assert.match(html, /href="https:\/\/github.com\/openJiuwen-ai\/sciencediscovery\/issues\/123"/);
+    assert.match(html, /在 GitHub 查看进展/);
+  });
+
+  it("drops a non-GitHub issue link and malformed notes loaded from storage", () => {
+    const labels = {
+      notes: "进展说明",
+      expand: "展开全文",
+      collapse: "收起",
+      issue: "在 GitHub 查看进展",
+      truncated: "更早的进展请到 GitHub 上查看",
+    };
+    const html = renderToStaticMarkup(
+      <FeedbackHistoryRow
+        record={{
+          kind: "bug",
+          receipt: "FB-FFFF-6666",
+          notes: [
+            { id: "1", body: { toString: "javascript:alert(1)" }, createdAt: "2026-12-08T09:00:00Z" },
+            { id: "2", body: "这条的 createdAt 不是字符串。", createdAt: {} },
+          ] as never,
+          issueUrl: "https://github.com.evil.example/openJiuwen-ai/sciencediscovery/issues/1",
+          status: "in-progress",
+          submittedAt: "2026-12-02T03:34:53.398Z",
+          title: "导出流程卡住",
+        }}
+        deleteLabel="删除"
+        kindLabel="遇到问题"
+        progressLabels={labels}
+        statusLabel="处理中"
+        onDelete={noop}
+      />,
+    );
+
+    assert.doesNotMatch(html, /feedback-history-notes/);
+    assert.doesNotMatch(html, /feedback-history-issue/);
+    assert.doesNotMatch(html, /javascript:/);
+    assert.doesNotMatch(html, /createdAt 不是字符串/);
+  });
+
+  it("does not offer a toggle for a single short note", () => {
+    const html = renderToStaticMarkup(
+      <FeedbackHistoryRow
+        record={{
+          kind: "bug",
+          notes: [{ id: "1", body: "已收到。", createdAt: "2026-12-08T09:00:00Z" }],
+          receipt: "FB-HHHH-8888",
+          status: "received",
+          submittedAt: "2026-12-02T03:34:53.398Z",
+          title: "导出流程卡住",
+        }}
+        deleteLabel="删除"
+        kindLabel="遇到问题"
+        progressLabels={{
+          notes: "进展说明",
+          expand: "展开全文",
+          collapse: "收起",
+          issue: "在 GitHub 查看进展",
+          truncated: "更早的进展请到 GitHub 上查看",
+        }}
+        statusLabel="已受理"
+        onDelete={noop}
+      />,
+    );
+
+    assert.match(html, /已收到。/);
+    assert.doesNotMatch(html, /feedback-history-notes-toggle/, "a short single note has nothing to expand");
+  });
+
+  it("says when older updates were left out and links to the issue instead", () => {
+    const labels = {
+      notes: "进展说明",
+      expand: "展开全文",
+      collapse: "收起",
+      issue: "在 GitHub 查看进展",
+      truncated: "更早的进展请到 GitHub 上查看",
+    };
+    const html = renderToStaticMarkup(
+      <FeedbackHistoryRow
+        record={{
+          kind: "bug",
+          notes: [{ id: "1", body: "最新一条进展。", createdAt: "2026-12-08T10:00:00Z" }],
+          notesTruncated: true,
+          issueUrl: "https://github.com/openJiuwen-ai/sciencediscovery/issues/123",
+          receipt: "FB-GGGG-7777",
+          status: "in-progress",
+          submittedAt: "2026-12-02T03:34:53.398Z",
+          title: "导出流程卡住",
+        }}
+        deleteLabel="删除"
+        kindLabel="遇到问题"
+        progressLabels={labels}
+        statusLabel="处理中"
+        onDelete={noop}
+      />,
+    );
+
+    assert.match(html, /最新一条进展/);
+    assert.match(html, /更早的进展请到 GitHub 上查看/);
+  });
 });

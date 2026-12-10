@@ -45,6 +45,7 @@ import { openFeedback, subscribeFeedbackOpen, type FeedbackSeed } from "./open.j
 import { FEEDBACK_IMAGE_ACCEPT, prepareFeedbackImages, type ImagePrepareError } from "./feedback-images.js";
 import {
   buildFeedbackRecord,
+  buildFeedbackStatusPatch,
   clearFeedbackDraft,
   loadFeedbackDraft,
   loadFeedbackHistory,
@@ -432,11 +433,11 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
     try {
       const result = await fetchFeedbackStatus(receipt, readFeedbackInstallId(storage()));
       if (result.ok) {
-        setHistory(updateFeedbackRecord(storage(), receipt, {
-          status: result.status.status,
-          result: result.status.result,
-          statusCheckedAt: new Date().toISOString(),
-        }));
+        setHistory(updateFeedbackRecord(
+          storage(),
+          receipt,
+          buildFeedbackStatusPatch(result.status, new Date().toISOString()),
+        ));
       } else {
         setStatusNote((current) => ({
           ...current,
@@ -538,6 +539,13 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
                 deleteLabel={fb.history.delete}
                 refreshLabel={fb.history.refresh}
                 resultLabel={fb.history.result}
+                progressLabels={{
+                  notes: fb.history.notes,
+                  expand: fb.history.notesExpand,
+                  collapse: fb.history.notesCollapse,
+                  issue: fb.history.issue,
+                  truncated: fb.history.notesTruncated,
+                }}
                 showResult={!statusNote[record.receipt]}
                 checking={checking.includes(record.receipt)}
                 followUpLabel={fb.history.followUp}

@@ -30,6 +30,7 @@ import {
   type FeedbackFollowUpSubmission,
   type FeedbackKind,
   type FeedbackMeta,
+  type FeedbackPublicNote,
   type FeedbackStatus,
   type FeedbackStatusResponse,
   type FeedbackSubmission,
@@ -71,6 +72,16 @@ export interface FeedbackRecord {
   result?: string;
   /** When the status above was read, so a refresh can skip fresh rows. */
   statusCheckedAt?: string;
+  /** Maintainer-approved updates read back from the report's issue comments,
+   *  oldest first and never truncated by the client. The wire caps the count
+   *  and the total bytes, so a record just stores what the Worker returned. */
+  notes?: FeedbackPublicNote[];
+  /** The Worker dropped older notes to stay inside its byte budget; the row
+   *  points at the public issue instead of pretending it showed everything. */
+  notesTruncated?: boolean;
+  /** Public main-repository issue, already validated against the GitHub issue
+   *  shape by `parseFeedbackStatus`. */
+  issueUrl?: string;
   /** When the user last appended a follow-up comment to this report. */
   lastReplyAt?: string;
 }
@@ -92,6 +103,31 @@ export function buildFeedbackRecord(options: BuildFeedbackRecordOptions): Feedba
     ...(excerpt ? { excerpt } : {}),
     submittedAt: options.submittedAt,
     status: "submitted",
+  };
+}
+
+/**
+ * The record patch for a successful status read.
+ *
+ * `notes` absence is not "no comments": the Worker omits the field exactly
+ * when its comment read failed, and the README says a client must keep the
+ * copy it already has in that case. Only `notes: []` retracts a note. The
+ * main-issue link is different — it is read from the issue body that produced
+ * the status, outside the comments `try`, so an absent `issueUrl` really does
+ * mean the marker is gone and the stale link should be cleared.
+ */
+export function buildFeedbackStatusPatch(
+  status: FeedbackStatusResponse,
+  checkedAt: string,
+): Partial<Omit<FeedbackRecord, "receipt">> {
+  return {
+    status: status.status,
+    result: status.result,
+    issueUrl: status.issueUrl,
+    statusCheckedAt: checkedAt,
+    ...(status.notes === undefined
+      ? {}
+      : { notes: status.notes, notesTruncated: status.notesTruncated }),
   };
 }
 

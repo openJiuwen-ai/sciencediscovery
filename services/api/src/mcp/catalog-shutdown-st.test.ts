@@ -90,3 +90,57 @@ test("M04 (#2365): a closed API server writes nothing into its data directory", 
     await cleanupTempDir(root, { label: "catalog-shutdown-st dataDir" });
   }
 });
+
+test("M05 (#2365): closing during an in-flight key warm waits for its write", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "catalog-shutdown-warm-st-"));
+  let quiet: ReturnType<typeof watchDataDirQuiet> | undefined;
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolveStarted) => { markStarted = resolveStarted; });
+  const written: string[] = [];
+  const keyWriteDelayMs = 400;
+  // `ready` rejects are swallowed by the warm's `.catch`, so on a failed boot the
+  // injected resolution never runs. Bound the wait so that case fails by name
+  // instead of hanging until the runner's own 300 s timeout.
+  const startedTimeoutMs = 5_000;
+  const server = createApiServer(round2Config(root), {
+    // Reach "the key resolution is in flight" without the production 10 s wait,
+    // and keep the catalog refresh out of this case entirely: the abort must
+    // cancel its delay, not let it write.
+    bootModelSecretKeyWarmDelayMs: 20,
+    bootCatalogRefreshDelayMs: 60_000,
+    bootModelSecretKey: async (path) => {
+      markStarted();
+      await new Promise((done) => setTimeout(done, keyWriteDelayMs));
+      await writeFile(path, Buffer.alloc(32, 7));
+      written.push(path);
+      return Buffer.alloc(32, 7);
+    },
+  });
+  try {
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    let startedTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      started,
+      new Promise<never>((_resolve, reject) => {
+        startedTimer = setTimeout(
+          () => reject(new Error("the boot key warm never started (ready rejected)")),
+          startedTimeoutMs,
+        );
+      }),
+    ]).finally(() => clearTimeout(startedTimer));
+    quiet = watchDataDirQuiet(root);
+    // The resolution has already begun, so aborting the boot controller cannot
+    // cancel it. If cleanup() does not join the warm, this close returns while
+    // the key write is still 400 ms away and the window below catches it.
+    await closeApiServer(server);
+    quiet.markQuiet();
+    // Longer than the injected write delay, so the pre-fix close path reports
+    // the created model-secrets.key instead of passing by luck.
+    await quiet.assertQuiet(keyWriteDelayMs + 300);
+    assert.deepEqual(written, [resolve(root, "model-secrets.key")],
+      "the key warm has to finish before closeApiServer() returns, not after the caller removes the directory");
+  } finally {
+    quiet?.stop();
+    await cleanupTempDir(root, { label: "catalog-shutdown-st warm dataDir" });
+  }
+});

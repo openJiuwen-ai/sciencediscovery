@@ -34,6 +34,7 @@ import { CasStore } from "@sciencediscovery/cas";
 import { normalizeUsage } from "@sciencediscovery/model";
 
 import { SessionStore, SessionStoreHttpError } from "./store.js";
+import { isInvalidTokenMessage, waitForRenewedToken } from "./auth-renewal.js";
 
 const execFileAsync = promisify(execFile);
 export const MAX_PAPER_PDF_BYTES = 50 * 1024 * 1024;
@@ -286,7 +287,9 @@ export class PaperService {
       paperId: acquisition.id,
       prompt,
     }));
-    const response = await completeChatRequest({ ...model, apiToken, proxy: resolveProxyForUrl(this.store.resolveProxy(model.proxyPolicy), model.baseUrl) }, {
+    const requestVision = (token: string) => completeChatRequest(
+      { ...model, apiToken: token, proxy: resolveProxyForUrl(this.store.resolveProxy(model.proxyPolicy), model.baseUrl) },
+      {
         messages: [{
           content: [
             { text: prompt, type: "text" },
@@ -298,7 +301,26 @@ export class PaperService {
           role: "user",
         }],
         temperature: 0,
-    }, AbortSignal.timeout(90_000), this.fetchImpl, MAX_VISION_RESPONSE_BYTES);
+      }, AbortSignal.timeout(90_000), this.fetchImpl, MAX_VISION_RESPONSE_BYTES,
+    );
+    let response = await requestVision(apiToken);
+    if (response.status === 401) {
+      // The credits token is renewed by the client and written back to the
+      // provider. Wait for that write and retry once, so a request that raced
+      // the renewal does not fail the whole analysis. A 401 for any other
+      // reason (a rejected custom key) is reported unchanged.
+      const rejected = await response.text();
+      const renewed = isInvalidTokenMessage(rejected)
+        ? await waitForRenewedToken({
+          rejected: apiToken,
+          resolveToken: () => this.store.getModelApiToken(model.id),
+          // A custom key has no client renewal to wait for.
+          ...(this.store.isManagedCreditsModel(model.id) ? {} : { waitMs: 0 }),
+        })
+        : undefined;
+      if (!renewed) throw new Error(`Vision model failed with HTTP 401: ${rejected.slice(0, 2000)}`);
+      response = await requestVision(renewed);
+    }
     if (!response.ok) throw new Error(`Vision model failed with HTTP ${response.status}: ${(await response.text()).slice(0, 2000)}`);
     const declaredLength = Number(response.headers.get("content-length") || "0");
     if (declaredLength > MAX_VISION_RESPONSE_BYTES) throw new Error("Vision model response exceeds the byte limit");

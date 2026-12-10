@@ -221,4 +221,88 @@ for (const locale of ["zh", "en"] as const) {
 
     await screenshot(page, testInfo, `03-over-limit-reacknowledged-${locale}.png`);
   });
+
+}
+
+// #2090 P07: the cap is a boundary, not a threshold — one byte under it exports,
+// exactly at it still exports, one byte over it warns and gates — and a warning
+// that was acknowledged has to come back when the selection changes, with the
+// export really starting once it is acknowledged again.
+for (const locale of ["zh", "en"] as const) {
+  test(`${locale}: the cap is honoured exactly, and a re-acknowledged over-limit export starts`, async ({ page }, testInfo) => {
+    const en = locale === "en";
+    await page.setViewportSize({ width: 1440, height: 900 });
+    if (en) await page.addInitScript((key) => localStorage.setItem(key, "en"), LOCALE_KEY);
+    await installMockApi(page, { sessions: [makeSession({ messages })] });
+    // Three selection states, one byte apart at the boundary: the default set is
+    // one byte under the cap, dropping one file lands exactly on it, dropping the
+    // second goes one byte over.
+    const overCapNow = { value: false };
+    await page.route("**/research-package/**", async (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith("/preview")) {
+        // The dialog asks twice with different shapes (#2149): `defaults=1` measures
+        // the five profiles in one paired answer (the cards and the default
+        // selection's size line all read it), while a custom file selection asks for
+        // its own single profile with `customFiles=1`. The route has to answer the
+        // shape the request asked for, or `preview` is never set and the file list
+        // never renders.
+        const custom = url.searchParams.has("customFiles");
+        const under = CAP_BYTES - 1;
+        const exactly = CAP_BYTES;
+        const over = CAP_BYTES + 1;
+        const estimatedBytes = !custom ? under : overCapNow.value ? over : exactly;
+        const preview = { revision: "revision-1", estimatedBytes, archiveBytes: estimatedBytes,
+          maxBytes: CAP_BYTES, files, omissions: [] };
+        return route.fulfill({ json: isPairedPreview(url) ? previewPair(preview) : preview });
+      }
+      // Every other call in this journey is the export status/list the progress
+      // row reads after Start: answer it as running rather than 404ing it.
+      return route.fulfill({ json: { id: "export-p07", status: "running", filename: "research.sdresearch" } });
+    });
+
+    await page.goto("/");
+    const dialog = await openExportDialog(page, locale);
+    const start = dialog.getByRole("button", { name: en ? "Start export" : "开始导出", exact: true });
+    const limit = dialog.locator(".research-package-limit");
+    const confirmed = en ? "Over-limit export confirmed." : "已确认超限导出。";
+    const exportAnyway = en ? "Export anyway" : "仍要导出";
+
+    // One byte under the cap: no warning, the gate is open.
+    await expect(dialog.locator(".research-file-grid")).toBeVisible();
+    await expect(limit).toHaveCount(0);
+    await expect(start).toBeEnabled();
+
+    // Exactly at the cap: still allowed — the limit is `> maxBytes`, not `>=`.
+    await dialog.locator(".research-file-grid input[type=checkbox]").first().uncheck();
+    await expect(dialog.locator(".research-package-selected-size")).toBeVisible();
+    await expect(limit).toHaveCount(0);
+    await expect(start).toBeEnabled();
+
+    // One byte over: warned and gated.
+    overCapNow.value = true;
+    await dialog.locator(".research-file-grid input[type=checkbox]").nth(1).uncheck();
+    await expect(limit).toBeVisible();
+    await expect(limit).toContainText(en ? "over the" : "超过上限");
+    await expect(start).toBeDisabled();
+
+    // Acknowledging opens the gate...
+    await limit.getByRole("button", { name: exportAnyway, exact: true }).click();
+    await expect(dialog.getByText(confirmed, { exact: false })).toBeVisible();
+    await expect(start).toBeEnabled();
+
+    // ...but changing the selection takes the acknowledgement back.
+    await dialog.locator(".research-file-grid input[type=checkbox]").first().check();
+    await expect(dialog.getByText(confirmed, { exact: false })).toHaveCount(0);
+    await expect(start).toBeDisabled();
+
+    // Re-acknowledge and export: the journey ends in a running export row, not
+    // merely in a click.
+    await limit.getByRole("button", { name: exportAnyway, exact: true }).click();
+    await expect(start).toBeEnabled();
+    await start.click();
+    await expect(page.locator(".research-export-progress")).toContainText(en ? "export in progress" : "个导出进行中");
+
+    await screenshot(page, testInfo, `07-cap-boundary-${locale}.png`);
+  });
 }

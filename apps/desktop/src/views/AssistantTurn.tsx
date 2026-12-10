@@ -24,7 +24,7 @@ import { waitSeconds } from "../permission-summary.js";
 import { TEXT } from "../text.js";
 import { isTerminalRunStatus } from "../run-stream/model.js";
 import type { AssistantTurn as Turn, PermissionEntry, RunStreamState } from "../run-stream/model.js";
-import { permissionMatchingKey, visiblePermissions } from "../run-stream/permission.js";
+import { permissionAskIndex, permissionMatchingKey, refusedPermissions, visiblePermissions } from "../run-stream/permission.js";
 import { subagentTask } from "../run-stream/subagent.js";
 import type {
   ComposerReference,
@@ -40,7 +40,7 @@ import type {
 import { CheckpointAnsweredProvider } from "./CheckpointCard.js";
 import { CopyButton } from "./CopyButton.js";
 import { collapseHint } from "./collapse-hint.js";
-import { PermissionCard } from "./PermissionCard.js";
+import { PermissionCard, RefusedPermissionRow } from "./PermissionCard.js";
 import { ThinkingBlock } from "./ThinkingBlock.js";
 import { TurnArtifactStrip } from "./TurnArtifactStrip.js";
 import { TurnFilesCard } from "./TurnFilesCard.js";
@@ -313,7 +313,12 @@ function TurnBlock({
  * person reading, and a question folded shut behind a summary is a run that
  * appears to have stopped for no reason. It is drawn whether the run is over or
  * still going, which also keeps it in one place instead of two. */
-function PendingCards({ context, requests }: { context: ToolContext; requests: PermissionRequest[] }) {
+function PendingCards({ asked, context, requests }: {
+  /** Each request's 1-based place in the turn, for the repeated-ask count. */
+  asked: ReadonlyMap<string, number>;
+  context: ToolContext;
+  requests: PermissionRequest[];
+}) {
   if (requests.length === 0) return null;
   return (
     <>
@@ -321,6 +326,7 @@ function PendingCards({ context, requests }: { context: ToolContext; requests: P
         <PermissionCard
           busy={context.deciding.has(request.id)
             || context.deciding.has(`group:${permissionMatchingKey(request)}`)}
+          count={asked.get(request.id)}
           interactive={context.interactive}
           key={request.id}
           onDecision={context.onDecide}
@@ -584,7 +590,8 @@ function RunStatusLine({
  *  anything foldable — a failure before the model answered, a stop before the
  *  first turn — used to end with no time on it at all (#1304), even though
  *  `startedAt`/`finishedAt` are both in the run state. Drawn only where the
- *  fold is absent, so a folded run still prints the span exactly once. */
+ *  fold is absent, so a folded run still prints the span exactly once. Runs
+ *  with an answer place this above it; runs without one keep their status row. */
 function RunDuration({ run }: { run: RunStreamState }) {
   if (!run.terminal || run.startedAt === undefined || run.finishedAt === undefined) return null;
   return <div className="run-duration">{TEXT.conversation.elapsed(run.finishedAt - run.startedAt)}</div>;
@@ -958,6 +965,12 @@ export const AssistantTurns = memo(function AssistantTurns({
     sessionId,
   };
   const pending = visiblePermissions(run.permissions);
+  // The turn's own order, so a repeated ask can say it is the second one, and the
+  // refusals already made, kept as one line instead of cards that vanish as soon
+  // as they are answered. Both derivations are tested beside the filters they
+  // belong to (`run-stream/permission.ts`), so this view has no second copy.
+  const asked = permissionAskIndex(run.permissions);
+  const refused = refusedPermissions(run.permissions);
   // A continuation that actually happened is one visible line, deliberately
   // outside the fold: folding it with the tools would hide both the extra cost
   // and the fact that the first turn produced no result (#1583).
@@ -1002,7 +1015,8 @@ export const AssistantTurns = memo(function AssistantTurns({
             })}
           </div>
         ))}
-        <PendingCards context={tools} requests={pending} />
+        <PendingCards asked={asked} context={tools} requests={pending} />
+        <RefusedPermissionRow requests={refused} />
       </>
     );
   }
@@ -1034,7 +1048,7 @@ export const AssistantTurns = memo(function AssistantTurns({
                 ))}
               </div>
             </details>
-          ) : null}
+          ) : <RunDuration run={run} />}
           {continued}
           {stalled}
           {shown === undefined ? null : (
@@ -1077,7 +1091,6 @@ export const AssistantTurns = memo(function AssistantTurns({
         </div>
       </div>
       <RunStatusLine aboveFiles={written} onPublishArtifact={onPublishArtifact} onRetry={onRetry} retryBlockedReason={retryBlockedReason} run={run} />
-      {fold ? null : <RunDuration run={run} />}
       {!live && shown === undefined && !showFinal && usage ? <div className="answer-tools">{usage}</div> : null}
       {run.terminal ? (
         <TurnArtifactStrip
@@ -1086,7 +1099,8 @@ export const AssistantTurns = memo(function AssistantTurns({
           onOpenArtifactPanel={onOpenArtifactPanel}
         />
       ) : null}
-      <PendingCards context={tools} requests={pending} />
+      <PendingCards asked={asked} context={tools} requests={pending} />
+      <RefusedPermissionRow requests={refused} />
     </>
   );
 });

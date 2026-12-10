@@ -823,12 +823,23 @@ test("status returns only marker-bearing notes from trusted authors and the publ
       updated_at: "2026-12-08T10:02:00Z",
     },
     {
+      // The posting platform appends its own marker after the bot's text; it
+      // is not something the author can remove, so the Worker must.
       id: 14,
-      body: "<!-- sd-feedback:public-note -->\n维护者的公开说明。",
+      body: "<!-- sd-feedback:public-note -->\n维护者的公开说明。\n\n<!-- dept-bot-write:8c29715fb0ab32a20d4bbe1e -->",
       user: { login: "maintainer" },
       author_association: "MEMBER",
       created_at: "2026-12-08T10:03:00Z",
       updated_at: "2026-12-08T10:03:00Z",
+    },
+    {
+      // Nothing but markers is not a note.
+      id: 15,
+      body: "<!-- sd-feedback:public-note -->\n<!-- dept-bot-write:abc -->",
+      user: { login: "maintainer" },
+      author_association: "MEMBER",
+      created_at: "2026-12-08T10:04:00Z",
+      updated_at: "2026-12-08T10:04:00Z",
     },
   ];
   const calls: string[] = [];
@@ -849,6 +860,8 @@ test("status returns only marker-bearing notes from trusted authors and the publ
     { id: "11", body: "请补充复现步骤。", createdAt: "2026-12-08T10:00:00Z" },
     { id: "14", body: "维护者的公开说明。", createdAt: "2026-12-08T10:03:00Z" },
   ]);
+  assert.ok(!JSON.stringify(data).includes("dept-bot-write"), "platform markers never reach the reporter");
+  assert.ok(!JSON.stringify(data).includes("<!--"), "no HTML comment survives in a note");
   assert.equal(data.issueUrl, "https://github.com/openJiuwen-ai/sciencediscovery/issues/123");
   assert.equal(data.result, "正在处理。");
   assert.ok(calls.some((url) => url.includes("/comments?")));

@@ -575,7 +575,8 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
         // A call that leaves out an argument its tool cannot run without is withheld and re-issued
         // by the model, instead of the run carrying a failed card for a call that never ran.
         requiredArguments: requiredArgumentsOf(registry.values()) },
-      this.options.resolveModelToken);
+      this.options.resolveModelToken,
+      this.options.modelTokenRenewalWaitMs);
     const deadlines = new RunDeadlines(this.options.runTimeoutMs ?? DEFAULT_AGENT_TURN_TIMEOUT_MS,
       this.options.runIdleTimeoutMs ?? DEFAULT_AGENT_IDLE_TIMEOUT_MS, () => {
         this.logGatewayProgress(`${deadlines.expired ?? "unknown"}_deadline_expired`, modelGateway);

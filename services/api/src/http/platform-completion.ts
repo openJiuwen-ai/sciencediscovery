@@ -47,35 +47,72 @@ export async function handlePlatformCompletion(
     return;
   }
   const body = await readBytes(request, 1_500_000, "Model request");
-  const endpoint = modelEndpointFor({ config: {
-    apiProtocol: model.apiProtocol, apiVariant: model.apiVariant,
-    baseUrl: model.baseUrl, model: model.model, apiToken: apiToken ?? "", dataDir: store.dataDir,
-    thinkingEffort: model.thinkingEffort, thinkingMode: model.thinkingMode,
-    proxy: resolveProxyForUrl(store.resolveProxy(model.proxyPolicy), model.baseUrl),
-  } });
   const controller = new AbortController();
   const abort = () => controller.abort();
   response.once("close", abort);
-  // Reuse the protocol translator without attaching a run's prompt, tools,
-  // recorder or cancellation signal. This temporary listener owns one call
-  // and is always closed, including when the caller disconnects.
-  const gateway = await startModelGateway(endpoint, resolveModelClientPolicy(), controller.signal,
-    streamer, undefined, { progress: () => {}, recoversWithheldCalls: false });
   try {
-    const upstream = await fetch(`${gateway.url}/chat/completions`, {
-      method: "POST", body, signal: controller.signal,
-      headers: { "content-type": "application/json", authorization: `Bearer ${gateway.token}`,
-        "x-sciencediscovery-model-purpose": "housekeeping" },
-    });
-    response.writeHead(upstream.status, {
-      "content-type": upstream.headers.get("content-type") ?? "application/json",
-      "cache-control": "no-store",
-    });
-    if (upstream.body) await pipeline(Readable.fromWeb(upstream.body), response);
-    else response.end();
+    let currentToken = apiToken ?? "";
+    for (let attempt = 0; ; attempt += 1) {
+      const endpoint = modelEndpointFor({ config: {
+        apiProtocol: model.apiProtocol, apiVariant: model.apiVariant,
+        baseUrl: model.baseUrl, model: model.model, apiToken: currentToken, dataDir: store.dataDir,
+        thinkingEffort: model.thinkingEffort, thinkingMode: model.thinkingMode,
+        proxy: resolveProxyForUrl(store.resolveProxy(model.proxyPolicy), model.baseUrl),
+      } });
+      // Reuse the protocol translator without attaching a run's prompt, tools,
+      // recorder or cancellation signal. This temporary listener owns one call
+      // and is always closed, including when the caller disconnects.
+      const gateway = await startModelGateway(endpoint, resolveModelClientPolicy(), controller.signal,
+        streamer, undefined, { progress: () => {}, recoversWithheldCalls: false });
+      let upstream: Response;
+      try {
+        upstream = await fetch(`${gateway.url}/chat/completions`, {
+          method: "POST", body, signal: controller.signal,
+          headers: { "content-type": "application/json", authorization: `Bearer ${gateway.token}`,
+            "x-sciencediscovery-model-purpose": "housekeeping" },
+        });
+      } catch (error) {
+        await gateway.close();
+        throw error;
+      }
+      // A scheduled call can start on the token that was current when it was
+      // queued and reach the gateway after the client rotated it. Retry once
+      // with the token the client has since written instead of failing cron.
+      if (upstream.status === 401 && attempt === 0) {
+        let rejection: Buffer;
+        try {
+          rejection = Buffer.from(await upstream.arrayBuffer());
+        } finally {
+          // A client that disconnects mid-read must not leave this round's
+          // loopback gateway (and its socket) open.
+          await gateway.close();
+        }
+        const renewed = store.getModelApiToken(model.id);
+        if (renewed && renewed !== currentToken) {
+          currentToken = renewed;
+          continue;
+        }
+        response.writeHead(401, {
+          "content-type": upstream.headers.get("content-type") ?? "application/json",
+          "cache-control": "no-store",
+        });
+        response.end(rejection);
+        return;
+      }
+      try {
+        response.writeHead(upstream.status, {
+          "content-type": upstream.headers.get("content-type") ?? "application/json",
+          "cache-control": "no-store",
+        });
+        if (upstream.body) await pipeline(Readable.fromWeb(upstream.body), response);
+        else response.end();
+      } finally {
+        await gateway.close();
+      }
+      return;
+    }
   } finally {
     response.off("close", abort);
     controller.abort();
-    await gateway.close();
   }
 }

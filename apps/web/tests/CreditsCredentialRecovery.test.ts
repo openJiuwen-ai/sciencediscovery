@@ -21,7 +21,12 @@ import type { ModelProfile } from "@sciencediscovery/schema";
 
 import { ApiRequestError } from "../src/api.js";
 import { AccountApiError } from "../src/auth/account.js";
-import { CREDITS_PROVIDER_NAME, ensureCreditsModel } from "../src/auth/credits-model.js";
+import {
+  CREDITS_PROVIDER_NAME,
+  ensureCreditsModel,
+  isManagedCreditsBase,
+  refreshCreditsSessionBeforeSend,
+} from "../src/auth/credits-model.js";
 import {
   PROVIDER_CREDENTIAL_REJECTED,
   isCreditsModel,
@@ -273,6 +278,101 @@ test("only a model on the credits provider counts as a credits model", () => {
   assert.equal(isRejectedCreditsProviderError(rejected(), "自定义网关"), false);
   assert.equal(isGatewayCredentialRejected(new AccountApiError("invalid_token", 401)), true);
   assert.equal(isGatewayCredentialRejected(new AccountApiError("account service returned 500", 500)), false);
+});
+
+test("a renamed or duplicated credits provider is still recognized by its gateway URL", () => {
+  assert.equal(isManagedCreditsBase("https://accounts.example.test/v1", "https://accounts.example.test"), true);
+  assert.equal(isManagedCreditsBase("https://accounts.example.test/v1/", "https://accounts.example.test/"), true);
+  assert.equal(isManagedCreditsBase("https://custom.example.test/v1", "https://accounts.example.test"), false);
+  assert.equal(isManagedCreditsBase("https://accounts.example.test/v1", ""), false);
+  // The display name remains a first-launch label; the URL helper is what keeps
+  // a renamed provider recognized after the user edits it in Settings.
+  assert.equal(isCreditsModel({ providerId: "renamed" }, [{ id: "renamed", name: CREDITS_PROVIDER_NAME }]), true);
+});
+
+test("every copy of the managed provider receives the rotated token", async () => {
+  const updates: Array<[string, string]> = [];
+  const client = {
+    listModels: async () => [{ id: "m1", providerId: "credits-a", model: "deepseek-v4.1-flash-1017" }] as ModelProfile[],
+    listProviders: async () => ({ presets: [], providers: [
+      { id: "credits-a", name: CREDITS_PROVIDER_NAME, baseUrl: "https://accounts.example.test/v1" },
+      { id: "credits-b", name: CREDITS_PROVIDER_NAME, baseUrl: "https://accounts.example.test/v1" },
+    ] }),
+    updateProvider: async (id: string, body: { apiToken?: string }) => {
+      updates.push([id, String(body.apiToken)]);
+      return {} as never;
+    },
+    addProviderModel: async () => ({} as never),
+  };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json({ data: [{ id: "deepseek-v4.1-flash-1017" }] })) as typeof fetch;
+  try {
+    const result = await ensureCreditsModel(client as never, session({ accessToken: "rotated-access" }));
+    assert.equal(result, undefined, "the preferred model already exists, so nothing visible changes");
+    assert.deepEqual(updates, [["credits-a", "rotated-access"], ["credits-b", "rotated-access"]],
+      "a duplicated provider must not keep the previous account token");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("a send refreshes a due credits session and rewrites the provider before it starts", async () => {
+  const stale = session({ accessExpiresAt: new Date(Date.now() + 30_000).toISOString() });
+  const renewed = session({
+    accessToken: "new-access",
+    refreshToken: "refresh-2",
+    accessExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+  });
+  const synced: string[] = [];
+  const outcome = await refreshCreditsSessionBeforeSend({
+    session: stale,
+    isCredits: true,
+    ensureFreshSession: async () => renewed,
+    syncProvider: async (value) => { synced.push(value.accessToken); return true; },
+  });
+  assert.equal(outcome, "ready");
+  assert.deepEqual(synced, ["new-access"], "the refreshed token is written before the run can read it");
+});
+
+test("an expired credits session refuses the send when the refreshed token cannot be written", async () => {
+  const expired = session({ accessExpiresAt: new Date(Date.now() - 1_000).toISOString() });
+  const renewed = session({
+    accessToken: "new-access",
+    refreshToken: "refresh-2",
+    accessExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+  });
+  const outcome = await refreshCreditsSessionBeforeSend({
+    session: expired,
+    isCredits: true,
+    ensureFreshSession: async () => renewed,
+    syncProvider: async () => false,
+  });
+  assert.equal(outcome, "expired",
+    "a refreshed token that was not written leaves the run on the expired provider token");
+});
+
+test("an already-expired credits session refuses the send when the refresh cannot finish", async () => {
+  const expired = session({ accessExpiresAt: new Date(Date.now() - 1_000).toISOString() });
+  const outcome = await refreshCreditsSessionBeforeSend({
+    session: expired,
+    isCredits: true,
+    timeoutMs: 10,
+    ensureFreshSession: () => new Promise((resolve) => setTimeout(() => resolve(undefined), 50)),
+    syncProvider: async () => true,
+  });
+  assert.equal(outcome, "expired", "a run started now would be guaranteed to fail with 401");
+});
+
+test("a token that is due but not yet expired still sends when the refresh fails", async () => {
+  const stale = session({ accessExpiresAt: new Date(Date.now() + 30_000).toISOString() });
+  const outcome = await refreshCreditsSessionBeforeSend({
+    session: stale,
+    isCredits: true,
+    timeoutMs: 10,
+    ensureFreshSession: async () => { throw new Error("account service unreachable"); },
+    syncProvider: async () => true,
+  });
+  assert.equal(outcome, "ready", "a brief account-service outage must not swallow a usable message");
 });
 
 test("ensureCreditsModel keeps the gateway 401 typed so the sync can heal it", async () => {

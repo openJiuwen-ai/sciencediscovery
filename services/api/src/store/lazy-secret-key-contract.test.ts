@@ -155,10 +155,11 @@ test("the sample-session seed is fire-and-forget off the ready path (W37-1)", as
   // though a fresh data dir has no ciphertext and the seed itself never
   // touches a secrets surface. The store-level lazy design (W33/W34) is
   // correct; the leak was awaiting the seed inside the ready chain. Lock
-  // the fix in: the call must be `void ... .catch(...)` (fire-and-forget,
-  // failures logged, never blocking the health gate) — an `await` here is
-  // the exact regression shape the 18th package shipped.
-  // W35 lesson applied: assert the FORM (void + catch), not mere existence
+  // the fix in: the call must stay off the health gate (`seedSampleSession(store)`
+  // not awaited here, failures logged through `.catch`), its promise captured for
+  // teardown (#2365), and an `await` on the call itself is the exact regression
+  // shape the 18th package shipped.
+  // W35 lesson applied: assert the FORM (captured handle + catch), not mere existence
   // of the call — "the instruction exists" passed while the behavior was
   // broken.
   // [W37-②] The call site moved from bootstrap/platform.ts to http/index.ts's
@@ -167,19 +168,33 @@ test("the sample-session seed is fire-and-forget off the ready path (W37-1)", as
   // neutered, kept a 4.27s hole matching the seed's DPAPI chain at 4614ms;
   // arm C, seed off, collapsed the step to 104ms). The contract follows the
   // call: fire-and-forget in the ready hook, and the boot path stays clean.
+  // [#2365] Teardown still joins it: a close can land while the seed's own file
+  // writes are in flight, so its promise is captured (`sampleSessionSeed`) and
+  // awaited in `cleanup()` after the boot abort.
   const httpSource = await readFile(resolve(srcRoot, "http/index.ts"), "utf8");
   const seedCall = "seedSampleSession(store)";
   assert.ok(
-    httpSource.includes(`void ${seedCall}.catch(`),
-    "http/index.ts must call the seed as void seedSampleSession(store).catch(...) inside the ready hook — fire-and-forget off the boot window",
+    httpSource.includes(`${seedCall}.catch(`),
+    "http/index.ts must call the seed with a .catch(...) handler inside the ready hook — failures are logged, never blocking the health gate",
+  );
+  assert.ok(
+    httpSource.includes(`sampleSessionSeed = ${seedCall}.catch(`),
+    "the seed's promise must be captured as `sampleSessionSeed` so teardown can join a seed that is already writing when the server closes (#2365)",
   );
   assert.ok(
     !httpSource.includes(`await ${seedCall}`),
-    "http/index.ts must NOT await seedSampleSession — the 18th package parked 5.4s of DPAPI key resolution inside initialize_platform_services that way",
+    "http/index.ts must NOT await seedSampleSession inside the ready hook — the 18th package parked 5.4s of DPAPI key resolution inside initialize_platform_services that way",
   );
   assert.ok(
     httpSource.includes("config.sampleSession"),
     "the ready-hook seed must stay gated on config.sampleSession (hand-built test configs leave the flag off)",
+  );
+  const abortAt = httpSource.indexOf("bootWorkAbort.abort()");
+  const seedJoinAt = httpSource.indexOf("await sampleSessionSeed");
+  assert.ok(abortAt >= 0, "cleanup() must abort the boot companions");
+  assert.ok(
+    seedJoinAt > abortAt,
+    "cleanup() must await the captured seed handle after aborting the boot companions — that join is what makes `closeApiServer()` mean the process is done writing (#2365)",
   );
   const platformSource = await readFile(resolve(srcRoot, "bootstrap/platform.ts"), "utf8");
   assert.ok(

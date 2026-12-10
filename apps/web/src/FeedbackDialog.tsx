@@ -37,6 +37,7 @@ import { FeedbackHistoryRow } from "./FeedbackHistoryRow.js";
 import { FEEDBACK_IMAGE_ACCEPT, prepareFeedbackImages, type ImagePrepareError } from "./feedback-images.js";
 import {
   buildFeedbackRecord,
+  buildFeedbackStatusPatch,
   clearFeedbackDraft,
   loadFeedbackDraft,
   loadFeedbackHistory,
@@ -408,11 +409,11 @@ export function FeedbackDialog() {
     try {
       const result = await fetchFeedbackStatus(receipt, readFeedbackInstallId(storage()));
       if (result.ok) {
-        setHistory(updateFeedbackRecord(storage(), receipt, {
-          status: result.status.status,
-          result: result.status.result,
-          statusCheckedAt: new Date().toISOString(),
-        }));
+        setHistory(updateFeedbackRecord(
+          storage(),
+          receipt,
+          buildFeedbackStatusPatch(result.status, new Date().toISOString()),
+        ));
       } else {
         setStatusNote((current) => ({
           ...current,
@@ -513,6 +514,13 @@ export function FeedbackDialog() {
                 deleteLabel={t("feedback.history.delete")}
                 refreshLabel={t("feedback.history.refresh")}
                 resultLabel={t("feedback.history.result")}
+                progressLabels={{
+                  notes: t("feedback.history.notes"),
+                  expand: t("feedback.history.notesExpand"),
+                  collapse: t("feedback.history.notesCollapse"),
+                  issue: t("feedback.history.issue"),
+                  truncated: t("feedback.history.notesTruncated"),
+                }}
                 showResult={!statusNote[record.receipt]}
                 checking={checking.includes(record.receipt)}
                 followUpLabel={t("feedback.history.followUp")}

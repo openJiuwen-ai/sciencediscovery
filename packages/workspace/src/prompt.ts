@@ -436,6 +436,9 @@ export interface WorkspaceAgentOptions {
    *  fail the run once that token expires; resolving per request lets the run
    *  follow a rotation instead. */
   resolveModelToken?: () => string | undefined;
+  /** Bounds the wait after an expired-credential 401 for a token the client
+   *  can renew. Zero for a custom key: no client rotates it while we wait. */
+  modelTokenRenewalWaitMs?: number;
   createSkill?: (input: CreateSkillPackageRequest, signal?: AbortSignal) => Promise<SkillReviewDraftSummary>;
   enabledConnectorIds: ConnectorId[];
   extraTools?: WorkspaceToolOptions["extraTools"];

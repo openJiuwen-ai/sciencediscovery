@@ -171,6 +171,40 @@
 .feedback-history-status { color: var(--text-secondary); }
 .feedback-history-result { margin: 0; color: var(--text-secondary); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
 .feedback-history-result span { color: var(--text-faint); margin-right: 4px; }
+.feedback-history-notes { display: grid; gap: 3px; margin-top: 2px; }
+.feedback-history-notes-title { color: var(--text-faint); font-size: 11px; }
+.feedback-history-note-body {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* Chromium-only pairing: -webkit-line-clamp over pre-wrap. Keep the clamp
+   measurement in the component in step with this rule. */
+.feedback-history-note-body.clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.feedback-history-note-time { color: var(--muted); font-size: 11px; }
+.feedback-history-notes-toggle,
+.feedback-history-issue {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-strong);
+  font-size: 11px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.feedback-history-notes-toggle:hover,
+.feedback-history-issue:hover { color: var(--text-secondary); }
+.feedback-history-notes-truncated { margin: 0; color: var(--text-faint); font-size: 11px; line-height: 1.4; }
 .feedback-history-item .feedback-followup:hover { color: var(--text-strong); }
 .feedback-refresh:disabled { opacity: .5; cursor: default; }
 .feedback-history-item .icon-button { flex: 0 0 auto; color: var(--muted-light); }

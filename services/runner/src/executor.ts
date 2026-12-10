@@ -20,7 +20,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
-import { access, mkdir, mkdtemp, open, readdir, realpath, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
+import { access, lstat, mkdir, mkdtemp, open, readdir, readlink, realpath, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
 import { dirname, delimiter, isAbsolute, relative, resolve, sep } from "node:path";
 
 import {
@@ -225,18 +225,37 @@ export async function workspaceSnapshot(workspaceRoot: string): Promise<Map<stri
     });
     for (const entry of entries) {
       const fullPath = resolve(directory, entry.name);
-      if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
         await visit(fullPath);
         continue;
       }
-      if (!entry.isFile()) continue;
-      const metadata = await stat(fullPath).catch((error: NodeJS.ErrnoException) => {
+      const metadata = await lstat(fullPath).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return undefined;
         throw error;
       });
       if (!metadata) continue;
-      snapshot.set(relative(workspaceRoot, fullPath).split(sep).join("/"), `${metadata.size}:${metadata.mtimeMs}`);
+      const path = relative(workspaceRoot, fullPath).split(sep).join("/");
+      if (metadata.isSymbolicLink()) {
+        // A link is part of the committed workspace version, but its bytes are
+        // not workspace bytes. Record the target without dereferencing it and
+        // keep the numeric size prefix at 0 so quota accounting cannot count
+        // the target twice (or at all through the link).
+        const target = await readlink(fullPath, { encoding: "buffer" }).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT" || error.code === "EINVAL") return undefined;
+          throw error;
+        });
+        if (!target) continue;
+        snapshot.set(path, `0:${metadata.ctimeMs}:link:${target.toString("base64url")}`);
+        continue;
+      }
+      if (!metadata.isFile()) continue;
+      // ctime catches a same-size rewrite whose mtime was restored (`touch -r`,
+      // `cp -p`, `rsync -t`). It can over-report a metadata-only change such as
+      // chmod, which is preferable to silently missing changed content. On
+      // Windows, Node >=0.12 maps ctime to the NTFS change time (libuv maps
+      // ChangeTime to st_ctim; birthtime is creation time), so this also covers
+      // the Windows direct-execution Runner.
+      snapshot.set(path, `${metadata.size}:${metadata.ctimeMs}`);
     }
   }
 
@@ -454,28 +473,8 @@ export async function resolveSandboxSkillRoots(
   return { extensionsRoot, packagesRoot };
 }
 
-export async function hostInterpreterMaskArguments(binDirectory = "/usr/bin"): Promise<string[]> {
-  const entries = await readdir(binDirectory);
-  const names = entries.filter((name) => /^(?:python(?:3(?:\.\d+)?)?|R|Rscript)$/.test(name));
-  // Mask the *resolved* target, not the name. On Debian-family hosts these are
-  // real files and the two are the same; on RHEL-family hosts they are symlinks
-  // through /etc/alternatives, and binding onto a symlink makes bwrap follow it
-  // and try to create the mountpoint at the far end — inside the read-only
-  // /usr bind, which fails the whole launch with
-  //   bwrap: Can't create file at /usr/bin/python: No such file or directory
-  // and takes every run_python with it. Masking the shared target instead
-  // leaves each symlink pointing at /dev/null, which is what the mask is for.
-  const targets = new Set<string>();
-  for (const name of names) {
-    try {
-      targets.add(await realpath(`${binDirectory}/${name}`));
-    } catch {
-      // A dangling alternatives link has nothing to mask; skip it rather than
-      // failing every sandbox launch on this host.
-    }
-  }
-  return [...targets].sort().flatMap((target) => ["--ro-bind", "/dev/null", target]);
-}
+export { hostInterpreterMaskArguments } from "./host-interpreter-mask.js";
+import { hostInterpreterMaskArguments } from "./host-interpreter-mask.js";
 
 /**
  * Optional host resources the sandbox may use. Every one of them is absent on
@@ -1663,8 +1662,12 @@ export async function executePython(
   const skillRoots = await resolveSandboxSkillRoots(config.dataDir, workspaceRoot, request.skillPackagesRoot);
   const before = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
   const startedAt = new Date().toISOString();
-  const runtime = environmentStore?.capability.available
-    ? environmentStore.resolveRuntime(request.environmentRevisionId, language)
+  const runtime = environmentStore
+    ? typeof environmentStore.resolveRuntimeForRequest === "function"
+      ? environmentStore.resolveRuntimeForRequest(request.environmentRevisionId, language)
+      : environmentStore.capability.available
+        ? environmentStore.resolveRuntime(request.environmentRevisionId, language)
+        : undefined
     : undefined;
   if (!runtime && language !== "python") {
     throw new Error("R execution requires the scientific environment capability");
@@ -1685,7 +1688,9 @@ export async function executePython(
   }
   // Host interpreter masks are bwrap bind arguments; Seatbelt and direct
   // execution never consume them, and /usr/bin does not exist on Windows.
-  const hostInterpreterMasks = runtime && sandbox === "bubblewrap" ? await hostInterpreterMaskArguments() : [];
+  const hostInterpreterMasks = runtime && sandbox === "bubblewrap"
+    ? await hostInterpreterMaskArguments("/usr/bin", new Set([await realpath(runtime.interpreterPath)]))
+    : [];
   const hostRuntimeSupport = await resolveHostRuntimeSupport(config.dataDir);
   const localPythonPackages = !runtime && language === "python"
     ? await localPythonPackagePath(config)

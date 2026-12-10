@@ -28,7 +28,48 @@ export const DEFAULT_ENVIRONMENT_REVISION_ID = "system-python3-bwrap-v1";
 
 export type ExecutionLanguage = ScientificLanguage | "shell";
 
-export type EnvironmentKind = "starter" | "task";
+export type EnvironmentKind = "starter" | "task" | "external";
+
+export type ExternalEnvironmentPlatform = "linux" | "macos" | "windows";
+
+export interface ExternalEnvironmentPackage {
+  name: string;
+  version: string;
+}
+
+/** Saved facts about an environment that already exists on the host. */
+export interface ExternalEnvironmentValidation {
+  checkedAt: string;
+  packages: ExternalEnvironmentPackage[];
+  status: "valid" | "warning";
+  warning?: string;
+}
+
+export interface ExternalEnvironmentDetails {
+  architecture: string;
+  /** Absolute path the user supplied, kept for display and support. */
+  inputPath: string;
+  /** The path that is executed; a venv's bin/python symlink is kept unresolved on purpose. */
+  interpreterPath: string;
+  /** Environment root; the directory that holds `bin/` or `python.exe`. */
+  prefixPath: string;
+  platform: ExternalEnvironmentPlatform;
+  provenanceId: string;
+  pythonVersion: string;
+  validation: ExternalEnvironmentValidation;
+  /** Default off; PR4 adds the authorized install path. */
+  installAuthorized: boolean;
+}
+
+/** What the Runner can tell a caller before it creates an external environment. */
+export interface ExternalEnvironmentCapability {
+  /** Whether this Runner implements external environments at all. */
+  supported: boolean;
+  /** False on platforms without a sandbox that can enforce read-only mounts. */
+  readOnlyEnforced: boolean;
+  reason?: string;
+}
+
 
 export type KernelMode = "ephemeral" | "persistent";
 
@@ -39,6 +80,8 @@ export interface Environment {
   kind: EnvironmentKind;
   language: ScientificLanguage;
   name: string;
+  /** Present only when kind is `external`; managed environments omit it. */
+  external?: ExternalEnvironmentDetails;
   updatedAt: string;
   /** Stable prefix identity; historical revisions describe state, not runnable copies. */
   runtimeRevisionId?: string;
@@ -317,8 +360,32 @@ export type PythonExecutionResult = ScientificExecutionResult;
 
 export interface CreateEnvironmentRequest {
   baseEnvironmentId?: string;
+  /** Defaults to a managed task environment. `external` reuses an existing interpreter. */
+  kind?: "external" | "task";
+  /** External only: absolute path to an existing Python interpreter or environment root. */
+  interpreterPath?: string;
   language: ScientificLanguage;
   name: string;
+}
+
+export interface ValidateExternalEnvironmentRequest {
+  /** Absolute path to a Python interpreter, or to the environment root that contains it. */
+  interpreterPath: string;
+}
+
+/** The full outcome of a save-time probe; `invalid` never creates a record. */
+export interface ExternalEnvironmentValidationResult {
+  architecture?: string;
+  checkedAt: string;
+  error?: string;
+  inputPath: string;
+  interpreterPath?: string;
+  packages?: ExternalEnvironmentPackage[];
+  platform: ExternalEnvironmentPlatform;
+  prefixPath?: string;
+  pythonVersion?: string;
+  status: "invalid" | "valid" | "warning";
+  warning?: string;
 }
 
 export interface InstallEnvironmentRequest {
@@ -502,6 +569,8 @@ export interface SetupScientificEnvironmentsRequest {
 export interface ScientificEnvsCapability {
   available: boolean;
   enabled: boolean;
+  /** Present on Runners that know about external environments. */
+  external?: ExternalEnvironmentCapability;
   languages: ScientificLanguage[];
   provisioner: string | null;
   startersReady: boolean;
@@ -653,3 +722,34 @@ export interface RunnerHealth {
   /** `null` means no global cap; positive numbers are retained for older Runner compatibility. */
   workerConcurrency: number | null;
 }
+
+/**
+ * Which hosts this release can reuse an existing interpreter on.
+ *
+ * Linux ships first. macOS and Windows are enabled by their own PRs; until then
+ * the Runner refuses the operation explicitly instead of silently falling back
+ * to the managed environment.
+ */
+export function externalEnvironmentSupport(platform: string): ExternalEnvironmentCapability {
+  if (platform === "linux") return { readOnlyEnforced: true, supported: true };
+  if (platform === "darwin") {
+    return {
+      readOnlyEnforced: true,
+      reason: "External Python environments are not supported on macOS in this release",
+      supported: false,
+    };
+  }
+  if (platform === "win32") {
+    return {
+      readOnlyEnforced: false,
+      reason: "External Python environments are not supported on Windows in this release",
+      supported: false,
+    };
+  }
+  return {
+    readOnlyEnforced: false,
+    reason: `External Python environments are not supported on ${platform}`,
+    supported: false,
+  };
+}
+

@@ -190,6 +190,12 @@ body.is-resizing {
   min-height: 0;
   padding: 0 16px 18px;
   background: #f5f5f5;
+  /* The column has no line on its right edge. The shell separates it from the
+     white card by a 6px gutter of body background (`.main-area`'s own left
+     margin, `PANEL_SHELL_GUTTER`), so a border here would be drawn inside that
+     gutter with the same colour on both sides. `shell.css`'s
+     `border-right: 1px solid var(--border)` is what used to paint it. */
+  border-right: 0;
 }
 
 /* The two side columns that are not the task column keep the fixed width. */
@@ -1246,6 +1252,20 @@ button.upload-card:focus-visible {
   user-select: none;
 }
 
+/* An answer-only run has no fold, but its duration occupies the same quiet
+ * line above the answer that a folded run uses: the muted-light token (a
+ * shade lighter than the summary's literal #9a9a9a), and normal tracking
+ * rather than the old status row's wider .03em. */
+.message.assistant .body > .run-duration {
+  margin: 8px 0 10px;
+  padding: 0;
+  color: var(--muted-light);
+  font-size: 14.5px;
+  font-weight: 400;
+  letter-spacing: normal;
+  line-height: 22px;
+}
+
 .msg-collapse > summary::-webkit-details-marker {
   display: none;
 }
@@ -1354,7 +1374,7 @@ button.upload-card:focus-visible {
  *  Everything inside is a single stream, so nothing down there draws a line. */
 .run-fold > .collapse-body {
   margin-top: 12px;
-  padding-top: 18px;
+  padding-top: 4px;
   border-top: 1px solid var(--border-soft);
 }
 
@@ -1376,7 +1396,7 @@ button.upload-card:focus-visible {
 }
 
 .run-fold > .collapse-body > :not(:first-child) {
-  margin-top: 18px;
+  margin-top: 10px;
 }
 
 .run-fold > .collapse-body > :last-child {
@@ -1386,7 +1406,7 @@ button.upload-card:focus-visible {
 /* The answer is the run's visible result and lives outside the fold — it is
  *  the next module after the body rather than a separate message. */
 .run-fold + .text {
-  margin-top: 18px;
+  margin-top: 10px;
 }
 
 /* A tool call reads as 查看技能 name ›, the handoff's row. */
@@ -1460,8 +1480,8 @@ button.upload-card:focus-visible {
 .tool-card > .tool-io-sections {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  margin-top: 10px;
+  gap: 8px;
+  margin-top: 6px;
   padding: 12px 14px 14px;
   border: 1px solid #ececec;
   border-radius: 10px;
@@ -6510,3 +6530,69 @@ button.upload-card:focus-visible {
 .search-hit-icon { flex: none; color: var(--muted); }
 .search-hit-text { min-width: 0; }
 .search-hit-label, .search-hit-detail, .search-hit-snippet, .search-hit-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* #1599: the repeated-ask count sits inside the question, and the refusals the
+   turn already made are one folded line rather than a card with dead buttons. */
+.permission-count {
+  /* The count is information, not decoration: --text-hint is the token that
+     clears the 4.5:1 floor this repository documents (tokens.css); #8a8a8a does
+     not (#1599 review F5). */
+  color: var(--text-hint);
+  font-weight: 500;
+}
+
+.permission-refused {
+  margin: 10px 0 0;
+  padding: 10px 14px;
+  border: 1px solid #ececec;
+  border-radius: 12px;
+  background: #fafafa;
+  color: #4d4d4d;
+  font-size: 12px;
+}
+
+.permission-refused > summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.permission-refused-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  line-height: 1.7;
+  /* A direct-host refusal is a sentence plus a command that may hold several
+     lines (the card renders it with pre-wrap for the same reason); without this
+     the row would flatten the command into one line (#1599 review F3). */
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.permission-refused-list code {
+  display: block;
+  color: var(--text-hint);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+/* #2139: the model row's thinking block, under the timeout field. */
+.model-thinking {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 14px;
+}
+
+.model-thinking-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* #2139: the effective thinking pair the next run uses, above the model list. */
+.model-menu-thinking {
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+  margin: 0;
+  padding: 6px 12px;
+}

@@ -127,3 +127,27 @@ export function permissionMatchingKey(request: PermissionRequest): string {
       : request.resource;
   return `${request.action}:${resource}`;
 }
+
+/**
+ * Each request's 1-based place in the turn, keyed by request id (#1599).
+ *
+ * `entries` is arrival order, which is also the order the asks were made in, so
+ * the second card can say it is the second one. The derivation lives here rather
+ * than in the view because a count computed inline is the kind of thing a later
+ * edit can silently disable.
+ */
+export function permissionAskIndex(entries: PermissionEntry[]): ReadonlyMap<string, number> {
+  return new Map(entries.map((entry, index) => [entry.request.id, index + 1]));
+}
+
+/**
+ * The refusals this turn already made (#1599).
+ *
+ * Only `denied` is a refusal: a `cancelled` request ended underneath its ask and
+ * an `expired` one was never answered, so neither may read as "the reader said
+ * no". Every entry is kept in arrival order; the caller renders one row for the
+ * turn, not one card per refusal.
+ */
+export function refusedPermissions(entries: PermissionEntry[]): PermissionRequest[] {
+  return entries.map((entry) => entry.request).filter((request) => request.state === "denied");
+}

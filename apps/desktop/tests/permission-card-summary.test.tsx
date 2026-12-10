@@ -28,7 +28,7 @@ import { formatPermissionRequest } from "../src/permission-summary.js";
 import { setLanguage } from "../src/text.js";
 import { EN } from "../src/text/en.js";
 import { ZH } from "../src/text/zh.js";
-import { PermissionCard } from "../src/views/PermissionCard.js";
+import { PermissionCard, RefusedPermissionRow } from "../src/views/PermissionCard.js";
 
 // The language store is module state: leave it in the default for the next test
 // file the runner loads.
@@ -215,4 +215,55 @@ test("the Full access description promises no direct-host exception (#2136)", ()
   // announcing it: Always Allow means Always Allow.
   assert.doesNotMatch(ZH.composer.permissionFullDesc, /仍会每次询问/u);
   assert.doesNotMatch(EN.composer.permissionFullDesc, /still ask each time/u);
+});
+
+/** A refusal that already happened in the same turn, with the structured
+ *  description the product sends today. */
+function refused(id: string, description: PermissionDescription): PermissionRequest {
+  return { ...request(description, "refused in this turn"), decidedAt: "2026-01-01T00:00:10Z", decision: "denied", id, state: "denied" };
+}
+
+const SHELL: PermissionDescription = { kind: "shell" };
+const DIRECT_HOST: PermissionDescription = {
+  account: "user:1000:1000",
+  command: "printf hello",
+  cwd: "",
+  kind: "direct-host",
+  runnerId: "local",
+  target: "machine:instance",
+  workspaceRoot: "/data/projects/session-1/workspace",
+};
+
+test("a repeated ask says which request it is, and a first one says nothing", () => {
+  const first = renderToStaticMarkup(
+    <PermissionCard busy={false} interactive onDecision={() => {}} request={request(SHELL, "Run a shell script")} />,
+  );
+  assert.doesNotMatch(first, /次请求/u);
+  const second = renderToStaticMarkup(
+    <PermissionCard busy={false} count={2} interactive onDecision={() => {}} request={request(SHELL, "Run a shell script")} />,
+  );
+  assert.match(second, /<span class="permission-count">第 2 次请求：<\/span>/u);
+});
+
+test("the refusals of a turn are one folded line, not three buttons again", () => {
+  const html = renderToStaticMarkup(
+    <RefusedPermissionRow requests={[refused("permission-a", SHELL), refused("permission-b", DIRECT_HOST)]} />,
+  );
+  assert.match(html, /class="permission-refused"/u);
+  assert.match(html, /本回合已拒绝（2 次请求）/u);
+  // Each refusal still names the ask it was about.
+  assert.match(html, /Shell/u);
+  assert.match(html, /workspace-code/u);
+  // A direct-host refusal is a sentence plus a command: the newline the sentence
+  // introduces it with has to survive the row, or a multi-line script reads as one
+  // command (#1599 review F3).
+  assert.match(html, /命令：\n/);
+  // The row is a record: it offers no decision.
+  assert.doesNotMatch(html, /<button/u);
+
+  setLanguage("en");
+  const english = renderToStaticMarkup(<RefusedPermissionRow requests={[refused("permission-a", SHELL)]} />);
+  assert.match(english, /Refused this turn \(1 request\)/u);
+
+  assert.equal(renderToStaticMarkup(<RefusedPermissionRow requests={[]} />), "");
 });

@@ -1,6 +1,6 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { CREATED_AT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, isPairedPreview, makeSession, previewPair, revealAndClick } from "./fixtures.js";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -315,7 +315,8 @@ test("session menu exports research with two scope cards", async ({ page }, info
 });
 
 test("the import action defaults to no project and allows an existing project", async ({ page }, info) => {
-  const mock = await installMockApi(page, { sessions: [makeSession({ messages })] });
+  const mock = await installMockApi(page, { sessions: [makeSession({ messages }),
+    makeSession({ id: "session-2", title: "晶格对比", updatedAt: "2026-10-01T08:00:00.000Z" })] });
   const targets: string[] = [];
   await page.route("**/research-package/**", async route => {
     const path = new URL(route.request().url()).pathname;
@@ -383,6 +384,26 @@ test("the import action defaults to no project and allows an existing project", 
       await expect(page.locator(".conversation")).toContainText("下文结论");
     });
   }
+  await test.step("the copies are separate rows and the source Session is untouched", async () => {
+    // #2090 P03 (mock half): the import adds a Session where it was asked to and
+    // leaves every other Session exactly as it was. The API half is another PR's.
+    await expect(page.locator(".side-session-name", { hasText: "恢复的研究" })).toHaveCount(2);
+    await expect(page.locator(".side-session-name", { hasText: "晶格对比" })).toHaveCount(1);
+    await expect(page.locator(".side-session-name", { hasText: "晶体结构分析" })).toHaveCount(1);
+
+    // The source still opens with its own conversation, not the copy's.
+    await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
+    await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
+    await expect(page.locator(".conversation")).toContainText("下文结论");
+    await expect(page.locator("#composer-textarea")).toBeVisible();
+
+    // The sibling was never part of the import: opening it shows no read-only
+    // notice and no imported evidence strip.
+    await page.locator(".side-session-name", { hasText: "晶格对比" }).click();
+    await expect(page.locator(".task-head-title")).toHaveText("晶格对比");
+    await expect(page.locator(".research-package-notice")).toHaveCount(0);
+  });
+
   expect(targets).toEqual(["inbox-1", "project-1"]);
   await info.attach("journey-report", { body: "Sidebar import, independent create action, no-project default and optional project assignment verified; import opens the read-only snapshot with visible success feedback and the explicit continue action creates the writable research copy.", contentType: "text/plain" });
 });
@@ -454,4 +475,189 @@ test("reply menu branches at the selected reply without its later conversation",
     expect(mock.state.sessions.find(session => session.id === "session-1")!.messages).toHaveLength(4);
   });
   await info.attach("journey-report", { body: "Selected reply and preceding context restored; later turns absent; original unchanged.", contentType: "text/plain" });
+});
+
+// What the package declared and did not carry: one sentence the exporter wrote,
+// plus the two reference rows the exporter itself pushes for immutable payload it
+// could not read — `services/api/src/research-snapshots.ts` writes
+// `cas:<hash>:unavailable source object` and `version:<key>:unavailable source
+// object`. The importer keeps exactly those two spellings when it decides the copy
+// is degraded (`isImmutableEvidenceLoss` matches them verbatim); the other
+// spelling it can synthesise, `version:<pool>:<digest>:missing object`, only
+// appears when a package stays silent about a version, which this one does not.
+const SENTENCE_OMISSION = "未导出的审查反馈";
+const CAS_OMISSION = "cas:sha256:1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809:unavailable source object";
+const VERSION_OMISSION = "version:agent-state:sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0:unavailable source object";
+const IMMUTABLE_OMISSIONS = [CAS_OMISSION, VERSION_OMISSION];
+const OMISSIONS = [SENTENCE_OMISSION, ...IMMUTABLE_OMISSIONS];
+// The parts that tell the two rows apart, so a swapped or duplicated row fails
+// instead of passing on the count alone.
+const CAS_ROW = "1a2b3c4d5e6f7081";
+const VERSION_ROW = "agent-state";
+const LOSS_REASON = "unavailable source object";
+
+/** The degraded strip of the copy on screen: exactly the two declared losses, each
+ *  with the text that tells it apart — a swapped or doubled row has to fail here,
+ *  not merely change the count. */
+/** The card's list: the sentence plus the two reference rows, each named as the
+ *  exporter writes it. */
+async function expectDeclaredManifest(scope: Locator): Promise<void> {
+  const rows: Locator = scope.locator(".research-import-omissions-list li");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(0)).toHaveText(SENTENCE_OMISSION);
+  await expect(rows.nth(1)).toContainText(CAS_ROW);
+  await expect(rows.nth(1)).toContainText(LOSS_REASON);
+  await expect(rows.nth(2)).toContainText(VERSION_ROW);
+  await expect(rows.nth(2)).toContainText(LOSS_REASON);
+}
+
+async function expectDeclaredLosses(page: Page): Promise<void> {
+  const strip = page.locator(".research-package-degraded");
+  await expect(strip).toContainText("缺少 2 项不可恢复的证据");
+  const rows: Locator = page.locator(".research-package-degraded-list li");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText(CAS_ROW);
+  await expect(rows.nth(0)).toContainText(LOSS_REASON);
+  await expect(rows.nth(1)).toContainText(VERSION_ROW);
+  await expect(rows.nth(1)).toContainText(LOSS_REASON);
+  // The sentence is manifest text, not an immutable payload: it must not leak in.
+  await expect(strip).not.toContainText(SENTENCE_OMISSION);
+}
+
+// #2090 P11: one package through the whole journey — exported from a
+// conversation, downloaded, imported into a project, reopened after a reload and
+// continued. Each step asserts what the reader sees, and the last one asserts the
+// continuation really carries the conversation rather than an empty copy.
+test("a conversation exported, downloaded, imported and continued survives a reload", async ({ page }, info) => {
+  const mock = await installMockApi(page, { sessions: [makeSession({ messages })] });
+  await page.route("**/research-package/**", async route => {
+    const url = new URL(route.request().url());
+    const method = route.request().method();
+    if (url.pathname.endsWith("/preview")) {
+      // The dialog asks for the scope pair now, so both shapes have to be answered:
+      // a single-object answer leaves the start button disabled (#2174).
+      const files = [{ path: "results.csv", size: 123, selected: true }];
+      const necessary = { revision: "revision-1", estimatedBytes: 4096, files, omissions: [] };
+      const complete = { ...necessary, estimatedBytes: 8192 };
+      return route.fulfill({ json: isPairedPreview(url)
+        ? { revision: "revision-1", necessary, complete, completeWithTrajectory: complete,
+            completeWithMemoryGraph: complete, completeWithTrajectoryAndMemoryGraph: complete }
+        : complete });
+    }
+    if (url.pathname.endsWith("/exports")) {
+      return route.fulfill({ json: { id: "export-1", status: "completed", filename: "conversation.sdresearch" } });
+    }
+    if (url.pathname.endsWith("/inspect")) {
+      // A package that declared immutable payload it did not carry (#1532): the
+      // import card has to list it, and the copy it opens has to keep saying so.
+      return route.fulfill({ json: { manifest: { source: { title: "恢复的研究" }, omissions: OMISSIONS.slice() },
+        objectCount: 2, recordsBytes: 100, packageChecksum: "inspected-package" } });
+    }
+    if (method === "POST" && url.pathname.endsWith("/import")) {
+      const projectId = url.pathname.split("/")[3]!;
+      // The copy the importer would build: only the rows it classifies as immutable
+      // losses make it degraded, so the list here is the classified subset, not the
+      // manifest's.
+      mock.state.sessions.push(Object.assign(makeSession({ id: `import-${projectId}`, projectId, title: "恢复的研究", messages }),
+        { researchSnapshot: { role: "imported_snapshot", state: "ready", continuationAvailable: true,
+          continuationDowngraded: true, missingImmutableEvidence: IMMUTABLE_OMISSIONS.slice() } }));
+      return route.fulfill({ json: { importedSessionIds: [`import-${projectId}`] } });
+    }
+    if (url.pathname.endsWith(".sdresearch") || url.pathname.endsWith("/download")) {
+      return route.fulfill({ body: "package bytes", contentType: "application/octet-stream" });
+    }
+    return route.fulfill({ status: 404, json: { error: "not part of this journey" } });
+  });
+
+  // The continuation runs on its own route, outside the package prefix.
+  await page.route("**/research-continuations", async route => {
+    const source = new URL(route.request().url()).pathname.split("/")[3]!;
+    const record = mock.state.sessions.find(session => session.id === source)!;
+    const id = `continued-${source}`;
+    mock.state.sessions.push(Object.assign({ ...record, id, title: "可继续的研究" },
+      { researchSnapshot: { role: "research_copy", state: "ready" } }));
+    return route.fulfill({ json: { id: `op-${source}`, sourceSessionId: source, state: "ready", entrySessionId: id } });
+  });
+
+  await page.goto("/");
+  await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
+
+  await test.step("1. Export and download the conversation", async () => {
+    await revealAndClick(page, page.getByRole("button", { name: "会话菜单", exact: true }));
+    await page.getByRole("menuitem", { name: "导出", exact: true }).hover();
+    await page.getByRole("menuitem", { name: "导出会话" }).click();
+    const dialog = page.getByRole("dialog", { name: "导出会话" });
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: /^完整导出/ }).click();
+    const downloaded = page.waitForEvent("download");
+    await dialog.getByRole("button", { name: "开始导出" }).click();
+    const file = (await downloaded).suggestedFilename();
+    expect(file).toBe("conversation.sdresearch");
+    await expect(page.locator(".research-toast.is-success")).toContainText("证据包已保存");
+  });
+
+  await test.step("2. Import the downloaded package into this project", async () => {
+    await page.getByRole("button", { name: "导入会话", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "导入会话" });
+    await expect(dialog).toBeVisible();
+    await dialog.locator(".research-import-select").selectOption("project-1");
+    const chooser = page.waitForEvent("filechooser");
+    await dialog.locator(".research-package-upload").click();
+    await (await chooser).setFiles({ name: "conversation.sdresearch", mimeType: "application/octet-stream", buffer: Buffer.from("package bytes") });
+    await expect(dialog.locator(".research-file-card")).toContainText("conversation.sdresearch");
+    // The package declared payload it did not carry: the card names how many rows
+    // there are and shows each one before anything is imported.
+    await expect(dialog.locator(".research-import-omissions summary")).toContainText("未包含 3 项");
+    await expectDeclaredManifest(dialog);
+    await dialog.getByRole("button", { name: "导入", exact: true }).click();
+    // The imported copy opens read-only, with the conversation it carried and the
+    // declared losses still named. Only the two rows the importer classifies as
+    // immutable losses degrade it, so the strip counts two while the card listed
+    // three: the sentence is manifest text, not an immutable payload.
+    await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
+    await expect(page.locator(".research-package-notice").first()).toContainText("只读");
+    await expectDeclaredLosses(page);
+    await expect(page.locator(".conversation")).toContainText("下文结论");
+  });
+
+  await test.step("2b. Import the same package into a new project", async () => {
+    await page.getByRole("button", { name: "导入会话", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "导入会话" });
+    await expect(dialog).toBeVisible();
+    // No project chosen: the default target, so the two copies land in two
+    // projects and neither replaces the other.
+    await expect(dialog.locator(".research-import-select")).toHaveValue("");
+    const chooser = page.waitForEvent("filechooser");
+    await dialog.locator(".research-package-upload").click();
+    await (await chooser).setFiles({ name: "conversation.sdresearch", mimeType: "application/octet-stream", buffer: Buffer.from("package bytes") });
+    await expect(dialog.locator(".research-file-card")).toContainText("conversation.sdresearch");
+    await expectDeclaredManifest(dialog);
+    await dialog.getByRole("button", { name: "导入", exact: true }).click();
+    await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
+    await expect(page.locator(".research-package-notice").first()).toContainText("只读");
+    await expectDeclaredLosses(page);
+    await expect(page.locator(".side-session-name", { hasText: "恢复的研究" })).toHaveCount(2);
+  });
+
+  await test.step("3. Both imported copies are still there after a reload", async () => {
+    await page.reload();
+    // Both copies, not merely one: a reload that listed only the default project's
+    // copy would otherwise still pass.
+    await expect(page.locator(".side-session-name", { hasText: "恢复的研究" })).toHaveCount(2);
+    await page.locator(".side-session-name", { hasText: "恢复的研究" }).first().click();
+    await expect(page.locator(".task-head-title")).toHaveText("恢复的研究");
+    await expect(page.locator(".research-package-notice").first()).toContainText("只读");
+    await expectDeclaredLosses(page);
+    await expect(page.locator(".conversation")).toContainText("下文结论");
+  });
+
+  await test.step("4. Continue it, and the writable copy carries the conversation", async () => {
+    await page.getByRole("button", { name: "继续聊天", exact: true }).click();
+    await expect(page.locator(".task-head-title")).toHaveText("可继续的研究");
+    await expect(page.locator("#composer-textarea")).toBeVisible();
+    await expect(page.locator(".conversation")).toContainText("下文结论");
+    await expect(page.locator(".research-package-notice")).toHaveCount(0);
+  });
+
+  await info.attach("journey-report", { body: "1. Exported and downloaded the conversation.\n2. Imported the downloaded package into a project; the card listed the two declared omissions, and the read-only copy showed its conversation with the degraded notice still naming them.\n2b. Imported it again with no target, so two copies sit in two projects.\n3. Reloaded: the copy, its content and the degraded notice were still there.\n4. Continued it: the writable copy carried the conversation and offered the composer.\n", contentType: "text/plain" });
 });

@@ -126,7 +126,7 @@ import {
 } from "@sciencediscovery/schema";
 
 import { ApiClient, ApiRequestError, isAbortError, isLegacyUnavailableError } from "./api.js";
-import { ensureCreditsModel } from "./auth/credits-model.js";
+import { ensureCreditsModel, refreshCreditsSessionBeforeSend } from "./auth/credits-model.js";
 import {
   isCreditsModel,
   isGatewayCredentialRejected,
@@ -1263,6 +1263,7 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
         }).catch((error: unknown) => {
           if (!cancelled && error instanceof AccountApiError && error.denied) {
             clearSession();
+            markSessionExpiredForLogin();
             setAccountSession(undefined);
             window.location.assign("/login");
           }
@@ -1278,6 +1279,29 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
     return () => {
       cancelled = true;
       if (timerId !== undefined) window.clearTimeout(timerId);
+    };
+  }, [accountSession]);
+  // A suspended or background tab does not run the refresh timer, so the first
+  // request after the machine wakes can carry a token that expired while it was
+  // idle. Refresh as soon as the page is usable again instead of waiting for
+  // the timer (the desktop shell already does this).
+  useEffect(() => {
+    if (!accountSession) return;
+    const refreshNow = () => {
+      void ensureFreshAccountSession(accountSession).then((next) => {
+        if (next && next.accessToken !== accountSession.accessToken) setAccountSession(next);
+      }).catch(() => undefined);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refreshNow();
+    };
+    window.addEventListener("focus", refreshNow);
+    window.addEventListener("online", refreshNow);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", refreshNow);
+      window.removeEventListener("online", refreshNow);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [accountSession]);
   // `/evolve-design` runs for the active session, plus which one the panel shows. The
@@ -2173,8 +2197,14 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
   const creditsModelToken = useRef<string | undefined>(undefined);
   /** Tokens whose one forced refresh has already been spent. */
   const recoveredCreditsTokens = useRef<ReadonlySet<string>>(new Set());
-  /** One provider write/listing per token, shared by every recovery caller. */
-  const creditsSync = useRef<{ token: string; promise: Promise<boolean> } | undefined>(undefined);
+  /** One provider write/listing per token, shared by every recovery caller.
+   *  `outcome` keeps the write's own rejection for callers that need the error
+   *  (the startup sync's gateway-401 recovery), while `promise` stays boolean. */
+  const creditsSync = useRef<{
+    token: string;
+    promise: Promise<boolean>;
+    outcome: Promise<ModelProfile[] | undefined>;
+  } | undefined>(undefined);
 
   /**
    * Write the token into the credits provider and read the gateway's models.
@@ -2183,19 +2213,38 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
    * token; the listing is the request that failed. Resolves false when either
    * step failed, so the caller keeps the original failure visible.
    */
-  const syncCreditsModel = useCallback((session: UserSession): Promise<boolean> => {
+  const syncCreditsModel = useCallback((session: UserSession, onError?: (reason: unknown) => void): Promise<boolean> => {
     const token = session.accessToken;
-    if (creditsSync.current?.token === token) return creditsSync.current.promise;
-    const entry = { token, promise: Promise.resolve(false) };
-    const promise = ensureCreditsModel(client, session)
+    if (creditsSync.current?.token === token) {
+      const existing = creditsSync.current;
+      // A caller that arrived while this write is in flight still needs its
+      // rejection; the promise alone only reports the boolean result.
+      if (onError) void existing.outcome.catch(onError);
+      return existing.promise;
+    }
+    // Provider writes run one at a time. Deduping by token alone would let a
+    // rotation start a second update while the first is still in flight, and
+    // the older request could finish last, leaving the provider with the token
+    // the run no longer holds.
+    const previous = creditsSync.current?.promise ?? Promise.resolve(false);
+    const outcome = previous
+      .catch(() => false)
+      .then(() => ensureCreditsModel(client, session));
+    const entry: { token: string; promise: Promise<boolean>; outcome: Promise<ModelProfile[] | undefined> } = {
+      token,
+      promise: Promise.resolve(false),
+      outcome,
+    };
+    const promise = outcome
       .then((next) => {
         creditsModelToken.current = token;
         if (next) setModels(next);
         return true;
       })
-      .catch(() => {
+      .catch((reason: unknown) => {
         // Leave the token unset so the next send or effect can try again.
         if (creditsSync.current === entry) creditsSync.current = undefined;
+        onError?.(reason);
         return false;
       });
     entry.promise = promise;
@@ -2267,26 +2316,23 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
     const rejectedToken = accountSession.accessToken;
     if (creditsModelToken.current === rejectedToken) return;
     let cancelled = false;
-    void ensureCreditsModel(client, accountSession)
-      .then((next) => {
-        if (cancelled) return;
-        creditsModelToken.current = rejectedToken;
-        if (next) setModels(next);
-      })
-      .catch((reason: unknown) => {
-        if (cancelled || !isGatewayCredentialRejected(reason)) return;
-        if (recoveredCreditsTokens.current.has(rejectedToken)) return;
-        recoveredCreditsTokens.current = new Set([...recoveredCreditsTokens.current, rejectedToken]);
-        void recoverRejectedCredential(rejectedToken)
-          .then((outcome) => {
-            if (!cancelled) reportCredentialRecovery(outcome);
-          })
-          .catch(() => undefined);
-      });
+    // Route this write through the same queue as every other provider write, so
+    // a session rotation cannot let an older update finish last and reinstall
+    // the previous token. The error is still surfaced for gateway-401 recovery.
+    void syncCreditsModel(accountSession, (reason) => {
+      if (cancelled || !isGatewayCredentialRejected(reason)) return;
+      if (recoveredCreditsTokens.current.has(rejectedToken)) return;
+      recoveredCreditsTokens.current = new Set([...recoveredCreditsTokens.current, rejectedToken]);
+      void recoverRejectedCredential(rejectedToken)
+        .then((outcome) => {
+          if (!cancelled) reportCredentialRecovery(outcome);
+        })
+        .catch(() => undefined);
+    });
     return () => {
       cancelled = true;
     };
-  }, [accountSession, client, recoverRejectedCredential, reportCredentialRecovery, startupLoaded]);
+  }, [accountSession, recoverRejectedCredential, reportCredentialRecovery, startupLoaded, syncCreditsModel]);
 
   useEffect(() => {
     void client.searchWorkbench().then((response) => setWorkbenchIndex(response.results)).catch((reason: Error) => setError(reason));
@@ -4374,6 +4420,31 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
       configurationPreflightPendingRef.current = false;
     }
     if (latestMessageRef.current.trim() !== requestedContent) return;
+    // A credits send must not start on a token that is already past expiry:
+    // the run would be guaranteed to die on its next model request. Refresh
+    // (bounded) and write the provider first; refuse only when the token is
+    // already expired and the refresh could not finish.
+    //
+    // The refresh can take seconds. Hold the same submission guard the preflight
+    // used, and re-check the composer after it: a message typed or sent during
+    // the wait must not be replaced by the content captured before it.
+    configurationPreflightPendingRef.current = true;
+    let credential: "ready" | "expired" | "not-credits";
+    try {
+      credential = await refreshCreditsSessionBeforeSend({
+        session: accountSessionRef.current,
+        isCredits: isCreditsModel(selectedModel, modelProviders),
+        ensureFreshSession: (current) => ensureFreshAccountSession(current),
+        syncProvider: (fresh) => syncCreditsModel(fresh),
+      });
+    } finally {
+      configurationPreflightPendingRef.current = false;
+    }
+    if (latestMessageRef.current.trim() !== requestedContent) return;
+    if (credential === "expired") {
+      setError(t("account.sessionExpired"));
+      return;
+    }
     const taskCommand = evolve ? withEvolveAlgorithm(requestedContent, evolve.algorithm) : requestedContent;
     const content = evolve?.direction ? appendEvolveDirection(taskCommand, evolve.direction) : taskCommand;
     const autoNameFirstMessage = session.title === UNTITLED_SESSION_TITLE

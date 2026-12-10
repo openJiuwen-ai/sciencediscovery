@@ -1778,6 +1778,18 @@
       ]
     },
     {
+      "source": "services/api/src/auth-renewal.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/auth-renewal.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/http/platform-completion.ts",
       "risk": "P1",
       "owner": "api",
@@ -1952,6 +1964,30 @@
       "tests": [
         {
           "source": "services/runner/src/environment-store.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/runner/src/external-environment.ts",
+      "risk": "P1",
+      "owner": "runner",
+      "tests": [
+        {
+          "source": "services/runner/src/external-environment.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/runner/src/host-interpreter-mask.ts",
+      "risk": "P1",
+      "owner": "runner",
+      "tests": [
+        {
+          "source": "services/runner/src/sandbox-launch.test.ts",
           "layer": "ut",
           "complexity": "C2"
         }
@@ -2151,6 +2187,28 @@
           "source": "apps/desktop/e2e/answer-media.spec.ts",
           "layer": "ui-st",
           "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/app/model-thinking.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/model-thinking.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/tests/model-thinking-settings.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
+        },
+        {
+          "source": "apps/desktop/e2e/model-thinking.spec.ts",
+          "layer": "e2e",
+          "complexity": "C3"
         }
       ]
     },
@@ -2419,6 +2477,11 @@
         },
         {
           "source": "apps/desktop/e2e/idea-tree-fullscreen.spec.ts",
+          "layer": "ui-st",
+          "complexity": "C3"
+        },
+        {
+          "source": "apps/desktop/e2e/idea-tree-journey.spec.ts",
           "layer": "ui-st",
           "complexity": "C3"
         }
@@ -4534,6 +4597,23 @@
       "tests": [
         {
           "source": "apps/desktop/tests/session-management.test.tsx",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/api/models.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/api-models.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/tests/model-thinking-settings.test.tsx",
           "layer": "ut",
           "complexity": "C3"
         }

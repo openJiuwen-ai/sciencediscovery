@@ -7,10 +7,15 @@
 #      Settings → Variables and Secrets. Nothing operational lives in this file:
 #      a missing value makes the Worker answer 503 `misconfigured` and log the
 #      variable name, so a deployment cannot silently run with an unchosen limit.
-#        REPO_OWNER, REPO_NAME, INSTALL_DAILY_LIMIT, IP_HOURLY_LIMIT,
-#        DAILY_ISSUE_LIMIT, DEDUP_TTL_SECONDS  (plain text variables)
-#        ALLOWED_ORIGINS                        (optional, comma-separated)
-#        GITHUB_TOKEN                           (secret)
+#        REPO_OWNER, REPO_NAME, DAILY_ISSUE_LIMIT,
+#        FEEDBACK_LEGACY_DRAINED_BEFORE          (required plain text variables)
+#        INSTALL_DAILY_LIMIT, IP_HOURLY_LIMIT, DEDUP_TTL_SECONDS,
+#        RECEIPT_TTL_SECONDS, STATUS_IP_HOURLY_LIMIT,
+#        FOLLOWUP_INSTALL_DAILY_LIMIT, FOLLOWUP_IP_HOURLY_LIMIT
+#                                                (optional, defaults in README)
+#        ALLOWED_ORIGINS, PUBLIC_NOTE_AUTHORS    (optional, comma-separated)
+#        GITHUB_TOKEN                            (secret)
+#      The README's variable table is the full list.
 #   4. npx wrangler deploy
 #
 # The endpoint is `https://sciencediscovery-feedback.sciencediscovery.workers.dev` (see `FEEDBACK_ENDPOINT`

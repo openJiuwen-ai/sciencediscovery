@@ -26,7 +26,7 @@ import { appendEvolveDirection, isEvidenceSessionReadOnly, isEvolveRunLive, type
 import { ApiClient, ApiRequestError } from "./api/client.js";
 import { TOKEN_STORAGE_KEY } from "./state/storage.js";
 import { AccountApiError, accountsConfigured, revokeAccountSession } from "./auth/account.js";
-import { CREDITS_PROVIDER_NAME, ensureCreditsModel } from "./auth/credits-model.js";
+import { ensureCreditsModel, isCreditsProvider } from "./auth/credits-model.js";
 import { requiresLocalToken } from "./auth/gate.js";
 import { clearSession, readSession, saveSession, sessionRefreshDelayMs, type UserSession } from "./auth/session.js";
 import { ensureFreshAccountSession } from "./auth/session-refresh.js";
@@ -51,6 +51,7 @@ import { CATALOG_FAILURES_BEFORE_STALE, createCatalogPoll } from "./app/catalog-
 import { resumeGitSkillImport } from "./app/git-skill-import-job.js";
 import type { GuideStep } from "./app/guide.js";
 import { isEmptyTranscript, landingKey } from "./app/landing.js";
+import { effectiveThinking } from "./app/model-thinking.js";
 import { isEmptyDraft, readDraft, writeDraft, type ComposerDraft } from "./app/draft-store.js";
 import { canExportSession } from "./app/session-export.js";
 import { sessionTitle } from "./app/session-title.js";
@@ -1175,7 +1176,7 @@ export function App({ initialToken }: Props) {
   /** Whether a model belongs to the credits provider. */
   const creditsProviderIds = new Set(
     state.providers
-      .filter((provider) => provider.name === CREDITS_PROVIDER_NAME)
+      .filter((provider) => isCreditsProvider(provider))
       .map((provider) => provider.id)
       .filter((id): id is string => Boolean(id)),
   );
@@ -1898,8 +1899,17 @@ export function App({ initialToken }: Props) {
    *  after that the composer owns the field and reports every edit back. */
   const surfaceKey = landingKey(state);
   const savedDraft = readDraft(surfaceKey);
+  // #2139: what the next run will send, resolved the same way `runs/index.ts`
+  // resolves it (a settings override, then the model default, then the provider)
+  // and then gated the same way the request builder gates it.
+  const composerThinking = effectiveThinking(
+    state.detail,
+    state.models.find((model) => model.id === state.selectedModelId),
+    state.providers,
+  );
   const composerProps: Omit<ComponentProps<typeof Composer>, "landing" | "seed" | "tag"> = {
     activeProjectId: state.activeProjectId,
+    thinking: composerThinking,
     // The session's own mode, else the reader's last choice, else the project/global
   // default the service would apply — never a third "follow settings" state (#1204).
   approvalMode: state.detail?.approvalMode ?? lastApprovalMode ?? state.defaultApprovalMode ?? "ask_for_dangerous",

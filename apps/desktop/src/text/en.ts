@@ -595,6 +595,13 @@ export const EN: Text = {
     /** Shown under an Idea Tree token, which asks for a research task rather
      *  than a design goal. */
     ideaTreePlaceholder: "Describe the question to research and how to judge it",
+    /** #2139: the effective thinking pair of the conversation, above the model list. */
+    thinkingEffective: (mode: string, effort: string | undefined, source: string) =>
+      `Thinking: ${mode}${effort === undefined ? "" : ` · ${effort}`} (${source})`,
+    thinkingHint: "The next run of this conversation uses this thinking setting; following the provider default sends no thinking field. The model's own default is configured in Settings › Models.",
+    /** #2139: shown instead of the pair when the endpoint cannot express thinking
+     *  at all, so no field of it goes on the wire. */
+    thinkingUnsent: "Thinking: not sent (this endpoint has no thinking control)",
     /** Beside the disabled send button while the draft is only an Idea Tree
      *  command: the command without a task cannot start a research (#1631). */
     ideaTreeTaskMissing: "Add the research task to send: a bare Idea Tree command cannot start a research.",
@@ -1315,6 +1322,12 @@ export const EN: Text = {
       "The wait ran out, this request no longer grants anything, and the action did not run. The card stays as a record of what was asked.",
     waitUnlimited: "This run waits for your answer with no time limit.",
     waitLimited: (seconds: number) => `This run waits at most ${seconds} s; after that the action does not run.`,
+    /** On the card's own question, when it is not the first ask of the turn: the
+     *  same capability asked twice reads as one request, not two strangers. */
+    requestCount: (count: number) => `Request ${count}: `,
+    /** The refusals this turn already made, folded into one line. A decided card
+     *  used to vanish, so the next ask looked like the first one (#1599). */
+    refusedThisTurn: (count: number) => `Refused this turn (${count} request${count === 1 ? "" : "s"})`,
     actions: {
       artifact_download: "Download an artifact",
       code: "Run local code",
@@ -1551,6 +1564,31 @@ export const EN: Text = {
       refreshing: "Reading…",
       saving: "Saving…",
       providerSource: "Provider response",
+      /** #2139: the per-model thinking default, its effective value and source. */
+      thinking: {
+        title: "Thinking",
+        mode: "Thinking mode",
+        effort: "Thinking effort",
+        modes: {
+          auto: "Provider default (inherit)",
+          disabled: "Off",
+          enabled: "On",
+        },
+        modeHint: "This model's own default. It applies to every run that has no more specific session setting.",
+        effortHint: "Used only while thinking is on. The value is the provider's own string and is sent untranslated.",
+        unsupported: "This endpoint declares no thinking control: no thinking field is sent to the provider. A saved mode or effort is kept but unused — it applies again on an endpoint that supports thinking.",
+        mismatch: (saved: string) => `Saved ${saved} is not accepted by this endpoint: the run would use a supported value instead. Choose another value, or follow the provider default.`,
+        reset: "Follow the provider default",
+        saveFailed: "Could not save the thinking setting. Try again.",
+        effective: (mode: string, effort: string | undefined) => effort === undefined ? `Effective: ${mode}` : `Effective: ${mode} · ${effort}`,
+        source: {
+          endpoint: "not sent by this endpoint",
+          model: "model default",
+          provider: "provider default",
+          session: "session setting",
+          settings: "project or deployment setting",
+        },
+      },
     },
     skills: {
       detail: "Details",
@@ -3433,6 +3471,11 @@ export const EN: Text = {
       followUp: "Add details",
       refresh: "Refresh progress",
       result: "Result",
+      notes: "Updates",
+      notesExpand: "Show full text",
+      notesCollapse: "Show less",
+      notesTruncated: "Earlier updates are on GitHub",
+      issue: "View progress on GitHub",
       status: {
         submitted: "Submitted",
         received: "Received",
