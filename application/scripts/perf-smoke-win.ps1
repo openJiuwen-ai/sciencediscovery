@@ -543,10 +543,67 @@ try {
     return $false
   }
 
+  # Settle-Jw: wait for the jw background start to finish writing its timeline.
+  #
+  # WHY THIS IS NEEDED (and why warmup alone is not enough): the gate derives
+  # jw-ready from the pair spawn-jw-app -> IS-UP
+  # (lib/parse-perf-timeline.mjs:238). IS-UP is emitted by start-stack.mjs's
+  # detached background task, which only reaches `jw-bg-start-settled` AFTER
+  # the TCP probe loop succeeds. AGENT-READY and the warmup pair do NOT depend
+  # on that task: the app reports ready off its own api/health path, so a
+  # settle window keyed on warmup alone can return while jw is still probing.
+  # Killing the tree there truncates the pair and the gate reads jw-ready as a
+  # HANG that never happened.
+  #
+  # Measured on the first Windows run that reached round 2 (run 48502664299,
+  # 2026-12-10): round 2 logged AGENT-READY at 08:52:42.758, warmup-done at
+  # 08:52:42.774 (settle returned), and gateway-first-tcp at 08:52:43.815 --
+  # jw finished probing 1.04s AFTER the warmup settle had already returned, so
+  # IS-UP never reached the judged log. Round 1 escaped the same race only
+  # because its first chat takes tens of seconds, which incidentally covers
+  # the probe loop; round 2 is a pure launch smoke with no such tail.
+  #
+  # The window is jw-ready's OWN hang budget (sessions.<kind>["jw-ready"].
+  # hangMs), i.e. the same number the gate would judge a genuine hang by, so a
+  # real jw failure is still reported as a HANG rather than being waited out
+  # here. A read that fails falls to a 20s floor LOUDLY, mirroring
+  # Settle-Warmup's contract (F55/F61): the floor exists for a broken number,
+  # not for a broken read.
+  function Settle-Jw {
+    param([Parameter(Mandatory=$true)][string]$Label, [Parameter(Mandatory=$true)][string]$SessionKind)
+    $budgetPath = Join-Path $ScriptDir "perf-budget.json"
+    $budgetReader = Join-Path $ScriptDir "read-perf-budget.cjs"
+    $jwRaw = & node $budgetReader "jw-ready" $SessionKind $budgetPath
+    $jwBudget = -1
+    $null = [int]::TryParse([string]$jwRaw, [ref]$jwBudget)
+    if ($jwBudget -lt 0) {
+      Write-Host "[perf-smoke-win] WARN: cannot read the jw-ready budget ($budgetPath) - settling by the 20s floor"
+      $jwBudget = 20000
+    }
+    if ($jwBudget -lt 20000) { $jwBudget = 20000 }
+    Step "$Label`: settling (jw-ready window ${jwBudget}ms)"
+    $settleRounds = [int]($jwBudget / 1000)
+    for ($i = 0; $i -lt $settleRounds; $i++) {
+      $delta = Get-LogDelta $LogPath $LogOffset
+      # The pair the gate needs: IS-UP only exists once the probe loop won.
+      if ($delta -match "\[SD-PERF\] jw IS-UP") { return $true }
+      # Already up before this round spawned anything: nothing to wait for.
+      if ($delta -notmatch "\[SD-PERF\] jw spawn-jw-app") { return $true }
+      if ($script:AppProc.HasExited) { return $false }
+      Start-Sleep -Seconds 1
+    }
+    return $false
+  }
+
   switch ($state) {
     "ready" {
       # F14: settle while the warmup the gate judges is still in flight.
       $null = Settle-Warmup "AGENT-READY seen"
+      # The jw pair (see Settle-Jw). Normally already complete by now -- the
+      # first chat takes tens of seconds and covers the probe loop -- so this
+      # returns at once. It matters when SD_SMOKE_NO_CHAT=1 removes that tail,
+      # which otherwise leaves round 1 exposed to the same truncation.
+      $null = Settle-Jw "round 1" "first"
       # --- send the real first chat (F33: mandatory unless NO_CHAT) ------
       $noChat = $env:SD_SMOKE_NO_CHAT -eq "1"
       if (-not $noChat) {
@@ -618,6 +675,9 @@ try {
         # killing here truncated the pair and made the warm round's
         # warmup-done a guaranteed HANG.
         $null = Settle-Warmup "round 2: AGENT-READY seen"
+        # THEN the jw pair (see Settle-Jw): warmup-done does not imply jw
+        # finished probing, and round 2 has no first chat to cover the gap.
+        $null = Settle-Jw "round 2" "warm"
         Step "round 2: AGENT-READY seen - terminating"
       }
       "exited" { Step "round 2: app exited early - the delta still reaches the gate" }

@@ -1497,13 +1497,18 @@ test("win smoke: perf-smoke-win.ps1 keeps the mac smoke's rails and chat chain (
   assert.ok(!ps1.includes('Replace("\\\\", "/")'), "chat 5: the two-character \"\\\\\" Replace is gone — it never matched a single backslash (F55)");
   assert.ok(ps1.includes("$budgetS = [int]($budgetMsVal / 1000)"), "chat 5: the ms sum divides to seconds exactly once — FromSeconds wants seconds, a raw ms bounds ~90 h (F54)");
   assert.ok(ps1.includes("refusing the fallback"), "chat 5: an unreadable budget fails loudly — no silent 325 fallback (F54/F55)");
-  // ... and the .ps1 must still reach the reader, at BOTH sites: the
-  // chat drain bound and the warmup settle window.
+  // ... and the .ps1 must still reach the reader, at EVERY site. This stays
+  // an EXACT set, not a "contains" check: review P2 on this head was that a
+  // contract moved out of the .ps1 while the assertions stayed behind, so a
+  // site silently appearing or disappearing must turn the test red rather
+  // than pass on prose. The third site is Settle-Jw's jw-ready window (F72),
+  // which takes a session kind between the mode and the path — the regex
+  // captures the mode only, which is all this pin is about.
   const readerCalls = [...ps1.matchAll(/& node \$budgetReader "([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(
     readerCalls.sort(),
-    ["first-chat-bound", "warmup-done"],
-    `chat 5: the smoke reads the budget through read-perf-budget.cjs at both sites (found: ${readerCalls.join(", ") || "none"})`,
+    ["first-chat-bound", "jw-ready", "warmup-done"],
+    `chat 5: the smoke reads the budget through read-perf-budget.cjs at every site (found: ${readerCalls.join(", ") || "none"})`,
   );
   assert.ok(ps1.includes("WARN: cannot read the warmup budget"), "warmup: a broken read falls to the 20s floor with a WARN — the floor exists for a broken number, not a broken read (F55)");
   // F56: an empty mock log must reach the graceful failure, not an
@@ -1619,6 +1624,123 @@ test("smoke rounds: both rounds settle for the warmup pair before killing the ap
   }
 });
 
+// --- F72: warmup-done does NOT imply jw finished. The gate derives jw-ready
+// from spawn-jw-app -> IS-UP (lib/parse-perf-timeline.mjs:238), and IS-UP is
+// emitted by start-stack.mjs's DETACHED background task that only reaches
+// jw-bg-start-settled AFTER the TCP probe loop wins. AGENT-READY and the
+// warmup pair come off the app's own api/health path and depend on none of
+// that, so a settle keyed on warmup alone can return while jw is still probing
+// — killing the tree there truncates the pair and the gate reads jw-ready as a
+// HANG that never happened.
+//
+// Measured on the first Windows run that ever reached round 2 (run 48502664299,
+// 2026-12-10): round 2 logged AGENT-READY 08:52:42.758, warmup-done
+// 08:52:42.774 (settle returned), gateway-first-tcp 08:52:43.815 — jw finished
+// 1.04s AFTER the warmup settle had already returned, so IS-UP never reached the
+// judged log. Round 1 escaped only because its first chat takes tens of seconds,
+// which incidentally covers the probe loop; round 2 is a pure launch smoke with
+// no such tail. The mac twin has NO jw settle at all (settle_warmup is its only
+// rail), which is why this pin is win-only — the mac smoke is not in scope of
+// this fix and must not be edited to satisfy a win-side assertion.
+test("win smoke: Settle-Jw waits for the jw IS-UP pair in BOTH rounds before killing (F72)", () => {
+  const ps1 = readFileSync(join(here, "scripts", "perf-smoke-win.ps1"), "utf8");
+
+  // one shared helper, never a per-round inlined copy that can drift
+  assert.ok(/function Settle-Jw/.test(ps1), "win: Settle-Jw is a single shared helper");
+  const calls = [...ps1.matchAll(/Settle-Jw\s+"([^"]+)"\s+"([^"]+)"/g)].map((m) => ({
+    label: m[1],
+    kind: m[2],
+  }));
+  assert.equal(calls.length, 2, `win: Settle-Jw runs in exactly two rounds (found: ${calls.map((c) => c.label).join(", ")})`);
+  // the session kind must match the round, or the window is the wrong budget:
+  // round 1 judges the FIRST session, round 2 the WARM one.
+  assert.deepEqual(
+    calls.map((c) => [c.label.replace(/^round\s*/, ""), c.kind]).sort(),
+    [["1", "first"], ["2", "warm"]],
+    "win: round 1 settles on the first session's jw-ready budget, round 2 on the warm one",
+  );
+
+  // The pair it waits for is the one the gate judges by. IS-UP only exists once
+  // the probe loop won, so it is the ONLY signal that can close the pair.
+  //
+  // Everything below is asserted against the Settle-Jw BODY, not the whole
+  // .ps1: Settle-Warmup shares the HasExited guard and the 20s floor, so a
+  // file-wide match would pass on the warmup helper and silently stop pinning
+  // anything about jw.
+  const fnIdx = ps1.indexOf("function Settle-Jw");
+  const fnEnd = ps1.indexOf("\n  }", fnIdx);
+  const body = ps1.slice(fnIdx, fnEnd);
+  assert.ok(fnIdx > 0 && fnEnd > fnIdx, "win: Settle-Jw's body can be isolated");
+  assert.ok(
+    /\\\[SD-PERF\\\] jw IS-UP/.test(body),
+    "win: Settle-Jw waits for IS-UP — the event that closes the pair parse-perf-timeline reads jw-ready from",
+  );
+  assert.ok(
+    /\\\[SD-PERF\\\] jw spawn-jw-app/.test(body),
+    "win: Settle-Jw checks spawn-jw-app too — a round that never spawned jw has nothing to wait for and must return at once",
+  );
+  // A round that never spawned jw must NOT burn the whole window: otherwise
+  // every SD_SMOKE_NO_CHAT / no-jw run pays the full hang budget for nothing.
+  assert.ok(
+    /-notmatch\s+"\\\[SD-PERF\\\] jw spawn-jw-app"\)\s*\{\s*return \$true/.test(body),
+    "win: no spawn-jw-app in the delta returns immediately — the window is for a pair in flight, not a pair that never started",
+  );
+  // An exited app must return FALSE, not true: returning true there would
+  // mask a genuine jw crash as a healthy settle.
+  assert.ok(
+    /AppProc\.HasExited\)\s*\{\s*return \$false/.test(body),
+    "win: a dead app returns false — a real jw failure stays the gate's verdict instead of being waited out",
+  );
+
+  // the window is jw-ready's OWN hang budget, read through the reader (F71b),
+  // not a literal: a genuine jw hang must still be reported as a HANG by the
+  // gate rather than something the harness silently waits out.
+  const reader = readFileSync(join(here, "scripts", "read-perf-budget.cjs"), "utf8");
+  assert.ok(
+    /mode === "jw-ready"/.test(reader) && /\["jw-ready"\]/.test(reader),
+    "win: the reader grows a jw-ready mode that reads sessions.<kind>.jw-ready.hangMs",
+  );
+  // ... and it must take the path from argv[2], because jw-ready alone is
+  // (mode, kind, path). Resolving by "last argument" is the same class of
+  // silent misread F71b moved this file out of inline `node -e` to avoid.
+  assert.ok(
+    /argv\[2\]/.test(reader),
+    "win: jw-ready resolves the budget path at argv[2] — the session kind sits between mode and path",
+  );
+  // a broken read falls to a floor LOUDLY, mirroring Settle-Warmup (F55/F61):
+  // the floor exists for a broken NUMBER, not for a broken READ. The WARN
+  // string is unique to jw, but the floor line is not — Settle-Warmup has the
+  // same shape with $warmupBudget, so scope it to the body.
+  assert.ok(
+    body.includes("WARN: cannot read the jw-ready budget"),
+    "win: an unreadable jw-ready budget falls to the 20s floor with a WARN (F55/F61 contract)",
+  );
+  assert.ok(
+    /if \(\$jwBudget -lt 20000\) \{ \$jwBudget = 20000 \}/.test(body),
+    "win: the 20s floor applies to a sub-floor number too, not only to a failed read",
+  );
+
+  // ORDER: the jw settle must run BEFORE the kill, in both rounds. Waiting
+  // after the kill would be pointless — the tree is already gone and the
+  // delta can no longer grow.
+  for (const [label, callRe] of [
+    ["round 1", /Settle-Jw\s+"round 1"/],
+    ["round 2", /Settle-Jw\s+"round 2"/],
+  ]) {
+    const callIdx = ps1.search(callRe);
+    const tail = ps1.slice(callIdx);
+    const killIdx = tail.search(/Kill-AppTree \$script:AppProc/);
+    assert.ok(callIdx > 0 && killIdx > 0, `win: ${label} jw settle and the kill both exist`);
+    assert.ok(killIdx > 0, `win: ${label} jw settle runs before the kill`);
+  }
+  // and round 2's jw settle must come AFTER its warmup settle: warmup-done is
+  // the cheaper signal and usually already satisfied, so ordering them this way
+  // returns at once on the common path.
+  const r2WarmIdx = ps1.search(/Settle-Warmup\s+"round 2/);
+  const r2JwIdx = ps1.search(/Settle-Jw\s+"round 2"/);
+  assert.ok(r2WarmIdx > 0 && r2JwIdx > r2WarmIdx, "win: round 2 settles warmup first, then jw");
+});
+
 // --- F71b: read-perf-budget.cjs is the executable replacement for the
 // inline `node -e` the PS 5.1 argument parser used to mangle. The static
 // pins above prove its SOURCE carries the right segment list and takes the
@@ -1680,6 +1802,34 @@ test("read-perf-budget.cjs: the modes the smoke asks for return the budget's own
     String((((budget.sessions.first || {})["first-chat-e2e"] || {}).hangMs) || 0),
     "first-chat-bound reads the window budget, absent -> 0",
   );
+
+  // jw-ready (F72) reads the named session kind's own hang budget. It is the
+  // settle window the smoke waits on before killing the tree, so it must be
+  // the SAME number the gate would judge a genuine hang by.
+  for (const kind of ["first", "warm"]) {
+    const jw = run("jw-ready", kind, budgetPath);
+    assert.equal(jw.status, 0, `jw-ready ${kind} exits 0 (stderr: ${jw.stderr.trim()})`);
+    assert.equal(
+      jw.stdout.trim(),
+      String((((budget.sessions[kind] || {})["jw-ready"] || {}).hangMs) || 0),
+      `jw-ready ${kind} is that session kind's own jw-ready hangMs`,
+    );
+    assert.notEqual(jw.stdout.trim(), "0", `jw-ready ${kind} is a real window on the shipped budget, not a silent 0`);
+  }
+
+  // jw-ready's argv shape is (mode, kind, path): a session kind that is not
+  // first|warm must be LOUD, never a silent 0 that would collapse the settle
+  // window and let the harness kill the tree mid-pair (the F72 race itself).
+  const badKind = run("jw-ready", "lukewarm", budgetPath);
+  assert.equal(badKind.status, 2, "an unknown session kind exits 2 — a silent 0 would collapse the settle window");
+  assert.match(badKind.stderr, /unknown session kind/, "the unknown-session-kind failure names the problem");
+
+  // ... and a missing session kind must not fall through to reading argv[1]
+  // as the budget path, which would be a different error for a different
+  // reason. Missing kind is a usage error with the usage line.
+  const noKind = run("jw-ready", budgetPath);
+  assert.equal(noKind.status, 2, "jw-ready without a session kind exits 2");
+  assert.match(noKind.stderr, /usage:/, "the missing-session-kind failure shows how to call it");
 
   // a mode typo must be LOUD: exit 2, not a silent 0 that would zero the
   // bound and let a stalled stream pass.

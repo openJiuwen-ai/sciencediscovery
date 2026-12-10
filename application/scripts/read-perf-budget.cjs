@@ -13,6 +13,7 @@
 //   node scripts/read-perf-budget.cjs chat-bound  <perf-budget.json>  -> sum of the 8 first-chat hangMs
 //   node scripts/read-perf-budget.cjs warmup-done <perf-budget.json>  -> warm session warmup-done hangMs
 //   node scripts/read-perf-budget.cjs first-chat-bound <perf-budget.json> -> first-chat-e2e hangMs (absent -> 0)
+//   node scripts/read-perf-budget.cjs jw-ready <first|warm> <perf-budget.json> -> that session kind's jw-ready hangMs
 const { readFileSync } = require("node:fs");
 
 const FIRST_CHAT_SEGMENTS = [
@@ -20,9 +21,21 @@ const FIRST_CHAT_SEGMENTS = [
   "skills-import", "model-dispatch", "first-byte", "recording-done",
 ];
 
-const [mode, budgetPath] = process.argv.slice(2);
-if (!mode || !budgetPath) {
+const argv = process.argv.slice(2);
+// `jw-ready` carries a session kind between the mode and the path; every other
+// mode is (mode, path). Resolving the path by POSITION rather than by "last
+// argument" keeps an unknown mode a usage error instead of a silent misread.
+const isJwReady = argv[0] === "jw-ready";
+const mode = argv[0];
+const budgetPath = isJwReady ? argv[2] : argv[1];
+const sessionKind = isJwReady ? argv[1] : null;
+if (!mode || !budgetPath || (isJwReady && !sessionKind)) {
   console.error("usage: read-perf-budget.cjs <chat-bound|warmup-done|first-chat-bound> <perf-budget.json>");
+  console.error("       read-perf-budget.cjs jw-ready <first|warm> <perf-budget.json>");
+  process.exit(2);
+}
+if (isJwReady && sessionKind !== "first" && sessionKind !== "warm") {
+  console.error(`read-perf-budget: unknown session kind '${sessionKind}' (expected first|warm)`);
   process.exit(2);
 }
 
@@ -51,6 +64,13 @@ if (mode === "chat-bound") {
   // Issue #2131: the window carries its own budget; absent means the build
   // predates the window marker, and the caller decides what that implies.
   value = num((sessions.first || {})["first-chat-e2e"] && (sessions.first || {})["first-chat-e2e"].hangMs);
+} else if (mode === "jw-ready") {
+  // The pair the gate judges jw-ready by is spawn-jw-app -> IS-UP
+  // (lib/parse-perf-timeline.mjs), and IS-UP lands late enough that a settle
+  // window keyed only on warmup-done can kill the tree first. The smoke waits
+  // on THIS budget so a genuine jw hang is still the gate's HANG verdict
+  // rather than something the harness waits out.
+  value = num((sessions[sessionKind] || {})["jw-ready"] && (sessions[sessionKind] || {})["jw-ready"].hangMs);
 } else {
   console.error(`read-perf-budget: unknown mode '${mode}'`);
   process.exit(2);
