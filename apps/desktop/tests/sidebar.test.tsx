@@ -83,7 +83,7 @@ test("a project lists its sessions most recently used first", () => {
   assert.ok(markup.indexOf("较新的会话") < markup.indexOf("较早的会话"));
 });
 
-test("Search is the final sidebar action and retains Import and its dialog shortcut", () => {
+test("Search follows Import in the new-session group and retains its dialog shortcut", () => {
   const markup = render({ onSearch: () => {}, recent: [session("s1", "结构比对")] });
   const button = markup.indexOf('class="side-new side-search-entry"');
   assert.ok(button >= 0, "the labelled Search row is missing");
@@ -92,8 +92,8 @@ test("Search is the final sidebar action and retains Import and its dialog short
   // existed, so only people who read the source could find it.
   assert.match(markup.slice(Math.max(0, button - 240), button + 300), /aria-keyshortcuts="Control\+K Meta\+K"/u, "the key is announced to assistive tech");
   assert.ok(markup.includes(`title="${TEXT.sidebar.searchLabelWithShortcut("Ctrl+K")}"`), "and the tooltip names it");
-  assert.ok(markup.indexOf('class="side-footer-row"') < button, "Search follows the footer at the bottom");
-  assert.ok(markup.indexOf('class="side-new side-import-button"') < button, "Import remains in the original action group");
+  assert.ok(button < markup.indexOf('class="side-scroll"'), "Search stays in the top action group");
+  assert.ok(markup.indexOf('class="side-new side-import-button"') < button, "Import precedes Search in the original action group");
   assert.match(markup.slice(button, button + 700), /<span>搜索<\/span>/u);
   assert.doesNotMatch(markup, /type="search"/, "and no field is drawn in the column at all");
   assert.doesNotMatch(markup, /search-panel/, "the dialog is not part of the resting markup");
