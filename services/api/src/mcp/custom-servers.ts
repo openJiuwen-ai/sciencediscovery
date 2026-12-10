@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type {
   CustomMcpServerConfig,
@@ -150,6 +150,10 @@ export class CustomMcpServers {
   private readonly wikiPath: string;
   private wikiUrl = "";
   private wikiToken = "";
+  /** What the deployment supplied (compose/.env). A cleared setting falls back
+   *  to these instead of pinning an empty override that wins every boot. */
+  private deploymentWikiUrl = "";
+  private deploymentWikiToken = "";
 
   constructor(
     private readonly dataDir: string,
@@ -227,8 +231,10 @@ export class CustomMcpServers {
   /** Read the LLM Wiki ciphertext before touching the key, so a data dir without
    *  one keeps `load()` free of secret-key resolution (W34 contract). */
   private async loadWikiSettings(): Promise<void> {
-    this.wikiUrl = process.env.SCIENCE_AGENT_LLM_WIKI_URL ?? "";
-    this.wikiToken = process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN ?? "";
+    this.deploymentWikiUrl = process.env.SCIENCE_AGENT_LLM_WIKI_URL ?? "";
+    this.deploymentWikiToken = process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN ?? "";
+    this.wikiUrl = this.deploymentWikiUrl;
+    this.wikiToken = this.deploymentWikiToken;
     let encryptedWiki: string | undefined;
     try {
       encryptedWiki = await readFile(this.wikiPath, "utf8");
@@ -255,8 +261,21 @@ export class CustomMcpServers {
         throw new Error("Invalid LLM Wiki settings");
       }
       const url = value.url.trim();
-      if (url) createLlmWikiSource(url);
-      const token = !url ? "" : value.token === null || value.token === undefined ? this.wikiToken : value.token as string;
+      if (!url) {
+        // Clearing means "stop overriding": drop the saved file and give the
+        // deployment's own value back (review F9). The file used to win on every
+        // boot, which turned one cleared field into a permanent switch-off.
+        await rm(this.wikiPath, { force: true });
+        this.wikiUrl = this.deploymentWikiUrl;
+        this.wikiToken = this.deploymentWikiToken;
+        process.env.SCIENCE_AGENT_LLM_WIKI_URL = this.deploymentWikiUrl;
+        process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN = this.deploymentWikiToken;
+        this.registry.upsert(createLlmWikiSource(this.deploymentWikiUrl || "http://127.0.0.1:8100"));
+        await this.refresh();
+        return this.wikiSettings();
+      }
+      createLlmWikiSource(url);
+      const token = value.token === null || value.token === undefined ? this.wikiToken : value.token as string;
       this.key ??= await modelSecretKey(resolve(this.dataDir, "model-secrets.key"));
       const next = encryptSecretValue(this.key, "llm-wiki", JSON.stringify({ url, token }));
       await writeFile(`${this.wikiPath}.tmp`, next, { mode: 0o600 });
@@ -265,7 +284,7 @@ export class CustomMcpServers {
       this.wikiToken = token;
       process.env.SCIENCE_AGENT_LLM_WIKI_URL = url;
       process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN = token;
-      this.registry.upsert(createLlmWikiSource(url || "http://127.0.0.1:8100"));
+      this.registry.upsert(createLlmWikiSource(url));
       await this.refresh();
       return this.wikiSettings();
     });
