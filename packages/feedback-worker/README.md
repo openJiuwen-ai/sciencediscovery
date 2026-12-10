@@ -66,6 +66,7 @@
 | `FOLLOWUP_INSTALL_DAILY_LIMIT` | 文本（正整数） | 否 | 同一 installId 每日补充信息次数，缺省 `10` |
 | `FOLLOWUP_IP_HOURLY_LIMIT` | 文本（正整数） | 否 | 同一 IP 每小时补充信息次数，缺省 `20` |
 | `FEEDBACK_LEGACY_DRAINED_BEFORE` | 文本（UTC `YYYY-MM-DD`） | 是 | 运营确认旧 KV 写入方已在该 UTC 日开始前停写且请求已排空；该日期前新入口返回 503 |
+| `PUBLIC_NOTE_AUTHORS` | 文本 | 否 | 额外受信的评论作者登录名，逗号分隔、大小写不敏感；`OWNER`/`MEMBER`/`COLLABORATOR` 始终受信，bot 需要列在这里（如 `sciencediscovery-bot[bot]`），否则它的 `public-note` 评论不会返回给应用 |
 | `ALLOWED_ORIGINS` | 文本 | 否 | 追加放行的 Origin，逗号分隔；本地 5173/5174/4310 已内置 |
 | `GITHUB_TOKEN` | Secret | 是 | 上面的 fine-grained PAT，**只能**放 Secret |
 
