@@ -89,6 +89,14 @@ export interface ApiServerDependencies {
    *  A case can also swap it to prove which routes charge disk and which only write
    *  the response. */
   measureResearchPackageCapacity?: (dataDir: string) => Promise<PackageCapacity>;
+  /** Test seam: shorten the boot companions' settle delays (production: 10 s for the
+   *  model-secret-key warm, 2 s for the first MCP catalog refresh) so a case can close
+   *  the server while one is in flight without waiting seconds for it. */
+  bootModelSecretKeyWarmDelayMs?: number;
+  bootCatalogRefreshDelayMs?: number;
+  /** Test seam: replace the boot model-secret-key resolution (default `modelSecretKey`)
+   *  so a case can hold it in flight across a close and observe its key-file write. */
+  bootModelSecretKey?: (path: string) => Promise<unknown>;
 }
 
 async function initializeComponent<T>(component: string, operation: () => Promise<T>): Promise<T> {
