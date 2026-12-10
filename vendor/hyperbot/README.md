@@ -1,7 +1,7 @@
 # Hyperbot TypeScript dependencies
 
 These archives were built from
-[Hyperbot `f939e0f`](https://github.com/ThinkFlowLab/hyperbot/tree/f939e0ff05427df56d8c7cbe4acae928aea61750),
+[Hyperbot `dabfe63`](https://github.com/ThinkFlowLab/hyperbot/tree/dabfe63c074b6e163a8c65b266b7ab86d11f81e1),
 the same revision used for the bundled server. It includes the v0.0.2 release and
 the host execution SDK and native attachment changes from
 [Hyperbot PR #106](https://github.com/ThinkFlowLab/hyperbot/pull/106).
