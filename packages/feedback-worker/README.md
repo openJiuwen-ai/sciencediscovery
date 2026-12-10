@@ -293,7 +293,7 @@ POST /api/feedback/follow-up
 - `notes`：只包含带 `<!-- sd-feedback:public-note -->` 标记、且作者是以下之一；每次返回当前完整集合（上限 100 条）：
   - 私有仓里 `OWNER` / `MEMBER` / `COLLABORATOR` 的评论；
   - 环境变量 `PUBLIC_NOTE_AUTHORS` 中列出的登录名（逗号分隔，用于 bot）。
-  未标记评论、外部作者评论一律不返回。单条超过 20 KB 目前会跳过（不截断），后续改为 Worker 代理的文档下载。
+  未标记评论、外部作者评论一律不返回。返回的正文会去掉其中所有 HTML 注释（包括标记本身和发帖平台追加的内部标记），只留给人看的文字。单条超过 20 KB 目前会跳过（不截断），后续改为 Worker 代理的文档下载。
 - `issueUrl`：从 feedback issue body 的 `<!-- sd-feedback:main-issue -->` 块中提取，只接受 `https://github.com/<owner>/<repo>/issues/<n>`。同步任务负责写入该块。
 - **每次读取都返回当前全部对外评论**（GitHub comments 单页最多 100 条，正文合计最多 256 KB）。客户端用返回的集合替换本地 `notes`：维护者去掉标记或删除评论后，下一次读取里就不再有它。`notes` 缺失表示评论读取失败（保留本地副本）；`notes: []` 表示当前没有对外评论。超过字节预算时优先保留**最新**的评论，并置 `notesTruncated: true`（更旧的评论被省略）；超过 100 条评论需要分页，另行补。
 - 没有 KV 游标写入：静默轮询不会产生额外写。
