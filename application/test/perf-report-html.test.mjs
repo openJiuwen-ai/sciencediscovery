@@ -2957,3 +2957,118 @@ test("every component row carries its own gloss, so the answer is where the numb
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// W13: the gloss table was written from this PR's Linux single-file binary
+// alone, but this renderer is SHARED — perf-local-metrics.sh (mac) and
+// perf-local-metrics-win.ps1 (win) call the same script. Two wrong shapes
+// reached the other two platforms, and no gate could catch either: the gates
+// judge numbers, the renderer writes prose.
+//
+//   1. six components had NO gloss at all. perf-size-gate.mjs weighs mac/win
+//      installers by payload (backend / envs-template / python / micromamba),
+//      mac times the install with `ditto` (install-dit) and win with a silent
+//      NSIS run (install-nsis). On a real mac report the ① card showed a
+//      glossed `installer` row right above four bare ones, and the whole ②
+//      card held a single unglossed row.
+//   2. four glosses stated Linux implementation details as universal
+//      definitions. `ports` claimed "always ok", while mac sweeps lsof and
+//      CAN judge hang (perf-uninstall-check-mac.sh:150) — a report that
+//      printed "always ok" beside a 超时/超标 badge.
+//
+// The fixtures below are the real mac/win row shapes, ports deliberately
+// judged `hang` so the contradiction is reachable.
+const MAC_SIZE_ROWS = {
+  machine: "ci-test", generatedAt: "t", kind: "size", platform: "darwin",
+  installer: { mb: 505.1 },
+  rows: [
+    { component: "installer", durationMs: 505.1, verdict: "ok", budget: 830, sessionKind: "size" },
+    { component: "backend", durationMs: 560.6, verdict: "ok", budget: 1430, sessionKind: "size" },
+    { component: "envs-template", durationMs: 263.7, verdict: "ok", budget: 530, sessionKind: "size" },
+    { component: "python", durationMs: 78.8, verdict: "ok", budget: 95, sessionKind: "size" },
+    { component: "micromamba", durationMs: 13.8, verdict: "ok", budget: 22, sessionKind: "size" },
+  ],
+  summary: { hang: 0, regression: 0, ok: 5 }, exitCode: 0,
+};
+
+test("W13: a mac/win-shaped report glosses the six components that had none", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "size.json"), JSON.stringify(MAC_SIZE_ROWS));
+    writeFileSync(join(dir, "install.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", kind: "install", installer: "/x.dmg",
+      rows: [{ component: "install-dit", durationMs: 52000, verdict: "ok", budget: 180000, sessionKind: "install" }],
+      exitCode: 0,
+    }));
+    writeFileSync(join(dir, "uninstall.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", kind: "uninstall", app: "/gone.app", exitCode: 1,
+      rows: [
+        { component: "processes", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
+        { component: "ports", durationMs: null, verdict: "hang", sessionKind: "uninstall", note: "listener still owned" },
+        { component: "data-footprint", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
+      ],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+
+    // Every component that has a row must carry a gloss under its own name.
+    // A bare row is the exact shape W13 left behind: a number whose meaning
+    // is only guessable from its identifier.
+    for (const name of ["backend", "envs-template", "python", "micromamba", "install-dit"]) {
+      assert.match(
+        html,
+        new RegExp(`<td>${name}<div class="row-gloss">[^<]+</div></td>`),
+        `${name} has a row, so it must carry its own gloss`,
+      );
+    }
+    // install-nsis is win-only, so no mac fixture has that row — but the
+    // glossary table at the bottom must still define it, or a win report
+    // falls back to a bare row.
+    assert.ok(html.includes("<code>install-nsis</code>"), "the glossary defines the win-only component");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("W13: no gloss states an implementation detail that another platform contradicts", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "size.json"), JSON.stringify(MAC_SIZE_ROWS));
+    writeFileSync(join(dir, "uninstall.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", kind: "uninstall", app: "/gone.app", exitCode: 1,
+      rows: [
+        { component: "processes", durationMs: null, verdict: "hang", sessionKind: "uninstall", note: "leftover=2" },
+        { component: "ports", durationMs: null, verdict: "hang", sessionKind: "uninstall", note: "listener still owned" },
+        { component: "data-footprint", durationMs: null, verdict: "hang", sessionKind: "uninstall", note: "3 entries remain" },
+      ],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    const glosses = [...html.matchAll(/<div class="row-gloss">([^<]*)<\/div>/g)].map((m) => m[1]);
+    assert.ok(glosses.length > 0, "the fixture renders glossed rows");
+
+    // Each of these was true of Linux and false elsewhere, so each became a
+    // false statement on mac/win. None may come back in a gloss.
+    for (const phrase of ["恒为 ok", "argv", "目录是否仍然存在", "单文件二进制"]) {
+      for (const gloss of glosses) {
+        assert.ok(!gloss.includes(phrase), `a gloss must not claim "${phrase}": ${gloss}`);
+      }
+    }
+
+    // The rows judged `hang` here are the contradiction's other half: the
+    // badge says 超时/超标. If a gloss ever again promises this row is always
+    // fine, these two would sit in one line.
+    assert.match(html, /<td>ports<div class="row-gloss">[^<]*监听端口占用/, "ports glosses what it counts");
+    assert.ok(!glosses.some((g) => g.includes("恒为 ok")), "no gloss promises a row is always ok");
+
+    // Losing the Linux-specific wording must not lose the Linux fact: that
+    // fact lives in the row's own `note`, written by the producing gate
+    // (perf-linux-binary-metrics.mjs). This fixture has no such note, so it
+    // must simply not claim one.
+    const linuxNote = "extract-only path; serve not started by this gate";
+    assert.ok(!html.includes(linuxNote), "the Linux note is the gate's to write, not the renderer's");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
