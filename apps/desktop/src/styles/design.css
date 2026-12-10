@@ -2466,14 +2466,14 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   background-size: contain;
 }
 
-.model-option-icon[data-brand="anthropic"] { background-image: url("../assets/providers/anthropic.svg"); }
-.model-option-icon[data-brand="dashscope"] { background-image: url("../assets/providers/dashscope.svg"); }
-.model-option-icon[data-brand="deepseek"] { background-image: url("../assets/providers/deepseek.svg"); }
-.model-option-icon[data-brand="minimax"] { background-image: url("../assets/providers/minimax.svg"); }
-.model-option-icon[data-brand="moonshot"] { background-image: url("../assets/providers/moonshot.svg"); }
-.model-option-icon[data-brand="openai"] { background-image: url("../assets/providers/openai.svg"); }
-.model-option-icon[data-brand="zhipu"] { background-image: url("../assets/providers/zhipu.svg"); }
-.model-option-icon[data-brand="custom"] { background-image: url("../assets/providers/custom.svg"); }
+.model-option-icon[data-brand="anthropic"], .model-provider-mark[data-brand="anthropic"] { background-image: url("../assets/providers/anthropic.svg"); }
+.model-option-icon[data-brand="dashscope"], .model-provider-mark[data-brand="dashscope"] { background-image: url("../assets/providers/dashscope.svg"); }
+.model-option-icon[data-brand="deepseek"], .model-provider-mark[data-brand="deepseek"] { background-image: url("../assets/providers/deepseek.svg"); }
+.model-option-icon[data-brand="minimax"], .model-provider-mark[data-brand="minimax"] { background-image: url("../assets/providers/minimax.svg"); }
+.model-option-icon[data-brand="moonshot"], .model-provider-mark[data-brand="moonshot"] { background-image: url("../assets/providers/moonshot.svg"); }
+.model-option-icon[data-brand="openai"], .model-provider-mark[data-brand="openai"] { background-image: url("../assets/providers/openai.svg"); }
+.model-option-icon[data-brand="zhipu"], .model-provider-mark[data-brand="zhipu"] { background-image: url("../assets/providers/zhipu.svg"); }
+.model-option-icon[data-brand="custom"], .model-provider-mark[data-brand="custom"] { background-image: url("../assets/providers/custom.svg"); }
 
 /* The tick, not a filled row, is what marks the model in use: with several
    rows sharing the same colours it would otherwise read as a hover. */
@@ -5349,6 +5349,103 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+/* #2368: one card per provider. The heading carries the provider's identity,
+   its model count, its credential state and the newest probe in the group; the
+   existing model rows sit underneath with every action they had. */
+.model-provider-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid #e6e6e6;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.model-provider-card.is-unavailable {
+  border-color: #ededed;
+  background: #fafafa;
+}
+
+.model-provider-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 18px 12px;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.model-provider-mark {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border-radius: 8px;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: contain;
+}
+
+.model-provider-identity {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.model-provider-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.model-provider-title h3 {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #191919;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.model-provider-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  color: #777;
+  font-size: 12.5px;
+}
+
+.model-provider-credential.is-ok,
+.model-provider-test.is-ok { color: #1a8a5a; }
+.model-provider-credential.is-missing,
+.model-provider-test.is-fail { color: #c23b3b; }
+
+.model-provider-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+/* The card owns the outline now; the rows are its sections, separated by a
+   hairline rather than each drawing a card of its own. */
+.model-provider-rows .model-row {
+  border: 0;
+  border-radius: 0;
+  border-top: 1px solid #f0f0f0;
+}
+
+.model-provider-rows .model-row:first-child {
+  border-top: 0;
+}
+
+.model-provider-empty {
+  margin: 0;
+  padding: 0 18px 16px;
+  color: #777;
+  font-size: 12.5px;
 }
 
 .model-row {
