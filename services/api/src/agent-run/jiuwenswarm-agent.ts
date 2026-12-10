@@ -510,7 +510,11 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     const endpoint = modelEndpointFor(this.options);
     await trajectory.start({
       executor: "jiuwenswarm",
-      model: { model: endpoint.model, apiProtocol: endpoint.apiProtocol, apiVariant: endpoint.apiVariant },
+      model: {
+        model: endpoint.model, apiProtocol: endpoint.apiProtocol, apiVariant: endpoint.apiVariant,
+        provider: `${new URL(endpoint.baseUrl).origin}${new URL(endpoint.baseUrl).pathname}`,
+        policy, thinkingMode: endpoint.thinkingMode, thinkingEffort: endpoint.thinkingEffort,
+      },
       tools: [...tools.values()].map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters })),
       config: { planning: this.config.planning ?? "todo", prompt: this.config.prompt ?? "prepend", tools: this.config.tools ?? "jiuwenswarm", skills: this.config.skills ?? "jiuwenswarm", subagents: this.config.subagents ?? "task" },
     }).catch((error: unknown) => console.warn(`[jiuwenswarm-agent] trajectory not recorded: ${error instanceof Error ? error.message : String(error)}`));

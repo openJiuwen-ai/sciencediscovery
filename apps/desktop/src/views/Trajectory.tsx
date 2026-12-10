@@ -932,6 +932,7 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
     if (tab === "update") {
       if ((detailLoading && detail === undefined) || (previousLoading && previousDetail === undefined)) return notice(labels.loading);
       if (selected.previousEntryId === undefined) return notice(labels.comparisonUnavailable);
+      if (detailError !== undefined) return notice(`${labels.comparisonUnavailable}：${detailError}`);
       if (previousError !== undefined) return notice(`${labels.comparisonUnavailable}：${previousError}`);
       const beforePrompt = snapshotInput(previousDetail).systemPrompt;
       const afterPrompt = snapshotInput(detail).systemPrompt;
