@@ -622,7 +622,7 @@ export function setupAutoUpdate(opts: SetupOptions): void {
   opts.registerCardDismiss?.(() => {
     if (phase === "available" && offeredVersion) {
       dismissedVersions.add(offeredVersion);
-      log(`update ${offeredVersion}: card dismissed — will re-offer on the next check`);
+      log(`update ${offeredVersion}: card dismissed — the periodic check skips this version; a manual check offers it again`);
       offeredVersion = "";
       setPhase("idle");
     }

@@ -689,6 +689,19 @@ test("flow (W41): closing the card drops the offer and stops re-offering it", ()
   assert.equal(h.card.version, "0.3.2");
 });
 
+test("flow (W15): the dismiss log says what a dismiss does — the periodic check skips this version", () => {
+  const h = makeSetupHarness();
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCardClose();
+  const line = h.logs.find(l => l.includes("card dismissed"));
+  assert.ok(line, "the dismiss is logged");
+  // The version IS skipped by the next periodic check (the case above proves
+  // it), and only a manual check brings it back. The log used to promise the
+  // opposite ("will re-offer on the next check").
+  assert.doesNotMatch(line!, /re-offer on the next check/, "the log must not promise a re-offer that does not happen");
+  assert.match(line!, /manual check/, "the log names the one path that does re-offer it");
+});
+
 test("flow (W41): engine copy follows the reported locale and repaints on a switch", () => {
   const h = makeSetupHarness({ locale: "en" });
   h.fire("update-available", { version: "0.3.1" });
