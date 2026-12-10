@@ -47,6 +47,9 @@ on:
         type: choice
         options: [hyperbot, jiuwenswarm, legacy]
         default: hyperbot
+      e2e-model:
+        description: "Optional generator model for this Real E2E run"
+        type: string
       max-parallel:
         description: "Real E2E workers (allowed: 1, 2, 4, 8)"
         type: choice
@@ -124,6 +127,7 @@ jobs:
       skip-coverage: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
       release-version: ${{ needs.version.outputs.version }}
       backend: ${{ inputs.backend || 'hyperbot' }}
+      e2e-model: ${{ inputs.e2e-model || '' }}
       max-parallel: ${{ fromJSON(inputs.max-parallel || '2') }}
 
   publish:

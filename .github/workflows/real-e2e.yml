@@ -24,6 +24,9 @@ on:
         description: "Independent execution backend"
         required: true
         type: string
+      e2e-model:
+        description: "Optional generator model for this Real E2E run"
+        type: string
       max-parallel:
         description: "Maximum concurrent isolated real workers (allowed: 1, 2, 4, 8)"
         type: number
@@ -49,7 +52,7 @@ jobs:
     env:
       CI_PROFILE: ${{ inputs.profile }}
       CI_E2E_BACKEND: ${{ inputs.backend }}
-      E2E_LLM_MODEL: ${{ vars.E2E_LLM_MODEL }}
+      E2E_LLM_MODEL: ${{ inputs.e2e-model || vars.E2E_LLM_MODEL }}
       E2E_JUDGE_MODEL: ${{ vars.E2E_JUDGE_MODEL }}
     steps:
       - name: Validate real worker concurrency
@@ -130,7 +133,7 @@ jobs:
       # Forty GiB covers the largest pinned input plus the required output reserve.
       SCIENCE_AGENT_MAX_WORKSPACE_BYTES: ${{ matrix.biomni_case != '' && '42949672960' || '' }}
       E2E_LLM_BASE_URL: ${{ vars.E2E_LLM_BASE_URL }}
-      E2E_LLM_MODEL: ${{ vars.E2E_LLM_MODEL }}
+      E2E_LLM_MODEL: ${{ inputs.e2e-model || vars.E2E_LLM_MODEL }}
       E2E_LLM_TOKEN: ${{ secrets.E2E_LLM_TOKEN }}
       E2E_LLM_API_VARIANT: ${{ vars.E2E_LLM_API_VARIANT || 'deepseek' }}
       E2E_LLM_THINKING_MODE: ${{ matrix.biomni_case != '' && 'enabled' || vars.E2E_LLM_THINKING_MODE || 'enabled' }}
@@ -251,7 +254,7 @@ jobs:
       SCIENCE_E2E_HYPERBOT_HOME: ${{ github.workspace }}/.ci-runtime/desktop-hyperbot
       SCIENCE_E2E_HYPERBOT_PYTHON: ${{ github.workspace }}/.ci-runtime/desktop-hyperbot/.venv/bin/python
       E2E_LLM_BASE_URL: ${{ vars.E2E_LLM_BASE_URL }}
-      E2E_LLM_MODEL: ${{ vars.E2E_LLM_MODEL }}
+      E2E_LLM_MODEL: ${{ inputs.e2e-model || vars.E2E_LLM_MODEL }}
       E2E_LLM_TOKEN: ${{ secrets.E2E_LLM_TOKEN }}
       E2E_LLM_API_VARIANT: ${{ vars.E2E_LLM_API_VARIANT || 'deepseek' }}
       SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS: "30000"

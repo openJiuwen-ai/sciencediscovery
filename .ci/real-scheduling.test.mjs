@@ -115,16 +115,21 @@ test('Desktop real smoke runs and reconciles only for L3 after the frozen plan',
   assert.match(jobs['desktop-real'], /run: node \.ci\/desktop-report\.mjs \.ci-desktop-real real/);
 });
 
-test('both entry points reuse the same suite, profile, backend and inherited secrets', () => {
+test('both entry points reuse the same suite and forward its configuration', () => {
   for (const name of ['real-merge', 'real-scheduled']) {
     assert.match(jobs[name], /uses: \.\/\.github\/workflows\/real-e2e.yml/);
     assert.match(jobs[name], /secrets: inherit/);
     assert.match(jobs[name], /profile: \$\{\{ needs.policy.outputs.profile \}\}/);
     assert.match(jobs[name], /backend: \$\{\{ needs.policy.outputs.backend \}\}/);
+    assert.match(jobs[name], /e2e-model: \$\{\{ inputs.e2e-model \|\| '' \}\}/);
     assert.match(jobs[name], /max-parallel: \$\{\{ fromJSON\(format\('\{0\}', inputs.max-parallel \|\| 2\)\) \}\}/);
   }
   assert.match(realWorkflow, /on:\n  workflow_call:/);
   assert.doesNotMatch(realWorkflow, /^  (push|schedule|workflow_dispatch|pull_request):/m);
+  assert.match(readWorkflow('release'), /e2e-model: \$\{\{ inputs.e2e-model \|\| '' \}\}/);
+  for (const name of ['real-plan', 'real-e2e', 'desktop-real']) {
+    assert.match(jobs[name], /E2E_LLM_MODEL: \$\{\{ inputs.e2e-model \|\| vars.E2E_LLM_MODEL \}\}/);
+  }
 });
 
 test('real concurrency defaults to two and manual CI and Release offer 1, 2, 4, or 8', () => {

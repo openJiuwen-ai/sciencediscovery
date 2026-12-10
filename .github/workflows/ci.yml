@@ -42,6 +42,9 @@ on:
         type: choice
         options: [hyperbot, jiuwenswarm, legacy]
         default: hyperbot
+      e2e-model:
+        description: "Optional generator model for this Real E2E run"
+        type: string
       max-parallel:
         description: "Real E2E workers for this manual run (allowed: 1, 2, 4, 8)"
         type: choice
@@ -79,6 +82,9 @@ on:
         description: "E2E backend: jiuwenswarm, legacy (native), or hyperbot (requires prepared deployment)"
         type: string
         default: ""
+      e2e-model:
+        description: "Optional generator model for this Real E2E run"
+        type: string
       max-parallel:
         description: "Maximum concurrent isolated real workers (allowed: 1, 2, 4, 8)"
         type: number
@@ -244,6 +250,7 @@ jobs:
     with:
       profile: ${{ needs.policy.outputs.profile }}
       backend: ${{ needs.policy.outputs.backend }}
+      e2e-model: ${{ inputs.e2e-model || '' }}
       max-parallel: ${{ fromJSON(format('{0}', inputs.max-parallel || 2)) }}
 
   real-scheduled:
@@ -257,6 +264,7 @@ jobs:
     with:
       profile: ${{ needs.policy.outputs.profile }}
       backend: ${{ needs.policy.outputs.backend }}
+      e2e-model: ${{ inputs.e2e-model || '' }}
       max-parallel: ${{ fromJSON(format('{0}', inputs.max-parallel || 2)) }}
 
   ut:
