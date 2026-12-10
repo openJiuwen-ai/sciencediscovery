@@ -16,10 +16,13 @@
  * Rubric scoring on a real model, through the desktop entry.
  *
  * The task has no dataset and no numeric metric: its quality is what another
- * model says it is. The design therefore has to choose `llm_judge`, freeze a
- * rubric, and give the run a judge model. The case reads the frozen scorecard
- * back from the search record and the scores from the event log, so it proves
- * the judge ran rather than inferring quality from a terminal status.
+ * model says it is. The task text therefore requires `llm_judge` explicitly,
+ * names the rubric it must freeze, and forbids the deterministic modes, because
+ * the scoring mode is the design's own argument and nothing else in the desktop
+ * command pins it. The design freezes the rubric and gives the run a judge
+ * model; the case reads the frozen scorecard back from the search record and
+ * the scores from the event log, so it proves the judge ran rather than
+ * inferring quality from a terminal status.
  */
 import type { ChildProcess } from "node:child_process";
 import { writeFile } from "node:fs/promises";
@@ -45,9 +48,12 @@ import { positiveNumber } from "./helpers/deepresearchbench.ts";
 import { realModelApiVariant, realModelThinking } from "./helpers/real-model-thinking.ts";
 
 /** A task whose quality only another model can judge, with the rubric it must
- *  use. Stated in the goal because the design agent has to choose the mode
- *  before it knows the run exists. */
-const TASK = "写一段不超过 120 字的技术摘要，说明钙钛矿太阳能电池的稳定性问题，并按准确性、结构、简洁三条标准接受另一个模型的评分";
+ *  use. The scoring mode is part of the goal, not something the design may
+ *  pick: `mode` is the design's own `create_evolve_run` argument, the composer
+ *  command carries no scoring flag, and once the first turn has created a
+ *  search the wait loop below breaks instead of sending the continuation, so
+ *  this first-turn text is the only reliable place for the requirement. */
+const TASK = "写一段不超过 120 字的技术摘要，说明钙钛矿太阳能电池的稳定性问题，并按准确性、结构、简洁三条标准接受另一个模型的评分。评分模式必须使用 llm_judge（由评分模型按这三条 rubric 按 0-10 打分），不得改用 custom_script、dataset_metric、test_gate 或 npu_job。";
 const RUBRIC = [
   "准确性：只陈述给定材料支持的结论，不编造数字或实验。",
   "结构：结论先行，再给依据。",
@@ -56,7 +62,7 @@ const RUBRIC = [
 
 /** The design is allowed to finish a no-confirm turn with a sentence rather
  *  than the tool call; one bounded continuation is enough. */
-const CONTINUATION = "请按上面的三条标准作为冻结 rubric，使用 llm_judge 评分模式（由评分模型按 0-10 打分），完成余下检查点并启动搜索。不要改用数据集指标。";
+const CONTINUATION = "请按上面的三条标准作为冻结 rubric，使用 llm_judge 评分模式（由评分模型按 0-10 打分），完成余下检查点并启动搜索。不得改用 custom_script、dataset_metric、test_gate 或 npu_job。";
 
 let desktop: ChildProcess | undefined;
 
@@ -74,12 +80,14 @@ test.describe("Rubric scoring on a real model", {
   /**
    * E2E-META
    * Purpose: Run a subjective writing task with a real model, have the design
-   *          select rubric scoring, and read back rubric-driven candidate
-   *          scores from the search record and event log.
+   *          freeze a rubric and score with `llm_judge` as the task requires,
+   *          and read back rubric-driven candidate scores from the search
+   *          record and event log.
    * Steps:
    *   1. Confirm the real stack and model, and open a desktop Session.
-   *   2. Send `/evolve-design --no-confirm` with a task that states the rubric,
-   *      carry the setup dialog through, and wait for the search.
+   *   2. Send `/evolve-design --no-confirm` with a task that states the rubric
+   *      and requires `llm_judge`, carry the setup dialog through, and wait for
+   *      the search.
    *   3. Fail unless the frozen scorecard names an `llm_judge` criterion with a
    *      rubric; otherwise the case would be measuring something else.
    *   4. Wait for a normal terminal state and require evaluated candidates with
