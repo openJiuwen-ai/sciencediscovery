@@ -196,6 +196,41 @@ describe("the model list", () => {
     assert.equal(markup.split(`aria-label="${TEXT.settings.model.delete}"`).length - 1, 2);
   });
 
+  it("resolves equal probe timestamps to the later model row", () => {
+    const provider = { hasApiToken: true, id: "p1", name: "DeepSeek", tokenOptional: false } as unknown as ModelProvider;
+    const testAt = "2026-12-10T00:00:00.000Z";
+    const test = (latencyMs: number) => ({
+      category: "ok",
+      destination: { apiProtocol: "openai-chat-completions", baseUrl: "https://api.example.test/v1" },
+      latencyMs,
+      message: "ok",
+      ok: true,
+      testedAt: testAt,
+      timeoutMs: 30_000,
+    });
+    const markup = renderToStaticMarkup(
+      <ModelSettings
+        actions={actions}
+        adding={false}
+        client={client}
+        onAddingChange={noop}
+        signedIn
+        state={state({
+          models: [
+            profile("m1", "DeepSeek · first", "first", { lastConnectivityTest: test(11), providerId: "p1" }),
+            profile("m2", "DeepSeek · second", "second", { lastConnectivityTest: test(22), providerId: "p1" }),
+          ],
+          providers: [provider],
+        })}
+      />,
+    );
+    const head = markup.slice(markup.indexOf("model-provider-head"), markup.indexOf("model-provider-rows"));
+    // Equal timestamps resolve to the later row by design; the tie-break is
+    // explicit so the heading cannot silently follow the loop's last-wins order.
+    assert.ok(head.includes(TEXT.settings.model.testOk(22)));
+    assert.ok(!head.includes(TEXT.settings.model.testOk(11)));
+  });
+
   it("keeps a profile with no provider record and shows a provider with no models", () => {
     const emptyProvider = {
       hasApiToken: false,
