@@ -35,9 +35,18 @@ time - the module attributes ``read_memory_with_context`` and
 ``memory_get_with_context`` - and returns one structured answer for a valid
 path with no file: ``success=False, error="file_not_found"``. ``memory_get``
 also carries ``disabled=True`` so the existing tool mapping reaches the same
-answer. Invalid paths, existing files and every other failure (permissions,
-workspace/manager not ready, sandbox errors) are forwarded to the original
-function untouched.
+answer.
+
+The decision is deliberately made *after* the original function runs: the
+wrapper only reacts to the upstream defect symptom (``read_memory``'s
+exact ``'NoneType' object has no attribute 'content'`` error, or
+``memory_get``'s empty-text success) and then confirms absence with
+``os.stat``. Only ``FileNotFoundError`` (or an existing non-regular file)
+counts as absent; any other stat failure - permissions, a missing parent, a
+sandbox mount error - forwards the original answer. Readiness is therefore
+upstream: a missing ``sys_operation`` or manager returns its own error before
+the symptom can appear, and a sandbox filesystem that can read the file
+returns its content instead of being overridden by a host-side check.
 
 The wrapper is installed lazily. Importing ``openjiuwen.core.memory.lite`` at
 interpreter start drags the whole memory/embedding stack onto the cold-start
@@ -60,6 +69,7 @@ import importlib.abc
 import importlib.machinery
 import logging
 import os
+import stat
 import sys
 from types import ModuleType
 from typing import Any
@@ -69,16 +79,18 @@ logger = logging.getLogger(__name__)
 _TARGET = "openjiuwen.core.memory.lite.memory_tool_ops"
 _ERROR = "file_not_found"
 _MARKER = "_sciencediscovery_memory_file_not_found_patch"
+_NONE_TYPE_CONTENT_ERROR = "'NoneType' object has no attribute 'content'"
 
 _PATCHED = False
 
 
 def _missing_file_path(module: ModuleType, ctx: Any, path: Any) -> str | None:
-    """Return the resolved path when it is a valid memory path with no file.
+    """Return the resolved path when the stat proves it is not a regular file.
 
-    ``None`` means "not this case": an invalid path, an existing file, or a
-    context the upstream function must handle itself. The original function is
-    then called, so its existing error stays exactly as it was.
+    Called only after the original function produced the upstream defect
+    symptom. ``None`` means "do not normalise": an invalid path, an existing
+    regular file, or any stat failure other than ``FileNotFoundError`` (for
+    example a permission error) keeps the original answer.
     """
     workspace = getattr(ctx, "workspace", None)
     if workspace is None:
@@ -96,28 +108,54 @@ def _missing_file_path(module: ModuleType, ctx: Any, path: Any) -> str | None:
     if not is_valid or not resolved:
         return None
     try:
-        if os.path.isfile(resolved):
-            return None
+        info = os.stat(resolved)
+    except FileNotFoundError:
+        return str(resolved)
     except (OSError, TypeError, ValueError):
+        # Permission/transport/sandbox failure: the upstream function already
+        # produced its answer, and that answer is not ours to rewrite.
         return None
-    return str(resolved)
+    # A directory or other non-regular entry is not a readable memory file.
+    return None if stat.S_ISREG(info.st_mode) else str(resolved)
+
+
+def _read_has_the_none_type_defect(result: Any) -> bool:
+    return (
+        isinstance(result, dict)
+        and result.get("success") is False
+        and result.get("error") == _NONE_TYPE_CONTENT_ERROR
+    )
+
+
+def _get_has_the_empty_success_defect(result: Any) -> bool:
+    return (
+        isinstance(result, dict)
+        and result.get("disabled") is False
+        and "text" in result
+        and "totalLines" in result
+        and result.get("text") == ""
+        and result.get("totalLines") == 0
+    )
 
 
 def _wrap_read_memory(module: ModuleType, original: Any) -> Any:
     @functools.wraps(original)
     async def read_memory_with_context(ctx, path, offset=None, limit=None):
-        missing = _missing_file_path(module, ctx, path)
-        if missing is not None:
-            logger.info(
-                "[MemoryTools] memory.file_not_found tool=read_memory path=%s", missing
-            )
-            return {
-                "success": False,
-                "path": missing,
-                "content": "",
-                "error": _ERROR,
-            }
-        return await original(ctx, path, offset=offset, limit=limit)
+        result = await original(ctx, path, offset=offset, limit=limit)
+        if _read_has_the_none_type_defect(result):
+            missing = _missing_file_path(module, ctx, path)
+            if missing is not None:
+                logger.info(
+                    "[MemoryTools] memory.file_not_found tool=read_memory path=%s",
+                    missing,
+                )
+                return {
+                    "success": False,
+                    "path": missing,
+                    "content": "",
+                    "error": _ERROR,
+                }
+        return result
 
     setattr(read_memory_with_context, _MARKER, True)
     return read_memory_with_context
@@ -126,19 +164,22 @@ def _wrap_read_memory(module: ModuleType, original: Any) -> Any:
 def _wrap_memory_get(module: ModuleType, original: Any) -> Any:
     @functools.wraps(original)
     async def memory_get_with_context(ctx, path, from_line=None, lines=None):
-        missing = _missing_file_path(module, ctx, path)
-        if missing is not None:
-            logger.info(
-                "[MemoryTools] memory.file_not_found tool=memory_get path=%s", missing
-            )
-            return {
-                "success": False,
-                "path": missing,
-                "text": "",
-                "disabled": True,
-                "error": _ERROR,
-            }
-        return await original(ctx, path, from_line=from_line, lines=lines)
+        result = await original(ctx, path, from_line=from_line, lines=lines)
+        if _get_has_the_empty_success_defect(result):
+            missing = _missing_file_path(module, ctx, path)
+            if missing is not None:
+                logger.info(
+                    "[MemoryTools] memory.file_not_found tool=memory_get path=%s",
+                    missing,
+                )
+                return {
+                    "success": False,
+                    "path": missing,
+                    "text": "",
+                    "disabled": True,
+                    "error": _ERROR,
+                }
+        return result
 
     setattr(memory_get_with_context, _MARKER, True)
     return memory_get_with_context

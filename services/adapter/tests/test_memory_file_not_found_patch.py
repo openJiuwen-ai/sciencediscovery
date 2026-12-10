@@ -17,8 +17,12 @@
 on ``PYTHONPATH``; the package name ``sciencediscovery_adapter`` is not on that
 path. These cases build that shape with stand-ins for JiuwenSwarm and the
 memory module, then assert the bootstrap gate arms the patch after
-``interface_deep`` loads and that the patch normalises only the missing-file
-case.
+``interface_deep`` loads.
+
+The second half pins the decision boundary: the wrapper calls the original
+first and normalises only the upstream defect symptom, after ``os.stat`` proves
+the path absent. Permission failures, an unready manager, an invalid path, an
+existing empty file and a non-missing success stay exactly as upstream answered.
 """
 
 import asyncio
@@ -38,9 +42,12 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 ADAPTER_PACKAGE = REPO_ROOT / "services" / "adapter" / "src" / "sciencediscovery_adapter"
 TARGET = "openjiuwen.core.memory.lite.memory_tool_ops"
 MARKER = "_sciencediscovery_memory_file_not_found_patch"
+NONE_TYPE = "'NoneType' object has no attribute 'content'"
 
 MEMORY_OPS = '''\
 import pathlib
+
+NONE_TYPE = "'NoneType' object has no attribute 'content'"
 
 
 def validate_memory_path(path, workspace):
@@ -50,11 +57,29 @@ def validate_memory_path(path, workspace):
 
 
 async def read_memory_with_context(ctx, path, offset=None, limit=None):
+    if path in ("missing.md", "denied.md"):
+        return {"success": False, "path": path, "content": "", "error": NONE_TYPE}
+    if path == "manager-down.md":
+        return {
+            "success": False,
+            "path": path,
+            "content": "",
+            "error": "Read failed, no available sys_operation.",
+        }
     return {"success": True, "path": path, "content": "ORIGINAL-READ"}
 
 
 async def memory_get_with_context(ctx, path, from_line=None, lines=None):
-    return {"path": path, "text": "ORIGINAL-GET", "disabled": False}
+    if path in ("missing.md", "denied.md", "empty.md"):
+        return {"path": path, "text": "", "totalLines": 0, "disabled": False}
+    if path == "manager-down.md":
+        return {
+            "path": path,
+            "text": "",
+            "disabled": True,
+            "error": "Memory manager not available",
+        }
+    return {"path": path, "text": "ORIGINAL-GET", "totalLines": 1, "disabled": False}
 '''
 
 STUB_FILES = {
@@ -86,6 +111,7 @@ from jiuwenswarm.server.runtime.mcp import call_timeout_patch
 from openjiuwen.core.memory.lite import memory_tool_ops
 
 MARKER = "_sciencediscovery_memory_file_not_found_patch"
+NONE_TYPE = "'NoneType' object has no attribute 'content'"
 if os.environ.get("EXPECT_PATCH") == "1":
     assert call_timeout_patch.applied, "the existing MCP hook no longer runs"
 patched = getattr(memory_tool_ops.read_memory_with_context, MARKER, False)
@@ -97,7 +123,20 @@ else:
 root = pathlib.Path(tempfile.mkdtemp())
 (root / "memory").mkdir()
 (root / "memory" / "exists.md").write_text("hello\\n", encoding="utf-8")
+(root / "memory" / "empty.md").write_text("", encoding="utf-8")
 ctx = type("Ctx", (), {"workspace": type("Ws", (), {"root_path": str(root)})()})()
+
+# A stat failure that is not FileNotFoundError: the original answer must stay.
+_real_stat = os.stat
+
+
+def _stat(path, *args, **kwargs):
+    if str(path).endswith("denied.md"):
+        raise PermissionError(13, "Permission denied", str(path))
+    return _real_stat(path, *args, **kwargs)
+
+
+os.stat = _stat
 
 
 async def check():
@@ -113,14 +152,37 @@ async def check():
         assert get_missing["error"] == "file_not_found", get_missing
         assert get_missing["success"] is False, get_missing
         assert get_missing["disabled"] is True, get_missing
-        # An existing file and an invalid path still take the upstream path.
+
+        # An existing file, an existing empty file and an invalid path keep the
+        # upstream answer; only the missing path above is normalised.
         assert (await memory_tool_ops.read_memory_with_context(ctx, "exists.md"))["content"] == "ORIGINAL-READ"
         assert (await memory_tool_ops.memory_get_with_context(ctx, "exists.md"))["text"] == "ORIGINAL-GET"
+        empty_get = await memory_tool_ops.memory_get_with_context(ctx, "empty.md")
+        assert empty_get == {
+            "path": "empty.md",
+            "text": "",
+            "totalLines": 0,
+            "disabled": False,
+        }, empty_get
         assert (await memory_tool_ops.read_memory_with_context(ctx, "invalid.md"))["content"] == "ORIGINAL-READ"
         assert (await memory_tool_ops.memory_get_with_context(ctx, "invalid.md"))["text"] == "ORIGINAL-GET"
+
+        # A non-FileNotFoundError stat failure (permission) is forwarded.
+        denied_read = await memory_tool_ops.read_memory_with_context(ctx, "denied.md")
+        assert denied_read["error"] == NONE_TYPE, denied_read
+        denied_get = await memory_tool_ops.memory_get_with_context(ctx, "denied.md")
+        assert denied_get["disabled"] is False and denied_get["text"] == "", denied_get
+
+        # An unready manager/sys_operation is forwarded, not reclassified.
+        assert (
+            await memory_tool_ops.read_memory_with_context(ctx, "manager-down.md")
+        )["error"] == "Read failed, no available sys_operation."
+        down_get = await memory_tool_ops.memory_get_with_context(ctx, "manager-down.md")
+        assert down_get["disabled"] is True, down_get
+        assert down_get["error"] == "Memory manager not available", down_get
     else:
-        assert missing["content"] == "ORIGINAL-READ", missing
-        assert get_missing["text"] == "ORIGINAL-GET", get_missing
+        assert missing["error"] == NONE_TYPE, missing
+        assert get_missing["text"] == "" and get_missing["disabled"] is False, get_missing
 
 
 asyncio.run(check())
@@ -179,50 +241,73 @@ def _fresh_patch_module():
     return importlib.import_module("sciencediscovery_adapter.memory_file_not_found_patch")
 
 
-def _stand_in_module(validate):
+def _stand_in_module():
     module = types.ModuleType(TARGET)
-    calls = {"read": 0, "get": 0}
-
-    async def read_memory_with_context(ctx, path, offset=None, limit=None):
-        calls["read"] += 1
-        return {"success": True, "path": path, "content": "ORIGINAL-READ"}
-
-    async def memory_get_with_context(ctx, path, from_line=None, lines=None):
-        calls["get"] += 1
-        return {"path": path, "text": "ORIGINAL-GET", "disabled": False}
-
-    module.validate_memory_path = validate
-    module.read_memory_with_context = read_memory_with_context
-    module.memory_get_with_context = memory_get_with_context
-    return module, calls
-
-
-def test_missing_file_is_normalised_and_everything_else_is_forwarded(tmp_path):
-    patch_module = _fresh_patch_module()
-    (tmp_path / "exists.md").write_text("hello\n", encoding="utf-8")
 
     def validate(path, workspace):
         if path == "invalid.md":
             return (False, "Invalid path")
-        return (True, str(tmp_path / path))
+        return (True, str(workspace.root_path / path))
 
-    module, calls = _stand_in_module(validate)
+    async def read_memory_with_context(ctx, path, offset=None, limit=None):
+        if path in ("missing.md", "denied.md", "folder"):
+            return {"success": False, "path": path, "content": "", "error": NONE_TYPE}
+        if path == "manager-down.md":
+            return {
+                "success": False,
+                "path": path,
+                "content": "",
+                "error": "Read failed, no available sys_operation.",
+            }
+        if path == "sandbox.md":
+            return {"success": True, "path": path, "content": "REMOTE-READ"}
+        return {"success": True, "path": path, "content": "ORIGINAL-READ"}
+
+    async def memory_get_with_context(ctx, path, from_line=None, lines=None):
+        if path in ("missing.md", "denied.md", "folder", "empty.md"):
+            return {"path": path, "text": "", "totalLines": 0, "disabled": False}
+        if path == "manager-down.md":
+            return {
+                "path": path,
+                "text": "",
+                "disabled": True,
+                "error": "Memory manager not available",
+            }
+        if path == "sandbox.md":
+            return {"path": path, "text": "REMOTE-GET", "totalLines": 1, "disabled": False}
+        return {"path": path, "text": "ORIGINAL-GET", "totalLines": 1, "disabled": False}
+
+    module.validate_memory_path = validate
+    module.read_memory_with_context = read_memory_with_context
+    module.memory_get_with_context = memory_get_with_context
+    return module
+
+
+def _call(module, name, ctx, path):
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(getattr(module, name)(ctx, path))
+    finally:
+        loop.close()
+
+
+def test_missing_file_is_normalised_only_after_the_original_and_a_stat(tmp_path, monkeypatch):
+    patch_module = _fresh_patch_module()
+    (tmp_path / "exists.md").write_text("hello\n", encoding="utf-8")
+    (tmp_path / "empty.md").write_text("", encoding="utf-8")
+    (tmp_path / "folder").mkdir()
+
+    module = _stand_in_module()
     sys.modules[TARGET] = module
     try:
         patch_module.apply_memory_file_not_found_patch()
         assert getattr(module.read_memory_with_context, MARKER, False)
         assert getattr(module.memory_get_with_context, MARKER, False)
-        loop = asyncio.new_event_loop()
-        try:
-            ctx = SimpleNamespace(workspace=SimpleNamespace(root_path=str(tmp_path)))
-            read_missing = loop.run_until_complete(
-                module.read_memory_with_context(ctx, "missing.md")
-            )
-            get_missing = loop.run_until_complete(
-                module.memory_get_with_context(ctx, "missing.md")
-            )
-        finally:
-            loop.close()
+        ctx = SimpleNamespace(workspace=SimpleNamespace(root_path=tmp_path))
+
+        # Missing: both tools get the same structured error.
+        read_missing = _call(module, "read_memory_with_context", ctx, "missing.md")
+        get_missing = _call(module, "memory_get_with_context", ctx, "missing.md")
         assert read_missing == {
             "success": False,
             "path": str(tmp_path / "missing.md"),
@@ -233,10 +318,41 @@ def test_missing_file_is_normalised_and_everything_else_is_forwarded(tmp_path):
         assert get_missing["disabled"] is True
         assert get_missing["error"] == read_missing["error"] == "file_not_found"
 
-        # Existing file, invalid path and workspace-less context forward.
-        assert patch_module._missing_file_path(module, ctx, "exists.md") is None
-        assert patch_module._missing_file_path(module, ctx, "invalid.md") is None
-        assert patch_module._missing_file_path(module, SimpleNamespace(workspace=None), "x") is None
+        # A directory is not a readable memory file.
+        assert _call(module, "read_memory_with_context", ctx, "folder")["error"] == "file_not_found"
+        assert _call(module, "memory_get_with_context", ctx, "folder")["error"] == "file_not_found"
+
+        # Existing regular files, including an empty one, keep the original.
+        assert _call(module, "read_memory_with_context", ctx, "exists.md")["content"] == "ORIGINAL-READ"
+        assert _call(module, "memory_get_with_context", ctx, "exists.md")["text"] == "ORIGINAL-GET"
+        assert _call(module, "memory_get_with_context", ctx, "empty.md")["disabled"] is False
+
+        # A sandbox/fs view that read the file outranks the host stat (which
+        # sees no file here): the non-symptom success is forwarded unread.
+        assert _call(module, "read_memory_with_context", ctx, "sandbox.md")["content"] == "REMOTE-READ"
+        assert _call(module, "memory_get_with_context", ctx, "sandbox.md")["text"] == "REMOTE-GET"
+
+        # Invalid path and unready manager/sys_operation keep upstream.
+        assert _call(module, "read_memory_with_context", ctx, "invalid.md")["content"] == "ORIGINAL-READ"
+        assert _call(module, "memory_get_with_context", ctx, "invalid.md")["text"] == "ORIGINAL-GET"
+        down_read = _call(module, "read_memory_with_context", ctx, "manager-down.md")
+        assert down_read["error"] == "Read failed, no available sys_operation."
+        down_get = _call(module, "memory_get_with_context", ctx, "manager-down.md")
+        assert down_get["disabled"] is True and down_get["error"] == "Memory manager not available"
+
+        # A permission/stat failure is not FileNotFoundError: forward it.
+        real_stat = patch_module.os.stat
+
+        def denied(path, *args, **kwargs):
+            if str(path).endswith("denied.md"):
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(patch_module.os, "stat", denied)
+        denied_read = _call(module, "read_memory_with_context", ctx, "denied.md")
+        assert denied_read["error"] == NONE_TYPE
+        denied_get = _call(module, "memory_get_with_context", ctx, "denied.md")
+        assert denied_get["disabled"] is False and denied_get["text"] == ""
     finally:
         sys.modules.pop(TARGET, None)
         for finder in list(sys.meta_path):
@@ -246,7 +362,7 @@ def test_missing_file_is_normalised_and_everything_else_is_forwarded(tmp_path):
 
 def test_apply_is_idempotent_and_a_missing_seam_is_a_no_op():
     patch_module = _fresh_patch_module()
-    module, calls = _stand_in_module(lambda path, workspace: (True, "/tmp/x"))
+    module = _stand_in_module()
     sys.modules[TARGET] = module
     try:
         patch_module.apply_memory_file_not_found_patch()

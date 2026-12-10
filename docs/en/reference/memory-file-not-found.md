@@ -20,7 +20,9 @@ On the pinned `openjiuwen` (0.1.17 @ `ad0c9df`), `read_memory` and `memory_get` 
 
 The harness tools (`openjiuwen.harness.tools.memory`) bind the module, not the functions, and read `success` for `ReadMemoryTool` and `disabled` for `MemoryGetTool` on every call, so both wrappers reach the tool output as `success=false, error="file_not_found"`. `memory_get` also carries `success=false` so either mapping produces the same answer.
 
-The seam is chosen so the patch is invisible to code that imported the module earlier: `memory_tool_ops.read_memory_with_context(...)` resolves the attribute at call time.
+The wrapper runs the original function first. It rewrites only the exact upstream defect symptom (`read_memory`'s `'NoneType' object has no attribute 'content'`, or `memory_get`'s empty-text success), and then treats the path as absent only when `os.stat` raises `FileNotFoundError` or reports a non-regular file. A permission/stat failure, an invalid path, a missing workspace/manager/`sys_operation`, a sandbox view that can read the file, and every other error keep the original answer.
+
+For callers that resolve the module attribute at call time (the harness tools this patch targets), the seam is visible even when the module was imported earlier. `openjiuwen.agent_teams.memory.member_memory_toolkit` instead binds `read_memory_with_context`/`memory_get_with_context` with a `from ... import` at import time; if it was imported before the shim armed, its member-memory tools keep the originals and are not covered.
 
 `sitecustomize.py` does **not** import the memory package. Importing `openjiuwen.core.memory.lite` pulls in the memory, embedding and parser stack (measured several seconds), which would move cold-start work onto the JiuwenSwarm listen path that patch `0010` removed. Instead the shim arms a meta-path finder; the first application import of the memory module wraps its loader and applies the patch before `ensure_manager`/tool calls can run. This is the same import-hook mechanism as `shell_structure_patch.py`.
 
@@ -40,9 +42,14 @@ The wrapper is idempotent (a marker on each function plus the module latch), and
 | `memory_get` existing `USER.md` | `disabled=false`, text | unchanged |
 | existing empty file | `success=true`, empty content/text | unchanged (`file_not_found` is not used) |
 | invalid path (`../x.md`) | upstream `Invalid path: directory traversal not allowed` | unchanged |
+| permission/stat failure on an existing path | upstream NoneType / empty success | unchanged (not `file_not_found`) |
+| `memory_get` with the manager unavailable | `Memory manager not available` | unchanged |
+| `read_memory` with `sys_operation` unavailable | `Read failed, no available sys_operation.` | unchanged |
 
 ## Coverage
 
-The shim only exists in a JiuwenSwarm process started with `SCIENCE_AGENT_JIUWENSWARM_BOOTSTRAP=1` and the adapter package directory on `PYTHONPATH`. The source/venv launchers do that: `scripts/jiuwenswarm.sh`, `scripts/jiuwenswarm.mjs`, `scripts/start-stack.sh` and the desktop launcher `services/launcher/src/jiuwenswarm.ts`. The `tui` channel from the issue is the gateway's `/tui` WebSocket route served by that same process (`JIUWENSWARM_GATEWAY_URL=ws://127.0.0.1:<gateway>/tui`), so those launches are covered.
+The shim only exists in a JiuwenSwarm process started with `SCIENCE_AGENT_JIUWENSWARM_BOOTSTRAP=1` and the adapter package directory on `PYTHONPATH`. The venv/dev rail does that: `scripts/jiuwenswarm.sh`, non-frozen `scripts/jiuwenswarm.mjs`, `scripts/start-stack.sh` and the embedded launcher `services/launcher/src/jiuwenswarm.ts`.
 
-Not covered: the frozen PyInstaller JiuwenSwarm entry. `application/scripts/freeze/sd_runtime_hook.py` installs only the MCP call-timeout hook, not this adapter `sitecustomize`, so a frozen build keeps the upstream answers. Other consumers of `openjiuwen` outside these processes are also unchanged. The upstream fix in `memory_tool_ops.py` (return `file_not_found` when the read result has no data) is still required for those paths; this shim is the in-repository compatibility fix until the pin moves.
+The `tui` name from the issue is only the gateway's `/tui` WebSocket route (`JIUWENSWARM_GATEWAY_URL=ws://127.0.0.1:<gateway>/tui`); both the venv/dev rail and the frozen packaged rail serve it. The issue reports darwin + tui without naming a rail, so the reporter's own environment is **not established as covered**.
+
+Not covered: packaged installs spawn the frozen `sd-jw` onedir (`scripts/jiuwenswarm.mjs` packaged mode; the macOS payload in `application/scripts/build-mac.sh`). `application/scripts/freeze/sd_runtime_hook.py` installs only the MCP call-timeout hook, not this adapter `sitecustomize`, so those processes keep the upstream answers. Other consumers of `openjiuwen` outside the covered processes, including the member-memory toolkit when imported early, are also unchanged. The upstream fix in `memory_tool_ops.py` (return `file_not_found` when the read result has no data) is still required for all of those paths; this shim is the in-repository compatibility fix for the venv/dev rail until the pin moves.

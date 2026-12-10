@@ -66,13 +66,19 @@ success with empty text. The shim wraps `read_memory_with_context` and
 `memory_get_with_context` in
 `openjiuwen.core.memory.lite.memory_tool_ops` (the functions
 `openjiuwen.harness.tools.memory.ReadMemoryTool` and `MemoryGetTool` call) and
-returns `success=false, error="file_not_found"` from both. Existing files and
-invalid paths keep their upstream results. It edits no wheel file and replaces
-no dependency; the module is imported lazily when the memory package is first
-used, so it adds nothing to the cold-start path. It only runs in
-`SCIENCE_AGENT_JIUWENSWARM_BOOTSTRAP=1` JiuwenSwarm processes; the frozen
-PyInstaller entry is not covered and still needs the upstream fix. The rule and
-its measurements are in `docs/en/reference/memory-file-not-found.md` and
+returns `success=false, error="file_not_found"` from both. It runs the
+original first and normalises only that defect symptom after an
+`os.stat` that reports `FileNotFoundError` (or a non-regular file); existing
+files, invalid paths, permission/stat failures and an unready
+manager/`sys_operation` keep their upstream results. It edits no wheel file and
+replaces no dependency; the module is imported lazily when the memory package
+is first used, so it adds nothing to the cold-start path. It only runs in
+`SCIENCE_AGENT_JIUWENSWARM_BOOTSTRAP=1` JiuwenSwarm processes. The venv/dev
+rail is covered (`jiuwenswarm.sh`, non-frozen `jiuwenswarm.mjs`,
+`start-stack.sh`, embedded launcher); packaged installs run the frozen `sd-jw`
+entry, whose runtime hook does not install this shim, and still need the
+upstream fix. The rule and its measurements are in
+`docs/en/reference/memory-file-not-found.md` and
 `docs/zh/reference/memory-file-not-found.md`.
 Ready MCP connectors can become available in the same task through
 `mcp_readiness` and `mcp_recovered_call`; their execution authorization remains

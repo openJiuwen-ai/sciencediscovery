@@ -52,6 +52,7 @@ SWARM_STUB = {
 
 SCRIPT = r'''
 import asyncio
+import os
 import pathlib
 import tempfile
 
@@ -154,7 +155,41 @@ async def main():
     assert raw_get["success"] is False and raw_get["error"] == MISSING, raw_get
     assert raw_get["disabled"] is True, raw_get
 
-    for ctx in (existing, missing):
+    # 3. A non-FileNotFoundError stat failure (permission) stays upstream.
+    real_stat = os.stat
+
+    def denied(path, *args, **kwargs):
+        if str(path).endswith("denied.md"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_stat(path, *args, **kwargs)
+
+    os.stat = denied
+    denied_read = await read_missing.invoke({"path": "denied.md"})
+    assert denied_read.success is False, denied_read
+    assert denied_read.error != MISSING, denied_read.error
+    assert "NoneType" in denied_read.error, denied_read.error
+    denied_get = await get_missing.invoke({"path": "denied.md"})
+    assert denied_get.success is True, denied_get
+    assert denied_get.data["disabled"] is False, denied_get.data
+    assert denied_get.data["text"] == "", denied_get.data
+
+    # 4. Readiness failures keep their upstream answers, not file_not_found.
+    not_ready = context(missing_root)
+
+    async def _manager_not_ready():
+        return False
+
+    not_ready.ensure_manager = _manager_not_ready
+    not_ready_get = await MemoryGetTool(not_ready).invoke({"path": "missing.md"})
+    assert not_ready_get.success is False, not_ready_get
+    assert not_ready_get.error == "Memory manager not available", not_ready_get.error
+
+    no_sysop = MemoryToolContext(workspace=Workspace(root_path=missing_root), sys_operation=None)
+    no_sysop_read = await ReadMemoryTool(no_sysop).invoke({"path": "missing.md"})
+    assert no_sysop_read.success is False, no_sysop_read
+    assert no_sysop_read.error == "Read failed, no available sys_operation.", no_sysop_read.error
+
+    for ctx in (existing, missing, not_ready):
         if ctx.manager is not None:
             await ctx.manager.close()
 

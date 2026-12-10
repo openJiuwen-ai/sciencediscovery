@@ -20,7 +20,9 @@
 
 harness 工具（`openjiuwen.harness.tools.memory`）持有的是模块而不是函数，每次调用才读取属性；`ReadMemoryTool` 用 `success`、`MemoryGetTool` 用 `disabled` 映射工具结果，因此两个包装都会以 `success=false, error="file_not_found"` 到达工具输出。`memory_get` 同时带上 `success=false`，两种映射都得到同一答案。
 
-切点选在调用时才解析的模块属性上，所以更早 import 了该模块的代码也能看到包装后的函数。
+包装先调用原函数。只有出现上游缺陷的确切症状（`read_memory` 的 `'NoneType' object has no attribute 'content'`，或 `memory_get` 的空文本成功）时，才继续用 `os.stat` 确认：只有 `FileNotFoundError` 或「存在但不是普通文件」才算缺失。权限/stat 失败、非法路径、workspace/manager/`sys_operation` 未就绪、sandbox 视图能读到文件，以及其它错误，都保留原答案。
+
+对于在调用时才解析模块属性的调用方（本补丁针对的 harness 工具），即使模块更早被 import，切点仍然可见。`openjiuwen.agent_teams.memory.member_memory_toolkit` 则是在 import 时用 `from ... import` 绑定 `read_memory_with_context`/`memory_get_with_context`；如果它在补丁挂接前就被 import，它的 member-memory 工具仍持有原函数，不在覆盖范围内。
 
 `sitecustomize.py` **不会** import 记忆包。import `openjiuwen.core.memory.lite` 会把记忆、embedding、解析器整条链拉起来（实测数秒），等于把冷启动开销重新放回补丁 `0010` 已经移走的 JiuwenSwarm listen 路径。补丁改为挂一个 meta-path finder：应用第一次 import 记忆模块时包装其 loader，在 `ensure_manager`/工具调用之前完成打补丁。这与 `shell_structure_patch.py` 使用同一套 import-hook 机制。
 
@@ -40,9 +42,14 @@ harness 工具（`openjiuwen.harness.tools.memory`）持有的是模块而不是
 | `memory_get` 读已存在的 `USER.md` | `disabled=false`，文本 | 不变 |
 | 已存在的空文件 | `success=true`，空内容/文本 | 不变（不会变成 `file_not_found`） |
 | 非法路径（`../x.md`） | 上游 `Invalid path: directory traversal not allowed` | 不变 |
+| 已存在路径上的权限/stat 失败 | 上游 NoneType / 空文本成功 | 不变（不会变成 `file_not_found`） |
+| manager 不可用时的 `memory_get` | `Memory manager not available` | 不变 |
+| `sys_operation` 不可用时的 `read_memory` | `Read failed, no available sys_operation.` | 不变 |
 
 ## 覆盖范围
 
-补丁只存在于以 `SCIENCE_AGENT_JIUWENSWARM_BOOTSTRAP=1` 装配、且 `PYTHONPATH` 带 adapter 包目录的 JiuwenSwarm 进程。源码/venv 启动路径都满足：`scripts/jiuwenswarm.sh`、`scripts/jiuwenswarm.mjs`、`scripts/start-stack.sh` 和桌面启动器 `services/launcher/src/jiuwenswarm.ts`。Issue 报告的 `tui` 渠道是同一进程内 gateway 的 `/tui` WebSocket 路由（`JIUWENSWARM_GATEWAY_URL=ws://127.0.0.1:<gateway>/tui`），因此这些启动方式都在覆盖范围内。
+补丁只存在于以 `SCIENCE_AGENT_JIUWENSWARM_BOOTSTRAP=1` 装配、且 `PYTHONPATH` 带 adapter 包目录的 JiuwenSwarm 进程。venv/dev 启动路径满足这些条件：`scripts/jiuwenswarm.sh`、非 frozen 的 `scripts/jiuwenswarm.mjs`、`scripts/start-stack.sh` 和嵌入式启动器 `services/launcher/src/jiuwenswarm.ts`。
 
-未覆盖：PyInstaller 冻结的 JiuwenSwarm 入口。`application/scripts/freeze/sd_runtime_hook.py` 只安装 MCP call-timeout hook，没有安装这份 adapter `sitecustomize`，冻结包仍走上游行为；这些进程之外的其它 `openjiuwen` 使用方也不受影响。上游 `memory_tool_ops.py` 的修复（读取结果无 data 时返回 `file_not_found`）仍然是这些路径所需要的，本补丁只是 pin 升级前在本仓库内的兼容修复。
+Issue 里的 `tui` 只是 gateway 的 `/tui` WebSocket 路由名（`JIUWENSWARM_GATEWAY_URL=ws://127.0.0.1:<gateway>/tui`），venv/dev 启动路径和 frozen 打包路径都会提供它。Issue 报告的是 darwin + tui，没有说明用的是哪条启动路径，因此**不能认定报告者自己的环境已被覆盖**。
+
+未覆盖：打包安装会启动 frozen `sd-jw` onedir（`scripts/jiuwenswarm.mjs` 的 packaged 模式；macOS payload 见 `application/scripts/build-mac.sh`）。`application/scripts/freeze/sd_runtime_hook.py` 只安装 MCP call-timeout hook，没有安装这份 adapter `sitecustomize`，所以这些进程仍走上游行为。覆盖进程之外的其它 `openjiuwen` 使用方（包括被提前 import 的 member-memory toolkit）同样不变。上游 `memory_tool_ops.py` 的修复（读取结果无 data 时返回 `file_not_found`）仍然是这些路径所需要的；本补丁只是 pin 升级前针对 venv/dev 启动路径的兼容修复。
