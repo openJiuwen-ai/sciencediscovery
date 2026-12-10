@@ -241,6 +241,8 @@ A resident interpreter could otherwise leave a thread or subprocess writing afte
 
 Historical Session profiles are not injected. Select cwd and environment on every call; put required exports and commands in the same script. Python/R memory is not retained between calls. Notebook-style shared memory is outside this implementation.
 
+A terminal Execution record carries two verdicts, not one. `state` says whether the process ran and produced a result; `outcome` says what the command's own exit code meant (`succeeded`, `command-failed`, `network-denied`, `infrastructure-failed`, `cancelled`). A non-zero exit is `completed` with `outcome: "command-failed"`, never `state: "failed"` — that state is reserved for an execution with no result, such as a rejected submission or a sandbox that never started. Checkpoint continuation reads `outcome` for the same reason: it resumes only from a command that ran and failed, because a sandbox that never started leaves nothing to resume. Records written before `outcome` existed stored that same fact as `state: "failed"` plus a non-zero exit code, and are read through the same rule.
+
 ## 8. Real-model Runner recovery E2E
 
 [`test/journey-runner-recovery-real.spec.ts`](../../../test/journey-runner-recovery-real.spec.ts)

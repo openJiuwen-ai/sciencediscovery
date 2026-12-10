@@ -259,6 +259,8 @@ HTTP `/execute`、`/execute-shell`、`/shell-executions` 在创建 Workspace 或
 
 历史 Session profile 不再注入。每次显式选择 cwd 与环境，需要的 export 和命令写在同一个脚本中。Python/R 内存不跨调用保留；Notebook 式共享内存不属于本次实现。
 
+终态 Execution 记录携带两个判定，而不是一个。`state` 表示进程是否跑完并产出了结果；`outcome` 表示命令自己的退出码意味着什么（`succeeded`、`command-failed`、`network-denied`、`infrastructure-failed`、`cancelled`）。非零退出是 `completed` + `outcome: "command-failed"`，不会是 `state: "failed"`——该状态只留给没有产出结果的执行，例如提交被拒或沙箱从未启动。检查点续跑读的同样是 `outcome`：它只从"跑过且失败"的命令继续，而沙箱从未启动就没有可续的东西。在 `outcome` 字段出现之前写入的记录，把同一事实记为 `state: "failed"` 加非零退出码，按同一规则读取。
+
 ## 8. Runner 恢复的真实模型 E2E
 
 [`test/journey-runner-recovery-real.spec.ts`](../../../test/journey-runner-recovery-real.spec.ts)
