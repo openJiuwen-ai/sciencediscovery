@@ -1118,6 +1118,7 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
             className="trajectory-search"
             onChange={(event) => setQuery(event.currentTarget.value)}
             placeholder={TEXT.trajectoryView.searchPlaceholder}
+            title={query.trim() === "" ? TEXT.trajectoryView.searchPlaceholder : query}
             type="search"
             value={query}
           />

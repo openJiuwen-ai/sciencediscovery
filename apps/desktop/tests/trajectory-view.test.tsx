@@ -974,7 +974,9 @@ describe("trajectory board", () => {
     });
     try {
       await settle();
+      assert.equal(searchInput(view).props.title, TEXT.trajectoryView.searchPlaceholder);
       await type(view, "请求 2");
+      assert.equal(searchInput(view).props.title, "请求 2");
       assert.match(markup(view), /second question/);
       assert.equal(markup(view).includes("first question"), false);
     } finally {
