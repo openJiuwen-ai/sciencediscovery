@@ -149,4 +149,17 @@ test("W44: a run leaves no probe directory behind", () => {
   });
   assert.equal(run.status, 2);
   assert.equal(existsSync(probeTmp), before, "a refused run must not create or leave the probe directory");
+
+});
+
+test("W44: the probe directory is ignored by git, so a leftover is never staged", () => {
+  // The script now cleans the directory up on every exit path. The ignore
+  // rule is the second half of the same guard: a run killed from the outside
+  // (a closed terminal, a cancelled job) cannot clean up after itself, and a
+  // bare `git add -A` in that state must not pick the directory up.
+  const probeRelative = join(".probe-tmp", "x").split(/[\\/]/).join("/");
+  const run = spawnSync("git", ["check-ignore", "-q", "--", probeRelative], {
+    cwd: join(here, ".."), encoding: "utf8", timeout: 30_000,
+  });
+  assert.equal(run.status, 0, `git check-ignore must recognise ${probeRelative}; stderr: ${run.stderr}`);
 });
