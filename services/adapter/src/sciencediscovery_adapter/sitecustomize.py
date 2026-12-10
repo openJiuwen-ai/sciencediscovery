@@ -23,6 +23,12 @@ adapter and applies the already-imported patch immediately after that module is
 loaded, before startup prewarming can create an MCP client. Without this hook,
 the first prewarmed client keeps JiuwenSwarm's 30-second fallback for its whole
 lifetime.
+
+The same post-import point installs the two per-item upstream compatibility
+patches: the shell-permission narrowing (#1692) and the missing-memory-file
+normalisation (#2135). The shell patch resolves its engine module there; the
+memory patch only arms a finder, because importing the memory package eagerly
+would put its cold-start cost on the listen path.
 """
 
 from __future__ import annotations
@@ -67,6 +73,19 @@ class _PatchAfterImportLoader(importlib.abc.Loader):
             from shell_structure_patch import apply_shell_structure_patch
 
         apply_shell_structure_patch()
+
+        # A memory path that exists in the workspace schema but names no file
+        # must answer `file_not_found` on both read_memory and memory_get, not
+        # leak the upstream NoneType/empty-success answers (#2135). The patch
+        # arms a finder, so importing the memory package stays off this path.
+        try:
+            from sciencediscovery_adapter.memory_file_not_found_patch import (
+                apply_memory_file_not_found_patch,
+            )
+        except ImportError:
+            from memory_file_not_found_patch import apply_memory_file_not_found_patch
+
+        apply_memory_file_not_found_patch()
 
 
 class _PatchBeforePrewarmFinder(importlib.abc.MetaPathFinder):

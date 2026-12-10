@@ -55,6 +55,25 @@ only when that command also carries something the hook would otherwise relax,
 such as a `$var` expansion. The rule and
 its measurements are in `docs/en/reference/shell-permission-complexity.md` and
 `docs/zh/reference/shell-permission-complexity.md`.
+
+A second recorded exception (owner decision, 2026-12-10): the same adapter
+`sitecustomize.py` installs
+`services/adapter/src/sciencediscovery_adapter/memory_file_not_found_patch.py`.
+When a memory path is valid but its file does not exist, the pinned
+`openjiuwen` memory tools answer two different wrong results: `read_memory`
+leaks `'NoneType' object has no attribute 'content'` and `memory_get` returns
+success with empty text. The shim wraps `read_memory_with_context` and
+`memory_get_with_context` in
+`openjiuwen.core.memory.lite.memory_tool_ops` (the functions
+`openjiuwen.harness.tools.memory.ReadMemoryTool` and `MemoryGetTool` call) and
+returns `success=false, error="file_not_found"` from both. Existing files and
+invalid paths keep their upstream results. It edits no wheel file and replaces
+no dependency; the module is imported lazily when the memory package is first
+used, so it adds nothing to the cold-start path. It only runs in
+`SCIENCE_AGENT_JIUWENSWARM_BOOTSTRAP=1` JiuwenSwarm processes; the frozen
+PyInstaller entry is not covered and still needs the upstream fix. The rule and
+its measurements are in `docs/en/reference/memory-file-not-found.md` and
+`docs/zh/reference/memory-file-not-found.md`.
 Ready MCP connectors can become available in the same task through
 `mcp_readiness` and `mcp_recovered_call`; their execution authorization remains
 independent of configuration approval. Model, thinking and review settings are
