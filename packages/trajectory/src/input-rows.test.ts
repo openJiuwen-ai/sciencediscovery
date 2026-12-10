@@ -86,6 +86,15 @@ test("a long checkpoint keeps the summary body, unescaped, beyond the row previe
   assert.equal((aligned.rows[0]!.text ?? "").includes("Durable context authority contract"), false);
 });
 
+test("a checkpoint without the current envelope still yields its text", () => {
+  const legacy = {
+    role: "user", name: "summary", content: "[ScienceDiscovery summary checkpoint]\nlegacy body",
+    additional_kwargs: { hide_from_ui: true, sciencediscovery_summary_checkpoint: true },
+  };
+  const aligned = alignModelInput(undefined, input([legacy, user("q1")]));
+  assert.equal(aligned.rows[0]!.text, "legacy body");
+});
+
 test("a rewritten old message marks a trim without inventing a message count", () => {
   const previous = input([user("q1"), assistant("a1"), tool("old output"), assistant("a2")]);
   const aligned = alignModelInput(previous, input([user("q1"), assistant("a1"), tool("pruned preview"), assistant("a2"), user("q2")]));
