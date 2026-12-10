@@ -572,6 +572,15 @@ export function setupAutoUpdate(opts: SetupOptions): void {
       // so the swap cannot race a live python worker.
       pendingInstall = false;
       autoUpdater.quitAndInstall(false, true);
+    }).catch((err: unknown) => {
+      // The stop failed, so nothing installs. Put the card back the way it
+      // was: left busy, the button would read "installing" over an install
+      // that is not happening, and every later click would return at the
+      // guard above. The backend is still up, so the gate is consulted
+      // again on the next click.
+      installing = false;
+      log(`update install aborted: ${String(err)}`);
+      setPhase("ready");
     });
   };
 

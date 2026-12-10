@@ -633,6 +633,39 @@ test("flow (W41): a second click on a ready card never jumps ahead of the stop i
   assert.equal(h.updater.installs[0].silent, false);
 });
 
+test("flow (W52): a stop that fails puts the ready card back, and the install can be retried", async () => {
+  // F31. The card turns busy the moment the stop starts, so a second click
+  // cannot jump ahead of it. When the stop fails nothing installs, and the
+  // card has to stop being busy, or the button reads "installing" forever
+  // over an install that is not happening.
+  let attempts = 0;
+  const h = makeSetupHarness({
+    // The backend is running throughout: the gate blocks the card, and each
+    // attempt to install goes through the "stop and install" dialog.
+    stackFacts: () => ({ hasHandle: true, stopInFlight: false }),
+    stopStack: async () => {
+      attempts++;
+      if (attempts === 1) throw new Error("the backend would not stop");
+    },
+  });
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard(); // gate blocks: the backend is running
+  assert.equal(h.drainBlockedMessages.length, 1);
+  h.clickDrainRetry(); // "stop and install": the stop fails
+  await flush(2);
+  assert.equal(h.updater.installs.length, 0, "nothing installs when the stop failed");
+  assert.equal(h.card.busy, false, "the card is no longer busy after a failed stop");
+  assert.match(h.logs.join("\n"), /update install aborted/, "the failure is written to the log");
+  h.clickCard(); // the gate blocks again, since the backend is still running
+  assert.equal(h.drainBlockedMessages.length, 2, "the card answers a click again");
+  h.clickDrainRetry(); // the second attempt stops the backend and installs
+  await flush(3);
+  assert.equal(attempts, 2, "a click after the failure starts a new attempt");
+  assert.equal(h.updater.installs.length, 1, "the retried install happens once");
+});
+
 test("flow (W41): clicking the card while idle does nothing", () => {
   const h = makeSetupHarness();
   h.clickCard();
