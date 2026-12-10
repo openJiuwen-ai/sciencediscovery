@@ -12,7 +12,12 @@ test.describe("LLM Wiki configuration journey", { tag: ["@isolation:global", "@c
   /**
    * E2E-META
    * Purpose: A user sees that an unconfigured Wiki cannot be selected, can save a URL and token, and sees an unreachable service reported before asking the Agent.
-   * Steps: 1. Open built-in MCP settings. 2. Reject an invalid origin. 3. Save an unreachable origin and observe unavailable status. 4. Confirm session picker cannot enable it. 5. Remove the URL and observe unconfigured status.
+   * Steps:
+   * 1. Open built-in MCP settings and read the unconfigured state.
+   * 2. Reject an origin that carries an API path.
+   * 3. Save an unreachable origin and observe the unavailable status.
+   * 4. Confirm the session picker cannot newly enable it.
+   * 5. Remove the URL and observe the unconfigured status again.
    * Environment: Isolated local stack and data directory built from the candidate commit.
    * Type: mocked
    * LLM: none; no model endpoint is called.
