@@ -26,7 +26,7 @@ function modelInput(value: unknown): ModelInputLike {
 /** One row the ledger draws before the assistant's reply for this request. */
 export interface TrajectoryInputRow {
   kind: "user" | "context" | "compacted" | "trimmed";
-  /** First line of the message, at most 300 characters. Absent on markers. */
+  /** User/context rows: first line of the message, at most 300 characters. A compacted row carries the recorded summary body instead, multi-line and unescaped, bounded by the producer's 6000-character render budget. */
   text?: string;
   /** Context rows: stable source key, e.g. `durable:active_skills` or `attachment:artifact`. */
   source?: string;
