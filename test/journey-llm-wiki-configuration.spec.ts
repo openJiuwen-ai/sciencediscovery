@@ -55,7 +55,7 @@ test.describe("LLM Wiki configuration journey", { tag: ["@isolation:global", "@c
         expect(await response.json()).toEqual({ url: "http://127.0.0.1:9", hasToken: true });
       });
       await journey.step("检查会话入口", "不可用的 Wiki 无法被新勾选", async () => {
-        await page.getByRole("dialog", { name: "系统设置" }).getByRole("button", { name: "取消并关闭" }).click();
+        await page.getByRole("dialog", { name: "系统设置" }).getByRole("button", { name: "取消并关闭" }).first().click();
         await page.locator(".connector-picker-trigger").click();
         const wiki = page.locator(".connector-picker-popover li").filter({ hasText: "LLM Wiki" });
         await expect(wiki.locator("input[type=checkbox]")).toBeDisabled();
