@@ -184,7 +184,8 @@ test("a managed Project keeps its data-directory workspace and cannot be re-poin
   const outside = await externalFolder(context);
   const project = await store.createProject("Managed");
   const session = await store.createSession(project.id, "One", {}, {}, { allowUnconfiguredModel: true });
-  assert.equal(project.workspaceKind, "managed");
+  assert.equal(Object.hasOwn(project, "workspaceKind"), false, "a managed Project stores no workspaceKind; absence means managed");
+  assert.notEqual(project.workspaceKind, "external", "a managed Project is never external");
   assert.equal(store.workspacePath(session.id), resolve(dataDir, "projects", project.id, "sessions", session.id, "workspace"));
   await assert.rejects(store.updateProjectExternalRoot(project.id, outside), /Only an external Project/i);
   assert.equal(store.workspacePath(session.id), resolve(dataDir, "projects", project.id, "sessions", session.id, "workspace"));
@@ -219,10 +220,58 @@ test("a catalog written before external workspaces upgrades every old Project to
   await reopened.load();
   context.after(() => reopened.close());
   const upgraded = reopened.getProject(project.id)!;
-  assert.equal(upgraded.workspaceKind, "managed");
+  assert.equal(Object.hasOwn(upgraded, "workspaceKind"), false, "an old record stays without the field; absence means managed");
+  assert.notEqual(upgraded.workspaceKind, "external", "an old record is never guessed to be external");
   assert.equal(upgraded.externalRoot, undefined);
   assert.equal(reopened.workspacePath(session.id), managedWorkspace, "old data keeps the workspace it had");
-  assert.notEqual(upgraded.workspaceKind, "external", "an old record is never guessed to be external");
+});
+
+test("the catalog persists workspaceKind only for an external Project", async (context) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "store-external-persisted-"));
+  context.after(() => rm(dataDir, { recursive: true, force: true }));
+  const outside = await externalFolder(context);
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const managed = await store.createProject("Managed");
+  const external = await store.createProject("External", {}, undefined, undefined, undefined, outside);
+  store.close();
+
+  const persistedProjects = (): Array<Record<string, unknown>> => {
+    const db = new DatabaseSync(resolve(dataDir, "catalog.sqlite"));
+    try {
+      const row = db.prepare("SELECT json FROM catalog_state WHERE id = 1").get() as { json: string };
+      return (JSON.parse(row.json) as { projects: Array<Record<string, unknown>> }).projects;
+    } finally {
+      db.close();
+    }
+  };
+  const rowOf = (projectId: string) => persistedProjects().find((entry) => entry.id === projectId)!;
+
+  // A research package embeds the whole Project record in records.json, so a
+  // redundant "managed" key changes the package's bytes and tar block layout.
+  assert.equal(Object.hasOwn(rowOf(managed.id), "workspaceKind"), false,
+    "a managed Project's persisted record must not gain a workspaceKind key");
+  assert.equal(rowOf(external.id).workspaceKind, "external", "an external Project's record keeps the exact kind");
+
+  // An earlier build of this branch wrote "managed" explicitly. That catalog
+  // still loads as managed and the same load drops the key again, so a package
+  // built from it does not carry the extra bytes.
+  const db = new DatabaseSync(resolve(dataDir, "catalog.sqlite"));
+  try {
+    const row = db.prepare("SELECT json FROM catalog_state WHERE id = 1").get() as { json: string };
+    const catalog = JSON.parse(row.json) as { projects: Array<Record<string, unknown>> };
+    catalog.projects.find((entry) => entry.id === managed.id)!.workspaceKind = "managed";
+    db.prepare("UPDATE catalog_state SET json = ? WHERE id = 1").run(JSON.stringify(catalog));
+  } finally {
+    db.close();
+  }
+  const reopened = new SessionStore(dataDir);
+  context.after(() => reopened.close());
+  await reopened.load();
+  const loaded = reopened.getProject(managed.id)!;
+  assert.equal(Object.hasOwn(loaded, "workspaceKind"), false, "a stored managed key is dropped on load");
+  assert.notEqual(loaded.workspaceKind, "external", "a stored managed key never makes the Project external");
+  assert.equal(Object.hasOwn(rowOf(managed.id), "workspaceKind"), false, "the load's migration save drops the managed key from disk");
 });
 
 test("a missing external folder does not keep the catalog from loading", async (context) => {

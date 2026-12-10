@@ -1310,18 +1310,23 @@ export class SessionStore {
       // Upgrade path: records written before external workspaces existed carry
       // no `workspaceKind` at all. They are managed Projects and must keep the
       // exact workspace they had; only a record that actually names an external
-      // root is treated as external.
-      const { externalRoot: savedExternalRoot, ...rest } = project as typeof project & { externalRoot?: unknown };
-      const external = rest.workspaceKind === "external"
+      // root is treated as external. The field is written to the catalog only
+      // for an external Project: absence already means managed, and a research
+      // package embeds this record, so a redundant `"managed"` would change the
+      // package's bytes. Dropping a stored `"managed"` also cleans it up on the
+      // next save.
+      const { externalRoot: savedExternalRoot, workspaceKind: savedWorkspaceKind, ...rest } = project as typeof project & { externalRoot?: unknown };
+      const external = savedWorkspaceKind === "external"
         && typeof savedExternalRoot === "string" && savedExternalRoot.trim() !== "";
       return {
         ...rest,
-        ...(external ? { externalRoot: savedExternalRoot as string } : {}),
+        ...(external
+          ? { externalRoot: savedExternalRoot as string, workspaceKind: "external" as const }
+          : {}),
         remoteRunnerHostIds: Array.isArray(rest.remoteRunnerHostIds)
           ? rest.remoteRunnerHostIds.filter((id): id is string => typeof id === "string")
           : [],
         settingsOverrides: normalizeRuntimeSettings(rest.settingsOverrides, modelIds, this.skillIds, false, this.connectorIds),
-        workspaceKind: external ? "external" as const : "managed" as const,
       };
     });
     // Keep the cross-process registry in step with the catalog: workspace
@@ -4916,7 +4921,7 @@ export class SessionStore {
       remoteRunnerHostIds: allowedHosts,
       ...(allowedRunners ? { runnerIds: allowedRunners } : {}),
       settingsOverrides,
-      workspaceKind: external ? "external" as const : "managed" as const,
+      ...(external ? { workspaceKind: "external" as const } : {}),
     };
   }
 
