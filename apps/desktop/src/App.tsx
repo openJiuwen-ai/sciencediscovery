@@ -45,6 +45,7 @@ import type {
   Subagent,
   SubagentStep,
   Specialist,
+  WorkbenchSearchResult,
 } from "./api/types.js";
 import { CATALOG_FAILURES_BEFORE_STALE, createCatalogPoll } from "./app/catalog-poll.js";
 import { resumeGitSkillImport } from "./app/git-skill-import-job.js";
@@ -858,6 +859,20 @@ export function App({ initialToken }: Props) {
     setPanelGroup("artifacts");
     setWorkspaceOpen(true);
   }, []);
+
+  /**
+   * A search result the reader picked. 会话 and 项目 keep their own moves; an
+   * artifact also opens the panel on 产物 before its document arrives, because
+   * the panel may be closed or left on another group and the hit names a
+   * document, not a place in the sidebar.
+   */
+  const openSearchHit = useCallback((result: WorkbenchSearchResult) => {
+    // A hit with no Session — the Session was deleted between the search and
+    // the click — cannot open a document: the hook returns without one, and
+    // opening the panel here would leave an empty 产物 column.
+    if (result.kind === "artifact" && result.sessionId !== undefined) openArtifactPanel();
+    actions.openSearchResult(result);
+  }, [actions.openSearchResult, openArtifactPanel]);
 
   /**
    * A turn strip's card (#1252): read the file in the panel, where files are
@@ -2080,7 +2095,7 @@ export function App({ initialToken }: Props) {
             onSearch={(query) => actions.search(query)}
             onSearchMore={() => actions.searchMore()}
             searchMoreBusy={actions.searchMoreBusy}
-            onSearchOpen={(result) => actions.openSearchResult(result)}
+            onSearchOpen={openSearchHit}
             onSearchPanelChange={setSearchPaletteOpen}
             sessionsByProject={state.sessionsByProject}
           />

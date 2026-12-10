@@ -92,9 +92,8 @@ export function moveHit(index: number, delta: -1 | 1, count: number): number {
   return (index + delta + count) % count;
 }
 
-/** An artifact result whose document is not open yet: the panel lists its
- *  Session's artifacts after the read that `openSession` starts, and the click
- *  completes once that list holds it. */
+/** An artifact result whose document is not open yet: the click reads the
+ *  hit Session's artifact list, and completes once that list holds it. */
 export interface PendingArtifact {
   artifactId: string;
   sessionId: string;
@@ -143,13 +142,14 @@ export function pendingArtifactHit(
 /**
  * What a clicked artifact hit can do right now.
  *
- * A hit for another Session has to wait: the panel lists a Session's artifacts
- * only after `openSession` reads it. A hit for the Session that is **already
- * open** is the case that used to open nothing — `openSession` is a no-op there,
- * so neither the Session nor its outputs change, and an effect keyed on those
- * would never run. When that list is already in hand the document opens at once;
- * when it is not, the wait is registered the same way and the caller's ticket
- * makes the effect re-read it.
+ * A hit whose output is already listed opens at once. Otherwise it waits for
+ * the caller to read its Session's artifact list; that read is the hit
+ * Session's, whether or not it is the Session on screen, so the wait never
+ * needs a Session switch. A hit for the Session that is **already open** is the
+ * case that used to open nothing — `openSession` is a no-op there, so neither
+ * the Session nor its outputs change, and an effect keyed on those would never
+ * run. The caller's ticket is what makes the effect re-read the wait either
+ * way.
  */
 export function artifactHitPlan(
   outputs: readonly SessionArtifactOutput[],
