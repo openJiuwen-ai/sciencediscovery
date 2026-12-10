@@ -97,6 +97,8 @@ export interface AlignInputOptions {
 
 const DEFAULT_MAX_ROWS = 100;
 const PREVIEW_CHARACTERS = 300;
+/** A compaction summary is the row's content, not a one-line preview. */
+const COMPACTION_PREVIEW_CHARACTERS = 4_000;
 
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -286,8 +288,13 @@ export function alignModelInput(
   // The record's statistics are authoritative when present; a checkpoint the
   // previous sample did not show is still evidence of a compaction.
   if (summarized > 0 || (checkpointNow && !checkpointBefore)) {
+    const checkpoint = currentHistory.find((source) => isSummaryCheckpoint(source.message));
+    const recorded = checkpoint === undefined ? "" : messageText(checkpoint.message).trim();
+    const summary = recorded.length > COMPACTION_PREVIEW_CHARACTERS
+      ? `${recorded.slice(0, COMPACTION_PREVIEW_CHARACTERS - 1)}…` : recorded;
     marker.push({
       kind: "compacted",
+      ...(summary === "" ? {} : { text: summary }),
       ...(summarized > 0 ? { messages: summarized } : {}),
       ...(pruned > 0 ? { pruned } : {}),
     });

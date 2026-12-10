@@ -112,7 +112,7 @@ function kindLabel(row: LedgerRow, requestNumber: number | undefined): string {
 }
 
 function rowText(row: LedgerRow): string {
-  if (row.kind === "compacted") return TEXT.trajectoryView.compactedRow(row.messages, row.pruned);
+  if (row.kind === "compacted") return row.text !== "" ? row.text : TEXT.trajectoryView.compactedRow(row.messages, row.pruned);
   if (row.kind === "trimmed") return TEXT.trajectoryView.trimmedRow(row.messages, row.pruned);
   if (row.kind === "uncompared") return TEXT.trajectoryView.uncomparedRow;
   if (row.kind === "update") return TEXT.trajectoryView.updateRow(row.systemChanged === true, row.toolsChanged === true);
@@ -297,6 +297,7 @@ function detailTabs(row: LedgerRow | undefined): { id: DetailTab; label: string 
   switch (row.kind) {
     case "system": return [overview, { id: "system", label: labels.systemPrompt }, { id: "tools", label: labels.toolList }, raw];
     case "update": return [overview, { id: "update", label: labels.update }, { id: "system", label: labels.systemPrompt }, { id: "tools", label: labels.toolList }, raw];
+    case "compacted": return [overview, { id: "content", label: labels.content }, raw];
     case "context":
       return row.toolCount !== undefined && row.source === undefined
         ? [overview, { id: "tools", label: labels.toolList }, raw]
