@@ -104,7 +104,9 @@ function unescapeHtml(value: string): string {
 
 /** The summary body inside a recorded checkpoint message, not its wire envelope. */
 function checkpointSummary(message: Record<string, unknown>): string {
-  const text = messageText(message);
+  // A checkpoint may have travelled through a CRLF-normalizing file or
+  // transport; the envelope shape is the same once line endings are folded.
+  const text = messageText(message).replace(/\r\n?/gu, "\n");
   const match = text.match(/## (?:Scientific task checkpoint|Conversation summary so far)\n([\s\S]*?)\n<\/durable_context_data>/u);
   if (match?.[1] !== undefined) return unescapeHtml(match[1].trim());
   // Older or differently shaped checkpoints have no closing envelope; keep
