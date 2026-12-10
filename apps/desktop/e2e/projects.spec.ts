@@ -335,9 +335,12 @@ test("a Project name and its child Session names share one text guide, and 项�
   const longSession = "超长会话名称".repeat(6);
   await installMockApi(page, {
     projects: [{ ...DEFAULT_PROJECT, name: longProject }],
+    // Both Sessions carry a transcript: this case measures the column against a
+    // conversation that has content, not against the welcome page an empty
+    // Session now draws (#2217).
     sessions: [
-      makeSession({ id: "s1", title: "晶体结构分析" }),
-      makeSession({ id: "s2", title: longSession }),
+      makeSessionWithTranscript({ id: "s1", title: "晶体结构分析" }),
+      makeSessionWithTranscript({ id: "s2", title: longSession }),
     ],
   });
   await page.goto("/");
