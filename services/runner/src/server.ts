@@ -45,6 +45,7 @@ import type {
   ShellExecutionRequest,
   UninstallEnvironmentRequest,
 } from "@sciencediscovery/schema";
+import { externalEnvironmentSupport } from "@sciencediscovery/schema";
 
 import {
   boundedExecutionTimeoutMs,
@@ -127,6 +128,7 @@ const repositoryRoot = resolve(moduleDirectory, "../../..");
 const DISABLED_SCIENTIFIC_ENVS: ScientificEnvsCapability = {
   available: false,
   enabled: false,
+  external: { ...externalEnvironmentSupport(process.platform), reason: "Scientific environments are disabled by configuration", supported: false },
   languages: [],
   provisioner: null,
   startersReady: false,
@@ -864,7 +866,17 @@ export function createRunnerServer(
       }
       if (request.method === "GET" && url.pathname === "/environments") {
         if (!environmentStore) throw new Error("Scientific environments are unavailable");
-        sendJson(response, 200, environmentStore.list());
+        sendJson(response, 200, environmentStore.listAll());
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/environments/validate-external") {
+        if (!environmentStore) throw new Error("Scientific environments are unavailable");
+        const input = JSON.parse(await readBody(request)) as { interpreterPath?: unknown };
+        if (typeof input.interpreterPath !== "string" || !input.interpreterPath.trim()) {
+          sendJson(response, 400, { error: "interpreterPath is required" } satisfies ApiError);
+          return;
+        }
+        sendJson(response, 200, await environmentStore.validateExternal(input.interpreterPath));
         return;
       }
       if (request.method === "GET" && url.pathname === "/environment-setup") {
@@ -936,6 +948,17 @@ export function createRunnerServer(
       if (request.method === "POST" && url.pathname === "/environments") {
         if (!environmentStore) throw new Error("Scientific environments are unavailable");
         const input = JSON.parse(await readBody(request)) as CreateEnvironmentRequest & { networkProxy?: import("@sciencediscovery/schema").ResolvedProxy };
+        if (input.kind === "external") {
+          if (input.language !== "python") throw new Error("External environments support Python only");
+          if (typeof input.interpreterPath !== "string" || !input.interpreterPath.trim()) {
+            throw new Error("interpreterPath is required for an external environment");
+          }
+          sendJson(response, 201, await environmentStore.createExternal({
+            interpreterPath: input.interpreterPath,
+            name: input.name,
+          }));
+          return;
+        }
         sendJson(response, 201, await environmentStore.withNetworkProxy(input.networkProxy, () => environmentStore.createTask(input.name, input.language, input.baseEnvironmentId)));
         return;
       }
@@ -943,6 +966,11 @@ export function createRunnerServer(
       if (environmentMatch && request.method === "DELETE") {
         if (!environmentStore) throw new Error("Scientific environments are unavailable");
         const id = decodeURIComponent(environmentMatch[1]!);
+        if (environmentStore.isExternalEnvironment(id)) {
+          await environmentStore.deleteExternal(id);
+          sendJson(response, 200, { deleted: id });
+          return;
+        }
         const revisionIds = environmentStore.listRevisions()
           .filter((revision) => revision.environmentId === id)
           .map((revision) => revision.id);
@@ -1183,8 +1211,10 @@ export async function startRunnerServer(config = loadRunnerConfig()): Promise<Se
   const logger = createOperationalLogger({ category: "runner", dataDir: config.dataDir, service: "runner" });
   const environmentStore = new EnvironmentStore({
     allowedChannels: config.scientificAllowedChannels ?? ["conda-forge"],
+    bwrapPath: config.bwrapPath,
     enabled: config.scientificEnvsEnabled === true,
     packageCacheDir: config.scientificPackageCacheDir,
+    platform: process.platform,
     provisionerPath: config.provisionerPath,
     root: resolve(config.dataDir, "scientific-envs"),
     runnerVersion: RUNNER_VERSION,
