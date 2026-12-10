@@ -501,13 +501,16 @@ export function createRunnerServer(
         if (signal.aborted) throw new Error("Runner execution aborted before start");
         status.startedAt = new Date().toISOString();
         status.status = "running";
-        if (language !== "shell" && environmentStore?.capability.available) {
+        const requestedRevision = (execution as PythonExecutionRequest).environmentRevisionId;
+        const externalRevision = Boolean(requestedRevision && environmentStore?.isExternalRevision(requestedRevision));
+        if (language !== "shell" && environmentStore && (environmentStore.capability.available || externalRevision)) {
+          const store = environmentStore;
           const request = execution as PythonExecutionRequest;
           const environmentId = request.environmentRevisionId
-            ? environmentStore.getRevision(request.environmentRevisionId)?.environmentId
+            ? store.getRevision(request.environmentRevisionId)?.environmentId
             : `starter-${request.language ?? "python"}`;
           if (!environmentId) throw new Error("Unknown environment revision; select a current environment");
-          return await environmentStore.withRuntime(environmentId, async (runtime) => {
+          return await store.withRuntime(environmentId, async (runtime) => {
             if (signal.aborted) throw new Error("Runner execution aborted before start");
             if (request.environmentRevisionId && runtime.revision.id !== request.environmentRevisionId) {
               throw new Error("Historical environment revisions are audit-only; select the latest environment");

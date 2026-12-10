@@ -2433,6 +2433,7 @@ async function externalServerFixture(context: { after: (callback: () => Promise<
   const interpreter = resolve(prefix, "bin", "python");
   await writeFile(interpreter, [
     "#!/bin/sh",
+    "if [ \"$#\" -eq 2 ] && [ \"$1\" = \"-I\" ] && [ \"$2\" = \"-\" ]; then echo external-python-marker; exit 0; fi",
     "case \"$*\" in",
     "  *external-marker*) echo external-marker ;;",
     "  *\"print('ok')\"*) echo ok ;;",
@@ -2527,6 +2528,33 @@ test("Runner exposes, validates and executes an external environment without a m
   assert.equal(execution.exitCode, 0);
   assert.match(execution.stdout, /external-marker/);
   assert.equal(execution.environmentRevisionId, created.currentRevisionId);
+
+  const pythonResponse = await fetch(`${fixture.origin}/execute`, signedExecutionInit("runner-test-token", {
+    agentId: "main",
+    code: "print('external-python-marker')",
+    environmentRevisionId: created.currentRevisionId,
+    executionId: "external-python-execution",
+    permissionEpoch: { ...epoch(), environmentRevisionId: created.currentRevisionId },
+    workspaceRoot: fixture.workspaceRoot,
+  }));
+  const pythonText = await pythonResponse.text();
+  assert.equal(pythonResponse.status, 200, pythonText);
+  const pythonExecution = JSON.parse(pythonText) as PythonExecutionResult;
+  assert.equal(pythonExecution.exitCode, 0);
+  assert.match(pythonExecution.stdout, /external-python-marker/);
+  assert.equal(pythonExecution.environmentRevisionId, created.currentRevisionId);
+
+  const unknownResponse = await fetch(`${fixture.origin}/execute`, signedExecutionInit("runner-test-token", {
+    agentId: "main",
+    code: "print('must-not-run')",
+    environmentRevisionId: "rev-unknown",
+    executionId: "external-python-unknown",
+    permissionEpoch: { ...epoch(), environmentRevisionId: "rev-unknown" },
+    workspaceRoot: fixture.workspaceRoot,
+  }));
+  const unknownText = await unknownResponse.text();
+  assert.equal(unknownResponse.status, 400, unknownText);
+  assert.match(unknownText, /unavailable because managed environments are not ready/);
 
   const deleted = await fetch(`${fixture.origin}/environments/${encodeURIComponent(created.id)}`, {
     headers: { authorization: "Bearer runner-test-token" },
