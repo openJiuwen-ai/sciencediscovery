@@ -115,6 +115,18 @@ async function wait(milliseconds: number): Promise<void> {
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, milliseconds)); });
 }
 
+/** Wait for the board to reach a state instead of for a poll interval to
+ *  elapse: a fixed sleep either misses the tick (the shown frame is the old
+ *  one) or overshoots into the next reply, so on a loaded machine it fails on
+ *  both sides. */
+async function waitFor(predicate: () => boolean, label: string, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) assert.fail(`timed out waiting for ${label}`);
+    await wait(10);
+  }
+}
+
 /** The component listens for Esc on `window`; this suite has no DOM, so the
  *  listener is captured here and pressed directly. */
 function keyboardHost(): { press(key: string): Promise<void>; restore(): void } {
@@ -542,16 +554,25 @@ describe("trajectory board", () => {
       timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one", preview: "write_file b.cif",
     };
     const nextIndex = { ...index, entries: [...index.entries, landed] };
-    const stub = client().reply(nextIndex);
+    // Only the replies this case reads: the mount index and rows, then the
+    // index with the appended record.
+    const stub = new StubClient().reply(index).reply(inputs).reply(nextIndex);
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={30} running sessionId="s" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={30} sessionId="s" />);
     });
     try {
       await settle();
+      assert.match(markup(view), /question one/, "the mount's own reads landed");
       assert.equal(markup(view).includes("write_file"), false);
-      await wait(90);
+      // Start the run only after the mount has landed: the replies are a
+      // queue, so a tick that fires while the mount is still reading would
+      // take the mount's rows reply as its index and lose the append.
+      await act(async () => {
+        view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={30} running sessionId="s" />);
+      });
+      await waitFor(() => markup(view).includes("write_file"), "the appended tool record");
       assert.match(markup(view), /write_file/);
       assert.equal(rows(view, "tool").length, 2, "the new call is drawn beside the recorded one");
       assert.ok(stub.calls.length >= 3, "the board asked again without a refresh click");
@@ -672,24 +693,55 @@ describe("trajectory board", () => {
   it("reads once more when the run ends", async () => {
     const tick = { id: "entry-tick", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "tick_record", timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one" };
     const final = { id: "entry-final", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "final_record", timestamp: "2026-12-04T10:00:07.000Z", turn: 1, contextId: "context:one" };
-    const stub = client()
+    // The reply carrying the run's last record is held until the test has seen
+    // the intermediate frame: a plain queued reply would land on an interval
+    // tick while the run is still live, so the frame under test would depend on
+    // how many ticks fit in a sleep. Two copies of the same promise are queued
+    // because the tick that takes it may be aborted by `running={false}`; the
+    // run-end read then takes the second copy of the same reply.
+    let releaseFinal!: (value: unknown) => void;
+    const gatedFinal = new Promise<unknown>((resolve) => { releaseFinal = resolve; });
+    const stub = new StubClient()
+      .reply(index)
+      .reply(inputs)
       .reply({ ...index, entries: [...index.entries, tick] })
-      .reply({ ...index, entries: [...index.entries, final] });
+      .reply(gatedFinal)
+      .reply(gatedFinal);
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
-      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={40} running sessionId="s" />);
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={40} sessionId="s" />);
     });
     try {
       await settle();
-      await wait(80);
-      assert.match(markup(view), /tick_record/);
-      assert.equal(markup(view).includes("final_record"), false);
+      assert.match(markup(view), /question one/, "the mount's own reads landed");
+      // Nothing polls while `running` is off, so this is the mount's two reads
+      // (index, rows) and the replies after them are the tick index, then the
+      // gated final one, twice.
+      assert.equal(stub.calls.length, 2, "the mount read the index and the rows");
+      const mountCalls = stub.calls.length;
+      // Start the run only after the mount has landed: the replies are a queue,
+      // so a tick that fires while the mount is still reading would take the
+      // mount's rows reply as its index.
+      await act(async () => {
+        view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={40} running sessionId="s" />);
+      });
+      await waitFor(() => markup(view).includes("tick_record"), "the tick to land");
+      assert.equal(markup(view).includes("final_record"), false, "the run is still live");
+
+      // Let a tick take the gated reply and stay on it, so the run's end is the
+      // read under test: the interval's controller aborts that tick, and only
+      // the run-end read can still deliver the record. The count is tested from
+      // the mount's own reads, not from "one more call" after the tick landed:
+      // a tick that took the gate before this line would never issue another.
+      await waitFor(() => stub.calls.length >= mountCalls + 2, "the next tick to take the gated reply");
+      const beforeEnd = stub.calls.length;
       await act(async () => {
         view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={40} running={false} sessionId="s" />);
       });
-      await wait(250);
-      assert.match(markup(view), /final_record/);
+      releaseFinal({ ...index, entries: [...index.entries, final] });
+      await waitFor(() => markup(view).includes("final_record"), "the run-end read");
+      assert.equal(stub.calls.length, beforeEnd + 1, "the run-end read happens exactly once");
     } finally {
       await act(async () => { view.unmount(); });
       host.restore();
