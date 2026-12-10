@@ -1,6 +1,6 @@
-﻿# perf-install-gate-win.ps1 - Windows installer-duration proxy measurement
+﻿# perf-2-install-duration-win.ps1 - Windows installer-duration proxy measurement
 # (D5, six-metric CI guard, metric 2 - the Windows twin of
-# perf-install-gate-mac.sh).
+# perf-2-install-duration-mac.sh).
 #
 # WHAT THIS MEASURES (S2.1): the user's install step on Windows is running
 # setup.exe. The CI proxy runs it silently (NSIS /S - the standard silent
@@ -22,7 +22,7 @@
 # Exit codes: 0 pass, 1 hang, 2 usage/environment error.
 #
 # Usage:
-#   powershell -NoProfile -File scripts/perf-install-gate-win.ps1 [-Installer <setup.exe>] [-InstallDir <dir>]
+#   powershell -NoProfile -File scripts/perf-2-install-duration-win.ps1 [-Installer <setup.exe>] [-InstallDir <dir>]
 # Installer defaults to the release dir's newest setup*.exe (electron-builder
 # output). CI passes the artifact path explicitly.
 #
@@ -35,7 +35,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 function Die([string]$Message) {
-  Write-Error "perf-install-gate-win: $Message"
+  Write-Error "perf-2-install-duration-win: $Message"
   exit 2
 }
 
@@ -54,8 +54,8 @@ $tolerance = 1.4
 if (-not $InstallDir) { $InstallDir = Join-Path $env:TEMP ("sd-install-gate." + [guid]::NewGuid().ToString("N").Substring(0, 8)) }
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
-Write-Host "perf-install-gate-win: installer $Installer"
-Write-Host "perf-install-gate-win: target $InstallDir"
+Write-Host "perf-2-install-duration-win: installer $Installer"
+Write-Host "perf-2-install-duration-win: target $InstallDir"
 
 # --- run the silent install, timed to COMPLETION under a deadline ----------------
 # electron-builder NSIS installers accept /S (silent) and /D=<dir> (target
@@ -106,7 +106,7 @@ if (-not $completed -and $sw.ElapsedMilliseconds -ge $hangMs) {
   # installer exe name + created after our launch so unrelated same-named
   # processes are untouched.
   $timedOut = $true
-  Write-Host "perf-install-gate-win: install not complete within ${hangMs}ms - killing the process tree and judging hang"
+  Write-Host "perf-2-install-duration-win: install not complete within ${hangMs}ms - killing the process tree and judging hang"
   try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch { }
   Get-CimInstance Win32_Process -Filter "Name = '$([System.IO.Path]::GetFileName($Installer))'" -ErrorAction SilentlyContinue |
     Where-Object { $_.CreationDate -and ($_.CreationDate.ToUniversalTime()) -gt $swStartUtc } |
@@ -128,7 +128,7 @@ if (Test-Path -LiteralPath $InstallDir) {
 if ($timedOut) {
   $verdict = "hang"; $code = 1
 } elseif (-not $payloadOk) {
-  Write-Host "perf-install-gate-win: install dir holds no payload ($InstallDir) - the install did nothing; judging as hang"
+  Write-Host "perf-2-install-duration-win: install dir holds no payload ($InstallDir) - the install did nothing; judging as hang"
   $verdict = "hang"
   $code = 1
 } else {
@@ -138,7 +138,7 @@ if ($timedOut) {
   $exitCode = $null
   try { $exitCode = $proc.ExitCode } catch { }
   if ($exitCode -ne $null -and $exitCode -ne 0) {
-    Write-Host "perf-install-gate-win: installer exited $exitCode - judging as hang (the install FAILED)"
+    Write-Host "perf-2-install-duration-win: installer exited $exitCode - judging as hang (the install FAILED)"
     $verdict = "hang"
     $code = 1
   } elseif ($sw.ElapsedMilliseconds -ge $hangMs) {
@@ -181,15 +181,15 @@ if ($env:SD_PERF_JSON_DIR) {
     New-Item -ItemType Directory -Force -Path $env:SD_PERF_JSON_DIR | Out-Null
     # PS 5.1: Set-Content -Encoding utf8 writes a BOM; the node consumers
     # (perf-two-strike / perf-report-html) use bare JSON.parse, which
-    # THROWS on a BOM - the win job's install.json rows silently never
+    # THROWS on a BOM - the win job's install-duration rows silently never
     # entered the strike chain. WriteAllText + UTF8Encoding($false).
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText(
-      (Join-Path $env:SD_PERF_JSON_DIR "install.json"),
+      (Join-Path $env:SD_PERF_JSON_DIR "perf-2-install-duration-win.json"),
       (($doc | ConvertTo-Json -Depth 5) -replace "`r?`n", "`n") + "`n",
       $utf8NoBom)
   } catch {
-    Write-Host "perf-install-gate-win: SD_PERF_JSON_DIR write failed (continuing)"
+    Write-Host "perf-2-install-duration-win: SD_PERF_JSON_DIR write failed (continuing)"
   }
 }
 

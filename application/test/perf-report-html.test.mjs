@@ -171,7 +171,7 @@ test("F24: a single-session sessions.json still renders the ④ card as not-run 
     const cards = html.split('<section class="card"').slice(1);
     const warmCard = cards.find((s) => s.includes("④ 热启动") && !s.includes("CI 体系总览"));
     assert.ok(warmCard, "F24: the ④ card must render even when the doc holds only a first session");
-    assert.ok(warmCard.includes("无 warm 会话"), "F21: the not-run card states its reason");
+    assert.ok(warmCard.includes("未运行（单轮冒烟只测了首次初始化）"), "F21: the not-run card states its reason");
     // ⑤ judged from the first session's api rows (skipped under the no-chat exemption)
     const chatCard = cards.find((s) => s.includes("⑤ 首对话"));
     assert.ok(chatCard, "the ⑤ card renders");
@@ -1370,19 +1370,19 @@ test("win chain: perf-local-metrics-win.ps1 writes the same contract (D3 JSONs, 
   const ps1 = readFileSync(join(here, "scripts", "perf-local-metrics-win.ps1"), "utf8");
   // the FIVE-step chain drives the win twins of the gates the CI win job
   // runs, plus the smoke the CI macOS job owns — the full six metrics
-  assert.ok(ps1.includes("perf-install-gate-win.ps1"), "step 1: the win install gate (NSIS /S)");
-  assert.ok(ps1.includes("perf-size-gate.mjs"), "step 2: the size gate (node, platform-shared)");
+  assert.ok(ps1.includes("perf-2-install-duration-win.ps1"), "step 1: the win install gate (NSIS /S)");
+  assert.ok(ps1.includes("perf-1-installer-size.mjs"), "step 2: the size gate (node, platform-shared)");
   assert.ok(ps1.includes("perf-smoke-win.ps1"), "step 3: the win smoke — the ③④⑤ session chain on real win hardware");
-  assert.ok(ps1.includes("perf-uninstall-check-win.ps1"), "step 4: the win residue check — the user's explicit ask: win needs uninstall");
+  assert.ok(ps1.includes("perf-6-uninstall-residue-win.ps1"), "step 4: the win residue check — the user's explicit ask: win needs uninstall");
   assert.ok(ps1.includes("perf-report-html.mjs"), "step 5: the report renderer (one renderer for both platforms)");
   // the D3 collection contract: the same JSON dir + machine tag plumbing
   assert.ok(ps1.includes("SD_PERF_JSON_DIR"), "the D3 JSON dir env is set for every gate");
   assert.ok(ps1.includes("SD_PERF_MACHINE"), "the machine tag rides every JSON — the trend chain splits mac/win curves on it");
   assert.ok(/perf-local\\?\$?stamp/.test(ps1) || ps1.includes("perf-local"), "output lands under release/perf-local/<stamp> — the same sibling-scan chain");
-  // the residue hand-off rides the smoke's smoke-paths.json (the mac
+  // the residue hand-off rides the smoke's scan-targets file (the mac
   // chain's exact flow) — the checker sweeps the smoke's throwaway paths
   // by reference, never the checker's own argv
-  assert.ok(ps1.includes("smoke-paths.json"), "the residue check feeds off smoke-paths.json (the D7 hand-off)");
+  assert.ok(ps1.includes("perf-6-residue-scan-targets-win.json"), "the residue check feeds off the scan-targets hand-off (D7)");
   assert.ok(/-PathsFrom/.test(ps1), "the residue check reads the hand-off via -PathsFrom (F16: the swept paths never ride argv)");
   // a gate failing never aborts the chain (the mac chain's contract)
   assert.ok(ps1.includes("chain continues"), "a red gate is recorded, the chain still runs");
@@ -1545,8 +1545,11 @@ test("win smoke: perf-smoke-win.ps1 keeps the mac smoke's rails and chat chain (
     /SD_SMOKE_DATA_DIR/.test(readFileSync(join(here, "scripts", "perf-local-metrics-win.ps1"), "utf8")),
     "SD_SMOKE_DATA_DIR: named in the one-click chain's Environment header too",
   );
-  assert.ok(/smoke-paths\.json/.test(ps1) && /appCopy/.test(ps1) && /dataDir/.test(ps1), "smoke-paths.json: {appCopy, dataDir} hand-off for the residue check (D7)");
-  assert.ok(/SD_PERF_JSON_DIR/.test(ps1), "SD_PERF_JSON_DIR: sessions.json lands for the report");
+  assert.ok(
+    /perf-6-residue-scan-targets-win\.json/.test(ps1) && /appCopy/.test(ps1) && /dataDir/.test(ps1),
+    "perf-6-residue-scan-targets-win.json: {appCopy, dataDir} hand-off for the residue check (D7)",
+  );
+  assert.ok(/SD_PERF_JSON_DIR/.test(ps1), "SD_PERF_JSON_DIR: the session docs land for the report");
 
   // exit codes: gate codes pass through; smoke-specific codes documented
   assert.ok(/exit \$LASTEXITCODE/.test(ps1), "the gate's exit code passes through untouched");
@@ -1722,14 +1725,14 @@ test("smoke copy: the throwaway .app is de-quarantined at copy time (F58)", () =
 
 // --- the Windows uninstall checker grew the mac checker's -PathsFrom flow
 // (the chain now sweeps the SMOKE's throwaway paths by reference, not the
-// install gate's tree): {appCopy, dataDir} from smoke-paths.json, the
+// install gate's tree): {appCopy, dataDir} from the scan-targets file, the
 // wizard-state footprint re-proven, and the BOM-less JSON the node
 // consumers require. Static pins — the .ps1 cannot run on macOS. -----
 test("win uninstall checker: -PathsFrom sweeps the smoke's throwaway pair; the classic -InstallDir flow survives", () => {
-  const ps1 = readFileSync(join(here, "scripts", "perf-uninstall-check-win.ps1"), "utf8");
-  const mac = readFileSync(join(here, "scripts", "perf-uninstall-check-mac.sh"), "utf8");
+  const ps1 = readFileSync(join(here, "scripts", "perf-6-uninstall-residue-win.ps1"), "utf8");
+  const mac = readFileSync(join(here, "scripts", "perf-6-uninstall-residue-mac.sh"), "utf8");
   // the D7 hand-off: {appCopy, dataDir} — the exact keys the mac checker reads
-  assert.ok(/PathsFrom/.test(ps1), "-PathsFrom accepts the smoke-paths.json hand-off");
+  assert.ok(/PathsFrom/.test(ps1), "-PathsFrom accepts the scan-targets hand-off");
   assert.ok(/appCopy/.test(ps1) && /dataDir/.test(ps1), "the checker reads the same {appCopy, dataDir} pair as the mac twin");
   assert.ok(mac.includes("--paths-from") && mac.includes("appCopy"), "mac parity: the same hand-off keys flow through both checkers");
   // the three residue classes: processes, ports, data footprint — with the
@@ -1742,7 +1745,7 @@ test("win uninstall checker: -PathsFrom sweeps the smoke's throwaway pair; the c
   assert.ok(/SD_INSTALL_DIR_RESIDUE/.test(ps1), "the classic flow keeps the env-var hand-off (F16)");
   assert.ok(/myTree/.test(ps1), "the self-tree exclusion keeps the checker out of its own sweep (F16)");
   // BOM-less D3 output: the node consumers (two-strike, report) bare-JSON.parse
-  assert.ok(/UTF8Encoding\(\$false\)/.test(ps1), "uninstall.json is written BOM-less (PS 5.1 utf8 writes a BOM)");
+  assert.ok(/UTF8Encoding\(\$false\)/.test(ps1), "the residue JSON is written BOM-less (PS 5.1 utf8 writes a BOM)");
 });
 
 // --- the static guard itself is now a shipped tool (ps1-static-guard.mjs):
@@ -1756,8 +1759,8 @@ test("ps1 static guard: clean on every win script, and fires on each hazard clas
   const winScripts = [
     "perf-smoke-win.ps1",
     "perf-local-metrics-win.ps1",
-    "perf-uninstall-check-win.ps1",
-    "perf-install-gate-win.ps1",
+    "perf-6-uninstall-residue-win.ps1",
+    "perf-2-install-duration-win.ps1",
   ];
   // clean pass on the real scripts
   for (const s of winScripts) {

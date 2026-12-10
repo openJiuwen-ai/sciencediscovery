@@ -47,26 +47,23 @@
 //       durationMs, verdict } ] } ],
 //     regressions: [ "machine/kind/component", ... ],
 //     summary: { ok, regression, hang, skipped } }
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import {
+  readMetricDoc,
+  readSessionsView,
+  metricFileName,
+  writerPlatform,
+} from "./lib/perf-metrics-files.mjs";
 
-// The gate kinds this chain ingests. Each kind may be filed under more than
-// one name: the platform-suffixed convention names the file after the metric
-// it carries, while the older layout named it after the gate that produced
-// it. Both are read, newest name first — the kinds, their row shapes and the
-// trend keys are unchanged, so a chain may hold either or both.
-//
-// The list is fixed rather than a glob on purpose: a glob would also pick up
-// the trend file itself on a re-run.
-const GATE_FILES = ["sessions", "size", "install", "uninstall"];
-const GATE_FILE_NAMES = {
-  sessions: ["perf-5-first-chat-linux.json", "sessions.json"],
-  size: ["perf-1-installer-size-linux.json", "size.json"],
-  install: ["perf-2-install-duration-linux.json", "install.json"],
-  uninstall: ["perf-6-uninstall-residue-linux.json", "uninstall.json"],
-};
-// The chain carrier itself, under both naming conventions.
-const TREND_FILE_NAMES = ["perf-history-linux.json", "trend.json"];
+// The gate groups this chain collects rows from. ①②⑥ are one file each; ③④⑤
+// share the `sessions` group because that is how they were collected before the
+// rename AND how the renderer still sees them (readSessionsView reassembles the
+// three files back into one session array). `gate` is the label written into
+// each history entry — it is a chain-internal name, not a file name, and it stays
+// stable so an old entry and a new entry remain comparable.
+const SESSIONS_GATE = "sessions";
+const FLAT_GATE_METRICS = ["1-installer-size", "2-install-duration", "6-uninstall-residue"];
 const TREND_CAP = 30;
 
 // --- argv --------------------------------------------------------------------
@@ -87,34 +84,40 @@ if (!existsSync(currentDir)) {
 }
 
 // --- load the current run's gate JSONs ----------------------------------------
-// Fixed file names by convention (SD_PERF_JSON_DIR layout, v8-d8) — a glob
-// would also pick up trend.json itself on re-runs.
+// Names come from the shared table, never a glob: a glob would also pick up the
+// history file itself on re-runs.
+//
+// ①②⑥ are read one metric at a time. ③④⑤ are NOT, and the reason is the
+// legacy file: all three used to live in ONE `sessions.json`, and reading each
+// metric through its own fallback would open that same file three times and
+// file every row three times — tripling the regression count and striking on
+// itself. `readSessionsView` reads the three new files and reassembles them
+// (or hands back a legacy `sessions.json` whole), so the rows arrive exactly
+// once whichever layout the dir uses.
 function rowsOfGateDoc(gate, doc) {
-  if (gate === "sessions") {
+  if (gate === SESSIONS_GATE) {
     const out = [];
     for (const s of doc.sessions ?? []) for (const r of s.rows ?? []) out.push(r);
     return out;
   }
   return doc.rows ?? [];
 }
-// First name that exists wins. Returning the name too, so a miss is reported
-// against the name that was actually looked for.
-function resolveGateFile(dir, names) {
-  for (const name of names) {
-    const p = join(dir, name);
-    if (existsSync(p)) return { name, path: p };
-  }
-  return null;
-}
 const currentGates = [];
-for (const gate of GATE_FILES) {
-  const found = resolveGateFile(currentDir, GATE_FILE_NAMES[gate]);
-  if (!found) continue;
-  try {
-    const doc = JSON.parse(readFileSync(found.path, "utf8"));
-    currentGates.push({ gate, fileName: found.name, doc, rows: rowsOfGateDoc(gate, doc) });
-  } catch (e) {
-    console.error(`perf-two-strike: unreadable ${found.name} (${e.message}) — skipped`);
+{
+  const view = readSessionsView(currentDir);
+  if (view.doc && !view.doc.parseError) {
+    currentGates.push({ gate: SESSIONS_GATE, doc: view.doc, rows: rowsOfGateDoc(SESSIONS_GATE, view.doc) });
+  } else if (view.doc?.parseError) {
+    console.error(`perf-two-strike: unreadable ${view.doc.file} (${view.doc.parseError}) — skipped`);
+  }
+  for (const gate of FLAT_GATE_METRICS) {
+    const hit = readMetricDoc(currentDir, gate);
+    if (!hit) continue;
+    if (hit.doc.parseError) {
+      console.error(`perf-two-strike: unreadable ${hit.file} (${hit.doc.parseError}) — skipped`);
+      continue;
+    }
+    currentGates.push({ gate, doc: hit.doc, rows: rowsOfGateDoc(gate, hit.doc) });
   }
 }
 if (currentGates.length === 0) {
@@ -122,20 +125,23 @@ if (currentGates.length === 0) {
 }
 
 // --- load the previous run's trend ---------------------------------------------
+// The history file is read through the shared table (new name first, legacy
+// `trend.json` as fallback). This is the compat window that matters most: CI
+// locates the previous run's chain BY FILE NAME, so a hard rename would make
+// every run in the 14-day retention window look like a first run — the
+// two-strike rule would silently stop firing right when it is being relied on.
+// Reading the legacy name keeps the chain unbroken across the rename.
 let prevTrend = null;
 let prevTrendName = null;
 if (previousDir) {
-  const found = resolveGateFile(previousDir, TREND_FILE_NAMES);
-  if (found) {
-    prevTrendName = found.name;
-    try {
-      prevTrend = JSON.parse(readFileSync(found.path, "utf8"));
-      if (!Array.isArray(prevTrend.history)) prevTrend = null;
-    } catch (e) {
-      console.error(`perf-two-strike: unreadable previous ${found.name} (${e.message}) — fresh chain`);
-    }
+  const hit = readMetricDoc(previousDir, "history");
+  if (hit && hit.doc.parseError) {
+    console.error(`perf-two-strike: unreadable previous ${hit.file} (${hit.doc.parseError}) — fresh chain`);
+  } else if (hit) {
+    prevTrend = hit.doc;
+    if (!Array.isArray(prevTrend.history)) prevTrend = null;
   } else {
-    console.log("perf-two-strike: no trend file from the previous run — fresh chain (first gated run on this branch?)");
+    console.log("perf-two-strike: no history file from the previous run — fresh chain (first gated run on this branch?)");
   }
 }
 const previousEntry = prevTrend ? prevTrend.history[prevTrend.history.length - 1] ?? null : null;
@@ -200,22 +206,19 @@ const entry = {
   },
 };
 const history = [...(prevTrend?.history ?? []), entry].slice(-TREND_CAP);
-// Write the chain back under the convention this dir already speaks, so a
-// re-run replaces its own carrier instead of forking a second one: an existing
-// file wins, otherwise the name follows the gates that were found (a dir
-// whose gates use the platform-suffixed names gets the suffixed carrier).
-// Desktop platforms file legacy names, so their behaviour is unchanged.
-const existingCarrier = resolveGateFile(currentDir, TREND_FILE_NAMES);
-const usedSuffixedName = currentGates.some((g) => g.fileName !== GATE_FILE_NAMES[g.gate].at(-1));
-const trendName = existingCarrier?.name ?? (usedSuffixedName ? TREND_FILE_NAMES[0] : TREND_FILE_NAMES.at(-1));
 try {
+  // Written under the NEW name only. The reader above tries new-then-legacy, so
+  // this run's own chain still reads back, and a previous run's legacy
+  // `trend.json` still feeds this one — no dual write needed, and no window in
+  // which the same chain exists under two names.
+  const name = metricFileName("history", writerPlatform());
   mkdirSync(currentDir, { recursive: true });
-  writeFileSync(join(currentDir, trendName), JSON.stringify({ history }, null, 2) + "\n");
-  console.log(`perf-two-strike: ${trendName} written (${history.length} entr${history.length === 1 ? "y" : "ies"}, cap ${TREND_CAP})`);
+  writeFileSync(join(currentDir, name), JSON.stringify({ history }, null, 2) + "\n");
+  console.log(`perf-two-strike: ${name} written (${history.length} entr${history.length === 1 ? "y" : "ies"}, cap ${TREND_CAP})`);
 } catch (e) {
   // The chain is best-effort: a write failure must not flip a passing
   // gate run red — the stdout report above is this run's evidence.
-  console.error(`perf-two-strike: ${trendName} write failed (${e.message}) — chain NOT carried, next run starts fresh`);
+  console.error(`perf-two-strike: history write failed (${e.message}) — chain NOT carried, next run starts fresh`);
 }
 
 process.exit(strikes.length > 0 ? 1 : 0);

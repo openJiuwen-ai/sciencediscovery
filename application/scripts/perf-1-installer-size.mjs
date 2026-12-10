@@ -1,4 +1,4 @@
-// perf-size-gate: judge installer size + payload composition against a
+// perf-1-installer-size: judge installer size + payload composition against a
 // size budget (D4 — the six-metric CI guard, metric 1).
 //
 // Data sources (no new instrumentation needed):
@@ -24,7 +24,7 @@
 // per-machine split — only per-platform (mac/win tables).
 //
 // Usage (from application/, or anywhere — paths are argv-based):
-//   node scripts/perf-size-gate.mjs <installer> <version.json> [--json]
+//   node scripts/perf-1-installer-size.mjs <installer> <version.json> [--json]
 //
 // Exit codes (perf-gate.mjs convention):
 //   0  all components judged, no overage
@@ -39,9 +39,10 @@
 //   row: { component, durationMs: MB, verdict, budget, sessionKind: "size" }
 // (durationMs carries MB — one number per component, same key name for the
 // concatenating consumer; the README documents the unit.)
-import { readFileSync, statSync, mkdirSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeMetricDoc, writerPlatform } from "./lib/perf-metrics-files.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -87,11 +88,11 @@ const SIZE_BUDGETS = {
 };
 
 function usage() {
-  console.log(`usage: node scripts/perf-size-gate.mjs <installer> <version.json> [--json]`);
+  console.log(`usage: node scripts/perf-1-installer-size.mjs <installer> <version.json> [--json]`);
 }
 
 function failUsage(msg) {
-  console.error(`perf-size-gate: ${msg}`);
+  console.error(`perf-1-installer-size: ${msg}`);
   usage();
   process.exit(2);
 }
@@ -142,7 +143,7 @@ const platform =
   (/\.(dmg)$/i.test(installerPath) ? "darwin" : /\.(exe)$/i.test(installerPath) ? "win32" : null);
 const table = platform ? SIZE_BUDGETS[platform] : null;
 if (!table) {
-  console.error("perf-size-gate: platform unknowable (manifest has no platform, installer extension unrecognized)");
+  console.error("perf-1-installer-size: platform unknowable (manifest has no platform, installer extension unrecognized)");
   process.exit(3);
 }
 
@@ -222,7 +223,7 @@ const doc = {
 if (jsonOut) {
   console.log(JSON.stringify(doc, null, 2));
 } else {
-  console.log(`perf-size-gate: ${installerPath} (${platform})`);
+  console.log(`perf-1-installer-size: ${installerPath} (${platform})`);
   console.log(`  installer: ${installerMB} MB`);
   for (const r of rows) {
     const mb = r.durationMs === null ? "missing" : `${r.durationMs}MB`;
@@ -239,10 +240,9 @@ if (jsonOut) {
 // verdict; the stdout report above is always the evidence of record.
 if (process.env.SD_PERF_JSON_DIR) {
   try {
-    mkdirSync(process.env.SD_PERF_JSON_DIR, { recursive: true });
-    writeFileSync(join(process.env.SD_PERF_JSON_DIR, "size.json"), JSON.stringify(doc, null, 2) + "\n");
+    writeMetricDoc(process.env.SD_PERF_JSON_DIR, "1-installer-size", doc, writerPlatform());
   } catch (e) {
-    console.error(`perf-size-gate: SD_PERF_JSON_DIR write failed: ${e.message}`);
+    console.error(`perf-1-installer-size: SD_PERF_JSON_DIR write failed: ${e.message}`);
   }
 }
 

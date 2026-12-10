@@ -31,10 +31,17 @@
 //         being judged; first-run CI data collection sets a baseline
 //         later, P3-2)
 //   SD_PERF_JSON_DIR=<dir> (env, optional)
-//        write the same D3 JSON (whether or not --json was passed) to
-//        <dir>/sessions.json — CI concatenates every gate's file into the
+//        file the same D3 JSON (whether or not --json was passed) as up to
+//        THREE files, one per metric this run measured:
+//          <dir>/perf-3-cold-start-<win|mac>.json  first session, launch rows
+//          <dir>/perf-4-warm-start-<win|mac>.json  warm session, launch rows
+//          <dir>/perf-5-first-chat-<win|mac>.json  api rows of BOTH rounds
+//                                                  + the first-chat ledger
+//        A metric with no rows writes no file, so "file absent" keeps meaning
+//        "not measured". CI concatenates every gate's file into the
 //        perf-metrics artifact without scraping mixed stdout. Best-effort:
-//         a failure to write is logged, never fatal.
+//        a failure to write is logged, never fatal.
+//        (Before the rename this was one <dir>/sessions.json holding all three.)
 //
 // Pure reading and judging: this script never mutates the log, never
 // writes baselines (refreshing baselines is the release-run flow, P3-2)
@@ -49,11 +56,18 @@
 // CI jobs concatenate one artifact from all collectors. `machine` comes
 // from SD_PERF_MACHINE (set by CI: runner name/label); "unknown" keeps
 // the file loadable when the env is absent.
-import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parsePerfTimeline, splitSessions, firstChatAccounting } from "./lib/parse-perf-timeline.mjs";
 import { judgeSession, exitCode, accountingVerdict, BUDGETS, TOLERANCE_RATIO } from "./lib/perf-verdict.mjs";
+import {
+  splitSessionRows,
+  firstChatLedger,
+  metricDoc,
+  writeMetricDoc,
+  writerPlatform,
+} from "./lib/perf-metrics-files.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -199,12 +213,54 @@ if (jsonOut) {
 }
 
 // SD_PERF_JSON_DIR: file the same D3 JSON for CI artifact collection.
-// Best-effort — an unwritable dir is a collection problem, not a gate
-// verdict; the stdout report above is always the evidence of record.
+// One invocation now writes up to THREE files, one per metric it measured:
+//   perf-3-cold-start-*.json  the first session's launch components
+//   perf-4-warm-start-*.json  the warm session's launch components
+//   perf-5-first-chat-*.json  the api-domain rows of BOTH rounds + the ledger
+// A metric with no rows writes no file at all, so "file absent" keeps meaning
+// "not measured" for every reader (the renderer's 未运行 branch depends on it).
+// Best-effort — a failure to write is logged, never fatal: an unwritable dir
+// is a collection problem, not a gate verdict.
 if (process.env.SD_PERF_JSON_DIR) {
+  const dir = process.env.SD_PERF_JSON_DIR;
   try {
-    mkdirSync(process.env.SD_PERF_JSON_DIR, { recursive: true });
-    writeFileSync(join(process.env.SD_PERF_JSON_DIR, "sessions.json"), JSON.stringify(doc, null, 2) + "\n");
+    // A gate run can be driven for a machine other than the one node runs on
+    // (the local one-click chain, a cross-platform collector), so the platform
+    // comes from the D3 machine tag when it names one. writerPlatform throws
+    // when neither source answers — caught below and logged, never fatal.
+    const platform = writerPlatform();
+    const docSessions = doc.sessions;
+    const split = splitSessionRows(docSessions);
+    const common = {
+      machine: doc.machine,
+      generatedAt: doc.generatedAt,
+      log: doc.log,
+      toleranceRatio: doc.toleranceRatio,
+      budgetSource: doc.budgetSource,
+      mode: doc.mode,
+    };
+    // The session-level note rides its own metric's file: it is the reason that
+    // session was not judged, and a note filed under the wrong metric would
+    // explain a gap in a card that has no gap.
+    const noteOf = (kind) => docSessions.find((s) => s.kind === kind)?.note;
+    for (const [id, rows, note] of [
+      ["3-cold-start", split.coldStart, noteOf("first")],
+      ["4-warm-start", split.warmStart, noteOf("warm")],
+      ["5-first-chat", split.firstChat, undefined],
+    ]) {
+      if (rows.length === 0) continue;
+      // ⑤ carries its own ledger (the first-chat window's parts, their sum and
+      // the residual) — it accounts the ⑤ window, so filing it under ③ would be
+      // the same "one measurement, two sections" error the renderer's F24 note
+      // was written about.
+      const ledger = id === "5-first-chat" ? firstChatLedger(docSessions) : {};
+      writeMetricDoc(
+        dir,
+        id,
+        metricDoc(id, { ...common, rows, exitCode: doc.exitCode, ...(note ? { note } : {}), ...ledger }),
+        platform,
+      );
+    }
   } catch (e) {
     console.error(`perf-gate: SD_PERF_JSON_DIR write failed: ${e.message}`);
   }

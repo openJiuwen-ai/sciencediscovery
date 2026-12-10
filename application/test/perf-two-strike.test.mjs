@@ -1,8 +1,8 @@
 // Pins the two-strike escalation semantics (T3.2, L-C3 noise rule):
 // a regression needs TWO CONSECUTIVE runs to fail CI. The state carrier
-// is the trend.json chain inside the perf-metrics artifact — a check-run
+// is the history chain inside the perf-metrics artifact — a check-run
 // conclusion cannot carry it (strike-1 exits 0), so every behavior here
-// that breaks the chain (unreadable trend, unmeasured run, cap trim)
+// that breaks the chain (unreadable history, unmeasured run, cap trim)
 // must reset to "first strike", never to a false second strike.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -11,9 +11,38 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, cpSync, mkdirSync, ex
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { metricFileName, writerPlatform, CHAT_ROWS } from "../scripts/lib/perf-metrics-files.mjs";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> application/
 const SCRIPT = join(here, "scripts", "perf-two-strike.mjs");
+
+// F1: writerPlatform() throws on any host that is neither win32 nor darwin
+// unless SD_PERF_MACHINE names a platform. The TAG below runs at MODULE LOAD,
+// so on Linux the whole file aborted before its first case — and the child
+// perf-two-strike.mjs would have thrown at its own writerPlatform() call
+// (scripts/perf-two-strike.mjs:213) even if this one were guarded.
+//
+// So the default is set on process.env BEFORE deriving the tag: spawnSync
+// passes {...process.env}, which is how the children inherit it. `??=` leaves a
+// real SD_PERF_MACHINE alone. It changes nothing on the mac/win CI jobs —
+// writerPlatform reads process.platform first and only falls back to this tag
+// when the host cannot answer — and it keeps the suite RUNNING on Linux rather
+// than skipping it, which is what the "computed, never hard-coded" note below
+// always meant.
+//
+// This block was dropped by the rebase auto-merge (main carries its own copy
+// beside its own `writeGate`), which is what turned the platform-suffixed cases
+// red on Linux: without it TAG resolved to `win` while the fixtures are named
+// `-linux`, so the chain read no gates at all.
+process.env.SD_PERF_MACHINE ??= "ci-mac-test";
+
+// The names are COMPUTED, never hard-coded: this test runs on both the mac and
+// the win CI job, and the writer tags the file with the platform it runs on.
+// A hard-coded `-mac` would make the suite red on one of the two jobs for a
+// reason that has nothing to do with the two-strike rule.
+const TAG = writerPlatform();
+const HISTORY = metricFileName("history", TAG);
+const historyPath = (dir) => join(dir, HISTORY);
 
 function runStrike(current, previous) {
   const args = [SCRIPT, "--current", current];
@@ -23,14 +52,39 @@ function runStrike(current, previous) {
   return res;
 }
 
-// D3 row shapes by gate kind: sessions docs nest rows under sessions[];
-// size/install/uninstall docs are flat rows[].
-function gateDoc(gate, machine, rows) {
-  if (gate === "sessions") return { machine, kind: "sessions", sessions: [{ kind: rows[0]?.sessionKind ?? "warm", rows }] };
-  return { machine, kind: gate, rows };
+// D3 row shapes by gate kind: the sessions group nests rows under sessions[];
+// the flat metrics carry rows[] directly.
+//
+// The sessions group is written the way the RENAMED gates write it — one file
+// per metric (③④⑤) — because that is what this chain now reads. The chain
+// reassembles them into one session array, so the rows reach the strike
+// comparison exactly once whichever layout a dir uses.
+function sessionsDoc(machine, rows) {
+  const kind = rows[0]?.sessionKind ?? "warm";
+  return { machine, kind: "sessions", sessions: [{ kind, rows }] };
+}
+function writeSessions(dir, machine, rows) {
+  // ⑤'s rows are the api-domain ones; whatever is left is ③ or ④ by session
+  // kind. A row whose component is not chat-domain goes to its kind's file.
+  const chat = rows.filter((r) => CHAT_ROWS.includes(r.component));
+  const shell = rows.filter((r) => !CHAT_ROWS.includes(r.component));
+  const byKind = { first: [], warm: [] };
+  for (const r of shell) byKind[r.sessionKind === "warm" ? "warm" : "first"].push(r);
+  for (const [metric, group] of [["3-cold-start", byKind.first], ["4-warm-start", byKind.warm], ["5-first-chat", chat]]) {
+    const path = join(dir, metricFileName(metric, TAG));
+    if (group.length === 0) {
+      rmSync(path, { force: true });
+      continue;
+    }
+    writeFileSync(path, JSON.stringify({ ...sessionsDoc(machine, group), rows: group, kind: metric }, null, 2));
+  }
 }
 function writeGate(dir, gate, machine, rows) {
-  writeFileSync(join(dir, `${gate}.json`), JSON.stringify(gateDoc(gate, machine, rows), null, 2));
+  if (gate === "sessions") return writeSessions(dir, machine, rows);
+  // The flat metrics are one file each under their own new name.
+  const metric = { size: "1-installer-size", install: "2-install-duration", uninstall: "6-uninstall-residue" }[gate];
+  if (!metric) throw new Error(`unknown gate "${gate}"`);
+  writeFileSync(join(dir, metricFileName(metric, TAG)), JSON.stringify({ machine, kind: gate, rows }, null, 2));
 }
 const REG = (component, sessionKind, durationMs = 2000, budget = 1000) => ({
   component,
@@ -52,7 +106,7 @@ test("usage error: missing --current exits 2", () => {
   assert.equal(res.status, 2);
 });
 
-test("first strike warns (exit 0), chains trend.json, second strike fails (exit 1)", () => {
+test("first strike warns (exit 0), chains the history file, second strike fails (exit 1)", () => {
   const prev = mkdtempSync(join(tmpdir(), "two-strike-prev."));
   const cur = mkdtempSync(join(tmpdir(), "two-strike-cur."));
   try {
@@ -65,7 +119,7 @@ test("first strike warns (exit 0), chains trend.json, second strike fails (exit 
     // Chain: run 1's trend becomes run 2's "previous artifact".
     const prevDir = join(prev, "artifact");
     cpSync(cur, prevDir, { recursive: true });
-    rmSync(join(cur, "trend.json"));
+    rmSync(historyPath(cur));
 
     // Run 2: SAME regression again — second consecutive strike, exit 1.
     writeGate(cur, "sessions", "ci-mac", [REG("run-enqueue", "first"), OK("stack-spawned", "first")]);
@@ -74,7 +128,7 @@ test("first strike warns (exit 0), chains trend.json, second strike fails (exit 
     assert.match(res.stdout, /SECOND strike \(consecutive\)/);
 
     // The new trend carries BOTH entries (the chain survives the strike).
-    const trend = JSON.parse(readFileSync(join(cur, "trend.json"), "utf8"));
+    const trend = JSON.parse(readFileSync(historyPath(cur), "utf8"));
     assert.equal(trend.history.length, 2);
     assert.equal(trend.history[1].summary.regression, 1);
     assert.deepEqual(trend.history[1].regressions, ["ci-mac/first/run-enqueue"]);
@@ -93,14 +147,14 @@ test("an ok run between two regressions breaks the chain — no second strike", 
     assert.equal(runStrike(cur).status, 0);
     const prevDir = join(prev, "artifact");
     cpSync(cur, prevDir, { recursive: true });
-    rmSync(join(cur, "trend.json"));
+    rmSync(historyPath(cur));
 
     // Run 2: CLEAN (no regressions) — the chain's latest entry has none.
     writeGate(cur, "sessions", "ci-mac", [OK("run-enqueue", "first")]);
     assert.equal(runStrike(cur, prevDir).status, 0);
     const prevDir2 = join(prev, "artifact2");
     cpSync(cur, prevDir2, { recursive: true });
-    rmSync(join(cur, "trend.json"));
+    rmSync(historyPath(cur));
 
     // Run 3: regression AGAIN — but not consecutive (run 2 was clean),
     // so it is a first strike, exit 0.
@@ -122,7 +176,7 @@ test("different component / machine / sessionKind never matches as a strike", ()
     runStrike(cur);
     const prevDir = join(prev, "artifact");
     cpSync(cur, prevDir, { recursive: true });
-    rmSync(join(cur, "trend.json"));
+    rmSync(historyPath(cur));
 
     // Same component, different sessionKind → different key.
     writeGate(cur, "sessions", "ci-mac", [REG("run-enqueue", "warm")]);
@@ -130,12 +184,12 @@ test("different component / machine / sessionKind never matches as a strike", ()
 
     // Same component + kind, different machine → different key (build-
     // machine-baseline rule: cross-machine strikes are meaningless).
-    rmSync(join(cur, "trend.json"));
+    rmSync(historyPath(cur));
     writeGate(cur, "sessions", "ci-win", [REG("run-enqueue", "first")]);
     assert.equal(runStrike(cur, prevDir).status, 0);
 
     // Different component, everything else equal.
-    rmSync(join(cur, "trend.json"));
+    rmSync(historyPath(cur));
     writeGate(cur, "sessions", "ci-mac", [REG("first-byte", "first")]);
     assert.equal(runStrike(cur, prevDir).status, 0);
   } finally {
@@ -155,7 +209,7 @@ test("hang rows never strike — the absolute layer already failed its gate", ()
     runStrike(cur);
     const prevDir = join(prev, "artifact");
     cpSync(cur, prevDir, { recursive: true });
-    rmSync(join(cur, "trend.json"));
+    rmSync(historyPath(cur));
 
     // Same row still hang now: hang is excluded from the strike key set.
     writeGate(cur, "sessions", "ci-mac", [
@@ -179,15 +233,17 @@ test("no gate JSON (gates skipped) appends an empty entry — chain records, no 
     runStrike(cur);
     const prevDir = join(prev, "artifact");
     cpSync(cur, prevDir, { recursive: true });
-    rmSync(join(cur, "trend.json"));
+    rmSync(historyPath(cur));
 
     // Current run: nothing measured (gates' files absent too — a fresh
     // metrics dir from a run whose gates never executed).
-    rmSync(join(cur, "sessions.json"));
+    for (const metric of ["3-cold-start", "4-warm-start", "5-first-chat"]) {
+      rmSync(join(cur, metricFileName(metric, TAG)), { force: true });
+    }
     const res = runStrike(cur, prevDir);
     assert.equal(res.status, 0, "nothing to strike against — but the entry is recorded");
     assert.match(res.stdout, /no gate JSON/);
-    const trend = JSON.parse(readFileSync(join(cur, "trend.json"), "utf8"));
+    const trend = JSON.parse(readFileSync(historyPath(cur), "utf8"));
     assert.equal(trend.history.length, 2);
     assert.equal(trend.history[1].gates.length, 0);
     assert.deepEqual(trend.history[1].regressions, []);
@@ -196,7 +252,7 @@ test("no gate JSON (gates skipped) appends an empty entry — chain records, no 
     // run broke the consecutive chain (conservative, no false strikes).
     const prevDir2 = join(prev, "artifact2");
     cpSync(cur, prevDir2, { recursive: true });
-    rmSync(join(cur, "trend.json"));
+    rmSync(historyPath(cur));
     writeGate(cur, "sessions", "ci-mac", [REG("run-enqueue", "first")]);
     assert.equal(runStrike(cur, prevDir2).status, 0);
   } finally {
@@ -215,7 +271,7 @@ test("flat gates (size/install/uninstall) read rows[] and chain the same way", (
     assert.equal(runStrike(cur).status, 0);
     const prevDir = join(prev, "artifact");
     cpSync(cur, prevDir, { recursive: true });
-    rmSync(join(cur, "trend.json"));
+    rmSync(historyPath(cur));
 
     writeGate(cur, "size", "ci-win", [
       { component: "installer", sessionKind: "size", durationMs: 710, verdict: "regression", budget: 821 },
@@ -229,19 +285,19 @@ test("flat gates (size/install/uninstall) read rows[] and chain the same way", (
   }
 });
 
-test("trend.json itself is never ingested as a gate (re-run safety)", () => {
+test("the history file itself is never ingested as a gate (re-run safety)", () => {
   const cur = mkdtempSync(join(tmpdir(), "two-strike-cur."));
   try {
     // A leftover trend.json (double invocation, stale dir) must be ignored
     // by the fixed-file loader — only the four gate names load.
     writeGate(cur, "sessions", "ci-mac", [OK("run-enqueue", "first")]);
     const fakeTrend = { history: [{ regressions: ["ci-mac/first/run-enqueue"], gates: [] }] };
-    writeFileSync(join(cur, "trend.json"), JSON.stringify(fakeTrend));
+    writeFileSync(historyPath(cur), JSON.stringify(fakeTrend));
     const res = runStrike(cur);
     assert.equal(res.status, 0);
     // The written trend REPLACED the fake one (history is rebuilt from
     // the previous chain + current, and there was no --previous).
-    const trend = JSON.parse(readFileSync(join(cur, "trend.json"), "utf8"));
+    const trend = JSON.parse(readFileSync(historyPath(cur), "utf8"));
     assert.equal(trend.history.length, 1);
     assert.deepEqual(trend.history[0].regressions, []);
   } finally {
@@ -259,11 +315,11 @@ test("trend chain caps at 30 entries (most recent kept)", () => {
     const prev = mkdtempSync(join(tmpdir(), "two-strike-prev."));
     try {
       mkdirSync(join(prev, "artifact"));
-      writeFileSync(join(prev, "artifact", "trend.json"), JSON.stringify(long));
+      writeFileSync(join(prev, "artifact", HISTORY), JSON.stringify(long));
       const res = runStrike(cur, join(prev, "artifact"));
       assert.equal(res.status, 0);
       assert.match(res.stdout, /30 entr/);
-      const trend = JSON.parse(readFileSync(join(cur, "trend.json"), "utf8"));
+      const trend = JSON.parse(readFileSync(historyPath(cur), "utf8"));
       assert.equal(trend.history.length, 30);
       assert.equal(trend.history[28].runId, "r39"); // oldest trimmed, newest kept
       assert.equal(trend.history[29].summary.ok, 1); // this run's entry
@@ -282,6 +338,20 @@ test("trend chain caps at 30 entries (most recent kept)", () => {
 // empty entry is appended. A name that fails to load therefore looks exactly
 // like a gate that never ran, which is why each case below pins the loaded
 // row count rather than just the exit code.
+
+// D3 row shapes by gate kind: sessions docs nest rows under sessions[];
+// size/install/uninstall docs are flat rows[].
+//
+// This helper sat at the END of the file before the rebase and was dropped by
+// the auto-merge — main carries its own copy next to its own `writeGate`, and
+// the two bodies are byte-identical, so git resolved the region to main's
+// version and left `writeNamedGate` below calling a function that no longer
+// existed. Restored here rather than imported from main, so this file keeps
+// one definition.
+function gateDoc(gate, machine, rows) {
+  if (gate === "sessions") return { machine, kind: "sessions", sessions: [{ kind: rows[0]?.sessionKind ?? "warm", rows }] };
+  return { machine, kind: gate, rows };
+}
 
 function writeNamedGate(dir, name, gate, machine, rows) {
   writeFileSync(join(dir, name), JSON.stringify(gateDoc(gate, machine, rows), null, 2));
