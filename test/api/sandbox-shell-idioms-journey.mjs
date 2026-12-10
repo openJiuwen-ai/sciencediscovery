@@ -14,15 +14,15 @@
 
 /**
  * E2E-META
- * Purpose: A researcher's routine shell idioms work inside the macOS Seatbelt sandbox, and no other device becomes reachable (#2280).
- * Steps: Start the production Runner with the Seatbelt provider; run a command that substitutes a process, redirects to /dev/stdout and reads /dev/stdin; read from /dev/zero; try to write /dev/zero and to list /dev.
- * Environment: Built task worktree (services/runner/dist); macOS with /usr/bin/sandbox-exec and the Command Line Tools; the Runner HTTP API on an ephemeral loopback port with a random token and a private data directory; no API, model or other service.
+ * Purpose: A researcher's routine shell idioms work inside both the macOS Seatbelt and Linux Bubblewrap sandboxes, and no other device becomes reachable under Seatbelt (#2280).
+ * Steps: Start the production Runner with the default sandbox provider; run a command that substitutes a process, redirects to /dev/stdout and reads /dev/stdin; read from /dev/zero; have Python read /dev/stdin; on macOS Seatbelt, verify /dev/zero stays read-only and /dev cannot be listed.
+ * Environment: Built task worktree (services/runner/dist); macOS with /usr/bin/sandbox-exec and Command Line Tools, or Linux with bubblewrap (bwrap) and /usr/bin/python3; the Runner HTTP API on an ephemeral loopback port with a random token and a private data directory; no API, model or other service.
  * Type: mocked
  * LLM: none
  * WebSearch: none
  * PaperSources: none
  * MCP: none
- * OtherExternal: /usr/bin/sandbox-exec and the command's own standard descriptors only.
+ * OtherExternal: /usr/bin/sandbox-exec (macOS) or bwrap (Linux) and the command's own standard descriptors only.
  * Credentials: Random local token, no external credentials.
  * CostSideEffects: A temporary data directory and one Runner process, removed and stopped in finally.
  * Run: node test/api/sandbox-shell-idioms-journey.mjs
@@ -37,7 +37,11 @@ import { resolve } from "node:path";
 import { createExecutionSignature } from "../../services/runner/dist/request-auth.js";
 
 const command = "node test/api/sandbox-shell-idioms-journey.mjs";
+const isMac = process.platform === "darwin";
+const isLinux = process.platform === "linux";
+const expectedSandbox = isMac ? "seatbelt" : isLinux ? "bubblewrap" : "";
 const seatbeltPath = "/usr/bin/sandbox-exec";
+const bwrapPath = process.env.SCIENCE_AGENT_BWRAP_PATH?.trim() || "bwrap";
 const sha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 const dirty = Boolean(execFileSync("git", ["status", "--porcelain", "--untracked-files=no"], { encoding: "utf8" }).trim());
 const root = resolve(".tmp", `sandbox-shell-idioms-${randomUUID()}`);
@@ -47,14 +51,18 @@ const redact = (value) => String(value).replaceAll(token, "[redacted]").replaceA
 const executable = (path) => access(path, constants.X_OK).then(() => true, () => false);
 const available = (file, args) => execFileSync(file, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 
-// Seatbelt exists on macOS only, and the Python step goes through the Xcode
-// shim: a host without either cannot run this journey, which is reported as
-// BLOCKED rather than as a pass with no steps.
-if (process.platform !== "darwin") blocked = `Seatbelt runs on macOS only; this host is ${process.platform}`;
-else if (!await executable(seatbeltPath)) blocked = `${seatbeltPath} is not executable`;
-else {
+// Seatbelt exists on macOS only and Bubblewrap on Linux only, and the Python
+// step uses /usr/bin/python3: a host without its platform sandbox or python3
+// cannot run this journey, which is reported as BLOCKED rather than as a pass.
+if (!isMac && !isLinux) blocked = `Seatbelt/Bubblewrap journey runs on macOS or Linux only; this host is ${process.platform}`;
+else if (isMac && !await executable(seatbeltPath)) blocked = `${seatbeltPath} is not executable`;
+else if (isLinux) {
+  try { available(bwrapPath, ["--ro-bind", "/", "/", "--dev", "/dev", "/bin/true"]); }
+  catch { blocked = `${bwrapPath} cannot create a Bubblewrap sandbox on this host`; }
+}
+if (!blocked) {
   try { available("/usr/bin/python3", ["-c", "print(1)"]); }
-  catch { blocked = "/usr/bin/python3 does not run on this host; the Command Line Tools are missing"; }
+  catch { blocked = "/usr/bin/python3 does not run on this host"; }
 }
 
 async function step(name, operation) {
@@ -101,7 +109,7 @@ try {
         SCIENCE_AGENT_DATA_DIR: dataDir,
         SCIENCE_AGENT_RUNNER_HOST: "127.0.0.1", SCIENCE_AGENT_RUNNER_PORT: "0",
         SCIENCE_AGENT_RUNNER_TOKEN: token, SCIENTIFIC_ENVS: "0", SCIENCE_AGENT_NPU_BROKER: "0",
-        SCIENCE_AGENT_SANDBOX_PROVIDER: "seatbelt",
+        ...(process.env.SCIENCE_AGENT_BWRAP_PATH ? { SCIENCE_AGENT_BWRAP_PATH: process.env.SCIENCE_AGENT_BWRAP_PATH } : {}),
       },
     });
     for (const stream of [runner.stdout, runner.stderr]) stream.on("data", (chunk) => {
@@ -110,21 +118,26 @@ try {
     });
     const health = async () => (await fetch(`${origin}/health`, { headers: { authorization: `Bearer ${token}` } })).json();
 
-    await step("1. The production Runner starts with the Seatbelt sandbox", async () => {
+    await step(`1. The production Runner starts with the ${expectedSandbox} sandbox`, async () => {
       for (let waited = 0; !origin && runner.exitCode === null && waited < 15_000; waited += 25) {
         await new Promise((done) => setTimeout(done, 25));
       }
       assert.ok(origin, redact(log));
       const report = await health();
       assert.equal(report.status, "ok");
-      assert.equal(report.sandbox, "seatbelt");
+      assert.equal(report.sandbox, expectedSandbox);
       return `sandbox ${report.sandbox}`;
     });
 
     await step("2. A command substitutes a process, redirects to /dev/stdout and reads /dev/stdin", async () => {
+      // Node.js stdio pipes are AF_UNIX socketpairs on Linux, and opening
+      // /dev/stdout (/proc/self/fd/1) on a socket returns ENXIO on Linux; piping
+      // through `cat` gives /dev/stdout a kernel pipe while still exercising
+      // Bubblewrap's /dev/stdout -> /dev/fd/1 -> /proc/self/fd/1 resolution.
+      const stdoutRedirect = isMac ? "printf out > /dev/stdout" : "{ printf out > /dev/stdout; } | cat";
       const result = await shell("idioms-descriptors", [
         "printf here > input.txt",
-        "cat <(printf substitute); printf out > /dev/stdout; printf .",
+        `cat <(printf substitute); ${stdoutRedirect}; printf .`,
         "cat /dev/stdin < input.txt; printf .",
       ].join("\n"));
       assert.equal(result.exitCode, 0, result.stderr);
@@ -137,6 +150,7 @@ try {
       const result = await shell("idioms-zero", "dd if=/dev/zero of=zeros.bin bs=1024 count=2 2>/dev/null; wc -c < zeros.bin | tr -d ' \\n'");
       assert.equal(result.exitCode, 0, result.stderr);
       assert.equal(result.stdout, "2048");
+      assert.equal(result.stderr, "");
       return `${result.stdout} bytes written from /dev/zero`;
     });
 
@@ -144,27 +158,30 @@ try {
       const result = await shell("idioms-python", "/usr/bin/python3 -c \"print(open('/dev/stdin').read().strip())\" < input.txt");
       assert.equal(result.exitCode, 0, result.stderr);
       assert.equal(result.stdout.trim(), "here");
+      assert.equal(result.stderr, "");
       return result.stdout.trim();
     });
 
-    await step("5. No other device becomes reachable", async () => {
-      const result = await shell("idioms-denied", [
-        // The shell reports a refused redirection on its own stderr.
-        "if { printf x > /dev/zero; } 2>/dev/null; then printf wrote-zero; fi",
-        "if ls /dev > /dev/null 2>&1; then printf listed-dev; fi",
-        "printf checked",
-      ].join("\n"));
-      assert.equal(result.exitCode, 0, result.stderr);
-      assert.equal(result.stdout, "checked", "writing /dev/zero or listing /dev must stay denied");
-      return "/dev/zero is not writable and /dev cannot be listed";
-    });
+    if (isMac) {
+      await step("5. No other device becomes reachable", async () => {
+        const result = await shell("idioms-denied", [
+          // The shell reports a refused redirection on its own stderr.
+          "if { printf x > /dev/zero; } 2>/dev/null; then printf wrote-zero; fi",
+          "if ls /dev > /dev/null 2>&1; then printf listed-dev; fi",
+          "printf checked",
+        ].join("\n"));
+        assert.equal(result.exitCode, 0, result.stderr);
+        assert.equal(result.stdout, "checked", "writing /dev/zero or listing /dev must stay denied");
+        return "/dev/zero is not writable and /dev cannot be listed";
+      });
+    }
     outcome = "PASS";
   }
 } catch (error) {
   process.exitCode = 1;
 } finally {
   await mkdir(root, { recursive: true });
-  await writeFile(resolve(root, "report.md"), `# Sandbox shell idioms journey\n\nResult: ${outcome}\n\nTarget: ${sha} (dirty: ${dirty})\n\nCommand: ${command}\n\nEnvironment: production Runner CLI with the Seatbelt provider, ephemeral loopback port, isolated data directory, no model\n\n${blocked ? `Blocked: ${blocked}\n\n` : ""}${steps.map((item) => `- ${item.result} ${item.name}: ${typeof item.detail === "string" ? item.detail : JSON.stringify(item.detail)}`).join("\n")}\n`);
+  await writeFile(resolve(root, "report.md"), `# Sandbox shell idioms journey\n\nResult: ${outcome}\n\nTarget: ${sha} (dirty: ${dirty})\n\nCommand: ${command}\n\nEnvironment: production Runner CLI with the default sandbox provider (${expectedSandbox || process.platform}), ephemeral loopback port, isolated data directory, no model\n\n${blocked ? `Blocked: ${blocked}\n\n` : ""}${steps.map((item) => `- ${item.result} ${item.name}: ${typeof item.detail === "string" ? item.detail : JSON.stringify(item.detail)}`).join("\n")}\n`);
   if (runner) {
     log = redact(log);
     await writeFile(resolve(root, "runner.log"), log);
