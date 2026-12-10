@@ -46,11 +46,16 @@ function assertAsks(decision: ReturnType<typeof decideAutoApproval>, rule?: stri
 test("read-only shell commands are allowed", () => {
   for (const command of [
     "ls", "ls -la", "pwd", "cat notes.md", "cat ./notes.md", "head -20 notes.md", "tail notes.md",
-    "wc -l notes.md", "file notes.md", "stat notes.md", "du -sh .", "grep -rn CRISPR .", "rg CRISPR .",
-    "find . -name '*.py'", "git status", "git log --oneline", "git diff", "sed -n '1,10p' notes.md",
-    "echo hello",
+    "wc -l notes.md", "file notes.md", "stat notes.md", "du -sh .", "rg CRISPR .",
+    "grep -n CRISPR notes.md", "find . -name '*.py'", "sed -n '1,10p' notes.md", "echo hello",
   ]) {
     assertAllowed(shell(command), "read-only-command");
+  }
+});
+
+test("git always asks: workspace config can name a program", () => {
+  for (const command of ["git status", "git log --oneline", "git diff", "git push origin main"]) {
+    assertAsks(shell(command));
   }
 });
 
@@ -98,13 +103,34 @@ test("paths outside the workspace ask, paths inside do not", () => {
   assertAsks(shell("cat /etc/passwd"), "path-outside-workspace");
   assertAsks(shell("cat ../outside"), "path-outside-workspace");
   assertAsks(shell("ls /"), "path-outside-workspace");
-  assertAsks(shell("grep -rn x /etc"), "path-outside-workspace");
+  assertAsks(shell("grep -n x /etc"), "path-outside-workspace");
   assertAsks(shell("cat ~/.ssh/id_rsa", { homeDir: "/home/me" }), "path-outside-workspace");
   assertAsks(shell("cat ~/.ssh/id_rsa"), "path-outside-workspace");
+  assertAsks(shell("cat ~root/secret", { homeDir: "/home/me" }), "path-outside-workspace");
+  assertAsks(shell("cat ~-/secret", { homeDir: "/home/me" }), "path-outside-workspace");
   // A credential file inside the workspace still asks: the exemption is for
   // workspace data, not for secrets that happen to live there.
   assertAsks(shell("cat .env"), "sensitive-path");
+  assertAsks(shell("cat .env.local"), "sensitive-path");
+  assertAsks(shell("cat .env.production"), "sensitive-path");
   assertAsks(shell("cat id_rsa"), "sensitive-path");
+  assertAsks(shell("cat id_ecdsa"), "sensitive-path");
+  assertAsks(shell("cat cert.pem"), "sensitive-path");
+  // The documented examples stay readable.
+  assertAllowed(shell("cat .env.example"));
+  assertAllowed(shell("cat id_rsa.pub"));
+  // A glob is expanded after the policy looked, so it cannot be proven.
+  assertAsks(shell("cat .*"), "glob-path");
+  assertAsks(shell("cat .[e]nv"), "glob-path");
+  // A recursive reader reaches dotfiles at any depth; rg only with --hidden.
+  assertAsks(shell("grep -rn TOKEN ."), "recursive-hidden");
+  assertAsks(shell("rg --hidden KEY ."), "recursive-hidden");
+  assertAllowed(shell("rg KEY ."));
+  // A filter pattern is not a path; a file operand still is.
+  assertAllowed(shell("grep --include='*.py' -n KEY notes.md"));
+  assertAllowed(shell("rg --glob='*.ts' KEY ."));
+  assertAsks(shell("date -f /etc/passwd"), "path-outside-workspace");
+  assertAsks(shell("sed --in-place=.bak 's/a/b/' notes.md"), "writes-or-runs");
   // A workspace root of `/` cannot prove anything is inside it.
   assertAsks(shell("cat notes.md", { workspaceRoot: "/" }), "path-outside-workspace");
   // A command with no path acts on its cwd, so an outside cwd asks.
@@ -121,17 +147,16 @@ test("a symlink that leaves the workspace asks", () => {
   assertAllowed(shell("cat notes.md", { resolveRealPath: missing }));
 });
 
-test("read-only Python is allowed and anything that can write or run asks", () => {
-  assertAllowed(python("print(1)"), "read-only-python");
-  assertAllowed(python("import math; print(math.pi)"), "read-only-python");
-  assertAllowed(python("import math\nprint(math.pi)"), "read-only-python");
-  assertAllowed(python("from math import pi\nprint(pi)"), "read-only-python");
+test("Python always asks: scanning text cannot prove a script is read-only", () => {
   for (const command of [
+    "print(1)", "import math; print(math.pi)", "import math\nprint(math.pi)", "from math import pi\nprint(pi)",
     "open('notes.md')", "open('x', 'w')", "import os", "import numpy as np", "from pathlib import Path",
     "import subprocess", "subprocess.run(['ls'])", "os.system('ls')", "eval('1')", "exec('x=1')",
     "import requests", "import socket", "def f(",
+    "print(__builtins__['open']('/etc/passwd').read())",
+    "__builtins__['__import__']('o'+'s').system('touch /workspace/x')",
   ]) {
-    assertAsks(python(command));
+    assertAsks(python(command), "python-not-proven-read-only");
   }
 });
 
@@ -163,7 +188,7 @@ test("the external backend's tool-call detail reaches the same policy", () => {
   const toolCall = (toolName: string, detail: string) =>
     decideAutoApproval({ ...LINUX, description: { detail, kind: "tool-call", toolName } });
   assertAllowed(toolCall("run_shell", "ls -la"), "read-only-command");
-  assertAllowed(toolCall("run_python", "print(1)"), "read-only-python");
+  assertAsks(toolCall("run_python", "print(1)"), "python-not-proven-read-only");
   assertAsks(toolCall("run_shell", "rm -rf build"), "high-risk-command");
   assertAsks(toolCall("mcp__custom__do", "ls"), "not-proven-read-only");
   assertAsks(decideAutoApproval({ ...LINUX, description: { kind: "tool-call", toolName: "run_shell" } }),
@@ -181,8 +206,18 @@ test("Windows paths use the MSYS2 spelling the managed shell writes", () => {
   assertAllowed(decide("cat /c/Users/me/workspace/notes.md"));
   assertAllowed(decide("cat C:/Users/me/workspace/notes.md"));
   assertAsks(decide("cat /c/Windows/System32/config/SAM"), "path-outside-workspace");
+  // The folded branch must still apply the credential-shape check.
+  assertAsks(decide("cat C:/Users/me/WorkSpace/.env"), "sensitive-path");
+  assertAsks(decide("cat /c/Users/me/workspace/.env.local"), "sensitive-path");
   assertAsks(decide("cmd /c dir"), "wrapper-command");
   assertAsks(decide("powershell -Command ls"), "wrapper-command");
+});
+
+test("a truncated command asks instead of trusting the visible prefix", () => {
+  assertAsks(decideAutoApproval({
+    ...LINUX,
+    description: { command: "cat notes.md", kind: "shell", truncated: true },
+  }), "command-truncated");
 });
 
 test("the decision is pure and stable", () => {
