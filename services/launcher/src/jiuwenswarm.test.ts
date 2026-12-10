@@ -17,7 +17,8 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { describe, test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
 import { adapterServiceDefinition, jiuwenswarmPaths, jiuwenswarmServiceDefinition, waitForGateway } from "./jiuwenswarm.js";
-import type { PayloadManifest, PythonRunResult } from "./jiuwenswarm.js";
+import type { PythonRunResult } from "./jiuwenswarm.js";
+import type { PayloadManifest } from "./payload-manifest.js";
 
 const baseManifest: PayloadManifest = {
   app: { apiEntry: "app/services/api/dist/server.js", root: "app", runnerEntry: "app/services/runner/dist/server.js", webDir: "app/apps/web/dist" },
