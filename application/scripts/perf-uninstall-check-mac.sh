@@ -6,7 +6,11 @@
 # flow) removed, three residue classes must be GONE:
 #   S6.1  processes — the shell and every backend it spawned (stack runs
 #         detached; a quit that leaves the backend alive is exactly the
-#         residue the real uninstaller guards against, F22)
+#         residue the real uninstaller guards against, F22). A hang prints
+#         WHAT is still alive — arm, pid, ppid, stat, etime and command line
+#         — after a bounded re-check; a bare `hang` row is not evidence.
+#         Each round of the re-check prints the pids it still sees, and only
+#         the last round decides (see the S6.1 block below).
 #   S6.2  ports      — the stack's listeners (4410 api / 4310 ui and the
 #         sidecars' dynamic ports; the check scans lsof for listeners whose
 #         owning process points into the .app or data dir — it does NOT
@@ -99,28 +103,80 @@ CODE=0
 # jiuwenswarm/start-stack processes pointing into it. Never blind-match
 # names (would kill -9 a dev's unrelated python on shared machines — the
 # same reasoning as the real uninstaller).
-proc_residue() {
-  local pids=""
-  pids="$(pgrep -f "${APP_REAL}/Contents" 2>/dev/null || true)"
+#
+# The scan keeps each arm's pid list (S61_APP_PIDS / S61_DATA_PIDS) instead of
+# returning a bare boolean: a `processes: hang` row that names no pid is
+# unreportable (#2396 — nightly 48590419368 failed this way and never printed
+# the leaked process). Scan and report are written for macOS's bash 3.2: no
+# associative arrays, no `local -n`.
+S61_APP_PIDS=""
+S61_DATA_PIDS=""
+
+s61_scan() {
+  S61_APP_PIDS="$(pgrep -f "${APP_REAL}/Contents" 2>/dev/null || true)"
   if [ "$APP_GIVEN" != "$APP_REAL" ]; then
-    pids="$(printf '%s\n%s' "$pids" "$(pgrep -f "${APP_GIVEN}/Contents" 2>/dev/null || true)")"
+    S61_APP_PIDS="$(printf '%s\n%s' "$S61_APP_PIDS" "$(pgrep -f "${APP_GIVEN}/Contents" 2>/dev/null || true)")"
   fi
+  S61_DATA_PIDS=""
   if [ -n "$DATA_DIR" ] && [ "$DATA_DIR" != "/" ] && [ "$DATA_DIR" != "$REAL_HOME" ]; then
-    local extra
     # the dataDir may be gone (smoke wiped it); ps still shows a leaked
     # process referencing it in argv — reference is the evidence
-    extra="$(ps axo pid=,command= 2>/dev/null | grep -F -- "$DATA_DIR" \
+    S61_DATA_PIDS="$(ps axo pid=,command= 2>/dev/null | grep -F -- "$DATA_DIR" \
       | grep -E "python|jiuwenswarm|start-stack" | grep -v grep | awk '{print $1}' || true)"
-    pids="$(printf '%s\n%s' "$pids" "$extra" | grep -v '^$' | sort -u || true)"
   fi
-  [ -n "$pids" ]
+  S61_APP_PIDS="$(printf '%s' "$S61_APP_PIDS" | grep -v '^$' | sort -u || true)"
+  S61_DATA_PIDS="$(printf '%s' "$S61_DATA_PIDS" | grep -v '^$' | sort -u || true)"
+  [ -n "$S61_APP_PIDS" ] || [ -n "$S61_DATA_PIDS" ]
+}
+
+# One log line for a pid list that is newline-separated.
+s61_flat() { printf '%s' "$1" | tr '\n' ' ' | sed 's/ *$//'; }
+
+# The evidence for one reference arm. `ps -p` takes ONE comma-separated list:
+# GNU procps rejects the space-separated form macOS accepts, and this log is
+# read from both hosts. The `field=` forms drop ps's header, so every printed
+# line is the process itself.
+s61_report_arm() {
+  local arm="$1" pids="$2" list=""
+  [ -n "$pids" ] || return 0
+  # "1 2 3" -> "1,2,3": a trailing comma makes GNU ps reject the list.
+  list="$(s61_flat "$pids" | tr -s ' ' ',')"
+  echo "[$SCRIPT_NAME] RESIDUE $arm pids: $(s61_flat "$pids")"
+  ps -o pid=,ppid=,stat=,etime=,command= -p "$list" 2>/dev/null || true
 }
 
 say "S6.1 process sweep (${APP_REAL})"
-if proc_residue; then
+# Bounded re-check (#2396): the residue in nightly 48590419368 stayed alive for
+# ~35 s after the smoke's shutdown, so a single scan can race a slow teardown.
+# 6 x 5 s gives that window a chance to close, but it is NOT what repairs that
+# run — the load-bearing fix is the evidence below, which the next occurrence
+# needs in order to be diagnosed at all.
+S61_ROUNDS=6
+S61_INTERVAL=5
+S61_ROUND=1
+S61_RESIDUE=0
+while [ "$S61_ROUND" -le "$S61_ROUNDS" ]; do
+  if s61_scan; then
+    echo "[$SCRIPT_NAME] S6.1 round ${S61_ROUND}/${S61_ROUNDS}: still referenced — app-argv [$(s61_flat "$S61_APP_PIDS")] data-dir-argv [$(s61_flat "$S61_DATA_PIDS")]"
+    # the last round's verdict is the one that counts
+    S61_RESIDUE=1
+    if [ "$S61_ROUND" -lt "$S61_ROUNDS" ]; then
+      sleep "$S61_INTERVAL"
+    fi
+  else
+    echo "[$SCRIPT_NAME] S6.1 round ${S61_ROUND}/${S61_ROUNDS}: clean"
+    S61_RESIDUE=0
+    break
+  fi
+  S61_ROUND=$((S61_ROUND + 1))
+done
+
+# No rescan here: S61_RESIDUE and the pid lists are the final round's own
+# reading, and the pids printed below are the ones the verdict was based on.
+if [ "$S61_RESIDUE" = "1" ]; then
   echo "[$SCRIPT_NAME] RESIDUE: processes still reference the .app/data-dir"
-  pgrep -af "${APP_REAL}/Contents" 2>/dev/null || true
-  [ "$APP_GIVEN" != "$APP_REAL" ] && pgrep -af "${APP_GIVEN}/Contents" 2>/dev/null || true
+  s61_report_arm "app-argv" "$S61_APP_PIDS"
+  s61_report_arm "data-dir-argv" "$S61_DATA_PIDS"
   rows+=("processes|hang")
   CODE=1
 else
