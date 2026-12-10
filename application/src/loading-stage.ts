@@ -136,11 +136,15 @@ export interface LoadingCopy {
  */
 export function loadingCopy(firstRun: boolean, platform?: string, lazyJw = true): LoadingCopy {
   if (!firstRun) {
+    // Neither daily variant may say 「首次」: a daily start IS every launch, and
+    // putting first-run language back on this screen is exactly symptom A of
+    // issue #1849. The non-lazy variant also names no duration, because there
+    // the window waits for the agent cluster and no fixed number would hold.
     return {
       heading: "正在启动 ScienceDiscovery",
       sub: lazyJw
         ? "正在拉起本地服务，通常十几秒即可进入工作台。"
-        : "正在拉起本地服务，首次进入前需要等智能体集群就绪。",
+        : "正在拉起本地服务，进入工作台前需要等智能体集群就绪。",
       hint: "启动期间可以最小化窗口，服务准备好后会自动进入。",
     };
   }

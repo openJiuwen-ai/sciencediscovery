@@ -210,22 +210,32 @@ test("provisioningLineToStage surfaces partial precompile results as progress, n
 
 // --- First-run vs daily loading page copy (issue #1849 symptom A) --------
 
-test("daily start copy does not claim a first-run runtime preparation", () => {
+test("no daily copy variant claims a first run", () => {
   // The regression this guards: every restart showed
   // 「首次启动需要准备运行时（Python 环境与依赖）…」, so a routine restart read
   // as if the whole runtime were being installed again.
-  const daily = loadingCopy(false);
-  for (const text of [daily.heading, daily.sub, daily.hint]) {
-    assert.doesNotMatch(text, /首次/);
-    assert.doesNotMatch(text, /Python/);
-    assert.doesNotMatch(text, /运行时/);
-    assert.doesNotMatch(text, /几分钟|十几分钟/);
+  //
+  // Checked across EVERY daily variant, not just the lazy default: the non-lazy
+  // macOS copy is also a "daily start" (it is every launch there), and a
+  // single-variant loop let 「首次进入前…」 slip back onto that screen.
+  const variants: Array<[string, ReturnType<typeof loadingCopy>]> = [
+    ["lazy win32", loadingCopy(false, "win32", true)],
+    ["non-lazy darwin", loadingCopy(false, "darwin", false)],
+    ["non-lazy win32", loadingCopy(false, "win32", false)],
+  ];
+  for (const [label, daily] of variants) {
+    for (const text of [daily.heading, daily.sub, daily.hint]) {
+      assert.doesNotMatch(text, /首次/, `${label}: must not say 首次`);
+      assert.doesNotMatch(text, /Python/, `${label}: must not mention Python`);
+      assert.doesNotMatch(text, /运行时/, `${label}: must not mention 运行时`);
+      assert.doesNotMatch(text, /几分钟|十几分钟/, `${label}: must not promise minutes`);
+      // Any duration claim must be a real one: "十几秒" is fine, a number is not.
+      assert.doesNotMatch(text, /\d+\s*(秒|分钟)/, `${label}: must not name a fixed countdown`);
+    }
+    // It must still say what is happening.
+    assert.match(daily.heading, /启动/, `${label}: heading states the action`);
+    assert.match(daily.sub, /本地服务/, `${label}: subtitle names the local service`);
   }
-  // It must still say what is happening, and name no fixed countdown — the
-  // measured ready path is ~15s and varies by machine.
-  assert.match(daily.heading, /启动/);
-  assert.match(daily.sub, /本地服务/);
-  assert.doesNotMatch(daily.sub, /\d+\s*(秒|分钟)/);
 });
 
 test("first-run copy keeps the provisioning language and the Windows caveat", () => {
