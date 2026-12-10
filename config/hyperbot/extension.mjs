@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { singlePageReader } from "./single-page-reader.mjs";
+import { noteRelayFailure, searchFeedback } from "./search-feedback.mjs";
 import { stageNativeSkills } from "./stage-native-skills.mjs";
 
 function setting(name) {
@@ -68,13 +69,13 @@ const webSearch = deepSeekSearchPlugin({
   baseURL: process.env.HYPERBOT_WEB_SEARCH_URL?.trim() || undefined,
   ...(searchGatewayUrl && { fetch: async (target, options) => {
     const environmentKey = environmentSearchKey();
-    const relay = await fetch(searchGatewayUrl, {
+    const relay = noteRelayFailure(await fetch(searchGatewayUrl, {
       method: "POST",
       headers: { authorization: `Bearer ${modelRoute.apiKey}`, "content-type": "application/json" },
       redirect: "error",
       body: JSON.stringify({ ...JSON.parse(options.body), environmentKey: Boolean(environmentKey) }),
       signal: options.signal,
-    });
+    }));
     if (environmentKey && (relay.status === 404 ||
         (relay.status === 409 && relay.headers.get("x-sd-search-route") === "environment"))) {
       await relay.body?.cancel();
@@ -108,6 +109,7 @@ export default {
     botId,
     modelRoutes: [modelRoute],
     ...(toolCatalogId && { submittedToolCatalogs: [{ id: toolCatalogId, version: process.env.SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION?.trim() || "1" }] }),
-  }]), webSearch, singlePageReader(webSearchToolPlugin({ nativeReader: true }), toolServices.registered, toolServices.scoped),
-  nativeSkills],
+  }]), webSearch,
+    searchFeedback(singlePageReader(webSearchToolPlugin({ nativeReader: true }), toolServices.registered, toolServices.scoped), toolServices.registered),
+    nativeSkills],
 };

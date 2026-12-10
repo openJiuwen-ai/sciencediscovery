@@ -114,3 +114,56 @@ test("Hyperbot search chooses DeepSeek, Jina, the deployment key, or enabled fre
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
 });
+
+test("Hyperbot search names a failure that another query cannot repair", async () => {
+  const token = "test-hyperbot-search-gateway";
+  const settings = { ...DEFAULT_WEB_SETTINGS, providers: [], freeSearchEngines: { bing: true, duckduckgo: true, "brave-html": true, keenable: false } };
+  /** How both free engines fail; "mixed" refuses one and times the other out. */
+  let failure: "unauthorized" | "timeout" | "mixed" = "unauthorized";
+  const server = createServer((request, response) => {
+    void handleHyperbotSearchGateway(request, response, new URL(request.url!, "http://localhost"), token, {
+      getWebSettings: () => settings,
+      getWebProviderApiKey: () => undefined,
+      resolveProxy: () => ({ mode: "direct" }),
+    }, async (provider) => {
+      throw Object.assign(new Error("provider failure"), { code: failure === "mixed" && provider === "duckduckgo" ? "unauthorized" : failure });
+    }).catch(() => { response.writeHead(500).end(); });
+  });
+  server.listen(0, "127.0.0.1");
+  try {
+    await once(server, "listening");
+    const reply = async () => {
+      const r = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/internal/hyperbot-search/v1/tools/search`, {
+        method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ query: "sample", count: 5 }),
+      });
+      return { status: r.status, failure: r.headers.get("x-sd-search-failure"), body: await r.json() as Record<string, unknown> };
+    };
+
+    let answer = await reply();
+    assert.equal(answer.status, 502);
+    assert.equal(answer.failure, "provider_refused");
+    assert.equal(answer.body.code, "WEB_SEARCH_REJECTED");
+    assert.deepEqual(answer.body.details, { retryable: false });
+
+    // One provider refused but another only timed out: a later search may succeed, so nothing is named.
+    failure = "mixed";
+    answer = await reply();
+    assert.equal(answer.status, 502);
+    assert.equal(answer.failure, null);
+    assert.equal(answer.body.error, "Search provider unavailable");
+
+    failure = "timeout";
+    answer = await reply();
+    assert.equal(answer.status, 502);
+    assert.equal(answer.failure, null);
+
+    settings.freeSearchEngines.bing = false;
+    settings.freeSearchEngines.duckduckgo = false;
+    answer = await reply();
+    assert.equal(answer.status, 503);
+    assert.equal(answer.failure, "not_configured");
+    assert.equal(answer.body.code, "WEB_SEARCH_NOT_CONFIGURED");
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});

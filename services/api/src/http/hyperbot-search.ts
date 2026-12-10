@@ -40,6 +40,31 @@ async function searchProvider(
   return searchWebProviderRows(provider, query, options);
 }
 
+/**
+ * Names a failure that another query in this run cannot repair. Hyperbot's search tool reports every
+ * failure as "unavailable", so its ScienceDiscovery host extension reads this header instead.
+ */
+const FAILURE_HEADER = "x-sd-search-failure";
+
+/** Provider refusals (a `ProviderErrorCode` or a `WebProviderError` code) that no rephrasing repairs. */
+const REFUSED_CODES = new Set(["unauthorized", "missing-credentials", "provider-disabled", "insufficient-balance"]);
+
+function refusedCode(error: unknown): string | undefined {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" && REFUSED_CODES.has(code) ? code : undefined;
+}
+
+function searchRefused(
+  response: ServerResponse,
+  status: number,
+  reason: "not_configured" | "provider_refused",
+  code: string,
+  message: string,
+): void {
+  response.setHeader(FAILURE_HEADER, reason);
+  sendError(response, status, message, code, { retryable: false });
+}
+
 export async function handleHyperbotSearchGateway(
   request: IncomingMessage,
   response: ServerResponse,
@@ -72,7 +97,8 @@ export async function handleHyperbotSearchGateway(
       .filter(provider => settings.freeSearchEngines[provider])
       .map(provider => ({ provider }));
   if (!providers.length) {
-    sendError(response, 503, "Configure a DeepSeek or Jina search key or enable a free search engine");
+    searchRefused(response, 503, "not_configured", "WEB_SEARCH_NOT_CONFIGURED",
+      "Configure a DeepSeek or Jina search key or enable a free search engine");
     return true;
   }
 
@@ -81,6 +107,8 @@ export async function handleHyperbotSearchGateway(
   response.once("close", cancel);
   try {
     let answered = false;
+    /** Why each provider that threw refused the request; `undefined` when the failure may pass. */
+    const refusals: Array<string | undefined> = [];
     const proxy = store.resolveProxy(settings.proxyPolicy);
     for (const entry of providers) {
       try {
@@ -94,14 +122,18 @@ export async function handleHyperbotSearchGateway(
           title: row.title.slice(0, 500), url: row.url.slice(0, 2048), snippet: row.content.slice(0, 1800), date: "",
         })) });
         return true;
-      } catch {
+      } catch (error) {
         if (controller.signal.aborted) return true;
+        refusals.push(refusedCode(error));
       }
     }
     if (answered) sendJson(response, 200, { results: [] });
     else if (paid.length && environmentKey === true) {
       // Paid providers (including env Jina) all failed; hand DeepSeek's process key to Hyperbot.
       sendJson(response, 409, { status: "use_environment_key" }, { "x-sd-search-route": "environment" });
+    } else if (refusals.length && refusals.every(Boolean)) {
+      // Every provider refused this request in a way another query cannot repair.
+      searchRefused(response, 502, "provider_refused", "WEB_SEARCH_REJECTED", "Every search provider refused the request");
     } else sendError(response, 502, "Search provider unavailable");
     return true;
   } finally {
