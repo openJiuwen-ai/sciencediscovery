@@ -15,9 +15,11 @@
 # perf-metrics artifact and the timeline line into the judged log:
 #   <ISO8601> [perf] install-nsis elapsed=<N>ms
 #
-# VERDICT LAYERS (L-C3): hang over the absolute line (measured 1m30s on the
-# reference win machine, issue #1165; hang 300s absorbs runner variance);
-# regression over baseline x 1.4 - warn / two-strike in CI.
+# VERDICT LAYERS (L-C3): hang over the absolute line (hang 300s absorbs runner
+# variance); regression over baseline x 1.4 - warn / two-strike in CI. The
+# baseline is 71000 ms, measured 2026-12-10; it used to be 90000 ms, which put
+# the regression line above every real measurement -- see the note at
+# $baselineMs below. The clock stops when the installer process exits.
 #
 # Exit codes: 0 pass, 1 hang, 2 usage/environment error.
 #
@@ -48,7 +50,19 @@ if (-not $Installer) {
 if (-not (Test-Path $Installer)) { Die "installer not found: $Installer" }
 
 $hangMs = if ($env:SD_INSTALL_BUDGET) { [int]$env:SD_INSTALL_BUDGET } else { 300000 }
-$baselineMs = 90000
+# Baseline for the regression line (baseline x 1.4). Measured 2026-12-10 on the
+# v0.4.0 Windows package, silent /S install of 29639 files / 1531.4 MB:
+#   70878 ms  installed to a data volume (D:\ProgramData\SD\ScienceDiscovery)
+#   90243 ms  installed to %TEMP% on the system volume, with Defender scanning
+# The old value was 90000 ms, which put the regression line at 126 s -- above
+# every measurement taken here, so the regression verdict could not fire on a
+# real slowdown and the metric was effectively hang-only. The data-volume
+# figure is the baseline because it is the one a developer's own install
+# resembles; the %TEMP% path is what CI measures, and it is slower for reasons
+# that have nothing to do with the installer (system volume, real-time scan).
+# CI therefore sits closer to its line than a local run does, which is the
+# intended direction: a CI run that crosses 99 s is reporting a real change.
+$baselineMs = 71000
 $tolerance = 1.4
 
 if (-not $InstallDir) { $InstallDir = Join-Path $env:TEMP ("sd-install-gate." + [guid]::NewGuid().ToString("N").Substring(0, 8)) }
@@ -57,49 +71,41 @@ New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 Write-Host "perf-2-install-duration-win: installer $Installer"
 Write-Host "perf-2-install-duration-win: target $InstallDir"
 
-# --- run the silent install, timed to COMPLETION under a deadline ----------------
+# --- run the silent install, timed to the installer process's exit ---------------
 # electron-builder NSIS installers accept /S (silent) and /D=<dir> (target
 # directory, must be LAST, unquoted even with spaces - NSIS syntax).
-# Two traps the poll loop must handle:
-#  (1) Start-Process -Wait has no deadline - a hung installer would block
-#      the job until timeout-minutes kills it and the hang verdict could
-#      never fire.
-#  (2) NSIS relaunches itself: the parent exits while a CHILD still copies
-#      files, and a one-click install writes its launcher early then
-#      unpacks hundreds of MB. Breaking on "first file present" would
-#      measure seconds, not the install. Completion is therefore defined
-#      as a STABLE payload: the target's (fileCount, totalBytes) pair
-#      unchanged across two consecutive polls AND no installer process
-#      still running - only then is $elapsedMs the install duration.
+#
+# WHAT ENDS THE CLOCK: the installer process exiting. This used to additionally
+# require the target's (fileCount, totalBytes) pair to be unchanged across two
+# consecutive 1 s polls, on the theory that NSIS relaunches itself and a child
+# keeps copying after the parent exits. Measured, that theory does not hold for
+# a /S install: the parent exited at 96786 ms with 29637 files / 1531.4 MB
+# already in place, no same-named child was left running, and ten seconds later
+# the tree held 29639 files and the same 1531.4 MB -- two files and zero bytes
+# of tail work. The stability poll was therefore not measuring the install; it
+# was waiting for a quiet window, and every post-exit write (the uninstaller
+# registration, the log directory) reset its counter. That is where 12.9 s of
+# the recorded duration came from: process exit at 90243 ms, recorded 103122 ms.
+#
+# The payload check below still refuses a run that wrote nothing, so a short
+# elapsedMs cannot read as green -- it just no longer carries a wait that has
+# nothing to do with the install.
+#
+# Start-Process -Wait is still not used: it has no deadline, so a hung installer
+# would block the job until timeout-minutes killed it and the hang verdict could
+# never fire.
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $swStartUtc = [DateTime]::UtcNow   # anchor for the timeout tree-kill filter
 $procArgs = "/S /D=$InstallDir"
 $proc = Start-Process -FilePath $Installer -ArgumentList $procArgs -PassThru
 $timedOut = $false
-function PayloadStamp([string]$dir) {
-  # (fileCount, totalBytes) - cheap enough for a poll: two dir walks per
-  # second over a few-thousand-file install is negligible next to the copy.
-  try {
-    $files = Get-ChildItem -LiteralPath $dir -Recurse -File -Force -ErrorAction SilentlyContinue
-    if (-not $files) { return $null }
-    $bytes = ($files | Measure-Object -Property Length -Sum).Sum
-    return "$($files.Count):$bytes"
-  } catch { return $null }
-}
-$lastStamp = $null
-$stablePolls = 0
-$completed = $false
 while ($sw.ElapsedMilliseconds -lt $hangMs) {
   $alive = $false
   try { $alive = -not $proc.HasExited } catch { }
-  $stamp = PayloadStamp $InstallDir
-  if ($null -ne $stamp -and $stamp -eq $lastStamp) { $stablePolls++ } else { $stablePolls = 0 }
-  $lastStamp = $stamp
-  # complete: installer gone AND payload present AND stable across two polls
-  if (-not $alive -and $null -ne $stamp -and $stablePolls -ge 1) { $completed = $true; break }
-  Start-Sleep -Milliseconds 1000
+  if (-not $alive) { break }
+  Start-Sleep -Milliseconds 200
 }
-if (-not $completed -and $sw.ElapsedMilliseconds -ge $hangMs) {
+if ($sw.ElapsedMilliseconds -ge $hangMs) {
   # deadline: kill the whole TREE, not just the NSIS parent - the child
   # doing the copy survives a parent-only kill and races the D7 residue
   # step (files re-appearing inside the dir being swept). Filter by
