@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { buildFeedbackRecord, createFeedbackOpenHook, createFeedbackStore, fetchFeedbackStatus, submitFeedbackFollowUp } from "./feedback-client.js";
+import { buildFeedbackRecord, buildFeedbackStatusPatch, createFeedbackOpenHook, createFeedbackStore, fetchFeedbackStatus, submitFeedbackFollowUp } from "./feedback-client.js";
 import { deriveFeedbackTitle } from "./feedback.js";
 
 const { test } = createTest(import.meta.url, {
@@ -239,4 +239,34 @@ test("a follow-up updates lastReplyAt without adding a record", () => {
   const updated = store.updateFeedbackRecord(local, "FB-AAAA-2345", { lastReplyAt: "2026-12-09T10:00:00Z" });
   assert.equal(updated.length, 1);
   assert.equal(updated[0]?.lastReplyAt, "2026-12-09T10:00:00Z");
+});
+
+test("a failed comment read leaves the stored notes alone while [] retracts them", () => {
+  const checkedAt = "2026-12-10T10:00:00Z";
+  const stored = {
+    receipt: "FB-AAAA-2345",
+    kind: "bug" as const,
+    submittedAt: "2026-12-02T03:34:53.398Z",
+    status: "received" as const,
+    notes: [{ id: "1", body: "请补充日志。", createdAt: "2026-12-09T10:00:00Z" }],
+    notesTruncated: true,
+    issueUrl: "https://github.com/openJiuwen-ai/sciencediscovery/issues/1",
+  };
+  const base = { receipt: "FB-AAAA-2345", status: "in-progress" as const, updatedAt: checkedAt };
+
+  const patchWithoutNotes = buildFeedbackStatusPatch(base, checkedAt);
+  assert.equal("notes" in patchWithoutNotes, false, "an absent notes field must not become a patch key");
+  assert.equal("notesTruncated" in patchWithoutNotes, false);
+
+  const kept = { ...stored, ...patchWithoutNotes };
+  assert.equal(kept.notes.length, 1, "a failed read keeps what the user already sees");
+  assert.equal(kept.notesTruncated, true);
+  assert.equal(kept.issueUrl, undefined, "no marker in the issue body clears the link");
+
+  const stillLinked = { ...stored, ...buildFeedbackStatusPatch({ ...base, issueUrl: stored.issueUrl }, checkedAt) };
+  assert.equal(stillLinked.issueUrl, stored.issueUrl, "the link itself is part of the issue-body read");
+
+  const retracted = { ...stored, ...buildFeedbackStatusPatch({ ...base, notes: [] }, checkedAt) };
+  assert.deepEqual(retracted.notes, [], "only an empty list retracts a note");
+  assert.equal(retracted.notesTruncated, undefined, "a full list clears a stale truncation flag");
 });

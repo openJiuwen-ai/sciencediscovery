@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { FEEDBACK_MAIN_ISSUE_PATTERN } from "@sciencediscovery/operational-logging/feedback";
 
@@ -66,6 +66,11 @@ export function FeedbackHistoryRow({
   onFollowUp,
 }: FeedbackHistoryRowProps) {
   const [notesOpen, setNotesOpen] = useState(false);
+  // Whether the collapsed preview actually cuts the newest note off. A single
+  // short note has nothing to expand, and a toggle that only relabels itself
+  // reads as broken; a single long note still needs the unclamp.
+  const [clamped, setClamped] = useState(false);
+  const newestBodyRef = useRef<HTMLParagraphElement>(null);
   const title = record.title?.trim() || record.receipt;
   const excerpt = record.excerpt?.trim();
   // A one-line description becomes both the title and the excerpt; showing the
@@ -76,12 +81,23 @@ export function FeedbackHistoryRow({
   // trusting whatever a record carries. Text is rendered as a React child, so
   // a malformed note is dropped rather than stringified.
   const notes = (Array.isArray(record.notes) ? record.notes : []).filter(
-    (note) => typeof note?.body === "string" && note.body.trim().length > 0,
+    (note) => typeof note?.id === "string"
+      && typeof note?.createdAt === "string"
+      && typeof note?.body === "string"
+      && note.body.trim().length > 0,
   );
   const issueUrl = typeof record.issueUrl === "string" && FEEDBACK_MAIN_ISSUE_PATTERN.test(record.issueUrl)
     ? record.issueUrl
     : undefined;
   const shownNotes = notesOpen ? notes : notes.slice(-1);
+  useEffect(() => {
+    // Measure only the collapsed preview; once expanded every note is shown
+    // in full and the toggle has to stay so the reader can collapse it again.
+    if (notesOpen) return;
+    const element = newestBodyRef.current;
+    setClamped(element !== null && element.scrollHeight > element.clientHeight + 1);
+  }, [notesOpen, notes]);
+  const showToggle = notes.length > 1 || clamped;
   return (
     <div className="feedback-history-item">
       <div className="feedback-history-copy">
@@ -100,20 +116,27 @@ export function FeedbackHistoryRow({
         {progressLabels && notes.length > 0 ? (
           <div className="feedback-history-notes">
             <span className="feedback-history-notes-title">{progressLabels.notes}</span>
-            {shownNotes.map((note) => (
-              <div className="feedback-history-note" key={note.id}>
-                <p className={notesOpen ? "feedback-history-note-body" : "feedback-history-note-body clamped"}>{note.body}</p>
+            {shownNotes.map((note, index) => (
+              <div className="feedback-history-note" key={`${note.id}-${index}`}>
+                <p
+                  className={notesOpen ? "feedback-history-note-body" : "feedback-history-note-body clamped"}
+                  ref={index === shownNotes.length - 1 ? newestBodyRef : undefined}
+                >
+                  {note.body}
+                </p>
                 <small className="feedback-history-note-time">{note.createdAt}</small>
               </div>
             ))}
-            <button
-              aria-expanded={notesOpen}
-              className="feedback-history-notes-toggle"
-              onClick={() => setNotesOpen((current) => !current)}
-              type="button"
-            >
-              {notesOpen ? progressLabels.collapse : progressLabels.expand}
-            </button>
+            {showToggle ? (
+              <button
+                aria-expanded={notesOpen}
+                className="feedback-history-notes-toggle"
+                onClick={() => setNotesOpen((current) => !current)}
+                type="button"
+              >
+                {notesOpen ? progressLabels.collapse : progressLabels.expand}
+              </button>
+            ) : null}
             {record.notesTruncated ? (
               <p className="feedback-history-notes-truncated">{progressLabels.truncated}</p>
             ) : null}

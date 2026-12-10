@@ -45,6 +45,7 @@ import { openFeedback, subscribeFeedbackOpen, type FeedbackSeed } from "./open.j
 import { FEEDBACK_IMAGE_ACCEPT, prepareFeedbackImages, type ImagePrepareError } from "./feedback-images.js";
 import {
   buildFeedbackRecord,
+  buildFeedbackStatusPatch,
   clearFeedbackDraft,
   loadFeedbackDraft,
   loadFeedbackHistory,
@@ -432,16 +433,11 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
     try {
       const result = await fetchFeedbackStatus(receipt, readFeedbackInstallId(storage()));
       if (result.ok) {
-        setHistory(updateFeedbackRecord(storage(), receipt, {
-          status: result.status.status,
-          result: result.status.result,
-          // Always written, including an empty list: a note the maintainer
-          // retracted must disappear from the row, not survive as stale text.
-          notes: result.status.notes,
-          notesTruncated: result.status.notesTruncated,
-          issueUrl: result.status.issueUrl,
-          statusCheckedAt: new Date().toISOString(),
-        }));
+        setHistory(updateFeedbackRecord(
+          storage(),
+          receipt,
+          buildFeedbackStatusPatch(result.status, new Date().toISOString()),
+        ));
       } else {
         setStatusNote((current) => ({
           ...current,
