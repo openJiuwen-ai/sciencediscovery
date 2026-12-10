@@ -510,6 +510,60 @@ test("a credits run whose refresh is unavailable still shows the run failure", a
   }
 });
 
+test("a message edited during the pre-send refresh is not replaced or cleared", async () => {
+  installBrowser(storedSession({ accessExpiresAt: new Date(Date.now() + 30_000).toISOString() }));
+  const previousFetch = globalThis.fetch;
+  let messagePosts = 0;
+  let refreshes = 0;
+  let sendRefreshStarted = false;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input).split("?")[0] ?? "";
+    if (path === "/v1/models") return jsonResponse({ data: [{ id: PREFERRED_MODEL }] });
+    if (path === "/v1/auth/refresh") {
+      refreshes += 1;
+      if (refreshes === 1) {
+        // The mount timer's own proactive refresh fails, leaving the stored
+        // token untouched so the send still has to refresh it.
+        return jsonResponse({ error: { code: "server_error", message: "account service unavailable" } }, 500);
+      }
+      sendRefreshStarted = true;
+      await new Promise<void>((resolve) => setTimeout(resolve, 100));
+      return jsonResponse(refreshedAccount("renewed-token"));
+    }
+    if (path === `/api/providers/${CREDITS_PROVIDER_ID}` && init?.method === "PUT") {
+      return jsonResponse(creditsProvider());
+    }
+    if (path === "/api/sessions/session-1/messages" && init?.method === "POST") {
+      messagePosts += 1;
+      return new Response('data: {"type":"run.completed"}\n\n', { status: 200, headers: { "content-type": "text/event-stream" } });
+    }
+    return jsonResponse(startupBody(path));
+  }) as typeof fetch;
+
+  let view: ReactTestRenderer | undefined;
+  try {
+    view = renderApp();
+    await settle(14);
+    await act(async () => { view!.root.findByType("textarea").props.onChange({ target: { value: "first message" } }); });
+    await act(async () => { view!.root.findByType("form").props.onSubmit({ preventDefault() {} }); });
+    for (let i = 0; i < 40 && !sendRefreshStarted; i += 1) await settle(1);
+    assert.equal(sendRefreshStarted, true, "the send waits for its own credentials refresh");
+
+    // The reader keeps typing while the refresh is still in flight.
+    await act(async () => { view!.root.findByType("textarea").props.onChange({ target: { value: "edited during the refresh" } }); });
+    await act(async () => { view!.root.findByType("form").props.onSubmit({ preventDefault() {} }); });
+    await act(async () => { await new Promise<void>((resolve) => setTimeout(resolve, 150)); });
+    await settle(10);
+
+    assert.equal(messagePosts, 0, "the content captured before the refresh is not sent after it changed");
+    assert.equal(view!.root.findByType("textarea").props.value, "edited during the refresh",
+      "the edit made during the refresh survives");
+  } finally {
+    await act(async () => { view?.unmount(); });
+    globalThis.fetch = previousFetch;
+  }
+});
+
 test("an unauthorized run on a non-credits model never refreshes the account", async () => {
   installBrowser(storedSession());
   const previousFetch = globalThis.fetch;

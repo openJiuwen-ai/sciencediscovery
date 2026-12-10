@@ -1041,6 +1041,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           // the desktop rotates on a timer. Read it when each review subagent
           // starts so a long deep review does not fail on its first token.
           resolveModelToken: () => store.getModelApiToken(selectedModel.id),
+          ...(store.isManagedCreditsModel(selectedModel.id) ? {} : { modelTokenRenewalWaitMs: 0 }),
           enabledConnectorIds: reviewerConnectorIds,
           executePython: async () => { throw new Error("Reviewer Specialist cannot execute code"); },
           executeShell: async () => { throw new Error("Reviewer Specialist cannot execute code"); },

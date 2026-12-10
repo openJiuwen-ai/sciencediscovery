@@ -107,6 +107,70 @@ test("paper vision persists Chat usage and leaves incomplete usage unknown", asy
   ]);
 });
 
+test("paper vision retries once after the account token is renewed on a 401", async (context) => {
+  const { dataDir, model, session, store } = await fixture(context);
+  await store.updateModel(model.id, { baseUrl: model.baseUrl, model: model.model, name: model.name, vision: true });
+  const ref = await new CasStore(dataDir).put(Buffer.from("paper"));
+  await store.appendPaperAcquisition({
+    id: "paper-renewal", sessionId: session.id, connectorId: "upload", identifier: "paper", license: "test",
+    createdAt: new Date().toISOString(), manifest: ref, manifestPath: "papers/paper-renewal/manifest.json",
+    pdf: ref, pdfPath: "papers/paper-renewal/paper.pdf", status: "succeeded", title: "Paper",
+    extraction: {
+      generatedAt: new Date().toISOString(), images: [], inputSha256: ref.hash, limits: {}, pageCount: 1,
+      pages: [{ needsVision: true, page: 1, previewPath: "page.png", textCharacters: 0 }],
+      parser: "fixture", pdfBytes: 5, schemaVersion: 1, tables: [], textCharacters: 0, textPath: "text.txt", warnings: [],
+    },
+  });
+  const root = resolve(store.workspacePath(session.id), "papers/paper-renewal");
+  await mkdir(root, { recursive: true });
+  await writeFile(resolve(root, "page.png"), Buffer.from("image"));
+  const authorization: string[] = [];
+  const service = new PaperService(store, "unused", "unused", async (_url, init) => {
+    authorization.push(new Headers(init?.headers).get("authorization") ?? "");
+    if (authorization.length === 1) {
+      // The renewal is written back between the rejected request and its retry.
+      await store.updateModel(model.id, {
+        apiToken: "renewed",
+        baseUrl: model.baseUrl,
+        model: model.model,
+        name: model.name,
+        vision: true,
+      });
+      return new Response(JSON.stringify({ error: { code: "invalid_token", message: "access token is not valid" } }), { status: 401 });
+    }
+    return new Response(JSON.stringify({ choices: [{ message: { content: "A scientific figure." } }] }));
+  });
+  const run = await service.analyzeVision({ modelId: model.id, paperId: "paper-renewal", sessionId: session.id });
+  assert.deepEqual(authorization, ["Bearer test", "Bearer renewed"]);
+  assert.equal(run.status, "succeeded");
+});
+
+test("paper vision fails immediately on an invalid_token 401 from a custom key", async (context) => {
+  const { dataDir, model, session, store } = await fixture(context);
+  await store.updateModel(model.id, { baseUrl: model.baseUrl, model: model.model, name: model.name, vision: true });
+  const ref = await new CasStore(dataDir).put(Buffer.from("paper"));
+  await store.appendPaperAcquisition({
+    id: "paper-custom", sessionId: session.id, connectorId: "upload", identifier: "paper", license: "test",
+    createdAt: new Date().toISOString(), manifest: ref, manifestPath: "papers/paper-custom/manifest.json",
+    pdf: ref, pdfPath: "papers/paper-custom/paper.pdf", status: "succeeded", title: "Paper",
+    extraction: {
+      generatedAt: new Date().toISOString(), images: [], inputSha256: ref.hash, limits: {}, pageCount: 1,
+      pages: [{ needsVision: true, page: 1, previewPath: "page.png", textCharacters: 0 }],
+      parser: "fixture", pdfBytes: 5, schemaVersion: 1, tables: [], textCharacters: 0, textPath: "text.txt", warnings: [],
+    },
+  });
+  const root = resolve(store.workspacePath(session.id), "papers/paper-custom");
+  await mkdir(root, { recursive: true });
+  await writeFile(resolve(root, "page.png"), Buffer.from("image"));
+  const service = new PaperService(store, "unused", "unused", async () => new Response(
+    JSON.stringify({ error: { code: "invalid_token", message: "access token is not valid" } }),
+    { status: 401 },
+  ));
+  const started = Date.now();
+  await assert.rejects(service.analyzeVision({ modelId: model.id, paperId: "paper-custom", sessionId: session.id }), /HTTP 401/);
+  assert.ok(Date.now() - started < 5_000, "no client rotates a custom key, so the failure must not wait");
+});
+
 test("explicit PDF extraction persists lifecycle and is idempotent after completion", async (context) => {
   const { candidate, service, session, store } = await fixture(context);
   const relativePath = "downloads/paper.pdf";

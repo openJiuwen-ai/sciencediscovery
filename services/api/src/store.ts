@@ -812,6 +812,13 @@ export class SessionStore {
   private readonly initialNeo4jPassword?: string;
   /** Whether a data directory with no memory-graph settings yet starts with the graph on (see ServerConfig). */
   private readonly memoryGraphAvailable: boolean;
+  /**
+   * Base URL of the managed HUAWEI account credits gateway (`.../accounts/v1`).
+   * Its provider credential is the signed-in account's access token, which the
+   * client rotates; a per-model copy shadows that rotation, so managed models
+   * always read the provider's token.
+   */
+  private readonly managedCreditsBaseUrl?: string;
 
   constructor(
     dataDir: string,
@@ -819,12 +826,21 @@ export class SessionStore {
     initialQuotaSettings: SystemQuotaSettings = DEFAULT_SYSTEM_QUOTA_SETTINGS,
     initialNeo4jPassword?: string,
     memoryGraphAvailable = true,
+    accountsBaseUrl?: string,
   ) {
     this.dataDir = resolve(dataDir);
     this.initialTimeoutSettings = initialTimeoutSettings;
     this.initialQuotaSettings = initialQuotaSettings;
     this.initialNeo4jPassword = initialNeo4jPassword?.trim() || undefined;
     this.memoryGraphAvailable = memoryGraphAvailable;
+    const accounts = accountsBaseUrl?.trim().replace(/\/+$/, "");
+    this.managedCreditsBaseUrl = accounts ? `${accounts}/v1` : undefined;
+  }
+
+  /** True for the provider that stands for the signed-in HUAWEI account. */
+  private isManagedCreditsProvider(provider: ModelProvider | undefined): provider is ModelProvider {
+    if (!this.managedCreditsBaseUrl || !provider) return false;
+    return provider.baseUrl.trim().replace(/\/+$/, "") === this.managedCreditsBaseUrl;
   }
 
   get notifications(): AgentNotifications {
@@ -4194,7 +4210,10 @@ export class SessionStore {
         hasApiToken: Boolean(apiToken), proxyPolicy: "inherit", createdAt: now, updatedAt: now };
       const first = this.catalog.models.length === 0;
       if (apiToken) {
-        if (existingProvider) this.setModelApiToken(profile.id, apiToken);
+        // A managed credits provider's credential is the rotating account
+        // token; a model-level copy would stop following the rotation.
+        if (this.isManagedCreditsProvider(existingProvider)) this.applyProviderCredentialSync(provider, apiToken);
+        else if (existingProvider) this.setModelApiToken(profile.id, apiToken);
         else this.setProviderApiToken(provider.id, apiToken);
       }
       if (!existingProvider) this.catalog.providers.push(provider);
@@ -4209,6 +4228,13 @@ export class SessionStore {
     } else if (capabilityId === "model.repair_credential") {
       const profile = this.getModel(String(values.modelId));
       if (!profile || !apiToken) throw new Error("Model and replacement credential are required");
+      const provider = this.getProvider(profile.providerId);
+      if (this.isManagedCreditsProvider(provider)) {
+        // The account token is the provider's credential and is rotated by the
+        // client; writing it on the profile would shadow that rotation.
+        this.applyProviderCredentialSync(provider, apiToken);
+        return { modelId: profile.id };
+      }
       // An isolated profile override avoids modifying a shared provider's other models.
       this.setModelApiToken(profile.id, apiToken);
       profile.hasApiToken = true;
@@ -4232,13 +4258,25 @@ export class SessionStore {
     return this.catalog.models.find((model) => model.id === modelId);
   }
 
+  /** True when this model authenticates with the signed-in account's rotating
+   *  access token, so waiting for the client to write a renewal is worthwhile. */
+  isManagedCreditsModel(modelId?: string): boolean {
+    const providerId = modelId ? this.getModel(modelId)?.providerId : undefined;
+    return this.isManagedCreditsProvider(providerId ? this.getProvider(providerId) : undefined);
+  }
+
   getModelApiToken(modelId?: string): string | undefined {
     if (!modelId || !this.database) return undefined;
+    const providerId = this.getModel(modelId)?.providerId;
+    const provider = providerId ? this.getProvider(providerId) : undefined;
+    // The managed credits provider's token is the account's short-lived
+    // access token. A per-model copy would never follow the client's rotation
+    // and would fail with 401 forever, so the provider is authoritative.
+    if (this.isManagedCreditsProvider(provider)) return this.getProviderApiToken(provider.id);
     const row = this.database.prepare("SELECT encrypted_token FROM model_secrets WHERE model_id = ?").get(modelId) as { encrypted_token: string } | undefined;
     if (row) return this.decryptModelApiToken(modelId, row.encrypted_token);
     // Provider-backed profiles without a token of their own use the
     // provider's shared token.
-    const providerId = this.getModel(modelId)?.providerId;
     return providerId ? this.getProviderApiToken(providerId) : undefined;
   }
 
@@ -4356,11 +4394,19 @@ export class SessionStore {
       profile.proxyPolicy = proxyPolicy;
     }
     if (input.apiToken === null) {
-      this.setModelApiToken(modelId, undefined);
+      // A managed credits model has no per-model credential to remove; its
+      // provider credential belongs to the signed-in account.
+      if (!this.isManagedCreditsProvider(provider)) this.setModelApiToken(modelId, undefined);
       profile.hasApiToken = provider?.hasApiToken === true;
     } else if (input.apiToken !== undefined) {
-      this.setModelApiToken(modelId, apiToken);
-      profile.hasApiToken = true;
+      if (this.isManagedCreditsProvider(provider)) {
+        // The account token rotates; keep the only writable copy at the
+        // provider so every model of it follows the rotation.
+        this.applyProviderCredentialSync(provider, apiToken);
+      } else {
+        this.setModelApiToken(modelId, apiToken);
+        profile.hasApiToken = true;
+      }
     }
     await this.saveCatalog();
     return profile;
@@ -4560,8 +4606,13 @@ export class SessionStore {
     this.setProviderApiToken(provider.id, apiToken);
     provider.hasApiToken = Boolean(apiToken);
     provider.updatedAt = new Date().toISOString();
+    // A managed credits provider's rotation is the only credential write that
+    // can succeed: a model-level copy would keep the previous account token.
+    // Remove any copy left by an older repair/connect flow.
+    const managed: boolean = this.isManagedCreditsProvider(provider as ModelProvider | undefined);
     for (const profile of this.catalog.models) if (profile.providerId === provider.id) {
-      profile.hasApiToken = this.profileHasOwnToken(profile.id) || provider.hasApiToken;
+      if (managed) this.setModelApiToken(profile.id, undefined);
+      profile.hasApiToken = managed ? provider.hasApiToken : (this.profileHasOwnToken(profile.id) || provider.hasApiToken);
       profile.updatedAt = provider.updatedAt;
     }
   }

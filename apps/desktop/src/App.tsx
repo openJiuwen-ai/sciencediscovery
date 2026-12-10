@@ -26,7 +26,7 @@ import { appendEvolveDirection, isEvidenceSessionReadOnly, isEvolveRunLive, type
 import { ApiClient, ApiRequestError } from "./api/client.js";
 import { TOKEN_STORAGE_KEY } from "./state/storage.js";
 import { AccountApiError, accountsConfigured, revokeAccountSession } from "./auth/account.js";
-import { CREDITS_PROVIDER_NAME, ensureCreditsModel } from "./auth/credits-model.js";
+import { ensureCreditsModel, isCreditsProvider } from "./auth/credits-model.js";
 import { requiresLocalToken } from "./auth/gate.js";
 import { clearSession, readSession, saveSession, sessionRefreshDelayMs, type UserSession } from "./auth/session.js";
 import { ensureFreshAccountSession } from "./auth/session-refresh.js";
@@ -1156,7 +1156,7 @@ export function App({ initialToken }: Props) {
   /** Whether a model belongs to the credits provider. */
   const creditsProviderIds = new Set(
     state.providers
-      .filter((provider) => provider.name === CREDITS_PROVIDER_NAME)
+      .filter((provider) => isCreditsProvider(provider))
       .map((provider) => provider.id)
       .filter((id): id is string => Boolean(id)),
   );
