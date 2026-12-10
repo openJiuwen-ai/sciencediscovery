@@ -30,6 +30,7 @@ import {
   type FeedbackFollowUpSubmission,
   type FeedbackKind,
   type FeedbackMeta,
+  type FeedbackPublicNote,
   type FeedbackStatus,
   type FeedbackStatusResponse,
   type FeedbackSubmission,
@@ -71,6 +72,16 @@ export interface FeedbackRecord {
   result?: string;
   /** When the status above was read, so a refresh can skip fresh rows. */
   statusCheckedAt?: string;
+  /** Maintainer-approved updates read back from the report's issue comments,
+   *  oldest first and never truncated by the client. The wire caps the count
+   *  and the total bytes, so a record just stores what the Worker returned. */
+  notes?: FeedbackPublicNote[];
+  /** The Worker dropped older notes to stay inside its byte budget; the row
+   *  points at the public issue instead of pretending it showed everything. */
+  notesTruncated?: boolean;
+  /** Public main-repository issue, already validated against the GitHub issue
+   *  shape by `parseFeedbackStatus`. */
+  issueUrl?: string;
   /** When the user last appended a follow-up comment to this report. */
   lastReplyAt?: string;
 }
