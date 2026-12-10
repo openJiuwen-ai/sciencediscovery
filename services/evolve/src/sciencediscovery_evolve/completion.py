@@ -290,13 +290,21 @@ def completion_for(
                         raise
                     # Everything else keeps the existing pre-completion rule: a valid
                     # empty/capped response is never sent again with the same token
-                    # ceiling, and a client error is not transient.
-                    if error.code not in {502, 503, 504, 524} or attempt >= retry_limit:
+                    # ceiling, and a client error is not transient (429 rate-limit is).
+                    if error.code not in {429, 502, 503, 504, 524} or attempt >= retry_limit:
                         raise
                     attempt += 1
+                    delay = max(0.0, retry_backoff) * 2 ** (attempt - 1)
+                    if error.code == 429 and error.headers is not None:
+                        raw_after = error.headers.get("retry-after")
+                        if raw_after is not None:
+                            try:
+                                delay = max(delay, float(raw_after.strip()))
+                            except ValueError:
+                                pass
                     error.close()
                     log.warning("completion transient HTTP %s; retry %s/2", error.code, attempt)
-                    if not wait(max(0.0, retry_backoff) * 2 ** (attempt - 1)):
+                    if not wait(delay):
                         return "", True
         except urllib.error.HTTPError as error:
             detail = body_seen["detail"] if body_seen["code"] == error.code \

@@ -25,7 +25,7 @@
  */
 
 import type { EvolveEventRecord } from "@sciencediscovery/schema";
-import { Agent } from "undici";
+import { Agent, fetch as undiciFetch, type Response as UndiciResponse } from "undici";
 
 export interface EvolveRunSpec {
   algorithm: string;
@@ -196,14 +196,17 @@ export class EvolveSidecarClient {
     // are rare, and a pool kept between them would hold a socket open for a
     // service that may be restarted in between.
     const dispatcher = new Agent({ bodyTimeout: PROBE_BODY_TIMEOUT_MS, headersTimeout: timeoutMs });
-    let response: Response;
+    let response: UndiciResponse;
     try {
-      response = await fetch(`${url}/probe`, {
+      // Node's global fetch and the `undici` package can run different internal
+      // dispatcher contracts (e.g. Node 22/24's built-in undici vs undici@8.x),
+      // so `probe()` must use `undici`'s own `fetch` alongside its `Agent`.
+      response = await undiciFetch(`${url}/probe`, {
         body: JSON.stringify(this.body(spec)),
         dispatcher,
         headers: { authorization: `Bearer ${internalToken}`, "content-type": "application/json" },
         method: "POST",
-      } as RequestInit);
+      });
     } catch (error) {
       // Nothing answered, so nothing was decided about this design. Said as an
       // incident with its cause: through `proposal.ts` it reaches the agent as
@@ -380,7 +383,7 @@ function describedWait(timeoutMs: number): string {
  * All three read as noise on a screen, and the sentence a user needs is one
  * level in.
  */
-export async function refusal(response: Response, prefix: string): Promise<string> {
+export async function refusal(response: Pick<Response, "json" | "status" | "text">, prefix: string): Promise<string> {
   const text = await response.text().catch(() => "");
   try {
     const body = JSON.parse(text) as { detail?: unknown };

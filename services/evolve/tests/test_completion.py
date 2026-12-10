@@ -117,7 +117,7 @@ def test_auto_omits_thinking_wire_controls_even_with_snapshot_effort(model_serve
     assert "reasoning_effort" not in _RecordingModel.bodies[0]
 
 
-@pytest.mark.parametrize("status", [502, 503, 504, 524])
+@pytest.mark.parametrize("status", [429, 502, 503, 504, 524])
 def test_transient_http_failure_retries_then_succeeds(status, monkeypatch):
     import io
     import urllib.error
@@ -137,7 +137,7 @@ def test_transient_http_failure_retries_then_succeeds(status, monkeypatch):
 
 # A 422 whose body does not name the truncated-stream class is structural
 # (malformed JSON, invalid envelope, byte limit): documented single-shot.
-@pytest.mark.parametrize("status,expected", [(524, 3), (400, 1), (401, 1), (422, 1), (429, 1)])
+@pytest.mark.parametrize("status,expected", [(429, 3), (524, 3), (400, 1), (401, 1), (422, 1)])
 def test_http_retry_limit_and_nonretryable_errors(status, expected, monkeypatch):
     import io
     import urllib.error
@@ -406,3 +406,29 @@ def test_a_genuine_empty_reply_is_not_reported_as_a_cancellation(monkeypatch):
                     on_cancelled=cancellations.append) == ""
     assert cancellations == [], "the model answered; the run was not stopped"
     assert failures == [], "and the answer was not a failed call either"
+
+
+def test_http_429_honors_numeric_retry_after_header(monkeypatch):
+    import email.message
+    import io
+    import urllib.error
+
+    from sciencediscovery_evolve import completion as completion_module
+
+    slept: List[float] = []
+    calls = 0
+
+    def respond(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            headers = email.message.Message()
+            headers["Retry-After"] = "3.5"
+            raise urllib.error.HTTPError("http://synthetic.test", 429, "rate limited", headers, io.BytesIO(b"slow down"))
+        return io.BytesIO(b'{"choices":[{"message":{"content":"ok"}}]}')
+
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    monkeypatch.setattr(completion_module.time, "sleep", slept.append)
+    assert completion_for("http://synthetic.test", "token", retry_backoff=0)("hello") == "ok"
+    assert calls == 2
+    assert slept and sum(slept) >= 3.4
