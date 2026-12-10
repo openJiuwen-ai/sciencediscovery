@@ -535,6 +535,7 @@ export const ZH = {
       toolsRemoved: "移除工具",
       unchanged: "无变化",
       noConfig: "未记录选项",
+      comparisonUnavailable: "上一条请求无法读取，不能做差异比较",
       usage: "用量",
       model: "模型",
       toolCalls: "工具调用",

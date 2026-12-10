@@ -334,6 +334,7 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
   const [detailError, setDetailError] = useState<string>();
   const [detailLoading, setDetailLoading] = useState(false);
   const [previousDetail, setPreviousDetail] = useState<TrajectoryDetail>();
+  const [previousError, setPreviousError] = useState<string>();
   const [previousLoading, setPreviousLoading] = useState(false);
   const [resultDetail, setResultDetail] = useState<TrajectoryDetail>();
   const [resultError, setResultError] = useState<string>();
@@ -751,6 +752,7 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
     setDetail(undefined);
     setDetailError(undefined);
     setPreviousDetail(undefined);
+    setPreviousError(undefined);
     setTaskDetail(undefined);
     setShowAllRaw(false);
     setTab("overview");
@@ -771,7 +773,9 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
     if (current.previousEntryId !== undefined) {
       void fetchTrajectoryDetail(client, sessionId, current.previousEntryId, controller.signal)
         .then((value) => { if (!controller.signal.aborted) { setPreviousDetail(value); setPreviousLoading(false); } })
-        .catch(() => { if (!controller.signal.aborted) setPreviousLoading(false); });
+        .catch((reason) => {
+          if (!controller.signal.aborted) { setPreviousError(messageOf(reason)); setPreviousLoading(false); }
+        });
     }
     if (current.taskResultEntryId !== undefined) {
       void fetchTrajectoryDetail(client, sessionId, current.taskResultEntryId, controller.signal)
@@ -927,6 +931,8 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
     const notice = (text: string): ReactNode => <p className="trajectory-notice">{text}</p>;
     if (tab === "update") {
       if ((detailLoading && detail === undefined) || (previousLoading && previousDetail === undefined)) return notice(labels.loading);
+      if (selected.previousEntryId === undefined) return notice(labels.comparisonUnavailable);
+      if (previousError !== undefined) return notice(`${labels.comparisonUnavailable}：${previousError}`);
       const beforePrompt = snapshotInput(previousDetail).systemPrompt;
       const afterPrompt = snapshotInput(detail).systemPrompt;
       const promptBefore = typeof beforePrompt === "string" ? beforePrompt : "";

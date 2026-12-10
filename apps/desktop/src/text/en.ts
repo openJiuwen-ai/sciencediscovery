@@ -529,6 +529,7 @@ export const EN: Text = {
       toolsRemoved: "Tools removed",
       unchanged: "No change",
       noConfig: "Options not recorded",
+      comparisonUnavailable: "The previous request could not be read, so this comparison is unavailable",
       usage: "Usage",
       model: "Model",
       toolCalls: "Tool calls",

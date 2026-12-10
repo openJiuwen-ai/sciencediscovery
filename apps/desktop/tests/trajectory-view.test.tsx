@@ -999,6 +999,44 @@ describe("trajectory board", () => {
     }
   });
 
+  it("does not invent a diff when the previous request cannot be read", async () => {
+    const currentEntry = { ...entry, id: "entry-two", contextId: "context:two" };
+    const updateIndex = { ...index, entries: [entry, currentEntry] };
+    const updateInputs = {
+      schemaVersion: 1 as const, sessionId: "s",
+      requests: [
+        { id: "context:one", agentId: "main:s", turn: 1, first: true, systemPrompt: "old", toolCount: 1, messageCount: 1, rows: [] },
+        {
+          id: "context:two", agentId: "main:s", turn: 2, systemPrompt: "new", previousEntryId: "entry-one",
+          systemChanged: true, toolsChanged: true, toolCount: 1, messageCount: 1,
+          rows: [{ kind: "user" as const, text: "q", position: 0 }],
+        },
+      ],
+    };
+    const currentDetail = {
+      entry: currentEntry,
+      value: { result: "answer" },
+      context: { input: { systemPrompt: "new", history: [], tools: [{ name: "new_tool" }] }, blocks: [], assembly: {}, state: {} },
+    };
+    const stub = new StubClient().reply(updateIndex).reply(updateInputs).reply(currentDetail).fail(new Error("missing"));
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" title="Demo" />);
+    });
+    try {
+      await settle();
+      await act(async () => { rows(view, "update")[0]!.props.onClick(); });
+      await settle();
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.update)[0]!.props.onClick(); });
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.inspector.comparisonUnavailable));
+      assert.equal(markup(view).includes("new_tool"), false, "no tool is reported as added against nothing");
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
   it("unwraps a native prompt by its payload, not the sentence above it", async () => {
     const envelope = 'A message arrived:\n{"source": "tui", "type": "user input", "content": "run it"}';
     const wrappedInputs = {
