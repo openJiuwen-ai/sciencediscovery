@@ -5,6 +5,7 @@
  *   1. Open the Desktop browser entry with the deterministic API fixture and one Session.
  *   2. Open the new-project prompt from the sidebar `+`, require 项目名称 — not the header's × — to hold the focus and receive typing, then press Escape and require the 新建项目 control to have it back.
  *   3. Open 我要反馈 and require its body field to hold the focus and receive typing.
+ *   4. Delete the last feedback record and require the keyboard to stay inside the dialog after a Tab.
  * Environment: Isolated Desktop Vite app with deterministic local API mocks.
  * Type: mocked
  * LLM: none; model behavior is deterministic fixture data.
@@ -88,4 +89,41 @@ test("the feedback dialog opens on its body field, not on its close button", asy
 
   await body.pressSequentially("第一条反馈");
   await expect(body).toHaveValue("第一条反馈");
+});
+
+test("deleting the last feedback record keeps the keyboard in the dialog", { tag: "@ui-st" }, async ({ page }) => {
+  const historyKey = "sciencediscovery-desktop:feedback-history";
+  const record = {
+    excerpt: "运行到第三步时卡住。",
+    kind: "bug",
+    receipt: "FB-DDDD-3456",
+    status: "submitted",
+    submittedAt: "2026-12-02T03:34:53.398Z",
+    title: "导出流程卡住",
+  };
+  await page.addInitScript(
+    ([key, value]) => localStorage.setItem(key, value),
+    [historyKey, JSON.stringify([record])] as const,
+  );
+  await installMockApi(page, { sessions: [makeSession()] });
+  await page.goto("/");
+
+  await page.getByRole("button", { name: "我要反馈" }).click();
+  await page.getByRole("tab", { name: "我的反馈" }).click();
+  await page.getByRole("button", { name: "删除" }).click();
+  await expect(page.getByText("还没有提交过反馈")).toBeVisible();
+
+  // The emptied list is a tabIndex=-1 container with no focusable descendant, so
+  // the reseat has to fall back to the panel: a focus there is what the trap's
+  // node branch cycles from (#1745 review). Without that, Tab reaches the rail
+  // behind the backdrop.
+  await expect.poll(() => page.evaluate(() => {
+    const active = document.activeElement as HTMLElement | null;
+    return active !== null && active.closest(".feedback-dialog") !== null;
+  })).toBe(true);
+  await page.keyboard.press("Tab");
+  await expect.poll(() => page.evaluate(() => {
+    const active = document.activeElement as HTMLElement | null;
+    return active !== null && active.closest(".feedback-dialog") !== null;
+  })).toBe(true);
 });
