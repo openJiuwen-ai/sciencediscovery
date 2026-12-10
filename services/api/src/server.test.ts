@@ -2120,6 +2120,7 @@ async function startSubagentModel(
 }
 
 async function startTextModel(context: TestContext, delayed = false, fixture?: {
+  observeMessages?: (messages: Array<{ content?: string; role?: string }>) => void;
   responseText: string;
   requests: Array<{ authorization?: string; model?: string }>;
 }): Promise<{
@@ -2135,7 +2136,9 @@ async function startTextModel(context: TestContext, delayed = false, fixture?: {
     let body = "";
     for await (const chunk of request) body += String(chunk);
     if (fixture) {
-      fixture.requests.push({ authorization: request.headers.authorization, model: JSON.parse(body).model });
+      const { messages, model } = JSON.parse(body);
+      fixture.requests.push({ authorization: request.headers.authorization, model });
+      fixture.observeMessages?.(messages);
     }
     signalRequested();
     await gate;
@@ -3950,6 +3953,65 @@ test("workbench search and Composer references use authenticated authoritative i
   });
   assert.equal(invalid.status, 400);
   assert.match(await invalid.text(), /Referenced Project artifact is unavailable/);
+});
+
+test("an uploaded attachment reaches the first model request at its stored path", { tags: ["swarm:required"] }, async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `turn-attachment-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const modelInputs: string[] = [];
+  const modelServer = await startTextModel(context, false, {
+    observeMessages: (messages) => modelInputs.push(...messages.filter((message) => message.role === "user").map((message) => message.content ?? "")),
+    requests: [],
+    responseText: "The attachment is available.",
+  });
+  const { origin } = await startTestApi(context, tempRoot);
+  const model = await createTestModel(origin, { baseUrl: modelServer.baseUrl });
+  const headers = { ...authorization, "content-type": "application/json" };
+  const project = await jsonRequest<Project>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Attachment check" }), headers, method: "POST",
+  });
+  const createSession = (title: string) => jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ modelId: model.id, title }), headers, method: "POST",
+  });
+  const { body: session } = await createSession("With attachment");
+  const { body: sibling } = await createSession("Without attachment");
+  const sessionUrl = `${origin}/api/sessions/${session.id}`;
+  const upload = (content: string) => {
+    const body = new FormData();
+    body.append("files", new Blob([content], { type: "text/plain" }), "notes.txt");
+    return jsonRequest<WorkspaceUploadResult>(`${sessionUrl}/workspace/upload?conflict=rename`, {
+      body, headers: authorization, method: "POST",
+    });
+  };
+  assert.equal((await upload("Older file")).response.status, 201);
+  const { body: uploaded, response: uploadResponse } = await upload("Content of this attachment");
+  assert.equal(uploadResponse.status, 201);
+  const attachment = uploaded.uploaded[0]!;
+  assert.equal(attachment.status, "renamed");
+  assert.equal(attachment.path, "notes-1.txt");
+  const text = "这个呢？";
+  const send = (target: string) => fetch(`${origin}/api/sessions/${target}/messages`, {
+    body: JSON.stringify({
+      content: text,
+      references: [{ id: attachment.path, kind: "workspace_file", label: attachment.originalName }],
+    }), headers, method: "POST",
+  });
+  const rejected = await send(sibling.id);
+  assert.equal(rejected.status, 400);
+  assert.match(await rejected.text(), /Attached file is unavailable in this Session/);
+  const response = await send(session.id);
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /The attachment is available/);
+  const firstUserInput = modelInputs[0] ?? "";
+  assert.ok(firstUserInput.includes(text));
+  assert.ok(firstUserInput.includes(`Uploaded workspace file: ${JSON.stringify(attachment.path)}`));
+  assert.match(firstUserInput, /pass this exact path to read_file/);
+  assert.ok(!firstUserInput.includes("Content of this attachment"));
+  const { body: detail } = await jsonRequest<SessionDetail>(sessionUrl, { headers: authorization });
+  const message = detail.messages.find((entry) => entry.role === "user");
+  assert.equal(message?.content, text);
+  assert.equal(message?.references?.[0]?.path, attachment.path);
 });
 
 test("GJ-02 reconnects a dropped Run event stream from the last durable event", { id: "gj02-run-sse-resume", tags: ["swarm:required"] }, async (context) => {

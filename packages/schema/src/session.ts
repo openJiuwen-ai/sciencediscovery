@@ -174,8 +174,8 @@ export interface Session {
 
 /**
  * Reference kind for composer/Markdown-chip links. `artifact` / `session` /
- * `skill` are the user-message composer references (an `@artifact` read into
- * context, an `@session` cross-session reference, an `@skill` activation).
+ * `skill` are explicit composer mentions. `workspace_file` is a file attached
+ * to a user turn from its Session workspace.
  * `evidence` / `artifact` / `sourcefile` / `dbrecord` are the memory-graph chip
  * kinds that let a final report's prose cite graph nodes — `declare_claim`'s
  * chip_map produces these (a Paper is never cited directly: the report cites an
@@ -184,7 +184,9 @@ export interface Session {
  * is cited as a DbRecord). The alias → node-id map is persisted on the report
  * Artifact version's `references` so the chips survive reloads.
  */
-export type ComposerReferenceKind = "artifact" | "session" | "skill" | "evidence" | "sourcefile" | "dbrecord";
+export type ComposerReferenceKind = "artifact" | "session" | "skill" | "workspace_file" | "evidence" | "sourcefile" | "dbrecord";
+
+export const MAX_MESSAGE_ATTACHMENTS = 20;
 
 export interface ComposerReference {
   createdInSessionTitle?: string;
