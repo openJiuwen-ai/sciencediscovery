@@ -195,6 +195,22 @@ test("card model: an install in progress is busy and says so in both languages",
   assert.equal(updateCardModel("available", "0.4.1", null, "zh-CN", true).busy, false);
 });
 
+test("card model: an install in progress is marked, and nothing else is", () => {
+  // Design D2 place 3. "Installing" has no measurable progress, so the card
+  // shows a moving bar that says "working" without claiming a percentage.
+  // The renderer needs to tell it apart from a download (busy with a known
+  // percentage) and from a ready card (busy false), hence a flag of its own.
+  const installing = updateCardModel("ready", "0.4.1", 100, "zh-CN", true);
+  assert.equal(installing.installing, true, "the install state is marked");
+  assert.equal(installing.progress, null, "an install claims no percentage");
+  assert.equal(updateCardModel("ready", "0.4.1", 100, "zh-CN", false).installing, false);
+  assert.equal(updateCardModel("available", "0.4.1", null, "zh-CN", false).installing, false);
+  // The flag only has meaning for a ready card; elsewhere it changes nothing.
+  assert.equal(updateCardModel("downloading", "0.4.1", 40, "zh-CN", true).installing, false);
+  assert.equal(updateCardModel("downloading", "0.4.1", 40, "zh-CN", true).progress, 40);
+  assert.equal(updateCardModel("idle", "", null, "zh-CN", true).installing, false);
+});
+
 // --- setupAutoUpdate flow (fake updater, injected timers) ----------------------
 
 interface ScheduledFn { fn: () => void; delay: number }

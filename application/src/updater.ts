@@ -316,6 +316,12 @@ export interface UpdateCardModel {
   dismissLabel: string;
   /** True while the action button is inert (transfer in flight). */
   busy: boolean;
+  /** Design D2 place 3: true while an install is in progress — the backend
+   *  is stopping and the app is about to quit. An install has no measurable
+   *  progress, so the renderer shows a moving bar that says "working"
+   *  without a percentage. Distinct from `busy` because a download is busy
+   *  too, and the two look different. */
+  installing: boolean;
   progress: number | null;
 }
 
@@ -333,7 +339,7 @@ export function updateCardModel(
   if (phase === "idle") {
     return {
       visible: false, title: "", version: "", actionLabel: "",
-      dismissLabel: "", busy: false, progress: null,
+      dismissLabel: "", busy: false, installing: false, progress: null,
     };
   }
   if (phase === "available") {
@@ -344,6 +350,7 @@ export function updateCardModel(
       actionLabel: zh ? "开始更新" : "Start update",
       dismissLabel: zh ? "关闭" : "Close",
       busy: false,
+      installing: false,
       progress: null,
     };
   }
@@ -356,6 +363,7 @@ export function updateCardModel(
       actionLabel: zh ? "下载中…" : "Downloading…",
       dismissLabel: zh ? "关闭" : "Close",
       busy: true,
+      installing: false,
       progress,
     };
   }
@@ -368,6 +376,7 @@ export function updateCardModel(
       : (zh ? "重启并安装" : "Restart and install"),
     dismissLabel: zh ? "关闭" : "Close",
     busy: installing,
+    installing: phase === "ready" && installing,
     progress: null,
   };
 }

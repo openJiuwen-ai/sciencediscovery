@@ -158,6 +158,26 @@ function cardMarkup(): string {
         background: #22a06b;
         transition: width .2s ease;
       }
+      /* Design D2 place 3: an install has no measurable progress, so the
+         track becomes a moving bar that says "working" without a percentage.
+         The fill stops being a percentage and slides back and forth. */
+      .card.installing .track { position: relative; }
+      .card.installing .fill {
+        width: 38%;
+        transition: none;
+        animation: install-flow 1.4s ease-in-out infinite;
+      }
+      @keyframes install-flow {
+        0%   { transform: translateX(0); }
+        50%  { transform: translateX(165%); }
+        100% { transform: translateX(0); }
+      }
+      /* With the system's "reduce motion" on, the bar keeps moving but slower
+         (the confirmed design): a bar standing still at a third of the track
+         would read as a download that stalled. */
+      @media (prefers-reduced-motion: reduce) {
+        .card.installing .fill { animation-duration: 3s; }
+      }
       .action {
         box-sizing: border-box;
         width: 100%;
@@ -176,6 +196,10 @@ function cardMarkup(): string {
       .action:hover { background: #1a8a5a; }
       .action:active { background: #157a4f; }
       .action:disabled { background: #b8c5dc; cursor: default; }
+      /* Design D2 place 3: an install in progress is not a dead control —
+         the app is working. The button keeps its text and turns light green
+         instead of grey. Chosen by the owner; the bar above it moves. */
+      .card.installing .action:disabled { background: #a9dcc4; color: #ffffff; }
       .action:focus-visible, .close:focus-visible { outline: 2px solid #9ab8ec; outline-offset: 2px; }
       /* Screen-reader-only live region. The card itself is not aria-live:
          the download title changes several times a second, and an aria-live
@@ -283,13 +307,21 @@ function paintCard(model: UpdateCardModel | null): void {
   }
   // Progress bar appears only for a known percentage; an unknown total keeps
   // the title-only "Downloading" state rather than a bar stuck at 0.
-  const showProgress = model.busy && model.progress !== null;
+  // An install in progress shows the same track as a moving bar: it has no
+  // percentage to show, and says "working" by moving (design D2 place 3).
+  card.classList.toggle("installing", model.installing === true);
+  const showProgress = (model.busy && model.progress !== null) || model.installing === true;
   refs.track.hidden = !showProgress;
-  if (showProgress && model.progress !== null) {
+  if (showProgress && model.progress !== null && model.installing !== true) {
     const pct = Math.max(0, Math.min(100, model.progress));
     refs.fill.style.width = `${pct}%`;
     // The bar is decorative to assistive tech (the title already says the
     // percentage) and must not claim a role it cannot fulfil.
+    refs.track.setAttribute("aria-hidden", "true");
+  } else if (model.installing === true) {
+    // A download may have left a percentage in the inline style, and inline
+    // wins over the stylesheet: clear it so the moving bar keeps its own width.
+    refs.fill.style.width = "";
     refs.track.setAttribute("aria-hidden", "true");
   }
 }
