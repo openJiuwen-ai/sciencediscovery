@@ -84,11 +84,22 @@ const loading = "正在读取…";
 
 describe("the settings tree", () => {
   it("includes the desktop groups and migrated Runner, quota, search, proxy and Idea Tree pages", () => {
-    assert.deepEqual(Object.values(TEXT.settings.system.categories), ["系统", "智能", "连接", "工作区"]);
+    assert.deepEqual(Object.values(TEXT.settings.system.categories), ["系统", "智能", "连接", "工作区", "关于"]);
     assert.deepEqual(
       Object.values(TEXT.settings.system.groups).map((group) => group.label),
       ["通用", "关于", "科学记忆", "模型", "模型用量", "技能", "MCP 服务器", "专家", "沙箱网络", "运行环境", "运行配额", "联网搜索", "网络代理", "超时", "会话管理", "导出记录", "研究思路树"],
     );
+  });
+
+  it("D2 place 9: 关于 is the last category on its own, holding one page", () => {
+    // 关于 moved out of 系统 to the bottom of the menu as a category of its
+    // own. The category and its single page are both called 关于 (agreed with
+    // the owner), so the label appears once as a heading and once as the item.
+    const categories = Object.keys(TEXT.settings.system.categories);
+    assert.equal(categories.at(-1), "about", "关于 is not the last category");
+    assert.equal(TEXT.settings.system.categories.about, "关于");
+    // The page count is unchanged: the page moved, it was not added.
+    assert.equal(Object.keys(TEXT.settings.system.groups).length, 17);
   });
 });
 

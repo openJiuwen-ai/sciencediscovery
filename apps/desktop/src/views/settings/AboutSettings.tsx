@@ -13,7 +13,13 @@
 // limitations under the License.
 
 /**
- * 设置 › 关于 — the read-only answer to "which build am I running?".
+ * 设置 › 关于 — the answer to "which build am I running, and is there a
+ * newer one?".
+ *
+ * The first line of the page is the running version with the button that
+ * checks for an update beside it. The check used to live under 通用; it moved
+ * here because this is the page that says which version is running, so that
+ * is where "is there a newer one" is asked.
  *
  * The data comes from `window.sdShell.build()` when the page is hosted by the
  * Electron shell, from the authenticated `/health` `build` otherwise, and from
@@ -41,6 +47,7 @@ import {
 import { useBuildIdentity } from "../../app/use-build-identity.js";
 import { TEXT } from "../../text.js";
 import { Group, Row } from "./rows.js";
+import { UpdateCheckRow } from "./UpdateCheckRow.js";
 import "../../styles/about-settings.css";
 
 type CopyKey = "appVersion" | "repoCommit" | "builtAt" | "platform" | "summary";
@@ -148,6 +155,12 @@ export function AboutSettingsView({
       {source === "none"
         ? <p className="settings-hint is-warn">{t.noShell}</p>
         : <p className="settings-hint">{source === "health" ? t.healthSource : t.shellSource}</p>}
+      {/* The version line is the page's own first row, above the build-identity
+          group. When the version is unknown the row still says so, rather than
+          leaving a blank where the reader expects to find it. */}
+      <div className="about-update">
+        <UpdateCheckRow version={identity?.appVersion ?? t.unknown} />
+      </div>
       <Group
         actions={(
           <button

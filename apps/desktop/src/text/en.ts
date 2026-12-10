@@ -24,6 +24,15 @@ import type { PermissionDescriptionRenderers } from "@sciencediscovery/schema";
 
 import type { Text } from "./zh.js";
 
+/** A version as it is printed to the user: with a leading "v", the way the
+ *  update card writes it. The release feed carries the bare number, so the
+ *  mark is added here — once, whatever the feed wrote. Only a number gets
+ *  one: the About page passes its "unknown" word when it has no version, and
+ *  a "v" in front of a word reads as a typo. */
+function withV(version: string): string {
+  return /^v?\d/u.test(version) ? `v${version.replace(/^v/u, "")}` : version;
+}
+
 /** in the Session workspace / in subagent X. */
 function permissionScope(subagentId: string | undefined): string {
   return subagentId ? `in subagent ${subagentId}` : "in the Session workspace";
@@ -1509,41 +1518,41 @@ export const EN: Text = {
         field: "Interface tour",
         action: "Replay",
       },
-      /** [W42] Manual update check. The button lives here rather than under
-       *  About because About is read-only by design, and this row is an
-       *  action. The result line is written by the shell's updater; a plain
-       *  browser (no shell) shows the unavailable hint instead. */
-      update: {
-        heading: "Updates",
-        field: "Check for a new version",
-        hint: "When one is found, a card appears in the bottom-left corner",
-        action: "Check for updates",
-        checking: "Checking…",
-        // Live narration of a running check. These come from the HTTP requests
-        // the shell actually makes (read off httpExecutor.createRequest), not
-        // from a scripted progress animation — so they name the file being
-        // fetched rather than a hypothetical stage.
-        stepResolveRelease: "Fetching the list of published releases…",
-        stepFetchManifest: "Reading the update manifest latest.yml…",
-        stepFetchArtifact: "Fetching the installer details…",
-        stepWaiting: "Connecting to the update server…",
-        unavailable: "Update checks are not available in this environment",
-        upToDate: (current: string) => `You are on the latest version (${current})`,
-        available: (version: string) => `Version ${version} is available — see the card in the bottom-left corner`,
-        busy: "A download or a pending install is already in progress",
-        inactive: "This build has no update channel (development build), so there is nothing to check against",
-        feedMissing: "The update feed is unavailable: the release has no latest.yml. This is not a network problem on your side — ask the publisher to re-upload the installer",
-        networkFailed: "Check failed: could not reach the update server (network or proxy). Reconnect and try again",
-        timeout: "The check timed out — the update server did not answer in time. Try again later",
-        unknown: "Check failed: the update server returned something unusable. Try again later, or contact the publisher",
-      },
     },
-    /** 设置 › 关于. Read-only: the values come from the installation's own
-     *  version.json (through the shell) or, without a shell, from `/health`.
-     *  Every row can be copied, and the summary line is the text to paste into
-     *  an Issue. Missing fields say Unknown — never 0.0.0 or an empty row. */
+    /** 设置 › 关于. The values come from the installation's own version.json
+     *  (through the shell) or, without a shell, from `/health`. Every row can
+     *  be copied, and the summary line is the text to paste into an Issue.
+     *  Missing fields say Unknown — never 0.0.0 or an empty row.
+     *
+     *  The page also carries the manual update check: it is the page that says
+     *  which version is running, so "is there a newer one" belongs beside it. */
     about: {
       heading: "Build identity",
+      /** The first line of the page: the running version, and the button that
+       *  asks whether a newer one exists. */
+      currentVersion: "Current version",
+      update: {
+        action: "Check for updates",
+        checking: "Checking…",
+        // Without the desktop app (settings opened in a browser) the line is
+        // only this one sentence.
+        unavailable: "The desktop app is not connected, so there is nothing to check with",
+        // One sentence per outcome: what happened, and what to do about it.
+        // The up-to-date line does not repeat the version: it is shown on the
+        // same line, to the left of the button.
+        upToDate: (_current: string) => "You are on the latest version",
+        available: (version: string) => `Version ${withV(version)} is available — see the card in the bottom-left corner`,
+        busy: "A download or a pending install is already in progress",
+        // Five kinds of failure, because what to do next differs: a network
+        // problem is worth another try; a release with no files is not. Being
+        // offline and having no working proxy look the same to the app, so
+        // the network line names both.
+        networkFailed: "Could not reach the update server: the network is down, or the proxy is not working. Check the connection and try again",
+        timeout: "The update server did not answer in time. Try again later",
+        feedMissing: "The release page has no update file: this is not a problem with your network. Ask the publisher to upload the installer again",
+        unknown: "The update server returned something the app could not read. Try again later; if it keeps happening, contact the publisher",
+        inactive: "This is a development build, so there is no update source to check",
+      },
       appVersion: "Version",
       appVersionHint: "The application version the installer declares, matching the release note.",
       repoCommit: "Build commit",
@@ -2250,6 +2259,9 @@ export const EN: Text = {
         intelligence: "Intelligence",
         connection: "Connection",
         workspace: "Workspace",
+        // A category of its own, last in the menu. It shares its name with
+        // its single page.
+        about: "About",
       },
       groups: {
         general: { label: "General", description: "Interface language and preferences for this device" },

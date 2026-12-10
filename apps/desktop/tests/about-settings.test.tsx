@@ -145,6 +145,83 @@ test("the loading frame does not render unknown values as if they were answers",
   assert.ok(!markup.includes(t().noShell));
 });
 
+test("D2 place 6: the version and the check button share the first line of the page", () => {
+  // The manual check moved here from 通用. The line is the first thing on the
+  // page: 当前版本 and the version on the left, 检查更新 on the right.
+  // The version carries a leading "v", the way the update card writes it.
+  const update = TEXT.settings.about.update;
+  const markup = renderToStaticMarkup(
+    <AboutSettingsView identity={FULL} loading={false} source="shell" />,
+  );
+
+  const label = markup.indexOf(TEXT.settings.about.currentVersion);
+  const version = markup.indexOf("v0.4.0");
+  const button = markup.indexOf(`>${update.action}</button>`);
+  const buildHeading = markup.indexOf(t().heading);
+  assert.ok(label >= 0, "the line is not labelled 当前版本");
+  assert.ok(version >= 0, "the version is not shown with a leading v");
+  assert.ok(button >= 0, "the check button is missing from the 关于 page");
+  assert.ok(label < buildHeading && button < buildHeading,
+    "the version line must come before the build-identity group");
+
+  // One line: label and version are in the row's title cell, the button is in
+  // its control cell, and nothing closes the row between them.
+  const titleCell = markup.lastIndexOf("row-title", label);
+  const controlCell = markup.lastIndexOf("row-control", button);
+  assert.ok(titleCell >= 0 && titleCell < label, "当前版本 is not in a row's title cell");
+  // The version is printed after the label, not in the control slot.
+  const versionCell = markup.lastIndexOf("row-after", version);
+  assert.ok(versionCell >= 0 && versionCell < version, "the version is not in the label cell");
+  assert.ok(controlCell > versionCell, "the button is not in the row's control cell");
+  assert.equal(markup.slice(titleCell, controlCell).includes("settings-row"), false,
+    "the version and the button ended up in two different rows");
+  assert.equal(markup.slice(titleCell, controlCell).includes("row-hint"), false,
+    "the line must not carry a \"!\" mark");
+
+  // The build-identity group below is untouched: its own 版本号 row keeps the
+  // bare number, without a leading v.
+  const ownVersionRow = markup.slice(markup.indexOf(t().appVersion));
+  assert.ok(ownVersionRow.includes(">0.4.0<"), "the build-identity version row changed");
+});
+
+test("D2 place 6: the update check is no longer on 通用", () => {
+  // Moving the row here means it is gone from where it was. Leaving a second
+  // copy would give the user two buttons for one check.
+  const markup = renderToStaticMarkup(
+    <SystemSettingsDialog
+      actions={{} as unknown as WorkspaceActions}
+      client={new StubClient().asClient()}
+      group="general"
+      onClose={() => undefined}
+      onGroupChange={() => undefined}
+      onShowGuide={() => undefined}
+      signedIn
+      state={{} as unknown as WorkspaceState}
+    />,
+  );
+  const update = TEXT.settings.about.update;
+  assert.equal(markup.includes(`>${update.action}</button>`), false,
+    "通用 must not offer the update check any more");
+  assert.ok(markup.includes(TEXT.settings.system.groups.general.description),
+    "the page itself is still there");
+});
+
+test("D2 place 5: without the shell the reason stays and the button cannot be pressed", () => {
+  // A plain browser (apps/web, a dev server) has nothing to check with. The
+  // design keeps the button on the page but grey, and states the cause once,
+  // under the version row. Unlike the result of a check, this line does not
+  // go away: it is a standing fact, and hiding it would leave a grey button
+  // with no explanation.
+  const markup = renderToStaticMarkup(
+    <AboutSettingsView identity={FULL} loading={false} source="none" />,
+  );
+  const update = TEXT.settings.about.update;
+  assert.equal(markup.split(update.unavailable).length - 1, 1, "the reason is not printed exactly once");
+  const button = markup.match(/<button[^>]*about-update-button[^>]*>/u)?.[0] ?? "";
+  assert.match(button, /\bdisabled=""/u, "the button can be pressed with nothing behind it");
+  assert.match(markup, /about-update-result is-neutral/u, "the reason is not drawn as a muted outcome line");
+});
+
 test("the page asks the shell first, then the authenticated /health build", async () => {
   (globalThis as { window?: unknown }).window = {
     sdShell: { build: async () => ({ ...FULL, appVersion: "0.4.0-shell" }) },

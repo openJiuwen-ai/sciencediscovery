@@ -62,16 +62,20 @@ export type SettingsGroup =
   | "session-management"
   | "export-history";
 
-type CategoryId = "system" | "intelligence" | "connection" | "workspace";
+type CategoryId = "system" | "intelligence" | "connection" | "workspace" | "about";
 
 const CATEGORIES: { groups: SettingsGroup[]; id: CategoryId }[] = [
-  { groups: ["general", "about"], id: "system" },
+  { groups: ["general"], id: "system" },
   // 科学记忆 is how the agent remembers what it read and made, so it sits with
   // the intelligence settings and after 专家, the last thing that is given to
   // the agent rather than the environment it runs in.
   { groups: ["models", "usage", "skills", "mcp", "specialists", "idea-tree", "memory", "web"], id: "intelligence" },
   { groups: ["sandbox-network", "proxies", "remote"], id: "connection" },
   { groups: ["timeouts", "quotas", "session-management", "export-history"], id: "workspace" },
+  // 关于 is a page the reader opens once, not one they work in, so it stands
+  // alone at the bottom of the menu. The category and its single page share
+  // the name 关于, as agreed.
+  { groups: ["about"], id: "about" },
 ];
 
 function categoryOf(group: SettingsGroup): CategoryId {

@@ -17,6 +17,16 @@ import type { FileKind } from "../app/turn-files.js";
 
 const RUNNER_EXEC_TIMEOUT_TITLE = "工具执行超时";
 
+/** A version as it is printed to the user: with a leading "v", the way the
+ *  update card writes it. The release feed carries the bare number, so the
+ *  mark is added here — once, whatever the feed wrote. Only a number gets
+ *  one: the About page passes its "unknown" word when it has no version, and
+ *  a "v" in front of a word reads as a typo. Exported through text.ts for the
+ *  one row that prints the running version. */
+export function withV(version: string): string {
+  return /^v?\d/u.test(version) ? `v${version.replace(/^v/u, "")}` : version;
+}
+
 /** The runner-execution timeout advice, shared by the run-failure card and by
  *  a runner diagnostic that arrives inside a tool result (#1382). */
 function runnerExecTimeout(seconds: number): string {
@@ -1550,46 +1560,37 @@ export const ZH = {
         field: "界面导览",
         action: "重新查看",
       },
-      /** [W42] 手动检查更新. The button lives here rather than 设置 › 关于
-       *  because「关于」is read-only by design, and this row is an action.
-       *  The result line is written by the shell's updater; a plain browser
-       *  (no shell) shows the unavailable hint instead. */
-      update: {
-        heading: "更新",
-        field: "检查新版本",
-        hint: "发现新版本时，左下角会出现提示卡片",
-        action: "检查更新",
-        checking: "检查中…",
-        // 检查进行中的实时旁白。这些句子来自 shell 真正发出的 HTTP 请求
-        // （通过包装 httpExecutor.createRequest 读到 URL），不是编造的阶段
-        // 动画 —— 所以措辞写的是「正在取哪个文件」，而不是抽象进度。
-        // 旧版这里和按钮都印「检查中…」，四个字并排重复，什么也没多说。
-        stepResolveRelease: "正在获取发布版本列表…",
-        stepFetchManifest: "正在读取更新清单 latest.yml…",
-        stepFetchArtifact: "正在获取安装包信息…",
-        stepWaiting: "正在连接更新服务器…",
-        unavailable: "当前环境不支持检查更新",
-        // 每个结果都自述结论。旧版只有「检查完成」一句，把「已经是最新」
-        // 和「发现了新版本」说成同一件事，等于按了按钮什么都没告诉用户。
-        upToDate: (current: string) => `已是最新版本（当前 ${current}）`,
-        available: (version: string) => `发现新版本 ${version}，左下角已显示提示`,
-        busy: "正在下载或等待安装，请稍候",
-        // 失败分四类，因为对策完全不同：网络问题让用户重试，更新源缺文件
-        // 让用户别白试（v0.4.2 的 GitHub release 没有任何资产，所有客户端
-        // 都在报「请检查网络」，而网络是好的）。
-        inactive: "此版本未启用自动更新（开发版），无法检查新版本",
-        feedMissing: "更新源不可用：发布页缺少更新信息（latest.yml）。这不是你的网络问题，请联系发布者重新上传安装包",
-        networkFailed: "检查失败：无法连接更新服务器（网络或代理问题），请联网后重试",
-        timeout: "检查超时：更新服务器没有及时响应，请稍后重试",
-        unknown: "检查失败：更新服务器返回了无法识别的内容，请稍后重试或联系发布者",
-      },
     },
-    /** 设置 › 关于. Read-only: the values come from the installation's own
-     *  version.json (through the shell) or, without a shell, from `/health`.
-     *  Every row can be copied, and the summary line is the text to paste into
-     *  an Issue. Missing fields say 未知 — never 0.0.0 or an empty row. */
+    /** 设置 › 关于. The values come from the installation's own version.json
+     *  (through the shell) or, without a shell, from `/health`. Every row can
+     *  be copied, and the summary line is the text to paste into an Issue.
+     *  Missing fields say 未知 — never 0.0.0 or an empty row.
+     *
+     *  The page also carries the manual update check: it is the page that says
+     *  which version is running, so "is there a newer one" belongs beside it. */
     about: {
       heading: "构建身份",
+      /** The first line of the page: the running version, and the button that
+       *  asks whether a newer one exists. */
+      currentVersion: "当前版本",
+      update: {
+        action: "检查更新",
+        checking: "检查中…",
+        // 没有连接桌面程序（用浏览器打开设置页）时，这一行只有一句说明。
+        unavailable: "没有连接到桌面程序，无法检查更新",
+        // 每种结果一句话，说清是什么情况、接下来该做什么。
+        // 「已是最新版本」不重复版本号：版本号显示在同一行的左边。
+        upToDate: (_current: string) => "已是最新版本",
+        available: (version: string) => `发现新版本 ${withV(version)}，左下角已显示提示`,
+        busy: "正在下载或等待安装，请稍候",
+        // 失败分五类，因为对策完全不同：网络问题让用户重试；发布页缺少
+        // 文件让用户别白试——「断网」与「代理不可用」程序分不出来，两种都写上。
+        networkFailed: "无法连接更新服务器：网络已断开，或代理不可用。请检查网络后重试",
+        timeout: "更新服务器没有及时响应：请稍后重试",
+        feedMissing: "发布页缺少更新文件：这不是你的网络问题，请联系发布者重新上传安装包",
+        unknown: "更新服务器返回了无法识别的内容：请稍后重试，仍不行请联系发布者",
+        inactive: "当前运行的是开发版，没有可用的更新来源",
+      },
       appVersion: "版本号",
       appVersionHint: "安装包声明的应用版本，与 Release note 一致。",
       repoCommit: "构建提交",
@@ -2292,6 +2293,8 @@ export const ZH = {
         intelligence: "智能",
         connection: "连接",
         workspace: "工作区",
+        // 单独一组，排在最下方。与组内唯一的一项「关于」同名。
+        about: "关于",
       },
       groups: {
         general: { label: "通用", description: "界面语言与这台设备上的偏好" },

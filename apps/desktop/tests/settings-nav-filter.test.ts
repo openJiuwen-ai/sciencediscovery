@@ -13,15 +13,20 @@ const CATEGORIES = [
   { groups: ["models", "usage", "skills", "mcp", "specialists", "idea-tree", "memory", "web"], id: "intelligence" as const },
   { groups: ["sandbox-network", "proxies", "remote"], id: "connection" as const },
   { groups: ["timeouts", "quotas", "session-management", "export-history"], id: "workspace" as const },
+  // D2 place 9: 关于 is a category of its own at the bottom of the menu.
+  { groups: ["about"], id: "about" as const },
 ];
 
 test("an empty query keeps the whole directory, in the order it already had", () => {
   const all = filterSettingsGroups("", GROUPS, CATEGORIES);
-  assert.equal(all.length, 4, "every category survives");
+  assert.equal(all.length, 5, "every category survives");
   assert.deepEqual(all.flatMap((category) => category.groups), CATEGORIES.flatMap((category) => category.groups));
   const groups = all.flatMap((category) => category.groups);
-  assert.equal(groups.length, 16, "all sixteen pages are reachable");
-  assert.equal(new Set(groups).size, 16, "and none is drawn twice");
+  assert.equal(groups.length, 17, "all seventeen pages are reachable");
+  assert.equal(new Set(groups).size, 17, "and none is drawn twice");
+  // 关于 is last: it is the page a reader opens once, not one they work in.
+  assert.equal(all.at(-1)?.id, "about");
+  assert.deepEqual(all.at(-1)?.groups, ["about"]);
 });
 
 test("a query keeps matching pages, their category, and drops the rest", () => {

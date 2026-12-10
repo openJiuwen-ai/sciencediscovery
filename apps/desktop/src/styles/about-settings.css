@@ -46,3 +46,34 @@
 /* The no-shell state is a warning about what the reader cannot see, not a row
    value: colour it like the other warn notes. */
 .settings-hint.is-warn { color: var(--warning-strong); }
+
+/* 设置 › 关于 › 当前版本: the page's first line (design D2 places 2, 5 and 6).
+   The label and the version sit on the left, the button on the right, and the
+   outcome of a check goes on a full-width line of its own underneath.
+   The version follows the label the way a value follows its name: same size
+   as the label, in the muted colour, so the label is still what the eye lands
+   on first. */
+.about-update .settings-row { align-items: center; }
+.row-after { color: var(--muted); font-size: 13.5px; margin-left: 6px; white-space: nowrap; }
+.about-version { font-variant-numeric: tabular-nums; }
+.about-update-button { flex: 0 0 auto; }
+/* The outcome is news, not a fixture: it is drawn once the answer arrives and
+   withdrawn a few seconds later. Its sign sits in a column of its own, so a
+   sentence long enough to wrap stays aligned under its first line. Good news
+   is the normal text colour with a green tick; a failure is red with a red
+   cross; what is neither is muted with a muted "!". */
+.about-update-result {
+  column-gap: 6px;
+  display: grid;
+  font-size: 12.5px;
+  grid-template-columns: 14px minmax(0, 1fr);
+  line-height: 1.5;
+}
+.about-update-result.is-ok { color: var(--text-heading); }
+.about-update-result.is-bad { color: var(--danger); }
+.about-update-result.is-neutral { color: var(--muted); }
+.about-update-sign { font-weight: 700; }
+.about-update-result.is-ok .about-update-sign { color: var(--success); }
+.about-update-result.is-bad .about-update-sign { color: var(--danger); }
+.about-update-result.is-neutral .about-update-sign { color: var(--muted); }
+.about-update-sentence { overflow-wrap: anywhere; }

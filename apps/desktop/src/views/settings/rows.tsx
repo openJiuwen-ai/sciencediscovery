@@ -47,6 +47,7 @@ export function Group({ children, heading, actions }: {
  * must never decide how wide the control is.
  */
 export function Row({
+  after,
   children,
   hint,
   hintVisible,
@@ -54,6 +55,11 @@ export function Row({
   title,
   tone,
 }: {
+  /** Something that belongs to the label itself and reads on from it — a value
+   *  the row is about, printed right after the title in the same muted colour
+   *  as a hint. Only the row whose label *is* a named value has one (设置 › 关于
+   *  › 当前版本 v0.4.1); every other row has no reason to. */
+  after?: ReactNode;
   children: ReactNode;
   hint?: string;
   /** Keeps the explanation visible instead of behind the "!" affordance.
@@ -74,6 +80,7 @@ export function Row({
       <div className="row-title">
         <div>
           <strong>{title}</strong>
+          {after === undefined ? null : <span className="row-after">{after}</span>}
           {hint === undefined ? null : hintVisible === true || tone === "status"
             ? <small>{hint}</small>
             : <HintAffordance hint={hint} title={title} />}
