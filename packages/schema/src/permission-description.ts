@@ -32,8 +32,8 @@ export type PermissionEnvironmentOperation = "create" | "delete" | "install" | "
  * API has no Session locale to translate with.
  */
 export type PermissionDescription =
-  | { kind: "shell"; remoteHostAlias?: string; subagentId?: string }
-  | { kind: "python"; remoteHostAlias?: string; subagentId?: string }
+  | { command?: string; kind: "shell"; remoteHostAlias?: string; subagentId?: string }
+  | { command?: string; kind: "python"; remoteHostAlias?: string; subagentId?: string }
   | { kind: "language"; language: string; remoteHostAlias?: string; subagentId?: string }
   | { kind: "file-copy"; fileCount: number }
   | { kind: "npu"; operation: "cancel" | "run"; subject: string; subagentId?: string }
@@ -96,6 +96,33 @@ export function formatPermissionDescription(
   return render(description);
 }
 
+/**
+ * Remove credentials from a command or script before it is written into a
+ * permission request.
+ *
+ * The command is kept because the approval policy has to tell `ls` from
+ * `rm -rf`, and the card has to name what is being approved. The values are
+ * not: a request is persisted in the catalog and may be replayed later, so a
+ * literal token in the command would outlive the run that used it.
+ *
+ * Only the value is replaced; the shape stays readable, which is what the
+ * policy classifies and what a reader needs to recognise the command.
+ */
+export function redactPermissionCommand(command: string): string {
+  return command
+    // Quoted values first: a secret can contain a space, and the unquoted
+    // pattern below deliberately stops at the opening quote.
+    .replace(/((?:\bTOKEN|\bPASSWORD|\bSECRET|api[_-]?key|access[_-]?token|refresh[_-]?token)\s*[=:]\s*)(["'])([^"']*)\2/gi,
+      "$1$2[REDACTED]$2")
+    .replace(/(--(?:password|token|api-key|secret)(?:\s+|=))(["'])([^"']*)\2/gi, "$1$2[REDACTED]$2")
+    .replace(/((?:\bTOKEN|\bPASSWORD|\bSECRET|api[_-]?key|access[_-]?token|refresh[_-]?token)\s*[=:]\s*)([^\s"'`;]+)/gi,
+      "$1[REDACTED]")
+    .replace(/(--(?:password|token|api-key|secret)(?:\s+|=))([^\s"'`;]+)/gi, "$1[REDACTED]")
+    .replace(/(\bBearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1[REDACTED]")
+    .replace(/(\bBasic\s+)[A-Za-z0-9+/=]+/gi, "$1[REDACTED]")
+    .replace(/(\bhttps?:\/\/[^/\s:@]+:)([^@\s/]+)(@)/gi, "$1[REDACTED]$3");
+}
+
 const MAX_IDENTIFIER = 200;
 const MAX_PATH = 1024;
 const MAX_COMMAND = 20_000;
@@ -129,9 +156,15 @@ export function normalizePermissionDescription(value: unknown): PermissionDescri
   switch (raw.kind) {
     case "shell":
     case "python": {
+      const command = text(raw.command, MAX_COMMAND);
       const remoteHostAlias = text(raw.remoteHostAlias);
       const subagentId = text(raw.subagentId);
-      return { kind: raw.kind, ...(remoteHostAlias ? { remoteHostAlias } : {}), ...(subagentId ? { subagentId } : {}) };
+      return {
+        ...(command ? { command } : {}),
+        kind: raw.kind,
+        ...(remoteHostAlias ? { remoteHostAlias } : {}),
+        ...(subagentId ? { subagentId } : {}),
+      };
     }
     case "language": {
       const language = text(raw.language);
