@@ -721,6 +721,22 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   align-items: center;
   gap: 12px;
   padding: 0 18px;
+  position: relative;
+}
+
+/* The hairline the design draws under the session bar, in the panel's rule
+   colour. It is drawn in the bar's last pixel row, so the bar keeps its
+   `--d-head` height and nothing below it moves (#2390). */
+.task-head::after {
+  content: "";
+  position: absolute;
+  top: calc(var(--d-head) - 1px);
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: var(--border);
+  z-index: 1;
+  pointer-events: none;
 }
 
 .task-head-title {
@@ -728,7 +744,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: 0.005em;
 }
@@ -743,7 +759,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   gap: 8px;
   min-width: 0;
   color: #8c8c8c;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .task-head-meta svg {
@@ -3014,6 +3030,10 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   display: flex;
   flex-direction: column;
   margin: 6px 0 6px 6px;
+  /* workspace.css gives the panel a 20px top padding. Without it the panel's
+     head sits level with the session bar, as in the design, and the hairline
+     under the two heads reads as one line (#2390). */
+  padding-top: 0;
   background: #fff;
 }
 
@@ -3177,6 +3197,32 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   align-items: center;
   gap: 4px;
   padding: 0 16px;
+  position: relative;
+}
+
+/* The session bar's hairline, continued under the panel's head so the two
+   columns read as one row. The line sits above the body that follows, which
+   paints its own background (#2390). */
+.panel-head::after {
+  content: "";
+  position: absolute;
+  top: calc(var(--d-head) - 1px);
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: var(--border);
+  z-index: 1;
+  pointer-events: none;
+}
+
+/* Beside the conversation column the panel keeps an 18px side padding
+   (workspace.css) behind its own 1px border and a 6px gutter. The line reaches
+   back across those and forward to the window edge, so it joins the session
+   bar's. A full-screen panel starts at the conversation column's own left edge
+   and keeps the line to itself. */
+.workspace-panel:not(.is-fullscreen) .panel-head::after {
+  left: -25px;
+  right: -18px;
 }
 
 .panel-group-tabs {
