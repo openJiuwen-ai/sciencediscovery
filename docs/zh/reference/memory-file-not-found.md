@@ -30,7 +30,7 @@ pinned 上游（`openjiuwen` @ `ad0c9dfb`）的两个记忆工具对「文件不
 - 补丁只在 **JiuwenSwarm 进程**内生效：`services/launcher/src/jiuwenswarm.ts` 的启动环境把 adapter 目录放进 `PYTHONPATH` 并设置 `SCIENCE_AGENT_JIUWENSWARM_BOOTSTRAP=1`，`sitecustomize` 据此装配；
 - issue 报的 **`tui` 渠道**就是该进程：同一个启动环境把 `JIUWENSWARM_GATEWAY_URL` 指向 `ws://127.0.0.1:<gatewayPort>/tui`，TUI 的会话在该进程里跑，所以这条可达路径在两个工具上都已被统一；
 - 冻结的 **`sd-jw` 入口**通过 runtime hook（`application/scripts/freeze/sd_runtime_hook.py`，冻结形态下 `sitecustomize` 的替代）安装同一补丁；
-- **agent-teams 工具包**（`openjiuwen.agent_teams.memory.member_memory_toolkit`）在 import 时按名绑定这两个函数，所以补丁在安装时导入该模块并重绑它的两个引用；在补丁之前就被导入的工具包仍会用未包装的函数；
+- **agent-teams 工具包**（`openjiuwen.agent_teams.memory.member_memory_toolkit`）在 import 时按名绑定这两个函数，所以补丁在安装时导入该模块并重指它的两个模块全局名——**即使在补丁之前就已导入，也会被替换**；仍保持未包装的，是在补丁运行前用 `from ... import` 把这两个名字复制进自己命名空间的模块；
 - **不覆盖**：不经上述任一 hook 的宿主（例如直接 `import openjiuwen` 的独立脚本或单测），以及 `sys_operation` 不指向本地文件系统的部署——本仓库的记忆目录是工作区里的本地目录，判断基于本地路径的 `stat`，若将来把它换成远端文件系统，这里要跟着改。
 
 ## 实测

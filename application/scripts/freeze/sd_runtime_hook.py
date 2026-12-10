@@ -121,7 +121,15 @@ class _PatchMemoryToolsAfterImportLoader(importlib.abc.Loader):
         except ImportError:
             try:
                 from memory_tools_patch import apply_memory_tools_patch
-            except ImportError:
+            except ImportError as error:
+                # Never fail silently: an exe that cannot import the patch runs
+                # with the upstream memory-tool behaviour, and the build probe in
+                # sd-jw.spec is what keeps that from shipping unnoticed (#2135).
+                print(
+                    "[sd-runtime] memory tools patch unavailable: "
+                    f"{type(error).__name__}: {error}",
+                    file=sys.stderr,
+                )
                 return
         apply_memory_tools_patch()
 

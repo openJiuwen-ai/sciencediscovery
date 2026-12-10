@@ -30,7 +30,7 @@ Both tools resolve `read_memory_with_context` / `memory_get_with_context` on the
 - The patch only applies inside the **JiuwenSwarm process**: `services/launcher/src/jiuwenswarm.ts` puts the adapter directory on `PYTHONPATH` and sets `SCIENCE_AGENT_JIUWENSWARM_BOOTSTRAP=1`, which is what makes `sitecustomize` install it;
 - the **`tui` channel** the issue reports is that process: the same launch environment points `JIUWENSWARM_GATEWAY_URL` at `ws://127.0.0.1:<gatewayPort>/tui`, so the TUI session runs there and both tools on that path now answer the same way;
 - the **frozen `sd-jw` entry** installs the same patch through its runtime hook (`application/scripts/freeze/sd_runtime_hook.py`), which is the frozen replacement for `sitecustomize`;
-- the **agent-teams toolkit** (`openjiuwen.agent_teams.memory.member_memory_toolkit`) binds both functions at import time, so the patch imports that module at install time and rebinds its two references; a toolkit imported before the patch would keep the unwrapped functions;
+- the **agent-teams toolkit** (`openjiuwen.agent_teams.memory.member_memory_toolkit`) binds both functions at import time, so the patch imports that module at install time and repoints those two module globals — a toolkit imported *before* the patch is therefore rebound as well; what stays unwrapped is a module that copied the names into its own namespace with `from ... import` before the patch ran;
 - **not covered**: a host that imports `openjiuwen` without either hook (a standalone script or unit test), and a deployment whose `sys_operation` is not a local filesystem — this repository's memory directory is a local directory in the workspace and the check stats a local path, so a remote filesystem would need this revisited.
 
 ## Measured
