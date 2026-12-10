@@ -435,6 +435,11 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
         setHistory(updateFeedbackRecord(storage(), receipt, {
           status: result.status.status,
           result: result.status.result,
+          // Always written, including an empty list: a note the maintainer
+          // retracted must disappear from the row, not survive as stale text.
+          notes: result.status.notes,
+          notesTruncated: result.status.notesTruncated,
+          issueUrl: result.status.issueUrl,
           statusCheckedAt: new Date().toISOString(),
         }));
       } else {
@@ -538,6 +543,13 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
                 deleteLabel={fb.history.delete}
                 refreshLabel={fb.history.refresh}
                 resultLabel={fb.history.result}
+                progressLabels={{
+                  notes: fb.history.notes,
+                  expand: fb.history.notesExpand,
+                  collapse: fb.history.notesCollapse,
+                  issue: fb.history.issue,
+                  truncated: fb.history.notesTruncated,
+                }}
                 showResult={!statusNote[record.receipt]}
                 checking={checking.includes(record.receipt)}
                 followUpLabel={fb.history.followUp}

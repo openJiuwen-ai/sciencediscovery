@@ -3354,6 +3354,11 @@ export const EN: Text = {
       followUp: "Add details",
       refresh: "Refresh progress",
       result: "Result",
+      notes: "Updates",
+      notesExpand: "Show full text",
+      notesCollapse: "Show less",
+      notesTruncated: "Earlier updates are on GitHub",
+      issue: "View progress on GitHub",
       status: {
         submitted: "Submitted",
         received: "Received",

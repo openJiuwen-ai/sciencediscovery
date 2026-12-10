@@ -3420,6 +3420,11 @@ export const ZH = {
       followUp: "补充信息",
       refresh: "刷新进展",
       result: "处理结果",
+      notes: "进展说明",
+      notesExpand: "展开全文",
+      notesCollapse: "收起",
+      notesTruncated: "更早的进展请到 GitHub 上查看",
+      issue: "在 GitHub 查看进展",
       status: {
         submitted: "已提交",
         received: "已受理",

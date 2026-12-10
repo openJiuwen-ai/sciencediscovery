@@ -411,6 +411,11 @@ export function FeedbackDialog() {
         setHistory(updateFeedbackRecord(storage(), receipt, {
           status: result.status.status,
           result: result.status.result,
+          // Always written, including an empty list: a note the maintainer
+          // retracted must disappear from the row, not survive as stale text.
+          notes: result.status.notes,
+          notesTruncated: result.status.notesTruncated,
+          issueUrl: result.status.issueUrl,
           statusCheckedAt: new Date().toISOString(),
         }));
       } else {
@@ -513,6 +518,13 @@ export function FeedbackDialog() {
                 deleteLabel={t("feedback.history.delete")}
                 refreshLabel={t("feedback.history.refresh")}
                 resultLabel={t("feedback.history.result")}
+                progressLabels={{
+                  notes: t("feedback.history.notes"),
+                  expand: t("feedback.history.notesExpand"),
+                  collapse: t("feedback.history.notesCollapse"),
+                  issue: t("feedback.history.issue"),
+                  truncated: t("feedback.history.notesTruncated"),
+                }}
                 showResult={!statusNote[record.receipt]}
                 checking={checking.includes(record.receipt)}
                 followUpLabel={t("feedback.history.followUp")}

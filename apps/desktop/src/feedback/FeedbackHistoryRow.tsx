@@ -12,7 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { useState } from "react";
+
+import { FEEDBACK_MAIN_ISSUE_PATTERN } from "@sciencediscovery/operational-logging/feedback";
+
 import type { FeedbackRecord } from "./store.js";
+
+/** Strings for the maintainer-update block; the dialog supplies them from the
+ *  active dictionary, so the row itself stays language-agnostic. */
+export interface FeedbackProgressLabels {
+  notes: string;
+  expand: string;
+  collapse: string;
+  issue: string;
+  truncated: string;
+}
 
 export interface FeedbackHistoryRowProps {
   record: FeedbackRecord;
@@ -22,6 +36,7 @@ export interface FeedbackHistoryRowProps {
   refreshLabel?: string;
   followUpLabel?: string;
   resultLabel?: string;
+  progressLabels?: FeedbackProgressLabels;
   showResult?: boolean;
   checking?: boolean;
   onDelete(receipt: string): void;
@@ -43,18 +58,30 @@ export function FeedbackHistoryRow({
   refreshLabel,
   followUpLabel,
   resultLabel,
+  progressLabels,
   showResult = true,
   checking = false,
   onDelete,
   onRefresh,
   onFollowUp,
 }: FeedbackHistoryRowProps) {
+  const [notesOpen, setNotesOpen] = useState(false);
   const title = record.title?.trim() || record.receipt;
   const excerpt = record.excerpt?.trim();
   // A one-line description becomes both the title and the excerpt; showing the
   // same sentence twice adds no information.
   const showExcerpt = excerpt !== undefined && excerpt.length > 0 && excerpt !== title;
   const shownResult = showResult ? record.result : undefined;
+  // `localStorage` is client-writable, so re-check the shapes instead of
+  // trusting whatever a record carries. Text is rendered as a React child, so
+  // a malformed note is dropped rather than stringified.
+  const notes = (Array.isArray(record.notes) ? record.notes : []).filter(
+    (note) => typeof note?.body === "string" && note.body.trim().length > 0,
+  );
+  const issueUrl = typeof record.issueUrl === "string" && FEEDBACK_MAIN_ISSUE_PATTERN.test(record.issueUrl)
+    ? record.issueUrl
+    : undefined;
+  const shownNotes = notesOpen ? notes : notes.slice(-1);
   return (
     <div className="feedback-history-item">
       <div className="feedback-history-copy">
@@ -69,6 +96,31 @@ export function FeedbackHistoryRow({
             {resultLabel ? <span>{resultLabel}</span> : null}
             {shownResult}
           </p>
+        ) : null}
+        {progressLabels && notes.length > 0 ? (
+          <div className="feedback-history-notes">
+            <span className="feedback-history-notes-title">{progressLabels.notes}</span>
+            {shownNotes.map((note) => (
+              <div className="feedback-history-note" key={note.id}>
+                <p className={notesOpen ? "feedback-history-note-body" : "feedback-history-note-body clamped"}>{note.body}</p>
+                <small className="feedback-history-note-time">{note.createdAt}</small>
+              </div>
+            ))}
+            <button
+              aria-expanded={notesOpen}
+              className="feedback-history-notes-toggle"
+              onClick={() => setNotesOpen((current) => !current)}
+              type="button"
+            >
+              {notesOpen ? progressLabels.collapse : progressLabels.expand}
+            </button>
+            {record.notesTruncated ? (
+              <p className="feedback-history-notes-truncated">{progressLabels.truncated}</p>
+            ) : null}
+          </div>
+        ) : null}
+        {progressLabels && issueUrl ? (
+          <a className="feedback-history-issue" href={issueUrl} rel="noopener noreferrer" target="_blank">{progressLabels.issue}</a>
         ) : null}
       </div>
       {onFollowUp ? (
