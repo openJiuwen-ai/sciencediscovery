@@ -23,6 +23,7 @@ export const SWARM_TAG = 'swarm:required';
 /** The execution lock for that one instance; every other group needs none. */
 export const SWARM = 'jiuwenswarm';
 export const declaresSwarm = entry => entry.tags.includes(SWARM_TAG);
+const sdkBatchSize = 8;
 
 /**
  * Split executable plan entries into worker groups: one process per Node test
@@ -37,12 +38,22 @@ export function planGroups(entries) {
   for (const entry of entries.filter(e => e.runner === 'node' || e.runner === 'python')) {
     const source = entry.runner === 'python' ? entry.source.split('/').slice(0, 2).join('/') : entry.source;
     const swarm = declaresSwarm(entry);
-    const key = `${entry.runner}:${source}:${swarm}`;
+    const sdk = entry.runner === 'node' && entry.tags.includes('fixture:sdk');
+    const key = `${entry.runner}:${source}:${swarm}${sdk ? ':sdk' : ''}`;
     const group = groups.get(key) ?? { name: swarm ? `${source}.${SWARM}` : source, source, runner: entry.runner, resource: swarm ? SWARM : null, entries: [] };
     group.entries.push(entry);
     groups.set(key, group);
   }
-  return [...groups.values()];
+  return [...groups].flatMap(([key, group]) => {
+    if (!key.endsWith(':sdk')) return [group];
+    // Each SDK case starts its own runtime, so the 80-case source cannot
+    // finish inside the normal worker deadline as a single process.
+    const batches = [];
+    for (let start = 0; start < group.entries.length; start += sdkBatchSize) {
+      batches.push({ ...group, name: `${group.name}.sdk.${batches.length + 1}`, entries: group.entries.slice(start, start + sdkBatchSize) });
+    }
+    return batches;
+  });
 }
 
 /** Bounded process tasks, with stable results even when completion is reordered. */

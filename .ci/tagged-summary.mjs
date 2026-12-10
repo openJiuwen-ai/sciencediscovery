@@ -77,6 +77,25 @@ const lines = ["### Shared plan", "", "| slice | plan digest | planned | collect
 for (const row of rows) {
   lines.push(`| ${row.layer} | \`${String(row.planDigest).slice(0, 12)}\` | ${row.planned} | ${row.collected ?? row.planned} | ${row.executed} | ${row.passed} | ${row.recoveredAfterRetry ?? 0} | ${row.failed} | ${row.skipped} | ${row.blocked ?? 0} | ${row.notRun ?? row.not_run ?? 0} | ${row.providerFaults ?? row.provider_fault ?? 0} |`);
 }
+if (layers.includes("st")) {
+  for (const directory of [join(resultsRoot, "st", "tagged"), join(resultsRoot, "st")]) {
+    let selection;
+    try { selection = JSON.parse(await readFile(join(directory, "affected-selection.json"), "utf8")); }
+    catch { continue; }
+    if (!Array.isArray(selection?.deferred)) continue;
+    const { groupCount, budget, affectedGroups, deferred } = selection;
+    lines.push("", "### Affected ST selection", "",
+      `Scheduled ${groupCount} of ${affectedGroups} affected worker groups (budget ${budget}).`,
+      `${deferred.length} affected test identities deferred to the full Nightly and Release ST plans.`);
+    if (deferred.length > 0) {
+      const shown = deferred.slice(0, 50);
+      lines.push("", ...shown.map((key) => `    ${String(key).replace(/[\r\n]/gu, " ")}`), "");
+      if (shown.length < deferred.length) lines.push(`Showing ${shown.length} of ${deferred.length} deferred identities.`);
+      lines.push("The `st-results` artifact contains the full list in `st/tagged/affected-selection.json`.");
+    }
+    break;
+  }
+}
 if (problems.length > 0) lines.push("", "Problems:", "", ...problems.map((problem) => `- ${problem}`));
 for (const row of rows) {
   for (const problem of (row.problems ?? []).slice(0, 50)) lines.push(`- ${row.layer}: ${problem}`);
