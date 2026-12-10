@@ -1036,6 +1036,7 @@ export const AssistantTurns = memo(function AssistantTurns({
           ) : null}
           {continued}
           {stalled}
+          {fold ? null : <RunDuration run={run} />}
           {shown === undefined ? null : (
             <AnswerBlock
               actions={!live}
@@ -1076,7 +1077,6 @@ export const AssistantTurns = memo(function AssistantTurns({
         </div>
       </div>
       <RunStatusLine aboveFiles={written} onPublishArtifact={onPublishArtifact} onRetry={onRetry} retryBlockedReason={retryBlockedReason} run={run} />
-      {fold ? null : <RunDuration run={run} />}
       {!live && shown === undefined && !showFinal && usage ? <div className="answer-tools">{usage}</div> : null}
       {run.terminal ? (
         <TurnArtifactStrip

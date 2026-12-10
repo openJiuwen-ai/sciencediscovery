@@ -635,6 +635,8 @@ describe("a stopped run ends on a hairline, not a notice", () => {
     assert.doesNotMatch(html, /run-fold/u);
     assert.match(html, /class="run-duration"/u);
     assert.match(html, /用时 32 分 32 秒/u);
+    assert.ok(html.indexOf("用时 32 分 32 秒") < html.indexOf("just the answer"));
+    assert.equal((html.match(/用时 32 分 32 秒/gu) ?? []).length, 1);
   });
 
   it("gives a stopped run its own span as well", () => {

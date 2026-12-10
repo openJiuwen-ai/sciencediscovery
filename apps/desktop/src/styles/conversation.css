@@ -423,6 +423,10 @@
   letter-spacing: .03em;
   font-variant-numeric: tabular-nums;
 }
+.message.assistant .body > .run-duration {
+  margin: 0 0 8px;
+  padding: 0;
+}
 
 /* A single compact card owns both the failure and its supporting evidence. */
 .message.run-failure-row {
