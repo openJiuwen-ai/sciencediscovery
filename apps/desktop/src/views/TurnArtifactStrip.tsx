@@ -22,10 +22,8 @@
  * conversation. The versions carry the run that wrote them, so the turn can
  * answer it without leaving the transcript.
  *
- * Cards, not rows: two to a line (see `conversation.css`), because a full-width
- * bar per file reads as a table of contents and pushes the next answer down the
- * page. A card says "a file", carries the kind in its icon, and two of them fit
- * beside each other in the transcript's column.
+ * Cards, not rows: each card says "a file" and carries the kind in its icon.
+ * They stack within the transcript's column (see `conversation.css`).
  *
  * A card names its file first and says what is in it second: the file's path,
  * then the sentence the model wrote when it declared the artifact, or the
