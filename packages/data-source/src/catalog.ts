@@ -66,16 +66,14 @@ export function inputSchemasCompatible(
   return true;
 }
 
+/** What an app-supplied readiness probe can say about a ready source. */
+export interface SourceReadinessOverride {
+  error?: string;
+  status: "misconfigured" | "unavailable";
+}
+
 function statusFor(manifest: McpSourceManifest, catalog: McpCatalog): McpSourceStatus {
   const toolIds = Object.keys(manifest.tools);
-  if (manifest.id === "llm-wiki" && !process.env.SCIENCE_AGENT_LLM_WIKI_URL?.trim()) {
-    return {
-      availableTools: [], catalogRevision: catalog.revision,
-      error: "Set SCIENCE_AGENT_LLM_WIKI_URL to enable LLM Wiki",
-      lastCheckedAt: catalog.loadedAt, missingTools: toolIds,
-      sourceId: manifest.id, status: "misconfigured",
-    };
-  }
   const server = catalog.servers.find((candidate) => candidate.id === manifest.transport.mcpServerId);
   if (!server || server.error || !server.enabled) {
     return {
@@ -122,6 +120,11 @@ export class McpSourceCatalog {
     private readonly outages: SourceOutages = sourceOutages,
     /** Reject discovery results captured before a configuration/auth mutation. */
     private readonly configurationRevision?: () => string,
+    /** Per-source readiness supplied by the app layer: the shared catalog knows
+     *  nothing about one connector's configuration or the environment it reads
+     *  (review F3). Returning an override replaces the listed status; throwing
+     *  marks the source unavailable with the thrown message. */
+    private readonly readinessProbe?: (sourceId: string) => Promise<SourceReadinessOverride | undefined> | SourceReadinessOverride | undefined,
   ) {}
 
   private apply(catalog: McpCatalog): McpCatalog {
@@ -134,36 +137,27 @@ export class McpSourceCatalog {
     return structuredClone(catalog);
   }
 
-  private async checkWiki(): Promise<void> {
-    const current = this.statuses.get("llm-wiki");
-    const origin = process.env.SCIENCE_AGENT_LLM_WIKI_URL?.trim();
-    if (!current || current.status !== "ready" || !origin) return;
-    try {
-      const source = this.registry.get("llm-wiki");
-      const tool = source.manifest.tools.search!;
-      const proxy = this.proxyMapProvider?.()["llm-wiki"];
-      const response = await this.gateway.invoke({
-        arguments: { query: "health", limit: 1 },
-        context: { projectId: "", sessionId: "", toolCallId: "readiness", turnId: "readiness" },
-        execution: { maxResponseBytes: 2_000_000, retryPolicy: { ...tool.retryPolicy, maxAttempts: 1 }, timeoutMs: 5000 },
-        ...(proxy ? { proxy } : {}),
-        requestId: "llm-wiki-readiness", serverId: "llm-wiki", toolName: "search",
-      });
-      if (response.isError) throw new Error("upstream request failed");
-      await source.normalizeResult({ source: source.manifest, tool, retrievedAt: new Date().toISOString() }, {
-        content: response.content, isError: response.isError,
-        ...(response.structuredContent !== undefined ? { structuredContent: response.structuredContent } : {}),
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const reason = /\b(401|403)\b/.test(message) ? "authentication failed"
-        : /timeout|timed out|deadline/i.test(message) ? "timed out"
-          : /Invalid LLM Wiki|must contain pages|JSON/i.test(message) ? "invalid search response" : "request failed";
-      this.statuses.set("llm-wiki", {
-        ...current, availableTools: [], missingTools: Object.keys(this.registry.get("llm-wiki").manifest.tools),
-        status: "unavailable",
-        error: `LLM Wiki upstream check failed: ${reason}`,
-      });
+  /** Ask the app layer whether each ready source is actually usable. The
+   *  catalog stays a generic status table; the probe owns any connector-specific
+   *  configuration and upstream request (review F3). */
+  private async probeReadiness(): Promise<void> {
+    if (!this.readinessProbe) return;
+    for (const source of this.registry.list()) {
+      const id = source.manifest.id;
+      const current = this.statuses.get(id);
+      if (!current || current.status !== "ready") continue;
+      const down = (status: SourceReadinessOverride["status"], error?: string): void => {
+        this.statuses.set(id, {
+          ...current, availableTools: [], missingTools: Object.keys(source.manifest.tools),
+          status, ...(error ? { error } : {}),
+        });
+      };
+      try {
+        const override = await this.readinessProbe(id);
+        if (override) down(override.status, override.error);
+      } catch (error) {
+        down("unavailable", error instanceof Error ? error.message : String(error));
+      }
     }
   }
 
@@ -172,7 +166,7 @@ export class McpSourceCatalog {
     const run = this.gateway.catalog(signal, this.proxyMapProvider?.())
       .then(async (catalog) => {
         const applied = this.applyCurrent(catalog, revision);
-        if (revision === this.configurationRevision?.()) await this.checkWiki();
+        if (revision === this.configurationRevision?.()) await this.probeReadiness();
         return applied;
       });
     return this.trackInFlight(run);
@@ -183,7 +177,7 @@ export class McpSourceCatalog {
     const run = this.gateway.reload(this.proxyMapProvider?.(), signal)
       .then(async (catalog) => {
         const applied = this.applyCurrent(catalog, revision);
-        if (revision === this.configurationRevision?.()) await this.checkWiki();
+        if (revision === this.configurationRevision?.()) await this.probeReadiness();
         return applied;
       });
     return this.trackInFlight(run);
