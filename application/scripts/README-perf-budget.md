@@ -216,8 +216,9 @@ dataDir（重启后短路跳过解包）、有首次解包 1.0G、有人在 UI �
 所以 `perf-budget.json` 多了一档 `real`，只放两种场景下含义相同的组件
 （`skills-import` 取**冷启动**值 1400ms、`first-byte` 取 3500ms、`recording-done`、
 `first-chat-e2e` 取实测 7000ms），启动链仍走 `first`/`warm`。`first`/`warm`
-的 hang 线一个都没动（#1770 finding 2 只重设了 `agent-build` / `skills-list` /
-`skills-import` 三行的回归基线）——CI 仍跑 `--hang-only`，语义不变，46 项预算测试仍全绿。
+的 hang 线一个都没动；#1770 finding 2 只动了回归基线：`skills-import` 改用冷启动
+DMG 实测 1341ms，`agent-build` 相应提到 2000ms 以包住两段往返，`skills-list` 保留
+设计值 500ms——CI 仍跑 `--hang-only`，语义不变，46 项预算测试仍全绿。
 
 
 **两种口径为什么必须都支持**：`event=sd-perf` 由 api 的可操作日志写出，
