@@ -879,3 +879,143 @@ test("a text-only turn with no tool does not trigger the preamble continuation",
   assert.equal(calls, 1);
   assert.equal(events.some((event) => event.type === "context_recovery" && event.reason === "preamble"), false);
 });
+
+/** A loop that runs `turns` tool-using turns, so every turn after the first
+ *  begins at a boundary the reader's message can arrive at. */
+function boundaryLoop(options: {
+  pendingUserMessages?: () => RuntimeMessage[];
+  turns: number;
+  events?: RunEvent<never>[];
+}) {
+  let calls = 0;
+  const assembled: RuntimeMessage[][] = [];
+  const loop = new AgentLoop<RuntimeMessage, Input, never>({
+    maxModelTurns: options.turns + 1,
+    ...(options.pendingUserMessages ? { pendingUserMessages: options.pendingUserMessages } : {}),
+    contextAssembler: {
+      async assemble({ history }) {
+        assembled.push(history.map((message) => ({ ...message })));
+        return { history: [...history], modelInput: { history: [...history] } };
+      },
+    },
+    modelClient: {
+      async invoke() {
+        calls += 1;
+        return calls <= options.turns
+          ? { assistantMessage: { role: "assistant", content: "" }, toolCalls: [{ id: `call-${calls}`, name: "lookup", args: {} }] }
+          : { assistantMessage: { role: "assistant", content: "done" }, toolCalls: [] };
+      },
+    },
+    toolDispatcher: {
+      async execute(call) {
+        return { content: `result-${call.id}`, isError: false, message: { content: `result-${call.id}`, role: "tool", tool_call_id: call.id } };
+      },
+    },
+    ...(options.events ? { eventSink: (event: RunEvent<never>) => options.events!.push(event) } : {}),
+  });
+  return { assembled, loop, calls: () => calls };
+}
+
+test("a message handed over at a boundary reaches the very turn that boundary opens", async () => {
+  // The pull happens before the assembler runs, so a message handed over at
+  // turn N's boundary is part of turn N's input — not something the model is
+  // told about one turn later. Pressing ↑ while the previous turn's tools were
+  // running is exactly this case: the results are in, the context is not yet
+  // assembled, and the message must be read together with them.
+  let delivered = false;
+  const events: RunEvent<never>[] = [];
+  const { assembled, loop } = boundaryLoop({
+    events,
+    pendingUserMessages: () => {
+      if (delivered) return [];
+      delivered = true;
+      return [{ content: "actually, try the other file", role: "user" }];
+    },
+    turns: 1,
+  });
+  await loop.run([{ role: "user", content: "read the report" }], new AbortController().signal, () => {});
+
+  assert.equal(assembled.length, 2);
+  // Turn 0 takes it (that is the turn the press arrived for), and turn 1 — the
+  // one that opens after the tool result — must not carry a second copy.
+  const copies = assembled.map((history) => history.filter((message) => message.content === "actually, try the other file").length);
+  assert.deepEqual(copies, [1, 1], "inserted once, and it stays in the history the next turn rebuilds from");
+  assert.deepEqual(events.filter((event) => event.type === "user_message_inserted"), [{ count: 1, turn: 0, type: "user_message_inserted" }]);
+});
+
+test("a message arrives after the previous turn's tool results, not before them", async () => {
+  // Position, not just presence: the message must read as a reaction to the
+  // work it follows. Inserted above the tool result it would look like the
+  // reader asked before the tool answered, which is the opposite of what
+  // happened. Delivered at the second boundary, which is the one that opens
+  // with a tool result already committed.
+  let pulls = 0;
+  const { assembled, loop } = boundaryLoop({
+    pendingUserMessages: () => {
+      pulls += 1;
+      return pulls === 2 ? [{ content: "use the other one", role: "user" }] : [];
+    },
+    turns: 2,
+  });
+  await loop.run([{ role: "user", content: "go" }], new AbortController().signal, () => {});
+
+  const withMessage = assembled.find((history) => history.some((message) => message.content === "use the other one"));
+  assert.ok(withMessage, "the second boundary's turn carries it");
+  const at = withMessage.findIndex((message) => message.content === "use the other one");
+  assert.equal(withMessage[at - 1]?.role, "tool", "immediately after the tool result");
+});
+
+test("two presses in one boundary both arrive, in the order they were made", async () => {
+  let drained = false;
+  const { assembled, loop } = boundaryLoop({
+    pendingUserMessages: () => {
+      if (drained) return [];
+      drained = true;
+      return [{ content: "first", role: "user" }, { content: "second", role: "user" }];
+    },
+    turns: 1,
+  });
+  await loop.run([{ role: "user", content: "go" }], new AbortController().signal, () => {});
+
+  const contents = assembled[0]?.map((message) => message.content) ?? [];
+  assert.deepEqual(contents.filter((content) => content === "first" || content === "second"), ["first", "second"]);
+});
+
+test("a boundary that delivers nothing leaves the history alone", async () => {
+  const asked = { count: 0 };
+  const events: RunEvent<never>[] = [];
+  const { assembled, loop } = boundaryLoop({
+    events,
+    pendingUserMessages: () => {
+      asked.count += 1;
+      return [];
+    },
+    turns: 2,
+  });
+  await loop.run([{ role: "user", content: "go" }], new AbortController().signal, () => {});
+
+  // The pull runs at every boundary — three turns for two tool turns — says
+  // nothing, and neither inserts nor announces anything.
+  assert.equal(asked.count, 3, "asked once per turn");
+  assert.equal(events.some((event) => event.type === "user_message_inserted"), false);
+  assert.equal(assembled.every((history) => history.every((message) => message.role !== "user" || message.content === "go")), true);
+});
+
+test("a turn with no tool call ends the run, so there is no later boundary to deliver into", async () => {
+  // A pure-text answer has no gap: the assistant message closes the turn and
+  // the loop returns. A press that lands during it is pulled at the opening
+  // boundary only — never re-injected, never forced in mid-answer, which is
+  // the behaviour the whole design rests on.
+  let asked = 0;
+  const { assembled, loop } = boundaryLoop({
+    pendingUserMessages: () => {
+      asked += 1;
+      return [{ content: "wait, not that", role: "user" }];
+    },
+    turns: 0,
+  });
+  await loop.run([{ role: "user", content: "explain it" }], new AbortController().signal, () => {});
+
+  assert.equal(asked, 1, "one boundary, one pull");
+  assert.equal(assembled.length, 1, "and exactly one turn");
+});

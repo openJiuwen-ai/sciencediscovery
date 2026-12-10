@@ -2199,6 +2199,8 @@ export function App({ initialToken }: Props) {
                   outputs={state.outputs}
                   executionRuns={state.executionRuns}
                   pending={state.pendingMessage}
+                  pendingDeliveries={state.pendingDeliveries}
+                  onWithdrawDelivery={sessionReadOnly(state.detail) === undefined ? actions.withdrawQueuedRunNow : undefined}
                   reviews={state.reviews}
                   reviewerActive={reviewerActive}
                   onReview={() => void actions.reviewCheckpoint()}
@@ -2225,6 +2227,7 @@ export function App({ initialToken }: Props) {
                   onCancel={sessionReadOnly(state.detail) === undefined ? actions.cancelQueuedRun : undefined}
                   onEdit={sessionReadOnly(state.detail) === undefined ? editQueuedRun : undefined}
                   onReorder={sessionReadOnly(state.detail) === undefined ? actions.reorderQueue : undefined}
+                  onSendNow={sessionReadOnly(state.detail) === undefined ? actions.sendQueuedRunNow : undefined}
                   queuedRuns={state.queuedRuns}
                 />
               ) : null}

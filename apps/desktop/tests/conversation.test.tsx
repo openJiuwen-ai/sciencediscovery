@@ -907,8 +907,138 @@ test("the queued turn's own persisted row still hides its leading row", () => {
   assert.equal(markup.match(/NEW-SENTENCE/gu)?.length, 1, "the persisted question drew exactly once");
 });
 
-test("an evolve command's row keeps the design flags and drops only --allow-direct", () => {
-  const sent = evolveCommand("puct", "提升薄膜通量并保持选择性", "auto", true);
+/** A run that is streaming right now: one turn in, still thinking. */
+function streaming(): RunStreamState {
+  return {
+    ...emptyRunStream(),
+    modelName: "m",
+    prompt: "THE-EARLIER-QUESTION",
+    runId: "run-live",
+    startedAt: Date.parse("2026-02-01T00:00:00.000Z"),
+    status: "running",
+    turns: [{
+      responses: [{ content: "ANSWER-STREAMING", settled: false, truncated: false }],
+      subagents: [],
+      thinking: "THINKING-NOW",
+      thinkingTruncated: false,
+      tools: [],
+      turn: 1,
+    }],
+  };
+}
+
+/** Where each needle sits in the markup, in the order they were asked for. */
+function order(markup: string, needles: string[]): number[] {
+  return needles.map((needle) => {
+    const at = markup.indexOf(needle);
+    assert.notEqual(at, -1, `${needle} is missing from the transcript`);
+    return at;
+  });
+}
+
+test("an ordinary send stays above the answer it is the question for", () => {
+  // Two sends look alike in the transcript and mean different things. An
+  // ordinary send IS the question the answer below is replying to, so it stays
+  // where it was typed. Moving it down would leave the answer sitting above the
+  // question it answered — the reader would read the reply first.
+  const markup = render({
+    detail: detail([message("earlier", "user", "THE-EARLIER-QUESTION")]),
+    pending: { content: "TYPED-SENTENCE" },
+    run: streaming(),
+  });
+  const positions = order(markup, ["THE-EARLIER-QUESTION", "TYPED-SENTENCE", "THINKING-NOW"]);
+  assert.deepEqual([...positions].sort((left, right) => left - right), positions, "the send is above the answer");
+});
+
+test("a message waiting for the turn boundary is drawn below the answer it is waiting on", () => {
+  // A message pressed ↑ joins the answer that is already streaming, at that
+  // answer's next turn boundary — so while it waits it is the last thing in the
+  // transcript. Drawn above the answer it would read as the question that
+  // answer is replying to, and the reader's own sentence would jump down the
+  // screen the moment it was finally taken in.
+  const markup = render({
+    detail: detail([message("earlier", "user", "THE-EARLIER-QUESTION")]),
+    pendingDeliveries: [{ content: "WAITING-SENTENCE", runId: "run-queued", waiting: true }],
+    run: streaming(),
+  });
+  const positions = order(markup, ["THE-EARLIER-QUESTION", "THINKING-NOW", "WAITING-SENTENCE"]);
+  assert.deepEqual([...positions].sort((left, right) => left - right), positions, "the waiting bubble is the last row");
+  assert.match(markup, /user-waiting/, "and it still carries its waiting line");
+});
+
+test("a waiting message that has been handed over drops its waiting line", () => {
+  // The moment the answer takes the message in, the line under the bubble goes
+  // and the row becomes an ordinary turn at the foot of the transcript. Only
+  // the line changes: the bubble does not move, so the hand-off is invisible.
+  const markup = render({
+    detail: detail([message("earlier", "user", "THE-EARLIER-QUESTION")]),
+    pendingDeliveries: [{ content: "HANDED-SENTENCE", runId: "run-queued", waiting: false }],
+    run: streaming(),
+  });
+  assert.match(markup, /HANDED-SENTENCE/);
+  assert.doesNotMatch(markup, /user-waiting/, "the waiting line is gone once the message is in");
+});
+
+test("a send and a press together each keep their own place around the answer", () => {
+  // The two kinds of echo at once, which is the state a press is made in: a
+  // message sent and being answered, and a queued row pressed ↑ while that
+  // answer streams. The send belongs above the answer (it is the question),
+  // the press below it (it waits for the next turn boundary) — and neither may
+  // hide the other. One slot for both meant the press deleted the question.
+  const markup = render({
+    detail: detail([message("earlier", "user", "THE-EARLIER-QUESTION")]),
+    pending: { content: "SENT-SENTENCE" },
+    pendingDeliveries: [{ content: "PRESSED-SENTENCE", runId: "run-queued", waiting: true }],
+    run: streaming(),
+  });
+  const positions = order(markup, ["SENT-SENTENCE", "THINKING-NOW", "PRESSED-SENTENCE"]);
+  assert.deepEqual(
+    [...positions].sort((left, right) => left - right),
+    positions,
+    "the send is above the answer and the pressed row below it",
+  );
+  assert.equal(markup.match(/SENT-SENTENCE/gu)?.length, 1, "the send is drawn once");
+  assert.equal(markup.match(/PRESSED-SENTENCE/gu)?.length, 1, "and so is the pressed row");
+});
+
+test("every pressed row is drawn, in the order the presses were made", () => {
+  // Two rows pressed while one answer streams. The card shows neither any
+  // more, so a bubble that went missing here would be a message in no place at
+  // all — sent as far as the reader can tell, and visible nowhere.
+  const markup = render({
+    detail: detail([]),
+    pendingDeliveries: [
+      { content: "FIRST-PRESS", runId: "q1", waiting: true },
+      { content: "SECOND-PRESS", runId: "q2", waiting: true },
+    ],
+    run: streaming(),
+  });
+  const positions = order(markup, ["FIRST-PRESS", "SECOND-PRESS"]);
+  assert.deepEqual([...positions].sort((left, right) => left - right), positions, "press order, at the foot");
+  // Matched on the row class, not the bare `user-waiting` — the spinner inside
+  // it carries `user-waiting-spinner`, which would count twice per row.
+  assert.equal(markup.match(/class="user-waiting"/gu)?.length, 2, "and both still say the moment has not come");
+});
+
+test("pressing a row does not blank the question the live answer is replying to", () => {
+  // The pressed row is a *different* message. Suppressing the leading question
+  // whenever anything is pending would take the streaming turn's own question
+  // off the screen the moment the reader pressed ↑ on something else — the
+  // answer would keep streaming under a question nobody can see.
+  const markup = render({
+    detail: detail([]),
+    pendingDeliveries: [{ content: "PRESSED-SENTENCE", runId: "run-queued", waiting: true }],
+    run: streaming(),
+  });
+  const positions = order(markup, ["THE-EARLIER-QUESTION", "PRESSED-SENTENCE"]);
+  assert.deepEqual(
+    [...positions].sort((left, right) => left - right),
+    positions,
+    "the run's own question still leads its answer, and the pressed row follows it",
+  );
+});
+
+test("an evolve command's row keeps the design flags and drops only --allow-direct", () => {  const sent = evolveCommand("puct", "提升薄膜通量并保持选择性", "auto", true);
   const markup = render({ detail: detail([message("question-a", "user", sent)]) });
   assert.doesNotMatch(markup, /--allow-direct/u, "the acceptance switch is not repeated to the reader");
   assert.match(markup, /--algorithm puct/u, "the search the person chose still reads");

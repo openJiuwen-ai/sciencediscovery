@@ -339,7 +339,7 @@ const GENERIC_CANCEL_REASONS = new Set(["Run cancelled", "Run cancelled before e
 /** How a stopped run ends its turn: a hairline across the column with the word
  *  in the middle. Nothing failed, so the line carries no mark and no box — a
  *  run the reader stopped themselves is not an event to be flagged. */
-function StopDivider({ reason, word, onRetry, retryBlockedReason }: {
+export function StopDivider({ reason, word, onRetry, retryBlockedReason }: {
   reason?: string;
   word: string;
   /** Re-send the message this run started from. Offered for an interruption,

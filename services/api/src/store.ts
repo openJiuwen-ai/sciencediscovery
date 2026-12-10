@@ -315,6 +315,15 @@ const NEWLINE_BYTE = 0x0a;
  *  hung quit. */
 const WRITE_DRAIN_TIMEOUT_MS = 10_000;
 
+/** Said in front of an answer the reader stopped mid-sentence, in the history
+ *  the model reads.
+ *
+ *  Without it the model treats a half-written paragraph as a finished one and
+ *  keeps building on whatever it had guessed at that point. With it, the draft
+ *  is still usable — the model can literally continue the sentence — but the
+ *  guesses in it are marked as guesses. */
+const INTERRUPTED_DRAFT_NOTE = "The user stopped this answer partway through. Below is the part that had been written, kept so you can continue from where it stopped. Treat anything in it as unverified: it was not checked before the answer was cut off.";
+
 const SESSION_DATA_CATEGORIES = [
   "messages",
   "execution records",
@@ -7905,12 +7914,90 @@ export class SessionStore {
     });
   }
 
+  /** The queue row's ↑ key. Marks a still-queued run as wanted now.
+   *
+   *  Nothing about the run's place changes: `status` stays `queued` and
+   *  `queueOrder` is untouched, because the message has not entered the
+   *  conversation yet — it is only asking to. The running answer reads this at
+   *  its next turn boundary and hands the message over there.
+   *
+   *  Refused for a run the scheduler already took, and for one that is not in
+   *  the queue at all: a press that arrives after delivery has nothing left to
+   *  bring forward. */
+  async requestSessionRunDelivery(sessionId: string, runId: string): Promise<SessionRun> {
+    if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
+    return await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
+      const run = runs.find((entry) => entry.id === runId);
+      if (!run) throw new SessionStoreHttpError("Run not found", 404);
+      if (run.status !== "queued") {
+        // Not a conflict the reader can act on by retrying: the message either
+        // already went in or the turn is already running, and either way the
+        // press has been answered. The route turns this into the run as it is.
+        return structuredClone(run);
+      }
+      run.sendNowRequestedAt ??= new Date().toISOString();
+      return structuredClone(run);
+    });
+  }
+
+  /** The waiting line's 撤回 key. Clears the request and leaves the run where
+   *  it was, which is exactly where it stayed all along — the delivery is what
+   *  moves a message, and it never happened.
+   *
+   *  Refused once the message has been handed over: `status` left `queued`, and
+   *  there is nothing to take back. */
+  async withdrawSessionRunDelivery(sessionId: string, runId: string): Promise<SessionRun> {
+    if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
+    return await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
+      const run = runs.find((entry) => entry.id === runId);
+      if (!run) throw new SessionStoreHttpError("Run not found", 404);
+      if (run.status !== "queued" || run.sendNowRequestedAt === undefined) {
+        // Already delivered, or never asked: either way the reader's line is
+        // gone and the message stands as delivered.
+        return structuredClone(run);
+      }
+      delete run.sendNowRequestedAt;
+      return structuredClone(run);
+    });
+  }
+
+  /** Every still-queued run of this session that asked to go in now, oldest
+   *  request first. The runtime hands these over at its next turn boundary, in
+   *  the order they were pressed — a single boundary with two waiting messages
+   *  must keep the order the reader pressed them in. */
+  async listSessionRunsAwaitingDelivery(sessionId: string): Promise<SessionRun[]> {
+    const runs = await this.listSessionRuns(sessionId);
+    return runs
+      .filter((run) => run.status === "queued" && run.sendNowRequestedAt !== undefined)
+      .toSorted((left, right) => (left.sendNowRequestedAt ?? "").localeCompare(right.sendNowRequestedAt ?? ""));
+  }
+
+  /** Take a delivered run out of the queue: the message it was waiting to
+   *  become already exists (`userMessageId`), so the row's job is done.
+   *
+   *  `queueOrder` is left exactly as it was — the remaining rows keep their
+   *  values, so nothing about the queue's order shifts under the reader. The
+   *  status is left alone too, and it has to be: the run has not started yet,
+   *  so `queued` is still the truth, and the scheduler finds the run it is
+   *  meant to execute by exactly that status. What says the message is no
+   *  longer waiting is `userMessageId`, not a status change — the card draws
+   *  what is waiting, which is neither marked nor written. */
+  async markSessionRunDelivered(sessionId: string, runId: string, userMessageId: string): Promise<SessionRun> {
+    if (!this.getSession(sessionId)) throw new SessionStoreHttpError("Session not found", 404);
+    return await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
+      const run = runs.find((entry) => entry.id === runId);
+      if (!run) throw new SessionStoreHttpError("Run not found", 404);
+      delete run.sendNowRequestedAt;
+      run.userMessageId = userMessageId;
+      return structuredClone(run);
+    });
+  }
+
   async updateSessionRun(
     sessionId: string,
     runId: string,
     changes: Partial<Omit<SessionRun, "id" | "queueOrder" | "sessionId">>,
   ): Promise<SessionRun> {
-    if (!this.getSession(sessionId)) throw new Error("Session not found");
     return await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
       const index = runs.findIndex((run) => run.id === runId);
       if (index < 0) throw new Error("Run not found");
@@ -8625,6 +8712,59 @@ export class SessionStore {
       undefined,
       "review_notice",
     );
+  }
+
+  /** Record the part of an answer that had been written when the reader pressed
+   *  Stop.
+   *
+   *  The text was already on screen (the event stream carries every delta), but
+   *  it was never in `messages` — so the reader could see it and the model could
+   *  not, and the next turn answered as if the stopped one had never happened.
+   *  This writes it into the history the model actually reads, marked
+   *  `interrupted` so the transcript still shows it as unfinished.
+   *
+   *  The leading note is not decoration: a half-written paragraph is not a
+   *  conclusion, and a model handed one with no marker will happily treat its
+   *  guesses as established fact and build on them. One sentence in front of it
+   *  costs nothing and stops that.
+   *
+   *  Empty text writes nothing: a run stopped before it produced any answer has
+   *  no draft to keep, and an empty message would only be a row the transcript
+   *  has to explain. */
+  async appendInterruptedDraft(
+    sessionId: string,
+    content: string,
+    model?: Pick<ModelProfile, "id" | "name">,
+    modelContext?: ChatMessage["modelContext"],
+  ): Promise<ChatMessage | undefined> {
+    if (!content.trim()) return undefined;
+    const message = await this.appendMessage(
+      sessionId,
+      "assistant",
+      [INTERRUPTED_DRAFT_NOTE, "", content].join("\n"),
+      model,
+      undefined,
+      undefined,
+      "message",
+      modelContext,
+    );
+    return await this.updateMessageFlag(sessionId, message.id, { interrupted: true });
+  }
+
+  /** Set or clear one boolean marker on an already-stored message. Kept
+   *  separate from `appendMessage`, whose parameter list is already long enough
+   *  that another positional flag would be unreadable at the call site. */
+  private async updateMessageFlag(
+    sessionId: string,
+    messageId: string,
+    flag: Pick<ChatMessage, "interrupted">,
+  ): Promise<ChatMessage> {
+    return await this.mutateArray<ChatMessage, ChatMessage>(this.messagesPath(sessionId), (messages) => {
+      const message = messages.find((entry) => entry.id === messageId);
+      if (!message) throw new SessionStoreHttpError("Message not found", 404);
+      Object.assign(message, structuredClone(flag));
+      return structuredClone(message);
+    });
   }
 
   async appendMessage(

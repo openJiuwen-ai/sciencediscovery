@@ -69,6 +69,7 @@ import {
   effectiveModelTurns,
   isPreambleWithoutAnswer,
   resolveMaxParallelToolCalls,
+  type AgentLoop,
   type RunEvent,
 } from "@sciencediscovery/runtime-core";
 import {
@@ -146,6 +147,10 @@ export interface NativeAgentOptions extends WorkspaceAgentOptions {
   evolve?: EvolveToolRuntime;
   planStore?: PlanStore;
   suspendAfterTurn?: () => boolean | Promise<boolean>;
+  /** Messages the reader pressed ↑ on while this run was working. The loop
+   *  pulls them at each turn boundary, so they join the conversation the model
+   *  is already having instead of starting a run beside it. */
+  pendingUserMessages?: () => AgentHistoryMessage[];
 }
 
 export interface NativeAgentRunResult {
@@ -155,6 +160,18 @@ export interface NativeAgentRunResult {
 
 export interface NativeAgentHandle extends Agent {
   execute(text: string): Promise<NativeAgentRunResult>;
+  /** The transcript up to the point an aborted run reached.
+   *
+   *  `execute` rejects on a stop, so the caller never receives `finalMessages`
+   *  — yet by then tools may have run and produced results the next turn has to
+   *  see. This is that partial history, taken from the loop's own state rather
+   *  than reconstructed from events: the events carry tool output, not the
+   *  protocol-shaped messages a request is built from.
+   *
+   *  Optional because an executor with no local loop has nothing to report, and
+   *  a backend that cannot answer must be able to say so by omission rather
+   *  than by an empty-array stub that looks like a successful read. */
+  partialHistory?(): NativeAgentRunResult["finalMessages"];
   /** The turn bound this loop was composed with, after the ceiling clamp. The
    *  caller records this rather than re-deriving it, so the number reported for a
    *  run is the number that ran. Absent on an executor that cannot name a bound
@@ -373,6 +390,11 @@ class NativeAgent implements NativeAgentHandle {
   private readonly waitController = new ExternalWaitController();
   private readonly durableContext: DurableContextStore;
   private history: WireMessage[] = [];
+  /** The loop of the run in flight, kept so an abort can still report the
+   *  transcript it reached. Deliberately not cleared when the run settles: the
+   *  caller reads it after `execute` rejects, which is strictly after the
+   *  `finally` block. An `AgentLoop` runs once, so nothing can overwrite it. */
+  private runLoop?: AgentLoop<WireMessage, ModelInput<WireMessage>, ModelUsage>;
   private controller: AbortController | undefined;
   private externalWaitCount = 0;
   private pauseRunDeadline: (() => void) | undefined;
@@ -460,6 +482,22 @@ class NativeAgent implements NativeAgentHandle {
   abort(): void {
     this.abortRequested = true;
     this.controller?.abort();
+  }
+
+  /** The transcript an aborted run reached.
+   *
+   *  The loop owns the running history and only hands it over on success, so a
+   *  stop leaves `this.history` at the run's starting point while the loop's own
+   *  state holds every message the run had appended — including tool results
+   *  whose calls were answered before the stop. Reading it from the loop is the
+   *  only way to keep them: the event stream carries tool output text, not the
+   *  protocol-shaped messages a request is rebuilt from.
+   *
+   *  Same filter `execute` applies to a finished run, so a partial history and a
+   *  complete one are shaped alike. */
+  partialHistory(): NativeAgentRunResult["finalMessages"] {
+    const history = this.runLoop?.snapshot().history ?? this.history;
+    return structuredClone(history.filter((message) => message.role !== "system"));
   }
 
   beginExternalWait(): () => void {
@@ -763,8 +801,15 @@ class NativeAgent implements NativeAgentHandle {
           feedback: () => preambleFeedback(),
         },
         suspendAfterTurn: this.options.suspendAfterTurn,
+        ...(this.options.pendingUserMessages
+          ? { pendingUserMessages: () => this.options.pendingUserMessages!() as unknown as WireMessage[] }
+          : {}),
         waitController: this.waitController,
       });
+      // Published before the run starts so an abort has something to read: a
+      // stop rejects `run`, so this reference is the only handle on the history
+      // the run had built up to that point.
+      this.runLoop = loop;
       const result = await loop.run(this.history, controller.signal, markProgress)
         .catch((error: unknown) => raiseForAbort(error));
       this.history = result.history;

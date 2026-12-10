@@ -1732,6 +1732,55 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   margin: 0 2px 0 0;
 }
 
+/* The waiting line under a message pressed ↑ on and not yet handed to the
+ *  model. It is the whole of the difference between waiting and delivered:
+ *  the bubble above it is byte-for-byte the one an ordinary message draws, and
+ *  no colour marks the state — the line's own presence is the state. It sits
+ *  on the bubble's right edge, in the same column, so the reader's eye reads it
+ *  as a caption on the message rather than as a second message. */
+.user-waiting {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: -8px 2px 0 0;
+  color: #8a8a8a;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.user-waiting-spinner {
+  width: 9px;
+  height: 9px;
+  flex: none;
+  border: 1.5px solid #d4d4d4;
+  border-top-color: #8a8a8a;
+  border-radius: 50%;
+  animation: user-waiting-spin 0.8s linear infinite;
+}
+
+@keyframes user-waiting-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* The 撤回 key. A quiet text button, not a pill: it belongs to the caption it
+ *  sits in, and a chrome-heavy control there would read as a second action on
+ *  the message rather than a way out of the wait. */
+.user-waiting button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--primary);
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.user-waiting button:hover { text-decoration: underline; }
+
+@media (prefers-reduced-motion: reduce) {
+  .user-waiting-spinner { animation: none; }
+}
+
 .answer-tool-meta {
   margin-left: 8px;
   color: #a6a6a6;
@@ -2297,10 +2346,14 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   word-break: break-word;
 }
 
-/* The pencil and the bin, the reference's own keys: 26px apart, a faint wash
-   on hover, the icon gray the reference draws them in. The bin is not the
-   destructive red the transcript's delete keys wear — leaving the queue
-   before the turn starts is an ordinary edit, not a loss. */
+/* The three keys on a queued row — ↑ send now, the pencil, the bin — the
+   reference's own seats: 26px apart, a faint wash on hover, the icon gray the
+   reference draws them in. The ↑ key is deliberately not styled apart from the
+   other two: it is always available, and a colour or weight that varied with
+   whether a turn boundary exists would ask the reader to judge the system's
+   internal state before pressing. The bin is not the destructive red the
+   transcript's delete keys wear — leaving the queue before the turn starts is
+   an ordinary edit, not a loss. */
 .queued-run-actions {
   flex: none;
   display: flex;

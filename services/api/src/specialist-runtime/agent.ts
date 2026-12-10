@@ -95,6 +95,11 @@ export function codexAgentFactory(config: {
     };
     return { execute, prompt: async text => { await execute(text); }, abort: () => { controller.abort(); fallback?.abort(); },
       beginExternalWait: () => fallback?.beginExternalWait() ?? (() => undefined),
+      // Only the native fallback owns a transcript this process can read; the
+      // external runtime executes in its own process and reports no partial
+      // history. Delegating rather than answering `[]` unconditionally keeps a
+      // fallback run (which is a real native run) able to keep its tool results.
+      partialHistory: () => fallback?.partialHistory?.() ?? [],
       // Which loop ran is only known once `execute()` has decided: the external
       // runtime enforces `maxTurns` itself and names no ceiling, while the native
       // fallback enforces the engine's. Read the fallback's bound here so the

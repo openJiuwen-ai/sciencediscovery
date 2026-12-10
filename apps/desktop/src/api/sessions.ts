@@ -183,6 +183,60 @@ export function reorderSessionRunQueue(
 }
 
 /**
+ * Put a queued run into the conversation now, instead of waiting for it to
+ * reach the head of the queue.
+ *
+ * The press is the whole instruction: the server marks the run as sent and the
+ * running answer picks it up at its next turn boundary. Nothing is aborted —
+ * the answer that is streaming keeps streaming, and the message joins it.
+ * The run stays queued server-side until it is actually delivered, so undoing
+ * is just a delete on the same path.
+ */
+export function deliverQueuedRun(client: ApiClient, sessionId: string, runId: string): Promise<SessionRun> {
+  return client.request<SessionRun>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/deliver`,
+    { method: "POST" },
+  );
+}
+
+/** Take a sent-but-not-yet-delivered run back. The run returns to its place in
+ *  the queue — the same `queueOrder` it always had — so a withdrawal is not a
+ *  delete and the bin stays the only way to remove a row. */
+export function withdrawQueuedRunDelivery(client: ApiClient, sessionId: string, runId: string): Promise<SessionRun> {
+  return client.request<SessionRun>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/deliver`,
+    { method: "DELETE" },
+  );
+}
+
+/**
+ * True for a run that belongs in the queue card: it is still waiting for its
+ * turn, has NOT been pressed ↑, and has not been handed over yet.
+ *
+ * `status === "queued"` is not the same question, and neither is the mark on
+ * its own. A run waits in two different states, and the card must draw the row
+ * in neither of them:
+ *
+ * - Pressed, not yet taken in. The press only records the request; the run
+ *   keeps `queued` until the running answer reaches its next turn boundary. A
+ *   filter that asks about the status alone puts the row back under the bubble
+ *   standing for it on every refresh.
+ * - Taken in, not yet started. The server writes the message, clears the
+ *   request mark and names the message it wrote (`userMessageId`) — but it
+ *   leaves `status: "queued"`, because the run itself has not begun. So this
+ *   state looks exactly like a run nobody has touched: queued, unmarked. Asking
+ *   about the mark alone put the row back the moment the delivery landed, which
+ *   is the press apparently doing nothing.
+ *
+ * `userMessageId` is the second half of the answer: a run that has already
+ * written its message is no longer waiting for a slot, whatever its status
+ * says. Together the two fields describe the whole of "still in the card".
+ */
+export function isAwaitingQueueSlot(run: SessionRun): boolean {
+  return run.status === "queued" && run.sendNowRequestedAt === undefined && run.userMessageId === undefined;
+}
+
+/**
  * Stop whichever run is active. Cancelling is not optional UI: a browser that
  * disconnects does not cancel its run, so closing the tab or reloading leaves
  * the model working and the account paying. Only this call stops it.

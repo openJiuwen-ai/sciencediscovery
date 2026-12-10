@@ -940,6 +940,12 @@ export const ZH = {
     queuedReorderHint: "拖动调整执行顺序",
     /** ✏ 按钮：把这条排队消息取回输入框改写。 */
     queuedEdit: "取回输入框修改",
+    /** ↑ 按钮：把这条排队消息立刻送进对话。时机由系统挑，用户不用判断。 */
+    queuedSendNow: "立即发送",
+    /** 已送出、还在等系统挑时机的气泡下方那行提示。 */
+    queuedSendNowWaiting: "等待对话时机",
+    /** 那行提示右侧的小按钮：把消息退回队列原位置。不是删除，删除是 🗑 的事。 */
+    queuedSendNowWithdraw: "撤回",
     queuedCancel: "移出队列",
     /** 排队的消息在开始前被移出了队列。 */
     queuedCancelToastCancelled: "已移出队列。",

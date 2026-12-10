@@ -31,7 +31,7 @@ import { cancelRun, readWorkspaceFile, type DocumentBytes } from "../api/session
 import { ApiRequestError } from "../api/client.js";
 
 import { evolveCommandDisplayText } from "../evolve/command.js";
-import type { PendingMessage } from "../app/use-workspace.js";
+import type { PendingDelivery, PendingMessage } from "../app/use-workspace.js";
 import type { ToolDetail } from "../app/tool-io.js";
 import type { ApiClient } from "../api/client.js";
 import type {
@@ -53,7 +53,7 @@ import { TEXT } from "../text.js";
 import { coalesceTimeoutNotices } from "../run-failure.js";
 import { RunFailureCard } from "./RunFailureCard.js";
 import { retryAnchorContent } from "./retry-prompt.js";
-import { AnswerBlock, AssistantAvatar, AssistantTurns } from "./AssistantTurn.js";
+import { AnswerBlock, AssistantAvatar, AssistantTurns, StopDivider } from "./AssistantTurn.js";
 import { CopyButton } from "./CopyButton.js";
 import { UploadCards } from "./UploadCards.js";
 import { useTurnUsage } from "../app/use-turn-usage.js";
@@ -94,6 +94,10 @@ interface Props {
   /** Why a retry cannot start right now — a run in flight, a read-only
    *  transcript, no model. The control carries it as its explanation. */
   retryBlockedReason?: string;
+  /** The waiting line's 撤回 key on a message pressed ↑ on and not yet handed
+   *  to the model. Absent in a read-only transcript, where there is nothing to
+   *  take back. */
+  onWithdrawDelivery?: (runId: string) => void;
   /** Publish one file a stopped run's notice listed. The run id is the notice's
    *  turn, not a claim of authorship: the service records the producer it
    *  already has. Absent in a read-only transcript, where the notice lists
@@ -117,6 +121,10 @@ interface Props {
    *  upload are drawn above the question they were sent with. */
   workspaceFiles: readonly WorkspaceFile[];
   pending?: PendingMessage;
+  /** The rows pressed ↑ whose message has not reached the model yet. A list:
+   *  several presses can wait on the same answer. Distinct from `pending`,
+   *  which is the one ordinary send — see `PendingDelivery`. */
+  pendingDeliveries?: readonly PendingDelivery[];
   /** Every review of this session's report-shaped versions. The card at a
    *  checkpoint reads its own share of this list by `toolCallId`. */
   reviews?: readonly ArtifactReviewRun[];
@@ -219,7 +227,19 @@ function InterruptionNotice({ notice, runId }: { notice: RuntimeNotice; runId: s
  * reflows the prompt it copies. Every turn owns the same column whether or not
  * it carries files, so the bare prompt is wrapped too.
  */
-export function UserRow({ content, files }: { content: string; files?: readonly UploadedFile[] }) {
+export function UserRow({ content, files, waiting, onWithdraw }: {
+  content: string;
+  files?: readonly UploadedFile[];
+  /** Drawn only for a message pressed ↑ on and not yet handed to the model:
+   *  the line under the bubble saying the moment has not come. The bubble
+   *  itself is unchanged — this line is the whole of the difference between
+   *  waiting and delivered. */
+  waiting?: boolean;
+  /** The waiting line's 撤回 key. Leaves the message in place while the
+   *  request is in flight; the line disappears with the bubble when the
+   *  withdrawal lands. */
+  onWithdraw?: () => void;
+}) {
   // A `/evolve-design` message carries the flags the setup dialog collected.
   // They are the agent's input, not the reader's words: the row prints the
   // command with the flags that describe the design, minus the acceptance
@@ -232,6 +252,15 @@ export function UserRow({ content, files }: { content: string; files?: readonly 
         <div className="body">
           <div className="text">{shown}</div>
         </div>
+        {waiting ? (
+          <div className="user-waiting">
+            <span className="user-waiting-spinner" aria-hidden="true" />
+            <span>{TEXT.conversation.queuedSendNowWaiting}</span>
+            {onWithdraw ? (
+              <button onClick={onWithdraw} type="button">{TEXT.conversation.queuedSendNowWithdraw}</button>
+            ) : null}
+          </div>
+        ) : null}
         <div className="answer-tools user-answer-tools">
           <CopyButton content={shown} label={TEXT.conversation.copyPrompt} />
         </div>
@@ -279,33 +308,43 @@ function MessageRow({
   if (message.kind && message.kind !== "message") return <NoticeRow message={message} />;
   if (message.role === "user") return <UserRow content={message.content} files={uploads} />;
   return (
-    <div className="message assistant">
-      {/* The handoff puts the mark and the name on their own line, with the
-          answer starting below them at the column's left edge. Keeping the
-          header out of the body is what lets the two line up: content that
-          started after the avatar would be indented by a column the answer
-          text has no reason to lose. */}
-      <div className="assistant-head">
-        <AssistantAvatar />
-        <div className="role">
-          <span>{TEXT.appName}</span>
+    <>
+      <div className="message assistant">
+        {/* The handoff puts the mark and the name on their own line, with the
+            answer starting below them at the column's left edge. Keeping the
+            header out of the body is what lets the two line up: content that
+            started after the avatar would be indented by a column the answer
+            text has no reason to lose. */}
+        <div className="assistant-head">
+          <AssistantAvatar />
+          <div className="role">
+            <span>{TEXT.appName}</span>
+          </div>
+        </div>
+        <div className="body">
+          {/* The same element a replayed run renders its answer with, so a stored
+              answer and a reconstructed one cannot drift apart. */}
+          <AnswerBlock
+            actions
+            answered={answered}
+            content={message.content}
+            usage={usage}
+            onBranch={onBranch}
+            onReferenceClick={onReferenceClick}
+            references={message.references}
+            workspaceMedia={workspaceMedia}
+          />
         </div>
       </div>
-      <div className="body">
-        {/* The same element a replayed run renders its answer with, so a stored
-            answer and a reconstructed one cannot drift apart. */}
-        <AnswerBlock
-          actions
-          answered={answered}
-          content={message.content}
-          usage={usage}
-          onBranch={onBranch}
-          onReferenceClick={onReferenceClick}
-          references={message.references}
-          workspaceMedia={workspaceMedia}
-        />
-      </div>
-    </div>
+      {/* A run the reader stopped after the model had already written part of
+          its answer leaves that text in the transcript (the server saves it
+          before the run settles). Without a mark the next run's answer reads as
+          a continuation of a sentence the model never finished — the same
+          hairline a live stop draws says where the text ends. No retry button:
+          a stored message has no run to re-send, and the composer is one
+          keypress away. */}
+      {message.interrupted === true ? <StopDivider word={TEXT.conversation.interrupted} /> : null}
+    </>
   );
 }
 
@@ -433,12 +472,14 @@ export function Conversation({
   onPublishArtifact,
   onRetryMessage,
   retryBlockedReason,
+  onWithdrawDelivery,
   onReferenceClick,
   outputs,
   executionRuns,
   onOpenWorkspaceFile,
   onOpenWorkspaceFileDiff,
   pending,
+  pendingDeliveries = [],
   reviews = [],
   reviewerActive,
   onReview,
@@ -929,7 +970,12 @@ export function Conversation({
             sessionId={detail?.id}
           />
         ))}
-        {pending ? <UserRow content={pending.content} files={uploads.trailing} /> : null}
+        {/* An ordinary send is the question the answer below is replying to:
+            it stays where it was typed, above the answer. Only a message
+            pressed ↑ moves down — see the row after the answer. */}
+        {pending !== undefined ? (
+          <UserRow content={pending.content} files={uploads.trailing} />
+        ) : null}
         {/* A queued turn begins before its question is a message: the hand-off
             replays the run's own `run.queued` snapshot, which carries the
             sentence as it was sent, and the answer that follows starts
@@ -940,9 +986,6 @@ export function Conversation({
             dropped rather than doubled, and a run whose message was already
             written never draws one at all. */}
         {liveRun && leadingQuestion !== undefined ? <UserRow content={leadingQuestion} /> : null}
-        {/* No persisted answer to stand in for yet — the run is still going,
-            or the session was created by sending into it. A replayed run is
-            never here: it is in `replays`, anchored to its own answer. */}
         {liveRun ? (
           <AssistantTurns
             usage={usageFor(visibleRun.runId)}
@@ -965,6 +1008,28 @@ export function Conversation({
             sessionId={detail?.id}
           />
         ) : null}
+        {/* The rows pressed ↑ while an answer is streaming, drawn after that
+            answer. Each is waiting for that answer's next turn boundary, so
+            they belong at the foot of what is on screen: above the answer they
+            would read as the question it is replying to, and the reader would
+            see their sentence jump down the moment it is taken in. Below it,
+            the hand-off is invisible — only the waiting line under the bubble
+            goes. An ordinary send never reaches these rows: it is drawn above
+            the answer, as the question it is.
+            Every pressed row keeps its own bubble, in the order the presses
+            were made: pressing a second row does not cancel the first, and both
+            wait on the same answer. */}
+        {pendingDeliveries.map((entry) => (
+          <UserRow
+            content={entry.content}
+            files={uploads.trailing}
+            key={entry.runId}
+            onWithdraw={onWithdrawDelivery === undefined
+              ? undefined
+              : () => onWithdrawDelivery(entry.runId)}
+            waiting={entry.waiting === true}
+          />
+        ))}
         {presentation.visibleRequests.map(renderConfiguration)}
         {legacyPresentation.visibleRequests.map(renderLegacyConfiguration)}
         {configuration.loading && !configuration.requests.length && !configuration.legacyRequests.length ? <div className="status-strip">{TEXT.boot.checking}</div> : null}
