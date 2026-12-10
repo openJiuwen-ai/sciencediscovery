@@ -16,7 +16,7 @@ import { ExecutionRouter } from "@sciencediscovery/execution-router";
 import { createIdeaResearchClient } from "../idea-tree/research.js";
 import { resolve } from "node:path";
 
-import { McpSourceCatalog, type McpTransportClient } from "@sciencediscovery/data-source";
+import { McpSourceCatalog, type McpTransportClient, type SourceReadinessOverride } from "@sciencediscovery/data-source";
 import { SourceOutages } from "@sciencediscovery/data-source";
 import { RemoteComputeClient } from "@sciencediscovery/executor";
 import { isLoopback } from "@sciencediscovery/network";
@@ -270,9 +270,43 @@ export function createPlatformServices(
     // One instance for both sides: the broker records an outage and the catalog
   // reports it in `getStatus`, so they must not fall back to two defaults.
   const mcpSourceOutages = new SourceOutages();
+  // LLM Wiki's readiness is a property of this deployment (its origin and the
+  // upstream service), so its check lives here rather than in the shared catalog
+  // (review F3). The probe never touches the governance broker: it runs for the
+  // whole instance, before any Session exists, and reports a status only.
+  const wikiReadiness = async (sourceId: string): Promise<SourceReadinessOverride | undefined> => {
+    if (sourceId !== "llm-wiki") return undefined;
+    if (!process.env.SCIENCE_AGENT_LLM_WIKI_URL?.trim()) {
+      return { error: "LLM Wiki origin is not configured", status: "misconfigured" };
+    }
+    try {
+      const source = mcpRegistry.get("llm-wiki");
+      const tool = source.manifest.tools.search!;
+      const proxy = mcpProxyMap()["llm-wiki"];
+      const response = await mcpGateway.invoke({
+        arguments: { query: "health", limit: 1 },
+        context: { projectId: "", sessionId: "", toolCallId: "readiness", turnId: "readiness" },
+        execution: { maxResponseBytes: 2_000_000, retryPolicy: { ...tool.retryPolicy, maxAttempts: 1 }, timeoutMs: 5000 },
+        ...(proxy ? { proxy } : {}),
+        requestId: "llm-wiki-readiness", serverId: "llm-wiki", toolName: "search",
+      });
+      if (response.isError) throw new Error("upstream request failed");
+      await source.normalizeResult({ source: source.manifest, tool, retrievedAt: new Date().toISOString() }, {
+        content: response.content, isError: response.isError,
+        ...(response.structuredContent !== undefined ? { structuredContent: response.structuredContent } : {}),
+      });
+      return undefined;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const reason = /\b(401|403)\b/.test(message) ? "authentication failed"
+        : /timeout|timed out|deadline/i.test(message) ? "timed out"
+          : /Invalid LLM Wiki|must contain pages|JSON/i.test(message) ? "invalid search response" : "request failed";
+      return { error: `LLM Wiki upstream check failed: ${reason}`, status: "unavailable" };
+    }
+  };
   const mcpCatalog = new McpSourceCatalog(mcpRegistry, mcpGateway, mcpProxyMap,
     (catalog) => customMcpServers.applyCatalog(catalog), mcpSourceOutages,
-    () => customMcpServers.discoveryRevision());
+    () => customMcpServers.discoveryRevision(), wikiReadiness);
   // WebBroker mirrors successful web_search / web_fetch to the graph (WebPage
   // nodes by URL); the registry's ``toolGraphType(...)`` gates the emit. The
   // sink is the same instance used by the MCP broker — fire-and-forget in
