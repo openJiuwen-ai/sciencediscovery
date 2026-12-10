@@ -26,7 +26,7 @@ function modelInput(value: unknown): ModelInputLike {
 /** One row the ledger draws before the assistant's reply for this request. */
 export interface TrajectoryInputRow {
   kind: "user" | "context" | "compacted" | "trimmed";
-  /** First line of the message, at most 300 characters. Absent on markers. */
+  /** User/context rows: first line of the message, at most 300 characters. A compacted row carries the recorded summary body instead, multi-line and unescaped, bounded by the producer's 6000-character render budget. */
   text?: string;
   /** Context rows: stable source key, e.g. `durable:active_skills` or `attachment:artifact`. */
   source?: string;
@@ -97,6 +97,22 @@ export interface AlignInputOptions {
 
 const DEFAULT_MAX_ROWS = 100;
 const PREVIEW_CHARACTERS = 300;
+
+function unescapeHtml(value: string): string {
+  return value.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+}
+
+/** The summary body inside a recorded checkpoint message, not its wire envelope. */
+function checkpointSummary(message: Record<string, unknown>): string {
+  const text = messageText(message);
+  const match = text.match(/## (?:Scientific task checkpoint|Conversation summary so far)\n([\s\S]*?)\n<\/durable_context_data>/u);
+  if (match?.[1] !== undefined) return unescapeHtml(match[1].trim());
+  // Older or differently shaped checkpoints have no closing envelope; keep
+  // what follows the marker instead of claiming the record has no text.
+  const lines = text.split(/\r?\n/u);
+  const marker = lines.findIndex((line) => line.includes("summary checkpoint"));
+  return unescapeHtml(lines.slice(marker < 0 ? 0 : marker + 1).join("\n").trim());
+}
 
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -286,8 +302,11 @@ export function alignModelInput(
   // The record's statistics are authoritative when present; a checkpoint the
   // previous sample did not show is still evidence of a compaction.
   if (summarized > 0 || (checkpointNow && !checkpointBefore)) {
+    const checkpoint = currentHistory.find((source) => isSummaryCheckpoint(source.message));
+    const summary = checkpoint === undefined ? "" : checkpointSummary(checkpoint.message);
     marker.push({
       kind: "compacted",
+      ...(summary === "" ? {} : { text: summary }),
       ...(summarized > 0 ? { messages: summarized } : {}),
       ...(pruned > 0 ? { pruned } : {}),
     });

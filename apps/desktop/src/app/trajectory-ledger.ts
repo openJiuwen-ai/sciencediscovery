@@ -252,7 +252,7 @@ function markerRow(requestId: string, turn: number | null, time: string | null, 
   return {
     key: `${requestId}:${row.kind}:${index}`,
     kind: row.kind,
-    text: "",
+    text: row.text ?? "",
     requestId, turn, time,
     ...(row.messages === undefined ? {} : { messages: row.messages }),
     ...(row.pruned === undefined ? {} : { pruned: row.pruned }),
