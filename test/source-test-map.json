@@ -5143,6 +5143,30 @@
       ]
     },
     {
+      "source": "apps/desktop/src/auth/rejected-credential.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/rejected-credential.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/auth/session-refresh.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/session-refresh.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "packages/account-session/src/index.ts",
       "risk": "P1",
       "owner": "account-session",

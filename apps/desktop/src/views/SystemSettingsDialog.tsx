@@ -27,6 +27,7 @@ import { AboutSettings } from "./settings/AboutSettings.js";
 import { GeneralSettings } from "./settings/GeneralSettings.js";
 import { filterSettingsGroups, filteredSettingsGroups } from "./settings/nav-filter.js";
 import { ModelSettings } from "./settings/ModelSettings.js";
+import type { CredentialRecoveryOutcome } from "../auth/rejected-credential.js";
 import { ModelUsageSettings } from "./settings/ModelUsageSettings.js";
 import { NetworkSettings } from "./settings/NetworkSettings.js";
 import { RuntimeSettings } from "./settings/RuntimeSettings.js";
@@ -98,6 +99,8 @@ interface Props {
   /** See `ModelSettings.signedIn`: the credits model is unavailable without it. */
   signedIn: boolean;
   state: WorkspaceState;
+  /** See `ModelSettings.onRejectedCredential`. */
+  onRejectedCredential?: () => Promise<CredentialRecoveryOutcome>;
 }
 
 /**
@@ -117,6 +120,7 @@ export function SystemSettingsDialog({
   onClose,
   onGroupChange,
   onShowGuide,
+  onRejectedCredential,
   signedIn,
   state,
 }: Props) {
@@ -234,6 +238,7 @@ export function SystemSettingsDialog({
             adding={addingModel}
             client={client}
             onAddingChange={setAddingModel}
+            onRejectedCredential={onRejectedCredential}
             signedIn={signedIn}
             state={state}
           />
