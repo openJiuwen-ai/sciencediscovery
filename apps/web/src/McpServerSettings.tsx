@@ -262,7 +262,7 @@ export function McpServerSettings({ client, sources, statuses, sessionId, sessio
           <button type="submit" disabled={!!busy}>{busy === "wiki" ? t("mcp.wikiChecking") : t("mcp.wikiSaveCheck")}</button>
         </form>
         <div className="mcp-builtin-list">{builtins.map((source) => <details key={source.id} className="mcp-builtin">
-          <summary><DatabaseIcon size={16} /><strong>{source.displayName}</strong><span>{t(`mcp.status.${statuses[source.id]?.status ?? "unavailable"}` as Parameters<typeof t>[0])}</span></summary>
+          <summary><DatabaseIcon size={16} /><strong>{source.displayName}</strong><span>{statuses[source.id] ? t(`mcp.status.${statuses[source.id]!.status}` as Parameters<typeof t>[0]) : t("mcp.status.checking")} · {Object.keys(source.tools).length} {t("mcp.tools")}</span></summary>
           <p>{source.description}</p>
           {statuses[source.id]?.error ? <p role="status">{statuses[source.id]?.error}</p> : null}
           <ul>{Object.values(source.tools).map((tool) => <li key={tool.id}><code>{tool.mcpToolName}</code><p>{tool.description}</p></li>)}</ul>
