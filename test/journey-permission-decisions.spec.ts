@@ -68,7 +68,13 @@ for (const decision of ["Allow once", "Allow same type", "Deny"] as const) {
         await expect(card.locator(".permission-decision-help")).toContainText("Waiting for your decision before this operation can proceed.");
         await expect(card.getByRole("button", { name: "Allow once", exact: true })).toHaveAccessibleDescription("Allow only this request, without saving permission for future requests.");
         await expect(card.getByRole("button", { name: "Allow same type", exact: true })).toHaveAccessibleDescription("Allow pending and future workspace code execution in this Session without asking again, including other scripts and commands.");
-        await expect(card.getByRole("button", { name: "Deny", exact: true })).toHaveAccessibleDescription("Skip this operation and send the denial to the agent.");
+        // The web card's deny help is the shipped `permissions.denyHelp` sentence —
+        // the same text a desktop card's structured description does not use. It now
+        // states the rule the runtime holds: refused for the rest of the turn, and a
+        // later allow in the run starts the turn clean (#1599).
+        const denyHelp = "Refuse this capability for the rest of the turn: the agent is told it is refused and to stop rather than retry it with another tool. A later request for the same action and resource is refused without asking again, until you allow something else in this run, which starts the turn clean.";
+        await expect(card.getByRole("button", { name: "Deny", exact: true })).toHaveAccessibleDescription(denyHelp);
+        await expect(card.getByRole("button", { name: "Deny", exact: true })).not.toHaveAccessibleDescription("Skip this operation and send the denial to the agent.");
         expect(await sessionExecutionRuns(page, fixture.session.id)).toHaveLength(0);
         await expect(card.locator(".approval-mode-toggle")).toHaveCount(0);
       });

@@ -1708,6 +1708,9 @@ async function executeAgentRun(
     // desktop rotates on a timer. Read it per request so a run that outlives
     // the token it started with does not fail with 401 invalid_token.
     resolveModelToken: () => store.getModelApiToken(selectedModel.id),
+    // Only the account token has a client that can write a renewal while the
+    // run waits; a custom key must fail immediately instead of stalling.
+    ...(store.isManagedCreditsModel(selectedModel.id) ? {} : { modelTokenRenewalWaitMs: 0 }),
     createSkill: async (input) => {
       return await skillCatalog.createReviewDraft(input, {
         sessionId,
@@ -2239,6 +2242,7 @@ async function executeAgentRun(
             // Subagents talk to the same endpoint and must follow the same token
             // rotation as the run that started them.
             resolveModelToken: () => store.getModelApiToken(selectedModel.id),
+            ...(store.isManagedCreditsModel(selectedModel.id) ? {} : { modelTokenRenewalWaitMs: 0 }),
             enabledConnectorIds: subagentConnectorIds,
             ...(approvalsByJiuwenSwarm ? { requestApproval } : {}),
             ...(scientificEnvironments ? { environments: scientificEnvironments } : {}),
@@ -3640,6 +3644,8 @@ async function refineFirstSessionTitle(
     firstMessage: firstRun.prompt,
     model,
     proxy: resolveProxyForUrl(store.resolveProxy(model.proxyPolicy), model.baseUrl),
+    // A custom key has no client renewal to wait for: keep its 401 immediate.
+    ...(store.isManagedCreditsModel(model.id) ? { renewToken: () => store.getModelApiToken(model.id) } : {}),
   });
   let updatedSession = store.getSession(session.id);
   if (refined.title !== provisionalTitle) {

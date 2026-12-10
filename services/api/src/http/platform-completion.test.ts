@@ -18,7 +18,7 @@ import { createServer } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ModelEndpoint } from "@sciencediscovery/model";
+import { ModelRequestError, type ModelEndpoint } from "@sciencediscovery/model";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { SessionStore } from "../store.js";
 import { handlePlatformCompletion } from "./platform-completion.js";
@@ -69,6 +69,46 @@ test("background completions resolve the current default and credentials without
     assert.deepEqual(seen.map(endpoint => [endpoint.model, endpoint.apiToken, endpoint.apiProtocol]), [
       ["first", firstKey, "openai-chat-completions"], ["second", secondKey, "anthropic-messages"], ["second", secondKey, "anthropic-messages"],
     ]);
+  } finally {
+    await new Promise<void>(done => { server.close(() => done()); server.closeAllConnections(); });
+    await store.whenWritesSettle();
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a scheduled call that meets a rotated credential retries with the token the client wrote", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "platform-rotated-"));
+  const store = new SessionStore(dir);
+  await store.load();
+  const original = "scheduled-original-key", renewed = "scheduled-renewed-key";
+  const model = await store.createModel({ name: "Credits", model: "credits", baseUrl: "https://credits.example/v1", apiToken: original });
+  await store.replaceGlobalSettings({ modelId: model.id });
+  const seen: string[] = [];
+  const server = createServer((request, response) => {
+    void handlePlatformCompletion(request, response, store, async (endpoint) => {
+      seen.push(String((endpoint as { apiToken?: string }).apiToken ?? ""));
+      if (seen.length === 1) {
+        // The browser writes the renewed token while this call is in flight.
+        await store.updateModel(model.id, {
+          name: model.name, model: model.model, baseUrl: model.baseUrl, apiToken: renewed,
+        });
+        throw new ModelRequestError('Model request failed with status 401: {"error":{"code":"invalid_token"}}', 401);
+      }
+      return { assistantMessage: { role: "assistant", content: "Scheduled work completed." }, toolCalls: [] };
+    });
+  });
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  try {
+    const response = await fetch(`http://127.0.0.1:${address.port}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "sciencediscovery-default", messages: [{ role: "user", content: "Scheduled task" }] }),
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(seen, [original, renewed],
+      "the retry must present the credential the client just rotated in");
   } finally {
     await new Promise<void>(done => { server.close(() => done()); server.closeAllConnections(); });
     await store.whenWritesSettle();

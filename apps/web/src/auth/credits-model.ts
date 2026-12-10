@@ -29,7 +29,7 @@ import type { ModelProfile } from "@sciencediscovery/schema";
 
 import type { ApiClient } from "../api.js";
 import { AccountApiError, accountsBaseUrl } from "./account.js";
-import type { UserSession } from "./session.js";
+import { sessionNeedsRefresh, type UserSession } from "./session.js";
 
 /** Fixed name so the provider can be recognized across launches. */
 export const CREDITS_PROVIDER_NAME = "华为账号积分";
@@ -58,6 +58,27 @@ function gatewayBaseUrl(): string {
   return accountsBaseUrl() || window.location.origin;
 }
 
+const normalizeBase = (value: string | undefined) => (value ?? "").trim().replace(/\/+$/, "");
+
+/** True when a provider URL is the managed account gateway's `/v1` root. */
+export function isManagedCreditsBase(providerBaseUrl: string | undefined, accountsBase = accountsBaseUrl()): boolean {
+  const accounts = normalizeBase(accountsBase);
+  return Boolean(accounts) && normalizeBase(providerBaseUrl) === `${accounts}/v1`;
+}
+
+/**
+ * True for the provider that stands for the signed-in HUAWEI account.
+ *
+ * The display name is only a first-launch label the user may rename, so the
+ * gateway URL identifies it too; otherwise a renamed (or duplicated) provider
+ * would stop receiving the rotated account token and fail with 401 forever.
+ */
+export function isCreditsProvider(provider: { name?: string; baseUrl?: string } | undefined): boolean {
+  if (!provider) return false;
+  if (provider.name === CREDITS_PROVIDER_NAME) return true;
+  return isManagedCreditsBase(provider.baseUrl);
+}
+
 function preferredModel(ids: string[]): string | undefined {
   return ids.includes(PREFERRED_MODEL) ? PREFERRED_MODEL : ids[0];
 }
@@ -71,16 +92,19 @@ function preferredModel(ids: string[]): string | undefined {
  */
 export async function ensureCreditsModel(client: ApiClient, session: UserSession): Promise<ModelProfile[] | undefined> {
   const [models, registry] = await Promise.all([client.listModels(), client.listProviders()]);
-  const existing = registry.providers.find((provider) => provider.name === CREDITS_PROVIDER_NAME);
+  const managed = registry.providers.filter(isCreditsProvider);
+  const existing = managed[0];
   const modelsOfProvider = existing ? models.filter((model) => model.providerId === existing.id) : [];
   if (!existing && models.length > 0) return undefined;
 
-  if (existing) {
+  // Write every copy of the managed provider. A duplicated (or renamed)
+  // provider must not keep presenting the previous account token.
+  for (const provider of managed) {
     // The token rotates on every sign-in, so the stored copy is refreshed
     // instead of asking the user to edit the provider by hand. Write it before
     // asking the gateway: after a rejected token this is what makes the retry
     // through the API carry the refreshed token.
-    await client.updateProvider(existing.id, { apiToken: session.accessToken });
+    await client.updateProvider(provider.id, { apiToken: session.accessToken });
   }
 
   const gatewayModels = await listGatewayModels(session);
@@ -101,4 +125,46 @@ export async function ensureCreditsModel(client: ApiClient, session: UserSession
   });
   await client.addProviderModel(provider.id, { label: model, model, setGlobalDefault: true });
   return client.listModels();
+}
+
+/**
+ * Make the credits credential current before a message starts its run.
+ *
+ * The refresh timer has a one-minute margin and browsers throttle timers in a
+ * background tab, so a send can leave with a token that is already past its
+ * expiry. Refresh first (bounded), write the provider, and refuse the send only
+ * when the stored token is already expired and the refresh could not finish —
+ * a run would be guaranteed to die on 401 otherwise.
+ */
+export async function refreshCreditsSessionBeforeSend(deps: {
+  /** The signed-in session, when there is one. */
+  session: UserSession | undefined;
+  /** Whether the Session's model is the managed credits provider. */
+  isCredits: boolean;
+  ensureFreshSession: (current: UserSession) => Promise<UserSession | undefined>;
+  syncProvider: (session: UserSession) => Promise<boolean>;
+  timeoutMs?: number;
+  now?: () => number;
+}): Promise<"ready" | "expired" | "not-credits"> {
+  if (!deps.session || !deps.isCredits) return "not-credits";
+  if (!sessionNeedsRefresh(deps.session)) return "ready";
+  const expired = Date.parse(deps.session.accessExpiresAt) <= (deps.now ?? Date.now)();
+  const refresh = (async () => {
+    const fresh = await deps.ensureFreshSession(deps.session!);
+    if (!fresh) return false;
+    if (fresh.accessToken !== deps.session!.accessToken) {
+      // The run reads the provider's token, not this in-memory session: a
+      // refreshed token that cannot be written back has not made the send safe.
+      return await deps.syncProvider(fresh);
+    }
+    return true;
+  })().catch(() => false);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bounded = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), deps.timeoutMs ?? 5_000);
+  });
+  const ready = await Promise.race([refresh, bounded]);
+  if (timer) clearTimeout(timer);
+  void refresh.catch(() => undefined);
+  return ready ? "ready" : expired ? "expired" : "ready";
 }

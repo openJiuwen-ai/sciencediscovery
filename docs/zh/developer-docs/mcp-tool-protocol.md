@@ -312,7 +312,15 @@ type ApprovalMode = "always_allow" | "ask_for_dangerous";
 - `allow_once`：仅允许当前动作，不创建 Grant；
 - `allow_matching`：创建匹配 action 与标准化 resource class 的 Session 级
   `PermissionGrant`，原子地放行当前 Session 中已经等待审批的全部同类动作；之后到达的同类动作也直接命中该 Grant；
-- `deny`：只拒绝当前动作。
+- `deny`：拒绝该能力（`action` + `resource`），并且在本轮内保持有效。本轮里同一能力
+  再被请求时不再出卡片，直接按拒绝返回；agent 收到的是「本轮已拒绝该能力、不要换一个
+  工具再试」的结果，因此会停下来告诉你被卡住的是什么（#1599）。本轮里你之后若允许了
+  其他操作，会重新开始询问：这条拒绝记录被清空，该能力会再问一次。同一 action 的
+  不同 resource、以及下一轮，都是各自独立的问题。
+
+这条「拒绝记录」属于原生 permission runtime（`packages/governance/src/permission-runtime.ts`）。
+JiuwenSwarm 的审批问题直接走 store（`services/api/src/runs/index.ts` 的 `requestApproval`），
+不进入这份记录，所以那个后端下同一能力会不会再问，是 JiuwenSwarm 自己的规则，不是这一条。
 
 `always_allow` 直接允许危险动作，但不创建通配或一次性 Grant。允许、拒绝以及命中已有 Grant 的动作
 都追加一条 `PermissionAuthorization`。Authorization 是单次、不可复用的审计事实；Grant 才是
@@ -325,7 +333,7 @@ type ApprovalMode = "always_allow" | "ask_for_dangerous";
   └─ PermissionRequest
        ├─ allow_once     → Authorization(source=user_once) → 执行
        ├─ allow_matching → Grant + 每个匹配 pending 动作各自的 Authorization → 并行恢复执行
-       └─ deny           → Authorization(source=user_deny) → 终止本动作
+       └─ deny           → Authorization(source=user_deny) → 终止本动作，并在本轮内拒绝该能力
 ```
 
 Authorization 使用独立 SQLite 表追加写入，ArtifactPlan、ArtifactJob 和 McpInvocation 使用

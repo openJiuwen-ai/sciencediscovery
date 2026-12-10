@@ -1330,6 +1330,12 @@ export const EN: Text = {
       "The wait ran out, this request no longer grants anything, and the action did not run. The card stays as a record of what was asked.",
     waitUnlimited: "This run waits for your answer with no time limit.",
     waitLimited: (seconds: number) => `This run waits at most ${seconds} s; after that the action does not run.`,
+    /** On the card's own question, when it is not the first ask of the turn: the
+     *  same capability asked twice reads as one request, not two strangers. */
+    requestCount: (count: number) => `Request ${count}: `,
+    /** The refusals this turn already made, folded into one line. A decided card
+     *  used to vanish, so the next ask looked like the first one (#1599). */
+    refusedThisTurn: (count: number) => `Refused this turn (${count} request${count === 1 ? "" : "s"})`,
     actions: {
       artifact_download: "Download an artifact",
       code: "Run local code",

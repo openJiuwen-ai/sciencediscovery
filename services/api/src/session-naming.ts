@@ -16,6 +16,7 @@ import { completeChatRequest } from "@sciencediscovery/model";
 import { createLocalSessionTitle, type ModelProfile, type ResolvedProxy } from "@sciencediscovery/schema";
 
 import { parseProviderUsage, type ProviderUsageBreakdown } from "./provider-usage.js";
+import { isInvalidTokenMessage, waitForRenewedToken } from "./auth-renewal.js";
 
 const SESSION_NAMING_SYSTEM_PROMPT = [
   "Create a concise title for the research session from the user's first message.",
@@ -185,25 +186,47 @@ export async function generateRefinedSessionTitle(options: {
   firstMessage: string;
   model: ModelProfile;
   proxy?: ResolvedProxy;
+  /** Re-read the credits token after an expired-bearer 401 (the client renews it). */
+  renewToken?: () => string | undefined;
 }): Promise<RefinedSessionTitle> {
   const startedAt = new Date().toISOString();
   const fetchImpl = options.fetchImpl;
-  const requestCompletion = (disableThinking: boolean, fixedTemperature = true, resummarize = false) => completeChatRequest(
-    { ...options.model, apiToken: options.apiToken, proxy: options.proxy },
-    {
-      messages: [
-        { content: SESSION_NAMING_SYSTEM_PROMPT, role: "system" },
-        {
-          content: namingRequest(options.firstMessage) + (resummarize
-            ? "\nThe previous response was too long or incomplete. Summarize the original topic again as a shorter, complete title within the language budget. Do not truncate or use ellipses. Return only the new title."
-            : ""),
-          role: "user",
-        },
-      ],
-      ...(fixedTemperature ? { temperature: 0 } : {}),
-      ...(disableThinking ? { max_tokens: 64, thinking: { type: "disabled" } } : {}),
-    }, AbortSignal.timeout(30_000), fetchImpl,
-  );
+  let apiToken = options.apiToken;
+  let renewalSpent = false;
+  const requestCompletion = async (disableThinking: boolean, fixedTemperature = true, resummarize = false) => {
+    const send = (token: string) => completeChatRequest(
+      { ...options.model, apiToken: token, proxy: options.proxy },
+      {
+        messages: [
+          { content: SESSION_NAMING_SYSTEM_PROMPT, role: "system" },
+          {
+            content: namingRequest(options.firstMessage) + (resummarize
+              ? "\nThe previous response was too long or incomplete. Summarize the original topic again as a shorter, complete title within the language budget. Do not truncate or use ellipses. Return only the new title."
+              : ""),
+            role: "user",
+          },
+        ],
+        ...(fixedTemperature ? { temperature: 0 } : {}),
+        ...(disableThinking ? { max_tokens: 64, thinking: { type: "disabled" } } : {}),
+      }, AbortSignal.timeout(30_000), fetchImpl,
+    );
+    let response = await send(apiToken);
+    if (response.status === 401 && options.renewToken && !renewalSpent) {
+      // The credits token is renewed by the client and written back to the
+      // provider. Wait for that write and retry once; any other 401 (a rejected
+      // custom key) is left to the caller as before.
+      const rejected = await response.clone().text();
+      if (isInvalidTokenMessage(rejected)) {
+        const renewed = await waitForRenewedToken({ rejected: apiToken, resolveToken: options.renewToken });
+        if (renewed) {
+          renewalSpent = true;
+          apiToken = renewed;
+          response = await send(renewed);
+        }
+      }
+    }
+    return response;
+  };
 
   const disableThinking = options.model.apiProtocol === "anthropic-messages" || options.model.apiProtocol === "openai-responses" || supportsThinkingToggle(options.model);
   let response = await requestCompletion(disableThinking);

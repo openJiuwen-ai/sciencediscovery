@@ -215,7 +215,10 @@ test("a refresh that never answers is bounded and the send still starts", async 
   assert.equal(sent, true);
 });
 
-test("a refresh that lands after the bound does not touch the provider", async () => {
+test("a refresh that lands after the bound still updates the provider for the running credits run", async () => {
+  // The send bound protects the composer, not the credential: a credits run
+  // resolves the provider token per request, so the late write still prevents
+  // its next 401 even though the message has already been posted.
   const current = session("expired");
   let release: ((next: UserSession) => void) | undefined;
   const pending = new Promise<UserSession>((resolve) => {
@@ -239,7 +242,7 @@ test("a refresh that lands after the bound does not touch the provider", async (
   assert.ok(release);
   release(session("renewed"));
   await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.deepEqual(steps, ["sent"]);
+  assert.deepEqual(steps, ["sent", "renewed", "synced"]);
 });
 
 test("a provider sync already in flight when the bound fires is allowed to finish", async () => {

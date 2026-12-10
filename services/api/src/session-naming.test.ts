@@ -118,6 +118,41 @@ test("Session title refinement uses an OpenAI-compatible model and records provi
   });
 });
 
+test("Session title refinement retries once when the account token was renewed after a 401", async () => {
+  const authorization: Array<string | undefined> = [];
+  const refined = await generateRefinedSessionTitle({
+    apiToken: "stale",
+    fetchImpl: async (_input, init) => {
+      const header = new Headers(init?.headers).get("authorization") ?? undefined;
+      authorization.push(header);
+      if (header === "Bearer stale") {
+        return new Response(JSON.stringify({ error: { code: "invalid_token", message: "access token is not valid" } }), { status: 401 });
+      }
+      return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { content: "TP53 表达分析" } }] }));
+    },
+    firstMessage: "分析 TP53 表达",
+    model,
+    renewToken: () => "fresh",
+  });
+  assert.deepEqual(authorization, ["Bearer stale", "Bearer fresh"]);
+  assert.equal(refined.title, "TP53 表达分析");
+});
+
+test("Session title refinement reports a rejected custom key without waiting for a renewal", async () => {
+  let attempts = 0;
+  await assert.rejects(generateRefinedSessionTitle({
+    apiToken: "bad-key",
+    fetchImpl: async () => {
+      attempts += 1;
+      return new Response(JSON.stringify({ error: { message: "invalid api key" } }), { status: 401 });
+    },
+    firstMessage: "分析 TP53 表达",
+    model,
+    renewToken: () => "bad-key",
+  }), /HTTP 401/);
+  assert.equal(attempts, 1);
+});
+
 test("Session title refinement disables DeepSeek thinking mode", async () => {
   let requestBody: Record<string, unknown> | undefined;
   const refined = await generateRefinedSessionTitle({

@@ -46,6 +46,27 @@ function gatewayBaseUrl(): string {
   return accountsBaseUrl() || window.location.origin;
 }
 
+const normalizeBase = (value: string | undefined) => (value ?? "").trim().replace(/\/+$/, "");
+
+/** True when a provider URL is the managed account gateway's `/v1` root. */
+export function isManagedCreditsBase(providerBaseUrl: string | undefined, accountsBase = accountsBaseUrl()): boolean {
+  const accounts = normalizeBase(accountsBase);
+  return Boolean(accounts) && normalizeBase(providerBaseUrl) === `${accounts}/v1`;
+}
+
+/**
+ * True for the provider that stands for the signed-in HUAWEI account.
+ *
+ * The display name is only a first-launch label the user may rename, so the
+ * gateway URL identifies it too; otherwise a renamed (or duplicated) provider
+ * would stop receiving the rotated account token and fail with 401 forever.
+ */
+export function isCreditsProvider(provider: { name?: string; baseUrl?: string } | undefined): boolean {
+  if (!provider) return false;
+  if (provider.name === CREDITS_PROVIDER_NAME) return true;
+  return isManagedCreditsBase(provider.baseUrl);
+}
+
 function preferredModel(ids: string[]): string | undefined {
   return ids.includes(PREFERRED_MODEL) ? PREFERRED_MODEL : ids[0];
 }
@@ -63,7 +84,8 @@ export async function ensureCreditsModel(
   session: UserSession,
 ): Promise<ModelProfile[] | undefined> {
   const [models, registry] = await Promise.all([listModels(client), listProviders(client)]);
-  const existing = registry.providers.find((provider: ModelProvider) => provider.name === CREDITS_PROVIDER_NAME);
+  const managed = registry.providers.filter((provider: ModelProvider) => isCreditsProvider(provider));
+  const existing = managed[0];
   const modelsOfProvider = existing ? models.filter((model) => model.providerId === existing.id) : [];
 
   const gatewayModels = await listGatewayModels(session);
@@ -72,13 +94,16 @@ export async function ensureCreditsModel(
 
   if (existing) {
     // The token rotates on every sign-in, so the stored copy is refreshed
-    // instead of asking the user to edit the provider by hand.
-    await updateProvider(client, existing.id, {
-      apiProtocol: "openai-chat-completions",
-      apiToken: session.accessToken,
-      baseUrl: existing.baseUrl,
-      name: existing.name,
-    });
+    // instead of asking the user to edit the provider by hand. Write every
+    // copy: a duplicated provider must not keep the previous account token.
+    for (const provider of managed) {
+      await updateProvider(client, provider.id, {
+        apiProtocol: "openai-chat-completions",
+        apiToken: session.accessToken,
+        baseUrl: provider.baseUrl,
+        name: provider.name,
+      });
+    }
     if (modelsOfProvider.some((entry) => entry.model === model)) return undefined;
     await addProviderModel(client, existing.id, { label: model, model });
     return listModels(client);

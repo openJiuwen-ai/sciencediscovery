@@ -19,6 +19,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"] });
 
 import {
+  AccountApiError,
   SESSION_STORAGE_KEY,
   accountSessionToUserSession,
   clearSession,
@@ -249,4 +250,76 @@ test("a forced refresh whose token was already rotated adopts the newer session 
   assert.equal(refreshes, 0, "another rotation must not be replayed");
   assert.equal(next?.accessToken, "fresh-access");
   assert.equal(next?.refreshToken, "refresh-2");
+});
+
+test("a refresh that outlives its bound fails as unreachable and does not wedge the lock", async () => {
+  memoryStorage();
+  const stored = session({ accessExpiresAt: new Date(Date.now() - 1_000).toISOString() });
+  saveSession(stored);
+  const hang = ((_input: string | URL | Request, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+    init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+  })) as typeof fetch;
+
+  // AbortSignal.timeout's own timer is unref'd; keep the loop alive so the
+  // bound is what ends the wait, not the test runner exiting.
+  const keepAlive = setInterval(() => undefined, 10);
+  try {
+    await assert.rejects(
+      ensureFreshAccountSession(stored, { baseUrl: "https://accounts.example.test", fetchImpl: hang, timeoutMs: 20 }),
+      (error: unknown) => error instanceof AccountApiError && error.status === 0,
+    );
+  } finally {
+    clearInterval(keepAlive);
+  }
+
+  // The timeout released the refresh path: the next call refreshes normally.
+  const next = await ensureFreshAccountSession(stored, {
+    baseUrl: "https://accounts.example.test",
+    fetchImpl: accountFetch(() => undefined),
+  });
+  assert.equal(next?.accessToken, "access-2");
+  assert.equal(next?.refreshToken, "refresh-2");
+});
+
+test("a refresh refused after another window rotated adopts that window's session", async () => {
+  memoryStorage();
+  const stale = futureSession({ accessToken: "stale-access", refreshToken: "refresh-1" });
+  saveSession(stale);
+  const rotated = futureSession({ accessToken: "fresh-access", refreshToken: "refresh-2" });
+  const fetchImpl = (async () => {
+    // The other window finishes its refresh first and stores the rotation.
+    saveSession(rotated);
+    return new Response(JSON.stringify({ error: { code: "refresh_retried", message: "refresh token already rotated" } }), {
+      headers: { "content-type": "application/json" },
+      status: 401,
+    });
+  }) as typeof fetch;
+
+  const next = await ensureFreshAccountSession(stale, {
+    baseUrl: "https://accounts.example.test",
+    fetchImpl,
+    force: { rejectedAccessToken: "stale-access" },
+  });
+
+  assert.equal(next?.accessToken, "fresh-access");
+  assert.equal(next?.refreshToken, "refresh-2");
+});
+
+test("a refused refresh with no stored rotation is still a denial", async () => {
+  memoryStorage();
+  const stale = futureSession({ accessToken: "stale-access", refreshToken: "refresh-1" });
+  saveSession(stale);
+  const fetchImpl = (async () => new Response(JSON.stringify({ error: { code: "refresh_retried" } }), {
+    headers: { "content-type": "application/json" },
+    status: 401,
+  })) as typeof fetch;
+
+  await assert.rejects(
+    ensureFreshAccountSession(stale, {
+      baseUrl: "https://accounts.example.test",
+      fetchImpl,
+      force: { rejectedAccessToken: "stale-access" },
+    }),
+    (error: unknown) => error instanceof AccountApiError && error.denied,
+  );
 });

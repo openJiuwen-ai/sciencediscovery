@@ -308,7 +308,13 @@ test("collapsed shell approvals explain waiting, one request, Session-wide code 
   assert.match(html, /Waiting for your decision before this operation can proceed/);
   assert.match(html, /Allow only this request, without saving permission for future requests/);
   assert.match(html, /Allow pending and future workspace code execution in this Session without asking again, including other scripts and commands/);
-  assert.match(html, /Skip this operation and send the denial to the agent/);
+  // #1599: the denial names the capability (action + resource) and the turn, and
+  // it does not promise what the runtime does not do — a later allow in the same
+  // run starts the turn clean, so the sentence says so.
+  assert.match(html, /Refuse this capability for the rest of the turn/);
+  assert.match(html, /A later request for the same action and resource is refused without asking again/);
+  assert.match(html, /starts the turn clean/);
+  assert.doesNotMatch(html, /Skip this operation/);
   assert.equal(html.match(/aria-describedby=/g)?.length, 3);
   assert.doesNotMatch(html, /title=/);
 });
@@ -373,7 +379,11 @@ test("approval explanations are localized and network consent keeps its run scop
   assert.match(code, /此操作正在等待你的决定，获准后才能继续/);
   assert.match(code, /仅放行当前请求，不为后续请求保存授权/);
   assert.match(code, /本会话中待审批及后续的工作区代码执行，包括其他脚本和命令/);
-  assert.match(code, /跳过此操作，并将拒绝结果反馈给 agent/);
+  // #1599, zh-CN: same meaning, and the retired per-request sentence must not
+  // come back with a copy revert.
+  assert.match(code, /拒绝这一能力（操作 \+ 资源）/);
+  assert.match(code, /若你之后在同一轮里允许了其他操作，本轮会重新开始询问/);
+  assert.doesNotMatch(code, /跳过此操作/);
   const network = render("sandbox_network", "sandbox-network:digest", "en");
   assert.match(network, /Allow the listed hosts on this Runner for this agent run without asking again/);
   assert.doesNotMatch(network, /exact resource|first 2 colon-separated/);

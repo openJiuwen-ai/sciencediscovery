@@ -40,6 +40,7 @@ const DECISIONS: Array<{ decision: PermissionDecision; label: () => string; tone
  */
 export function PermissionCard({
   busy,
+  count,
   interactive,
   onDecision,
   request,
@@ -47,6 +48,10 @@ export function PermissionCard({
   /** A decision for this request, or for a sibling an `allow_matching` answer
    *  would cover, is already in flight. */
   busy: boolean;
+  /** Where this ask sits in the turn's own sequence, 1-based. Only the second
+   *  and later asks say so: a first card is not news, and a repeated one is the
+   *  thing the reader could not tell apart (#1599). */
+  count?: number;
   interactive: boolean;
   onDecision: (request: PermissionRequest, decision: PermissionDecision) => void;
   request: PermissionRequest;
@@ -56,6 +61,7 @@ export function PermissionCard({
   // the run that asked is gone, and the server refuses a late decision. The card
   // stays as the record that the question was asked (#1765).
   const expired = request.state === "expired";
+  const asked = count === undefined || count < 2 ? undefined : TEXT.permission.requestCount(count);
   return (
     <article className={expired ? "permission-card permission-card-expired" : "permission-card"}>
       <div className="permission-body">
@@ -64,7 +70,10 @@ export function PermissionCard({
         </span>
         {/* The sentence comes from the request's structured description, composed
             in the language in force; a direct-host command keeps its newlines. */}
-        <h4 style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>{formatPermissionRequest(request)}</h4>
+        <h4 style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>
+          {asked === undefined ? null : <span className="permission-count">{asked}</span>}
+          {formatPermissionRequest(request)}
+        </h4>
         <code>{request.resource}</code>
         {/* How long this answer is waited for, stated where the question is
             asked. The value is the run's own limit, not the current setting:
@@ -121,5 +130,35 @@ export function PermissionCard({
         ))}
       </div>
     </article>
+  );
+}
+
+/**
+ * The refusals this turn already made, as one folded line.
+ *
+ * A decided card used to disappear, so the transcript kept no record of how many
+ * times the reader had said no, and the next ask looked exactly like the first
+ * one (#1599). This line is the record, not another question: on the native
+ * permission-runtime path a capability refused for the turn is refused by the
+ * engine from then on — until a later allow in the same run starts it clean
+ * (`packages/governance/src/permission-runtime.ts`) — so no card comes back for
+ * it there and nothing here offers the three buttons again. A JiuwenSwarm
+ * approval question reaches the store directly and does not enter that record, so
+ * whether it asks again is JiuwenSwarm's own rule.
+ */
+export function RefusedPermissionRow({ requests }: { requests: PermissionRequest[] }) {
+  if (requests.length === 0) return null;
+  return (
+    <details className="permission-refused">
+      <summary>{TEXT.permission.refusedThisTurn(requests.length)}</summary>
+      <ul className="permission-refused-list">
+        {requests.map((request) => (
+          <li key={request.id}>
+            {formatPermissionRequest(request)}
+            <code>{request.resource}</code>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }

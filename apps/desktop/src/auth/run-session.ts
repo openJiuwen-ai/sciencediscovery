@@ -101,27 +101,26 @@ export type RunSendOutcome = "sent" | "skipped";
  * into a conversation it was not typed for.
  */
 export async function sendWithFreshSession(deps: RunSendDependencies): Promise<RunSendOutcome> {
-  let abandoned = false;
   if (deps.needsAccountSession && deps.session) {
     const current = deps.session;
+    // Keep the preparation independent of the send bound: the credits run
+    // resolves the provider token per request, so a refresh that lands just
+    // after the message was sent still prevents its next 401.
+    const prepare = (async () => {
+      const fresh = await prepareRunSession(current, { ensureFreshSession: deps.ensureFreshSession });
+      if (!fresh) return;
+      if (fresh.accessToken !== current.accessToken) deps.onSessionRenewed?.(fresh);
+      await deps.syncProvider(fresh);
+    })();
     try {
-      await withTimeout((async () => {
-        const fresh = await prepareRunSession(current, { ensureFreshSession: deps.ensureFreshSession });
-        // The bound elapsed while the refresh was still in flight. A late
-        // result must not start renewing or syncing: the run has already
-        // captured its endpoint. A sync that had already started cannot be
-        // cancelled; it may finish after the run starts, which does not change
-        // the endpoint that run carries.
-        if (abandoned) return;
-        if (fresh && fresh.accessToken !== current.accessToken) deps.onSessionRenewed?.(fresh);
-        if (fresh && !abandoned) await deps.syncProvider(fresh);
-      })(), deps.timeoutMs ?? RUN_SEND_TIMEOUT_MS);
+      await withTimeout(prepare, deps.timeoutMs ?? RUN_SEND_TIMEOUT_MS);
     } catch {
-      abandoned = true;
       // Best effort: an account service that is unreachable or slow must not
       // swallow a message the user asked to send. The run reports its own
       // failure instead.
     }
+    // A late rejection must not become an unhandled rejection after the send.
+    void prepare.catch(() => undefined);
   }
   if (deps.currentSessionId() !== deps.targetSessionId) return "skipped";
   deps.onSendStarted?.();
