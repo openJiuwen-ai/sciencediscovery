@@ -97,8 +97,17 @@ export interface AlignInputOptions {
 
 const DEFAULT_MAX_ROWS = 100;
 const PREVIEW_CHARACTERS = 300;
-/** A compaction summary is the row's content, not a one-line preview. */
-const COMPACTION_PREVIEW_CHARACTERS = 4_000;
+
+function unescapeHtml(value: string): string {
+  return value.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+}
+
+/** The summary body inside a recorded checkpoint message, not its wire envelope. */
+function checkpointSummary(message: Record<string, unknown>): string {
+  const text = messageText(message);
+  const match = text.match(/## (?:Scientific task checkpoint|Conversation summary so far)\n([\s\S]*?)\n<\/durable_context_data>/u);
+  return match?.[1] === undefined ? "" : unescapeHtml(match[1].trim());
+}
 
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -289,9 +298,7 @@ export function alignModelInput(
   // previous sample did not show is still evidence of a compaction.
   if (summarized > 0 || (checkpointNow && !checkpointBefore)) {
     const checkpoint = currentHistory.find((source) => isSummaryCheckpoint(source.message));
-    const recorded = checkpoint === undefined ? "" : messageText(checkpoint.message).trim();
-    const summary = recorded.length > COMPACTION_PREVIEW_CHARACTERS
-      ? `${recorded.slice(0, COMPACTION_PREVIEW_CHARACTERS - 1)}…` : recorded;
+    const summary = checkpoint === undefined ? "" : checkpointSummary(checkpoint.message);
     marker.push({
       kind: "compacted",
       ...(summary === "" ? {} : { text: summary }),

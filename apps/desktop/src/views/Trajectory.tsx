@@ -112,7 +112,10 @@ function kindLabel(row: LedgerRow, requestNumber: number | undefined): string {
 }
 
 function rowText(row: LedgerRow): string {
-  if (row.kind === "compacted") return row.text !== "" ? row.text : TEXT.trajectoryView.compactedRow(row.messages, row.pruned);
+  if (row.kind === "compacted") {
+    const counts = TEXT.trajectoryView.compactedRow(row.messages, row.pruned);
+    return row.text === "" ? counts : `${counts} — ${clipLine(row.text)}`;
+  }
   if (row.kind === "trimmed") return TEXT.trajectoryView.trimmedRow(row.messages, row.pruned);
   if (row.kind === "uncompared") return TEXT.trajectoryView.uncomparedRow;
   if (row.kind === "update") return TEXT.trajectoryView.updateRow(row.systemChanged === true, row.toolsChanged === true);
@@ -756,11 +759,11 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
     setPreviousError(undefined);
     setTaskDetail(undefined);
     setShowAllRaw(false);
-    setTab("overview");
     // The row object is replaced by a live tick on the same key; only a new
     // pick resets the panel and starts this first read.
     const current = selectedRef.current;
     if (current === undefined) return;
+    setTab(current.kind === "compacted" ? "content" : "overview");
     const controller = new AbortController();
     setDetailLoading(current.entryId !== undefined);
     if (current.entryId !== undefined) {
@@ -1054,6 +1057,10 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
           ) : null}
           {selected.messageCount !== undefined ? <div><dt>{labels.messages}</dt><dd>{selected.messageCount}</dd></div> : null}
           {selected.toolCount !== undefined ? <div><dt>{labels.tools}</dt><dd>{selected.toolCount}</dd></div> : null}
+          {selected.kind === "compacted" && selected.messages !== undefined
+            ? <div><dt>{labels.mergedMessages}</dt><dd>{selected.messages}</dd></div> : null}
+          {selected.kind === "compacted" && selected.pruned !== undefined
+            ? <div><dt>{labels.prunedResults}</dt><dd>{selected.pruned}</dd></div> : null}
           {selected.inputRows !== undefined ? <div><dt>{labels.rows}</dt><dd>{labels.requestRows(selected.inputRows)}</dd></div> : null}
           {selected.status !== undefined ? <div><dt>{labels.status}</dt><dd>{selected.status}</dd></div> : null}
           {selected.time !== null ? <div><dt>{labels.started}</dt><dd>{clock(selected.time)}</dd></div> : null}
