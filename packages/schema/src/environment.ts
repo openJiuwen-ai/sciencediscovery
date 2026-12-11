@@ -45,6 +45,14 @@ export interface ExternalEnvironmentValidation {
   warning?: string;
 }
 
+/** One authorized write, with the package inventory before and after it. */
+export interface ExternalEnvironmentInstallAudit {
+  at: string;
+  before: ExternalEnvironmentPackage[];
+  after: ExternalEnvironmentPackage[];
+  packages: string[];
+}
+
 export interface ExternalEnvironmentDetails {
   architecture: string;
   /** Absolute path the user supplied, kept for display and support. */
@@ -57,8 +65,9 @@ export interface ExternalEnvironmentDetails {
   provenanceId: string;
   pythonVersion: string;
   validation: ExternalEnvironmentValidation;
-  /** Default off; PR4 adds the authorized install path. */
+  /** Default off; authorized writes are recorded in installAudit. */
   installAuthorized: boolean;
+  installAudit?: ExternalEnvironmentInstallAudit[];
 }
 
 /** What the Runner can tell a caller before it creates an external environment. */

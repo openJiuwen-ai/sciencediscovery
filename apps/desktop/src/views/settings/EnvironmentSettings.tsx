@@ -34,7 +34,7 @@ import { useLoaded } from "../../app/use-loaded.js";
 import type { ConfirmRequest } from "../../app/use-workspace.js";
 import { TEXT } from "../../text.js";
 import { SettingsModal } from "./SettingsModal.js";
-import { Group, LoadGate, Row, Select, Tag } from "./rows.js";
+import { Group, LoadGate, Row, Select, Switch, Tag } from "./rows.js";
 import { useSettingsWrite, WriteStatus } from "./setting-controls.js";
 
 export function EnvironmentSources({ client }: { client: ApiClient }) {
@@ -169,7 +169,18 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
           {selected.kind === "task" ?
             <InstallPackages key={selected.id} environment={selected} disabled={disabled}
               onInstall={async (manager, packages) => run(() => api.install(selected.id, { manager, packages }))} />
-          : external ? <ExternalDetails environment={external} />
+          : external ? <>
+            <ExternalDetails environment={external} busy={disabled} onAuthorize={async authorized => {
+              if (!authorized) return await run(() => api.setAuthorization(selected.id, false));
+              return await new Promise<boolean>(resolve => onConfirm({
+                title: text.externalAuthorizeTitle, body: text.externalAuthorizeBody, eyebrow: selected.name, accept: text.externalAuthorize,
+                onAccept: async () => { resolve(await run(() => api.setAuthorization(selected.id, true))); },
+              }));
+            }} />
+            {external.external?.installAuthorized ? <InstallPackages key={selected.id} environment={external} disabled={disabled}
+              managers={["pip"]} initialManager="pip"
+              onInstall={async (_manager, packages) => run(() => api.install(selected.id, { manager: "pip", packages }))} /> : null}
+          </>
           : <p className="settings-note">{text.base}</p>}
           <WriteStatus state={write} />
           <Row title={text.installedPackages} hint={text.installedPackagesHint} tone="stack"><p className="environment-package-list">{revisions.find(item => item.id === selected.currentRevisionId)?.packages.join(" · ") || text.noSnapshot}</p></Row>
@@ -179,13 +190,17 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
   }}</LoadGate>;
 }
 
-function ExternalDetails({ environment }: { environment: Environment }) {
+function ExternalDetails({ environment, busy, onAuthorize }: { environment: Environment; busy: boolean; onAuthorize: (authorized: boolean) => Promise<boolean> }) {
   const text = TEXT.settings.system.migrated.environments;
   const details = environment.external;
   if (!details) return null;
   return <>
     <Row title={text.externalInterpreter} tone="stack"><code>{details.interpreterPath}</code></Row>
     <Row title={text.externalVersion}><span>{details.pythonVersion} · {details.architecture} · {details.platform}</span></Row>
+    <Row title={text.externalAuthorize} hint={text.externalAuthorizeHint}>
+      <Switch disabled={busy} label={text.externalAuthorize} value={details.installAuthorized}
+        onChange={(next) => void onAuthorize(next)} />
+    </Row>
     {details.validation.warning ? <p className="row-note">{details.validation.warning}</p> : null}
     <Row title={text.externalPackages} hint={text.installedPackagesHint} tone="stack">
       <p className="environment-package-list">
@@ -278,14 +293,14 @@ function CreateEnvironment({ onClose, onCreate, busy, write }: {
   </SettingsModal>;
 }
 
-function InstallPackages({ environment, disabled, onInstall }: {
+function InstallPackages({ environment, disabled, onInstall, managers = ["conda", "pip", "cran", "bioconductor"], initialManager = "conda" }: {
   environment: Environment; disabled: boolean;
   onInstall: (manager: EnvironmentPackageManager, packages: string[]) => Promise<boolean>;
+  managers?: EnvironmentPackageManager[]; initialManager?: EnvironmentPackageManager;
 }) {
   const text = TEXT.settings.system.migrated.environments;
   const [packages, setPackages] = useState("");
-  const [manager, setManager] = useState<EnvironmentPackageManager>("conda");
-  const managers: EnvironmentPackageManager[] = ["conda", "pip", "cran", "bioconductor"];
+  const [manager, setManager] = useState<EnvironmentPackageManager>(initialManager);
   return <form className="settings-card-form" onSubmit={async event => {
     event.preventDefault();
     const items = packages.split(/[\s,]+/).filter(Boolean);

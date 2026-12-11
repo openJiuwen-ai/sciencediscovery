@@ -392,6 +392,13 @@ export class RunnerClient {
     return await this.request("/environments", { body: JSON.stringify({ ...input, networkProxy: this.environmentProxy?.() }), method: "POST" });
   }
 
+  async setExternalEnvironmentAuthorization(environmentId: string, authorized: boolean): Promise<Environment> {
+    return await this.request(`/environments/${encodeURIComponent(environmentId)}/authorization`, {
+      body: JSON.stringify({ authorized }),
+      method: "PUT",
+    });
+  }
+
   async validateExternalEnvironment(interpreterPath: string): Promise<ExternalEnvironmentValidationResult> {
     return await this.request("/environments/validate-external", {
       body: JSON.stringify({ interpreterPath }),

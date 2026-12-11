@@ -1071,6 +1071,16 @@ export function createRunnerServer(
         sendJson(response, 201, await environmentStore.withNetworkProxy(input.networkProxy, () => environmentStore.createTask(input.name, input.language, input.baseEnvironmentId)));
         return;
       }
+      const authorizationMatch = url.pathname.match(/^\/environments\/([^/]+)\/authorization$/);
+      if (authorizationMatch && request.method === "PUT") {
+        if (!environmentStore) throw new Error("Scientific environments are unavailable");
+        const input = JSON.parse(await readBody(request)) as { authorized?: unknown };
+        if (typeof input.authorized !== "boolean") throw new Error("authorized must be a boolean");
+        sendJson(response, 200, await environmentStore.setExternalInstallAuthorization(
+          decodeURIComponent(authorizationMatch[1]!), input.authorized,
+        ));
+        return;
+      }
       const environmentMatch = url.pathname.match(/^\/environments\/([^/]+)$/);
       if (environmentMatch && request.method === "DELETE") {
         if (!environmentStore) throw new Error("Scientific environments are unavailable");
@@ -1100,7 +1110,7 @@ export function createRunnerServer(
         const workspaceRoot = input.runnerWorkspaceKey
           ? await validatedWorkspace(config.dataDir, await remoteWorkspaceRoot(config.dataDir, input.runnerWorkspaceKey))
           : input.workspaceRoot ? await validatedWorkspace(config.dataDir, input.workspaceRoot, config.extraWorkspaceRoots) : undefined;
-        const previousRevisionId = environmentStore.list().find((environment) => environment.id === environmentId)?.currentRevisionId;
+        const previousRevisionId = environmentStore.getEnvironment(environmentId)?.currentRevisionId;
         const revision = await environmentStore.withNetworkProxy(input.networkProxy, () => environmentStore.install(
           environmentId,
           input.packages,
@@ -1120,7 +1130,7 @@ export function createRunnerServer(
         if (!environmentStore) throw new Error("Scientific environments are unavailable");
         const input = JSON.parse(await readBody(request)) as UninstallEnvironmentRequest;
         const environmentId = decodeURIComponent(uninstallMatch[1]!);
-        const previousRevisionId = environmentStore.list().find((environment) => environment.id === environmentId)?.currentRevisionId;
+        const previousRevisionId = environmentStore.getEnvironment(environmentId)?.currentRevisionId;
         const revision = await environmentStore.uninstall(environmentId, input.packages);
         if (kernelManager && previousRevisionId) {
           await kernelManager.teardownRevision(previousRevisionId, "Environment Revision changed; persistent memory was lost");

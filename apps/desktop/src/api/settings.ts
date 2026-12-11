@@ -783,6 +783,10 @@ export function runnerEnvironmentApi(client: ApiClient, runnerId: string) {
       `${root}/environments/validate-external`,
       { method: "POST", body: JSON.stringify({ interpreterPath }) },
     ),
+    setAuthorization: (id: string, authorized: boolean) => client.request<Environment>(
+      `${root}/environments/${encodeURIComponent(id)}/authorization`,
+      { method: "PUT", body: JSON.stringify({ authorized }) },
+    ),
     install: (id: string, body: InstallEnvironmentRequest) => client.request<EnvironmentInstallStatus>(`${root}/environments/${encodeURIComponent(id)}/install`, {
       method: "POST", body: JSON.stringify(body),
     }),

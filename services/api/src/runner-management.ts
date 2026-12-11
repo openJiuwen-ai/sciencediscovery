@@ -68,10 +68,15 @@ export async function manageRunnerEnvironment(runner: RunnerClient, store: Sessi
     return runner.validateExternalEnvironment(interpreterPath);
   }
   if (path === "environments" && method === "POST") return runner.createEnvironment(body as CreateEnvironmentRequest);
-  const match = path.match(/^environments\/([^/]+)(?:\/(install|uninstall))?$/);
+  const match = path.match(/^environments\/([^/]+)(?:\/(install|uninstall|authorization))?$/);
   if (match) {
     const id = decodePathParam(match[1]!, "environmentId");
     if (!match[2] && method === "DELETE") { await runner.deleteEnvironment(id); return { deleted: id }; }
+    if (match[2] === "authorization" && method === "PUT") {
+      const authorized = (body as { authorized?: unknown } | null)?.authorized;
+      if (typeof authorized !== "boolean") throw new Error("authorized must be a boolean");
+      return runner.setExternalEnvironmentAuthorization(id, authorized);
+    }
     if (match[2] && method === "POST") {
       let revision;
       if (match[2] === "install") {

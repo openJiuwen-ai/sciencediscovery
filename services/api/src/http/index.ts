@@ -3474,6 +3474,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         sendJson(response, 201, environment);
         return;
       }
+      const environmentAuthorizationMatch = url.pathname.match(/^\/api\/environments\/([^/]+)\/authorization$/);
+      if (environmentAuthorizationMatch && request.method === "PUT") {
+        const body = await readJsonValue<{ authorized?: unknown }>(request);
+        if (typeof body?.authorized !== "boolean") return sendError(response, 400, "authorized must be a boolean");
+        const environmentId = decodePathParam(environmentAuthorizationMatch[1]!, "environmentId");
+        sendJson(response, 200, await runnerClient.setExternalEnvironmentAuthorization(environmentId, body.authorized));
+        return;
+      }
       const environmentInstallMatch = url.pathname.match(/^\/api\/environments\/([^/]+)\/install$/);
       if (environmentInstallMatch && request.method === "POST") {
         const body = await readJsonValue<InstallEnvironmentRequest>(request);
@@ -5949,6 +5957,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       else if (error instanceof RunnerHttpError
         && [400, 404, 409].includes(error.statusCode)
         && (requestPath.endsWith("/environments/validate-external")
+          || requestPath.endsWith("/authorization")
           || (request.method === "POST" && /^\/api\/environments(?:\/[^/]+\/(?:install|uninstall))?$/.test(requestPath))
           || (request.method === "DELETE" && /^\/api\/environments\/[^/]+$/.test(requestPath)))) {
         sendError(response, error.statusCode, message);
