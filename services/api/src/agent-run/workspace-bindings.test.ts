@@ -1326,7 +1326,7 @@ test("shell and direct-host approvals carry the structured description a client 
 async function networkReuseFixture(t: TestContext) {
   const root = await mkdtemp(resolve(tmpdir(), "network-reuse-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  let runActive = true, revoked = false, denyNetwork = false, alwaysAllow = false, managedExecutions = 0;
+  let runActive = true, revoked = false, denyNetwork = false, alwaysAllow = false, managedExecutions = 0, staleEnvironment = false;
   const epoch = { id: "epoch", networkPolicy: "none", networkAccess: NO_SANDBOX_NETWORK_ACCESS } as PermissionEpoch;
   const cards: Array<{ action: string; resource: string; summary: string }> = [];
   const dispatched: Array<{ code: string; cwd: string; networkPolicy: string; allowedDomains: string[] }> = [];
@@ -1342,6 +1342,12 @@ async function networkReuseFixture(t: TestContext) {
     getSessionRun: async () => ({ status: runActive ? "running" : "completed" }),
     getPermissionGrant: () => ({ state: revoked ? "revoked" : "active" }),
     npuDeviceSelection: () => [],
+    getSessionSettings: () => ({ effective: { externalEnvironmentId: "external-1" }, overrides: {}, sources: {} }),
+    getDefaultExternalEnvironmentId: () => undefined,
+    listEnvironments: () => [{
+      currentRevisionId: "external-rev-1", id: "external-1", kind: "external",
+      status: staleEnvironment ? "failed" : "ready",
+    }],
     notifications: { markRead() {} },
     resolveSandboxEgressProxy: () => undefined,
     workspaceIdentity: () => ({ id: "workspace" }),
@@ -1402,7 +1408,8 @@ async function networkReuseFixture(t: TestContext) {
     options: { token?: string; cwd?: string; machine?: string } = {}) => binding.shellExecutions!.start(code, environment(options),
     undefined, undefined, options.machine ?? "local");
   return { make, run, runManaged, cards, dispatched, epoch, setAlwaysAllow: (value: boolean) => { alwaysAllow = value; },
-    revoke: () => { revoked = true; }, denyNetwork: () => { denyNetwork = true; } };
+    revoke: () => { revoked = true; }, denyNetwork: () => { denyNetwork = true; },
+    staleEnvironment: (value: boolean) => { staleEnvironment = value; } };
 }
 
 const blockedCommand = "curl -sS -m 8 https://example.com/";
@@ -1416,6 +1423,20 @@ async function blockedToken(f: Awaited<ReturnType<typeof networkReuseFixture>>, 
   f.cards.length = 0;
   return token!.authorizationId!;
 }
+
+test("a stale environment does not spend the one-use network ticket", async t => {
+  const f = await networkReuseFixture(t);
+  const binding = f.make();
+  const token = await blockedToken(f, binding);
+  f.staleEnvironment(true);
+  await assert.rejects(() => f.run(binding, blockedCommand, { cwd: "retrieval", token }),
+    /missing or not ready/u);
+  f.cards.length = 0;
+  f.staleEnvironment(false);
+  const retried = await f.run(binding, blockedCommand, { cwd: "retrieval", token });
+  assert.equal(f.cards.length, 0, "the ticket survived the failed lookup");
+  assert.equal(retried.exitCode, 0);
+});
 
 test("a token re-run of the same command, cwd and Runner reuses the shell approval", async t => {
   const f = await networkReuseFixture(t);

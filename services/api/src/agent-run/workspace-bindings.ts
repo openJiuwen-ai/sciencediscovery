@@ -407,9 +407,12 @@ export function createWorkspaceExecutionBindings(
         shellApprovalSource = authorization?.source;
       }
       target = await prepareExecutionTarget(machine, signal, toolCallId, "Run shell: " + code, true);
-      const permissionEpoch = await networkConsent.consume(environment?.networkAuthorizationId, target.runnerId, signal);
+      // Resolve the pinned environment before spending a one-use network
+      // ticket: a stale pin must fail without destroying the approval the
+      // user just gave.
       const selection = sessionEnvironment(target.runnerId);
       const environmentId = selection ? selection.environmentId : environment?.environmentId;
+      const permissionEpoch = await networkConsent.consume(environment?.networkAuthorizationId, target.runnerId, signal);
       return { prepared: {
         agentId: options.agentId,
         code,
