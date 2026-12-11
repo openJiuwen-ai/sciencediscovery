@@ -66,6 +66,10 @@ export class RunnerReadiness {
       return {
         instanceId: this.instanceId, checkedAt: new Date().toISOString(), sandbox: "none",
         dependencyAvailable: true, sandboxUsable: false,
+        // Direct execution runs on the host network. The runner proxy filters
+        // what honours it; nothing stops a raw socket, so execution readiness
+        // is not network isolation (#2056).
+        networkIsolation: "proxy-only",
         // `ready` stays the Python channel, which a Shell gap must never block;
         // `reason` and `readyFor` are what tell a caller the routes apart.
         ready: true,
@@ -106,6 +110,9 @@ export class RunnerReadiness {
         ? await detectSeatbeltCapability(this.executable, { refresh: true })
         : await this.probeBubblewrap();
       return { ...report, checkedAt: new Date().toISOString(), sandboxUsable: capability.sandboxUsable,
+        // bubblewrap runs in its own network namespace and Seatbelt denies
+        // outbound traffic by default, so the host itself holds the boundary.
+        networkIsolation: "enforced",
         ready: capability.sandboxUsable, reason: capability.sandboxUsable ? "ready" : "sandbox-unusable",
         // A sandboxed Runner reports the managed Shell only on Windows direct
         // execution, so an absent field means "not probed here" and shell

@@ -1275,7 +1275,7 @@ export function createRunnerServer(
  * the process-wide interpreter probe: no subprocess per request, and no data
  * directory writes. Staging the bridge script stays on the launch path.
  */
-async function sandboxNetworkCapability(
+export async function sandboxNetworkCapability(
   sandbox: SandboxKind,
   gateways: Pick<EgressGatewayRegistry, "socketPath">,
 ): Promise<SandboxNetworkCapability> {
@@ -1291,13 +1291,29 @@ async function sandboxNetworkCapability(
       unavailableReason: error instanceof Error ? error.message : "The sandbox egress socket path is unavailable",
     };
   }
-  // [windows-desktop] "none" (Windows direct execution) filters through the
-  // same runner-owned TCP gateway as Seatbelt (env-injected proxy), so every
-  // mode stays available.
-  if (sandbox !== "bubblewrap") return { available: true, modes: ["none", "domain-allowlist", "open"] };
+  // Seatbelt is deny-by-default and only permits the runner-owned loopback
+  // proxy port, so the host enforces the boundary.
+  if (sandbox === "seatbelt") {
+    return { available: true, modes: ["none", "domain-allowlist", "open"], enforced: true, enforcement: "seatbelt" };
+  }
+  // [windows-desktop] Direct execution launches on the host network: the
+  // runner-owned TCP gateway plus proxy environment variables filter only what
+  // honours them, and a raw socket leaves unrestricted (#2056). Advertising
+  // domain-allowlist/open here claimed a boundary the host does not hold, so
+  // only No network is offered and the refusal is stated as the reason.
+  if (sandbox === "none") {
+    return {
+      available: true,
+      modes: ["none"],
+      enforced: false,
+      enforcement: "proxy",
+      unavailableReason: "Direct execution has no network namespace or firewall: only clients that honour the runner proxy are "
+        + "filtered, so a domain allowlist cannot be enforced. Use a sandboxed Runner for domain-allowlist or open network.",
+    };
+  }
   try {
     await resolveEgressInterpreter();
-    return { available: true, modes: ["none", "domain-allowlist", "open"] };
+    return { available: true, modes: ["none", "domain-allowlist", "open"], enforced: true, enforcement: "namespace" };
   } catch (error) {
     return {
       available: false,
