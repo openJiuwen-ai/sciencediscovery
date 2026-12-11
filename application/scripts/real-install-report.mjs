@@ -644,38 +644,56 @@ function windowsInstallFacts() {
     piecesMB: null,
     piecesSource: null,
     installerName: "安装包",
+    // Declared here, not at the read below, so a machine with no install at
+    // all still carries the three ② fields. The early `return facts` this
+    // replaces skipped them entirely, which left installRows() falling
+    // through to its generic 没有读到安装耗时 instead of naming
+    // `no-install-dir` — the one reason that is actually true on such a host.
+    installDurationMs: null,
+    installDurationSource: null,
+    installDurationReason: null,
   };
-  if (!facts.appExists) return facts;
+  // The install-dir reads are guarded, NOT short-circuited. An earlier version
+  // did `if (!facts.appExists) return facts;` here and that was wrong twice
+  // over: the Downloads scan below sat AFTER the return, so a machine with no
+  // install never looked for the setup .exe it was asked about — ① read
+  // `missing` instead of the over-the-line value the artifact carries, and the
+  // report exited 0 for a 900MB installer against an 830MB line. The macOS
+  // branch has always guarded its own block and scanned Downloads
+  // unconditionally; this now matches it. ① describes the artifact the user
+  // downloaded, which does not stop existing because the install directory
+  // does.
+  if (facts.appExists) {
+    try { facts.bundleCreatedAt = Math.round(statSync(installDir).birthtimeMs); } catch { /* no birthtime */ }
 
-  try { facts.bundleCreatedAt = Math.round(statSync(installDir).birthtimeMs); } catch { /* no birthtime */ }
-
-  // version.json: the manifest the size gate itself reads.
-  try {
-    const manifest = JSON.parse(readFileSync(join(installDir, "resources", "version.json"), "utf8"));
-    facts.version = manifest.appVersion ?? null;
-    if (manifest.piecesMB && typeof manifest.piecesMB === "object") {
-      facts.piecesMB = manifest.piecesMB;
-      facts.piecesSource = "resources/version.json（与体积门禁读同一个文件）";
-    }
-  } catch { /* unreadable manifest: version and pieces stay null */ }
-
-  // The installed tree's real bytes, for the bundle total.
-  try {
-    let files = 0;
-    let bytes = 0;
-    const stack = [installDir];
-    while (stack.length) {
-      const dir = stack.pop();
-      let entries;
-      try { entries = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
-      for (const e of entries) {
-        const p = join(dir, e.name);
-        if (e.isDirectory()) { stack.push(p); continue; }
-        try { files += 1; bytes += statSync(p).size; } catch { /* vanished mid-walk */ }
+    // version.json: the manifest the size gate itself reads.
+    try {
+      const manifest = JSON.parse(readFileSync(join(installDir, "resources", "version.json"), "utf8"));
+      facts.version = manifest.appVersion ?? null;
+      if (manifest.piecesMB && typeof manifest.piecesMB === "object") {
+        facts.piecesMB = manifest.piecesMB;
+        facts.piecesSource = "resources/version.json（与体积门禁读同一个文件）";
       }
-    }
-    if (files > 0) facts.bundleSizeBytes = bytes;
-  } catch { /* unreadable tree: bundle size stays null */ }
+    } catch { /* unreadable manifest: version and pieces stay null */ }
+
+    // The installed tree's real bytes, for the bundle total.
+    try {
+      let files = 0;
+      let bytes = 0;
+      const stack = [installDir];
+      while (stack.length) {
+        const dir = stack.pop();
+        let entries;
+        try { entries = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+        for (const e of entries) {
+          const p = join(dir, e.name);
+          if (e.isDirectory()) { stack.push(p); continue; }
+          try { files += 1; bytes += statSync(p).size; } catch { /* vanished mid-walk */ }
+        }
+      }
+      if (files > 0) facts.bundleSizeBytes = bytes;
+    } catch { /* unreadable tree: bundle size stays null */ }
+  }
 
   // The setup .exe the user ran: the distribution size, the same artifact
   // perf-1-installer-size weighed. Newest wins — a user who tried several
