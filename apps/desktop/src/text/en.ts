@@ -2626,6 +2626,8 @@ export const EN: Text = {
           externalWarning: "Available (with a warning)",
           externalInvalid: "Unavailable",
           externalReadOnly: "External · read-only",
+          externalUnenforced: "External · read-only not enforced",
+          externalUnenforcedNote: "This platform has no sandbox, so code can still write to this environment. \"Allow package installation\" only controls installs started by the platform; turning it off does not stop code from writing files directly.",
           externalDefault: "Default",
           externalUnavailable: "External environments are unavailable",
           externalAuthorize: "Allow package installation",

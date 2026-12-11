@@ -2367,7 +2367,26 @@ async function executeEnvironmentShell(
     }
     resolved = environmentStore.resolveRuntime(undefined, "python");
   }
-  const shellPath = environmentShellPath(resolved.prefixPath);
+  // An external environment is the user's own venv or conda prefix and usually
+  // has no m2-bash. The shell still has to start somewhere: borrow the managed
+  // environment's m2-bash and put the external environment's paths first, so
+  // `python` resolves to the user's interpreter while the session keeps a shell.
+  let shellPrefix = resolved.prefixPath;
+  if (resolved.environment?.kind === "external") {
+    const externalShell = environmentShellPath(resolved.prefixPath);
+    const available = await access(externalShell).then(() => true, () => false);
+    if (!available) {
+      if (!environmentStore?.capability.available) {
+        throw new Error(
+          "Shell execution with an external environment on Windows requires m2-bash. "
+          + `This environment does not contain one (expected at ${externalShell}), `
+          + "and the managed Python base is not installed; install it in System Settings or use Python execution.",
+        );
+      }
+      shellPrefix = environmentStore.resolveRuntime(undefined, "python").prefixPath;
+    }
+  }
+  const shellPath = environmentShellPath(shellPrefix);
   try {
     await access(shellPath);
   } catch {
@@ -2381,6 +2400,7 @@ async function executeEnvironmentShell(
     executable: shellPath,
     pathEnv: [
       ...condaActivationPaths(resolved.prefixPath),
+      ...(shellPrefix === resolved.prefixPath ? [] : condaActivationPaths(shellPrefix)),
       process.env.PATH ?? "",
     ].filter(Boolean).join(delimiter),
   });
