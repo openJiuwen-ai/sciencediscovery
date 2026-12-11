@@ -100,11 +100,13 @@ test('all distribution profiles require the JiuwenSwarm Docker image independent
       assert.equal(policy.binary, true);
       assert.equal(policy.docker, true);
     }
-    const hyperbot = route('workflow_dispatch', profile);
-    const needs = Object.fromEntries(['policy','l1','ut','st','e2e-plan','e2e','desktop-mocked','real-merge','real-scheduled','binary','docker','windows-desktop','macos-desktop'].map(n=>[n,{result:'success'}]));
+    const hyperbot = route('workflow_dispatch', profile, undefined, null, undefined, {
+      desktopSpecFiles: ['system-readiness.spec.ts'],
+    });
+    const needs = Object.fromEntries(['policy','l1','ut','st','st-legacy','st-real','e2e-plan','e2e','desktop-mocked','desktop-system','real-merge','real-scheduled','binary','docker','windows-desktop','macos-desktop'].map(n=>[n,{result:'success'}]));
     needs.policy = { result: 'success', outputs: Object.fromEntries(Object.entries(hyperbot).map(([k,v])=>[k,String(v)])) };
     if (profile === 'pr') {
-      for (const name of ['real-merge','real-scheduled','windows-desktop','macos-desktop','desktop-mocked']) needs[name] = { result: 'skipped' };
+      for (const name of ['real-merge','real-scheduled','windows-desktop','macos-desktop','st-real']) needs[name] = { result: 'skipped' };
     } else {
       needs['real-merge'] = { result: 'skipped' };
     }
