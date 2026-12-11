@@ -529,6 +529,9 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
         onUsage: usage => this.usage.record(usage),
         onToolBatch: calls => announcements.registerBatch(calls.filter(call => tools.has(call.name))),
         ...(this.options.turnReviewFeedback ? { turnReviewFeedback: this.options.turnReviewFeedback } : {}),
+        // Holding a rejected request for the client's renewed token is a wait
+        // outside the run, so a nearly spent turn budget cannot end it.
+        beginExternalWait: () => this.beginExternalWait(),
         // Only the run's own instance has the output-recovery boundary; JiuwenSwarm's sub-agents do not.
         recoversWithheldCalls: !jiuwenSwarmSubagents,
         // A call that leaves out an argument its tool cannot run without is withheld and re-issued
