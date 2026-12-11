@@ -105,8 +105,16 @@ test("a researcher sees Auto approve read-only work and ask for writes", {
       // asked action creates one.
       const requests = await get(`/api/permission-requests?sessionId=${fixture.session.id}`);
       expect(requests).toHaveLength(2);
-      const commands = requests.map((request: { description?: { kind: string; command?: string } }) =>
-        request.description?.kind === "shell" ? request.description.command : undefined);
+      // The native backend stores `{ kind: "shell", command }`; the Swarm
+      // backend stores `{ kind: "tool-call", toolName: "run_shell", detail }`.
+      // This journey runs on Swarm, but read both so the assertion says the
+      // same thing whichever backend the lane selects.
+      const commandOf = (request: { description?: { command?: string; detail?: string; kind: string; toolName?: string } }) => {
+        const description = request.description;
+        if (description?.kind === "tool-call" && description.toolName === "run_shell") return description.detail;
+        return description?.kind === "shell" ? description.command : undefined;
+      };
+      const commands = requests.map(commandOf);
       expect(commands).toEqual(expect.arrayContaining(["printf 'auto' > notes-auto.txt", "rm -rf notes-auto.txt"]));
       expect(commands).not.toContain("ls");
       const states = requests.map((request: { state: string }) => request.state);
