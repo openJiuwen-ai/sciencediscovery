@@ -347,6 +347,22 @@ export function createWorkspaceExecutionBindings(
   const networkConsent = createSandboxNetworkConsent({ ...options,
     assertRunner: (runnerId) => { resolveExecutionTarget(runnerId); },
   });
+  /**
+   * The environment a user pinned for this Session, before the model's own
+   * `environment_id`. `undefined` follows the global default; `null` forces the
+   * managed environment; a string names an external one.
+   */
+  const sessionEnvironment = (): { environmentId?: string } | undefined => {
+    const override = options.store.getSessionSettings(options.sessionId).effective.externalEnvironmentId;
+    const selected = override !== undefined ? override : options.store.getDefaultExternalEnvironmentId();
+    if (selected === undefined) return undefined;
+    if (selected === null) return { environmentId: undefined };
+    const environment = options.store.listEnvironments().find((candidate) => candidate.id === selected);
+    if (!environment || environment.kind !== "external" || environment.status !== "ready") {
+      throw new Error(`The selected external environment is missing or not ready: ${selected}`);
+    }
+    return { environmentId: selected };
+  };
   const prepareShell = async (
       code: string,
       kernelMode: KernelMode,
@@ -388,12 +404,14 @@ export function createWorkspaceExecutionBindings(
       }
       target = await prepareExecutionTarget(machine, signal, toolCallId, "Run shell: " + code, true);
       const permissionEpoch = await networkConsent.consume(environment?.networkAuthorizationId, target.runnerId, signal);
+      const selection = sessionEnvironment();
+      const environmentId = selection ? selection.environmentId : environment?.environmentId;
       return { prepared: {
         agentId: options.agentId,
         code,
         ...(environment?.recoveryMetadataPath ? { recoveryMetadataPath: environment.recoveryMetadataPath } : {}),
         ...(environment?.recoveryContext ? { recoveryContext: environment.recoveryContext } : {}),
-        ...(environment?.environmentId ? { environmentId: environment.environmentId } : {}),
+        ...(environmentId ? { environmentId } : {}),
         ...(environment?.cwd !== undefined ? { cwd: environment.cwd } : {}),
         artifactPathPrefix: options.artifactPathPrefix,
         executionTimeoutMs: options.executionTimeoutMs,
@@ -810,7 +828,7 @@ export function createWorkspaceExecutionBindings(
         (context, failure) => options.provenanceRecorder.commitExistingShellExecutionFailure(context, failure),
         environment.recoveryContext ? { context: environment.recoveryContext,
           requestDigest: createHash("sha256").update(JSON.stringify({
-            code, cwd: environment.cwd ?? ".", environmentId: environment.environmentId ?? null,
+            code, cwd: environment.cwd ?? ".", environmentId: prepared.environmentId ?? null,
             recoveryMetadataPath: environment.recoveryMetadataPath ?? null,
             context: { parentExecutionId: environment.recoveryContext.parentExecutionId,
               recoveryPointId: environment.recoveryContext.recoveryPointId, manifestDigest: environment.recoveryContext.manifestDigest },
@@ -943,11 +961,17 @@ export function createWorkspaceExecutionBindings(
           },
         });
         target = await prepareExecutionTarget(machine, signal, toolCallId, "Run scientific code: " + code);
+        const selection = sessionEnvironment();
+        const selectedRevisionId = selection
+          ? selection.environmentId
+            ? options.store.listEnvironments().find((environment) => environment.id === selection.environmentId)?.currentRevisionId
+            : undefined
+          : environmentRevisionId;
         return options.provenanceRecorder.executeScientific({
           agentId: options.agentId,
           code,
           artifactPathPrefix: options.artifactPathPrefix,
-          environmentRevisionId,
+          environmentRevisionId: selectedRevisionId,
           executionTimeoutMs: options.executionTimeoutMs,
           kernelIdleTimeoutMs: options.kernelIdleTimeoutMs,
           maxOutputBytes: options.maxOutputBytes,

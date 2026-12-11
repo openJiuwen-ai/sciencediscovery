@@ -68,6 +68,7 @@ export function knownConnectorIdSet(): ReadonlySet<string> {
 
 export const RUNTIME_SETTINGS_FIELDS = [
   "defaultApprovalMode",
+  "externalEnvironmentId",
   "plugins",
   "enabledConnectorIds",
   "enabledSkillLibraries",
@@ -207,6 +208,16 @@ export function normalizeRuntimeSettings(
   if (hasOwn(value, "enabledSkillLibraries")) {
     const libraries = normalizeEnabledSkillLibraries(value.enabledSkillLibraries, strict);
     if (libraries) normalized.enabledSkillLibraries = libraries;
+  }
+  if (hasOwn(value, "externalEnvironmentId")) {
+    const environmentId = value.externalEnvironmentId;
+    if (environmentId === null) {
+      normalized.externalEnvironmentId = null;
+    } else if (typeof environmentId === "string" && environmentId.trim()) {
+      normalized.externalEnvironmentId = environmentId.trim();
+    } else if (strict) {
+      throw new Error("externalEnvironmentId must be an external environment id or null");
+    }
   }
   for (const field of ["modelId", "reviewModelId"] as const) {
     if (!hasOwn(value, field)) continue;

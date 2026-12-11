@@ -1945,6 +1945,7 @@ export function App({ initialToken }: Props) {
     attachLimit,
     attachments: state.attachments,
     client,
+    sessionId: state.sessionId,
     // A mount starts from the sentence this page was left holding. An empty
     // record is passed as no draft at all, so the composer's own initial state
     // is what it always was for a page nobody has written on.

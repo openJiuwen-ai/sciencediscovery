@@ -2691,6 +2691,7 @@ export class SessionStore {
         else if (field === "enabledSkillLibraries") effective.enabledSkillLibraries = structuredClone(value) as EffectiveRuntimeSettings["enabledSkillLibraries"];
         else if (field === "enabledSkillIds") effective.enabledSkillIds = [...value as string[]];
         else if (field === "defaultApprovalMode") effective.defaultApprovalMode = value as Session["approvalMode"];
+        else if (field === "externalEnvironmentId") effective.externalEnvironmentId = value as string | null;
         else if (field === "semanticReviewEnabled") effective.semanticReviewEnabled = value as boolean;
         else if (field === "skillSelectionMode") effective.skillSelectionMode = value as SkillSelectionMode;
         else if (field === "ideaTreeOverride") effective.ideaTreeOverride = { ...effective.ideaTreeOverride, ...value as IdeaTreeSettingsOverride };
@@ -4220,6 +4221,27 @@ export class SessionStore {
       this.replaceRuntimeOverridesSync({ kind: "session", id: sessionId }, value);
       await this.saveCatalog();
       this.pluginControl?.changed(session.projectId, sessionId);
+      return this.getSessionSettings(sessionId);
+    });
+  }
+
+  async setSessionEnvironment(
+    sessionId: string,
+    selection: import("@sciencediscovery/schema").SessionEnvironmentSelection,
+  ): Promise<RuntimeSettingsDetails> {
+    return this.withSettingsMutation(async () => {
+      const session = this.assertSessionWritable(sessionId);
+      if (selection.mode === "external") {
+        const environment = this.catalog.environments.find((candidate) => candidate.id === selection.environmentId);
+        if (!environment || environment.kind !== "external") throw new Error("Selected environment is not an external environment");
+        if (environment.status !== undefined && environment.status !== "ready") throw new Error(`Environment ${environment.id} is ${environment.status}`);
+      }
+      const input: RuntimeSettingsOverrides = { ...session.settingsOverrides };
+      if (selection.mode === "inherit") delete input.externalEnvironmentId;
+      else input.externalEnvironmentId = selection.mode === "managed" ? null : selection.environmentId;
+      session.settingsOverrides = this.normalizeSessionOverrides(input, session.settingsOverrides);
+      session.updatedAt = new Date().toISOString();
+      await this.saveCatalog();
       return this.getSessionSettings(sessionId);
     });
   }

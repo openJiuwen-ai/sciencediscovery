@@ -178,6 +178,7 @@ export type {
   SessionFileDiff,
   SessionListState,
   SessionRun,
+  SessionEnvironmentSelection,
   SessionRunBlockedReason,
   SessionRunEndedOn,
   SessionRunEvent,
