@@ -184,6 +184,10 @@ test("paths outside the workspace ask, paths inside do not", () => {
   assertAsks(shell("sed -n 'e touch /tmp/x' 1p notes.md"), "writes-or-runs");
   assertAsks(shell("sed -n 'w /tmp/x' 1p notes.md"), "writes-or-runs");
   assertAsks(shell("sed -n --expression='e touch /tmp/x' 1p notes.md"), "writes-or-runs");
+  assertAsks(shell("sed -n --expr='w /tmp/out' 1p notes.md"), "writes-or-runs");
+  assertAsks(shell("sed -n --fil=evil.sed 1p notes.md"), "writes-or-runs");
+  assertAsks(shell("sed -n --i '1p' notes.md"), "writes-or-runs");
+  assertAsks(shell("sed -n --i=.bak '1p' notes.md"), "writes-or-runs");
   assertAllowed(shell("sed -n -e '1p' notes.md"));
   // The -f operand is a path in exact, clustered and --flag=value forms.
   assertAsks(shell("grep -nf /etc/passwd notes.md"), "path-outside-workspace");
@@ -191,6 +195,11 @@ test("paths outside the workspace ask, paths inside do not", () => {
   assertAsks(shell("rg -nf .env notes.md"), "sensitive-path");
   assertAsks(shell("grep --file=.env notes.md"), "sensitive-path");
   assertAsks(shell("rg --ignore-file=.env notes.md"), "sensitive-path");
+  // Long-option abbreviations resolve to the same guarded flag.
+  assertAsks(shell("grep --fil=.env hello notes.md"), "sensitive-path");
+  assertAsks(shell("grep --exclude-fr=.env hello notes.md"), "sensitive-path");
+  assertAsks(shell("grep --fil .env hello notes.md"), "sensitive-path");
+  assertAsks(shell("grep --exclude-fr .env hello notes.md"), "sensitive-path");
   // A command with no path acts on its cwd, so an outside cwd asks.
   assertAsks(shell("ls", { cwd: "/etc" }), "path-outside-workspace");
 });
