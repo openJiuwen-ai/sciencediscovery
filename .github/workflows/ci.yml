@@ -1161,11 +1161,11 @@ jobs:
           #  (1) the binary job runs under every profile including pr, so a
           #      run with no artifact (docs-only, draft, skipped) must be
           #      walked past, not treated as "fresh chain".
-          #  (2) `gh run list` is NOT scoped to one workflow. package.yml
-          #      reaches this same ci.yml through `uses:` and uploads the
-          #      SAME perf-metrics-linux-* artifact name, so a Package run on
-          #      this branch would be picked up as "the previous run" and its
-          #      chain read as this chain's history. Excluded BY WORKFLOW NAME.
+          #  (2) package.yml reaches this same ci.yml through `uses:` and
+          #      uploads the SAME perf-metrics-linux-* artifact name, so a
+          #      Package run on this branch would be picked up as "the previous
+          #      run" and its chain read as this chain's history. package.yml is
+          #      simply not one of the workflow files queried below.
           #  (3) matching by branch name alone lets two forks sharing a
           #      head-branch name share one chain — and a fork branch called
           #      `main` would match the base repo's own main runs. Filtered on
@@ -1173,20 +1173,30 @@ jobs:
           #      (not GITHUB_REPOSITORY): a fork PR's run lives in the base
           #      repository while its head is the fork, so comparing against
           #      the base name would drop every fork PR's chain.
-          #  (4) the name filter must list exactly the workflows that can RUN
-          #      this job, not one name and not everything-but-one. ci.yml is
-          #      reached by package.yml, nightly.yml and release.yml through
-          #      `uses:`, and a reusable workflow's run answers to the CALLER's
-          #      name — so the runs that carry this artifact are named CI,
-          #      Nightly or Release. Two wrong shapes:
-          #        - allowlisting "CI" only: ci.yml has no `push` trigger, so
-          #          on `main` no CI-named run can exist at all; every run
-          #          there would start a fresh chain and the series a future
-          #          regression band needs would never accumulate.
-          #        - excluding "Package" only: unrelated workflows on the same
+          #  (4) the candidates come from per-WORKFLOW run lists, one query per
+          #      workflow file that can RUN this job. ci.yml is reached by
+          #      package.yml, nightly.yml and release.yml through `uses:`, and a
+          #      reusable workflow's run is recorded under the CALLER — so
+          #      ci.yml's own list answers to CI, nightly.yml's to Nightly and
+          #      release.yml's to Release. Two earlier shapes were wrong:
+          #        - one global list filtered by name: the name filter runs
+          #          AFTER the page is cut, so unrelated workflows on the same
           #          branch (Issue Source runs on every issue event — 24 of the
-          #          30 most recent `main` runs) fill the page and push the
-          #          Nightly run out of it, so the chain breaks again.
+          #          30 most recent `main` runs) fill a 30-run page and push
+          #          the Nightly run off it. The chain then restarts silently
+          #          and the series a future regression band needs never
+          #          accumulates.
+          #        - allowlisting "CI" only: ci.yml has no `push` trigger, so on
+          #          `main` no CI-named run can exist at all.
+          #      Querying each workflow file removes the flood at its source
+          #      instead of filtering after the fact — an Issue Source run
+          #      cannot appear in any of the three lists, so it cannot consume a
+          #      slot. The remaining bound is 100 runs PER WORKFLOW (Nightly is
+          #      a few per day), not 100 runs shared with every other workflow
+          #      on the branch.
+          #      Adding a new caller of ci.yml means adding its workflow file
+          #      here; a run reached through a caller that is not listed simply
+          #      does not chain.
           #      The artifact probe below still walks past any listed run that
           #      carries no such artifact (docs-only, draft, skipped).
           # The architecture is part of the pattern: the two binaries are
@@ -1194,7 +1204,7 @@ jobs:
           PREV_RUN_ID=""
           if command -v gh >/dev/null 2>&1; then
             # The REST list, not `gh run list`: it is the only one of the two
-            # that returns head_repository and the workflow name together.
+            # that returns head_repository with the run list.
             #
             # `-f` under `-X GET` URL-encodes the branch. Interpolating it into
             # the query string does not, and a branch name containing `#` or
@@ -1209,14 +1219,32 @@ jobs:
               echo "could not read this run's head repository — the trend chain cannot be scoped to this fork" >&2
               exit 1
             fi
-            CANDIDATES="$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/runs" \
-              -f branch="${BRANCH}" -f status=completed -f per_page=30 \
-              --jq "[.workflow_runs[]
-                     | select(.id != ${GITHUB_RUN_ID})
-                     | select(.name == \"CI\" or .name == \"Nightly\" or .name == \"Release\")
-                     | select(.head_repository.full_name == \"${HEAD_REPO}\")
-                     | .id] | .[]" 2>/dev/null || true)"
-            for RID in ${CANDIDATES}; do
+            # "<epoch> <id>" per candidate, merged across the three lists and
+            # sorted newest first. Merging by creation time is what makes the
+            # per-workflow queries equivalent to one ordered history: a Release
+            # run and a Nightly run on the same branch must be ranked against
+            # each other, not visited workflow by workflow.
+            #
+            # A list that cannot be read is a hard stop for the same reason the
+            # head-repository read is: dropping it would silently truncate the
+            # chain to the workflows that did answer, and a build could report a
+            # fresh chain while a usable previous run sits in the one that
+            # failed. An EMPTY list is not a failure — a branch with no Release
+            # runs yet answers with total_count 0.
+            CANDIDATES=""
+            for WORKFLOW in ci.yml nightly.yml release.yml; do
+              LIST="$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW}/runs" \
+                -f branch="${BRANCH}" -f status=completed -f per_page=100 \
+                --jq "[.workflow_runs[]
+                       | select(.id != ${GITHUB_RUN_ID})
+                       | select(.head_repository.full_name == \"${HEAD_REPO}\")
+                       | \"\(.created_at) \(.id)\"] | .[]" 2>/dev/null)" || {
+                echo "could not list completed ${WORKFLOW} runs for ${BRANCH} — the trend chain would be truncated" >&2
+                exit 1
+              }
+              CANDIDATES="${CANDIDATES}${LIST}"$'\n'
+            done
+            for RID in $(printf '%s' "$CANDIDATES" | LC_ALL=C sort -r | awk '{print $2}'); do
               if gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RID}/artifacts?per_page=100" \
                    --jq 'any(.artifacts[]; .name | startswith("perf-metrics-linux-${{ matrix.sea_dir }}"))' 2>/dev/null \
                    | grep -q 'true'; then

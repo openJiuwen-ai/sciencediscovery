@@ -215,10 +215,34 @@ const PORT_PROBE_TIMEOUT_MS = 1_000;
 export const PORT_READY_TIMEOUT_MS = 180_000;
 const PORT_READY_INTERVAL_MS = 250;
 
-/** Same shape as evolveStartupTimeoutMs: positive whole seconds, else throw. */
+/**
+ * The port-wait budget, parsed by the SAME rules as the shell path's
+ * `port_budget_seconds` (scripts/jiuwenswarm.sh), so one environment value
+ * cannot be accepted on one path and rejected on the other:
+ *
+ *   - trimmed first, so `X= 180` in a .env or a CI variable means 180 on both
+ *     paths instead of a hard failure on one of them;
+ *   - blank (unset, empty, or only whitespace) falls back to the default;
+ *   - the accepted grammar is a run of decimal digits and nothing else;
+ *   - positive, and small enough that seconds x 1000 is still a safe integer.
+ *
+ * The grammar is decimal digits on BOTH paths, deliberately narrower than the
+ * Number() parse this used to do. Number() also accepts exponent, hex and
+ * float forms, and the shell cannot match them without re-implementing that
+ * parse — a new place for the two paths to disagree, which is the defect this
+ * narrowing exists to remove. It also makes the behaviour match the message:
+ * "1e9" and "0x10" are not written as positive whole seconds, and a 31-year
+ * budget read out of an exponent is not a configuration anyone meant. Nothing
+ * that worked before is lost: every value a caller would reasonably write is
+ * plain digits.
+ */
 export function resolvePortReadyTimeoutMs(env: NodeJS.ProcessEnv): number {
-  const seconds = Number(env.SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS?.trim() || PORT_READY_TIMEOUT_MS / 1000);
+  const raw = env.SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS?.trim() ?? "";
+  const seconds = raw === "" ? PORT_READY_TIMEOUT_MS / 1000 : Number(raw);
   const milliseconds = seconds * 1000;
+  if (!/^[0-9]+$/.test(raw) && raw !== "") {
+    throw new Error("SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS must be positive whole seconds");
+  }
   if (!Number.isSafeInteger(seconds) || !Number.isSafeInteger(milliseconds) || seconds <= 0) {
     throw new Error("SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS must be positive whole seconds");
   }
