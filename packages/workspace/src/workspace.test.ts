@@ -16,7 +16,8 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
 import { Check } from "typebox/value";
@@ -3260,4 +3261,64 @@ test("a child that stopped on its turn budget says so even when it reports compl
   assert.equal(belowCeiling.status, "completed");
   assert.equal(belowCeiling.stopReason, "completed");
   assert.equal(belowCeiling.subagent_stop_reason, "completed");
+});
+
+test("write_file and edit_file manage workspace scripts safely without run_shell", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "write-edit-file-"));
+  const outside = await mkdtemp(resolve(tmpdir(), "write-edit-outside-"));
+  try {
+    await writeFile(resolve(outside, "secret.txt"), "outside\n", "utf8");
+    await symlink(resolve(outside, "secret.txt"), resolve(root, "escape.txt"));
+    const tools = createWorkspaceTools(root, { enabledConnectorIds: [] });
+    const writeTool = tools.find((candidate) => candidate.name === "write_file");
+    const editTool = tools.find((candidate) => candidate.name === "edit_file");
+    assert.ok(writeTool);
+    assert.ok(editTool);
+    assert.equal(writeTool.isConcurrencySafe, undefined);
+    assert.equal(editTool.isConcurrencySafe, undefined);
+
+    await writeTool.execute("write-1", {
+      content: "alpha = 1\nbeta = 2\nalpha = 1\n",
+      path: "scripts/analyze.py",
+    });
+    assert.equal(await readFile(resolve(root, "scripts/analyze.py"), "utf8"), "alpha = 1\nbeta = 2\nalpha = 1\n");
+
+    await assert.rejects(
+      () => editTool.execute("edit-ambiguous", { new_text: "alpha = 3", old_text: "alpha = 1", path: "scripts/analyze.py" }),
+      /matched 2 times/,
+    );
+    await editTool.execute("edit-unique", {
+      new_text: "beta = 20",
+      old_text: "alpha = 1\nbeta = 2",
+      path: "scripts/analyze.py",
+    });
+    assert.equal(await readFile(resolve(root, "scripts/analyze.py"), "utf8"), "beta = 20\nalpha = 1\n");
+
+    await editTool.execute("edit-all", {
+      new_text: "gamma = $1",
+      old_text: "alpha = 1",
+      path: "scripts/analyze.py",
+      replace_all: true,
+    });
+    assert.equal(await readFile(resolve(root, "scripts/analyze.py"), "utf8"), "beta = 20\ngamma = $1\n");
+
+    const sameText = await editTool.execute("edit-noop", { new_text: "x", old_text: "x", path: "scripts/analyze.py" });
+    assert.equal(sameText.isError, true);
+
+    await assert.rejects(
+      () => editTool.execute("edit-missing", { new_text: "b", old_text: "a", path: "scripts/missing.py" }),
+      /File does not exist/,
+    );
+    await assert.rejects(
+      () => writeTool.execute("write-escape", { content: "nope", path: "../outside.txt" }),
+      /escapes the workspace/,
+    );
+    await assert.rejects(
+      () => writeTool.execute("write-symlink-escape", { content: "nope", path: "escape.txt" }),
+      /escapes the workspace/,
+    );
+  } finally {
+    await rm(root, { force: true, recursive: true });
+    await rm(outside, { force: true, recursive: true });
+  }
 });

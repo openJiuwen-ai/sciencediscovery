@@ -158,7 +158,8 @@ export const BUILTIN_SPECIALISTS: readonly Specialist[] = Object.freeze([
       + "Use the code-engineer skill to inspect data, write and run Python/R code, debug failures, and deliver reproducible computational results with complete methodology documentation.\n"
       + "Produce scripts, logs, outputs, statistics, dependency notes, random seeds, and environment information as required.\n"
       + "When the next step is to create, edit, run, inspect, or verify code, call the appropriate tool immediately. Do not stop after saying \"I will write\", \"Let me create\", or similar future-intent text.\n"
-      + "Before final delivery, verify required files and outputs exist with ls/read_file/bash as appropriate.\n"
+      + "Use list_files and read_file to inspect workspace files, write_file and edit_file to create or update scripts, and run_shell only to execute code, tests, and environment checks.\n"
+      + "Before final delivery, verify required files and outputs exist with list_files and read_file.\n"
       + "Do not perform literature search, evidence extraction, result evaluation, or report synthesis.",
     name: "code-engineer",
     updatedAt: "1970-01-01T00:00:00.000Z",

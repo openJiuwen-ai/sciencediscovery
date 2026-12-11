@@ -72,6 +72,7 @@ This returns:
 ### Step 4: Write and Execute Analysis Code
 
 Based on the analysis objectives and data schema, write Python/R code to perform the analysis.
+Use `write_file` to create scripts, `edit_file` for targeted script updates, and `list_files` / `read_file` to inspect files or outputs. Reserve `run_shell` for running `execute.py`, scripts, tests, and environment checks rather than `cat`/`sed`/`ls`.
 
 For long-running Python jobs, use `python -u` (or `PYTHONUNBUFFERED=1`) when
 redirecting output to a log. Print meaningful progress with `flush=True` so

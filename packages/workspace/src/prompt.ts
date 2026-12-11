@@ -48,6 +48,7 @@ export const ARTIFACT_DESCRIPTION_GUIDANCE = "When you declare one file with pat
 /** Platform rules shared by the default agent and selected Specialists. */
 const WORKSPACE_RULES = [
   { tools: [], text: "Use only the registered workspace tools." },
+  { tools: ["write_file", "edit_file"], text: "Use list_files and read_file to inspect workspace files, write_file to create or overwrite scripts and text files, and edit_file for targeted changes to existing files. Reserve run_shell for executing commands, scripts, and tests — do not use run_shell (cat/echo/tee/sed/ls) to read, list, create, or edit workspace files." },
   { tools: [], text: "State what you actually ran." },
   { tools: [], text: "Prefer paged reads (offset/limit) and incremental execution_logs cursors; avoid re-reading whole artifacts or pasting large tool stdout into later turns when a short excerpt or file path is enough." },
   { tools: ["declare_artifact"], text: "Before publishing a report, check that its actual text covers every requested subject, role and subquestion, or explicitly states a remaining gap. Mentioning a subject only in a different role does not satisfy that part of the request." },

@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { mkdir, readdir, realpath, stat } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { ArtifactPublicationError, type ArtifactPublicationFailure } from "./publication-error.js";
 import { RunnerUnavailableError, runnerBlockedModelText } from "./runner-readiness.js";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
 const UNVERIFIED_CITATION_WARNING = "These report references matched neither a successfully read page nor a source in the evidence graph. Remove them, replace them with verified sources, or state explicitly that they were not read.";
 
@@ -800,6 +800,43 @@ function assertWorkspacePath(workspaceRoot: string, path: string): string {
   return candidate;
 }
 
+async function resolveWritableWorkspacePath(
+  workspaceRoot: string,
+  path: string,
+): Promise<{ fullPath: string; relativePath: string }> {
+  const root = resolve(workspaceRoot);
+  const fullPath = assertWorkspacePath(root, path);
+  if (fullPath === root) {
+    throw new Error("Workspace paths must name a file, not the workspace root");
+  }
+  const realRoot = await realpath(root);
+  let probe = fullPath;
+  while (true) {
+    try {
+      await lstat(probe);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+        const parent = dirname(probe);
+        if (parent === probe) break;
+        probe = parent;
+        continue;
+      }
+      throw error;
+    }
+    const resolvedProbe = await realpath(probe).catch(() => {
+      throw new Error(`Path cannot be resolved safely inside workspace: ${path}`);
+    });
+    if (resolvedProbe !== realRoot && !resolvedProbe.startsWith(`${realRoot}${sep}`)) {
+      throw new Error(`Path escapes the workspace: ${path}`);
+    }
+    break;
+  }
+  return {
+    fullPath,
+    relativePath: relative(root, fullPath).split(sep).join("/"),
+  };
+}
+
 /**
  * A Shell cwd as the Runner takes it: relative to the workspace. An absolute path that names the
  * workspace itself (its host path, or the sandbox's `/workspace`) is made relative; the JiuwenSwarm
@@ -1419,7 +1456,72 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
   }
 
 
-  const tools: AgentTool[] = [listFiles, readWorkspaceFile, ...provenanceTools, ...artifactTools];
+  const writeFileParameters = Type.Object({
+    content: Type.String({ description: "Full UTF-8 text content to write to the file." }),
+    path: Type.String({ minLength: 1, description: "Workspace-relative path of the file to create or overwrite." }),
+  });
+  const editFileParameters = Type.Object({
+    new_text: Type.String({ description: "Replacement text." }),
+    old_text: Type.String({ minLength: 1, description: "Exact existing text to replace. Must match once unless replace_all is true." }),
+    path: Type.String({ minLength: 1, description: "Workspace-relative path of the existing text file to edit." }),
+    replace_all: Type.Optional(Type.Boolean({ description: "Replace every occurrence of old_text instead of requiring a unique match (default: false)." })),
+  });
+  const writeWorkspaceFile: AgentTool<typeof writeFileParameters> = {
+    description: "Create or overwrite a UTF-8 text file in the current writable workspace, creating parent directories if needed. Use write_file instead of run_shell (cat/echo/tee) to create scripts or text files; use edit_file for targeted changes to an existing file.",
+    execute: async (_toolCallId, params) => {
+      const { fullPath, relativePath } = await resolveWritableWorkspacePath(workspaceRoot, params.path);
+      await mkdir(dirname(fullPath), { recursive: true });
+      await writeFile(fullPath, params.content, "utf8");
+      const bytes = Buffer.byteLength(params.content, "utf8");
+      return {
+        content: [{ type: "text", text: `Wrote ${relativePath} (${bytes} bytes).` }],
+        details: { bytes, path: relativePath },
+      };
+    },
+    label: "Write workspace file",
+    name: "write_file",
+    parameters: writeFileParameters,
+  };
+  const editWorkspaceFile: AgentTool<typeof editFileParameters> = {
+    description: "Make a targeted text replacement in an existing UTF-8 file in the current writable workspace without rewriting the whole file via run_shell. Provide enough surrounding context in old_text for a unique match, or set replace_all=true.",
+    execute: async (_toolCallId, params) => {
+      if (params.old_text === params.new_text) {
+        return invalidToolArguments("Invalid edit_file arguments: old_text and new_text must differ.");
+      }
+      const { fullPath, relativePath } = await resolveWritableWorkspacePath(workspaceRoot, params.path);
+      let existing: string;
+      try {
+        existing = await readFile(fullPath, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+          throw new Error(`File does not exist: ${relativePath}`);
+        }
+        throw error;
+      }
+      const parts = existing.split(params.old_text);
+      const matchCount = parts.length - 1;
+      if (matchCount === 0) {
+        throw new Error(`old_text was not found in ${relativePath}. Read the file with read_file and provide exact existing text.`);
+      }
+      if (matchCount > 1 && !params.replace_all) {
+        throw new Error(`old_text matched ${matchCount} times in ${relativePath}. Include more surrounding context to make it unique, or pass replace_all=true.`);
+      }
+      const updated = params.replace_all
+        ? parts.join(params.new_text)
+        : `${parts[0]}${params.new_text}${parts.slice(1).join(params.old_text)}`;
+      const replacements = params.replace_all ? matchCount : 1;
+      await writeFile(fullPath, updated, "utf8");
+      return {
+        content: [{ type: "text", text: `Edited ${relativePath} (${replacements} replacement${replacements === 1 ? "" : "s"}).` }],
+        details: { path: relativePath, replacements },
+      };
+    },
+    label: "Edit workspace file",
+    name: "edit_file",
+    parameters: editFileParameters,
+  };
+
+  const tools: AgentTool[] = [listFiles, readWorkspaceFile, writeWorkspaceFile, editWorkspaceFile, ...provenanceTools, ...artifactTools];
   if (options.workspaceTransfers) {
     const transfers = options.workspaceTransfers;
     const parameters = Type.Object({
@@ -1938,7 +2040,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       ...machineParameter,
     });
     const runShell: AgentTool<typeof shellParameters> = {
-      description: "Execute exactly one of command or scriptPath in a fresh Runner Shell. Choose runner_id and environment_id from their catalogs; environments use the latest state and mount read-only under isolation. cwd is workspace-relative; Skill scripts may use $SCIENCEDISCOVERY_SKILLS_DIR. Shell/interpreter state does not persist. On Linux and macOS background child processes are stopped when the command ends. Use background: true for a long task instead of ending the command with &. Use environment tools for dependency changes. The target check_runner capability is authoritative for platform, sandbox, Shell and utilities. Windows direct-execution Runners use managed Bash without profiles and guarantee cat, grep, head, sed, tail and wc; do not assume others. Respect network/filesystem policy: request_sandbox_network authorizes exact hosts using a one-use token for one NEW execution on the same Runner. Never reuse consumed/rejected tokens or silently substitute web_search for blocked retrieval. Inspect uncertain outcomes before retrying. Output is bounded; use read_tool_output for retained output."
+      description: "Execute exactly one of command or scriptPath in a fresh Runner Shell. Do not use run_shell to list or read workspace files (use list_files / read_file) or to create or edit scripts and text files (use write_file / edit_file). Choose runner_id and environment_id from their catalogs; environments use the latest state and mount read-only under isolation. cwd is workspace-relative; Skill scripts may use $SCIENCEDISCOVERY_SKILLS_DIR. Shell/interpreter state does not persist. On Linux and macOS background child processes are stopped when the command ends. Use background: true for a long task instead of ending the command with &. Use environment tools for dependency changes. The target check_runner capability is authoritative for platform, sandbox, Shell and utilities. Windows direct-execution Runners use managed Bash without profiles and guarantee cat, grep, head, sed, tail and wc; do not assume others. Respect network/filesystem policy: request_sandbox_network authorizes exact hosts using a one-use token for one NEW execution on the same Runner. Never reuse consumed/rejected tokens or silently substitute web_search for blocked retrieval. Inspect uncertain outcomes before retrying. Output is bounded; use read_tool_output for retained output."
         + (options.shellExecutions ? " Foreground execution waits up to wait_ms (default 10000); background=true returns after acceptance. A wait deadline does not stop the command. Retain the returned Execution ID and use execution_status/logs/cancel; do not resubmit a running or unknown command." : ""),
       execute: async (toolCallId, params, signal, onProgress) => {
         if (Boolean(params.command) === Boolean(params.scriptPath)) {
