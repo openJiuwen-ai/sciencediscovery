@@ -945,7 +945,7 @@ test("an Auto approval without a card is one replayed line naming the action and
     authorizationId: "authorization-auto-1",
     executionId: "run-2",
     reason: "The command only reads files in the session workspace.",
-    resource: "ls",
+    resource: "workspace-code",
     runId: "run-2",
     scope: "execution",
     source: "auto",
@@ -965,7 +965,30 @@ test("an Auto approval without a card is one replayed line naming the action and
   assert.match(html, /class="boundary-note process-notice auto-approved"/);
   assert.match(html, /Auto approve allowed/);
   assert.match(html, /The command only reads files in the session workspace\./);
-  assert.match(html, /<code>ls<\/code>/);
+  // `workspace-code` is the resource every shell decision carries; printing it
+  // would show an internal class name instead of telling the reader anything.
+  assert.doesNotMatch(html, /workspace-code/);
+});
+
+test("an Auto-approved public fetch names its origin", () => {
+  const entries = apply([{
+    action: "host",
+    agentId: "main",
+    authorizationId: "authorization-auto-2",
+    executionId: "run-3",
+    reason: "Public web fetch; private and metadata addresses are rejected before the request.",
+    resource: "https://pubmed.ncbi.nlm.nih.gov",
+    runId: "run-3",
+    scope: "execution",
+    source: "auto",
+    type: "permission.auto_authorized",
+  }]);
+  const html = renderToStaticMarkup(createElement(RunTimeline, {
+    entries,
+    isRunning: false,
+    onToggle: () => undefined,
+  }));
+  assert.match(html, /<code>https:\/\/pubmed\.ncbi\.nlm\.nih\.gov<\/code>/);
 });
 
 test("an approval switch between deltas of one response keeps a single markdown container", () => {

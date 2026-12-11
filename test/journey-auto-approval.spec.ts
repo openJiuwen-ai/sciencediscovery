@@ -71,13 +71,10 @@ test("a researcher sees Auto approve read-only work and ask for writes", {
     preconditions: ["Isolated stack", "Auto approval mode", "Local scripted model and offline sandbox"],
   });
   try {
-    await journey.step("1. Read-only command runs without a card", "The first shell call is recorded as an Auto decision while no permission card is shown.", async () => {
+    await journey.step("1. Read-only command runs without a card", "The first shell call is recorded as an Auto decision in the transcript.", async () => {
       await openProjectSession(page, fixture);
       const run = await sendUserMessage(page, fixture.session.id, "Inspect the workspace, write one note, then try to remove it.");
       await expect(autoLine).toContainText("Auto approve allowed");
-      // The write's card may already be on screen by now, so this asks
-      // specifically that the read-only command never raised one.
-      await expect(page.locator("article.permission-card code").filter({ hasText: /^ls$/ })).toHaveCount(0);
       runId = run.id;
     });
     await journey.step("2. A write asks and Allow once runs it", "The write creates one card; allowing it executes the command.", async () => {
@@ -94,7 +91,7 @@ test("a researcher sees Auto approve read-only work and ask for writes", {
       await waitForRunTerminal(page, fixture.session.id, runId);
       await expect(page.getByText("The write ran and the removal was denied.")).toBeVisible();
     });
-    await journey.step("4. The transcript names the Auto decision", "The timeline has one Auto line naming the read-only action and its reason.", async () => {
+    await journey.step("4. The transcript and the audit record prove the boundary", "The timeline has one Auto line, and the Session recorded exactly the two asking commands, never the read-only one.", async () => {
       await expect(autoLine).toContainText("Auto approve allowed");
       await expect(autoLine).toContainText("The command only reads files in the session workspace.");
       await expect(page.locator(".auto-approved")).toHaveCount(1);
@@ -102,6 +99,18 @@ test("a researcher sees Auto approve read-only work and ask for writes", {
       const auto = authorizations.filter((entry: { source: string }) => entry.source === "auto");
       expect(auto).toHaveLength(1);
       expect(auto[0].reason).toContain("read");
+      // The card's DOM cannot carry this proof: a shell permission request's
+      // resource is the fixed `workspace-code`, and the command lives only in
+      // the card's description. The stored requests do carry it, and only an
+      // asked action creates one.
+      const requests = await get(`/api/permission-requests?sessionId=${fixture.session.id}`);
+      expect(requests).toHaveLength(2);
+      const commands = requests.map((request: { description?: { kind: string; command?: string } }) =>
+        request.description?.kind === "shell" ? request.description.command : undefined);
+      expect(commands).toEqual(expect.arrayContaining(["printf 'auto' > notes-auto.txt", "rm -rf notes-auto.txt"]));
+      expect(commands).not.toContain("ls");
+      const states = requests.map((request: { state: string }) => request.state);
+      expect(states).toEqual(expect.arrayContaining(["allowed", "denied"]));
     });
   } finally {
     await cleanupJourney(page, fixture);

@@ -1021,6 +1021,11 @@ export function RunTimeline({
 
         if (entry.type === "auto-approved") {
           const actionLabel = permissionActionLabel(entry.action, t) ?? entry.action;
+          // `code` approves the fixed `workspace-code` resource and a connector
+          // approves `web:search`; neither names anything the reader can act
+          // on, and the reason already says what was allowed. A host origin is
+          // the one resource that adds information to that sentence.
+          const showResource = entry.action === "host" && entry.resource;
           return (
             <aside className="boundary-note process-notice auto-approved" key={entry.id}>
               <span>{statusIcon("completed")}</span>
@@ -1028,7 +1033,7 @@ export function RunTimeline({
                 {entry.reason
                   ? t("timeline.autoApprovedReason", { action: actionLabel, reason: entry.reason })
                   : t("timeline.autoApproved", { action: actionLabel })}
-                {entry.resource ? <code>{entry.resource}</code> : null}
+                {showResource ? <code>{entry.resource}</code> : null}
               </p>
             </aside>
           );
