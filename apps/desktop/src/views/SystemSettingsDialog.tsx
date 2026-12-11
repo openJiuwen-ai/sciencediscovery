@@ -175,11 +175,11 @@ export function SystemSettingsDialog({
     if (!navOpen || !focusAfterOpen.current) return;
     focusAfterOpen.current = false;
     navSearch.current?.focus();
-  }, [navOpen]);
+  }, [navOpen, capabilityPage]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (capabilityPage || event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
       // A handler that already took the key owns it (#1814 review F3).
       if (event.defaultPrevented) return;
       const target = event.target as HTMLElement | null;
@@ -202,7 +202,7 @@ export function SystemSettingsDialog({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [navOpen]);
+  }, [navOpen, capabilityPage]);
 
   // The backdrop makes this surface modal for the pointer; until #1485 it was
   // modal for the pointer only. The focus stayed on the rail's 设置, #1485
