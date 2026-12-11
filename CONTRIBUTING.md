@@ -327,7 +327,9 @@ mirror: nothing runs there.
 | `package` | Manual Package workflow: L1 and builds for `linux-windows`, `macos`, or `all`; the `package-gate` check covers the selected builds |
 
 `nightly.yml`, `release.yml`, and `package.yml` reuse `ci.yml`. Nightly and Release
-also require the three groups in `external-st.yml`. The stable required
+also require the `standard` and `privileged` groups in `external-st.yml`.
+The standard group includes SDK-backed wire cases; `fixture:sdk` is retired
+and rejected by the tag schema rather than silently left unselected. The stable required
 check for PRs and merge groups is `merge-gate`. Queue success merges automatically,
 without Environment approval or a final approval job.
 

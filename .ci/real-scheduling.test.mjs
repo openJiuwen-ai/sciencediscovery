@@ -252,7 +252,12 @@ test('Nightly and Release call all external ST groups outside the PR and merge q
   const external = readWorkflow('external-st');
   assert.match(external, /^on:\n  workflow_call:\n\n/m);
   assert.match(external, /args=\(--category st --tier l2 --status external/);
-  assert.match(external, /fixture: \[standard, sdk, privileged\]/);
+  assert.match(external, /fixture: \[standard, privileged\]/);
+  assert.doesNotMatch(external, /--fixture sdk\b/);
+  const schema = JSON.parse(readFileSync(new URL('../test/support/tagged/schema.json', import.meta.url), 'utf8'));
+  assert.deepEqual(schema.groups.fixture.values, ['standard', 'research', 'literature', 'governed', 'privileged']);
+  assert.match(external, /--fixture standard --fixture research --fixture literature --fixture governed/);
+  assert.match(external, /--fixture privileged/);
   const worker = external.split('\n  st-external:\n')[1];
   for (const [event, refType, expected] of [
     ['pull_request', 'branch', false], ['merge_group', 'branch', false],

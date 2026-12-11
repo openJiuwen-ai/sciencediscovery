@@ -79,11 +79,11 @@ test('undeclared groups overlap up to the worker count; declared ones never over
   assert.deepEqual(results.map(result => result.value), groups.map((_, index) => index));
 });
 
-test('SDK process cases stay within bounded serial workers without losing identities', () => {
+test('standard Swarm cases retain their source group and serial lane without losing identities', () => {
   const source = 'test/api/swarm-process.st.test.ts';
-  const cases = Array.from({ length: 19 }, (_, index) => entry(source, `sdk-${index}`, ['fixture:sdk', 'swarm:required']));
+  const cases = Array.from({ length: 19 }, (_, index) => entry(source, `wire-${index}`, ['fixture:standard', 'swarm:required']));
   const groups = planGroups(cases);
-  assert.deepEqual(groups.map(group => group.entries.length), [8, 8, 3]);
+  assert.deepEqual(groups.map(group => group.entries.length), [19]);
   assert.deepEqual(groups.flatMap(group => group.entries), cases);
   assert.ok(groups.every(group => group.resource === SWARM));
   assert.equal(new Set(groups.map(group => group.name)).size, groups.length);

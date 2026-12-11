@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # SDK-backed wire cases belong to standard; no cases declare fixture:sdk.
+        # SDK-backed wire cases belong to standard; the schema rejects fixture:sdk.
         fixture: [standard, privileged]
     steps:
       - uses: actions/checkout@v4

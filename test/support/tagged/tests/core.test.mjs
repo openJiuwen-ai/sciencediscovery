@@ -39,6 +39,9 @@ test('tag schema validates all groups and multi-valued capabilities', () => {
   assert.throws(() => normalizeTags([...tags, 'judge:none']), /Duplicate/);
   // The vocabulary is closed: a group this repository retired is not merely unused.
   assert.throws(() => normalizeTags([...tags, 'executor:native']), /Unknown tag/);
+  // A retired external shard must fail collection, never silently lose coverage.
+  assert.throws(() => normalizeTags([...tags, 'fixture:sdk']), /Unknown tag: fixture:sdk/);
+  assert.throws(() => compileSelector('fixture:sdk'), /Unknown tag: fixture:sdk/);
 });
 test('a group with a default is materialised on the identity, never on inheritance', () => {
   const declared = ['category:ut', 'os:linux', 'arch:amd64'];

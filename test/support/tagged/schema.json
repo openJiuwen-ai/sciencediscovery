@@ -8,7 +8,7 @@
     },
     "fixture": {
       "multiple": false,
-      "values": ["standard", "research", "literature", "governed", "sdk", "privileged"],
+      "values": ["standard", "research", "literature", "governed", "privileged"],
       "default": "standard"
     },
     "category": {

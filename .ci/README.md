@@ -674,7 +674,9 @@ visible without changing the final gate semantics for cases that remain failed.
 For a full L5 CI run, open **Actions → Release → Run workflow** and select
 the branch to validate. The workflow uses `application/package.json` from
 that branch to stamp the binary artifacts. Both the Nightly and Release
-workflows require the `standard`, `sdk`, and `privileged` Linux external ST groups.
+workflows require the `standard` and `privileged` Linux external ST groups.
+The standard group includes SDK-backed wire cases. The tag schema rejects the
+retired `fixture:sdk` value so future cases cannot silently target a missing shard.
 **Actions → CI → Run workflow** with `profile=release` runs the reusable
 L5 gates and records UT/ST coverage. It does not invoke the separate Linux
 external ST workflow. Use **Release** to verify the entire release gate.
