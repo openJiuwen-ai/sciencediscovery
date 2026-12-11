@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -72,6 +72,36 @@ test("a standing grant answers a normal command but not a high-risk one", async 
 
   const high = await store.requestPermission(session.id, "code", "workspace-code", "Run a shell script", shell("rm -rf notes.md"));
   assert.equal(high.allowed, false, "a high-risk match must ask even with a grant");
+});
+
+test("Auto proves paths at the command's cwd, not the session root", async t => {
+  const { session, store, workspace } = await storeWithAutoSession(t);
+  // A relative file operand is stat'ed against the workspace, so rg's normal
+  // spelling is still approved.
+  const rg = await store.requestPermission(session.id, "code", "workspace-code", "Search", shell("rg KEY notes.md"));
+  assert.equal(rg.allowed, true);
+
+  const sub = join(workspace, "sub");
+  await mkdir(sub, { recursive: true });
+  await writeFile(join(sub, "inside.md"), "hello");
+  const inside = await store.requestPermission(session.id, "code", "workspace-code", "Run a shell script",
+    { description: { command: "cat inside.md", cwd: "sub", kind: "shell" } });
+  assert.equal(inside.allowed, true, "a file under the recorded cwd is inside");
+
+  await symlink("/etc/hostname", join(sub, "notes.md"));
+  const escaped = await store.requestPermission(session.id, "code", "workspace-code", "Run a shell script",
+    { description: { command: "cat notes.md", cwd: "sub", kind: "shell" } });
+  assert.equal(escaped.allowed, false, "the link under the real cwd leaves the workspace");
+});
+
+test("Auto uses the subagent workspace for a subagent shell", async t => {
+  const { session, store } = await storeWithAutoSession(t);
+  const childWorkspace = store.agentWorkspacePath(session.id, "child");
+  await mkdir(childWorkspace, { recursive: true });
+  await symlink("/etc/hostname", join(childWorkspace, "notes.md"));
+  const escaped = await store.requestPermission(session.id, "code", "workspace-code", "Run a shell script",
+    { description: { command: "cat notes.md", kind: "shell", subagentId: "child" } });
+  assert.equal(escaped.allowed, false, "the subagent workspace is judged against itself");
 });
 
 test("switching back to Ask asks again", async t => {

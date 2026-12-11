@@ -35,7 +35,7 @@ import { externalWorkspaceStatus, resolveExternalWorkspaceRoot, type ExternalWor
 import { apiLog } from "./logging.js";
 import { PluginControl } from "./plugins/control.js";
 import { canonicalize, markExternalWorkspaceRoot, resetExternalWorkspaceCoordination, unmarkExternalWorkspaceRoot, type AgentStateRef, VersionStore, RefStore, workspaceHeadName, withWorkspaceMutation, withWorkspaceAdmission, withWorkspaceRetirement, checkpointRetiredWorkspace } from "@sciencediscovery/cas";
-import { dirname, relative, resolve } from "node:path";
+import { dirname, posix, relative, resolve, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AgentNotifications } from "./agent-notifications.js";
 import { ShellExecutions } from "./shell-executions.js";
@@ -7582,15 +7582,24 @@ export class SessionStore {
           : undefined;
     if (!platform) return undefined;
     if ((description?.kind === "shell" || description?.kind === "python") && description.remoteHostAlias) return undefined;
-    const workspaceRoot = this.workspacePath(session.id);
+    const subagentId = description?.kind === "shell" || description?.kind === "python" ? description.subagentId : undefined;
+    const workspaceRoot = subagentId ? this.agentWorkspacePath(session.id, subagentId) : this.workspacePath(session.id);
+    const api = platform === "win32" ? win32 : posix;
+    const rawCwd = description?.kind === "shell" || description?.kind === "python" ? description.cwd : undefined;
+    const cwd = rawCwd
+      ? api.normalize(api.isAbsolute(rawCwd) ? rawCwd : api.resolve(workspaceRoot, rawCwd))
+      : workspaceRoot;
     return decideAutoApproval({
       action,
       ...(description ? { description } : {}),
-      cwd: workspaceRoot,
+      cwd,
       homeDir: homedir(),
       isDirectory: (candidate) => {
         try {
-          return statSync(candidate).isDirectory();
+          // The policy hands over the operand as written; relative names are
+          // relative to the command's cwd, not to the API process.
+          const absolute = api.isAbsolute(candidate) ? candidate : api.resolve(cwd, candidate);
+          return statSync(absolute).isDirectory();
         } catch {
           return undefined;
         }
