@@ -1029,6 +1029,7 @@ test("remote wheel installation resolves the Runner workspace key instead of a c
   let proxyScopes = 0;
   const store = {
     list: () => [],
+    getEnvironment: () => undefined,
     withNetworkProxy<T>(proxy: Parameters<EnvironmentStore["withNetworkProxy"]>[0], action: () => T): T {
       assert.deepEqual(proxy, { mode: "direct" });
       proxyScopes++;
