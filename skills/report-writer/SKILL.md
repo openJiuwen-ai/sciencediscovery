@@ -154,7 +154,7 @@ Never resolve, merge, or silently drop conflicting claims. The user is the sole 
 
 If user's format lacks sections for contradictions or cross-domain insights, append them before the Verdict rather than silently dropping them.
 
-**Write the report body** — populate each section with findings from Phase 2, cite originating sub-agents, insert cross-domain connections and verbatim contradictions.
+**Write the report body** — populate each section with findings from Phase 2, cite originating sub-agents, insert cross-domain connections and verbatim contradictions. When a length range is specified, draft the complete report to hit the target length on the first pass with `write_file`, and run at most one `run_shell` character/format check plus one `edit_file` pass if needed — avoid iterative sentence-by-sentence edit-and-recount loops.
 
 **Verdict assignment**:
 

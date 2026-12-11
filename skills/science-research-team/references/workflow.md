@@ -67,7 +67,7 @@ Run knowledge discovery and evidence extraction, then integrate findings into a 
 
 1. Decompose the knowledge objective into sub-tasks, each scoped to exactly one sub-agent. **Each sub-agent supports multiple parallel instances** — the plan decides how to partition the work across them:
    - **Search sub-tasks** for `literature-searcher` — partition the source space along one or more axes: by database (PubMed, arXiv, clinical trials registry), by query variant, by time window, by source type (peer-reviewed, preprints, conference proceedings). Multiple search sub-tasks can run in parallel.
-   - **Extract sub-tasks** for `evidence-extractor` — partition the search results along one or more axes: by source cluster, by aspect (methods, results, limitations), by relevance tier. Multiple extract sub-tasks can run in parallel once their upstream search completes.
+   - **Extract sub-tasks** for `evidence-extractor` — partition the search results along one or more axes: by source cluster, by aspect (methods, results, limitations), by relevance tier. When there are 2+ search sub-tasks or >= 12 candidate sources, **always dispatch 2+ `evidence-extractor` instances in parallel** (paired 1:1 with each searcher or split by source batch) as soon as each upstream search completes, rather than funneling all sources into one sequential extractor.
 2. Map chained-input references (e.g., evidence-extractor needs literature-searcher's output before it can start). Chaining flows: search → extract (extract waits for search to finish).
 3. Schedule the sub-tasks:
    - **Independent sub-tasks** (no shared inputs) → run in parallel
@@ -340,6 +340,7 @@ Always dispatch the report-writer to produce outputs. If the user specified outp
 **Requirements**:
 - The output files are produced by the report-writer, not by you
 - Do NOT invent, rename, or add prefixes to user-requested output filenames — forward the exact filename/path verbatim
+- Keep coordinator handoffs lightweight: pass workspace summary and data file paths (`knowledge_summary.md`, `analysis_summary.md`, `evidence/*.csv`) directly to downstream subagents instead of re-reading every supporting table and copying large excerpts into task prompts
 - Do NOT impose your own format or scope preferences — only forward what the user requested (or nothing, if the user requested nothing)
 
 #### Step 5.2 — Validate the Reports
