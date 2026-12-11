@@ -68,12 +68,12 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 20px 14px 14px 22px;
+  padding: 27px 14px 12px 24px;
 }
 
 .settings-nav-head h2 {
   color: #191919;
-  font-size: 20px;
+  font-size: 15px;
   font-weight: 600;
   letter-spacing: -.01em;
 }
@@ -137,7 +137,7 @@
 
 .settings-group-nav ul {
   display: grid;
-  gap: 1px;
+  gap: 3px;
   margin: 4px 0 0;
   padding: 0;
   list-style: none;
@@ -169,6 +169,7 @@
   background: #e6e6e6;
   color: #191919;
   font-weight: 500;
+  min-height: 32px;
 }
 
 /* ── pane ───────────────────────────────────────────────────────────────── */
@@ -196,7 +197,7 @@
   flex: 1;
   min-width: 0;
   min-height: 0;
-  padding: 40px max(24px, calc((100% - 1200px) / 2)) 48px;
+  padding: 31px max(24px, calc((100% - 1197.5px) / 2)) 48px;
   background: #fff;
   overflow-y: auto;
 }
@@ -213,14 +214,14 @@
 
 .settings-detail-header h3 {
   color: #191919;
-  font-size: 26px;
+  font-size: 24px;
   font-weight: 600;
   letter-spacing: -.01em;
   line-height: 1.25;
 }
 
 .settings-detail-header p {
-  margin-top: 8px;
+  margin-top: 4px;
   color: #808080;
   font-size: 14px;
   line-height: 1.5;
@@ -711,7 +712,7 @@
 .config-panel.is-nav-collapsed .settings-group-detail { padding-inline: max(24px, calc((100% - 1400px) / 2)); }
 .settings-nav-scroll { padding-inline: 16px; }
 .settings-tree-category + .settings-tree-category { margin-top: 24px; padding-top: 0; border-top: 0; }
-.settings-tree-heading > button { color: #595959; font-weight: 600; }
+.settings-tree-heading > button { color: #777; font-size: 12px; font-weight: 400; }
 .settings-tree-heading strong { font-weight: 400; }
 .settings-group-nav li button { display: flex; align-items: center; gap: 10px; padding: 8px; }
 .settings-group-nav li button svg { flex: 0 0 20px; }
