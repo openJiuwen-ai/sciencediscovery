@@ -96,14 +96,14 @@ body.is-resizing {
 }
 
 .rail-nav {
-  width: 48px;
+  width: 56px;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
 .rail-item {
-  width: 48px;
+  width: 56px;
   height: 48px;
   display: flex;
   flex-direction: column;

@@ -150,6 +150,14 @@ export function SystemSettingsDialog({
     setSpecialistSubpage(false);
   }, [group]);
 
+  // Entering a capability page from the rail keeps this panel mounted, so the
+  // trap's mount-time focus does not run again and the keyboard stays on the
+  // rail button (then walks the page behind the backdrop). Pull focus back into
+  // the panel when a capability page replaces another group (#2404 review F2).
+  useEffect(() => {
+    if (capabilityPage) panel.current?.focus();
+  }, [group]);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       // A modal form over this surface claims Escape first; the settings

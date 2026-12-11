@@ -111,9 +111,7 @@ test("J11 本地 Skill 文件夹可以直接导入", { tag: "@mocked" }, async (
       "Skill 管理器显示当前已安装的 Skill，其中还没有这次要导入的那一个。",
       async () => {
         await page.goto("/");
-        await page.getByRole("button", { name: /^系统设置/ }).click();
-        const dialog = page.getByRole("dialog", { name: "系统设置", exact: true });
-        await dialog.getByRole("navigation", { name: "设置分组" }).getByRole("button", { name: /^Skills/ }).click();
+        await page.locator(".rail").getByRole("button", { name: "技能", exact: true }).click();
         await expect(manager).toBeVisible();
         await expect(skillCard).toHaveCount(0);
         installedBefore = Number(await installedStat.innerText());
@@ -127,9 +125,7 @@ test("J11 本地 Skill 文件夹可以直接导入", { tag: "@mocked" }, async (
       async () => {
         await page.evaluate(() => sessionStorage.setItem("test-disable-folder-picker", "1"));
         await page.goto("/");
-        await page.getByRole("button", { name: /^系统设置/ }).click();
-        await page.getByRole("dialog", { name: "系统设置", exact: true })
-          .getByRole("navigation", { name: "设置分组" }).getByRole("button", { name: /^Skills/ }).click();
+        await page.locator(".rail").getByRole("button", { name: "技能", exact: true }).click();
         await manager.locator(".skill-import-menu summary").click();
         await expect(manager.locator(".skill-import-menu button").filter({ hasText: "当前浏览器不支持选择文件夹" })).toBeDisabled();
         await expect(manager.locator(".skill-import-menu")).toContainText("请使用 ZIP 或 Git 保留全部包文件");
@@ -137,9 +133,7 @@ test("J11 本地 Skill 文件夹可以直接导入", { tag: "@mocked" }, async (
         await expect(manager.locator(".skill-import-menu button").filter({ hasText: "Git 仓库" })).toBeEnabled();
         await page.evaluate(() => sessionStorage.removeItem("test-disable-folder-picker"));
         await page.goto("/");
-        await page.getByRole("button", { name: /^系统设置/ }).click();
-        await page.getByRole("dialog", { name: "系统设置", exact: true })
-          .getByRole("navigation", { name: "设置分组" }).getByRole("button", { name: /^Skills/ }).click();
+        await page.locator(".rail").getByRole("button", { name: "技能", exact: true }).click();
         await expect(importFolderInput).toBeEnabled();
       },
     );

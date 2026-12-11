@@ -9,7 +9,7 @@ const test = base.extend<{ journey: JourneyReporter }>({ journey: async ({ page 
 async function settings(page: Page, english = false) {
   await page.getByRole("button", { name: english ? "Settings" : "设置", exact: true }).click();
   const panel = page.getByRole("dialog", { name: english ? "Settings" : "设置", exact: true });
-  await panel.getByRole("button", { name: english ? "MCP servers" : "MCP 服务器", exact: true }).click();
+  await page.locator(".rail").getByRole("button", { name: "MCP", exact: true }).click();
   return panel;
 }
 /**

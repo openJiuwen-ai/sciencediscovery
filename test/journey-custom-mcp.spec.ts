@@ -43,14 +43,13 @@ test("Custom MCP and Inspector user journey", { tag: "@mocked" }, async ({ page,
   const name = `Local MCP ${Date.now()}`;
   const importedName = `${name} imported`;
   const mcpFixture = fileURLToPath(new URL("./fixtures/mcp-echo.mjs", import.meta.url));
-  const dialog = page.getByRole("dialog", { name: "系统设置" });
+  const dialog = page.getByRole("dialog", { name: "设置" });
   const settings = dialog.locator(".mcp-settings");
   const row = settings.locator(".mcp-server").filter({ has: page.locator("strong", { hasText: name }) });
   try {
     await openProjectSession(page, fixture);
     await journey.step("查看表单提示", "标题只保留字段名，灰色提示仅在输入框为空且失焦时显示", async () => {
-      await page.getByRole("button", { name: /^系统设置/ }).click();
-      await dialog.getByRole("navigation", { name: "设置分组" }).getByRole("button", { name: /^MCP 服务器/ }).click();
+      await page.locator(".rail").getByRole("button", { name: "MCP", exact: true }).click();
       await settings.getByRole("button", { name: "添加服务器", exact: true }).click();
       const checkHint = async (input: Locator, hint: string) => {
         await expect(input).toHaveAttribute("placeholder", hint);
