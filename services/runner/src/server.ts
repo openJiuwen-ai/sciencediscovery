@@ -423,6 +423,13 @@ export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env, cwd = rep
  */
 export const RUNNER_SHUTDOWN_GRACE_MS = 8_000;
 
+/**
+ * How long a stop waits for the synchronous executions it has aborted to finish
+ * releasing their workspaces. It is part of the grace above, not added to it,
+ * and it is shorter, so that on a slow stop the deadline is what ends the wait.
+ */
+const SYNCHRONOUS_DRAIN_MS = RUNNER_SHUTDOWN_GRACE_MS / 2;
+
 /** What a server owns and must stop before its process leaves, in order. */
 const serverCleanupSteps = new WeakMap<Server, Array<() => Promise<void>>>();
 const serverCleanupRuns = new WeakMap<Server, Promise<void>>();
@@ -434,12 +441,28 @@ function registerServerCleanup(server: Server, step: () => Promise<void>): void 
 /**
  * Run a server's cleanup steps once. A service stop and the server's own close
  * event both arrive here, and the second one waits on the first.
+ *
+ * Every step runs even when an earlier one fails: a ledger that will not close
+ * must not leave Shell sessions, kernels and gateways open behind it. The first
+ * failure is reported once all of them have run.
  */
 function runServerCleanup(server: Server): Promise<void> {
   const running = serverCleanupRuns.get(server);
   if (running) return running;
   const run = (async () => {
-    for (const step of serverCleanupSteps.get(server) ?? []) await step();
+    let failed = false;
+    let failure: unknown;
+    for (const step of serverCleanupSteps.get(server) ?? []) {
+      try {
+        await step();
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          failure = error;
+        }
+      }
+    }
+    if (failed) throw failure;
   })();
   serverCleanupRuns.set(server, run);
   return run;
@@ -1221,20 +1244,24 @@ export function createRunnerServer(
       } satisfies ApiError);
     }
   });
+  // Each resource closes in its own step, in this order. Executions come first,
+  // so each one is cancelled and recorded while the gateway and the Shell
+  // session it may still be using are open. A step that fails does not stop the
+  // steps after it.
   registerServerCleanup(server, async () => {
     // A stop is a disconnect for every synchronous request in flight. Each one
-    // then aborts its own execution and releases its workspace lease, which is
-    // awaited before the process may leave.
+    // then aborts its own execution and releases its workspace lease.
     for (const controller of synchronousSignals) controller.abort();
-    // Executions come first: each one is cancelled and recorded while the
-    // gateway and the Shell session it may still be using are open.
-    await managedExecutions.close();
-    await shellSessions.close();
-    for (let waited = 0; activeExecutions.size > 0 && waited < RUNNER_SHUTDOWN_GRACE_MS; waited += 10) {
+  });
+  registerServerCleanup(server, () => managedExecutions.close());
+  registerServerCleanup(server, () => shellSessions.close());
+  registerServerCleanup(server, async () => {
+    // The aborted synchronous executions release their leases before the process may leave.
+    for (let waited = 0; activeExecutions.size > 0 && waited < SYNCHRONOUS_DRAIN_MS; waited += 10) {
       await new Promise((done) => setTimeout(done, 10));
     }
-    await gateways.close();
   });
+  registerServerCleanup(server, () => gateways.close());
   server.once("close", () => { void runServerCleanup(server); });
   return server;
 }

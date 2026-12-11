@@ -62,6 +62,16 @@ function config(): ExecutorConfig {
   };
 }
 
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    throw error;
+  }
+}
+
 test("macOS Seatbelt writes only the workspace and denies direct network", async (context) => {
   if (process.platform !== "darwin" || !seatbeltUsable) {
     assert.fail("Seatbelt is unavailable on this host");
@@ -109,9 +119,6 @@ test("macOS Seatbelt execution leaves no background process behind", async (cont
   const gateways = new EgressGatewayRegistry(dataDir, undefined, async () => [
     { address: "127.0.0.1", family: 4 },
   ]);
-  let pid = 0;
-  // A failed assertion must not leave the sleeper behind for its whole lifetime.
-  context.after(() => { try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ } });
   try {
     const result = await executeShell(config(), {
       agentId: "main",
@@ -121,9 +128,16 @@ test("macOS Seatbelt execution leaves no background process behind", async (cont
       workspaceRoot,
     }, undefined, undefined, gateways);
     assert.equal(result.exitCode, 0, result.stderr);
-    pid = Number(result.stdout.trim());
+    const pid = Number(result.stdout.trim());
     assert.ok(Number.isInteger(pid) && pid > 1, `the command reported its background process as ${result.stdout}`);
-    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    // Registered only now that there is a process to remove. A hook that ran
+    // while the pid was still unset would signal this test's own process group.
+    context.after(() => { try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ } });
+    // The kill is asynchronous, so the process can still be visible for a moment.
+    for (let waited = 0; alive(pid) && waited < 2_000; waited += 10) {
+      await new Promise((done) => setTimeout(done, 10));
+    }
+    assert.equal(alive(pid), false, "the background process outlived the execution");
   } finally {
     await gateways.close();
   }

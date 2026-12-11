@@ -111,6 +111,15 @@ test("a background process cannot write the workspace after the execution has co
   assert.equal(existsSync(join(workspaceRoot, "late.txt")), false, "the workspace changed after its version was committed");
 });
 
+test("a process that dies by a signal reports the signal, not an exit code", async (context) => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  // Nothing asked for this stop, so there is no exit code to report. Once the
+  // rest of the group was killed with the command, the output pipes closed at
+  // once, and a death like this one was settled as an ordinary exit 1.
+  await assert.rejects(run(context, dataDir, workspaceRoot, "signalled", "kill -9 $$"),
+    /Shell execution was terminated by signal SIGKILL/u);
+});
+
 test("cancelling an execution ends the processes it started", async (context) => {
   const { dataDir, workspaceRoot } = await workspace(context);
   const pidFile = join(workspaceRoot, "pid.txt");
