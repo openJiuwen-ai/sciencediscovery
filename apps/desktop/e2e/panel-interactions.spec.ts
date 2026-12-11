@@ -38,6 +38,7 @@
  */
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
+import { RIGHT_PANEL_STORAGE_KEY } from "../src/state/storage.js";
 import {
   CREATED_AT,
   TOKEN,
@@ -779,7 +780,16 @@ test.describe("列表分隔条", () => {
       artifacts: [output("artifact-1", 1, { title: "综述" })],
       sessions: [makeSession()],
     });
-    const panel = await openArtifacts(page);
+    // The issue's own state is a panel the reader opened once and the app
+    // remembered: open it from the stored flag, so the journey does not race
+    // the bar control being replaced while boot settles.
+    await page.addInitScript(
+      ([key, value]) => localStorage.setItem(key, value),
+      [RIGHT_PANEL_STORAGE_KEY, "1"] as const,
+    );
+    await page.goto("/");
+    const panel = page.locator(".workspace-panel");
+    await expect(panel).toBeVisible();
 
     // #1866: no document open is one list column — no half-panel placeholder,
     // no divider against a column that is not there, no draggable edge for a
