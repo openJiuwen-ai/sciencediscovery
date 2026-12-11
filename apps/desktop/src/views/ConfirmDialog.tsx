@@ -74,23 +74,31 @@ export function ConfirmDialog({
     ? TEXT.menu.confirm
     : named === request.accept ? "" : named;
 
-  // The panel is one decision — title, consequence, two answers — and the
-  // design draws nothing else: no chip, no ×, no rules. Its own class on the
-  // scrim keeps the blur off this dialog only (#2427, CF-V1); Escape and the
-  // backdrop are the ways out besides the footer, so dropping the × does not
-  // drop a reachable exit.
+  // "plain" is the design's one-decision drawing (#2427): no chip, no ×, no
+  // rules, 400px wide, over a scrim that only dims. It is a variant rather than
+  // the shared default because this shell is the gate in front of every
+  // irreversible action; only 开放网络 asks for the plainer drawing so far.
+  const plain = request.variant === "plain";
+
   return (
-    <div className="modal-backdrop confirm-backdrop" onPointerDown={onDismiss}>
+    <div className={plain ? "modal-backdrop confirm-backdrop" : "modal-backdrop"} onPointerDown={onDismiss}>
       <div
         aria-labelledby="confirm-title"
         aria-modal="true"
-        className="modal-panel modal-panel-narrow confirm-dialog"
+        className={plain
+          ? "modal-panel modal-panel-narrow confirm-dialog confirm-dialog-plain"
+          : "modal-panel modal-panel-narrow confirm-dialog"}
         onPointerDown={(event) => event.stopPropagation()}
         role="dialog"
       >
         <header className="modal-header">
           {eyebrow === "" ? null : <span className="modal-eyebrow">{eyebrow}</span>}
           <h2 id="confirm-title">{request.title}</h2>
+          {plain ? null : (
+            <button aria-label={TEXT.dialog.close} className="modal-close" onClick={onDismiss} type="button">
+              ×
+            </button>
+          )}
         </header>
         <div className="modal-body">
           <p className={request.warning === true ? "modal-body-warning" : undefined}>

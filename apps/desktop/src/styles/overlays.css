@@ -142,8 +142,8 @@
   backdrop-filter: blur(4px);
   animation: fadeIn .15s ease;
 }
-/* #2427 CF-V1: the scrim behind a confirmation dims the page without blurring
-   it. Scoped to the confirmation, so the other panels keep their frosted
+/* #2427 CF-V1: the scrim behind the plain confirmation dims the page without
+   blurring it. Scoped to that variant, so the other panels keep their frosted
    backdrop. */
 .modal-backdrop.confirm-backdrop { backdrop-filter: none; }
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
@@ -220,20 +220,19 @@
 /* The confirmation is read beside 设置, so it borrows that page's type. The
    display stack has no Chinese Windows face, which left this title in a serif
    fallback while the rest of the app renders in Microsoft YaHei. */
-/* #2427 draws the confirmation as one decision and nothing else: a ~400px
-   panel holding the title, the consequence and the two answers. The shared
-   shell therefore drops its furniture on this dialog only — the header and
-   footer rules, and the tinted footer strip — and the paddings are sized to
-   that drawing (~173px tall for the two-line 开放网络 question). The chip
-   needs nothing here: a caller that passes "" renders no chip at all. Closing
-   keeps Escape and the backdrop, so the removed × was never the only exit. */
-.confirm-dialog {
-  width: min(400px, calc(100vw - 40px));
-  font-family: var(--font-sans);
-}
-.confirm-dialog .modal-header { padding: 22px 24px 0; border-bottom: 0; }
-.confirm-dialog .modal-body { padding: 6px 24px 0; }
-.confirm-dialog .modal-footer { padding: 12px 24px 20px; border-top: 0; background: transparent; }
+.confirm-dialog { font-family: var(--font-sans); }
+
+/* #2427 draws one confirmation — 开放网络 — as a single decision: a ~400px
+   panel holding the title, the consequence and the two answers, with no chip,
+   no × and no rules over a scrim that only dims. It is a variant (the caller
+   passes `variant: "plain"`) rather than the shared default: this shell is the
+   gate in front of every irreversible action, and the other questions keep
+   their chip, × and rules. The chip still needs the caller's `eyebrow: ""`;
+   the paddings below are sized to the two-line Chinese question (~173px). */
+.confirm-dialog-plain { width: min(400px, calc(100vw - 40px)); }
+.confirm-dialog-plain .modal-header { padding: 22px 24px 0; border-bottom: 0; }
+.confirm-dialog-plain .modal-body { padding: 6px 24px 0; }
+.confirm-dialog-plain .modal-footer { padding: 12px 24px 20px; border-top: 0; background: transparent; }
 .confirm-dialog .modal-header h2 {
   margin-top: 0;
   font-family: var(--font-sans);
