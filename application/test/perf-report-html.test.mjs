@@ -1526,7 +1526,28 @@ test("win smoke: perf-smoke-win.ps1 keeps the mac smoke's rails and chat chain (
   assert.ok(cimTestAt >= 0, "rail 3: the $cim null test must be locatable");
   const elseAt = rail3Lines.findIndex((l, i) => i > cimTestAt && /^\s*\}\s*else\s*\{\s*$/.test(l));
   assert.ok(elseAt > cimTestAt, "rail 3: the non-null $cim branch must be an `else` of the $cim test");
-  const cimNonNull = rail3Lines.slice(elseAt + 1, elseAt + 4).join("\n");
+  // F27: this used to read a FIXED 3-line window (`slice(elseAt + 1, elseAt + 4)`),
+  // which pinned the property only for a branch that happens to be that short.
+  // Measured: two comment lines + `$cmdline = $cim.CommandLine` + `$gone = $true`
+  // on the 4th line left all 69 tests green, so "WMI seeing the process must
+  // never mark it gone" was silently lost the moment anyone extended the branch.
+  // The property belongs to the WHOLE branch, so the window is now the branch
+  // itself: scan to its own closing brace by depth, and fail loudly rather than
+  // quietly narrowing to whatever fits.
+  const elseIndent = /^\s*/.exec(rail3Lines[elseAt])[0];
+  let depth = 1; // the `{` that ends the `} else {` line
+  let closeAt = -1;
+  for (let i = elseAt + 1; i < rail3Lines.length; i += 1) {
+    const line = rail3Lines[i];
+    depth += (line.match(/\{/g) ?? []).length;
+    depth -= (line.match(/\}/g) ?? []).length;
+    if (depth === 0) { closeAt = i; break; }
+  }
+  assert.ok(closeAt > elseAt,
+    "rail 3: the non-null $cim branch must have a locatable closing brace — a branch whose extent cannot be read must not be asserted over a guessed window");
+  assert.equal(/^\s*/.exec(rail3Lines[closeAt])[0], elseIndent,
+    "rail 3: the branch must close at the same indent it opened at, or this scan is reading the wrong block");
+  const cimNonNull = rail3Lines.slice(elseAt + 1, closeAt).join("\n");
   assert.ok(!/\$gone\s*=\s*\$true/.test(cimNonNull),
     "rail 3: WMI seeing the process must never mark it gone — only the two-read path may");
   assert.match(cimNonNull, /\$cmdline\s*=\s*\$cim\.CommandLine/,
