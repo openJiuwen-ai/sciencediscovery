@@ -1,0 +1,74 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import { expect, test } from "@playwright/test";
+
+import { TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession } from "./fixtures.js";
+
+const EXTERNAL = {
+  createdAt: "2026-10-01T08:00:00.000Z",
+  currentRevisionId: "external-rev-test",
+  external: {
+    architecture: "x86_64",
+    inputPath: "/opt/venvs/sci",
+    installAuthorized: false,
+    interpreterPath: "/opt/venvs/sci/bin/python",
+    platform: "linux",
+    prefixPath: "/opt/venvs/sci",
+    provenanceId: "external-test",
+    pythonVersion: "3.12.4",
+    validation: { checkedAt: "2026-10-01T08:00:00.000Z", packages: [], status: "valid" },
+  },
+  id: "external-1",
+  kind: "external",
+  language: "python",
+  name: "科研环境",
+  status: "ready",
+  updatedAt: "2026-10-01T09:30:00.000Z",
+};
+
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(
+    ([key, value]) => localStorage.setItem(key, value),
+    [TOKEN_STORAGE_KEY, TOKEN] as const,
+  );
+});
+
+test("the Session's environment row follows the global default and pins an external environment", async ({ page }) => {
+  const mock = await installMockApi(page, {
+    externalEnvironments: [EXTERNAL],
+    sessions: [makeSession()],
+  });
+  await page.goto("/");
+
+  await expect(page.locator(".side-session-name", { hasText: "晶体结构分析" })).toBeVisible();
+  await page.getByRole("button", { name: "会话设置" }).click();
+
+  const row = page.locator(".session-menu .session-menu-row").filter({ hasText: "科学环境" });
+  await expect(row).toContainText("跟随全局");
+  await expect(row).toBeVisible();
+  await row.click();
+  const flyout = page.locator(".session-menu-flyout");
+  await expect(flyout.getByRole("button", { name: "跟随全局", exact: true })).toBeVisible();
+  await expect(flyout.getByRole("button", { name: "托管环境", exact: true })).toBeVisible();
+
+  await flyout.getByRole("button", { name: "科研环境", exact: true }).click();
+  await expect(row).toContainText("科研环境");
+  expect(mock.state.sessionEnvironment).toBe("external-1");
+  expect(mock.calls.some((call) =>
+    call.method === "PUT"
+    && call.path === "/api/sessions/session-1/environment"
+    && call.body?.includes('"mode":"external"') === true
+    && call.body?.includes('"environmentId":"external-1"') === true)).toBe(true);
+});
