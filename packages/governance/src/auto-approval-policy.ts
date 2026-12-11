@@ -23,11 +23,13 @@ export type AutoApprovalRule =
   | "artifact-download"
   | "command-not-recorded"
   | "command-truncated"
+  | "follow-symlink"
   | "glob-path"
   | "high-risk-command"
   | "not-proven-read-only"
   | "path-case-ambiguous"
   | "path-outside-workspace"
+  | "path-unverified"
   | "public-web-fetch"
   | "python-not-proven-read-only"
   | "read-only-command"
@@ -57,8 +59,8 @@ export interface AutoApprovalInput {
   platform: AutoApprovalPlatform;
   /**
    * Resolve a path through symlinks. The API supplies `fs.realpath`; tests
-   * supply their own. An unresolvable path falls back to the lexical path,
-   * which is safe because a path that does not exist cannot be a symlink.
+   * supply their own. When it is absent the policy asks for any path: the
+   * lexical path cannot prove that a link inside the workspace stays inside.
    */
   resolveRealPath?: (candidate: string) => string | undefined;
   resource: string;
@@ -255,15 +257,19 @@ function checkArguments(program: string, argv: string[]): AutoApprovalDecision |
   if (program === "find" && args.some((arg) => FIND_WRITE_OR_EXEC.includes(arg))) {
     return ask("writes-or-runs", "This find option deletes files, writes a report, or runs another program.");
   }
+  if ((program === "find" || program === "du" || program === "file" || program === "stat" || program === "ls")
+    && args.some((arg) => arg === "-L" || arg === "-H" || arg === "--dereference")) {
+    return ask("follow-symlink", "This option follows a symlink out of the workspace.");
+  }
   if ((program === "grep" || program === "rg") && args.some((arg) => arg === "--pre" || arg.startsWith("--pre="))) {
     return ask("writes-or-runs", "This grep option runs another program.");
   }
   if (program === "sed") {
     const inPlace = args.some((arg) => arg === "-i" || arg.startsWith("-i") || arg.startsWith("--in-place"));
     const extended = args.some((arg) => arg === "-e" || arg === "--expression");
-    // A script file named by -f can contain `w` (write) or `e` (execute), so
-    // it is never proven read-only, whatever the file's path.
-    const scriptFile = args.some((arg) => arg === "-f" || arg.startsWith("-f") || arg === "--file" || arg.startsWith("--file="));
+    // A script file named by -f (including a cluster such as -nf) can contain
+    // `w` (write) or `e` (execute), so it is never proven read-only.
+    const scriptFile = args.some((arg) => /^-[A-Za-z]*f/.test(arg) || arg === "--file" || arg.startsWith("--file="));
     const quiet = args.includes("-n") || args.includes("--quiet") || args.includes("--silent");
     const prints = args.some((arg) => /^\d+(,\d+)?p$/.test(arg));
     if (inPlace || extended || scriptFile || !quiet || !prints) {
@@ -284,6 +290,9 @@ function checkArguments(program: string, argv: string[]): AutoApprovalDecision |
 
 /** Programs whose non-flag arguments name files the process will open. */
 const PATH_PROGRAMS = new Set(["cat", "date", "df", "du", "file", "find", "grep", "head", "ls", "rg", "sed", "stat", "tail", "wc"]);
+
+/** `--flag=value` options whose value is a file of patterns or ignore rules. */
+const PATH_VALUE_FLAGS = ["--exclude-from", "--file", "--ignore-file"];
 
 /** `--flag=value` options whose value is a name pattern, not a path. */
 const PATTERN_VALUE_FLAGS = ["--exclude", "--exclude-dir", "--glob", "--iglob", "--include"];
@@ -388,6 +397,10 @@ function pathArguments(program: string, argv: string[]): string[] {
     }
     if (arg.startsWith("--") && arg.includes("=")) {
       if (PATTERN_VALUE_FLAGS.some((flag) => arg.startsWith(`${flag}=`))) continue;
+      if (PATH_VALUE_FLAGS.some((flag) => arg.startsWith(`${flag}=`))) {
+        paths.push(arg.slice(arg.indexOf("=") + 1));
+        continue;
+      }
       if ((program === "grep" || program === "rg") && (arg.startsWith("--regexp=") || arg.startsWith("--expression="))) {
         patternPending = false;
         continue;
@@ -423,8 +436,12 @@ function pathArguments(program: string, argv: string[]): string[] {
         paths.push(arg.slice(2));
         continue;
       }
-      if ((program === "grep" || program === "rg") && arg.startsWith("-f") && arg.length > 2) {
-        paths.push(arg.slice(2));
+      if ((program === "grep" || program === "rg") && /^-[A-Za-z]*f/.test(arg)) {
+        const cluster = /^-[A-Za-z]*f/.exec(arg)![0];
+        const rest = arg.slice(cluster.length);
+        // `-nf FILE` takes the next token as the file; `-nfILE` carries it.
+        if (rest) paths.push(rest);
+        else patternPending = false;
         continue;
       }
       if ((program === "grep" || program === "rg") && arg.startsWith("-e") && arg.length > 2) {
@@ -470,6 +487,11 @@ function sensitiveDecision(name: string): AutoApprovalDecision | undefined {
 
 function checkPath(candidate: string, input: AutoApprovalInput): AutoApprovalDecision | undefined {
   if (!input.workspaceRoot) return ask("workspace-not-recorded", "The session workspace was not recorded with this request.");
+  // Without a resolver the policy sees only the lexical path, so a symlink
+  // inside the workspace could point anywhere. The caller must supply one.
+  if (!input.resolveRealPath) {
+    return ask("path-unverified", "The path could not be resolved through symlinks, so it cannot be proven inside the workspace.");
+  }
   const api = input.platform === "win32" ? win32 : posix;
   const root = api.resolve(input.workspaceRoot);
   if (root === api.parse(root).root) {
