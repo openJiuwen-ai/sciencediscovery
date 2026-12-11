@@ -25,7 +25,7 @@ import {
  * Steps:
  *   1. Run a read-only shell command under Auto; no permission card appears.
  *   2. Run a command that writes a workspace file; the card appears and Allow once runs it.
- *   3. Run rm -rf; the card appears and Deny stops it; the turn ends with one Auto summary line.
+ *   3. Run rm -rf; the card appears and Deny stops it; the timeline names the one Auto decision.
  * Environment: Isolated local API/Runner/JiuwenSwarm stack; Auto approval mode.
  * Type: mocked
  * LLM: Journey-owned scripted model on 127.0.0.1; no live model.
@@ -45,7 +45,13 @@ test("a researcher sees Auto approve read-only work and ask for writes", {
     { tool: "run_shell", arguments: { command: "printf 'auto' > notes-auto.txt" } },
     { tool: "run_shell", arguments: { command: "rm -rf notes-auto.txt" } },
     { text: "The write ran and the removal was denied." },
-  ], undefined, { captureContext: true, waitForShellCompletion: true });
+  ], undefined, {
+    captureContext: true,
+    // No shell-completion polling: the denied command never produces an
+    // execution state, and this journey only checks which calls were asked
+    // about and what the transcript records.
+    waitForShellCompletion: false,
+  });
   const fixture = await createProjectAndSession(page, {
     approvalMode: "auto",
     model: { ...stub, name: `Auto approval ${Date.now()}` },
@@ -53,6 +59,8 @@ test("a researcher sees Auto approve read-only work and ask for writes", {
     sessionTitle: "Auto approval journey",
   });
   const card = page.locator("article.permission-card").filter({ has: page.locator(".permission-decision-actions") }).first();
+  const autoLine = page.locator(".auto-approved").first();
+  let runId = "";
   const get = async (path: string) => {
     const response = await page.request.get(`${apiBaseUrl()}${path}`, { headers: authorizationHeader() });
     expect(response.ok()).toBeTruthy();
@@ -63,11 +71,12 @@ test("a researcher sees Auto approve read-only work and ask for writes", {
     preconditions: ["Isolated stack", "Auto approval mode", "Local scripted model and offline sandbox"],
   });
   try {
-    await journey.step("1. Read-only command runs without a card", "The first shell call completes while no permission card is shown.", async () => {
+    await journey.step("1. Read-only command runs without a card", "The first shell call is recorded as an Auto decision while no permission card is shown.", async () => {
       await openProjectSession(page, fixture);
-      await sendUserMessage(page, fixture.session.id, "Inspect the workspace, write one note, then try to remove it.");
-      await expect(page.locator(".status-strip.auto-approved-strip")).toContainText("Auto approve allowed 1 action");
+      const run = await sendUserMessage(page, fixture.session.id, "Inspect the workspace, write one note, then try to remove it.");
+      await expect(autoLine).toContainText("Auto approve allowed");
       await expect(card).toHaveCount(0);
+      runId = run.id;
     });
     await journey.step("2. A write asks and Allow once runs it", "The write creates one card; allowing it executes the command.", async () => {
       await expect(card).toBeVisible();
@@ -80,14 +89,13 @@ test("a researcher sees Auto approve read-only work and ask for writes", {
       await expect(card).toBeVisible();
       await expect(card).toContainText("rm -rf notes-auto.txt");
       await card.getByRole("button", { name: "Deny", exact: true }).click();
-      await waitForRunTerminal(page, fixture.session.id);
+      await waitForRunTerminal(page, fixture.session.id, runId);
       await expect(page.getByText("The write ran and the removal was denied.")).toBeVisible();
     });
-    await journey.step("4. The turn keeps one Auto summary", "The transcript has one collapsed Auto line naming the read-only action and its reason.", async () => {
-      const summary = page.locator(".status-strip.auto-approved-strip").first();
-      await expect(summary).toContainText("Auto approve allowed 1 action");
-      await summary.locator("summary").click();
-      await expect(summary).toContainText("The command only reads files in the session workspace.");
+    await journey.step("4. The transcript names the Auto decision", "The timeline has one Auto line naming the read-only action and its reason.", async () => {
+      await expect(autoLine).toContainText("Auto approve allowed");
+      await expect(autoLine).toContainText("The command only reads files in the session workspace.");
+      await expect(page.locator(".auto-approved")).toHaveCount(1);
       const authorizations = await get(`/api/sessions/${fixture.session.id}/permission-authorizations`);
       const auto = authorizations.filter((entry: { source: string }) => entry.source === "auto");
       expect(auto).toHaveLength(1);
