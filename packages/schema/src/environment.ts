@@ -559,6 +559,8 @@ export interface ScientificEnvironmentSetup {
     micromamba: ScientificEnvironmentSetupComponentStatus;
   };
   error: string | null;
+  /** External-environment support is a Runner capability, reported alongside setup. */
+  external?: ExternalEnvironmentCapability;
   /** Compatibility alias for clients that predate the structured progress fields. */
   lastError?: string;
   managedProvisioner: boolean;

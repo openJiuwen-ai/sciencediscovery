@@ -5896,7 +5896,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
       else if (error instanceof RunnerHttpError
         && [400, 404, 409].includes(error.statusCode)
-        && ((request.method === "POST" && /^\/api\/environments(?:\/[^/]+\/(?:install|uninstall))?$/.test(requestPath))
+        && (requestPath.endsWith("/environments/validate-external")
+          || (request.method === "POST" && /^\/api\/environments(?:\/[^/]+\/(?:install|uninstall))?$/.test(requestPath))
           || (request.method === "DELETE" && /^\/api\/environments\/[^/]+$/.test(requestPath)))) {
         sendError(response, error.statusCode, message);
       }
