@@ -133,7 +133,9 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
           <button className="settings-card-main" type="button" disabled={disabled} onClick={() => setSelectedId(environment.id)}>
             <strong>{environment.name}</strong>
             <small>{environment.language.toUpperCase()} · {environment.kind === "starter"
-              ? text.base : externalEnvironment ? text.externalReadOnly : text.managed}</small>
+              ? text.base : externalEnvironment
+                ? (environment.external?.installAuthorized ? text.externalAuthorized : text.externalReadOnly)
+                : text.managed}</small>
             {externalEnvironment && environment.external
               ? <small><code>{environment.external.interpreterPath}</code></small> : null}
           </button>

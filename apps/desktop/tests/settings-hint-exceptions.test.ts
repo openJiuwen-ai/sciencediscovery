@@ -156,11 +156,11 @@ describe("the settings rows that keep their explanation painted", () => {
     // inactive state. Its reader row keeps its line painted when the stored
     // choice cannot run (a prerequisite) and when DeepSeek fetch costs money
     // (the answer to "why is this different"), so it counts as a visible row.
-    // The external-environment dialog and details add two hidden hints
-    // (interpreter path and installed packages). The 12 above stay painted; the
-    // rest must not.
-    assert.equal(rows.length, 44, "a Row gained or lost a hint");
+    // The external-environment dialog and details add three hidden hints
+    // (interpreter path, installed packages and install authorization). The 12
+    // above stay painted; the rest must not.
+    assert.equal(rows.length, 45, "a Row gained or lost a hint");
     const hidden = rows.filter((row) => !VISIBLE(row.tag));
-    assert.equal(hidden.length, 32, "a hint escaped the mark without joining the allowance");
+    assert.equal(hidden.length, 33, "a hint escaped the mark without joining the allowance");
   });
 });
