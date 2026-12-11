@@ -233,7 +233,7 @@ interface Props {
    *  composer — 设置 was just closed. See the palette's read below. */
   skillsEpoch?: number;
   /** Bumped by the shell when the expert catalog may have changed under this
-   *  composer — 设置 → 专家 was just closed. Without it a role disabled there
+   *  composer — the rail's 专家 was just closed. Without it a role disabled there
    *  would still be drawn as enabled, and a renamed one with its old name. */
   specialistsEpoch?: number;
   unavailableModel?: boolean;
