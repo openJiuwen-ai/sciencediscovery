@@ -173,7 +173,8 @@ export async function prepareHyperbotTools(
     // first-turn visible: hiding them behind tool_search only buys a round trip.
     // Unready connectors are submitted as placeholders below instead.
     const mounted = catalog.map((spec) => spec.name.startsWith("mcp__") && spec.discover
-      ? { description: spec.description, name: spec.name, parameters: spec.parameters }
+      ? { description: spec.description, name: spec.name, parameters: spec.parameters,
+        ...(spec.concurrencySafe ? { concurrencySafe: true as const } : {}) }
       : spec);
     const placeholders = connectorPlaceholders(options, mounted);
     const submittedCatalog = [...mounted, ...placeholders.specs];

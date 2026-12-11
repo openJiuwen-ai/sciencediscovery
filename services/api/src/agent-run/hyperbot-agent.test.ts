@@ -520,6 +520,8 @@ test("Hyperbot prompt drops SD skill catalog and specialist prose while keeping 
       assert.doesNotMatch(tools.systemPrompt, /search_bot_memory|propose_bot_memory|revise_bot_memory/);
       const task = tools.catalog.find((tool) => tool.name === "task");
       assert.ok(task, "task tool should be present when runSubagent is configured");
+      assert.equal(task.concurrencySafe, true);
+      assert.equal(tools.catalog.find((tool) => tool.name === "run_shell")?.concurrencySafe, undefined);
       // Tool prose must not re-list specialists; specialistId is the single index.
       assert.doesNotMatch(task.description, /Available specialists:/);
       const specialistId = (task.parameters as { properties?: { specialistId?: { description?: string } } })

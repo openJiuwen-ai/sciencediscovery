@@ -463,13 +463,18 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
    * submitted; the registry's deferred state decides which ones carry
    * discover:true, so the same policy drives both executors.
    */
-  catalogSpecs(): Array<ToolSpec & { discover?: true }> {
+  catalogSpecs(): Array<ToolSpec & { discover?: true; concurrencySafe?: true }> {
     const hidden = hiddenDeferredNames(this.availableDeferredState());
     return this.availableTools().map((tool) => {
       const { name, description, parameters } = tool;
+      let concurrencySafe = false;
+      if (tool.isConcurrencySafe) {
+        try { concurrencySafe = tool.isConcurrencySafe({} as never) === true; } catch { concurrencySafe = false; }
+      }
       return {
         name, description, parameters,
         ...(hidden.has(name) ? { discover: true as const } : {}),
+        ...(concurrencySafe ? { concurrencySafe: true as const } : {}),
       };
     });
   }
