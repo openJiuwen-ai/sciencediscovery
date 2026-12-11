@@ -8,6 +8,68 @@
 // case table shows n/a instead of a partial sum or an invented 0.
 
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+const isoTimestamp = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : undefined;
+
+function compactSubagentUsage(usage) {
+  if (!usage || Array.isArray(usage) || typeof usage !== 'object') return undefined;
+  const entries = [
+    ['input_tokens', count(usage.input_tokens ?? usage.inputTokens)],
+    ['output_tokens', count(usage.output_tokens ?? usage.outputTokens)],
+    ['reasoning_tokens', count(usage.reasoning_tokens ?? usage.reasoningTokens)],
+    ['cache_read_tokens', count(usage.cache_read_tokens ?? usage.cacheReadTokens)],
+    ['cache_write_tokens', count(usage.cache_write_tokens ?? usage.cacheWriteTokens)],
+    ['total_tokens', count(usage.total_tokens ?? usage.totalTokens)],
+  ].filter(([, value]) => value !== undefined);
+  return entries.length ? Object.fromEntries(entries) : undefined;
+}
+
+function subagentToolCalls(steps) {
+  if (!Array.isArray(steps)) return undefined;
+  const ids = new Set();
+  let anonymous = 0;
+  for (const step of steps) {
+    if (step?.kind !== 'tool') continue;
+    if (typeof step.toolCallId === 'string' && step.toolCallId) ids.add(step.toolCallId);
+    else anonymous += 1;
+  }
+  return ids.size + anonymous;
+}
+
+/**
+ * Project raw or pre-compacted subagent records into compact numeric/timestamp
+ * metrics without prompts, steps, answers or errors.
+ */
+export function compactSubagentMetrics(children) {
+  if (!Array.isArray(children)) return undefined;
+  const projected = [];
+  for (const child of children) {
+    if (!child || Array.isArray(child) || typeof child !== 'object') continue;
+    const createdAt = isoTimestamp(child.created_at ?? child.createdAt);
+    const finishedAt = isoTimestamp(child.finished_at ?? child.finishedAt);
+    const firstStepAt = Array.isArray(child.steps) ? isoTimestamp(child.steps[0]?.createdAt) : undefined;
+    const elapsedMs = (start, end) => {
+      if (!start || !end) return undefined;
+      const delta = Math.round(Date.parse(end) - Date.parse(start));
+      return Number.isSafeInteger(delta) && delta >= 0 ? delta : undefined;
+    };
+    const record = Object.fromEntries([
+      ['id', typeof child.id === 'string' && child.id ? child.id : undefined],
+      ['status', typeof child.status === 'string' && /^[a-z][a-z0-9_-]{0,39}$/.test(child.status) ? child.status : undefined],
+      ['created_at', createdAt],
+      ['finished_at', finishedAt],
+      ['duration_ms', count(child.duration_ms) ?? elapsedMs(createdAt, finishedAt)],
+      ['first_step_ms', count(child.first_step_ms) ?? elapsedMs(createdAt, firstStepAt)],
+      ['turn_count', count(child.turn_count ?? child.turnCount)],
+      ['max_turns', count(child.max_turns ?? child.maxTurns)],
+      ['effective_max_turns', count(child.effective_max_turns ?? child.effectiveMaxTurns)],
+      ['timeout_seconds', count(child.timeout_seconds ?? child.timeoutSeconds)],
+      ['tool_calls', count(child.tool_calls) ?? subagentToolCalls(child.steps)],
+      ['usage', compactSubagentUsage(child.usage)],
+    ].filter(([, value]) => value !== undefined));
+    if (Object.keys(record).length) projected.push(record);
+  }
+  return projected;
+}
 
 /** The exact sum of counts; an empty list or any missing/invalid entry has none. */
 export function exactSum(values) {

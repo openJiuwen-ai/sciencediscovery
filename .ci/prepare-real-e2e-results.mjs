@@ -17,6 +17,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { projectMetrics } from "./biomni-gate.mjs";
 import { executionMeasurements } from "./case-execution.mjs";
+import { compactSubagentMetrics } from "../test/helpers/case-measurements.mjs";
 
 // case-metrics.json carries only plan identity and shared counts for a real
 // case without benchmark, team or evolve metrics of its own.
@@ -32,7 +33,7 @@ function scoreFields(doc) {
   if (typeof doc?.status === "string" && /^[a-z][a-z0-9_-]{0,39}$/.test(doc.status)) out.status = doc.status;
   if (typeof doc?.gating === "boolean") out.gating = doc.gating;
   for (const key of ["score", "total_score", "baseline_gate_score", "best_gate_score", "overall_score",
-    "citation_accuracy", "verification_coverage", "effective_citations"]) {
+    "citation_accuracy", "verification_coverage", "effective_citations", "duration_seconds"]) {
     if (doc?.[key] === null || (typeof doc?.[key] === "number" && Number.isFinite(doc[key]))) out[key] = doc[key];
   }
   for (const key of ["race", "fact"]) if (doc?.[key] && typeof doc[key] === "object") out[key] = scoreFields(doc[key]);
@@ -74,6 +75,8 @@ function scoreDocument(doc, name) {
     for (const key of ["evaluation", "llm_evaluation"]) {
       if (doc[key] && typeof doc[key] === "object") out[key] = scoreFields(doc[key]);
     }
+    const children = compactSubagentMetrics(doc.children);
+    if (children?.length) out.children = children;
     return out;
   }
   if (name === "summary.json") {

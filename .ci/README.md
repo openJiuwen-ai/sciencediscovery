@@ -808,7 +808,8 @@ Rows include every selected identity, ordered by recorded `started_at`, then
 untimed cases by case ID. Score uses only `evaluation.overall_score`,
 `evaluation.total_score`, or `evaluation.score`, in that order. Duration uses
 only `generation_duration_ms / 60000`; it never falls back to end-to-end or
-worker wall time. Generated tokens use recorded completion/output tokens,
+worker wall time. Evaluation duration uses only `evaluation.duration_seconds / 60`
+(`evaluation min`). Generated tokens use recorded completion/output tokens,
 judge tokens and totals retain their recorded scopes, and no split is inferred
 from a total. Peak RSS bytes are divided by `1024 ** 3` for the fixed memory
 column. Missing optional measurements display `n/a` and do not affect gating.

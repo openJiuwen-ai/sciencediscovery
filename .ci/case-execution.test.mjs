@@ -13,7 +13,7 @@ import { realShards } from '../test/support/tagged/execution.mjs';
 import { profiles } from '../test/support/tagged/profiles.mjs';
 import { prepareRealE2EResults } from './prepare-real-e2e-results.mjs';
 import { caseExecutionSummary, compactTokens, executionMeasurements, renderCaseExecution } from './case-execution.mjs';
-import { caseIdentity, collectCaseMeasurements, sessionUsageTokens } from '../test/helpers/case-measurements.mjs';
+import { caseIdentity, collectCaseMeasurements, compactSubagentMetrics, sessionUsageTokens } from '../test/helpers/case-measurements.mjs';
 
 const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64'] });
 const repository = fileURLToPath(new URL('../', import.meta.url));
@@ -45,7 +45,7 @@ test('daily/release retain every selected case in start order with safe, final d
     const verdict = verifyResults(plan, results);
     const docs = [
       { case_id: 58, started_at: '2026-01-01T10:02:00Z', generation_duration_ms: 90000,
-        evaluation: { overall_score: 0, total_score: 99, score: 98, race: { overall_score: 123 } },
+        evaluation: { overall_score: 0, total_score: 99, score: 98, duration_seconds: 1673.3, race: { overall_score: 123 } },
         generation_usage: { totals: { invocationCount: 1, outputTokens: 34200, totalTokens: 14500000, token: privateText },
           invocations: [{ usageStatus: 'reported', inputTokens: 14465800, outputTokens: 34200, totalTokens: 14500000, answer: privateText }] } },
       { case_id: 59, started_at: '2026-01-01T10:01:00Z', integration_status: 'failed',
@@ -71,16 +71,17 @@ test('daily/release retain every selected case in start order with safe, final d
     }
     const summary = caseExecutionSummary(plan, root, verdict), rows = summary.table.rows;
     assert.deepEqual(summary.table.columns.map(c => c.label), ['#', 'case', 'status', 'score', 'peak memory GB',
-      'generated tokens', 'judge tokens', 'total tokens', 'tool calls', 'duration min']);
+      'generated tokens', 'judge tokens', 'total tokens', 'tool calls', 'duration min', 'evaluation min']);
     assert.deepEqual(rows.map(r => r.case), ['DRB-59', 'DRB-58', 'PUCT-COMPRESS', 'da-1-3', plan.entries[5].id, 'TC-E2E-01']);
     assert.deepEqual(rows.map(r => r.order), ['1', '2', '3', '4', '5', '6']);
     assert.equal(rows[0].status, 'failed');
     assert.equal(rows[0].score, '87.5');
     assert.deepEqual([rows[0].generated_tokens, rows[0].judge_tokens, rows[0].total_tokens], ['n/a', 'n/a', '1.2K']);
-    assert.deepEqual([rows[1].score, rows[1].duration_min, rows[1].generated_tokens, rows[1].total_tokens], ['0', '1.5', '34.2K', '14.5M']);
+    assert.deepEqual([rows[1].score, rows[1].duration_min, rows[1].evaluation_min, rows[1].generated_tokens, rows[1].total_tokens], ['0', '1.5', '27.9', '34.2K', '14.5M']);
     assert.equal(rows[2].score, '0.7', 'never use PUCT review');
     assert.equal(rows[5].score, 'n/a', 'never use nested RACE score');
     assert.equal(rows[5].duration_min, 'n/a');
+    assert.equal(rows[5].evaluation_min, 'n/a');
     assert.deepEqual([rows[3].peak_memory_gb, rows[3].generated_tokens, rows[3].judge_tokens, rows[3].tool_calls, rows[3].duration_min], ['2.50', '900', '2.0K', '7', 'n/a']);
     assert.equal(rows[4].status, 'not_run');
     assert.ok(Object.entries(rows[4]).filter(([key]) => !['case', 'status', 'order'].includes(key)).every(([, value]) => value === 'n/a'));
@@ -305,13 +306,13 @@ test('case-metrics.json identifies one plan entry; a second metrics document for
   copy('response'); copy('tool');
   const verdict = verifyResults(plan, plan.entries.map(e => ({ key: e.key, outcome: 'PASS', actualTarget: e.target, actualBackend: e.backend })));
   const row = (id, summary = caseExecutionSummary(plan, root, verdict)) => summary.table.rows.find(r => r.case === id);
-  const cells = r => [r.generated_tokens, r.judge_tokens, r.total_tokens, r.tool_calls, r.duration_min, r.peak_memory_gb, r.score];
-  assert.deepEqual(cells(row(entries[0].id)), ['600', 'n/a', '3.0K', '1', 'n/a', 'n/a', 'n/a']);
-  assert.deepEqual(cells(row(entries[1].id)), ['n/a', 'n/a', 'n/a', 'n/a', 'n/a', 'n/a', 'n/a']);
-  assert.deepEqual(cells(row(entries[2].id)), Array(7).fill('n/a'));
+  const cells = r => [r.generated_tokens, r.judge_tokens, r.total_tokens, r.tool_calls, r.duration_min, r.evaluation_min, r.peak_memory_gb, r.score];
+  assert.deepEqual(cells(row(entries[0].id)), ['600', 'n/a', '3.0K', '1', 'n/a', 'n/a', 'n/a', 'n/a']);
+  assert.deepEqual(cells(row(entries[1].id)), ['n/a', 'n/a', 'n/a', 'n/a', 'n/a', 'n/a', 'n/a', 'n/a']);
+  assert.deepEqual(cells(row(entries[2].id)), Array(8).fill('n/a'));
   // Two documents for one case are ambiguous, so neither supplies a value.
   save(join(basicResults, 'response-copy/case-metrics.json'), JSON.parse(text));
-  assert.deepEqual(cells(row(entries[0].id)), Array(7).fill('n/a'));
+  assert.deepEqual(cells(row(entries[0].id)), Array(8).fill('n/a'));
   // So a case with benchmark metrics must not also write case-metrics.json.
   const research = join(root, `real-e2e-results-${realShards(plan).find(s => s.keys.includes(drb.key)).name}`);
   save(join(research, 'drb/benchmark-metrics.json'), { case_id: 58, execution_metrics: { generated_tokens: 70006, tool_calls: 4 } });
@@ -334,4 +335,54 @@ test('the DRB projection publishes the judge-call total, not the judge ledger', 
   const doc = JSON.parse(text);
   assert.deepEqual(doc.execution_metrics, { generated_tokens: 70006, judge_tokens: 42345, total_tokens: 90006, tool_calls: 12 });
   assert.deepEqual(doc.evaluation, { status: 'completed', overall_score: 0.5 });
+});
+
+test('DRB projection keeps compact child timing and usage metrics without raw steps or prompts', async t => {
+  const raw = workspace(t);
+  const compacted = compactSubagentMetrics([
+    {
+      id: 'child-1', status: 'completed',
+      createdAt: '2026-01-01T08:29:38.991Z', finishedAt: '2026-01-01T08:39:04.533Z',
+      turnCount: 54, maxTurns: 300, effectiveMaxTurns: 300, timeoutSeconds: 7200,
+      input: { prompt: privateText, description: privateText },
+      error: privateText,
+      structuredResult: { text: privateText },
+      steps: [
+        { id: 's1', kind: 'tool', toolCallId: 'tc-1', toolName: 'web_search', createdAt: '2026-01-01T08:29:39.231Z', content: privateText },
+        { id: 's2', kind: 'tool', toolCallId: 'tc-1', toolName: 'web_search', createdAt: '2026-01-01T08:29:41.000Z', content: privateText },
+        { id: 's3', kind: 'assistant', createdAt: '2026-01-01T08:39:04.500Z', content: privateText },
+      ],
+      usage: { inputTokens: 2000000, outputTokens: 50000, reasoningTokens: 30000, cacheReadTokens: 1900000, totalTokens: 2050000 },
+    },
+  ]);
+  save(join(raw, '.ci-results/e2e-real/e2e/test-results/drb/benchmark-metrics.json'), {
+    schema_version: 1, case_id: 59,
+    evaluation: { status: 'failed', duration_seconds: 1673.3345 },
+    children: compacted,
+  });
+  await prepareRealE2EResults(raw);
+  const text = readFileSync(join(raw, '.tmp/real-e2e-results/e2e-real/e2e/test-results/drb/benchmark-metrics.json'), 'utf8');
+  assert.doesNotMatch(text, /PRIVATE_FIXTURE|steps|prompt|structuredResult/);
+  const doc = JSON.parse(text);
+  assert.equal(doc.evaluation.duration_seconds, 1673.3345);
+  assert.deepEqual(doc.children, [{
+    id: 'child-1',
+    status: 'completed',
+    created_at: '2026-01-01T08:29:38.991Z',
+    finished_at: '2026-01-01T08:39:04.533Z',
+    duration_ms: 565542,
+    first_step_ms: 240,
+    turn_count: 54,
+    max_turns: 300,
+    effective_max_turns: 300,
+    timeout_seconds: 7200,
+    tool_calls: 1,
+    usage: {
+      input_tokens: 2000000,
+      output_tokens: 50000,
+      reasoning_tokens: 30000,
+      cache_read_tokens: 1900000,
+      total_tokens: 2050000,
+    },
+  }]);
 });

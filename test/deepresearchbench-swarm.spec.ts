@@ -9,6 +9,7 @@ import { cancelActiveSessionRuns, cleanupJourney, createProjectAndSession, openP
 import { researchPrompt, drbArticle, drbApi, positiveNumber,
   evaluationConfig, evaluationPreflight, evaluateReport } from "./helpers/deepresearchbench.ts";
 import { measureSession } from "./helpers/case-measurements.ts";
+import { compactSubagentMetrics } from "./helpers/case-measurements.mjs";
 import { collectFinalDelivery } from "./helpers/real-delivery.ts";
 import { deliveryFailureMessage, finalReportArtifact } from "./helpers/real-delivery.mjs";
 import { drbSamples } from "./benchmarks/deepresearchbench/samples.ts";
@@ -154,9 +155,12 @@ for (const sample of drbSamples) {
             metrics.report_words ??= retainedReport.article.trim().split(/\s+/u).length;
           }
           metrics.generation_duration_ms ??= started ? Date.now() - started : null;
-          // Capture reliability metrics on early assertion failures too.
-          if (!metrics.children.length) metrics.children = await drbApi<Array<{ id: string; status: string }>>(
-            page, `/api/sessions/${fixture.session.id}/subagents`).then(cs => cs.map(c => ({ id: c.id, status: c.status }))).catch(() => []);
+          // Capture reliability and per-child timing/usage metrics on early assertion failures too.
+          if (!metrics.children.length) {
+            const subagents = details.length ? details
+              : await drbApi<Array<any>>(page, `/api/sessions/${fixture.session.id}/subagents`).catch(() => []);
+            metrics.children = compactSubagentMetrics(subagents) ?? [];
+          }
         }
         metrics.finished_at = new Date().toISOString();
         const path = testInfo.outputPath("benchmark-metrics.json");
