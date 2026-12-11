@@ -22,7 +22,7 @@ export function NavigationGlyph({ group }: { group: SettingsGroup }) {
     mcp: "m4 9 12-7c3-1 5 3 2 5L7 13c-2 1-1 3 1 2l11-6c3-1 5 3 2 5l-11 6m0-9 7-4M10 20l2 3",
     specialists: "M12 6V3m-7 7h14a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3v-6a3 3 0 0 1 3-3Zm3 5h.01M16 15h.01",
     models: "m12 2 10 5v11l-10 5-10-5V7Zm-10 5 10 6 10-6M12 13v10",
-    "idea-tree": "M12 8v4m-7 4v-4h14v4M9 3h6v5H9ZM2 16h6v5H2Zm14 0h6v5h-6Z",
+    "idea-tree": "M12 6v3m-3 5-3 3m9-3 3 3M6 10l3 1m6 0 3-1",
     memory: "m12 3-9 5v10l9 5 9-5v-7M3 8l9 5 5-3M12 13v10m7-21v6m-3-3h6",
     proxies: "M2 12h20M12 2c6 5 6 15 0 20-6-5-6-15 0-20Z",
     "sandbox-network": "M5 3h14l3 5v13H2V8Zm1 6-3 5 3 4m12-9 3 5-3 4m-5-9-2 9",
@@ -36,6 +36,7 @@ export function NavigationGlyph({ group }: { group: SettingsGroup }) {
   };
   return <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
     <path d={paths[group] ?? "M4 4h16v16H4ZM8 9h8M8 14h8"} />
+    {group === "idea-tree" ? <>{[[12, 3], [12, 12], [3, 9], [21, 9], [4, 20], [20, 20]].map(([cx, cy]) => <circle key={`${cx}-${cy}`} cx={cx} cy={cy} r="2" />)}</> : null}
     {group === "specialists" ? <circle cx="12" cy="3" r="2" /> : null}
     {group === "proxies" ? <circle cx="12" cy="12" r="10" /> : null}
     {group === "general" ? <circle cx="12" cy="12" r="3" /> : null}
