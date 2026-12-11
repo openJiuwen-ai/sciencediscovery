@@ -1094,18 +1094,30 @@ jobs:
             # name is sha-suffixed (not knowable here); match by pattern.
             # gh extracts each artifact into <dest>/<artifact-name>/, so the
             # chain file lands one level down — locate it explicitly.
-            if gh run download -R "${GITHUB_REPOSITORY}" "${PREV_RUN_ID}" \
-                 -p "perf-metrics-linux-${{ matrix.sea_dir }}-*" -D /tmp/perf-prev 2>/dev/null; then
-              # Either convention's carrier is enough to locate the dir —
-              # perf-two-strike.mjs picks between them itself.
-              TREND="$(find /tmp/perf-prev \( -name 'perf-history-linux.json' -o -name 'trend.json' \) -type f 2>/dev/null | head -1 || true)"
-              if [ -n "$TREND" ]; then
-                PREV_DIR="$(dirname "$TREND")"
-              else
-                echo "previous run has no chain file (older than this gate) — fresh chain"
-              fi
+            #
+            # Same rule as the four reads above, and it matters more here: the
+            # probe has just proven this run carries the artifact, so a failed
+            # fetch is a fetch failure, not an absent artifact. Falling back to
+            # "fresh chain" would state something the probe already disproved,
+            # and a transient 5xx or rate limit at download time would quietly
+            # turn a chained verdict into a first-run one — losing both the real
+            # reason and gh's own error. gh's stderr stays in the log for the
+            # same reason it does above: a hard stop has to name the cause.
+            if ! gh run download -R "${GITHUB_REPOSITORY}" "${PREV_RUN_ID}" \
+                 -p "perf-metrics-linux-${{ matrix.sea_dir }}-*" -D /tmp/perf-prev; then
+              echo "could not fetch the chain from run ${PREV_RUN_ID} — refusing to report a fresh chain" >&2
+              exit 1
+            fi
+            # Either convention's carrier is enough to locate the dir —
+            # perf-two-strike.mjs picks between them itself.
+            TREND="$(find /tmp/perf-prev \( -name 'perf-history-linux.json' -o -name 'trend.json' \) -type f 2>/dev/null | head -1 || true)"
+            if [ -n "$TREND" ]; then
+              PREV_DIR="$(dirname "$TREND")"
             else
-              echo "no perf-metrics artifact on the previous run — fresh chain"
+              # The download succeeded, so the artifact is present and this is a
+              # real answer rather than a masked failure: an older run uploaded
+              # the artifact before the gate wrote a chain file into it.
+              echo "previous run has no chain file (older than this gate) — fresh chain"
             fi
           else
             echo "no previous completed run with a perf-metrics artifact on branch ${BRANCH} — fresh chain"
