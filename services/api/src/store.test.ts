@@ -362,6 +362,9 @@ test("default external environment only accepts external records and clears when
 
   await store.setDefaultExternalEnvironmentId("external-1");
   assert.equal(store.getDefaultExternalEnvironmentId(), "external-1");
+  const reopened = new SessionStore(tempRoot);
+  await reopened.load();
+  assert.equal(reopened.getDefaultExternalEnvironmentId(), "external-1", "the default survives a restart");
   await assert.rejects(
     () => store.setDefaultExternalEnvironmentId("starter-python"),
     /must be an external environment/,

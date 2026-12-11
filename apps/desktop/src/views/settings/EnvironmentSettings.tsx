@@ -102,15 +102,17 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
     const disabled = write.busy || loaded.loading;
     const selected = environments.find(item => item.id === selectedId);
     const external = selected?.kind === "external" ? selected : undefined;
+    const canSetDefault = runnerId === "local";
     return <Group heading={text.heading} actions={<>
       <button className="secondary-button" type="button" disabled={disabled} onClick={loaded.reload}>{common.refresh}</button>
-      {setup.state !== "disabled" ? <>
-        <button className="secondary-button" type="button" disabled={disabled}
-          onClick={() => setAddingExternal(true)}>{text.externalAdd}</button>
-        <button className="secondary-button" type="button" disabled={disabled}
-          onClick={() => setCreating(true)}>{text.create}</button>
-      </> : null}
+      {setup.external?.supported ? <button className="secondary-button" type="button" disabled={disabled}
+        onClick={() => setAddingExternal(true)}>{text.externalAdd}</button> : null}
+      {setup.state === "ready" ? <button className="secondary-button" type="button" disabled={disabled}
+        onClick={() => setCreating(true)}>{text.create}</button> : null}
     </>}>
+      {setup.external && !setup.external.supported && setup.external.reason
+        ? <p className="settings-note" title={setup.external.reason}>{text.externalUnsupported}</p>
+        : null}
       {setup.state !== "ready" ? <div className="environment-setup-progress" role="status">
         <Tag>{text.states[setup.state]}</Tag>
         <p>{setup.message}</p>
@@ -135,7 +137,7 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
             {externalEnvironment && environment.external
               ? <small><code>{environment.external.interpreterPath}</code></small> : null}
           </button>
-          {defaultEnvironmentId === environment.id ? <Tag>{text.externalDefault}</Tag> : null}
+          {canSetDefault && defaultEnvironmentId === environment.id ? <Tag>{text.externalDefault}</Tag> : null}
           <Tag>{text.environmentStates[environment.status ?? "ready"]}</Tag>
         </div>;
       })}
@@ -153,7 +155,7 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
               <code>{external ? external.external?.pythonVersion : selected.currentRevisionId}</code>
             </div>
             <div>
-              {external ? <button className="secondary-button" type="button" disabled={disabled}
+              {canSetDefault && external ? <button className="secondary-button" type="button" disabled={disabled}
                 onClick={() => void run(() => setDefaultExternalEnvironment(client, defaultEnvironmentId === selected.id ? null : selected.id))}>
                 {defaultEnvironmentId === selected.id ? text.externalClearDefault : text.externalSetDefault}
               </button> : null}

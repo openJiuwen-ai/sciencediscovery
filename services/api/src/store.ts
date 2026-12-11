@@ -1317,6 +1317,11 @@ export class SessionStore {
       || JSON.stringify(projects) !== JSON.stringify(saved.projects ?? [])
       || !webConnectorMigrated;
     const environments = Array.isArray(saved.environments) ? saved.environments : [];
+    const defaultExternalEnvironmentId = typeof saved.defaultExternalEnvironmentId === "string"
+      && environments.some((environment) => environment.id === saved.defaultExternalEnvironmentId
+        && environment.kind === "external" && environment.status === "ready")
+      ? saved.defaultExternalEnvironmentId
+      : undefined;
     const savedEnvironmentRevisions = Array.isArray(saved.environmentRevisions) && saved.environmentRevisions.length
       ? saved.environmentRevisions
       : [defaultEnvironmentRevision(), defaultShellEnvironmentRevision()];
@@ -1664,6 +1669,7 @@ export class SessionStore {
       environments,
       environmentRevisions,
       environmentSourceSettings,
+      ...(defaultExternalEnvironmentId ? { defaultExternalEnvironmentId } : {}),
       globalSettings,
       ideaTreeSettings,
       mcpProxyPolicies,
