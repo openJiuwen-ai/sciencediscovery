@@ -977,6 +977,9 @@ export const ZH = {
      * and the seconds are dropped there because by then they are noise.
      */
     elapsed: (ms: number) => `用时 ${runSpan(ms)}`,
+    /** The line of a run that completed its answer: the outcome first, then
+     *  the span, as the design writes it (#2391). */
+    completedIn: (ms: number) => `已完成 ${runSpan(ms)}`,
     /** The same span while the run is still going. A long run that reports no
      *  clock at all is indistinguishable from a stuck one, so the line keeps
      *  counting until the final span replaces it. */

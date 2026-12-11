@@ -957,6 +957,8 @@ export const EN: Text = {
     workingTool: (name: string) => `Running ${name}`,
     workingSubagent: (task: string) => `Subagent working: ${task}`,
     elapsed: (ms: number) => `Worked for ${runSpan(ms)}`,
+    /** The line of a run that completed its answer (#2391). */
+    completedIn: (ms: number) => `Completed in ${runSpan(ms)}`,
     elapsedNow: (ms: number) => `Elapsed ${runSpan(ms)}`,
     expand: "▸ Expand",
     collapse: "▼ Collapse",

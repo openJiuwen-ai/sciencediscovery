@@ -264,8 +264,8 @@ describe("a run folds into one line", () => {
         terminal: true,
         turns: [turn({ responses: [response], thinking })],
       });
-      assert.ok(html.indexOf("用时 7 秒") < html.indexOf("你好！"), `duration follows the answer when thinking=${JSON.stringify(thinking)}`);
-      assert.equal((html.match(/>用时 7 秒</gu) ?? []).length, 1);
+      assert.ok(html.indexOf("已完成 7 秒") < html.indexOf("你好！"), `duration follows the answer when thinking=${JSON.stringify(thinking)}`);
+      assert.equal((html.match(/>已完成 7 秒</gu) ?? []).length, 1);
       assert.equal(html.includes('class="msg-collapse run-fold"'), thinking !== "");
     }
   });
@@ -532,7 +532,7 @@ describe("a running turn shows how long it has been going and what it is on", ()
       terminal: true,
       turns: [turn(answered)],
     });
-    assert.match(html, /用时 32 分 32 秒/u);
+    assert.match(html, /已完成 32 分 32 秒/u);
     assert.doesNotMatch(html, /已用/u);
     assert.doesNotMatch(html, /class="collapse-elapsed"/u);
     assert.doesNotMatch(html, /run-spinner/u);
