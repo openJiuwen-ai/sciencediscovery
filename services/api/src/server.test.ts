@@ -4404,12 +4404,13 @@ test("the built-in Runner answers setup queries before its scientific environmen
   // A Runner whose environments are not installed yet reports its setup and refuses its
   // catalog: exactly the state the settings page opens in on a first start.
   const catalogReads: string[] = [];
+  const authorizationBodies: unknown[] = [];
   let state: ScientificEnvironmentSetup["state"] = "not-configured";
   const component = (): ScientificEnvironmentSetup["components"]["conda"] => ({
     action: null, completedAt: null, error: null, message: "Waiting for the installation to start",
     phase: state === "ready" ? "complete" : "pending", startedAt: null, state, updatedAt: new Date().toISOString(),
   });
-  const runner = createHttpServer((request, response) => {
+  const runner = createHttpServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://runner.test");
     const send = (status: number, body: unknown) => {
       response.writeHead(status, { "content-type": "application/json" });
@@ -4437,6 +4438,12 @@ test("the built-in Runner answers setup queries before its scientific environmen
         provisionerVersion: null, startedAt: null, starterPackages: { python: ["python=3.12"], r: ["r-base=4.4"] },
         state, updatedAt: new Date().toISOString(),
       } satisfies ScientificEnvironmentSetup);
+    }
+    if (url.pathname === "/environments/starter-python/authorization" && request.method === "PUT") {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      authorizationBodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      return send(200, environment);
     }
     if (url.pathname === "/environments" || url.pathname === "/environment-revisions") {
       catalogReads.push(url.pathname);
@@ -4486,6 +4493,14 @@ test("the built-in Runner answers setup queries before its scientific environmen
   assert.deepEqual(installed.body.map((item) => item.id), ["starter-python"]);
   const mirrored = await jsonRequest<Environment[]>(`${origin}/api/environments`, { headers: authorization });
   assert.deepEqual(mirrored.body.map((item) => item.id), ["starter-python"]);
+
+  const authorized = await jsonRequest<Environment>(`${origin}/api/runners/local/environments/starter-python/authorization`, {
+    body: JSON.stringify({ authorized: true }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "PUT",
+  });
+  assert.equal(authorized.response.status, 200, JSON.stringify(authorized.body));
+  assert.deepEqual(authorizationBodies, [{ authorized: true }]);
 });
 
 test("an active run keeps its effective settings snapshot while later runs use updates", { timeout: 60_000, tags: ["swarm:required"] }, async (context) => {

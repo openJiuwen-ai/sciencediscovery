@@ -1390,6 +1390,20 @@ test("external environments are refused on platforms this release does not suppo
   );
 });
 
+test("an authorized external install records the revision and audit", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  await store.setExternalInstallAuthorization(environment.id, true);
+  const revision = await store.install(environment.id, ["numpy"], undefined, "pip");
+  assert.match(revision.id, /^external-rev-/u);
+  const saved = store.getEnvironment(environment.id)!;
+  assert.equal(saved.currentRevisionId, revision.id);
+  assert.equal(saved.external?.installAudit?.length, 1);
+  assert.deepEqual(saved.external?.installAudit?.[0]?.packages, ["numpy"]);
+});
+
 test("an external environment below the recommended Python is saved with a warning", async (context) => {
   const fixture = await externalEnvironmentFixture(context, "3.11.9");
   const store = externalStore(fixture.storeRoot);
@@ -1477,6 +1491,8 @@ test("external install authorization is off by default and persists when enabled
 
   const authorized = await store.setExternalInstallAuthorization(environment.id, true);
   assert.equal(authorized.external?.installAuthorized, true);
+  assert.equal(store.resolveRuntime(authorized.currentRevisionId, "python").writable, false,
+    "authorization enables host installs, not writable execution mounts");
 
   const reopened = externalStore(fixture.storeRoot);
   await reopened.initialize();
