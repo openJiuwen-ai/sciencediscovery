@@ -32,7 +32,7 @@ on:
         type: string
         default: ""
       research-cases:
-        description: "Optional comma-separated real research case ids (e.g. DRB-59,DRB-58). When set, Real E2E runs only those cases."
+        description: "Optional comma-separated real research case ids (e.g. DRB-59,DRB-58, or 'long-running' for the 20 slow cases). When set, Real E2E runs only those cases."
         type: string
         default: ""
 

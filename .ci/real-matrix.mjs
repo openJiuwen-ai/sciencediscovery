@@ -6,13 +6,23 @@ import { subplan, validatePlan } from '../test/support/tagged/plan.mjs';
 import { biomniCase, realShards } from '../test/support/tagged/execution.mjs';
 import { l5Tasks } from './biomni-gate.mjs';
 
-/** Optional comma-separated real case ids (e.g. DRB-59,TC-E2E-01). Empty/unset = full plan. */
+/** Curated 20-case validation set of slow L4/L5 real E2E journeys (>30 min baseline). */
+export const LONG_RUNNING_REAL_CASES = [
+  'da-19-4', 'TC-E2E-01', 'da-11-1', 'evolve-rubric-real', 'da-15-2',
+  'da-24-3', 'da-20-4', 'desktop-literature-review-immune-liver-real', 'da-10-3', 'da-26-4',
+  'DRB-75', 'da-15-8', 'Resume a materials research', 'da-10-1', 'DRB-64',
+  'da-13-1', 'da-16-1', 'da-20-3', 'da-6-2', 'DRB-58',
+];
+
+/** Optional comma-separated real case ids (e.g. DRB-59,TC-E2E-01 or long-running). Empty/unset = full plan. */
 export function parseRealCaseFilter(raw = process.env.CI_REAL_CASE_FILTER) {
   if (raw == null || String(raw).trim() === '') return null;
-  const ids = [...new Set(String(raw).split(',').map(s => s.trim()).filter(Boolean))];
+  const tokens = String(raw).split(',').map(s => s.trim()).filter(Boolean);
+  const expanded = tokens.flatMap(token => token === 'long-running' ? LONG_RUNNING_REAL_CASES : [token]);
+  const ids = [...new Set(expanded)];
   if (!ids.length) return null;
   for (const id of ids) {
-    if (!/^[A-Za-z0-9_.:/-]{1,80}$/.test(id)) throw new Error(`INVALID_REAL_CASE_FILTER: ${id}`);
+    if (!/^[A-Za-z0-9 _.:/-]{1,120}$/.test(id)) throw new Error(`INVALID_REAL_CASE_FILTER: ${id}`);
   }
   return ids;
 }
@@ -27,19 +37,23 @@ function realCaseId(entry) {
 /** Keep only the named real cases (e.g. DRB-59). Records filter on the plan. */
 export function applyRealCaseFilter(plan, filterIds) {
   if (!filterIds?.length) return plan;
-  const byId = new Map();
+  const byExact = new Map();
   for (const entry of plan.entries) {
     const id = realCaseId(entry);
     const full = decodeURIComponent(entry.id);
-    if (!byId.has(id)) byId.set(id, entry);
-    if (!byId.has(full)) byId.set(full, entry);
+    if (!byExact.has(id)) byExact.set(id, entry);
+    if (!byExact.has(full)) byExact.set(full, entry);
   }
-  const missing = filterIds.filter(id => !byId.has(id));
-  if (missing.length) throw new Error(`REAL_CASE_FILTER_NOT_IN_PLAN: ${missing.join(',')}`);
   const seen = new Set();
   const matched = [];
   for (const id of filterIds) {
-    const entry = byId.get(id);
+    let entry = byExact.get(id);
+    if (!entry) {
+      const hits = plan.entries.filter(e => decodeURIComponent(e.id).includes(id));
+      if (hits.length > 1) throw new Error(`REAL_CASE_FILTER_AMBIGUOUS: ${id}`);
+      entry = hits[0];
+    }
+    if (!entry) throw new Error(`REAL_CASE_FILTER_NOT_IN_PLAN: ${id}`);
     if (seen.has(entry.key)) continue;
     seen.add(entry.key);
     matched.push(entry);

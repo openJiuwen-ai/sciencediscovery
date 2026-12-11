@@ -12,7 +12,7 @@ import { prepareRealE2EResults } from './prepare-real-e2e-results.mjs';
 import { caseExecutionSummary } from './case-execution.mjs';
 import { profiles } from '../test/support/tagged/profiles.mjs';
 import { biomniCase, realShards } from '../test/support/tagged/execution.mjs';
-import { applyBiomniCaseFilter, applyRealCaseFilter, buildRealMatrix, parseBiomniCaseFilter, parseRealCaseFilter } from './real-matrix.mjs';
+import { applyBiomniCaseFilter, applyRealCaseFilter, buildRealMatrix, LONG_RUNNING_REAL_CASES, parseBiomniCaseFilter, parseRealCaseFilter } from './real-matrix.mjs';
 import { PROVIDER_FAULT } from '../test/support/tagged/provider-fault.mjs';
 import { dataset, l5Tasks, manifestHash, evaluateSuite, projectMetrics, validateMetrics, renderSuite } from './biomni-gate.mjs';
 import { generationTokens, judgeTokens, teamWorkflowEvidence, toolMetrics, orphanedChildExecutions, settled, selectedProcesses, MEASUREMENT_VERSION } from '../test/benchmarks/biomnibench-da/metrics.mjs';
@@ -465,19 +465,28 @@ test('CI_BIOMNI_CASE_FILTER keeps only named Biomni cases and skips the full L5 
 test('CI_REAL_CASE_FILTER selects named research cases such as DRB-59', t => {
   assert.equal(parseRealCaseFilter(''), null);
   assert.deepEqual(parseRealCaseFilter('DRB-59, DRB-58, DRB-59'), ['DRB-59', 'DRB-58']);
-  assert.throws(() => parseRealCaseFilter('bad case'), /INVALID_REAL_CASE_FILTER/);
+  assert.throws(() => parseRealCaseFilter('bad$case'), /INVALID_REAL_CASE_FILTER/);
+  assert.equal(LONG_RUNNING_REAL_CASES.length, 20);
+  assert.deepEqual(parseRealCaseFilter('long-running'), LONG_RUNNING_REAL_CASES);
 
-  const drbCatalog = [
-    ...catalog.slice(0, 2),
-    { id: 'playwright:test/deepresearchbench-swarm.spec.ts::DRB-58%20hard%20delegated%20research%20integration',
-      source: 'test/deepresearchbench-swarm.spec.ts', sourceHash: 'b'.repeat(64), runner: 'playwright',
-      tags: ['category:e2e', 'model:real', 'os:linux', 'arch:amd64', 'tier:l4'] },
-    { id: 'playwright:test/deepresearchbench-swarm.spec.ts::DRB-59%20easy%20delegated%20research%20integration',
-      source: 'test/deepresearchbench-swarm.spec.ts', sourceHash: 'c'.repeat(64), runner: 'playwright',
-      tags: ['category:e2e', 'model:real', 'os:linux', 'arch:amd64', 'tier:l4'] },
-  ];
-  const mixedPlan = createPlan(drbCatalog, { revision: 'candidate', profile: 'l5', selector: profiles.l5.selector,
+  const extraCases = [
+    ['test/deepresearchbench-swarm.spec.ts', 'DRB-58%20hard%20delegated%20research%20integration'],
+    ['test/deepresearchbench-swarm.spec.ts', 'DRB-59%20easy%20delegated%20research%20integration'],
+    ['test/deepresearchbench-swarm.spec.ts', 'DRB-64%20medium%20delegated%20research%20integration'],
+    ['test/deepresearchbench-swarm.spec.ts', 'DRB-75%20very-hard%20delegated%20research%20integration'],
+    ['test/science-research-team-real.spec.ts', 'TC-E2E-01%20research%20team%20with%20custom%20Specialist%20and%20MCP%20signoff'],
+    ['test/evolve-rubric-real.spec.ts', 'a%20judged%20search%20records%20the%20rubric-driven%20scores'],
+    ['test/desktop-literature-review-immune-liver-real.spec.ts', 'desktop%20literature%20review%3A%20adult%20vs%20pediatric%20liver%20immune%20pathways%20with%20a%2014-pathway%20chart'],
+    ['test/journey-idea-tree-l5.spec.ts', 'L5%20Idea%20Tree%3A%20Resume%20a%20materials%20research'],
+  ].map(([source, title], index) => ({
+    id: `playwright:${source}::${title}`,
+    source, sourceHash: String(index).repeat(64).slice(0, 64), runner: 'playwright',
+    tags: ['category:e2e', 'model:real', 'os:linux', 'arch:amd64', 'tier:l4'],
+  }));
+  const mixedPlan = createPlan([...catalog, ...extraCases], { revision: 'candidate', profile: 'l5', selector: profiles.l5.selector,
     targets: [{ os: 'linux', arch: 'amd64' }], execution: { backend: 'hyperbot', model: 'generator', judge: 'judge' } });
+  const longFiltered = applyRealCaseFilter(mixedPlan, parseRealCaseFilter('long-running'));
+  assert.equal(longFiltered.entries.length, 20);
   const filtered = applyRealCaseFilter(mixedPlan, ['DRB-59']);
   assert.deepEqual(filtered.realCaseFilter, ['DRB-59']);
   assert.equal(filtered.entries.length, 1);
