@@ -16,6 +16,7 @@ import { lazy, Suspense, useMemo, useState } from "react";
 
 import type { ComposerReference } from "../api/types.js";
 import { bytesOfDataUrl } from "../app/document-payload.js";
+import type { WorkspaceMedia } from "../app/workspace-media.js";
 import type { PreviewSlot } from "../app/use-workspace.js";
 import { detectStructureFormat } from "../molecular.js";
 import { documentKind, delimitedSeparator } from "../app/preview-kind.js";
@@ -38,6 +39,10 @@ interface Props {
    *  surface simply omit it, and their aliases stay plain text. */
   onReferenceClick?: (reference: ComposerReference, sessionId?: string) => void;
   slot: PreviewSlot;
+  /** The authenticated media a document's own Session can read. Looked up by
+   *  `slot.sessionId`, not the Session open beside the panel: the artifact list
+   *  shows every Session's output. Absent where the preview has no workspace. */
+  workspaceMediaFor?: (sessionId?: string) => WorkspaceMedia | undefined;
 }
 
 function previewName(label: string, path: string): string {
@@ -257,7 +262,7 @@ function PdfView({ name, src }: { name: string; src: string }) {
  * that is drawn. A document this build cannot draw says so rather than showing
  * the bytes it was given as if they were text.
  */
-export function DocumentPreview({ expanded, onExpand, onReferenceClick, slot }: Props) {
+export function DocumentPreview({ expanded, onExpand, onReferenceClick, slot, workspaceMediaFor }: Props) {
   const name = previewName(slot.label, slot.path);
   const content = slot.content ?? "";
   // The callbacks below are created before the early returns so their identity
@@ -271,6 +276,12 @@ export function DocumentPreview({ expanded, onExpand, onReferenceClick, slot }: 
     [onReferenceClick, slot.sessionId],
   );
   const format = useMemo(() => detectStructureFormat({ content, name }), [content, name]);
+  // The document's own Session decides which workspace its images come from;
+  // a tab opened from another Session's artifacts must not read the open one.
+  const workspaceMedia = useMemo(
+    () => workspaceMediaFor?.(slot.sessionId),
+    [slot.sessionId, workspaceMediaFor],
+  );
 
   if (slot.loading) return <div className="doc-placeholder"><span className="spinner" /></div>;
   if (slot.error !== undefined) return <div className="panel-empty">{slot.error}</div>;
@@ -303,7 +314,12 @@ export function DocumentPreview({ expanded, onExpand, onReferenceClick, slot }: 
   if (kind === "markdown") {
     return (
       <div className="text">
-        <Markdown onReferenceClick={markdownClick} references={slot.references}>
+        <Markdown
+          documentPath={slot.path === "" ? undefined : slot.path}
+          onReferenceClick={markdownClick}
+          references={slot.references}
+          workspaceMedia={workspaceMedia}
+        >
           {content}
         </Markdown>
       </div>

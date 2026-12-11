@@ -67,6 +67,19 @@ test("clicking a document that is already open focuses its tab instead of openin
   assert.equal(again.tabs[0]?.content, first.tabs[0]?.content, "and nothing is read again");
 });
 
+test("the same path from another Session is a different document", () => {
+  // The panel lists every Session's artifacts, and two workspaces can hold the
+  // same relative path. Reusing the first Session's tab would show its bytes
+  // under the second Session's name.
+  const first = placeDocument(initialTabState().tabs, HOME_TAB_ID, { ...DOC, sessionId: "session-a" });
+  const same = placeDocument(first.tabs, first.activeTabId, { ...DOC, sessionId: "session-a" });
+  assert.equal(same.reused, true);
+  const other = placeDocument(same.tabs, same.activeTabId, { ...DOC, sessionId: "session-b" });
+  assert.equal(other.reused, false);
+  assert.equal(other.tabs.length, 2);
+  assert.deepEqual(other.tabs.map((tab) => tab.sessionId), ["session-a", "session-b"]);
+});
+
 test("a file's comparison and the file itself are two tabs, whichever opens first", () => {
   const diff = placeDocument(initialTabState().tabs, HOME_TAB_ID, { ...DOC, diff: true, runId: "run-1" });
   assert.equal(diff.tabs[0]?.diffMode, true);
