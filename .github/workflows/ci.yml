@@ -1245,9 +1245,24 @@ jobs:
               CANDIDATES="${CANDIDATES}${LIST}"$'\n'
             done
             for RID in $(printf '%s' "$CANDIDATES" | LC_ALL=C sort -r | awk '{print $2}'); do
-              if gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RID}/artifacts?per_page=100" \
-                   --jq 'any(.artifacts[]; .name | startswith("perf-metrics-linux-${{ matrix.sea_dir }}"))' 2>/dev/null \
-                   | grep -q 'true'; then
+              # Same rule as the two reads above: a probe that cannot answer is
+              # a hard stop, not a "this run has no artifact". Swallowing the
+              # failure here would let a rate limit or a 403 halfway through
+              # the walk end as a fresh chain, and the build would report a
+              # clean first-run verdict while a usable previous run sits
+              # further down the list. The exposure grows with the candidate
+              # count, which is now up to 300 rather than 30.
+              #
+              # gh's own stderr is left in the log on purpose: a hard stop that
+              # reds a build has to say whether it was a rate limit, a 403 or a
+              # 404, otherwise the next reader cannot tell a transient API
+              # failure from a real chain break.
+              if ! HAS_ARTIFACT="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RID}/artifacts?per_page=100" \
+                   --jq 'any(.artifacts[]; .name | startswith("perf-metrics-linux-${{ matrix.sea_dir }}"))')"; then
+                echo "could not read artifacts of run ${RID} — the trend chain would be truncated" >&2
+                exit 1
+              fi
+              if [ "$HAS_ARTIFACT" = "true" ]; then
                 PREV_RUN_ID="$RID"
                 break
               fi

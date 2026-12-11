@@ -24,6 +24,13 @@
 #
 # JIUWENSWARM_CONTEXT_WINDOW_TOKENS=<n> (optional) sets the window JiuwenSwarm compresses conversations against.
 #
+# SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS=<n> (optional, default 180)
+#   bounds how long `start` waits for BOTH published ports to accept TCP
+#   connections, once --status has reported the instance running and published
+#   their numbers. Positive whole seconds; anything else is rejected with an
+#   error before anything is spawned. This is the same variable the packaged
+#   launcher reads, and both sides accept exactly the same values.
+#
 # JiuwenSwarm is installed into its own directory and virtualenv; it is never
 # installed into the ScienceDiscovery environments. Its instance workspace is
 # created under $JIUWENSWARM_HOME/.jiuwenswarm-instances/<name>.
