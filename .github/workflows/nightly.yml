@@ -23,13 +23,27 @@
 # The normal start is a workflow_dispatch from the project schedule shortly
 # after 16:00 UTC. The cron below is only a fallback: GitHub delays scheduled
 # runs by hours, so the guard skips a late cron run when a successful dispatch
-# already produced that night's build.
+# since the boundary actually published that night's build. The evidence is
+# the dispatch's own `Upload packages to GitCode` job concluding success, not
+# the dispatch's inputs: a dispatch with the defaults builds but neither signs
+# nor mirrors, and must not stand in for the night.
 #
 # The cron signs its macOS DMG and mirrors its packages; a dispatch does
-# neither unless it asks (the `stamp` job decides from the event). That makes a
-# dispatch which succeeds before 16:00 UTC the night's build in the guard's
-# eyes, so it is the one that has to set both switches when the night needs a
-# signed, mirrored build.
+# neither unless it asks (the `stamp` job decides from the event). Before the
+# guard read the publish job, a dispatch which succeeded before 16:00 UTC was
+# the night's build in its eyes, so it was the one that had to set both
+# switches when the night needed a signed, mirrored build.
+#
+# The publish job this guard reads was introduced by #2434. A successful
+# dispatch created before it has no such job at all; the guard cannot read that
+# as either answer, so it treats it as inconclusive and keeps today's
+# suppression rather than starting a duplicate night. A dispatch that uploaded
+# only the unsigned DMG still counts as published and still suppresses the
+# cron: requiring the signed artifact would narrow acceptance item 2 of the
+# Issue, which needs the author's agreement, so that residual is accepted and
+# recorded here. The job name is pinned by .ci/nightly-guard.test.mjs, so a
+# rename would fail that test instead of silently making every dispatch
+# inconclusive.
 
 name: Nightly
 
@@ -74,7 +88,8 @@ concurrency:
 jobs:
   # Decides whether this run is the night's build at all. A dispatch always
   # runs. A scheduled run is the fallback: it only runs when no successful
-  # dispatch has been created since the most recent 16:00 UTC boundary.
+  # dispatch since the most recent 16:00 UTC boundary actually published the
+  # night's build.
   guard:
     name: Check for a successful dispatch run
     runs-on: ubuntu-latest
@@ -91,6 +106,8 @@ jobs:
         run: |
           set -euo pipefail
           run=true
+          reason="a workflow_dispatch runs the build directly"
+          summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
           if [[ "${GITHUB_EVENT_NAME}" == "schedule" ]]; then
             # The most recent scheduled time: 16:00 UTC today, or yesterday
             # when a delayed run is created before 16:00 UTC.
@@ -100,20 +117,53 @@ jobs:
               since=$(date -u -d '16:00 yesterday' +%s)
             fi
             since=$(date -u -d "@${since}" +%Y-%m-%dT%H:%M:%SZ)
+            reason="no successful workflow_dispatch since ${since}; this scheduled run builds the night"
             # Only a successful dispatch at or after that boundary suppresses
-            # the fallback. A failed, cancelled or absent dispatch leaves the
-            # scheduled run to do the work. A failing query fails the job: it
-            # must not be mistaken for "no dispatch exists". The branch is the
-            # current ref, matching the concurrency group above, so a dispatch
-            # elsewhere cannot suppress this ref's fallback.
-            count=$(gh run list -R "${GITHUB_REPOSITORY}" -b "${GITHUB_REF_NAME}" \
+            # the fallback, and only when its own jobs say it published. A
+            # failed, cancelled or absent dispatch leaves the scheduled run to
+            # do the work. A failing query fails the job: it must not be
+            # mistaken for either "no dispatch exists" or "it published". The
+            # branch is the current ref, matching the concurrency group above,
+            # so a dispatch elsewhere cannot suppress this ref's fallback.
+            dispatch=$(gh run list -R "${GITHUB_REPOSITORY}" -b "${GITHUB_REF_NAME}" \
               -w nightly.yml -e workflow_dispatch -s success --created ">=${since}" \
-              --limit 1 --json databaseId --jq 'length')
-            if (( count > 0 )); then
-              run=false
+              --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+            if [[ -n "${dispatch}" ]]; then
+              # Read every page: per_page=100 keeps a real nightly's 52 jobs
+              # on one page, but --paginate covers a longer run, and the
+              # publish job is queued last. Count matching lines rather than
+              # trusting one page's .jobs length. The name is the reusable
+              # workflow's composite form,
+              # "Upload packages to GitCode / Upload packages to GitCode"; the
+              # bare name is accepted too for a caller that does not wrap it.
+              # This job exists only after #2434, so a successful dispatch
+              # created before it has no matching job: inconclusive, not "did
+              # not publish", and today's suppression stays.
+              jobs=$(gh api --paginate \
+                "repos/${GITHUB_REPOSITORY}/actions/runs/${dispatch}/jobs?per_page=100" \
+                --jq '.jobs[] | select(.name | test("^Upload packages to GitCode( / Upload packages to GitCode)?$")) | "\(.name)\t\(.conclusion)"')
+              upload_jobs=$(printf '%s\n' "${jobs}" | sed '/^$/d' | wc -l)
+              if (( upload_jobs == 0 )); then
+                run=false
+                reason="successful dispatch ${dispatch} has no 'Upload packages to GitCode' job, which is inconclusive (a pre-#2434 run); suppressing this fallback as before"
+              elif printf '%s\n' "${jobs}" | grep -q $'\tsuccess$'; then
+                run=false
+                reason="successful dispatch ${dispatch} published the night's build (Upload packages to GitCode: success); suppressing this fallback"
+              else
+                conclusions=$(printf '%s\n' "${jobs}" | cut -f2 | paste -sd, -)
+                reason="successful dispatch ${dispatch} did not publish (Upload packages to GitCode: ${conclusions}); this scheduled run builds the night"
+              fi
             fi
           fi
           echo "run=${run}" >> "${GITHUB_OUTPUT}"
+          # `report` is skipped exactly when run=false, so the explanation has
+          # to come from the step that made the decision.
+          {
+            echo "### Nightly guard"
+            echo
+            echo "- Boundary: ${since:-n/a} (the most recent 16:00 UTC)"
+            echo "- Decision: ${reason}"
+          } >> "${summary}"
 
   # A separate job only because GitHub expressions cannot produce a date, and
   # the version has to be decided before the reusable workflow is called.
