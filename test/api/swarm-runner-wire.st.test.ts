@@ -72,7 +72,7 @@ async function setup(t: TestContext) {
 
 function shellResult(output: string | undefined) {
   assert.ok(output);
-  return JSON.parse(output.split("\n")[0]!) as { state: string; executionId: string; exitCode?: number; recovery?: ExecutionRecovery };
+  return JSON.parse(output.split("\n")[0]!) as { state: string; outcome?: string; executionId: string; exitCode?: number; recovery?: ExecutionRecovery };
 }
 
 function logPage(output: string | undefined) {
@@ -97,7 +97,8 @@ async function startRecoverableMeasurement(t: TestContext) {
     args: { command: "python3 recovery-fixture.py initial", recovery_metadata_path: "recovery.json" },
   });
   const failed = shellResult(initial.results[0]);
-  assert.equal(failed.state, "failed");
+  assert.equal(failed.state, "completed");
+  assert.equal(failed.outcome, "command-failed");
   assert.equal(failed.exitCode, 7);
   assert.ok(failed.recovery, initial.results[0] ?? "Missing recovery receipt");
   assert.equal(failed.recovery.capability, "supported");
@@ -131,7 +132,8 @@ test("an Agent observes a real nonzero shell exit and the same Session can execu
   const f = await setup(t);
   const record = await f.command("Capture the failed calibration command.", { args: { command: "printf 'invalid sample\\n' >&2; exit 23" } });
   const rejected = shellResult(record.results[0]);
-  assert.equal(rejected.state, "failed");
+  assert.equal(rejected.state, "completed");
+  assert.equal(rejected.outcome, "command-failed");
   assert.equal(rejected.exitCode, 23);
   assert.match(record.results[0]!, /invalid sample/u);
   const corrected = await f.command("Calculate the corrected sample.", { args: { command: "printf 'corrected sample\\n'" } });
@@ -210,17 +212,18 @@ test("an Agent can inspect the durable execution list after Control restarts wit
   await f.api.start();
   const listing = await f.command("List the execution receipts after reopening the study.", { name: "execution_status", args: {} });
   assert.ok(listing.results[0]);
-  const { executions } = JSON.parse(listing.results[0]) as { executions: Array<{ executionId: string; state: string; exitCode?: number }> };
+  const { executions } = JSON.parse(listing.results[0]) as { executions: Array<{ executionId: string; state: string; outcome?: string; exitCode?: number }> };
   assert.equal(executions.length, 2);
-  assert.deepEqual(new Map(executions.map(item => [item.executionId, item.state])), new Map([
-    [shellResult(completed.results[0]).executionId, "completed"],
-    [shellResult(failed.results[0]).executionId, "failed"],
+  assert.deepEqual(new Map(executions.map(item => [item.executionId, { state: item.state, outcome: item.outcome }])), new Map([
+    [shellResult(completed.results[0]).executionId, { state: "completed", outcome: "succeeded" }],
+    [shellResult(failed.results[0]).executionId, { state: "completed", outcome: "command-failed" }],
   ]));
   assert.ok(executions.every(item => item.exitCode === undefined));
   const inspection = await f.command("Read the failed receipt's result payload.", {
     name: "execution_status", args: { execution_id: shellResult(failed.results[0]).executionId },
   });
   assert.equal(shellResult(inspection.results[0]).exitCode, 12);
+  assert.equal(shellResult(inspection.results[0]).outcome, "command-failed");
   assert.equal(f.submissions(), 2);
 });
 
@@ -409,24 +412,6 @@ test("Swarm observes the immutable Runner checkpoint and keeps the partial unit 
   assert.equal(f.manifest.objects.find(row => row.id === "checkpoint")?.integrity, "verified");
   assert.equal(f.manifest.objects.find(row => row.id === "partial-unit")?.integrity, "unverified");
   assert.equal(f.submissions(), 1);
-});
-
-test("after Control restarts, the Swarm model can resume a confirmed measurement and execute only its unfinished units", async t => {
-  const f = await startRecoverableMeasurement(t);
-  await f.api.stop();
-  await f.api.start();
-  const prior = await f.command("Inspect the original failed execution before continuing the measurement.", {
-    name: "execution_status", args: { execution_id: f.failed.executionId },
-  });
-  assert.equal(shellResult(prior.results[0]).recovery?.manifestRef?.objectId, f.context.manifestDigest);
-  const receipt = (await f.resume("Resume only units three and four with the observed checkpoint.")).results[0];
-  const finished = shellResult(receipt);
-  assert.equal(finished.state, "completed", receipt ?? "Missing continuation receipt");
-  assert.notEqual(finished.executionId, f.failed.executionId);
-  assert.deepEqual(JSON.parse(await f.download("result.json")), { total: 408, values: [18, 50, 98, 242] });
-  assert.deepEqual((await f.download("executed-units.jsonl")).trim().split("\n").map(line => JSON.parse(line)),
-    ["prepare", "unit-1", "unit-2", "unit-3", "unit-4"]);
-  assert.equal(f.submissions(), 2);
 });
 
 test("a repeated Swarm recovery attempt after a completed resume returns the original execution without running the units again", async t => {

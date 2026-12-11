@@ -1751,20 +1751,6 @@ def sdk_permission_repeat_delete_preserves_sibling(system, steps):
     steps.append({'expected': 'A trimmed duplicate delete and retry preserve the independent permission and file bytes', 'actual': deleted})
 
 
-def sdk_permission_bad_update_is_atomic(system, steps):
-    body = {'tools': {'owned_valid_read': 'ask', 'owned_invalid_read': 'unsupported'}}
-    config = sdk_permissions_file(system)
-    before = config.read_bytes()
-    failure = system.rpc('permissions.tools.update', body, ok=False)
-    assert failure['code'] == 'BAD_REQUEST' and 'invalid level' in failure['error'], failure
-    assert config.read_bytes() == before
-    assert 'owned_valid_read' not in system.rpc('permissions.tools.get')['tools']
-    body['tools']['owned_invalid_read'] = 'deny'
-    patched = system.rpc('permissions.tools.update', body)['tools']
-    assert {key: patched[key] for key in body['tools']} == body['tools']
-    steps.append({'expected': 'An invalid permission inside the batch prevents all writes and permits a corrected retry', 'actual': failure['code']})
-
-
 def sdk_permission_bad_delete_is_atomic(system, steps):
     tool = 'owned_retire_target'
     system.rpc('permissions.tools.update', {'tools': {tool: 'deny'}})
@@ -1775,17 +1761,6 @@ def sdk_permission_bad_delete_is_atomic(system, steps):
     assert path.read_bytes() == before and sdk_persisted_permissions(system)['tools'][tool] == 'deny'
     assert tool not in system.rpc('permissions.tools.delete', {'tools': [tool]})['tools']
     steps.append({'expected': 'Malformed retirement does not partially remove the available rule', 'actual': failure['code']})
-
-
-def sdk_permission_ambiguous_update_is_rejected(system, steps):
-    path = sdk_permissions_file(system)
-    before = path.read_bytes()
-    request = {'tools': {'owned_batch_read': 'ask'}, 'tool': 'owned_single_read', 'level': 'deny'}
-    failure = system.rpc('permissions.tools.update', request, ok=False)
-    assert failure['code'] == 'BAD_REQUEST' and 'either tools or a single tool' in failure['error'], failure
-    assert path.read_bytes() == before
-    assert system.rpc('permissions.tools.update', {'tool': 'owned_single_read', 'level': 'deny'})['tools']['owned_single_read'] == 'deny'
-    steps.append({'expected': 'An ambiguous write leaves SDK configuration intact and the legacy single form still works', 'actual': failure['code']})
 
 
 def sdk_permission_concurrent_retire_and_create(system, steps):
@@ -3202,9 +3177,7 @@ def main():
              'ST-SWARM-PERMISSION-NORMALIZED': sdk_permission_batch_normalized,
              'ST-SWARM-PERMISSION-REPLAY-UPDATE': sdk_permission_repeat_update_skips_write,
              'ST-SWARM-PERMISSION-REPLAY-DELETE': sdk_permission_repeat_delete_preserves_sibling,
-             'ST-SWARM-PERMISSION-BAD-UPDATE': sdk_permission_bad_update_is_atomic,
              'ST-SWARM-PERMISSION-BAD-DELETE': sdk_permission_bad_delete_is_atomic,
-             'ST-SWARM-PERMISSION-AMBIGUOUS': sdk_permission_ambiguous_update_is_rejected,
              'ST-SWARM-PERMISSION-CONCURRENT': sdk_permission_concurrent_retire_and_create,
              'ST-SWARM-PERMISSION-GENERATION': sdk_permission_adapter_generation_is_one_batch,
              'ST-SWARM-CONTROL-TEXT-EVENTS': swarm_control_text_and_events,

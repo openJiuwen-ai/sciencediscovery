@@ -62,7 +62,7 @@ async function setup(t: TestContext) {
     assert.ok(["queued", "running"].includes(receipt.state));
     return receipt.executionId;
   };
-  const delivered = async (executionId: string, state: "completed" | "failed" = "completed") => {
+  const delivered = async (executionId: string, outcome: "succeeded" | "command-failed" = "succeeded") => {
     const received = (run: SessionRun) => run.automaticWake && run.notificationDelivery?.notifications
       .some(row => row.kind === "execution" && row.sourceId === executionId);
     const settled = await waitFor(runs, list => list.some(run => received(run) && run.status === "completed"), 40_000);
@@ -70,7 +70,7 @@ async function setup(t: TestContext) {
     assert.equal(wakes.length, 1);
     const detail = await read<SessionDetail>("");
     const records = detail.messages.flatMap(row => row.runtimeNotice?.records ?? []).filter(row => row.sourceId === executionId);
-    assert.deepEqual(records, [{ agentId: "main", kind: "execution", sourceId: executionId, runnerId: "local", state }]);
+    assert.deepEqual(records, [{ agentId: "main", kind: "execution", sourceId: executionId, runnerId: "local", state: "completed", outcome }]);
     assert.ok(outbound(executionId));
     return wakes[0]!;
   };
@@ -142,7 +142,7 @@ test("an execution completed and read during a Swarm tool call does not produce 
   assert.equal(f.submissions(), 2);
 });
 
-test("a background Runner failure delivers the failed execution state to Swarm before a separate command can recover", async t => {
+test("a background command failure delivers its completed execution and failed outcome to Swarm before a separate command can recover", async t => {
   const f = await setup(t);
   const [output] = await f.invoke("Start a controlled background calibration that will stop with a nonzero exit.", {
     name: "run_shell", args: { background: true, command: "while [ ! -f owned-release.signal ]; do sleep 0.05; done; exit 19" },
@@ -150,8 +150,10 @@ test("a background Runner failure delivers the failed execution state to Swarm b
   const receipt = JSON.parse(output!.split("\n")[0]!) as ToolReply;
   assert.ok(["queued", "running"].includes(receipt.state));
   await f.release();
-  const wake = await f.delivered(receipt.executionId, "failed");
-  assert.match(wake.notificationDelivery?.notifications[0]?.message ?? "", /failed/u);
+  const wake = await f.delivered(receipt.executionId, "command-failed");
+  const message = wake.notificationDelivery?.notifications[0]?.message ?? "";
+  assert.match(message, /completed; the command exited non-zero; provenance committed/u);
+  assert.match(message, /Do not replay the command\./u);
   const [recovered] = await f.invoke("Run an independent corrected measurement after inspecting the failure.", {
     name: "run_shell", args: { command: "printf 'Corrected background observation\\n'" },
   });

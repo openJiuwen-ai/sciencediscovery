@@ -42,12 +42,21 @@ async function body<T>(response: Response, status = 200): Promise<T> {
 async function setup(t: TestContext, reply: (call: Call, response: ServerResponse) => void) {
   const python = await prepareResearchPython("gateway", process.env.SCIENCE_ST_GATEWAY_PYTHON);
   const calls: Call[] = [];
+  const readinessCalls: Call[] = [];
   const upstream = await ownedHttp(async (request, response) => {
     let raw = "";
     for await (const chunk of request) raw += chunk;
     const call = { method: request.method!, url: request.url!, authorization: request.headers.authorization, input: raw ? JSON.parse(raw) as unknown : undefined };
-    calls.push(call);
     if (call.authorization !== `Bearer ${wikiToken}`) return responseJson(response, { error: "Owned wiki requires its own token" }, 401);
+    // Source readiness is a real, authenticated search, independent of the
+    // scenario's page/error response. Do not count it as an Agent tool call.
+    const input = call.input as Record<string, unknown> | undefined;
+    if (call.method === "POST" && call.url === "/api/v1/query/structured"
+      && input?.question === "health" && input.top_k === 1 && input.mode === "hybrid") {
+      readinessCalls.push(call);
+      return responseJson(response, { sources: [] });
+    }
+    calls.push(call);
     reply(call, response);
   });
   t.after(upstream.close);
@@ -110,12 +119,13 @@ async function setup(t: TestContext, reply: (call: Call, response: ServerRespons
     assert.ok(receipt);
     return { output: await modelToolText(receipt.content), offered: offer(index) };
   };
-  return { ...f, call, calls, discover, normalized, offer, select, turn };
+  return { ...f, call, calls, readinessCalls, discover, normalized, offer, select, turn };
 }
 
 test("Swarm Wiki search trims the query and retrieves indexed sources without claiming full documents", async t => {
   const f = await setup(t, (_call, response) => responseJson(response, { sources: [{ page_id: "lab\\方 法.md", title: "Calibration index", summary: "Summary only", source_refs: ["manual:101"] }] }));
   const hit = await f.call("search", { query: "  calibration α  " }, "Find the calibration summary in the Wiki.");
+  assert.ok(f.readinessCalls.length > 0, "the real authenticated readiness probe must run");
   assert.deepEqual(f.calls.map(row => [row.method, row.url, row.input]), [["POST", "/api/v1/query/structured", { question: "calibration α", top_k: 5, mode: "hybrid" }]]);
   const visible = JSON.parse(hit.output) as Output;
   assert.equal(visible.records?.[0]?.id, "lab/方 法.md");

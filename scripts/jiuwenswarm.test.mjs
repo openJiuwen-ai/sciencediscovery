@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, readdirSync, existsSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -110,6 +110,74 @@ const shellFunction = (name) => {
   const end = service.indexOf("\n}\n", start);
   return service.slice(start + 1, end + 3);
 };
+
+for (const scenario of ["retry-success", "exhausted", "foreign", "empty", "wrong-tag", "move-failure"]) {
+  test(`SDK provisioning isolates and cleans downloads (${scenario})`, () => {
+    const temporary = mkdtempSync(join(tmpdir(), "sd-sdk-clone-"));
+    try {
+      const upstream = join(temporary, "upstream");
+      const root = join(temporary, "install");
+      const src = join(root, "src");
+      const bin = join(temporary, "bin");
+      const counter = join(temporary, "attempts");
+      mkdirSync(upstream);
+      mkdirSync(root);
+      mkdirSync(bin);
+      const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+      const git = (...args) => execFileSync(realGit, args, { cwd: upstream, encoding: "utf8" });
+      git("init", "--quiet");
+      writeFileSync(join(upstream, "payload"), "owned SDK contents\n");
+      git("add", "payload");
+      git("-c", "user.name=SDK fixture", "-c", "user.email=sdk@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--quiet", "-m", "fixture");
+      git("-c", "tag.gpgsign=false", "tag", "workswarm0.2.6");
+      writeFileSync(join(bin, "git"), `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == clone ]]; then
+  attempt=0
+  [[ ! -f "$CLONE_COUNTER" ]] || read -r attempt < "$CLONE_COUNTER"
+  attempt=$((attempt + 1))
+  printf '%s\\n' "$attempt" > "$CLONE_COUNTER"
+  if (( attempt <= CLONE_FAILURES )); then
+    mkdir -p "\${@: -1}"
+    printf 'partial transfer' > "\${@: -1}/partial"
+    exit 1
+  fi
+elif [[ "$SCENARIO" == wrong-tag ]]; then
+  printf 'unexpected-tag\\n'
+  exit 0
+fi
+exec "$REAL_GIT" "$@"
+`, { mode: 0o755 });
+      if (scenario === "move-failure") {
+        writeFileSync(join(bin, "mv"), "#!/usr/bin/env bash\nexit 1\n", { mode: 0o755 });
+      }
+      if (scenario === "empty" || scenario === "foreign") mkdirSync(src);
+      if (scenario === "foreign") writeFileSync(join(src, ".owned"), "do not overwrite");
+      const result = spawnSync("bash", ["-ec", `${shellFunction("clone_pinned_sdk")}\nclone_pinned_sdk`], {
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, REAL_GIT: realGit,
+          jw_root: root, jw_src: src, jw_tag: "workswarm0.2.6", jw_git_url: `file://${upstream}`,
+          CLONE_COUNTER: counter, CLONE_FAILURES: scenario === "retry-success" ? "2" : scenario === "exhausted" ? "3" : "0",
+          SCENARIO: scenario },
+        encoding: "utf8", timeout: 30_000,
+      });
+      assert.ifError(result.error);
+      const success = scenario === "retry-success" || scenario === "empty";
+      if (success) {
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(readFileSync(join(src, "payload"), "utf8"), "owned SDK contents\n");
+        assert.equal(execFileSync(realGit, ["-C", src, "describe", "--tags", "--exact-match"], { encoding: "utf8" }).trim(), "workswarm0.2.6");
+        assert.equal(existsSync(join(src, "partial")), false);
+      } else {
+        assert.notEqual(result.status, 0, result.stderr);
+        if (scenario === "foreign") assert.equal(readFileSync(join(src, ".owned"), "utf8"), "do not overwrite");
+        else assert.equal(existsSync(src), false);
+      }
+      assert.equal(existsSync(counter) ? Number(readFileSync(counter, "utf8")) : 0,
+        scenario === "foreign" ? 0 : ["retry-success", "exhausted"].includes(scenario) ? 3 : 1);
+      assert.deepEqual(readdirSync(root).filter(name => name.startsWith(".sdk-clone.")), []);
+    } finally { rmSync(temporary, { recursive: true, force: true }); }
+  });
+}
 
 const listen = () => new Promise((resolvePort, reject) => {
   const child = spawn(process.execPath, ["-e", `
