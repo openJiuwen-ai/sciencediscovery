@@ -1039,18 +1039,23 @@ export class EnvironmentStore {
       }
     };
     const installed = [...inputs];
-    // pip reaches a SOCKS route through its own urllib3/requests stack, so the
-    // external interpreter needs PySocks just like a managed prefix does. The
-    // offline cache is seeded with the starter contract and skips the probe,
-    // matching the managed branch.
+    // pip reaches a SOCKS route through its own urllib3/requests stack, which
+    // needs PySocks inside the external environment. Bootstrapping it with pip
+    // is circular — pip cannot reach the index over SOCKS before it exists —
+    // and the platform does not own this prefix to provision it another way.
     if (!this.config.packageCacheDir) {
       const socksRouted = [childEnvironment.all_proxy, childEnvironment.ALL_PROXY]
         .find((value) => typeof value === "string" && value.startsWith("socks5:"));
       if (socksRouted) {
-        const hasSocks = await runPip(["-I", "-c", "import socks"], 30_000).then(() => true, () => false);
+        const hasSocks = await execFileAsync(details.interpreterPath, ["-I", "-c", "import socks"], {
+          encoding: "utf8",
+          env: childEnvironment,
+          killSignal: "SIGTERM",
+          maxBuffer: 1024 * 1024,
+          timeout: 30_000,
+        }).then(() => true, () => false);
         if (!hasSocks) {
-          await runPip([...pipArguments, "pysocks"]);
-          installed.push("pysocks");
+          throw new Error("External environments cannot install through a SOCKS proxy until PySocks is installed inside the environment; install PySocks there, or configure an HTTP proxy, and retry");
         }
       }
     }
@@ -1071,7 +1076,7 @@ export class EnvironmentStore {
         at: new Date().toISOString(),
         before,
         error: error instanceof Error ? error.message : String(error),
-        packages: installed,
+        packages: inputs,
       }].slice(-20);
       environment.updatedAt = new Date().toISOString();
       await this.saveExternalEnvironments();
@@ -1096,7 +1101,7 @@ export class EnvironmentStore {
       after: inventory.packages,
       at: new Date().toISOString(),
       before,
-      packages: installed,
+      packages: inputs,
     }].slice(-20);
     environment.currentRevisionId = externalEnvironmentRevisionId(details.provenanceId);
     environment.updatedAt = new Date().toISOString();
