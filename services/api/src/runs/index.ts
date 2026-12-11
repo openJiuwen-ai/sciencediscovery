@@ -1297,6 +1297,7 @@ async function executeAgentRun(
     content: messagePromptContent(message),
   }));
   const pendingManualNotice = previousMessages.at(-1)?.kind === "review_notice" ? previousMessages.at(-1) : undefined;
+  const approvalsByJiuwenSwarm = Boolean(jiuwenSwarmConfigFromEnv());
   const readyReviewFeedback = (await store.listReviewFeedback(sessionId)).filter((feedback) => feedback.status === "ready");
   const reviewFeedbackContext = readyReviewFeedback.length
     ? [
@@ -1320,7 +1321,7 @@ async function executeAgentRun(
         "A manual Reviewer notice is pending. Address its findings in this response by correcting the work or explaining why a finding does not apply, with record evidence.",
         pendingManualNotice.content,
       ] : []),
-      ...(reviewFeedbackContext ? [reviewFeedbackContext] : []),
+      ...(!approvalsByJiuwenSwarm && reviewFeedbackContext ? [reviewFeedbackContext] : []),
     ].join("\n\n"),
   };
   const promptMessages = [...manifestHistory, promptUserMessage];
@@ -1472,7 +1473,6 @@ async function executeAgentRun(
   };
   let mainExecution: ReturnType<typeof runMainRequestExecution> | undefined;
   const externalWaitByExecution = new Map<string, () => () => void>();
-  const approvalsByJiuwenSwarm = Boolean(jiuwenSwarmConfigFromEnv());
   // A call JiuwenSwarm's permission engine stopped, put to the user as one of ours.
   const requestApproval: NonNullable<WorkspaceAgentOptions["requestApproval"]> = async ({ description, resource, summary, toolCallId }, signal) => {
     // With the run as its execution: an approval given before the run (a preflight) must not answer this question.
@@ -1509,10 +1509,11 @@ async function executeAgentRun(
     },
     readEpoch: () => store.getSessionPermissionEpoch(sessionId),
     readAuthorization: (authorizationId) => store.getPermissionAuthorization(authorizationId),
-    // With the JiuwenSwarm backend its permission engine decides before a tool runs; ScienceDiscovery records that.
-    // That path authorizes outright and never waits, so it carries no wait limit.
+    // Record decisions JiuwenSwarm already made without a local wait limit.
+    // The ScienceDiscovery web broker still owns per-query and per-host approval in product-tool mode.
     requestPermission: routeSpecialistPermissions(
       (action, resource, summary, context) => approvalsByJiuwenSwarm && action !== "direct_code" && action !== "sandbox_network"
+        && context?.description?.kind !== "web"
         ? store.authorizeByJiuwenSwarm(sessionId, action, resource, context)
         : store.requestPermission(sessionId, action, resource, summary, withWaitLimit(context)),
       (action, resource, summary, context) => store.requestPermission(sessionId, action, resource, summary, withWaitLimit(context)),
@@ -1696,6 +1697,7 @@ async function executeAgentRun(
     },
     enabledConnectorIds: settingsSnapshot.enabledConnectorIds,
     ...(approvalsByJiuwenSwarm ? { requestApproval } : {}),
+    ...(approvalsByJiuwenSwarm && reviewFeedbackContext ? { turnReviewFeedback: reviewFeedbackContext } : {}),
     memoryGraphEnabled: memoryGraphSink.enabled,
     seedModelContext: Boolean(session.researchSnapshot && promptHistory.length),
     ...createArtifactBindings(store.workspacePath(sessionId), runId),
@@ -2807,6 +2809,7 @@ async function executeAgentRun(
         ...(Object.keys(event.args).length ? { args: structuredClone(event.args) } : {}),
         id: event.toolCallId,
         name: event.toolName,
+        outputStream: toolOutputStreamId(event.toolCallId),
         status: "running",
       };
       traces.set(trace.id, trace);
@@ -3241,7 +3244,10 @@ export async function cancelCurrentSessionRun(
   store.invalidateConnectorConfigurationRequestsForStop(sessionId);
   const active = await findCurrentCancelableRun(store, sessionId);
   if (!active) {
-    sendJson(response, legacyResponse ? 202 : 200, { cancelled: true, sessionId } satisfies CancelRunResult);
+    // The modern Stop client settles from the stored terminal record when
+    // there is no active run: no cancellation SSE will arrive in this case.
+    // Legacy callers retain their historical accepted/idempotent response.
+    sendJson(response, legacyResponse ? 202 : 200, { cancelled: legacyResponse ? true : false, sessionId } satisfies CancelRunResult);
     return;
   }
   cancelledRuns.add(active.id);

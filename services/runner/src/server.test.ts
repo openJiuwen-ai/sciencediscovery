@@ -104,6 +104,20 @@ test("a starved stream says the budget was spent instead of coming back empty", 
   assert.equal(again.text, starved.text);
 });
 
+test("truncating stdout keeps complete UTF-8 characters on both ends within the byte budget", () => {
+  const text = "head:" + "科研".repeat(100) + ":tail";
+  for (const maxBytes of [115, 116, 117]) {
+    const clipped = truncateToBudget(text, maxBytes);
+    assert.ok(Buffer.byteLength(clipped) <= maxBytes);
+    assert.ok(!clipped.includes("\uFFFD"), clipped);
+    const [head, , tail] = clipped.split("\n");
+    assert.match(head!, /^head:[科研]+$/u);
+    assert.match(tail!, /^[科研]+:tail$/u);
+    assert.ok(text.startsWith(head!), clipped);
+    assert.ok(text.endsWith(tail!), clipped);
+  }
+});
+
 function epoch(): PermissionEpoch {
   return {
     createdAt: new Date().toISOString(),
