@@ -1496,6 +1496,19 @@ test("a failed authorization save restores the previous authorization", async (c
   assert.equal(listed.updatedAt, environment.updatedAt);
 });
 
+test("Windows reports external environments without requiring a sandbox", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = new EnvironmentStore({
+    allowedChannels: ["conda-forge"],
+    enabled: true,
+    platform: "win32",
+    root: fixture.storeRoot,
+    runnerVersion: "test",
+  });
+  await store.initialize();
+  assert.deepEqual(store.externalCapability, { readOnlyEnforced: false, supported: true });
+});
+
 test("an external environment below the recommended Python is saved with a warning", async (context) => {
   const fixture = await externalEnvironmentFixture(context, "3.11.9");
   const store = externalStore(fixture.storeRoot);
