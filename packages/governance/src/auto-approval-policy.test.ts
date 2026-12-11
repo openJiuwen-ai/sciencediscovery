@@ -29,7 +29,13 @@ const LINUX = {
 const identityResolve = (candidate: string) => candidate;
 
 function shell(command: string, overrides: Partial<AutoApprovalInput> = {}) {
-  return decideAutoApproval({ ...LINUX, description: { command, kind: "shell" }, resolveRealPath: identityResolve, ...overrides });
+  return decideAutoApproval({
+    ...LINUX,
+    description: { command, kind: "shell" },
+    isDirectory: () => false,
+    resolveRealPath: identityResolve,
+    ...overrides,
+  });
 }
 
 function python(command: string, overrides: Partial<AutoApprovalInput> = {}) {
@@ -49,7 +55,7 @@ function assertAsks(decision: ReturnType<typeof decideAutoApproval>, rule?: stri
 test("read-only shell commands are allowed", () => {
   for (const command of [
     "ls", "ls -la", "pwd", "cat notes.md", "cat ./notes.md", "head -20 notes.md", "tail notes.md",
-    "wc -l notes.md", "file notes.md", "stat notes.md", "du -sh .", "rg CRISPR .",
+    "wc -l notes.md", "file notes.md", "stat notes.md", "du -sh .", "rg CRISPR notes.md",
     "grep -n CRISPR notes.md", "find . -name '*.py'", "sed -n '1,10p' notes.md", "echo hello",
   ]) {
     assertAllowed(shell(command), "read-only-command");
@@ -142,7 +148,10 @@ test("paths outside the workspace ask, paths inside do not", () => {
   assertAsks(shell("rg --follow KEY ."), "recursive-hidden");
   assertAsks(shell("rg --no-ignore KEY ."), "recursive-hidden");
   assertAsks(shell("rg --no-ignore-vcs KEY ."), "recursive-hidden");
-  assertAllowed(shell("rg KEY ."));
+  assertAsks(shell("rg KEY .", { isDirectory: () => true }), "directory-search");
+  assertAsks(shell("rg KEY"), "directory-search");
+  assertAllowed(shell("rg KEY notes.md"));
+  assertAsks(shell("rg KEY credentials.json"), "sensitive-path");
   // A filter pattern is not a path; a file operand still is.
   assertAllowed(shell("grep --include='*.py' -n KEY notes.md"));
   assertAllowed(shell("rg --glob='*.ts' KEY ."));
@@ -159,12 +168,22 @@ test("paths outside the workspace ask, paths inside do not", () => {
   assertAsks(decideAutoApproval({ ...LINUX, description: { command: "cat notes.md", kind: "shell" } }), "path-unverified");
   // Walkers that follow a symlink cannot prove where they read.
   assertAsks(shell("find -L . -name '*.py'"), "follow-symlink");
+  assertAsks(shell("find sub -follow -type f"), "follow-symlink");
   assertAsks(shell("du -L ."), "follow-symlink");
+  assertAsks(shell("du -sL sub"), "follow-symlink");
+  assertAsks(shell("du --dereference-args sub"), "follow-symlink");
   assertAsks(shell("file -L link"), "follow-symlink");
   assertAsks(shell("stat -L link"), "follow-symlink");
   assertAsks(shell("ls -L link"), "follow-symlink");
+  assertAsks(shell("ls -lL sub"), "follow-symlink");
+  assertAsks(shell("ls -lH sub"), "follow-symlink");
   // A sed script file can write or execute, in every spelling.
   assertAsks(shell("sed -n -nf evil.sed 1p notes.md"), "writes-or-runs");
+  // The script itself must be a print range; a 1p input file is not a script.
+  assertAsks(shell("sed -n 'e touch /tmp/x' 1p notes.md"), "writes-or-runs");
+  assertAsks(shell("sed -n 'w /tmp/x' 1p notes.md"), "writes-or-runs");
+  assertAsks(shell("sed -n --expression='e touch /tmp/x' 1p notes.md"), "writes-or-runs");
+  assertAllowed(shell("sed -n -e '1p' notes.md"));
   // The -f operand is a path in exact, clustered and --flag=value forms.
   assertAsks(shell("grep -nf /etc/passwd notes.md"), "path-outside-workspace");
   assertAsks(shell("grep -nf.env notes.md"), "sensitive-path");
