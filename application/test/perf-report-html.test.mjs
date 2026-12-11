@@ -1401,6 +1401,10 @@ test("win chain: perf-local-metrics-win.ps1 writes the same contract (D3 JSONs, 
 test("win smoke: perf-smoke-win.ps1 keeps the mac smoke's rails and chat chain (static contract)", () => {
   const ps1 = readFileSync(join(here, "scripts", "perf-smoke-win.ps1"), "utf8");
   const mac = readFileSync(join(here, "scripts", "perf-smoke-mac.sh"), "utf8");
+  // rail 3 is sliced out by several assertions below, so the slice is taken in
+  // one place — a second copy of the same indexOf pair could drift from the
+  // first and quietly assert against a different region.
+  const rail3For = (src) => src.slice(src.indexOf("# --- rail 3"), src.indexOf("# --- throwaway dirs"));
 
   // rail 1: wizard state backup/seed/restore — the real %APPDATA% user
   // state, seeded step=done + a throwaway dataDir, restored on every exit
@@ -1443,16 +1447,42 @@ test("win smoke: perf-smoke-win.ps1 keeps the mac smoke's rails and chat chain (
     "rail 3: the probe's argv is read from Win32_Process (a parent cannot read a child's environment)");
   assert.ok(/SD_SMOKE_PROBE_WAIT_MS/.test(ps1),
     "rail 3: the wait for the detached probes is bounded and configurable");
+  // F22: the env var's NAME being present says nothing about whether the wait is
+  // still bounded — the name also appears in the file's own header docs and in
+  // the TryParse, so deleting the comparison outright left every suite green
+  // (measured: 95/95 on this head). What makes the wait bounded is the
+  // comparison INSIDE the loop, and only that can be asserted. Without it a
+  // same-named process that never exits polls every 2s until the job times out,
+  // instead of failing after 180s with a message that names the pid.
+  const waitLoop = rail3For(ps1).slice(rail3For(ps1).indexOf("while ($true)"));
+  assert.match(waitLoop, /UtcNow\s+-ge\s+\$probeDeadline/,
+    "rail 3: the probe wait must compare the clock against $probeDeadline INSIDE the while loop — the bound, not just its name");
+  assert.match(waitLoop, /UtcNow\s+-ge\s+\$probeDeadline\s*\)\s*\{\s*break/,
+    "rail 3: reaching the deadline must break the loop, not merely be computed");
   // A bare exe must NOT be classified as a probe: no rule may treat "no
-  // arguments" as safe. The only `continue` that skips a process has to be the
-  // frozen-verify-probe one.
-  const rail3 = ps1.slice(ps1.indexOf("# --- rail 3"), ps1.indexOf("# --- throwaway dirs"));
+  // arguments" as safe. Every `continue` that skips a process has to be one of
+  // exactly two kinds, and each has to be gated on what it claims:
+  //
+  //   1. the frozen-verify-probe one, gated on that script name;
+  //   2. the F23 one, gated on TWO independent reads agreeing the pid is gone.
+  //
+  // Counting continues alone is no longer the property — an ungated third
+  // `continue` anywhere in rail 3 would let a real instance through, which is
+  // the thing rail 3 exists to prevent.
+  const rail3 = rail3For(ps1);
   assert.ok(rail3.length > 0, "rail 3 block must be locatable");
   const continues = rail3.match(/continue/g) ?? [];
-  assert.equal(continues.length, 1,
-    "rail 3: exactly one process may be skipped as a probe — the frozen-verify one; any other skip lets a real instance through");
+  assert.equal(continues.length, 2,
+    "rail 3: exactly two skips are allowed — the frozen-verify probe and the confirmed-exited pid; any other lets a real instance through");
   assert.ok(/frozen-verify-probe\\\.cjs'\)\s*\{[\s\S]{0,400}?continue/.test(rail3),
-    "rail 3: the one skip must be gated on the frozen-verify-probe script name");
+    "rail 3: the probe skip must be gated on the frozen-verify-probe script name");
+  // F23's skip must not be reachable on a single signal. $null from WMI means
+  // both "the process is gone" and "this query could not read it", and the
+  // second must stay fail-closed — so the skip requires Get-Process to agree.
+  assert.match(rail3, /\$null\s+-eq\s+\$cim[\s\S]{0,400}?Get-Process\s+-Id[\s\S]{0,200}?\$null\s+-eq\s+\$still[\s\S]{0,200}?\$gone\s*=\s*\$true/,
+    "rail 3: a pid may only be dropped as exited when WMI AND Get-Process both fail to see it");
+  assert.ok(!/\$null\s+-eq\s+\$cim\s*\)\s*\{\s*\$gone\s*=\s*\$true/.test(rail3),
+    "rail 3: a single $null from WMI must never be enough to drop a process — an unreadable command line is not an exited one");
 
   // ③ measures a first-install shape, so the copy must not carry the install
   // probe's stamps. Both would change what ③ means, and which one lands depends
