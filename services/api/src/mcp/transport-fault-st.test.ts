@@ -256,7 +256,8 @@ test("M01: an unresolvable host is reported by the connection test without a cal
 
 test("M01 (#2114): a read timeout keeps its budget in the typed envelope", async (context) => {
   const f = await fixture(context);
-  const saved = await f.save({ name: "Slow server", transport: "http", url: `${f.faultOrigin}/mcp`, enabled: true, timeoutSeconds: 1 }) as { id: string };
+  const saved = await f.save({ name: "Slow server", transport: "http", url: `${f.faultOrigin}/mcp`, enabled: true, timeoutSeconds: 1 }) as { id: string; timeoutSeconds: number };
+  assert.equal(saved.timeoutSeconds, 1, "the API saved the one-second deadline");
   await f.ok(`/api/mcp/servers/${saved.id}/test`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
   await ready(f, saved.id);
   f.fault.script(["delay"]);
@@ -268,7 +269,11 @@ test("M01 (#2114): a read timeout keeps its budget in the typed envelope", async
   assert.equal(timeout.errorCode, "TIMEOUT");
   assert.equal(timeout.failure?.kind, "transport");
   assert.equal(timeout.failure?.failureKind, "timeout");
-  assert.equal(timeout.failure?.budgetS, 1, "the per-call timeout is the recorded budget");
+  assert.equal(f.fault.state.calls, 1, "the delayed tool call reached the server");
+  // The attempt inherits the invocation deadline, which can have already spent time.
+  const budget = timeout.failure?.budgetS;
+  assert.ok(typeof budget === "number" && budget > 0 && budget <= saved.timeoutSeconds,
+    `the timeout records a positive attempt budget within the saved deadline: ${budget}`);
   assert.equal(timeout.failure?.endpoint, f.faultOrigin);
   assert.equal(timeout.failure?.method, "POST");
   assert.doesNotMatch(JSON.stringify(timeout), /\/mcp/);

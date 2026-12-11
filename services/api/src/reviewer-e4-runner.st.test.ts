@@ -12,9 +12,10 @@ test("R2-REV-006 real Runner data code and stdout CAS require all issued E4 loca
   const data = await f.publish("outputs/rates.csv", "metric,rate\nresponse,42%\n", { stdout: "42%\n" });
   assert.equal(data.execution.status, "succeeded"); assert.deepEqual(data.version.executionRunIds, [data.execution.id]);
   const issuedByMode = new Map<string, string[]>();
-  for (const mode of ["data-only", "forged", "all"] as const) {
+  for (const [index, mode] of (["data-only", "forged", "all"] as const).entries()) {
     f.control.mode = mode;
     const report = await f.publish("report.md", `# Owned generated report\nResponse rate was 42% [artifact1].\n\nPolicy control: ${mode}.\n`, { reference: data });
+    assert.equal(f.claimInputs.length, index + 1, "each report registers its evidence before publication");
     assert.deepEqual(report.version.references?.map(item => ({ id: item.id, kind: item.kind, label: item.label, version: item.version })),
       [{ id: data.artifact.id, kind: "artifact", label: "artifact1", version: data.version.version }]);
     const task = await f.review(); assert.deepEqual(task.artifactVersionIds, [report.version.id]);
@@ -39,7 +40,7 @@ test("R2-REV-006 real Runner data code and stdout CAS require all issued E4 loca
     await f.api.stop(); await f.api.start();
     const reopened = (await f.reviews()).find(item => item.id === row.id); assert.deepEqual(reopened, row);
   }
-  assert.equal(issuedByMode.size, 3); assert.equal(f.claimInputs.length, 3);
+  assert.equal(issuedByMode.size, 3);
   assert.ok(f.claimInputs.every(input => input.cites_artifact_aliases.artifact1 === data.artifact.id && input.cites_artifact_versions.artifact1 === data.version.version));
   assert.equal(f.semanticCalls.length, 3, "each control reached the actual reviewer model exactly once with its issued evidence");
 });

@@ -53,13 +53,14 @@ test('PR inputs cannot enable real calls; every merge_group gets L3',()=>{
 });
 
 test('aggregate gate rejects failed, missing, skipped and cancelled required jobs',()=>{
-  const needs=Object.fromEntries(['policy','l1','ut','st','e2e-plan','e2e','desktop-mocked','real-merge','real-scheduled','binary','docker','windows-desktop','macos-desktop'].map(n=>[n,{result:'success'}]));
-  for(const n of ['real-scheduled','binary','docker','windows-desktop','macos-desktop']) needs[n]={result:'skipped'};
+  const needs=Object.fromEntries(['policy','l1','ut','st','st-legacy','st-real','e2e-plan','e2e','desktop-mocked','desktop-system','real-merge','real-scheduled','binary','docker','windows-desktop','macos-desktop'].map(n=>[n,{result:'success'}]));
+  for(const n of ['real-scheduled','st-real','binary','docker','windows-desktop','macos-desktop']) needs[n]={result:'skipped'};
   assert.deepEqual(gate('merge',needs),[]);
   for(const value of ['failure','cancelled','skipped',undefined]) {
     assert.notEqual(gate('merge',{...needs,'real-merge':{result:value}}).length,0);
   }
   for(const n of ['real-merge','real-scheduled','e2e-plan','e2e','desktop-mocked']) needs[n]={result:'skipped'};
+  needs.policy.outputs={ desktop_specs:'none' };
   for(const n of ['binary','docker']) needs[n]={result:'success'};
   needs['windows-desktop']={result:'skipped'};
   assert.deepEqual(gate('pr',needs),[]);
@@ -68,15 +69,18 @@ test('aggregate gate rejects failed, missing, skipped and cancelled required job
 
 test('PRs without selected Web cases require builds; merge requires E2E; daily and release require both',()=>{
   for(const profile of ['pr','merge','daily','release']) {
-    const needs=Object.fromEntries(['policy','l1','ut','st','e2e-plan','e2e','desktop-mocked','real-merge','real-scheduled','binary','docker','windows-desktop','macos-desktop'].map(n=>[n,{result:'success'}]));
+    const needs=Object.fromEntries(['policy','l1','ut','st','st-legacy','st-real','e2e-plan','e2e','desktop-mocked','desktop-system','real-merge','real-scheduled','binary','docker','windows-desktop','macos-desktop'].map(n=>[n,{result:'success'}]));
     const distribution=profile!=='merge';
     if(profile!=='merge') needs['real-merge']={result:'skipped'};
     if(!['daily','release'].includes(profile)) needs['real-scheduled']={result:'skipped'};
     if(!distribution) for(const n of ['binary','docker']) needs[n]={result:'skipped'};
     if(!['daily','release'].includes(profile)) {
-      for(const name of ['windows-desktop','macos-desktop']) needs[name]={result:'skipped'};
+      for(const name of ['windows-desktop','macos-desktop','st-real']) needs[name]={result:'skipped'};
     }
-    if(profile==='pr') for(const n of ['e2e-plan','e2e','desktop-mocked']) needs[n]={result:'skipped'};
+    if(profile==='pr') {
+      needs.policy.outputs={ desktop_specs:'none' };
+      for(const n of ['e2e-plan','e2e','desktop-mocked']) needs[n]={result:'skipped'};
+    }
     assert.deepEqual(gate(profile,needs),[],profile);
     for(const name of Object.keys(needs)) {
       const unexpected=needs[name].result==='success'?['failure','cancelled','skipped',undefined]:['success','failure','cancelled',undefined];
