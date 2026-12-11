@@ -65,8 +65,9 @@ engine's `'NoneType' object has no attribute 'content'` on `read_memory` and
 `success=true` with an empty body on `memory_get`. It edits no wheel file and
 replaces no dependency: only the missing-file answer changes, a file that exists
 is untouched, and a path outside the memory directory keeps the engine's own
-refusal. The patch is live only in the JiuwenSwarm process, which is where the
-`tui` channel runs; the rule, its measurements and the limit of that coverage are
+refusal. The patch is live in the JiuwenSwarm process (both the venv launch through
+`sitecustomize` and the frozen `sd-jw` entry through its runtime hook), which is
+where the `tui` channel runs; the rule, its measurements and the limit of that coverage are
 in `docs/en/reference/memory-file-not-found.md` and
 `docs/zh/reference/memory-file-not-found.md`.
 Ready MCP connectors can become available in the same task through

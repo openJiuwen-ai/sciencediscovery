@@ -68,10 +68,25 @@ def _resolved_memory_path(ctx: Any, path: str) -> str | None:
     return str(resolved) if ok else None
 
 
-def _is_missing(ctx: Any, path: str) -> bool:
-    """Whether ``path`` resolves into the memory directory but is not a file."""
+def _missing_stat(ctx: Any, path: str) -> bool:
+    """Whether ``path`` resolves into the memory directory and its file is gone.
+
+    Only ``ENOENT``/``ENOTDIR`` mean "not there": any other ``stat`` failure (a
+    permission error, an unreadable mount, an I/O error) is not evidence that the
+    file does not exist, and a directory is not a missing file either (review F2).
+    """
     resolved = _resolved_memory_path(ctx, path)
-    return resolved is not None and not os.path.isfile(resolved)
+    if resolved is None:
+        return False
+    try:
+        os.stat(resolved)
+    except FileNotFoundError:
+        return True
+    except NotADirectoryError:
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def _missing_read(path: str) -> dict[str, Any]:
@@ -143,21 +158,59 @@ def apply_memory_tools_patch() -> None:
 
     @functools.wraps(original_read)
     async def read_memory_with_context(ctx: Any, path: str, offset: Any = None, limit: Any = None) -> dict[str, Any]:
-        if _is_missing(ctx, path):
-            logger.info("[MemoryTools] memory.read.file_not_found")
-            return _missing_read(path)
-        return await original_read(ctx, path, offset=offset, limit=limit)
+        # The engine answers first: its own refusals (no sys_operation, a path it
+        # will not serve) must keep their exact message, so the missing-file
+        # answer is only substituted for the engine's unusable result (review F1).
+        try:
+            result = await original_read(ctx, path, offset=offset, limit=limit)
+        except Exception:  # noqa: BLE001 - the engine's crash on a missing file
+            if hasattr(ctx, "sys_operation") and ctx.sys_operation is not None and _missing_stat(ctx, path):
+                logger.info("[MemoryTools] memory.read.file_not_found")
+                return _missing_read(path)
+            raise
+        if hasattr(ctx, "sys_operation") and ctx.sys_operation is None:
+            return result
+        if not _missing_stat(ctx, path):
+            return result
+        # The engine's own refusals (path, workspace, sys_operation) have already
+        # returned above or made `_missing_stat` false; what is left is the broken
+        # payload this patch replaces.
+        logger.info("[MemoryTools] memory.read.file_not_found")
+        return _missing_read(path)
 
     @functools.wraps(original_get)
     async def memory_get_with_context(
         ctx: Any, path: str, from_line: Any = None, lines: Any = None
     ) -> dict[str, Any]:
-        if _is_missing(ctx, path):
-            logger.info("[MemoryTools] memory.get.file_not_found")
-            return _missing_get(path)
-        return await original_get(ctx, path, from_line=from_line, lines=lines)
+        result = await original_get(ctx, path, from_line=from_line, lines=lines)
+        # ``disabled`` carries the engine's "memory manager not available" refusal.
+        if isinstance(result, dict) and result.get("disabled"):
+            return result
+        if not _missing_stat(ctx, path):
+            return result
+        logger.info("[MemoryTools] memory.get.file_not_found")
+        return _missing_get(path)
 
     memory_tool_ops.read_memory_with_context = read_memory_with_context
     memory_tool_ops.memory_get_with_context = memory_get_with_context
+    _rebind_agent_teams_toolkit(read_memory_with_context, memory_get_with_context)
     _patch_tool_classes(memory_tools)
     _PATCHED = True
+
+
+def _rebind_agent_teams_toolkit(read_fn: Any, get_fn: Any) -> None:
+    """The agent-teams toolkit imports both names at module import time.
+
+    Rebinding the module attributes after the fact does not reach names that were
+    already bound, so the toolkit is imported here (before it can be used) and its
+    two references are pointed at the wrappers (review F5). A runtime without the
+    toolkit, or an import that fails, is left alone.
+    """
+    try:
+        from openjiuwen.agent_teams.memory import member_memory_toolkit as toolkit
+    except Exception:  # noqa: BLE001 - an optional surface
+        return
+    if getattr(toolkit, "read_memory_with_context", None) is not None:
+        toolkit.read_memory_with_context = read_fn
+    if getattr(toolkit, "memory_get_with_context", None) is not None:
+        toolkit.memory_get_with_context = get_fn

@@ -21,7 +21,7 @@ A caller therefore cannot tell a missing file from a broken tool, and has no str
 Both tools resolve `read_memory_with_context` / `memory_get_with_context` on the `openjiuwen.core.memory.lite.memory_tool_ops` module for every call, so the patch wraps those two functions:
 
 - it resolves the target through the engine's own `validate_memory_path` — a refused path is handed back to the engine unchanged;
-- when the path resolves but is not a file, it answers with the structured error instead of calling the read, so the `None` payload is never touched;
+- the engine answers first, and its own refusals keep their exact message; the structured answer is substituted only when the target's `stat` fails with `ENOENT`/`ENOTDIR` **and** the engine's answer is the unusable one (the `None` payload or the empty `memory_get` frame); a permission or I/O failure is never reported as a missing file;
 - `memory_get`'s tool wrapper (`MemoryGetTool.invoke`) derives success from `disabled` rather than the payload's `success`, so that layer is wrapped too: a `file_not_found` payload becomes `success=false`, and every other result keeps the engine's mapping;
 - the patch is idempotent; if the upstream shape changes and the two functions are missing it logs `memory.tools.patch_seam_missing` and leaves both tools alone rather than guessing.
 
@@ -29,7 +29,9 @@ Both tools resolve `read_memory_with_context` / `memory_get_with_context` on the
 
 - The patch only applies inside the **JiuwenSwarm process**: `services/launcher/src/jiuwenswarm.ts` puts the adapter directory on `PYTHONPATH` and sets `SCIENCE_AGENT_JIUWENSWARM_BOOTSTRAP=1`, which is what makes `sitecustomize` install it;
 - the **`tui` channel** the issue reports is that process: the same launch environment points `JIUWENSWARM_GATEWAY_URL` at `ws://127.0.0.1:<gatewayPort>/tui`, so the TUI session runs there and both tools on that path now answer the same way;
-- **not covered**: a host that imports `openjiuwen` without that hook (a standalone script or unit test), and a deployment whose `sys_operation` is not a local filesystem — this repository's memory directory is a local directory in the workspace and the check uses `os.path.isfile`, so a remote filesystem would need this revisited.
+- the **frozen `sd-jw` entry** installs the same patch through its runtime hook (`application/scripts/freeze/sd_runtime_hook.py`), which is the frozen replacement for `sitecustomize`;
+- the **agent-teams toolkit** (`openjiuwen.agent_teams.memory.member_memory_toolkit`) binds both functions at import time, so the patch imports that module at install time and rebinds its two references; a toolkit imported before the patch would keep the unwrapped functions;
+- **not covered**: a host that imports `openjiuwen` without either hook (a standalone script or unit test), and a deployment whose `sys_operation` is not a local filesystem — this repository's memory directory is a local directory in the workspace and the check stats a local path, so a remote filesystem would need this revisited.
 
 ## Measured
 

@@ -21,7 +21,7 @@ pinned 上游（`openjiuwen` @ `ad0c9dfb`）的两个记忆工具对「文件不
 两个工具在每次调用时都在 `openjiuwen.core.memory.lite.memory_tool_ops` 模块上解析 `read_memory_with_context` / `memory_get_with_context`，所以补丁包这两个函数：
 
 - 先用引擎自己的 `validate_memory_path` 解析目标路径——路径被拒时原样交给引擎；
-- 解析成功且目标不是文件时，直接返回结构化答复，不再调用引擎的读取（也就不会碰到 `None` 的 `.content`）；
+- 引擎先答，引擎自己的拒绝（路径、workspace、`sys_operation`）原样保留；只有当目标的 `stat` 报 `ENOENT`/`ENOTDIR` **且**引擎给的是不可用答复（`None` 的 `.content` 或 `memory_get` 的空帧）时才替换成结构化答复；权限错误或 I/O 错误不算「文件不存在」；
 - `memory_get` 的工具层（`MemoryGetTool.invoke`）用 `disabled` 而不是 payload 里的 `success` 折算成功与否，所以额外包了这一层：payload 带上 `file_not_found` 时把它记为 `success=false`，其余结果保持引擎的映射；
 - 补丁幂等；上游改了形状、找不到这两个函数时只记 `memory.tools.patch_seam_missing` 警告并保持原样，不猜。
 
@@ -29,7 +29,9 @@ pinned 上游（`openjiuwen` @ `ad0c9dfb`）的两个记忆工具对「文件不
 
 - 补丁只在 **JiuwenSwarm 进程**内生效：`services/launcher/src/jiuwenswarm.ts` 的启动环境把 adapter 目录放进 `PYTHONPATH` 并设置 `SCIENCE_AGENT_JIUWENSWARM_BOOTSTRAP=1`，`sitecustomize` 据此装配；
 - issue 报的 **`tui` 渠道**就是该进程：同一个启动环境把 `JIUWENSWARM_GATEWAY_URL` 指向 `ws://127.0.0.1:<gatewayPort>/tui`，TUI 的会话在该进程里跑，所以这条可达路径在两个工具上都已被统一；
-- **不覆盖**：不在该进程里的宿主（例如直接 `import openjiuwen` 的独立脚本或单测），以及 `sys_operation` 不指向本地文件系统的部署——本仓库的记忆目录是工作区里的本地目录，判断用 `os.path.isfile`，若将来把它换成远端文件系统，这里要跟着改。
+- 冻结的 **`sd-jw` 入口**通过 runtime hook（`application/scripts/freeze/sd_runtime_hook.py`，冻结形态下 `sitecustomize` 的替代）安装同一补丁；
+- **agent-teams 工具包**（`openjiuwen.agent_teams.memory.member_memory_toolkit`）在 import 时按名绑定这两个函数，所以补丁在安装时导入该模块并重绑它的两个引用；在补丁之前就被导入的工具包仍会用未包装的函数；
+- **不覆盖**：不经上述任一 hook 的宿主（例如直接 `import openjiuwen` 的独立脚本或单测），以及 `sys_operation` 不指向本地文件系统的部署——本仓库的记忆目录是工作区里的本地目录，判断基于本地路径的 `stat`，若将来把它换成远端文件系统，这里要跟着改。
 
 ## 实测
 
