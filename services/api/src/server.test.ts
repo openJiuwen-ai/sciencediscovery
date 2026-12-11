@@ -1656,6 +1656,41 @@ test("authenticated proxy REST returns complete settings URLs and manages MCP po
   assert.match((await referencedDelete.json() as { error: string }).error, /referenced/);
 });
 
+test("the environment route refuses a change while a run is active", async (context) => {
+  const root = resolve(process.cwd(), ".tmp", `session-environment-active-${Date.now()}-${process.pid}`);
+  await mkdir(resolve(root, "session-runs"), { recursive: true });
+  context.after(() => removeTestRoot(root));
+  const { origin } = await startTestApi(context, root);
+  const model = await createTestModel(origin, { apiVariant: "kimi-k3", model: "custom-k3", name: "Environment guard" });
+  const project = await jsonRequest<{ firstSession: { id: string } }>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "environment guard", settingsOverrides: { modelId: model.id } }),
+    headers: authorization,
+    method: "POST",
+  });
+  assert.equal(project.response.status, 201);
+  const sessionId = project.body.firstSession.id;
+  await writeFile(resolve(root, "session-runs", `${sessionId}.json`), JSON.stringify([{
+    createdAt: new Date().toISOString(),
+    id: "run-active",
+    queueOrder: 1,
+    sessionId,
+    status: "queued",
+    updatedAt: new Date().toISOString(),
+  }]));
+
+  const rejected = await jsonRequest<{ error: string }>(`${origin}/api/sessions/${sessionId}/environment`, {
+    body: JSON.stringify({ mode: "managed" }),
+    headers: authorization,
+    method: "PUT",
+  });
+  assert.equal(rejected.response.status, 409);
+  assert.match(rejected.body.error, /active run/u);
+  const settings = await jsonRequest<RuntimeSettingsDetails>(`${origin}/api/sessions/${sessionId}/settings`, {
+    headers: authorization,
+  });
+  assert.equal(settings.body.effective.externalEnvironmentId, undefined);
+});
+
 test("a Session's thinking controls are those of the model its next run resolves to", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `thinking-controls-api-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
