@@ -30,6 +30,9 @@ export type PanelGroup = "artifacts" | "files" | "task";
  *  opened from, so switching groups does not show an artifact under 文件 or a
  *  source file under 产物. */
 export function panelDocuments(tabs: TabState, group: PanelGroup): PreviewSlot[] {
+  // 任务 is a mode, not a list of documents. Mapping it to the artifact source
+  // would hand its callers the other group's tabs under the wrong name.
+  if (group === "task") return [];
   return tabs.tabs.filter(
     (slot) => !slot.home && slot.source === (group === "files" ? "file" : "artifact"),
   );

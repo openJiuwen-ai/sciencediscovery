@@ -64,6 +64,8 @@ test("a document belongs to the group it was opened from", () => {
   assert.deepEqual(panelDocuments(state, "artifacts").map((slot) => slot.id), ["artifact-1"]);
   // The home tab is the empty panel, not a document.
   assert.deepEqual(panelDocuments({ activeTabId: HOME_TAB_ID, tabs: [document({ home: true, id: HOME_TAB_ID })] }, "artifacts"), []);
+  // 任务 is a mode, not a list: it must not inherit the artifact group's tabs.
+  assert.deepEqual(panelDocuments(tabs(artifact), "task"), []);
 });
 
 test("the task page and detail modes keep the reading width", () => {
