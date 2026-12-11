@@ -26,15 +26,24 @@ import { fileURLToPath } from "node:url";
 const CHECKOUT_TMP = fileURLToPath(new URL("../../.tmp/", import.meta.url));
 
 /**
- * A fresh, empty folder that is a canonical path outside `os.tmpdir()`,
- * removed in `context.after`. Use it for an external Project folder and for a
- * data directory the rules compare against one.
+ * A fresh, empty folder that is a canonical path outside `os.tmpdir()`. Use it
+ * for an external Project folder and for a data directory the rules compare
+ * against one. It is removed in `context.after` unless `cleanup: false` says
+ * the caller owns the removal with `removeCanonicalFolder`.
  */
-export async function createCanonicalFolder(context: TestContext, prefix = "external-workspace-"): Promise<string> {
+export async function createCanonicalFolder(
+  context: TestContext,
+  prefix = "external-workspace-",
+  options: { cleanup?: boolean } = {},
+): Promise<string> {
   await mkdir(CHECKOUT_TMP, { recursive: true });
   const base = await realpath(CHECKOUT_TMP);
   const folder = await mkdtemp(join(base, prefix));
-  context.after(() => rm(folder, { recursive: true, force: true }));
+  // `node:test` runs `after` hooks in registration order, so a hook registered
+  // here runs before any hook the case registers later. A case that must close
+  // something before the folder goes away passes `cleanup: false` and owns one
+  // hook in its own order.
+  if (options.cleanup !== false) context.after(() => removeCanonicalFolder(folder));
   // The pin: these cases are only meaningful while the folder is its own real
   // path and outside the temp directory. Reverting the base to `tmpdir()`
   // therefore fails here on Linux too, instead of staying invisible until
@@ -45,4 +54,9 @@ export async function createCanonicalFolder(context: TestContext, prefix = "exte
   assert.ok(folder !== tempRoot && !folder.startsWith(`${tempRoot}${sep}`),
     `external workspace fixture must stay outside os.tmpdir(): ${folder} is under ${tempRoot}`);
   return folder;
+}
+
+/** Remove a folder handed out with `cleanup: false`. */
+export function removeCanonicalFolder(folder: string): Promise<void> {
+  return rm(folder, { recursive: true, force: true });
 }
