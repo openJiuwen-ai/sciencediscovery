@@ -86,7 +86,7 @@ test("a complete package relocates a Swarm run's navigation IDs while preserving
   assert.equal((await f.item(session, sourceAnswer.entry.id)).status, 404);
 });
 
-test("excluding the full Swarm trajectory keeps the transcript and run outcome while omitting portable model inputs", async t => {
+test("excluding the full Swarm trajectory keeps the transcript, outcome and trajectory summaries", async t => {
   const f = await setup(t);
   const original = await f.execute("Keep the final instrument statement with no private working trace.");
   const originalAnswer = (await f.transcript(f.sessionId)).messages.find(row => row.id === original.assistantMessageId);
@@ -99,7 +99,12 @@ test("excluding the full Swarm trajectory keeps the transcript and run outcome w
   const copied = await f.transcript(session);
   assert.ok(copied.messages.some(row => row.content === original.prompt));
   assert.ok(copied.messages.some(row => row.role === "assistant" && row.content === originalAnswer.content));
-  assert.ok((await f.index(session)).entries.every(row => row.eventType !== "context.captured"));
+  const summary = await f.input(session, stored.id);
+  assert.ok(summary.context && source.context);
+  assert.deepEqual(summary.context.input, source.context.input);
+  assert.deepEqual(summary.context.assembly, {});
+  assert.deepEqual(summary.context.state, {});
+  assert.equal((summary.value as { exportSummary?: boolean }).exportSummary, true);
   assert.equal((await f.item(session, source.entry.id)).status, 404);
 });
 

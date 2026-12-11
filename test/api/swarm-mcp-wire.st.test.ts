@@ -9,7 +9,7 @@ import type { TestContext } from "node:test";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { builtinMcpSourcePlugins } from "../../packages/mcp-sources/src/plugin.js";
-import type { CustomMcpServerDetails, McpInvocation, SessionRun } from "../../packages/schema/src/index.js";
+import type { CustomMcpServerDetails, McpInvocation, McpSourceManifest, SessionRun } from "../../packages/schema/src/index.js";
 import { apiFixture, discoverOwnedModelTool, ownedHttp } from "../../services/api/src/http.fixture.js";
 import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
@@ -28,13 +28,12 @@ type Call = { endpoint: string; identity?: string; mcpSession?: string; sample: 
 type Message = { role: string; content: string; tool_call_id?: string };
 type Plan = {
   id: string;
-  steps: Array<{ server: string; sample: unknown; name: string }>;
+  steps: Array<{ sample: unknown; name: string }>;
   dispatched: number;
   discoveryProbe?: { name: string };
   offered: string[][];
   messages: Message[][];
 };
-const instrumentTool = (server: string) => `mcp__${server.replace(/[^A-Za-z0-9_-]/g, "_")}__${toolName}`;
 
 async function read<T>(request: IncomingMessage): Promise<T> {
   const chunks: Buffer[] = [];
@@ -130,10 +129,20 @@ async function setup(t: TestContext, toolReply?: Record<string, unknown>) {
   const model = await json<{ id: string }>(await api.json("/api/models", { name: "Owned instrument model", model: "owned-instrument-model",
     apiProtocol: "openai-chat-completions", apiVariant: "openai", apiToken: "owned-instrument-fixture", baseUrl: `${provider.url}/v1` }, "POST"), 201);
   const project = await json<{ id: string }>(await api.json("/api/projects", { name: "Owned instrument collaboration" }, "POST"), 201);
+  const instrumentTools = new Map<string, string>();
+  const instrumentTool = (id: string) => {
+    const name = instrumentTools.get(id);
+    assert.ok(name, `The fixture did not discover the instrument tool for ${id}`);
+    return name;
+  };
   const discover = async (id: string) => {
     const details = await json<CustomMcpServerDetails>(await api.json(`${path}/${id}/test`, {}, "POST"));
     assert.equal(details.status, "ready", JSON.stringify(details));
     assert.deepEqual(details.tools.map(tool => tool.name), [toolName]);
+    const { manifest } = await json<{ manifest: McpSourceManifest }>(await api.request(`/api/mcp/sources/${encodeURIComponent(id)}`));
+    const registered = Object.values(manifest.tools).find(tool => tool.mcpToolName === toolName);
+    assert.ok(registered, "The active source catalog did not register the discovered instrument");
+    instrumentTools.set(id, `mcp__${manifest.id}__${registered.id}`);
     return details;
   };
   const save = async (endpoint: string, identity: string) => {
@@ -149,7 +158,7 @@ async function setup(t: TestContext, toolReply?: Record<string, unknown>) {
   };
   const run = async (id: string, steps: Array<{ server: string; sample: unknown }> = [], probeServer?: string) => {
     const plan: Plan = { id: `owned-task-${randomUUID()}`,
-      steps: steps.map(step => ({ ...step, name: instrumentTool(step.server) })),
+      steps: steps.map(({ server, sample }) => ({ sample, name: instrumentTool(server) })),
       ...(probeServer ? { discoveryProbe: { name: instrumentTool(probeServer) } } : {}),
       dispatched: 0, offered: [], messages: [] };
     plans.set(plan.id, plan);
