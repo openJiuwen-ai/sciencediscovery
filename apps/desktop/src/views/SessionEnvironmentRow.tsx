@@ -50,6 +50,18 @@ export function SessionEnvironmentRow({ client, sessionId }: { client: ApiClient
   const [error, setError] = useState<string>();
   const select = async (selection: SessionEnvironmentSelection) => {
     if (busy) return;
+    const current = loaded.value?.value;
+    const unchanged = current !== undefined && (
+      (current.mode === "inherit" && selection.mode === "inherit")
+      || (current.mode === "managed" && selection.mode === "managed")
+      || (current.mode === "external" && selection.mode === "external"
+        && current.environmentId === selection.environmentId)
+    );
+    if (unchanged) {
+      // Re-selecting the checked row changes nothing; the kernel keeps its memory.
+      setOpen(false);
+      return;
+    }
     setBusy(true);
     setError(undefined);
     try {

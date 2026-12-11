@@ -6802,4 +6802,13 @@ test("a session can inherit, force managed, or pin an external environment", asy
   const reopened = new SessionStore(tempRoot);
   await reopened.load();
   assert.equal(reopened.getSessionSettings(session.id).effective.externalEnvironmentId, "external-1");
+
+  const unchanged = reopened.getSession(session.id)!.updatedAt;
+  await reopened.setSessionEnvironment(session.id, { environmentId: "external-1", mode: "external" });
+  assert.equal(reopened.getSession(session.id)!.updatedAt, unchanged, "re-selecting the same value is not a write");
+
+  // Removing the environment must not leave the Session pointing at an id no
+  // Runner can resolve.
+  await reopened.replaceScientificEnvironmentCatalog([], []);
+  assert.equal(reopened.getSessionSettings(session.id).effective.externalEnvironmentId, undefined);
 });
