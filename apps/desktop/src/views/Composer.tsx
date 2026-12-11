@@ -722,7 +722,7 @@ export function SessionSettingsMenu({
           </button>
           <span className="sr-only" id="session-experts-hint">{expertHint}</span>
           {sessionId !== undefined && client !== undefined
-            ? <SessionEnvironmentRow client={client} disabled={running} sessionId={sessionId} />
+            ? <SessionEnvironmentRow client={client} disabled={running || reviewerRunning} sessionId={sessionId} />
             : null}
         </div>
 

@@ -127,3 +127,26 @@ test("a Session pinned to a disappeared environment says so and keeps follow-glo
   await expect(row).toContainText("跟随全局");
   expect(mock.state.sessionEnvironment).toBeUndefined();
 });
+
+test("a failed environment list does not claim a valid pin is gone", async ({ page }) => {
+  await installMockApi(page, {
+    externalEnvironments: [EXTERNAL],
+    failOnce: { method: "GET", message: "list unavailable", path: "/api/environments", status: 503 },
+    sessionEnvironment: "external-1",
+    sessions: [makeSession()],
+  });
+  await page.goto("/");
+
+  await expect(page.locator(".side-session-name", { hasText: "晶体结构分析" })).toBeVisible();
+  await page.getByRole("button", { name: "会话设置" }).click();
+  const row = page.locator(".session-menu .session-menu-row").filter({ hasText: "科学环境" });
+  await expect(row).toContainText("external-1");
+  await expect(row).not.toContainText("该环境已失效");
+
+  await row.click();
+  const flyout = page.locator(".session-menu-flyout");
+  await expect(flyout).toContainText("无法读取环境列表");
+  await expect(flyout).not.toContainText("原先选择的外部环境已不在列表中");
+  await expect(flyout.getByRole("button", { name: "跟随全局", exact: true })).toBeEnabled();
+  await expect(flyout.getByRole("button", { name: "托管环境", exact: true })).toBeEnabled();
+});
