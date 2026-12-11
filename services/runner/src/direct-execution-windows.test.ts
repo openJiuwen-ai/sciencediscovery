@@ -85,6 +85,11 @@ test("readiness reports the none provider ready without probing a sandbox", asyn
   assert.equal(capability.reason, "ready");
   // sandboxUsable stays false: the UI/API must keep showing isolation is absent.
   assert.equal(capability.sandboxUsable, false);
+  // And `ready` is the execution channel only: direct execution confines
+  // nothing by itself, so the same answer says the network boundary is proxy
+  // filtering, not isolation (#2056). The capability modes are pinned in
+  // sandbox-network-capability.test.ts, which runs on the Linux UT lane too.
+  assert.equal(capability.networkIsolation, "proxy-only");
 });
 
 test("spawnSandboxProcess none branch runs the executable directly with the launch env", async (context) => {

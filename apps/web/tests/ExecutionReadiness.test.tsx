@@ -8,6 +8,7 @@ import { createElement } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ExecutionBlockCards, RunnerReadinessPanel } from "../src/ExecutionReadiness.js";
+import { ComputeStatus } from "../src/ComputeReadiness.js";
 import { LocaleProvider } from "../src/i18n/index.js";
 import type { ApiClient } from "../src/api/client.js";
 
@@ -49,13 +50,69 @@ test("a reopened Runner settings card shows its last answer instead of an empty 
   let renderer!: ReactTestRenderer;
   await act(async () => { renderer = create(createElement(RunnerReadinessPanel, { client, runnerId: "cache-lab" })); });
   try {
-    assert.match(JSON.stringify(renderer.toJSON()), /Connected; sandbox available/);
+    assert.match(JSON.stringify(renderer.toJSON()), /Runner ready/);
+    // A sandboxed Runner that predates `networkIsolation` is not painted as
+    // "not isolated": absence is unknown, not a downgrade.
+    assert.doesNotMatch(JSON.stringify(renderer.toJSON()), /network not isolated/);
   } finally { await act(async () => renderer.unmount()); }
   // The reopening paints from the last answer; only the first visit waits.
   assert.match(
     renderToStaticMarkup(createElement(RunnerReadinessPanel, { client, runnerId: "cache-lab" })),
-    /Connected; sandbox available/,
+    /Runner ready/,
   );
+});
+
+test("a direct-execution Runner is never shown as a usable sandbox", async () => {
+  // Older Runner: no `networkIsolation`, but `sandbox: "none"` and
+  // `sandboxUsable: false` already say what it is (#2056 F3).
+  const client = { getRunnerExecutionCapability: async () => ({
+    connected: true, capability: { ready: true, sandbox: "none", sandboxUsable: false, checkedAt: "2026-10-30T00:00:00.000Z" },
+  }) } as unknown as ApiClient;
+  let renderer!: ReactTestRenderer;
+  await act(async () => { renderer = create(createElement(RunnerReadinessPanel, { client, runnerId: "direct" })); });
+  try {
+    assert.match(JSON.stringify(renderer.toJSON()), /Runner ready/);
+    assert.match(JSON.stringify(renderer.toJSON()), /Network isolation is not in force/);
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("the compute chip names the missing isolation for a direct-execution Runner", async () => {
+  const readiness = {
+    connection: "connected", compute: "ready", checking: false,
+    value: { connected: true, capability: { ready: true, sandbox: "none", sandboxUsable: false, networkIsolation: "proxy-only" } },
+    recheck: () => undefined,
+  };
+  const markup = renderToStaticMarkup(createElement(LocaleProvider, { initialLocale: "en" },
+    createElement(ComputeStatus, { readiness: readiness as never })));
+  assert.match(markup, /Runner ready · network not isolated/);
+  assert.doesNotMatch(markup, /Local sandbox · Ready/);
+});
+
+test("the chip reads a missing field as unknown, not as a usable sandbox", async () => {
+  // The F3 regression surface itself: an older Runner in direct-execution mode
+  // sends no `networkIsolation`, and the chip must still say the network is not
+  // isolated. Reverting `networkIsolationOf()` at the chip fails here.
+  const readiness = {
+    connection: "connected", compute: "ready", checking: false,
+    value: { connected: true, capability: { ready: true, sandbox: "none", sandboxUsable: false } },
+    recheck: () => undefined,
+  };
+  const markup = renderToStaticMarkup(createElement(LocaleProvider, { initialLocale: "en" },
+    createElement(ComputeStatus, { readiness: readiness as never })));
+  assert.match(markup, /Runner ready · network not isolated/);
+  assert.doesNotMatch(markup, /Local sandbox · Ready/);
+});
+
+test("no isolation wording is invented for a Runner that omits the field", async () => {
+  const readiness = {
+    connection: "connected", compute: "ready", checking: false,
+    value: { connected: true, capability: { ready: true, sandbox: "bubblewrap", sandboxUsable: true } },
+    recheck: () => undefined,
+  };
+  const markup = renderToStaticMarkup(createElement(LocaleProvider, { initialLocale: "en" },
+    createElement(ComputeStatus, { readiness: readiness as never })));
+  assert.match(markup, /Local sandbox · Ready/);
+  assert.doesNotMatch(markup, /network not isolated/);
 });
 
 test("MCP repair card shows source diagnostics and rechecks without a Runner switch", async () => {
