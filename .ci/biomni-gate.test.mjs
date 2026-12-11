@@ -12,7 +12,7 @@ import { prepareRealE2EResults } from './prepare-real-e2e-results.mjs';
 import { caseExecutionSummary } from './case-execution.mjs';
 import { profiles } from '../test/support/tagged/profiles.mjs';
 import { biomniCase, realShards } from '../test/support/tagged/execution.mjs';
-import { applyBiomniCaseFilter, buildRealMatrix, parseBiomniCaseFilter } from './real-matrix.mjs';
+import { applyBiomniCaseFilter, applyRealCaseFilter, buildRealMatrix, parseBiomniCaseFilter, parseRealCaseFilter } from './real-matrix.mjs';
 import { PROVIDER_FAULT } from '../test/support/tagged/provider-fault.mjs';
 import { dataset, l5Tasks, manifestHash, evaluateSuite, projectMetrics, validateMetrics, renderSuite } from './biomni-gate.mjs';
 import { generationTokens, judgeTokens, teamWorkflowEvidence, toolMetrics, orphanedChildExecutions, settled, selectedProcesses, MEASUREMENT_VERSION } from '../test/benchmarks/biomnibench-da/metrics.mjs';
@@ -457,6 +457,44 @@ test('CI_BIOMNI_CASE_FILTER keeps only named Biomni cases and skips the full L5 
 
   const workflow = readFileSync(new URL('../.github/workflows/manual-validation.yml', import.meta.url), 'utf8');
   assert.match(workflow, /CI_BIOMNI_CASE_FILTER: \$\{\{ inputs\.biomni-cases \}\}/);
+  assert.match(workflow, /CI_REAL_CASE_FILTER: \$\{\{ inputs\.research-cases \}\}/);
   assert.match(workflow, /SCIENCE_E2E_HYPERBOT_HOME:/);
   assert.match(workflow, /provision-hyperbot-e2e\.sh/);
+});
+
+test('CI_REAL_CASE_FILTER selects named research cases such as DRB-59', t => {
+  assert.equal(parseRealCaseFilter(''), null);
+  assert.deepEqual(parseRealCaseFilter('DRB-59, DRB-58, DRB-59'), ['DRB-59', 'DRB-58']);
+  assert.throws(() => parseRealCaseFilter('bad case'), /INVALID_REAL_CASE_FILTER/);
+
+  const drbCatalog = [
+    ...catalog.slice(0, 2),
+    { id: 'playwright:test/deepresearchbench-swarm.spec.ts::DRB-58%20hard%20delegated%20research%20integration',
+      source: 'test/deepresearchbench-swarm.spec.ts', sourceHash: 'b'.repeat(64), runner: 'playwright',
+      tags: ['category:e2e', 'model:real', 'os:linux', 'arch:amd64', 'tier:l4'] },
+    { id: 'playwright:test/deepresearchbench-swarm.spec.ts::DRB-59%20easy%20delegated%20research%20integration',
+      source: 'test/deepresearchbench-swarm.spec.ts', sourceHash: 'c'.repeat(64), runner: 'playwright',
+      tags: ['category:e2e', 'model:real', 'os:linux', 'arch:amd64', 'tier:l4'] },
+  ];
+  const mixedPlan = createPlan(drbCatalog, { revision: 'candidate', profile: 'l5', selector: profiles.l5.selector,
+    targets: [{ os: 'linux', arch: 'amd64' }], execution: { backend: 'hyperbot', model: 'generator', judge: 'judge' } });
+  const filtered = applyRealCaseFilter(mixedPlan, ['DRB-59']);
+  assert.deepEqual(filtered.realCaseFilter, ['DRB-59']);
+  assert.equal(filtered.entries.length, 1);
+  assert.match(filtered.entries[0].id, /DRB-59/);
+  assert.throws(() => applyRealCaseFilter(mixedPlan, ['DRB-999']), /REAL_CASE_FILTER_NOT_IN_PLAN/);
+
+  const root = mkdtempSync(join(tmpdir(), 'real-filter-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const parentPath = join(root, 'plan.json');
+  writeFileSync(parentPath, JSON.stringify(subplan(mixedPlan, mixedPlan.entries)));
+  const githubOutput = join(root, 'matrix.txt');
+  execFileSync(process.execPath, [fileURLToPath(new URL('./real-matrix.mjs', import.meta.url)), parentPath], {
+    env: { ...process.env, GITHUB_OUTPUT: githubOutput, CI_REAL_CASE_FILTER: 'DRB-59' },
+  });
+  const rewritten = JSON.parse(readFileSync(parentPath, 'utf8'));
+  assert.deepEqual(rewritten.realCaseFilter, ['DRB-59']);
+  assert.equal(rewritten.entries.length, 1);
+  const scriptMatrix = JSON.parse(readFileSync(githubOutput, 'utf8').trim().slice('matrix='.length));
+  assert.deepEqual(scriptMatrix.include, [{ shard: 'research-1', timeout: 240, biomni_case: '' }]);
 });

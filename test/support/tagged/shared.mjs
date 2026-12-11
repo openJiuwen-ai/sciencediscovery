@@ -440,6 +440,14 @@ export async function main(args=process.argv.slice(2)) {
       console.log(`Biomni case filter: ${filterIds.join(',')} (${plan.entries.length} identities)`);
     }
   }
+  if (slice === 'e2e-real' && process.env.CI_REAL_CASE_FILTER?.trim()) {
+    const { parseRealCaseFilter, applyRealCaseFilter } = await import('../../../.ci/real-matrix.mjs');
+    const filterIds = parseRealCaseFilter();
+    if (filterIds) {
+      plan = applyRealCaseFilter(plan, filterIds);
+      console.log(`Real case filter: ${filterIds.join(',')} (${plan.entries.length} identities)`);
+    }
+  }
   let selectedShard;
   if (slice === 'e2e') mockedShards(plan); // Reject unclassified cases even in a serial local run.
   if(shard){
