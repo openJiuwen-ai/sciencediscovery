@@ -46,7 +46,7 @@ function render(
     tag?: { kind: "research" | "experiment" | "analysis"; label: string };
     uploading?: boolean;
     modelName?: string;
-    approvalMode?: "ask_for_dangerous" | "always_allow";
+    approvalMode?: "ask_for_dangerous" | "always_allow" | "auto";
     selectedModelId?: string | null;
     unavailableModel?: boolean;
     readOnlyReason?: string;
@@ -848,6 +848,13 @@ test("full access is the one mode drawn in the warning colour", () => {
   assert.match(markup, /class="composer-permission is-danger"/u);
   assert.match(markup, /composer-permission-label">完全访问</u);
   assert.match(markup, /aria-label="完全访问"/u);
+});
+
+test("auto is named in the selector without the warning colour", () => {
+  const markup = render(false, { approvalMode: "auto" });
+  assert.match(markup, /composer-permission-label">自动审批</u);
+  assert.match(markup, /aria-label="自动审批"/u);
+  assert.doesNotMatch(markup, /composer-permission is-danger/u);
 });
 
 test("the selector opens the two scope explanations and reports the choice", async () => {

@@ -654,6 +654,8 @@ export const EN: Text = {
     permission: "Ask for approval",
     permissionMode: "Permission mode",
     permissionAskDesc: "Always ask before editing external files or using the internet",
+    permissionAuto: "Auto approve",
+    permissionAutoDesc: "Read-only actions run without asking; everything else still asks",
     permissionFull: "Full access",
     permissionFullDesc: "Access the internet and any file on your computer without restriction",
     /** The pill stays usable during a run (#1330): the switch applies to the

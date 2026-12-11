@@ -185,17 +185,18 @@ export function ScopedSettingsEditor({
         const value = event.target.value;
         setDraft((current) => {
           const next = { ...current };
-          if (value === "always_allow" || value === "ask_for_dangerous") next.defaultApprovalMode = value;
+          if (value === "always_allow" || value === "ask_for_dangerous" || value === "auto") next.defaultApprovalMode = value;
           else delete next.defaultApprovalMode;
           return next;
         });
       }}>
         <option value="">{allowInheritance ? t("settings.approvalInheritGlobal") : t("settings.approvalBuiltInAsk")}</option>
         <option value="ask_for_dangerous">{t("timeline.approvalModeAsk")}</option>
+        <option value="auto">{t("timeline.approvalModeAuto")}</option>
         <option value="always_allow">{t("timeline.approvalModeAlwaysAllow")}</option>
       </select>
       <small>{t("settings.defaultApprovalHelp")}</small>
-      <small>{t("settings.approvalEffective", { mode: t(details.effective.defaultApprovalMode === "always_allow" ? "timeline.approvalModeAlwaysAllow" : "timeline.approvalModeAsk"), source: sourceLabel(details.sources.defaultApprovalMode, t) })}</small>
+      <small>{t("settings.approvalEffective", { mode: t(details.effective.defaultApprovalMode === "always_allow" ? "timeline.approvalModeAlwaysAllow" : details.effective.defaultApprovalMode === "auto" ? "timeline.approvalModeAuto" : "timeline.approvalModeAsk"), source: sourceLabel(details.sources.defaultApprovalMode, t) })}</small>
     </label> : null}
 
     <label className="settings-field">
