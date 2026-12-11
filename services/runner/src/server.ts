@@ -1275,6 +1275,22 @@ export function createRunnerServer(
  * the process-wide interpreter probe: no subprocess per request, and no data
  * directory writes. Staging the bridge script stays on the launch path.
  */
+/**
+ * The startup banner's sandbox-network clause. It must not advertise a boundary
+ * the host cannot hold: a proxy-only Runner offers `none` alone, so the
+ * allowlist/open sentence is reserved for a capability that lists those modes
+ * and does not say the host fails to enforce them (#2056).
+ */
+export function sandboxNetworkBanner(capability: SandboxNetworkCapability): string {
+  const offered = capability.available
+    && capability.modes.includes("domain-allowlist")
+    && capability.modes.includes("open")
+    && capability.enforced !== false;
+  return offered
+    ? ", domain-allowlist and open available"
+    : ` (domain-allowlist unavailable: ${capability.unavailableReason ?? "the host cannot enforce it"})`;
+}
+
 export async function sandboxNetworkCapability(
   sandbox: SandboxKind,
   gateways: Pick<EgressGatewayRegistry, "socketPath">,
@@ -1503,7 +1519,7 @@ export async function startRunnerServer(config = loadRunnerConfig()): Promise<Se
   const sandboxNetwork = await sandboxNetworkCapability(sandbox, egressGateways);
   console.log(
     `Sandbox: ${sandbox} (${RUNNER_VERSION}); sandbox network access: default none`
-    + `${sandboxNetwork.available ? ", domain-allowlist and open available" : ` (domain-allowlist unavailable: ${sandboxNetwork.unavailableReason})`}`
+    + sandboxNetworkBanner(sandboxNetwork)
     + "; no CPU/memory quotas; "
     + `workspace quota: ${workspaceLabel}; output budget: ${outputLabel}; `
     + `runner execution timeout bound: ${config.execTimeoutMs === 0 ? "none" : `${config.execTimeoutMs / 1000}s`}`
