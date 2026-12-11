@@ -750,10 +750,22 @@ function windowsInstallFacts() {
  *
  * The file is opened in APPEND mode at all three write sites (`:235`, `:612`,
  * `:902`) and nothing in the installer ever deletes or truncates it, so a
- * machine that has installed several times carries several lines. The LAST
- * match is the install currently on disk: every later write belongs to a later
- * install, and the tree the registry points at is the one the most recent
- * install produced.
+ * machine that has installed several times carries several lines.
+ *
+ * The install currently on disk is the LAST one, and it is identified by its
+ * `install start:` marker rather than by "the last duration line in the file"
+ * (F19). Those are not the same thing: the duration write is guarded by
+ * `${If} $R1 != ""`, so an install whose tick file read failed writes a start
+ * marker, an end marker and NO duration line. Scanning the whole file then
+ * reports the PREVIOUS install's number as this install's — measured on this
+ * head: a log carrying a 99,000 ms line from an earlier install plus a newer
+ * install with no duration line returned `ms=99000, reason=null`, and a
+ * truncated line (`install duration: 58412`, no ` ms`) slipped past the
+ * `unparseable` path the same way by not matching at all.
+ *
+ * So the log is split at `install start:` and only the last section is read.
+ * A section with no duration line is `no-duration-line` — that install did not
+ * produce a number — and never falls back to an earlier one.
  *
  * `reason` distinguishes the ways this can come back empty, because
  * "本机无此项" on its own reads as a broken feature when the truth is that
@@ -768,16 +780,30 @@ export function windowsInstallDuration(installDir) {
   } catch {
     return { ms: null, source: null, reason: "no-log" };
   }
+  // Every install that writes a duration line writes its start marker first
+  // (`customInit`, `:235`), so the last start marker bounds the install on
+  // disk. A log with no start marker at all predates that marker and is read
+  // whole, which is the shape the previous code handled and the tests pin.
+  const starts = [...text.matchAll(/install start:/g)];
+  const section = starts.length ? text.slice(starts[starts.length - 1].index) : text;
   // The sign is matched so a malformed line is reported as `unparseable`
   // rather than as `no-duration-line`: the line IS there, its number is not
   // usable. A tick read inside the same millisecond lands on 0, and a
   // truncated write can leave anything — reporting either as a real "0 ms
   // install" would be the most misleading value this metric could print.
-  const matches = [...text.matchAll(/install duration:\s*(-?\d+)\s*ms/g)];
+  const matches = [...section.matchAll(/install duration:\s*(-?\d+)\s*ms/g)];
   if (matches.length === 0) {
-    // The log exists but carries no duration line: the install ran before the
-    // instrumentation shipped, or the line's `sd-install-tick.txt` read failed
-    // and the installer skipped the write (it is guarded by `${If} $R1 != ""`).
+    // A bare `install duration:` in this section means the write was cut off
+    // mid-line: the line is present and its number unreadable, which is
+    // `unparseable`. Without this check a truncated line would read as
+    // `no-duration-line` and the reason would name the wrong failure.
+    if (/install duration:/.test(section)) {
+      return { ms: null, source: null, reason: "unparseable" };
+    }
+    // The log exists but this install carries no duration line: the install
+    // ran before the instrumentation shipped, or the line's
+    // `sd-install-tick.txt` read failed and the installer skipped the write
+    // (it is guarded by `${If} $R1 != ""`).
     return { ms: null, source: null, reason: "no-duration-line" };
   }
   const last = matches[matches.length - 1];

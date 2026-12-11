@@ -1334,6 +1334,88 @@ test("F13: the three ways this reads empty are told apart", (t) => {
     "no install dir at all is its own case");
 });
 
+test("F19: the newest install's own section decides — an earlier install never fills in for it", (t) => {
+  // The duration write is guarded by `${If} $R1 != ""`, so an install whose
+  // tick file read failed writes a start marker, an end marker and NO duration
+  // line. Reading "the last duration line in the file" then reports the
+  // PREVIOUS install's number as this install's.
+  //
+  // Measured before the fix: this exact log returned `ms=99000, reason=null`,
+  // and a truncated line slipped past `unparseable` the same way by not
+  // matching the regex at all.
+  const dir = installDirWith(t, [
+    "[2026-12-01 01:00:00] install start: old-install-present=no",
+    "[2026-12-01 01:00:58] install duration: 99000 ms (onInit to section tail)",
+    "[2026-12-11 01:00:00] install start: old-install-present=yes",
+    "[2026-12-11 01:00:58] install section end: extraction+tail done",
+    "",
+  ].join("\r\n"));
+
+  const got = windowsInstallDuration(dir);
+  assert.equal(got.ms, null,
+    "the newest install wrote no duration line, so there is no number to report — 99000 belongs to an install that is no longer on disk");
+  assert.equal(got.reason, "no-duration-line",
+    "and the reason names that install, not an earlier one");
+});
+
+test("F19: a truncated duration line in the newest install is unparseable, not a fallback", (t) => {
+  // A write cut off mid-line leaves `install duration: 58412` with no ` ms`.
+  // The regex never matches it, so before the fix the reader walked back to
+  // the previous install's 99000 — and after a naive section split it would
+  // read as `no-duration-line`, naming the wrong failure. The line IS there;
+  // its number is not usable. That is `unparseable`.
+  const dir = installDirWith(t, [
+    "[2026-12-01 01:00:00] install start: old-install-present=no",
+    "[2026-12-01 01:00:58] install duration: 99000 ms (onInit to section tail)",
+    "[2026-12-11 01:00:00] install start: old-install-present=yes",
+    "[2026-12-11 01:00:58] install duration: 58412",
+    "",
+  ].join("\r\n"));
+
+  const got = windowsInstallDuration(dir);
+  assert.equal(got.ms, null, "a truncated line must never resolve to another install's number");
+  assert.equal(got.reason, "unparseable",
+    "the line exists and its number is unreadable — that is unparseable, not no-duration-line");
+});
+
+test("F19: several installs each wrote a duration — the newest section's number wins", (t) => {
+  // The case the previous code got right, now pinned against the split. Both
+  // installs wrote a line, so the newest one's number is the install on disk.
+  //
+  // What this does NOT distinguish: taking the FIRST start marker instead of
+  // the last. The section would still run to end-of-file and the last duration
+  // line in it would be the same. The two tests above are what catch that —
+  // they are the shape where the newest install has no readable line. So this
+  // one pins "the newest install's number is reported", not "the newest marker
+  // was chosen"; claiming the latter would be an assertion that cannot fail.
+  const dir = installDirWith(t, [
+    "[2026-12-01 01:00:00] install start: old-install-present=no",
+    "[2026-12-01 01:00:58] install duration: 99000 ms (onInit to section tail)",
+    "[2026-12-05 01:00:00] install start: old-install-present=yes",
+    "[2026-12-05 01:00:58] install duration: 71000 ms (onInit to section tail)",
+    "[2026-12-11 01:00:00] install start: old-install-present=yes",
+    "[2026-12-11 01:00:58] install duration: 58412 ms (onInit to section tail)",
+    "",
+  ].join("\r\n"));
+
+  assert.equal(windowsInstallDuration(dir).ms, 58412,
+    "the install on disk is the newest one — splitting at the start markers must not read an earlier section");
+});
+
+test("F19: a log with no start marker at all still reads its last duration line", (t) => {
+  // The pre-instrumentation shape, and the shape the F13 test above uses. It
+  // carries no `install start:` marker, so there is no section to split on
+  // and the whole file is read — the fallback the fix must not break.
+  const dir = installDirWith(t, [
+    "[2026-12-01 01:00:00] install duration: 99000 ms (onInit to section tail)",
+    "[2026-12-11 01:00:00] install duration: 58412 ms (onInit to section tail)",
+    "",
+  ].join("\r\n"));
+
+  assert.equal(windowsInstallDuration(dir).ms, 58412,
+    "with no start markers there is nothing to split on, so the last duration line still wins");
+});
+
 test("F13: ② carries the measured ms and says what the span is", (t) => {
   const rows = installRows({ install: { installDurationMs: 58412, installDurationReason: null } }, []);
   assert.equal(rows.length, 1, "② is still one row — a number replaces the gap, it does not add a row");
