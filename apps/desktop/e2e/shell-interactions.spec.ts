@@ -262,6 +262,11 @@ test.describe("确认框", () => {
     // title, the consequence and the two answers, with no chip, no × and no
     // rules, over a scrim that dims without blurring. The × is gone, so Escape
     // is checked here as the keyboard exit that has to stay reachable.
+    // The panel animates in (modalIn, 200ms): measure once it has settled, or
+    // the box is a mid-transition scale rather than the layout's size.
+    await confirm.evaluate(async (el) => {
+      await Promise.all(el.getAnimations({ subtree: true }).map((animation) => animation.finished));
+    });
     const box = (await confirm.boundingBox())!;
     expect(box.width).toBeGreaterThanOrEqual(396);
     expect(box.width).toBeLessThanOrEqual(404);
