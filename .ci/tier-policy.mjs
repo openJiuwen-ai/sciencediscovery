@@ -68,7 +68,7 @@ export function route(
   backend = 'jiuwenswarm',
   paths = null,
   packagePlatform = 'linux-windows',
-  { selfHostedMergeQueue = false, trustedPr = false, desktopSpecFiles } = {},
+  { selfHostedMergeQueue = false, trustedPr = false, desktopSpecFiles, signMacos = false } = {},
 ) {
   if (!['pr', 'merge', 'daily', 'release', 'package'].includes(requested)) throw new Error(`Unknown CI profile: ${requested}`);
   // A fork cannot obtain credentials by changing a profile input. Queue
@@ -97,13 +97,22 @@ export function route(
   const web_ui_st_specs = packaging || docs_only || profile !== 'pr' ? 'none' : webUiStSelection(paths);
   const distribution = distributionProfiles.includes(profile);
   const desktop = desktopProfiles.includes(profile);
+  // A signed desktop build needs the Developer ID and notary credentials, and
+  // only the repo holds them. `desktop` is the clamp: a pull_request or
+  // merge_group event is routed to pr/merge above, where desktop is false, so
+  // asking for a signed build on a fork PR cannot switch the credential chain
+  // on. A package build keeps its platform-driven answer (macos-signed / all),
+  // which is how Package has always signed.
+  const macos_signed = packaging
+    ? packagePlatform === 'macos-signed' || packagePlatform === 'all'
+    : signMacos === true && desktop;
   return {
     profile, backend: backendName(backend), test_layers: !packaging,
     desktop_specs, desktop_ui_st, web_ui_st_specs,
     st_paths: JSON.stringify(stPaths), st_suites: JSON.stringify(stSuites), desktop_system: JSON.stringify(system),
     mocked: !packaging && (profile !== 'pr' || web_ui_st_specs !== 'none'), real: !packaging && profile !== 'pr',
     package_platform: packaging ? packagePlatform : '',
-    macos_signed: packaging && (packagePlatform === 'macos-signed' || packagePlatform === 'all'),
+    macos_signed,
     binary: distribution || selected.includes('binary'), distribution,
     windows_desktop: desktop || selected.includes('windows-desktop'),
     macos_desktop: desktop || selected.includes('macos-desktop'), docs_only,
@@ -174,6 +183,9 @@ export function routingOptions(env, payload) {
     selfHostedMergeQueue: env.CI_SELF_HOSTED_MERGE_QUEUE === 'true',
     trustedPr: trust.trusted,
     trustReason: trust.reason,
+    // A dispatch asks for the signed chain; route() still clamps it to the
+    // profiles that build a desktop installer at all.
+    signMacos: env.CI_REQUESTED_MACOS_SIGN === 'true',
   };
 }
 
