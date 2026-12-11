@@ -2,7 +2,7 @@
 
 The API uses two local npm archives for the host client and wire contracts.
 They were built from
-[Hyperbot `a3035c1`](https://github.com/ThinkFlowLab/hyperbot/tree/a3035c1043fe5f24c6a338c0ccce0472d0c31b33),
+[Hyperbot `257d8c6`](https://github.com/ThinkFlowLab/hyperbot/tree/257d8c6b63976e372e5cb77af5168dabc3ef6221),
 the same revision used for the bundled server. Their npm manifests declare
 `0.0.2`. The pinned source includes the host execution and native attachment
 changes from [Hyperbot PR #106](https://github.com/ThinkFlowLab/hyperbot/pull/106),
@@ -13,6 +13,9 @@ opt-in concurrent host tool waits from
 [Hyperbot PR #110](https://github.com/ThinkFlowLab/hyperbot/pull/110),
 and a Worker reminder as a run approaches its configured tool-iteration limit
 from [Hyperbot PR #111](https://github.com/ThinkFlowLab/hyperbot/pull/111).
+The server revision also fixes webpage evidence receipts and supports 12 attached
+Skill resources. Repacking the client archives at this revision produces the
+same bytes.
 Pinning these client archives keeps the SDK and the server on the same host
 execution and attachment contracts.
 

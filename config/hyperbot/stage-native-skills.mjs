@@ -11,7 +11,7 @@ export const NATIVE_SKILL_LIMIT = 256;
 export const NATIVE_SKILL_MAX_BYTES = 7168;
 /** Per-resource budget used by @hyperbot/skills. */
 export const NATIVE_SKILL_RESOURCE_MAX_BYTES = 4096;
-export const NATIVE_SKILL_RESOURCE_LIMIT = 8;
+export const NATIVE_SKILL_RESOURCE_LIMIT = 12;
 /** @hyperbot/skills drops a whole Skill whose resource path is longer than this. */
 export const NATIVE_SKILL_RESOURCE_PATH_MAX = 88;
 /** The only paths @hyperbot/skills accepts as an attached resource. */
@@ -28,17 +28,6 @@ const MAX_READABLE_RESOURCE_BYTES = NATIVE_SKILL_RESOURCE_LIMIT * NATIVE_SKILL_R
  * discovers Skills on demand (search_skills / read_skill) instead of preloading.
  */
 export const NATIVE_SKILL_OMIT = Object.freeze([]);
-
-/**
- * Links a split SKILL.md cannot carry beside its own body parts. `pnpm
- * skills:check` fails on any other link the native catalog cannot serve, and
- * on an entry here that the catalog has since learned to serve.
- */
-export const NATIVE_SKILL_UNCARRIABLE_LINKS = Object.freeze({
-  "evolve-design": Object.freeze({
-    "references/custom-script.md": "the split body needs 7 of the 8 resource slots",
-  }),
-});
 
 const validName = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const decoder = new TextDecoder("utf-8", { fatal: true });

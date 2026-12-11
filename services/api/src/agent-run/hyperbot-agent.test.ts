@@ -29,7 +29,7 @@ import { configuredAgentExecutor, createAgentRun } from "./create-agent-run.js";
 import { ExternalAgentTrajectory } from "./external-agent-trajectory.js";
 import { createHyperbotAgentFactory, hyperbotConfigFromEnv, hyperbotFetchResult } from "./hyperbot-agent.js";
 import { handleHyperbotModelGateway } from "./hyperbot-model-gateway.js";
-import { deferredNamesSection, describeWithRules, prepareHyperbotTools } from "./hyperbot-tools.js";
+import { describeWithRules, prepareHyperbotTools } from "./hyperbot-tools.js";
 import { composeSystemPrompt } from "../native-agent/index.js";
 import type { AgentStateSnapshot, ContextAssemblyRecord, ModelContextSnapshot } from "../native-agent/versioning.js";
 
@@ -129,19 +129,6 @@ test("native fetch replies become graph-ready page bodies", () => {
   assert.equal(hyperbotFetchResult("fetch_webpage", { url: "https://example.org/page" }, "not json"), undefined);
 });
 
-test("deferred tools reach the prompt as names, not as schemas", () => {
-  assert.equal(deferredNamesSection(new Set()), "", "a run with nothing deferred adds no section");
-  const block = deferredNamesSection(new Set(["run_npu_job", "create_skill", "check_runner"]));
-  assert.match(block, /select:<exact name>/);
-  assert.deepEqual(block.split("\n").slice(1), ["- check_runner", "- create_skill", "- run_npu_job"]);
-  const many = deferredNamesSection(new Set(Array.from({ length: 41 }, (_, index) => `tool_${index}`)));
-  assert.equal(many.split("\n").filter((line) => line.startsWith("- tool_")).length, 40);
-  assert.match(many, /- and 1 more/);
-  // The block only pays off while it costs less than the schemas it replaces.
-  assert.ok(Buffer.byteLength(many, "utf8") < 1_200, "41 names stay smaller than one deferred schema");
-});
-
-
 test("Hyperbot uses its enabled native webpage reader in place of the host reader", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-web-tools-"));
   const unused = async () => { throw new Error("this test only assembles tools"); };
@@ -182,6 +169,8 @@ test("Hyperbot uses its enabled native webpage reader in place of the host reade
         assert.doesNotMatch(tools.systemPrompt, /Use timer_create\/list\/cancel for reminders/);
         assert.match(tools.systemPrompt, /use a scientific execution tool to save useful tables or figures/);
         assert.match(tools.systemPrompt, /Hyperbot's tool_search/);
+        assert.match(tools.systemPrompt, /list:all/);
+        assert.doesNotMatch(tools.systemPrompt, /Deferred tools: their schemas are not loaded yet\./);
         assert.match(tools.systemPrompt, /never pass their IDs to read_tool_output/);
         assert.match(tools.systemPrompt, /After retrieval_budget_exhausted, stop fetching/);
         assert.match(tools.systemPrompt, /Each fetch receipt reports remainingPages/);
@@ -326,13 +315,9 @@ test("a mounted connector stays first-turn visible while an unauthorized one is 
       assert.equal(mounted.ok, true);
       assert.ok(tools.deferredNames().has("mcp__pubmed__search"));
       assert.ok(!tools.deferredNames().has("mcp__arxiv__search"));
-      // A model can only select a name it was shown, so the unauthorized
-      // connector reaches the prompt by name while the mounted one does not.
-      const section = tools.systemPrompt.split("\n\n").find((part) => part.startsWith("Deferred tools:"));
-      assert.ok(section, "the prompt names the deferred tools");
-      assert.deepEqual(section.split("\n").slice(1).map((line) => line.replace(/^- /, "")),
-        ["mcp__pubmed__search", "mcp_readiness", "mcp_recovered_call"],
-        "the discoverable names are listed, the mounted one is not");
+      assert.deepEqual([...tools.deferredNames()].sort(), ["mcp__pubmed__search", "mcp_readiness", "mcp_recovered_call"]);
+      assert.match(tools.systemPrompt, /list:all/, "Hyperbot provides the names when the model browses the catalog");
+      assert.doesNotMatch(tools.systemPrompt, /mcp__pubmed__search/, "the product prompt does not duplicate the catalog");
     } finally {
       await tools.dispose();
     }

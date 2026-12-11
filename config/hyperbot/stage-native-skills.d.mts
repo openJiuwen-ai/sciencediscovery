@@ -9,7 +9,6 @@ export const NATIVE_SKILL_RESOURCE_PATH_MAX: number;
 export const NATIVE_SKILL_RESOURCE_PATH: RegExp;
 export const NATIVE_SKILL_OMIT: readonly string[];
 export const NATIVE_SKILL_IGNORED_DIRECTORIES: ReadonlySet<string>;
-export const NATIVE_SKILL_UNCARRIABLE_LINKS: Readonly<Record<string, Readonly<Record<string, string>>>>;
 
 export interface NativeSkillPlan {
   split: boolean;

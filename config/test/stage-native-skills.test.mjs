@@ -88,7 +88,15 @@ test("stageNativeSkills fits in Hyperbot limits and splits oversized bodies", as
     assert.ok(pathsOf("insight-aggregator").includes("references/cross-validation-guide.md"));
     assert.ok(pathsOf("code-engineer").includes("references/lmfit-conf-interval.md"));
     assert.equal(pathsOf("code-engineer").includes("scripts/execute.py"), false, "an oversized script is never split into a runnable-looking fragment");
-    assert.equal(pathsOf("evolve-design").includes("references/custom-script.md"), false, "the split body leaves no slot for this reference");
+    const evaluator = byName.get("evolve-design").resources.filter(({ path }) => path.startsWith("references/custom-script"));
+    assert.deepEqual(evaluator.map(({ path }) => path), [
+      "references/custom-script.md", "references/custom-script.part-02.md", "references/custom-script.part-03.md",
+    ]);
+    const chunks = await Promise.all(evaluator.map(({ file }) => readFile(file, "utf8")));
+    assert.match(chunks[0], /…continued in references\/custom-script\.part-02\.md/);
+    assert.match(chunks[1], /…continued in references\/custom-script\.part-03\.md/);
+    const original = await readFile(join(root, "skills/evolve-design/references/custom-script.md"), "utf8");
+    assert.equal(chunks.map(chunk => chunk.replace(/\n…continued in [^\n]+\n$/, "")).join(""), original);
   } finally {
     await rm(cacheDir, { recursive: true, force: true });
   }
@@ -132,21 +140,23 @@ test("planNativeSkill carries the package resources that fit and reports the res
 
 test("planNativeSkill keeps a split body, its resources and the slot budget consistent", () => {
   const body = "x".repeat(9_000);
+  const paths = Array.from({ length: NATIVE_SKILL_RESOURCE_LIMIT - 2 },
+    (_, index) => `references/source-${String(index + 1).padStart(2, "0")}.md`);
   const files = new Map([
     ["SKILL.md", Buffer.from(`---\nname: probe\ndescription: Probe.\n---\n\n${body}`)],
     ["references/part-01.md", Buffer.from("collides with a body part")],
-    ...["a", "b", "c", "d", "e", "f"].map(name => [`references/${name}.md`, Buffer.from(name)]),
+    ...paths.map(path => [path, Buffer.from(path)]),
   ]);
   const plan = planNativeSkill("probe", files);
   assert.equal(plan.split, true);
   assert.equal(plan.truncated, false);
   assert.deepEqual(plan.attached.map(({ path }) => path), [
     "references/part-01.md", "references/part-02.md", "references/part-03.md",
-    "references/a.md", "references/b.md", "references/c.md", "references/d.md", "references/e.md",
+    ...paths.slice(0, -1),
   ]);
   assert.deepEqual(plan.omitted, [
-    { path: "references/f.md", reason: "budget" },
     { path: "references/part-01.md", reason: "conflict" },
+    { path: paths.at(-1), reason: "budget" },
   ]);
   assert.deepEqual(plan.staged.map(({ path }) => path), ["SKILL.md", "references/part-01.md", "references/part-02.md", "references/part-03.md"]);
   assert.ok(Buffer.byteLength(plan.guide, "utf8") <= NATIVE_SKILL_MAX_BYTES);
@@ -157,7 +167,7 @@ test("planNativeSkill keeps a split body, its resources and the slot budget cons
 
 test("planNativeSkill reports a body that cannot fit the native resource slots", () => {
   const files = new Map([
-    ["SKILL.md", Buffer.from(`---\nname: probe\ndescription: Probe.\n---\n\n${"x".repeat(40_000)}`)],
+    ["SKILL.md", Buffer.from(`---\nname: probe\ndescription: Probe.\n---\n\n${"x".repeat(NATIVE_SKILL_RESOURCE_LIMIT * NATIVE_SKILL_RESOURCE_MAX_BYTES + 1)}`)],
     ["references/a.md", Buffer.from("a")],
   ]);
   const plan = planNativeSkill("probe", files);

@@ -5,7 +5,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
   NATIVE_SKILL_IGNORED_DIRECTORIES, NATIVE_SKILL_MAX_BYTES, NATIVE_SKILL_RESOURCE_LIMIT, NATIVE_SKILL_RESOURCE_MAX_BYTES,
-  NATIVE_SKILL_RESOURCE_PATH, NATIVE_SKILL_RESOURCE_PATH_MAX, NATIVE_SKILL_UNCARRIABLE_LINKS,
+  NATIVE_SKILL_RESOURCE_PATH, NATIVE_SKILL_RESOURCE_PATH_MAX,
   planNativeSkill, type NativeSkillPlan,
 } from "../config/hyperbot/stage-native-skills.mjs";
 import { BUILTIN_SPECIALISTS, validateBuiltinSpecialistSkills } from "../packages/specialist/src/builtins.js";
@@ -41,7 +41,6 @@ const directories = (await readdir(root, { withFileTypes: true })).filter(entry 
 if (JSON.stringify(directories) !== JSON.stringify([...BUNDLED_SKILL_IDS].sort())) throw new Error("Bundled skill registry differs from skills/ directories");
 const mappingErrors = validateBuiltinSpecialistSkills(BUILTIN_SPECIALISTS, new Set(directories));
 if (mappingErrors.length) throw new Error(mappingErrors.join("\n"));
-const exceptions: string[] = [];
 let attachedCount = 0;
 let omittedCount = 0;
 for (const id of directories) {
@@ -72,7 +71,6 @@ for (const id of directories) {
     validateSkillSourceMetadata(guide, id);
   }
   const declared = new Set(plan.attached.map(({ path }) => path));
-  const uncarriable: Record<string, string> = NATIVE_SKILL_UNCARRIABLE_LINKS[id] ?? {};
   // Every Markdown the catalog serves must not send the model to a path it cannot read.
   const carried = new Set(["SKILL.md", ...plan.attached.map(({ source }) => source)
     .filter((source): source is string => typeof source === "string" && source.endsWith(".md"))]);
@@ -81,17 +79,12 @@ for (const id of directories) {
     if (!bytes) throw new Error(`${id}: ${path} is attached but missing from the package`);
     for (const target of markdownResourceTargets(bytes.toString("utf8"), path)) {
       if (declared.has(target)) continue;
-      if (Object.hasOwn(uncarriable, target)) { exceptions.push(`${id}: ${target} (${uncarriable[target]})`); continue; }
       const reason = plan.omitted.find(omitted => omitted.path === target)?.reason;
       throw new Error(`${id}: ${path} links ${target}, which Hyperbot's native read_skill cannot serve (${reason ?? "outside references/, assets/ and scripts/"})`);
     }
-  }
-  for (const target of Object.keys(uncarriable)) {
-    if (declared.has(target)) throw new Error(`${id}: ${target} is served natively; remove its uncarriable-link exception`);
   }
   attachedCount += plan.attached.length;
   omittedCount += plan.omitted.length;
 }
 console.log(`Bundled skills passed (${directories.length} packages, ${BUILTIN_SPECIALISTS.length} specialist mappings, ${attachedCount} native resources).`);
 if (omittedCount) console.log(`${omittedCount} package resources stay off the native catalog (oversized, non-text, or beyond the slot budget); scripts remain runnable from the package path.`);
-for (const exception of exceptions) console.log(`Uncarriable link exception: ${exception}`);
