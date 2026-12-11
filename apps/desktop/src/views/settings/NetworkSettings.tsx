@@ -237,10 +237,13 @@ export function NetworkSettings({ client, onConfirm, toast }: Props) {
                     // and nothing to write, so no dialog and no silent no-op.
                     if (next === mode || blockedReason) return;
                     if (next === "open") {
+                      // #2427: the question is one decision, so it carries no
+                      // context chip (the title already names 开放网络) and its
+                      // button answers 确定 instead of repeating the choice.
                       onConfirm({
-                        accept: TEXT.settings.network.sandbox.modeOpen,
+                        accept: TEXT.settings.network.sandbox.modeOpenAccept,
                         body: TEXT.settings.network.sandbox.modeOpenWarning,
-                        eyebrow: TEXT.settings.network.sandbox.heading,
+                        eyebrow: "",
                         onAccept: () => choose(next),
                         title: TEXT.settings.network.sandbox.modeOpen,
                       });
