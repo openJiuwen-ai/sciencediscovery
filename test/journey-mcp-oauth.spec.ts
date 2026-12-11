@@ -43,7 +43,7 @@ test("Authorize MCP, inspect tools and recover from denied consent", { tag: "@mo
   await page.setViewportSize({ width: 1440, height: 900 });
   const fixture = await createProjectAndSession(page, { projectName: `OAuth ${Date.now()}`, sessionTitle: "OAuth Inspector" });
   const name = `OAuth MCP ${Date.now()}`;
-  const dialog = page.getByRole("dialog", { name: "系统设置" });
+  const dialog = page.getByRole("dialog", { name: "设置" });
   const settings = dialog.locator(".mcp-settings");
   const row = settings.locator(".mcp-server").filter({ has: page.locator("strong", { hasText: name }) });
   const base = apiBaseUrl();
@@ -66,8 +66,7 @@ test("Authorize MCP, inspect tools and recover from denied consent", { tag: "@mo
   try {
     await openProjectSession(page, fixture);
     await journey.step("配置 OAuth MCP", "保存后明确提示需要登录，后台不会自动注册客户端", async () => {
-      await page.getByRole("button", { name: /^系统设置/ }).click();
-      await dialog.getByRole("navigation", { name: "设置分组" }).getByRole("button", { name: /^MCP 服务器/ }).click();
+      await page.locator(".rail").getByRole("button", { name: "MCP", exact: true }).click();
       await settings.getByRole("button", { name: "添加服务器", exact: true }).click();
       await settings.getByLabel("名称", { exact: true }).fill(name);
       await settings.getByLabel("URL", { exact: true }).fill(oauth.mcpUrl);

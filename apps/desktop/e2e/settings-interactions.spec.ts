@@ -129,7 +129,13 @@ async function openSettings(page: Page, group: string, settingsLabel = "设置")
   await page.getByRole("button", { name: settingsLabel, exact: true }).click();
   const dialog = page.getByRole("dialog", { name: settingsLabel });
   await expect(dialog).toBeVisible();
-  await dialog.getByRole("button", { name: group, exact: true }).click();
+  const capability = group === "MCP 服务器" || group === "MCP servers" ? "MCP"
+    : group === "技能" || group === "Skills" || group === "专家" || group === "Specialists" ? group : null;
+  if (capability !== null) {
+    await page.locator(".rail").getByRole("button", { name: capability, exact: true }).click();
+  } else {
+    await dialog.getByRole("button", { name: group, exact: true }).click();
+  }
   return dialog;
 }
 
@@ -454,7 +460,7 @@ for (const locale of [
     await page.setViewportSize({ width: 1600, height: 900 });
     const dialog = await openSettings(page, locale.skills, locale.settings);
     for (const group of [locale.skills, locale.specialists, locale.mcp]) {
-      await dialog.getByRole("button", { name: group, exact: true }).click();
+      await page.locator(".rail").getByRole("button", { name: group === "MCP 服务器" || group === "MCP servers" ? "MCP" : group, exact: true }).click();
       const toolbar = dialog.locator(".settings-catalog-toolbar");
       await expect(toolbar).toBeVisible();
 
@@ -1457,7 +1463,7 @@ test.describe("技能", () => {
     await page.reload();
     await page.getByRole("button", { name: "设置", exact: true }).click();
     const reopened = page.getByRole("dialog", { name: "设置" });
-    await reopened.getByRole("button", { name: "技能", exact: true }).click();
+    await page.locator(".rail").getByRole("button", { name: "技能", exact: true }).click();
     await expect(reopened.getByRole("switch", { name: "启用或停用「分子绘图」" })).toHaveAttribute("aria-checked", "false");
   });
 
@@ -1524,8 +1530,8 @@ test.describe("技能", () => {
       await route.fallback();
     });
 
-    await dialog.getByRole("button", { name: "专家", exact: true }).click();
-    await dialog.getByRole("button", { name: "技能", exact: true }).click();
+    await page.locator(".rail").getByRole("button", { name: "专家", exact: true }).click();
+    await page.locator(".rail").getByRole("button", { name: "技能", exact: true }).click();
 
     // The last answer is painted at once; the loading frame a returning user
     // used to read as "the app is slow" is not drawn.
@@ -1555,8 +1561,8 @@ test.describe("技能", () => {
     await page.route("**/api/skills", (route) =>
       route.fulfill({ body: JSON.stringify({ error: "service unavailable" }), contentType: "application/json", status: 503 }));
 
-    await dialog.getByRole("button", { name: "专家", exact: true }).click();
-    await dialog.getByRole("button", { name: "技能", exact: true }).click();
+    await page.locator(".rail").getByRole("button", { name: "专家", exact: true }).click();
+    await page.locator(".rail").getByRole("button", { name: "技能", exact: true }).click();
 
     await expect(dialog.getByRole("button", { name: "重试" })).toBeVisible();
     await expect(card).toBeVisible();
