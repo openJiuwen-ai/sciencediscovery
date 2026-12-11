@@ -198,7 +198,7 @@ test.describe("Desktop Skill import and editing", { tag: ["@isolation:global", "
         async () => {
           await page.goto(DESKTOP_ORIGIN);
           await page.locator('.rail-item[data-guide="settings"]').click();
-          await settings.getByRole("navigation", { name: copy.nav })
+          await page.locator(".rail")
             .getByRole("button", { name: new RegExp(`^${copy.skills}$`) }).click();
           await expect(settings.locator(".settings-list")).toBeVisible();
           await expect(settings.locator(".settings-card").filter({ hasText: name })).toHaveCount(0);
