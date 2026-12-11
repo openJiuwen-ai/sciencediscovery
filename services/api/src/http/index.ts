@@ -1382,9 +1382,12 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   }).catch(() => undefined) : undefined;
   // The first turn of a new process would otherwise do its one-time preparation while the
   // reader waits for an answer. It is started with the web settings sync, once the store has
-  // loaded, and stops with it when the server closes.
+  // loaded, and stops with it when the server closes. The promise is joined in teardown so a
+  // warm-up that is already logging cannot write after `close()` returns.
   const firstTurnWarmupAbort = new AbortController();
-  void ready.then(() => warmUpFirstTurn({ jiuwenSwarm, signal: firstTurnWarmupAbort.signal })).catch(() => undefined);
+  const firstTurnWarmup = ready
+    .then(() => warmUpFirstTurn({ jiuwenSwarm, signal: firstTurnWarmupAbort.signal }))
+    .catch(() => undefined);
 
   /**
    * Register or re-probe one execution machine.
@@ -5925,6 +5928,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     await exportPreviews.close();
     await packageExports.close();
     firstTurnWarmupAbort.abort();
+    // The warm-up may already be hashing or logging when the abort fires; join
+    // it so its API log write lands before this close returns (#2365).
+    await firstTurnWarmup;
     // Deletions answer from the catalog and reclaim files afterwards; leaving
     // them mid-flight would hand the next start a journal to finish.
     await store.whenDeletionsSettle();

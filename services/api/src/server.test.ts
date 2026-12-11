@@ -728,6 +728,11 @@ test("a bulk skill switch is one request, one list read and reports each refusal
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  // Startup warms the JiuwenSwarm skill catalog, so the adapter may already
+  // have one listing before this case sends anything. Wait for that read, then
+  // count only the reads this case's own requests cause.
+  await waitUntil(() => listings, (count) => count > 0, { description: "the startup skill catalog read" });
+  listings = 0;
   const response = await fetch(`${origin}/api/jiuwenswarm/skills-batch`, {
     method: "PUT", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify({
