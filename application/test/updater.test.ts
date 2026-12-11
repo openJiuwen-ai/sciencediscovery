@@ -708,6 +708,52 @@ test("flow (W52): a stop that fails puts the ready card back, and the install ca
   assert.equal(h.updater.installs.length, 1, "the retried install happens once");
 });
 
+test("flow (W19): a failed stop drops the pending install, so the periodic check is not answered as busy", async () => {
+  // A gate-blocked install sets `pendingInstall`. The user then chooses
+  // "stop and install" and the stop FAILS. The card goes back to ready,
+  // which reads as "you can still act" — so the pending flag must go with
+  // it, or the next periodic check (and the manual one) answers "busy"
+  // until the app restarts.
+  const h = makeSetupHarness({
+    stackFacts: () => ({ hasHandle: true, stopInFlight: false }),
+    stopStack: async () => { throw new Error("the backend would not stop"); },
+  });
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard(); // gate blocks: the backend is running
+  assert.equal(h.drainBlockedMessages.length, 1);
+  h.clickDrainRetry(); // "stop and install": the stop fails
+  await flush(2);
+  assert.equal(h.updater.installs.length, 0, "nothing installs when the stop failed");
+  h.runTimers(); // the next periodic check is due
+  await flush(2);
+  assert.equal(h.updater.checks, 1, "the pending flag is gone: the periodic check runs");
+});
+
+test("flow (W19): closing the card after a failed stop drops the pending install", async () => {
+  // The same flag, watched through the other door: after the failed stop
+  // the user gives up on this attempt and closes the ready card. A manual
+  // check must still answer, which it does only because the flag was
+  // dropped when the stop failed (closing the card does not touch it).
+  const h = makeSetupHarness({
+    stackFacts: () => ({ hasHandle: true, stopInFlight: false }),
+    stopStack: async () => { throw new Error("the backend would not stop"); },
+  });
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard(); // gate blocks
+  h.clickDrainRetry(); // the stop fails
+  await flush(2);
+  h.clickCardClose();
+  assert.equal(h.card.visible, false, "the card goes away");
+  h.updater.reportOnCheck(null);
+  await h.checkNow();
+  assert.ok(!h.logs.some(l => l.includes("manual check ignored")),
+    "the manual check runs instead of being refused as busy");
+});
+
 test("flow (W41): clicking the card while idle does nothing", () => {
   const h = makeSetupHarness();
   h.clickCard();

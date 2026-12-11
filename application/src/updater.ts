@@ -649,6 +649,11 @@ export function setupAutoUpdate(opts: SetupOptions): void {
       // guard above. The backend is still up, so the gate is consulted
       // again on the next click.
       installing = false;
+      // The pending flag goes with it. It was set when the gate blocked the
+      // card, and it means "an install is waiting for the backend to stop".
+      // Nothing is waiting now that the stop failed, so leaving it set
+      // would answer every later check "busy" until the app restarts.
+      pendingInstall = false;
       log(`update install aborted: ${String(err)}`);
       setPhase("ready");
     });
