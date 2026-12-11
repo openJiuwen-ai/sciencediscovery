@@ -21,19 +21,25 @@ import { join, resolve, sep } from "node:path";
 import type { TestContext } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 
-import { createCanonicalFolder } from "../../../test/support/external-workspace.fixture.js";
+import { createCanonicalFolder, removeCanonicalFolder } from "../../../test/support/external-workspace.fixture.js";
 import { SessionStore } from "./store.js";
 import { externalWorkspaceRejection } from "./store/external-workspace.js";
 
 async function fixture(context: TestContext): Promise<{ dataDir: string; store: SessionStore }> {
   // Not `os.tmpdir()`: on macOS that is a symlinked `/var/folders/...` under
   // `/private`, which the external-workspace rules refuse as a data directory.
-  const dataDir = await createCanonicalFolder(context, "store-external-data-");
+  // The removal is this case's, not the fixture's, so it can run after the
+  // store is closed instead of before it.
+  const dataDir = await createCanonicalFolder(context, "store-external-data-", { cleanup: false });
   const store = new SessionStore(dataDir);
   await store.load();
   context.after(async () => {
-    await store.whenDeletionsSettle();
-    store.close();
+    try {
+      await store.whenDeletionsSettle();
+      store.close();
+    } finally {
+      await removeCanonicalFolder(dataDir);
+    }
   });
   return { dataDir, store };
 }
