@@ -14,7 +14,7 @@ const nightly = readFileSync(new URL('../.github/workflows/nightly.yml', import.
 function jobBlock(workflow, name) {
   const jobs = workflow.slice(workflow.indexOf('\njobs:\n'));
   const block = jobs.split(/\n(?=  [\w-]+:\n)/).slice(1).find((candidate) => candidate.startsWith(`  ${name}:\n`));
-  assert.ok(block, `${name} is missing from nightly.yml`);
+  assert.ok(block, `${name} is missing from the workflow`);
   return block;
 }
 
@@ -382,6 +382,25 @@ test('a workflow_dispatch always runs and never queries dispatch history', (t) =
   assert.equal(output, 'run=true\n');
   assert.equal(ghArgs, '');
   assert.match(summary, /a workflow_dispatch runs the build directly/);
+});
+
+test('the publish job name is pinned to the workflow declarations', () => {
+  // The guard's composite match is only as good as the names the two workflows
+  // actually declare. Read them instead of trusting a hand-written constant, so
+  // renaming either side reds this suite instead of silently making every run
+  // look inconclusive.
+  const nameOf = (workflow, job) => {
+    const name = jobBlock(workflow, job).match(/^    name: (.+)$/m)?.[1];
+    assert.ok(name, `${job} has no job-level name`);
+    return name;
+  };
+  const publishGitcode = readFileSync(new URL('../.github/workflows/publish-gitcode.yml', import.meta.url), 'utf8');
+  const caller = nameOf(nightly, 'publish-gitcode');
+  const called = nameOf(publishGitcode, 'publish-gitcode');
+  assert.equal(caller, 'Upload packages to GitCode');
+  assert.equal(called, 'Upload packages to GitCode');
+  // A reusable workflow renders as `<caller> / <called>` in the jobs API.
+  assert.equal(UPLOAD_JOB, `${caller} / ${called}`);
 });
 
 test('the guard header records the #2434 merge order and the unsigned-DMG residual', () => {
