@@ -583,16 +583,22 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const [mediaListings, setMediaListings] = useState<Record<string, WorkspaceFile[]>>({});
   /** Bytes already read for a Session's preview images, keyed by path and
    *  fingerprint, so a panel refresh that leaves a figure alone does not fetch
-   *  it again. Bounded by decoded bytes, like the transcript's reader. */
+   *  it again. Bounded by decoded bytes, like the transcript's reader. The
+   *  cache is dropped when the ApiClient changes: a new token must not be served
+   *  the old client's read. */
   const mediaReads = useRef(new Map<string, {
     bytes: number;
     reads: Map<string, Promise<DocumentBytes>>;
     sizes: Map<string, number>;
   }>());
   /** The media object each Session's previews use. It keeps its identity until
-   *  a listed file's fingerprint changes, so a refresh or a tab change does not
-   *  re-render the document or re-read its figures. */
-  const mediaCache = useRef(new Map<string, { fingerprint: string; media: WorkspaceMedia }>());
+   *  a listed file's fingerprint or the ApiClient changes, so a refresh or a tab
+   *  change does not re-render the document or re-read its figures. */
+  const mediaCache = useRef(new Map<string, {
+    client: ApiClient;
+    fingerprint: string;
+    media: WorkspaceMedia;
+  }>());
   const [executionRuns, setExecutionRuns] = useState<ExecutionRun[]>([]);
   const [reviews, setReviews] = useState<ArtifactReviewRun[]>([]);
   const [reviewerTasks, setReviewerTasks] = useState<ReviewerAuditTask[]>([]);
@@ -3158,12 +3164,15 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       }
       const fingerprint = parts.join("\u0001");
       const cached = mediaCache.current.get(session);
-      if (cached !== undefined && cached.fingerprint === fingerprint) {
+      if (cached !== undefined && cached.client === client && cached.fingerprint === fingerprint) {
         bySession.set(session, cached.media);
         continue;
       }
+      // A new client may carry a new bearer token. Its reads must not be served
+      // from the old client's cache, even when the listing is unchanged.
+      const clientChanged = cached !== undefined && cached.client !== client;
       let reads = mediaReads.current.get(session);
-      if (reads === undefined) {
+      if (reads === undefined || clientChanged) {
         reads = { bytes: 0, reads: new Map(), sizes: new Map() };
         mediaReads.current.set(session, reads);
       }
@@ -3189,7 +3198,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
           return read;
         },
       };
-      mediaCache.current.set(session, { fingerprint, media });
+      mediaCache.current.set(session, { client, fingerprint, media });
       bySession.set(session, media);
     }
     return bySession;
