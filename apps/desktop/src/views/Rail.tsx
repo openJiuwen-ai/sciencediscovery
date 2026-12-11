@@ -64,7 +64,7 @@ function UserGlyph() {
 }
 
 /**
- * The 64px rail: the logo, the task surface and 设置.
+ * The 72px rail: the logo, task and capability surfaces, and 设置.
  *
  * It is the one element every surface shares. Scientific memory is not a
  * surface of its own: it is a capsule in the task header and a card behind a

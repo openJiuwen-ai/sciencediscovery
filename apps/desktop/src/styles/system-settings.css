@@ -563,7 +563,7 @@
 .link-button.is-danger:hover { color: var(--danger-deep); }
 
 @media (max-width: 820px) {
-  .config-backdrop { inset: 0; }
+  .config-backdrop { inset: 0 0 0 var(--d-rail, 72px); }
 
   .config-panel { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
 
@@ -717,5 +717,6 @@
 .settings-group-nav li button svg { flex: 0 0 20px; }
 .settings-detail-header { margin-bottom: 32px; }
 @media (max-width: 820px) {
+  .config-panel.is-nav-collapsed { grid-template-rows: minmax(0, 1fr); }
   .config-panel.is-nav-collapsed .settings-group-detail { padding-inline: 24px; }
 }
