@@ -25,12 +25,15 @@ const LINUX = {
   workspaceRoot: "/workspace",
 };
 
+/** Most cases have no symlinks; an identity resolver is enough for them. */
+const identityResolve = (candidate: string) => candidate;
+
 function shell(command: string, overrides: Partial<AutoApprovalInput> = {}) {
-  return decideAutoApproval({ ...LINUX, description: { command, kind: "shell" }, ...overrides });
+  return decideAutoApproval({ ...LINUX, description: { command, kind: "shell" }, resolveRealPath: identityResolve, ...overrides });
 }
 
 function python(command: string, overrides: Partial<AutoApprovalInput> = {}) {
-  return decideAutoApproval({ ...LINUX, description: { command, kind: "python" }, ...overrides });
+  return decideAutoApproval({ ...LINUX, description: { command, kind: "python" }, resolveRealPath: identityResolve, ...overrides });
 }
 
 function assertAllowed(decision: ReturnType<typeof decideAutoApproval>, rule?: string) {
@@ -151,6 +154,23 @@ test("paths outside the workspace ask, paths inside do not", () => {
   assertAsks(shell("sed -n -f /tmp/evil.sed '1p' notes.md"), "writes-or-runs");
   // A workspace root of `/` cannot prove anything is inside it.
   assertAsks(shell("cat notes.md", { workspaceRoot: "/" }), "path-outside-workspace");
+  // A resolver is required: without one the policy cannot prove a symlink
+  // inside the workspace stays inside it.
+  assertAsks(decideAutoApproval({ ...LINUX, description: { command: "cat notes.md", kind: "shell" } }), "path-unverified");
+  // Walkers that follow a symlink cannot prove where they read.
+  assertAsks(shell("find -L . -name '*.py'"), "follow-symlink");
+  assertAsks(shell("du -L ."), "follow-symlink");
+  assertAsks(shell("file -L link"), "follow-symlink");
+  assertAsks(shell("stat -L link"), "follow-symlink");
+  assertAsks(shell("ls -L link"), "follow-symlink");
+  // A sed script file can write or execute, in every spelling.
+  assertAsks(shell("sed -n -nf evil.sed 1p notes.md"), "writes-or-runs");
+  // The -f operand is a path in exact, clustered and --flag=value forms.
+  assertAsks(shell("grep -nf /etc/passwd notes.md"), "path-outside-workspace");
+  assertAsks(shell("grep -nf.env notes.md"), "sensitive-path");
+  assertAsks(shell("rg -nf .env notes.md"), "sensitive-path");
+  assertAsks(shell("grep --file=.env notes.md"), "sensitive-path");
+  assertAsks(shell("rg --ignore-file=.env notes.md"), "sensitive-path");
   // A command with no path acts on its cwd, so an outside cwd asks.
   assertAsks(shell("ls", { cwd: "/etc" }), "path-outside-workspace");
 });
@@ -204,7 +224,7 @@ test("a request without a recorded command or workspace asks", () => {
 
 test("the external backend's tool-call detail reaches the same policy", () => {
   const toolCall = (toolName: string, detail: string) =>
-    decideAutoApproval({ ...LINUX, description: { detail, kind: "tool-call", toolName } });
+    decideAutoApproval({ ...LINUX, description: { detail, kind: "tool-call", toolName }, resolveRealPath: identityResolve });
   assertAllowed(toolCall("run_shell", "ls -la"), "read-only-command");
   assertAsks(toolCall("run_python", "print(1)"), "python-not-proven-read-only");
   assertAsks(toolCall("run_shell", "rm -rf build"), "high-risk-command");
@@ -217,6 +237,7 @@ test("Windows paths use the MSYS2 spelling the managed shell writes", () => {
   const windows = {
     ...LINUX,
     platform: "win32" as AutoApprovalPlatform,
+    resolveRealPath: identityResolve,
     workspaceRoot: "C:\\Users\\me\\workspace",
     cwd: "C:\\Users\\me\\workspace",
   };
@@ -250,6 +271,7 @@ test("macOS treats a case-only difference as ambiguous, not as inside", () => {
   const mac = {
     ...LINUX,
     platform: "darwin" as AutoApprovalPlatform,
+    resolveRealPath: identityResolve,
     workspaceRoot: "/Users/me/workspace",
     cwd: "/Users/me/workspace",
   };
