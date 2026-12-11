@@ -9,7 +9,7 @@
  * `uv sync` in other workers never uninstalls those packages.
  */
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -64,45 +64,102 @@ async function writeStamp(stampPath, payload) {
   await rename(tmpPath, stampPath);
 }
 
-async function withFileLock(lockPath, fn, { timeoutMs = 240_000, pollMs = 100, staleMs = 600_000 } = {}) {
+async function isLockStale(lockPath, staleMs) {
+  try {
+    const info = await stat(lockPath);
+    const ageMs = Date.now() - info.mtimeMs;
+    const text = await readFile(lockPath, 'utf8').catch(() => '');
+    if (text.trim()) {
+      const parsed = JSON.parse(text);
+      if (Number.isInteger(parsed?.pid) && parsed.pid > 0 && !isPidAlive(parsed.pid)) {
+        return true;
+      }
+      return ageMs > staleMs;
+    }
+    return ageMs > Math.min(staleMs, 5_000);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return false;
+    return false;
+  }
+}
+
+async function releaseOwnedLock(lockPath, token) {
+  try {
+    const text = await readFile(lockPath, 'utf8');
+    const parsed = JSON.parse(text);
+    if (parsed?.token === token) {
+      await unlink(lockPath).catch(() => {});
+    }
+  } catch {
+    // Lock was already gone or replaced by another owner; never remove another owner's lock.
+  }
+}
+
+async function clearStaleLock(lockPath, staleMs) {
+  // Serialize stale-lock cleanup behind a dedicated takeover guard so two
+  // waiters inspecting a dead lock cannot both unlink and evict a newly
+  // acquired live lock.
+  const takeoverPath = `${lockPath}.takeover`;
+  const takeoverToken = `${process.pid}-${randomUUID()}`;
+  try {
+    const guard = await open(takeoverPath, 'wx');
+    try {
+      await guard.writeFile(JSON.stringify({ pid: process.pid, token: takeoverToken, createdAt: Date.now() }));
+    } finally {
+      await guard.close();
+    }
+  } catch (error) {
+    if (error?.code !== 'EEXIST') throw error;
+    if (await isLockStale(takeoverPath, staleMs)) {
+      const retired = `${takeoverPath}.retired.${process.pid}.${randomUUID()}`;
+      try {
+        await rename(takeoverPath, retired);
+        await unlink(retired).catch(() => {});
+      } catch (renameError) {
+        if (renameError?.code !== 'ENOENT') throw renameError;
+      }
+    }
+    return false;
+  }
+
+  try {
+    if (await isLockStale(lockPath, staleMs)) {
+      const retired = `${lockPath}.stale.${process.pid}.${randomUUID()}`;
+      try {
+        await rename(lockPath, retired);
+        await unlink(retired).catch(() => {});
+        return true;
+      } catch (renameError) {
+        if (renameError?.code !== 'ENOENT') throw renameError;
+      }
+    }
+    return false;
+  } finally {
+    await releaseOwnedLock(takeoverPath, takeoverToken);
+  }
+}
+
+async function withFileLock(lockPath, fn, { timeoutMs = 480_000, pollMs = 100, staleMs = 600_000 } = {}) {
   mkdirSync(dirname(lockPath), { recursive: true });
   const deadline = Date.now() + timeoutMs;
   while (true) {
+    const token = `${process.pid}-${randomUUID()}`;
     try {
       const handle = await open(lockPath, 'wx');
       try {
-        await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
+        await handle.writeFile(JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }));
       } finally {
         await handle.close();
       }
       try {
         return await fn();
       } finally {
-        await unlink(lockPath).catch(() => {});
+        await releaseOwnedLock(lockPath, token);
       }
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error;
-      let stale = false;
-      try {
-        const info = await stat(lockPath);
-        const ageMs = Date.now() - info.mtimeMs;
-        const text = await readFile(lockPath, 'utf8').catch(() => '');
-        if (text.trim()) {
-          const parsed = JSON.parse(text);
-          if (Number.isInteger(parsed?.pid) && parsed.pid > 0 && !isPidAlive(parsed.pid)) {
-            stale = true;
-          } else if (ageMs > staleMs) {
-            stale = true;
-          }
-        } else if (ageMs > Math.min(staleMs, 5_000)) {
-          stale = true;
-        }
-      } catch (inspectError) {
-        if (inspectError?.code === 'ENOENT') continue;
-      }
-      if (stale) {
-        await unlink(lockPath).catch(() => {});
-        continue;
+      if (await isLockStale(lockPath, staleMs)) {
+        if (await clearStaleLock(lockPath, staleMs)) continue;
       }
       if (Date.now() >= deadline) {
         throw new Error(`Timed out waiting for Python runtime lock ${lockPath}`);

@@ -305,7 +305,7 @@ test('startSwarmPool launches slots sequentially with isolated environments and 
       launches.push({ env, log });
       events.push(`start-${idx}`);
       const ready = (async () => {
-        await delay(15);
+        await delay(25);
         events.push(`ready-${idx}`);
         return {
           SCIENCE_AGENT_EXECUTOR: 'jiuwenswarm',
@@ -334,7 +334,11 @@ test('startSwarmPool launches slots sequentially with isolated environments and 
   assert.ok(launches.every(item => item.env.SCIENCE_AGENT_TEST_ADAPTER_PORT === undefined));
   assert.equal(pool.isReady(0), true);
   assert.equal(pool.isReady(2), true);
-  assert.equal(pool.instances().length, 3);
+  const instances = pool.instances();
+  assert.equal(instances.length, 3);
+  // Each slot reports its own startup time separately from cumulative pool elapsed time.
+  assert.ok(instances[0].readyMs >= 15 && instances[0].readyMs <= instances[0].poolElapsedMs);
+  assert.ok(instances[2].readyMs >= 15 && instances[2].readyMs < instances[2].poolElapsedMs);
   assert.equal(await pool.stop(), 0);
   assert.deepEqual(stops.sort((a, b) => a - b), [0, 1, 2]);
   const summaryLog = readFileSync(join(outputDir, 'swarm.log'), 'utf8');

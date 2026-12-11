@@ -497,19 +497,25 @@ export async function main(args=process.argv.slice(2)) {
         swarmTiming.exitCode=await swarm.stop();
       }
     }
-    json(join(outputDir,'timing.json'),{workers,peakWorkers,availableCpus:availableParallelism(),hostMemoryBytes:totalmem(),swarm:swarmTiming,groups:timings.sort((a,b)=>a.index-b.index)});
+    const writeTiming=(commands=[])=>json(join(outputDir,'timing.json'),{workers,peakWorkers,availableCpus:availableParallelism(),hostMemoryBytes:totalmem(),swarm:swarmTiming,groups:timings.sort((a,b)=>a.index-b.index),commands});
+    writeTiming();
     for(const item of completed){
       if(item.status==='fulfilled'){results.push(...item.value.results);errors.push(...item.value.problems);}
       else errors.push(`GROUP_EXECUTION_FAILED: ${item.reason?.message??item.reason}`);
     }
     if(controller.signal.aborted)errors.push('EXECUTION_ABORTED');
+    const commandTimings=[];
     for(const entry of plan.entries.filter(e=>e.runner==='command'&&!controller.signal.aborted)){
       // A selected command entry must carry the argv that runs it; reporting it
       // as an error keeps the case unverified instead of throwing mid-run.
       if(!Array.isArray(entry.command)||!entry.command.length){errors.push(`MISSING_COMMAND: ${entry.key}`);continue;}
+      const startedAt=new Date();
       const [command,...argv]=entry.command;const code=await run(command,argv,isolated,commandLogPath(outputDir,entry.id));
-      results.push({key:entry.key,outcome:code?'FAIL':'PASS',actualTarget:entry.target});
+      const outcome=code?'FAIL':'PASS';
+      commandTimings.push({id:entry.id,runner:'command',resource:null,slot:null,startedAt,durationMs:Date.now()-startedAt.getTime(),outcome});
+      results.push({key:entry.key,outcome,actualTarget:entry.target});
     }
+    if(commandTimings.length)writeTiming(commandTimings);
     const lanes=[];
     if(slice==='e2e'){
       // The local unsharded entry point still owes the same isolation contract

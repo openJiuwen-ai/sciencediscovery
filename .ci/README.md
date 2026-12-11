@@ -142,11 +142,13 @@ rather than ahead of them:
 Only declaring processes receive `SCIENCE_AGENT_EXECUTOR`,
 `SCIENCE_AGENT_ADAPTER_URL` and the instance's endpoints; every other worker
 has them removed, even if the calling shell exported them, so a test that
-boots `createApiServer` without declaring stays on the built-in loop. Every
-group has its own product-data directory and reports, and shared Python runtime
-preparation (`test/api/research-python-runtime.mjs`) serializes
-`services/<service>/.venv` syncs behind a cross-process lockfile + digest stamp
-and isolates extra `requirements` into `.tmp/research-python/`. Dependency
+boots `createApiServer` without declaring stays on the built-in loop. Concurrent
+grouping is only safe because every group keeps full runtime isolation: ephemeral
+ports (or disjoint per-slot blocks), its own product-data directory and reports,
+isolated per-slot JiuwenSwarm homes, and cross-process-safe Python runtime
+preparation (`test/api/research-python-runtime.mjs` serializes
+`services/<service>/.venv` syncs behind an atomic lockfile + digest stamp and
+isolates extra `requirements` into `.tmp/research-python/`). Dependency
 preparation, collection, command checks and coverage aggregation remain outside
 the pool. Other slices retain serial execution.
 
@@ -154,11 +156,12 @@ The frozen plan and exact result/coverage checks are unchanged. A failed
 group does not discard remaining groups; cancellation stops queued groups and
 terminates running worker process groups. `<slice>/tagged/timing.json` records
 the worker limit, peak active groups, CPU/memory information, each group's
-duration (and assigned Swarm slot when applicable), and JiuwenSwarm startup
-timing (`slots`, `readyMs`, and per-slot `instances`); the startup log is
-`<slice>/tagged/swarm.log` (plus `swarm-slot-<N>.log` when multiple slots
-start). If an instance cannot start, the declaring tests fail with
-`SWARM_UNAVAILABLE` and non-Swarm groups still run. Worker logs and timing
+duration (and assigned Swarm slot when applicable), JiuwenSwarm startup timing
+(`slots`, `readyMs`, and per-slot `instances` with per-slot `readyMs` plus
+cumulative `poolElapsedMs`), and post-teardown `commands` entries (`slot: null`);
+the startup log is `<slice>/tagged/swarm.log` (plus `swarm-slot-<N>.log` when
+multiple slots start). If an instance cannot start, the declaring tests fail
+with `SWARM_UNAVAILABLE` and non-Swarm groups still run. Worker logs and timing
 records stay in their original group folders. The recorded host memory is
 capacity, not measured peak usage.
 

@@ -105,7 +105,7 @@ function deferredSlot() {
   const promise = new Promise((res, rej) => { resolveSlot = res; rejectSlot = rej; });
   // A failed start is reported by each declaring group; it is not an unhandled rejection here.
   promise.catch(() => {});
-  return { promise, resolve: resolveSlot, reject: rejectSlot, settled: false, readyMs: null, started: null, log: null, instance: null, error: null };
+  return { promise, resolve: resolveSlot, reject: rejectSlot, settled: false, readyMs: null, poolElapsedMs: null, started: null, log: null, instance: null, error: null };
 }
 
 /**
@@ -175,17 +175,20 @@ export function startSwarmPool({ root, env = process.env, outputDir, count = 1, 
       }
       record.log = slotLog;
       record.instance = slotInstance;
+      const slotStartedAt = Date.now();
       const handle = start({ root, env: slotEnv, log: slotLog });
       record.started = handle;
       try {
         const exported = await waitReadyOrStop(handle);
         if (stopped) return;
-        record.readyMs = Date.now() - requestedAt;
+        const now = Date.now();
+        record.readyMs = now - slotStartedAt;
+        record.poolElapsedMs = now - requestedAt;
         record.instance = exported.JIUWENSWARM_INSTANCE ?? slotInstance;
         record.settled = true;
         record.resolve(exported);
         if (count > 1) {
-          appendPoolLog(log, `[slot ${slot + 1}/${count}] ready in ${record.readyMs}ms (${record.instance}, ${exported.SCIENCE_AGENT_ADAPTER_URL ?? 'unknown'})`);
+          appendPoolLog(log, `[slot ${slot + 1}/${count}] ready in ${record.readyMs}ms (pool +${record.poolElapsedMs}ms, ${record.instance}, ${exported.SCIENCE_AGENT_ADAPTER_URL ?? 'unknown'})`);
         }
       } catch (error) {
         if (stopped) return;
@@ -218,6 +221,7 @@ export function startSwarmPool({ root, env = process.env, outputDir, count = 1, 
     slot,
     instance: record.instance,
     readyMs: record.readyMs,
+    poolElapsedMs: record.poolElapsedMs,
     log: record.log,
     ...(record.error ? { error: record.error } : {}),
   }));
