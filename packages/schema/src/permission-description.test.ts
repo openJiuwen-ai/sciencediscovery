@@ -77,6 +77,10 @@ test("command credentials are redacted before the request is stored", () => {
     "curl -u '[REDACTED]' https://example.org");
   assert.equal(redactPermissionCommand('curl --user="user:two words" https://example.org'),
     'curl --user="[REDACTED]" https://example.org');
+  assert.equal(redactPermissionCommand("curl -u'user:two words' https://example.org"),
+    "curl -u'[REDACTED]' https://example.org");
+  assert.equal(redactPermissionCommand('curl --user"user:two words" https://example.org'),
+    'curl --user"[REDACTED]" https://example.org');
   assert.equal(redactPermissionCommand("curl -H 'Authorization: token abc123' https://example.org"),
     "curl -H 'Authorization: token [REDACTED]' https://example.org");
   // curl's user/password pair, in all three spellings.
