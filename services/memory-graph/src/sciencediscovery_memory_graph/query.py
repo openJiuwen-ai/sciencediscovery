@@ -276,7 +276,7 @@ def get_subgraph(session_id: str) -> dict[str, Any]:
 
 def get_web_page_content_hash(
     session_id: str, web_page_id: str,
-) -> tuple[str | None, str | None]:
+) -> tuple[str | None, bool | None, str | None]:
     """Look up one WebPage's CAS content_hash by its node id (O(1) index hit).
 
     Mirrors the id encoding ``_node_identity`` uses for WebPage:
@@ -284,16 +284,14 @@ def get_web_page_content_hash(
         on ``url`` (the prefix is stripped before the lookup);
       - anything else → the node is an llm-wiki result, keyed on ``identifier``.
 
-    Returns ``(content_hash, reason)``. ``content_hash`` is None when the node
-    does not exist (or is soft-deleted) or carries no hash; ``reason`` is
-    ``"memory_graph_unreachable"`` when the driver is down — the caller maps the
-    two absences onto distinct HTTP codes (404 vs 502) instead of collapsing an
-    outage into a "page not found". This is the O(1) replacement for the old
-    pattern that pulled the whole ``get_subgraph`` just to read one node's hash.
+    Returns ``(content_hash, found, reason)``. A missing or soft-deleted node
+    has ``found=False``; a node without a body has ``found=True`` and a null
+    hash. If the driver is down, ``found`` is unknown and ``reason`` is
+    ``"memory_graph_unreachable"``.
     """
     driver = handle()
     if not driver.is_reachable():
-        return None, "memory_graph_unreachable"
+        return None, None, "memory_graph_unreachable"
     if web_page_id.startswith("url:"):
         key = web_page_id[4:]
         cypher = (
@@ -309,7 +307,7 @@ def get_web_page_content_hash(
             "RETURN w.content_hash AS hash"
         )
     rec = driver.session().run(cypher, sid=session_id, key=key).single()
-    return (rec["hash"] if rec else None), None
+    return (rec["hash"] if rec is not None else None), rec is not None, None
 
 
 # --- Cross-session read helpers -------------------------------------------

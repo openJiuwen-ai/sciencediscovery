@@ -35,8 +35,12 @@ export class WebPageEvidenceGate {
       const id = /^https?:\/\//iu.test(normalized) ? `url:${normalized}` : normalized;
       let source = await client.getWebPageContentHash(sessionId, id);
       if (!source.contentHash && raw !== normalized && !source.reason) {
-        source = await client.getWebPageContentHash(sessionId, /^https?:\/\//iu.test(raw) ? `url:${raw}` : raw);
+        const fallback = await client.getWebPageContentHash(sessionId, /^https?:\/\//iu.test(raw) ? `url:${raw}` : raw);
+        if (fallback.found !== false || source.found !== true) source = fallback;
       }
+      if (source.found === false && !source.reason) return { status: "error", code: "source_webpage_not_found",
+        message: `No WebPage with URL or identifier ${raw} was found in this session.`,
+        instruction: "Use query_graph to find the stored WebPage URL or identifier, or cite an existing Paper/PDF." };
       const reason = await this.contentReason(source.contentHash);
       if (source.reason || reason) return { status: "error", code: "source_webpage_content_unavailable",
         message: `WebPage has no verified usable body (${source.reason ?? reason}).`,

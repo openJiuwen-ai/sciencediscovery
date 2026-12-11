@@ -859,15 +859,15 @@ export class MemoryGraphClient {
   /**
    * Look up one WebPage's CAS content_hash by node id (O(1) sidecar index
    * hit) instead of pulling the whole subgraph. Mirrors ``getSubgraph``'s
-   * defensive contract: an unreachable sidecar or an absent node resolves to
-   * ``{ contentHash: null, reason }`` rather than throwing. The id encoding
-   * follows the sidecar's ``_node_identity``: ``"url:<...>"`` for url-only
-   * web_search results, the bare identifier otherwise.
+   * defensive contract: ``found`` distinguishes an absent node from one
+   * without a body, and ``reason`` identifies sidecar failures. The id
+   * encoding follows the sidecar's ``_node_identity``: ``"url:<...>"`` for
+   * url-only web_search results, the bare identifier otherwise.
    */
   async getWebPageContentHash(
     sessionId: string,
     webPageId: string,
-  ): Promise<{ contentHash: string | null; reason?: string }> {
+  ): Promise<{ contentHash: string | null; found?: boolean; reason?: string }> {
     const url = `${this.baseUrl}/web-pages/content-hash?session_id=${encodeURIComponent(sessionId)}&web_page_id=${encodeURIComponent(webPageId)}`;
     let response: Response;
     try {
@@ -885,8 +885,8 @@ export class MemoryGraphClient {
         response.status, sessionId, reason);
       return { contentHash: null, reason };
     }
-    const body = (await response.json()) as { content_hash?: string | null; reason?: string };
-    return { contentHash: body.content_hash ?? null, reason: body.reason };
+    const body = (await response.json()) as { content_hash?: string | null; found?: boolean | null; reason?: string };
+    return { contentHash: body.content_hash ?? null, found: body.found ?? undefined, reason: body.reason };
   }
 
   /**
