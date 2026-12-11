@@ -51,6 +51,8 @@ export interface ExternalEnvironmentInstallAudit {
   before: ExternalEnvironmentPackage[];
   after: ExternalEnvironmentPackage[];
   packages: string[];
+  /** Set when pip wrote but the post-install inventory could not be read. */
+  error?: string;
 }
 
 export interface ExternalEnvironmentDetails {

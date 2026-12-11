@@ -995,17 +995,27 @@ export class EnvironmentStore {
     const normalizedIndexUrl = normalizePipIndexUrl(indexUrl ?? (process.env.SCIENCE_AGENT_PYPI_INDEX?.trim()
       || externalUrl("package_indexes.pypi_simple")));
     const before = details.validation.packages;
+    const pipArguments = ["-I", "-m", "pip", "install", "--disable-pip-version-check", "--no-input"];
+    if (this.config.packageCacheDir) {
+      pipArguments.push("--no-index", "--find-links", this.config.packageCacheDir);
+    } else {
+      pipArguments.push("--index-url", normalizedIndexUrl);
+    }
+    const childEnvironment: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...proxyProcessEnvironment(this.networkProxy),
+      PIP_DEFAULT_TIMEOUT: process.env.PIP_DEFAULT_TIMEOUT || "20",
+      PIP_RETRIES: process.env.PIP_RETRIES || "1",
+      ...(existsSync(resolve(details.prefixPath, "conda-meta")) ? { CONDA_PREFIX: details.prefixPath } : {}),
+      PYTHONNOUSERSITE: "1",
+    };
+    delete childEnvironment.PYTHONHOME;
+    delete childEnvironment.PYTHONPATH;
+    delete childEnvironment.PYTHONUSERBASE;
     try {
-      await execFileAsync(details.interpreterPath, [
-        "-I", "-m", "pip", "install", "--disable-pip-version-check", "--no-input",
-        "--index-url", normalizedIndexUrl, ...inputs,
-      ], {
+      await execFileAsync(details.interpreterPath, [...pipArguments, ...inputs], {
         encoding: "utf8",
-        env: {
-          ...process.env,
-          ...(existsSync(resolve(details.prefixPath, "conda-meta")) ? { CONDA_PREFIX: details.prefixPath } : {}),
-          PYTHONNOUSERSITE: "1",
-        },
+        env: childEnvironment,
         killSignal: "SIGTERM",
         maxBuffer: 8 * 1024 * 1024,
         timeout: 300_000,
@@ -1016,12 +1026,28 @@ export class EnvironmentStore {
       const stderr = typeof detail.stderr === "string" ? detail.stderr.trim() : "";
       throw new Error(stderr || (error instanceof Error ? error.message : String(error)));
     }
-    const inventory = await externalEnvironmentInventory({
-      inputPath: details.inputPath,
-      interpreterPath: details.interpreterPath,
-      platform: details.platform,
-      prefixPath: details.prefixPath,
-    });
+    let inventory: Awaited<ReturnType<typeof externalEnvironmentInventory>>;
+    try {
+      inventory = await externalEnvironmentInventory({
+        inputPath: details.inputPath,
+        interpreterPath: details.interpreterPath,
+        platform: details.platform,
+        prefixPath: details.prefixPath,
+      });
+    } catch (error) {
+      // pip wrote even though the probe could not describe the result; record
+      // the divergence instead of keeping an inventory that no longer matches.
+      details.installAudit = [...(details.installAudit ?? []), {
+        after: [],
+        at: new Date().toISOString(),
+        before,
+        error: error instanceof Error ? error.message : String(error),
+        packages: inputs,
+      }].slice(-20);
+      environment.updatedAt = new Date().toISOString();
+      await this.saveExternalEnvironments();
+      throw error;
+    }
     details.architecture = inventory.architecture;
     details.pythonVersion = inventory.pythonVersion;
     details.provenanceId = externalEnvironmentProvenanceId(
@@ -1349,10 +1375,11 @@ export class EnvironmentStore {
     workspaceRoot?: string,
     indexUrl?: string,
   ): Promise<EnvironmentRevision> {
-    this.assertAvailable();
     const environment = this.requiredEnvironment(id);
     if (environment.kind === "starter") throw new Error("Starter environments are read-only; create a task environment first");
+    // External installs do not depend on the managed starter being ready.
     if (environment.kind === "external") return await this.installExternalUnlocked(id, packages, manager, indexUrl);
+    this.assertAvailable();
     if (!["bioconductor", "conda", "cran", "pip"].includes(manager)) {
       throw new Error(`Unsupported environment package manager: ${String(manager)}`);
     }

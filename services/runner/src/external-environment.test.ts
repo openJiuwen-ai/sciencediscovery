@@ -195,7 +195,7 @@ test("provenance id is stable for one interpreter and changes with its version o
   assert.match(externalEnvironmentRevisionId(first), /^external-rev-[a-f0-9]{32}$/);
 });
 
-test("authorized external runtimes mount their prefix read-write; the default stays read-only", () => {
+test("external runtimes are mounted read-only even when installs are authorized", () => {
   assert.deepEqual(environmentPrefixBindArguments("/env"), ["--ro-bind", "/env", "/opt/science-env", "--ro-bind", "/env", "/env"]);
-  assert.deepEqual(environmentPrefixBindArguments("/env", true), ["--bind", "/env", "/opt/science-env", "--bind", "/env", "/env"]);
+  assert.deepEqual(environmentPrefixBindArguments("/env", false), ["--ro-bind", "/env", "/opt/science-env", "--ro-bind", "/env", "/env"]);
 });
