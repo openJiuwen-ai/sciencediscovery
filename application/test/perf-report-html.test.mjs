@@ -1501,6 +1501,36 @@ test("win smoke: perf-smoke-win.ps1 keeps the mac smoke's rails and chat chain (
     "rail 3: a pid may only be dropped as exited when WMI AND Get-Process both fail to see it");
   assert.ok(!/\$null\s+-eq\s+\$cim\s*\)\s*\{\s*\$gone\s*=\s*\$true/.test(rail3),
     "rail 3: a single $null from WMI must never be enough to drop a process — an unreadable command line is not an exited one");
+  // F25: the two fail-closed paths the F23 commit MESSAGE claims were never
+  // pinned. Measured on this head: `catch { $gone = $true }` left all four win
+  // suites green (69/12/7/6), and so did setting $gone inside the non-null $cim
+  // branch. Both would let a real instance through — a WMI query that throws, or
+  // a process whose command line cannot be read, is exactly what rail 3 exists
+  // to catch. A commit message asserting a behaviour is not a test of it.
+  //
+  // The catch body must stay empty: a query that THROWS is an unreadable
+  // command line, which counts as real.
+  assert.match(rail3, /\}\s*catch\s*\{\s*\}/,
+    "rail 3: the catch body must stay empty — a WMI query that throws is an unreadable command line, which counts as real");
+  // And the non-null $cim branch must only read CommandLine, never conclude the
+  // process is gone: $cim existing means WMI saw it.
+  //
+  // The branch is located by LINE, not by a brace-matching regex: a lazy
+  // `[\s\S]*?\}\s*else` stops at the FIRST `}` it meets, which is the inner
+  // `if ($null -eq $still) { ... }` — so it captured that block's tail and
+  // reported the wrong region. Reading lines from the `} else {` that follows
+  // the $cim test up to the closing brace at the same indent cannot drift that
+  // way, and it fails loudly if the shape changes.
+  const rail3Lines = rail3.split("\n");
+  const cimTestAt = rail3Lines.findIndex((l) => /\$null\s+-eq\s+\$cim/.test(l));
+  assert.ok(cimTestAt >= 0, "rail 3: the $cim null test must be locatable");
+  const elseAt = rail3Lines.findIndex((l, i) => i > cimTestAt && /^\s*\}\s*else\s*\{\s*$/.test(l));
+  assert.ok(elseAt > cimTestAt, "rail 3: the non-null $cim branch must be an `else` of the $cim test");
+  const cimNonNull = rail3Lines.slice(elseAt + 1, elseAt + 4).join("\n");
+  assert.ok(!/\$gone\s*=\s*\$true/.test(cimNonNull),
+    "rail 3: WMI seeing the process must never mark it gone — only the two-read path may");
+  assert.match(cimNonNull, /\$cmdline\s*=\s*\$cim\.CommandLine/,
+    "rail 3: a readable $cim contributes its command line to the probe check");
 
   // ③ measures a first-install shape, so the copy must not carry the install
   // probe's stamps. Both would change what ③ means, and which one lands depends
