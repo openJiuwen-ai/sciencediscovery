@@ -1406,23 +1406,21 @@ test("an authorized external install records the revision and audit", async (con
   assert.deepEqual(saved.external?.installAudit?.[0]?.packages, ["numpy"]);
 });
 
-test("a SOCKS-routed external install provisions PySocks through the external interpreter", async (context) => {
+test("a SOCKS-routed external install without PySocks is refused before pip runs", async (context) => {
   const fixture = await externalEnvironmentFixture(context);
   const store = externalStore(fixture.storeRoot);
   await store.initialize();
   const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
   await store.setExternalInstallAuthorization(environment.id, true);
-  await store.withNetworkProxy({ mode: "url", url: "socks5://proxy.example.test:1080" },
-    () => store.install(environment.id, ["numpy"], undefined, "pip"));
 
-  const log = (await readFile(resolve(fixture.root, "interpreter.log"), "utf8"))
-    .trim().split("\n").filter(Boolean);
-  const pysocksIndex = log.findIndex(line => line.includes("pysocks"));
-  const numpyIndex = log.findIndex(line => line.includes("numpy"));
-  assert.ok(pysocksIndex >= 0, `expected PySocks to be installed first (log: ${log.join(" | ")})`);
-  assert.ok(numpyIndex > pysocksIndex, `PySocks precedes the requested package (log: ${log.join(" | ")})`);
-  const audit = store.getEnvironment(environment.id)?.external?.installAudit?.at(-1);
-  assert.deepEqual(audit?.packages, ["numpy", "pysocks"]);
+  await assert.rejects(
+    () => store.withNetworkProxy({ mode: "url", url: "socks5://proxy.example.test:1080" },
+      () => store.install(environment.id, ["numpy"], undefined, "pip")),
+    /SOCKS proxy until PySocks is installed/u,
+  );
+  assert.equal(existsSync(resolve(fixture.root, "interpreter.log")), false,
+    "pip must not run: it cannot reach the index over SOCKS without PySocks");
+  assert.equal(store.getEnvironment(environment.id)?.external?.installAudit?.length ?? 0, 0);
 });
 
 test("a failed authorization save restores the previous authorization", async (context) => {
