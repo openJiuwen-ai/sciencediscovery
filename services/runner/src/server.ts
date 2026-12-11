@@ -1267,30 +1267,32 @@ export function createRunnerServer(
 }
 
 /**
- * `domain-allowlist` and `open` need a host interpreter for the in-sandbox
- * egress bridge. Report it so the API can tell an admin why the mode is
- * unavailable instead of letting every execution fail with the same error.
- *
- * Every agent run reads runner health before it starts, so this only consults
- * the process-wide interpreter probe: no subprocess per request, and no data
- * directory writes. Staging the bridge script stays on the launch path.
- */
-/**
  * The startup banner's sandbox-network clause. It must not advertise a boundary
  * the host cannot hold: a proxy-only Runner offers `none` alone, so the
  * allowlist/open sentence is reserved for a capability that lists those modes
- * and does not say the host fails to enforce them (#2056).
+ * and says the host enforces them (#2056).
  */
 export function sandboxNetworkBanner(capability: SandboxNetworkCapability): string {
   const offered = capability.available
     && capability.modes.includes("domain-allowlist")
     && capability.modes.includes("open")
-    && capability.enforced !== false;
+    // Absence is unknown, never enforced (the schema says so), and this is the
+    // line an operator reads first: fail closed when the field is missing.
+    && capability.enforced === true;
   return offered
     ? ", domain-allowlist and open available"
     : ` (domain-allowlist unavailable: ${capability.unavailableReason ?? "the host cannot enforce it"})`;
 }
 
+/**
+ * Which network modes this Runner can actually enforce. `domain-allowlist` and
+ * `open` need a host interpreter for the in-sandbox egress bridge on
+ * bubblewrap, and the host itself holds the boundary on the other backends.
+ *
+ * Every agent run reads runner health before it starts, so this only consults
+ * the process-wide interpreter probe: no subprocess per request, and no data
+ * directory writes. Staging the bridge script stays on the launch path.
+ */
 export async function sandboxNetworkCapability(
   sandbox: SandboxKind,
   gateways: Pick<EgressGatewayRegistry, "socketPath">,
