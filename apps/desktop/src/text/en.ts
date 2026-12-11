@@ -2549,6 +2549,12 @@ export const EN: Text = {
         mcpEmpty: "No MCP servers yet.",
         inherit: "Inherit global default",
         none: "Do not use a proxy",
+        // The design marks the built-in routes in the policy list and names the
+        // four connection states on each row (issue #2425, PX-V3/PT-T1).
+        builtIn: "Built-in",
+        statusUntested: "Not tested",
+        statusTesting: "Testing connection",
+        statusFailed: "Connection failed",
         environmentConfigured: "Configured",
         environmentUnconfigured: "Not configured",
         environmentInvalid: "Invalid",

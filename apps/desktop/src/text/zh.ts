@@ -2584,6 +2584,12 @@ export const ZH = {
         mcpEmpty: "还没有 MCP 服务器。",
         inherit: "继承全局默认",
         none: "不使用代理",
+        // The design marks the built-in routes in the policy list and names the
+        // four connection states on each row (issue #2425, PX-V3/PT-T1).
+        builtIn: "内置",
+        statusUntested: "未测试",
+        statusTesting: "连接测试中",
+        statusFailed: "连接失败",
         environmentConfigured: "已配置",
         environmentUnconfigured: "未配置",
         environmentInvalid: "配置无效",

@@ -612,7 +612,8 @@ proxyTest("proxy editing keeps saved credentials out of the draft, preserves the
   });
   const view = await mount(<ProxySettings client={client} onConfirm={request => { confirmation = request; }} />);
   try {
-    assert.ok(settings.servers[1]?.url); assert.ok(!markup(view).includes(settings.servers[1].url));
+    // The row now carries the address on its own line (issue #2425, PT-C1).
+    assert.ok(settings.servers[1]?.url); assert.ok(markup(view).includes(settings.servers[1].url));
     await act(async () => { const edits = view.root.findAllByType("button").filter(node => node.props.title === TEXT.settings.system.migrated.common.edit); assert.ok(edits[1]); handler(edits[1], "onClick"); });
     const urlInput = view.root.findByProps({ "aria-label": TEXT.settings.system.proxies.url });
     assert.equal(urlInput.props.value, "");
@@ -889,23 +890,54 @@ proxyTest("the seeded proxy route is localized only while its stored name and ki
   } finally { setLanguage("zh-CN"); }
 });
 
-proxyTest("proxy connectivity uses the selected route and bypass list without reporting a settings save", async () => {
+proxyTest("every proxy row reports its own connection state, and one test moves nothing else", async () => {
   const settings = proxy(); settings.defaultPolicy = "proxy:custom";
   const client = new Client(call => {
     if (call.path === "/api/proxy/settings") return settings;
     if (call.path === "/api/web/settings") return web();
     if (call.path === "/api/mcp/sources") return [];
     if (call.path === "/api/mcp/proxy-policies") return { policies: {} };
-    if (call.path === "/api/proxy/test") return { ok: false, message: "Download source unreachable", elapsedMs: 5, target: "https://example.test" };
+    if (call.path === "/api/proxy/test") {
+      const body = call.body as { mode: string };
+      return body.mode === "environment"
+        ? { ok: true, message: "Reached the download source", elapsedMs: 742, target: "https://example.test" }
+        : { ok: false, message: "Download source unreachable", elapsedMs: 5, target: "https://example.test" };
+    }
     throw new Error(`Unexpected ${call.path}`);
   });
   const view = await mount(<ProxySettings client={client} onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.proxies;
   try {
+    // Nothing has run yet: every row says so, in the row itself (PT-L1/PT-T1).
+    assert.equal(markup(view).match(new RegExp(text.statusUntested, "g"))?.length, 2);
     await act(async () => { handler(button(view, TEXT.settings.system.migrated.proxy.test), "onClick"); });
-    assert.deepEqual(writes(client)[0]?.body, { mode: "url", url: settings.servers[1]?.url, noProxy: "localhost" });
+    // One request per route that has a proxy of its own, each naming that route.
+    assert.deepEqual(writes(client).map(call => call.body), [
+      { mode: "environment", noProxy: "localhost" },
+      { mode: "url", url: settings.servers[1]?.url, noProxy: "localhost" },
+    ]);
+    // The success shows only how long it took; the failure keeps its reason on
+    // that row's own status, not in a line that pushes the sections down.
+    assert.match(markup(view), /742ms/);
+    assert.equal(markup(view).match(new RegExp(text.statusFailed, "g"))?.length, 1);
     assert.match(markup(view), /Download source unreachable/);
+    assert.equal(markup(view).match(new RegExp(text.statusUntested, "g")) ?? null, null);
+    // A save note is no longer left between the sections (PT-C3).
     assert.ok(!markup(view).includes(TEXT.settings.system.migrated.common.saved));
-    assert.ok(!markup(view).includes(settings.servers[1]?.url ?? "missing"));
+  } finally { await close(view); }
+});
+
+proxyTest("the default policy lists the built-in routes before the custom ones and marks them", async () => {
+  const view = await mount(<ProxySettings client={proxyClient()} onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.proxies;
+  try {
+    const select = view.root.findAllByType(ListSelect).find(node => node.props.label === text.default);
+    assert.ok(select);
+    const choices = select.props.choices as { badge?: string; value: string }[];
+    // PD-T1: the built-ins come first; PX-V3: they carry the 内置 badge.
+    assert.deepEqual(choices.map(choice => choice.value), ["none", "proxy:environment", "proxy:custom"]);
+    assert.equal(choices[1]?.badge, text.builtIn);
+    assert.equal(choices[2]?.badge, undefined);
   } finally { await close(view); }
 });
 
