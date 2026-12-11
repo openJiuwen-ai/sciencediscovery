@@ -2900,6 +2900,7 @@ test("SessionStore migrates legacy runtime settings once and preserves effective
       plugins: "unset",
       enabledConnectorIds: "session",
       enabledSkillLibraries: "unset",
+      externalEnvironmentId: "unset",
       enabledSkillIds: "unset",
       ideaTreeOverride: "unset",
       modelId: "session",
@@ -3030,6 +3031,7 @@ test("SessionStore resolves and persists hierarchical runtime settings", async (
       plugins: "unset",
       enabledConnectorIds: "project",
       enabledSkillLibraries: "unset",
+      externalEnvironmentId: "unset",
       enabledSkillIds: "project",
       ideaTreeOverride: "unset",
       modelId: "project",
@@ -6806,6 +6808,15 @@ test("a session can inherit, force managed, or pin an external environment", asy
   const unchanged = reopened.getSession(session.id)!.updatedAt;
   await reopened.setSessionEnvironment(session.id, { environmentId: "external-1", mode: "external" });
   assert.equal(reopened.getSession(session.id)!.updatedAt, unchanged, "re-selecting the same value is not a write");
+
+  // Only the dedicated route may write the pin. The generic session write and
+  // the global/project layers must not store an unvalidated id.
+  await reopened.replaceSessionSettings(session.id, { externalEnvironmentId: "missing" });
+  assert.equal(reopened.getSessionSettings(session.id).effective.externalEnvironmentId, "external-1");
+  await reopened.replaceGlobalSettings({ externalEnvironmentId: "external-1" });
+  assert.equal(reopened.getGlobalSettings().overrides.externalEnvironmentId, undefined);
+  await reopened.replaceProjectSettings(project.id, { externalEnvironmentId: "external-1" });
+  assert.equal(reopened.getProjectSettings(project.id).overrides.externalEnvironmentId, undefined);
 
   // Removing the environment must not leave the Session pointing at an id no
   // Runner can resolve.

@@ -164,6 +164,7 @@ export function normalizeRuntimeSettings(
   skillIds: ReadonlySet<string>,
   strict: boolean,
   connectorIds: ReadonlySet<string> = knownConnectorIdSet(),
+  options: { allowExternalEnvironment?: boolean } = {},
 ): RuntimeSettingsOverrides {
   if (!isRecord(value)) {
     if (strict) throw new Error("Runtime settings must be an object");
@@ -209,7 +210,7 @@ export function normalizeRuntimeSettings(
     const libraries = normalizeEnabledSkillLibraries(value.enabledSkillLibraries, strict);
     if (libraries) normalized.enabledSkillLibraries = libraries;
   }
-  if (hasOwn(value, "externalEnvironmentId")) {
+  if (options.allowExternalEnvironment && hasOwn(value, "externalEnvironmentId")) {
     const environmentId = value.externalEnvironmentId;
     if (environmentId === null) {
       normalized.externalEnvironmentId = null;
