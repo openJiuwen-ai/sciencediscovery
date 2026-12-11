@@ -142,8 +142,26 @@ test("F24: a size doc carrying a not-judged row (exit 3) does not wear a green b
     // the CARD badge lives in the header — a row's own ok badge (installer
     // judged ok) is legitimate; the card-level verdict must carry the worst.
     const header = sizeCard.split("<table>")[0];
-    assert.ok(header.includes("未测量"), "the card badge must be not-judged, not 通过");
+    // The badge is pinned by its COLOUR and by what it must NOT say — never by
+    // the wording it happens to use. The property this test exists for is "an
+    // exit-3 card must not read green", which the colour carries; the label is a
+    // naming decision that has already changed once (未测量 -> 未判定, so the same
+    // verdict key does not wear two names across the two reports). Asserting the
+    // literal string would fail on that rename while the guarded property was
+    // untouched — the same trap as F22, where asserting a variable's NAME
+    // proved nothing about the behaviour behind it.
+    //
+    // There is deliberately NO assertion that the badge says 未判定: it would sit
+    // ahead of the 未测量 one and mask it, so a regression to 未测量 would report
+    // "names the verdict it reached" instead of the contradiction it is.
+    assert.match(header, /<span class="badge" style="background:#94a3b8/,
+      "the card badge must be the not-judged grey (#94a3b8), not 通过 green");
     assert.ok(!header.includes(">通过</span>"), "F24: an exit-3 doc with a not-judged piece must not read green at card level");
+    // And the card must NOT claim the group was never measured: it has a
+    // measured 554.2MB row under this header. 未测量 belongs to the meta line
+    // (which counts whole unmeasured groups), never to a badge over real rows.
+    assert.ok(!header.includes("未测量"),
+      "a card carrying a measured row must not be labelled 未测量 — that is the F24 contradiction, card level");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

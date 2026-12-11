@@ -201,13 +201,28 @@ const VERDICT_COLOR = {
   skipped: "#64748b",
   "not-judged": "#94a3b8",
 };
+// `not-judged` reads 未判定, matching real-install-report.mjs. The two
+// renderers carry separate tables, so the same verdict key wore two names
+// (未判定 there, 未测量 here) and a reader comparing ①/② across the two reports
+// could take them for two different states.
+//
+// 未判定 says only that no verdict was reached — never WHY, because the sources
+// disagree about the reason (an exit-3 size doc whose manifest lacks a piece, a
+// blocked row, an empty group) and the note column states each one precisely.
+//
+// Note what this label is NOT: the meta line's 未测量 N/6 counts whole
+// UNMEASURED groups and stays 未测量, as does the ⑤ exemption badge and the
+// skipped-row note fallback — those genuinely mean nothing was measured. The
+// badge is different: worstRowVerdict puts it on a card that can carry measured
+// rows, so 未测量 there contradicted the 554.2MB printed under it (the card-level
+// form of the F20 contradiction).
 const VERDICT_LABEL = {
   ok: "通过",
   regression: "回归预警",
   hang: "超时/超标",
   blocked: "被上游阻塞",
   skipped: "跳过（合理）",
-  "not-judged": "未测量",
+  "not-judged": "未判定",
 };
 
 function esc(s) {
