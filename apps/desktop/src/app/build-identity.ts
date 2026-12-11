@@ -49,9 +49,9 @@ function text(value: unknown): string | undefined {
 }
 
 /** Turn an untyped bridge/health payload into an identity, or null when it
- *  carries no usable field. Keeping arbitrary strings here (rather than an
- *  empty object) is what lets the page say "unknown" per field instead of
- *  rendering an empty row. */
+ *  carries no usable field. Each field is kept only when it has real text, so
+ *  a reader can tell a known version from an unknown one instead of reading an
+ *  empty row as a value. */
 export function normalizeBuildIdentity(value: unknown): BuildIdentity | null {
   if (typeof value !== "object" || value === null) return null;
   const raw = value as Record<string, unknown>;
