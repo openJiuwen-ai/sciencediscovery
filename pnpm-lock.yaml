@@ -1213,7 +1213,7 @@ packages:
       hono: ^4
 
   '@hyperbot/contracts@file:vendor/hyperbot/hyperbot-contracts-0.0.2.tgz':
-    resolution: {integrity: sha512-+CtnqVrP06OeAR1GFIck2OAXbGYitWTbNZdtGXUKzXX8DY//1PgaO7It64wtoKMdDq6AsLdRJYgpKxJRJHXIww==, tarball: file:vendor/hyperbot/hyperbot-contracts-0.0.2.tgz}
+    resolution: {integrity: sha512-idir7pq3nTFMrSayQDn6wZVRUBZVQm3Zn9ZVQu8msRpNauftz6YRf29wsWxc3hWm3g4CjWtkreuLH9K9vNw6OQ==, tarball: file:vendor/hyperbot/hyperbot-contracts-0.0.2.tgz}
     version: 0.0.2
 
   '@hyperbot/sdk@file:vendor/hyperbot/hyperbot-sdk-0.0.2.tgz':
