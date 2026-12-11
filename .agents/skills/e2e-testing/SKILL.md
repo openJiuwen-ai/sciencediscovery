@@ -209,6 +209,28 @@ Isolation traps that produce confusing failures:
   `.env`. Explicitly exported variables win over dotenv; alternatively copy a
   trimmed `.env` into the worktree as the run's baseline.
 
+### Reducing wall-clock time with concurrent groups
+
+When a browser, API, or ST suite grows slow, prefer **concurrent isolated
+groups** to reduce wall-clock time rather than weakening observable waits,
+dropping journeys, or turning on shared-state Playwright parallelism
+(`workers > 1` against one stack):
+
+- Group independent specs or test files so each concurrent lane or worker group
+  owns its own isolated runtime state (disjoint loopback port block or
+  ephemeral ports, dedicated `SCIENCE_DISCOVERY_DATA_DIR` / `CI_RUNTIME_DIR`,
+  dedicated `JIUWENSWARM_HOME` / `JIUWENSWARM_INSTANCE`, and separate Vite
+  cache when running frontend dev servers).
+- Serialize JiuwenSwarm startup across concurrent lanes on the same host (via
+  `CI_E2E_SWARM_START_LOCK` for mocked E2E lanes or staggered slot launch in
+  `startSwarmPool` for ST) so each instance finishes binding its auto-allocated
+  ports before the next probes.
+- Keep `workers: 1` and serial step order inside each browser stack and inside
+  each test file; gain wall-clock speed across isolated groups instead. See the
+  [CI skill](../ci/SKILL.md#reducing-wall-clock-time-prefer-concurrent-grouping)
+  for repository scheduling defaults (`UT_WORKERS`, `ST_WORKERS`, and mocked
+  E2E lanes/shards).
+
 ## Browser: discover, filter, run
 
 For repository CI scheduling, use the cross-runner catalog from the repository

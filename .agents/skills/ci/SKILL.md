@@ -156,6 +156,45 @@ reconciles their identities and results; it does not run another journey or
 call a model. `merge-gate` requires the jobs selected by `.ci/tier-policy.mjs`;
 for non-PR profiles these include real accounting and both distribution gates.
 
+## Reducing wall-clock time: prefer concurrent grouping
+
+When a test layer or CI job becomes slow, prefer **concurrent grouping** over
+serializing behind a single global lock, weakening assertions, shortening real
+protocol/timer checks, or relying solely on omitting cases:
+
+1. **Run independent groups concurrently.** Split independent test files,
+   service projects, or fixture domains into bounded concurrent groups rather
+   than running the whole slice serially:
+   - `UT` and `ST` run bounded child-process pools (`UT_WORKERS = 4` and
+     `ST_WORKERS = 4` in `test/support/tagged/scheduler.mjs`) with one process
+     per Node test file (or `fixture:sdk` batch) and one per Python project.
+   - Mocked browser E2E combines CI matrix shards (`max-parallel: 4`) with
+     isolated concurrent local stacks (`CI_E2E_LOCAL_CONCURRENCY`) while
+     keeping Playwright `workers: 1` inside each stack.
+2. **Isolate stateful dependencies per slot instead of serializing globally.**
+   When groups declare `swarm:required`, ST starts up to `ST_WORKERS` isolated
+   JiuwenSwarm instances (`startSwarmPool` in `test/support/tagged/swarm.mjs`),
+   each with its own `CI_RUNTIME_DIR`, `JIUWENSWARM_HOME`,
+   `JIUWENSWARM_INSTANCE`, and adapter port. Start instances sequentially so
+   each finishes binding its auto-allocated loopback ports before the next
+   probes, while already-ready slots and non-Swarm groups execute immediately.
+3. **Make group setup cross-process safe.** Every concurrent group must bind
+   ephemeral ports (or disjoint per-slot port blocks), write to its own runtime
+   and artifact directory, and guard shared environment preparation with a
+   cross-process lock (for example `test/api/research-python-runtime.mjs`
+   serializes `services/<svc>/.venv` syncs behind a lockfile + digest stamp and
+   places extra `requirements` in an isolated venv under `.tmp/`).
+4. **Keep worker limits in code, not workflow overrides.** Workflows rely on
+   `UT_WORKERS` and `ST_WORKERS` directly so local `pnpm ci:ut` / `pnpm ci:st`
+   reproduce CI scheduling. Use `CI_UT_WORKERS=1` or `CI_ST_WORKERS=1` only for
+   local serial diagnosis; never set them in `.github/workflows/`.
+5. **Treat selection as complementary to concurrency.** Diff-based selection
+   (`.ci/st-selection.mjs`) trims PR/merge scope, but `daily`/`release` full
+   runs and wide changes still depend on concurrent groups to control wall-clock
+   time. Always verify concurrency with a real parallel run and inspect
+   `timing.json` (`workers`, `peakWorkers`, per-slot startup, and wall-clock vs
+   summed group time).
+
 ## Merge queue and model credentials
 
 The repository ruleset must require both the merge queue and the stable

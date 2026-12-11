@@ -39,8 +39,8 @@ import { isProviderFaultOnlyWorkerFailure } from './provider-fault.mjs';
 import { retryableCaseFailures, retryProblem, shouldRetryFailedCases } from './retry.mjs';
 import { batchLaunchConfig, batchLaunchEnvironment, isolatedRetryConfig, runIsolatedRetry } from './retry-runner.mjs';
 import { checks } from './checks.mjs';
-import { planGroups, schedule, utWorkers, SWARM, SWARM_TAG } from './scheduler.mjs';
-import { startSwarm, withoutSwarm } from './swarm.mjs';
+import { planGroups, schedule, stWorkers, utWorkers, SWARM, SWARM_TAG } from './scheduler.mjs';
+import { startSwarmPool, withoutSwarm } from './swarm.mjs';
 import { availableParallelism, totalmem } from 'node:os';
 
 const root=fileURLToPath(new URL('../../../',import.meta.url));
@@ -310,7 +310,7 @@ export async function main(args=process.argv.slice(2)) {
   // asked: a query for `--category e2e` needs Chromium and not the Python
   // virtualenvs, exactly as `--slice e2e` does.
   const light=slice==='l1'||profileName==='l1';
-  const workers=slice==='ut'?utWorkers(process.env.CI_UT_WORKERS):1;
+  const workers=slice==='ut'?utWorkers(process.env.CI_UT_WORKERS):slice==='st'?stWorkers(process.env.CI_ST_WORKERS):1;
   const categories=query.category??(light?['ut']:slice==='shared'?['ut','st','e2e']:[slice === 'e2e-real' ? 'e2e' : slice]);
   const needUT=!light&&categories.includes('ut'), needPW=categories.includes('e2e');
   const pythonSuites = light ? [] : pythonSourcesForCategories(categories);
@@ -438,32 +438,35 @@ export async function main(args=process.argv.slice(2)) {
     let peakWorkers=0;
     const timings=[],controller=new AbortController();
     const abort=()=>controller.abort();
-    const aborted=new Promise((_,reject)=>controller.signal.addEventListener('abort',()=>reject(new Error('UT scheduling aborted')),{once:true}));
+    const aborted=new Promise((_,reject)=>controller.signal.addEventListener('abort',()=>reject(new Error('Task scheduling aborted')),{once:true}));
     aborted.catch(()=>{});
     process.once('SIGINT',abort);process.once('SIGTERM',abort);
     console.log(`Worker pool: ${workers}; available CPUs: ${availableParallelism()}; host memory GiB: ${(totalmem()/2**30).toFixed(1)}`);
     // JiuwenSwarm starts only for a plan that holds a test declaring it, and
     // beside the other groups rather than ahead of them: only a declaring
     // group waits for it. Every other group runs without its variables.
+    // UT keeps one instance; ST starts up to `workers` isolated instances
+    // (one per active slot) so Swarm-required ST groups run concurrently
+    // without sharing an adapter.
     const declaring=groups.filter(group=>group.resource===SWARM);
+    const swarmSlots=declaring.length?(slice==='st'?Math.min(workers,declaring.length):1):0;
     const swarmLog=join(outputDir,'swarm.log');
-    const swarm=declaring.length?startSwarm({root,env,log:swarmLog}):null;
-    const swarmTiming=swarm&&{tests:declaring.reduce((n,group)=>n+group.entries.length,0),groups:declaring.length,readyMs:null,exitCode:null};
+    const swarm=swarmSlots?startSwarmPool({root,env,outputDir,count:swarmSlots,log:swarmLog,signal:controller.signal}):null;
+    const swarmTiming=swarm&&{tests:declaring.reduce((n,group)=>n+group.entries.length,0),groups:declaring.length,slots:swarmSlots,readyMs:null,instances:[],exitCode:null};
     if(swarm){
-      const requested=Date.now();
-      swarm.ready.then(()=>{swarmTiming.readyMs=Date.now()-requested;},()=>{});
-      console.log(`JiuwenSwarm: ${swarmTiming.tests} test(s) declare ${SWARM_TAG}; starting one instance for them (log: ${swarmLog})`);
+      console.log(`JiuwenSwarm: ${swarmTiming.tests} test(s) across ${swarmTiming.groups} group(s) declare ${SWARM_TAG}; starting ${swarmSlots} isolated instance(s) (log: ${swarmLog})`);
     }
     const isolated=withoutSwarm(env);
-    const tasks=groups.map((group,index)=>({resource:group.resource,run:async()=>{
+    const tasks=groups.map((group,index)=>({resource:group.resource,run:async({slot}={})=>{
       const {entries,source}=group;
       const project=group.runner==='python'?source.split('/')[1]:null;
       const parts=source.split('/');const cwd=['packages','services','apps'].includes(parts[0])?join(root,...parts.slice(0,2)):root;
       const label=group.resource===SWARM?`${source} [${SWARM_TAG}]`:source;
       const directory=join(outputDir,`group-${index+1}`);
-      const instance=group.resource===SWARM?await Promise.race([swarm.ready,aborted]):{};
+      const instance=group.resource===SWARM?await Promise.race([swarm.ready(slot??0),aborted]):{};
       const startedAt=new Date();
-      console.log(`Run ${index+1}/${groups.length}: ${label} (${entries.length})`);
+      const slotSuffix=group.resource===SWARM&&swarmSlots>1?` [slot ${(slot??0)+1}/${swarmSlots}]`:'';
+      console.log(`Run ${index+1}/${groups.length}: ${label}${slotSuffix} (${entries.length})`);
       if(coverage&&!project)owed.node++;
       const workerEnv={...isolated,...instance,SCIENCE_DISCOVERY_DATA_DIR:join(directory,'runtime'),SCIENCE_AGENT_DATA_DIR:join(directory,'runtime')};
       const base=project?projectEnv(workerEnv,project):workerEnv;
@@ -473,15 +476,26 @@ export async function main(args=process.argv.slice(2)) {
           nodeImports:['tsx'],env:recording?recording.env(base):base,timeoutMs:600_000,signal:controller.signal});
       } finally {
         const durationMs=Date.now()-startedAt.getTime();
-        timings.push({group:label,index:index+1,runner:group.runner,resource:group.resource,startedAt,durationMs});
-        console.log(`Done ${index+1}/${groups.length}: ${label} (${durationMs}ms)`);
+        timings.push({group:label,index:index+1,runner:group.runner,resource:group.resource,...(slot!==null&&slot!==undefined?{slot}:{}),startedAt,durationMs});
+        console.log(`Done ${index+1}/${groups.length}: ${label}${slotSuffix} (${durationMs}ms)`);
       }
     }}));
     let completed;
-    try {completed=await schedule(tasks,{workers,signal:controller.signal,onChange:active=>{peakWorkers=Math.max(peakWorkers,active);}});}
-    finally {
+    try {
+      completed=await schedule(tasks,{
+        workers,
+        resourceLimits:swarmSlots?{[SWARM]:swarmSlots}:{},
+        isSlotReady:swarmSlots>1?(resource,slot)=>resource!==SWARM||swarm.isReady(slot):undefined,
+        signal:controller.signal,
+        onChange:active=>{peakWorkers=Math.max(peakWorkers,active);},
+      });
+    } finally {
       process.removeListener('SIGINT',abort);process.removeListener('SIGTERM',abort);
-      if(swarm)swarmTiming.exitCode=await swarm.stop();
+      if(swarm){
+        swarmTiming.readyMs=swarm.readyMs();
+        swarmTiming.instances=swarm.instances();
+        swarmTiming.exitCode=await swarm.stop();
+      }
     }
     json(join(outputDir,'timing.json'),{workers,peakWorkers,availableCpus:availableParallelism(),hostMemoryBytes:totalmem(),swarm:swarmTiming,groups:timings.sort((a,b)=>a.index-b.index)});
     for(const item of completed){

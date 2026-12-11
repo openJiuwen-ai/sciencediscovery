@@ -107,42 +107,60 @@ SHA, configuration and exact identities, then requires
 wrong-backend results fail. Existing quarantined cases are excluded by policy
 before freezing the plan and are never counted as passed.
 
-### Parallel UT processes inside one job
+### Parallel UT and ST processes inside one job
 
-`pnpm ci:ut` runs a pool of four child processes, locally and in the GitHub
-Actions UT job alike. The number is `UT_WORKERS` in
-`test/support/tagged/scheduler.mjs`, sized for the public GitHub-hosted
-`ubuntu-latest` runner the job uses (four vCPUs, 16 GB RAM), never for the host
-running it; the workflow sets no second value. `CI_UT_WORKERS` can narrow it
-(`1` for serial diagnosis) but not exceed it. This does not create additional
-Actions jobs.
+`pnpm ci:ut` and `pnpm ci:st` each run a pool of four child processes, locally
+and in the GitHub Actions UT/ST jobs alike. The limits are `UT_WORKERS` and
+`ST_WORKERS` in `test/support/tagged/scheduler.mjs`, sized for the public
+GitHub-hosted `ubuntu-latest` runner those jobs use (four vCPUs, 16 GB RAM),
+never for the host running them; workflows set no second value. `CI_UT_WORKERS`
+and `CI_ST_WORKERS` can narrow the respective pool (`1` for serial diagnosis)
+but not exceed it. This does not create additional Actions jobs.
 
 Each Node file is a process of its own, with serial tests inside it, and each
 Python project is one pytest process. These groups start independently and
 share the pool. A test that needs a real JiuwenSwarm declares
-`swarm:required` on itself; its directory or file is never a declaration. The
-runner then starts one instance and one adapter through
-`scripts/with-jiuwenswarm.sh`, beside the other groups rather than ahead of
-them, and only a run whose plan holds such a test starts it. A file's declaring
-tests get a process of their own that holds the instance's lock, so they run
-one at a time across all files, while the same file's other tests run in the
-pool without it. Only declaring processes receive `SCIENCE_AGENT_EXECUTOR`,
+`swarm:required` on itself; its directory or file is never a declaration. Only
+a run whose plan holds such a test starts JiuwenSwarm, beside the other groups
+rather than ahead of them:
+
+- For **UT**, the runner starts one instance and one adapter through
+  `scripts/with-jiuwenswarm.sh`. A file's declaring tests get a process of
+  their own that holds the instance's lock, so they run one at a time across
+  all files, while the same file's other tests run in the pool without it.
+- For **ST**, the runner starts up to `min(workers, declaringGroups)` isolated
+  instances (`startSwarmPool` in `test/support/tagged/swarm.mjs`), each with
+  its own `CI_RUNTIME_DIR`, `JIUWENSWARM_HOME`, `JIUWENSWARM_INSTANCE`, and
+  adapter port. Slots start sequentially so each instance finishes binding its
+  auto-allocated loopback ports before the next probes; non-Swarm groups and
+  already-ready slots execute immediately while remaining slots warm up. Each
+  slot still serves at most one declaring group at a time, so two groups never
+  share an adapter. Both the UT and ST jobs cache the JiuwenSwarm installation
+  (GitHub cache on hosted runners, `.ci/use-local-swarm-cache.sh` on
+  self-hosted runners).
+
+Only declaring processes receive `SCIENCE_AGENT_EXECUTOR`,
 `SCIENCE_AGENT_ADAPTER_URL` and the instance's endpoints; every other worker
 has them removed, even if the calling shell exported them, so a test that
 boots `createApiServer` without declaring stays on the built-in loop. Every
-group has its own product-data directory and reports. Dependency preparation,
-collection, command checks and coverage aggregation remain outside the pool.
-Other slices retain serial execution.
+group has its own product-data directory and reports, and shared Python runtime
+preparation (`test/api/research-python-runtime.mjs`) serializes
+`services/<service>/.venv` syncs behind a cross-process lockfile + digest stamp
+and isolates extra `requirements` into `.tmp/research-python/`. Dependency
+preparation, collection, command checks and coverage aggregation remain outside
+the pool. Other slices retain serial execution.
 
 The frozen plan and exact result/coverage checks are unchanged. A failed
 group does not discard remaining groups; cancellation stops queued groups and
-terminates running worker process groups. `ut/tagged/timing.json` records the
-worker limit, peak active groups, CPU/memory information, each group's
-duration, and how many tests declared JiuwenSwarm and how long it took to be
-ready; the instance's startup log is `ut/tagged/swarm.log`. If it cannot start,
-the declaring tests fail with `SWARM_UNAVAILABLE` and the rest still run.
-Worker logs and timing records stay in their original group folders.
-The recorded host memory is capacity, not measured peak usage.
+terminates running worker process groups. `<slice>/tagged/timing.json` records
+the worker limit, peak active groups, CPU/memory information, each group's
+duration (and assigned Swarm slot when applicable), and JiuwenSwarm startup
+timing (`slots`, `readyMs`, and per-slot `instances`); the startup log is
+`<slice>/tagged/swarm.log` (plus `swarm-slot-<N>.log` when multiple slots
+start). If an instance cannot start, the declaring tests fail with
+`SWARM_UNAVAILABLE` and non-Swarm groups still run. Worker logs and timing
+records stay in their original group folders. The recorded host memory is
+capacity, not measured peak usage.
 
 ### Parallel mocked browser workers
 
@@ -961,10 +979,12 @@ still exists, with reports under `e2e[-group]-legacy`. The layer installs and
 starts JiuwenSwarm itself (`scripts/jiuwenswarm.sh setup` then `start`) before
 the stack comes up, so nothing needs to be running beforehand; cache
 `.sciencediscovery-data/jiuwenswarm` to avoid repeating the ~1.5 GB install on
-every run. UT's tests that declare `swarm:required` run their agent turns on
-JiuwenSwarm too: the shared runner starts one instance and one adapter through
-`scripts/with-jiuwenswarm.sh` and gives it to them one at a time (see
-[Parallel UT processes inside one job](#parallel-ut-processes-inside-one-job)).
+every run. UT and ST tests that declare `swarm:required` run their agent turns on
+JiuwenSwarm too: the shared runner starts one instance for UT, or up to
+`ST_WORKERS` staggered isolated instances for ST, through
+`scripts/with-jiuwenswarm.sh` and assigns at most one active group to each
+instance (see
+[Parallel UT and ST processes inside one job](#parallel-ut-and-st-processes-inside-one-job)).
 
 ## The sandbox capability
 

@@ -524,8 +524,9 @@ jobs:
     # Same pool as UT: self-hosted only for opted-in merge_group runs and
     # trusted pull requests (see pullRequestTrust in .ci/tier-policy.mjs).
     runs-on: ${{ fromJSON(needs.policy.outputs.ut_runner) }}
-    # Swarm-required STs share one adapter and run serially; scheduled and
-    # manual full plans run the full serial Swarm ST suite.
+    # ST groups run concurrently in bounded worker pools (ST_WORKERS = 4) with
+    # isolated per-slot JiuwenSwarm instances for `swarm:required` groups;
+    # scheduled and manual full plans run the full ST suite.
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -577,6 +578,23 @@ jobs:
           restore-keys: |
             binary-cache-${{ runner.os }}-${{ steps.runtime.outputs.pin }}-
             binary-cache-${{ runner.os }}-
+
+      # ST groups that declare `swarm:required` run on isolated JiuwenSwarm
+      # instances started by the shared runner via scripts/with-jiuwenswarm.sh.
+      - name: Cache the JiuwenSwarm install
+        if: ${{ needs.policy.outputs.self_hosted != 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            .sciencediscovery-data/jiuwenswarm/src
+            ~/.local/share/uv/python
+          key: jiuwenswarm-${{ runner.os }}-${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
+
+      - name: Use local JiuwenSwarm cache
+        if: ${{ needs.policy.outputs.self_hosted == 'true' }}
+        env:
+          CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
+        run: bash .ci/use-local-swarm-cache.sh
 
       # The hermetic agent loop drives a scripted local endpoint and performs a
       # real workspace tool round trip; no sandbox and no model credential. It

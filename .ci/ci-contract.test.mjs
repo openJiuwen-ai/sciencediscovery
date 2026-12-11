@@ -428,11 +428,13 @@ test("real E2E uploads only staged scores and keeps complete evidence separately
   assert.ok(checked > 0, "no real E2E uploads checked");
 });
 
-test("no workflow gives UT a worker count of its own", async () => {
-  // The scheduler's one default is the GitHub runner's; a local `pnpm ci:ut` uses it too.
+test("no workflow gives UT or ST a worker count of its own", async () => {
+  // The scheduler's defaults are sized for the GitHub runner; local `pnpm ci:ut` and `pnpm ci:st` use them too.
   const directory = join(defaultRepositoryRoot, ".github", "workflows");
   for (const name of await readdir(directory)) {
-    assert.doesNotMatch(await readFile(join(directory, name), "utf8"), /CI_UT_WORKERS/, name);
+    const content = await readFile(join(directory, name), "utf8");
+    assert.doesNotMatch(content, /CI_UT_WORKERS/, name);
+    assert.doesNotMatch(content, /CI_ST_WORKERS/, name);
   }
 });
 
