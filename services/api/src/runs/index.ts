@@ -2827,6 +2827,8 @@ async function executeAgentRun(
         ...(Object.keys(event.args).length ? { args: structuredClone(event.args) } : {}),
         id: event.toolCallId,
         name: event.toolName,
+        // Progress already lives on this stream before the call completes.
+        // Reopened running cards need its address to read persisted output.
         outputStream: toolOutputStreamId(event.toolCallId),
         status: "running",
       };

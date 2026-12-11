@@ -1156,16 +1156,17 @@ export function App({ initialToken }: Props) {
     sessionIdRef.current = state.sessionId;
   }, [state.sessionId]);
   /** The composer surface drawn now; a dropped draft falls back to it. */
-  const surfaceKeyRef = useRef(landingKey(state));
-  surfaceKeyRef.current = landingKey(state);
+  const surfaceKey = landingKey(state);
+  const composerVisitRef = useRef({ key: surfaceKey });
+  if (composerVisitRef.current.key !== surfaceKey) composerVisitRef.current = { key: surfaceKey };
   /** Whether the composer drawn now already holds text the reader typed. The
    *  sentence itself lives in the draft store, so a surface the reader leaves
    *  can hand it to the one they come back to. */
   const draftRef = useRef<{ owner: string; hasText: boolean }>({ owner: "", hasText: false });
   const reportDraft = useCallback((draft: ComposerDraft) => {
-    writeDraft(surfaceKeyRef.current, draft);
-    draftRef.current = { owner: surfaceKeyRef.current, hasText: draft.text.trim() !== "" };
-  }, []);
+    writeDraft(surfaceKey, draft);
+    draftRef.current = { owner: surfaceKey, hasText: draft.text.trim() !== "" };
+  }, [surfaceKey]);
 
   /** Whether a model belongs to the credits provider. */
   const creditsProviderIds = new Set(
@@ -1198,7 +1199,7 @@ export function App({ initialToken }: Props) {
     send: () => Promise<unknown>,
   ): boolean | Promise<boolean> => {
     const targetSessionId = state.sessionId;
-    const surfaceKey = landingKey(state);
+    const visit = composerVisitRef.current;
     const refreshToken = accountSession?.refreshToken;
     const needsWait = accountsConfigured() && selectedModelUsesCredits() && accountSession !== undefined;
     let started: ((sent: boolean) => void) | undefined;
@@ -1210,6 +1211,7 @@ export function App({ initialToken }: Props) {
       needsAccountSession: accountsConfigured() && selectedModelUsesCredits(),
       targetSessionId,
       currentSessionId: () => sessionIdRef.current,
+      isTargetVisitCurrent: () => composerVisitRef.current === visit,
       ensureFreshSession: ensureFreshAccountSession,
       onSessionRenewed: (session) => {
         // A refresh that outlived a sign-out must not sign the user back in.
@@ -1233,7 +1235,8 @@ export function App({ initialToken }: Props) {
       // the reader moved on. Keep the sentence there; a draft has no stable
       // surface to return to, so it lands in the composer drawn now — unless
       // that composer already holds text, which must not be replaced.
-      if (targetSessionId === undefined && draftRef.current.owner === surfaceKeyRef.current && draftRef.current.hasText) {
+      const currentComposerKey = composerVisitRef.current.key;
+      if (targetSessionId === undefined && draftRef.current.owner === currentComposerKey && draftRef.current.hasText) {
         actions.toast(TEXT.errors.draftNotSent, "error");
         started?.(false);
         return;
@@ -1242,7 +1245,7 @@ export function App({ initialToken }: Props) {
         command,
         direction,
         nonce: Date.now(),
-        owner: targetSessionId === undefined ? surfaceKeyRef.current : surfaceKey,
+        owner: targetSessionId === undefined ? currentComposerKey : visit.key,
         onlyIfEmpty: true,
         text: content,
       });
@@ -1900,7 +1903,6 @@ export function App({ initialToken }: Props) {
   /** The page this composer draws, named the way `Landing` and the transcript
    *  composer are keyed. The draft saved under it is what a mount starts from;
    *  after that the composer owns the field and reports every edit back. */
-  const surfaceKey = landingKey(state);
   const savedDraft = readDraft(surfaceKey);
   // #2139: what the next run will send, resolved the same way `runs/index.ts`
   // resolves it (a settings override, then the model default, then the provider)
@@ -2121,7 +2123,7 @@ export function App({ initialToken }: Props) {
           />
         ) : null}
 
-        <main className="main-area" inert={panelFullscreen}>
+        <main aria-busy={state.loadingSession} className="main-area" data-session-id={state.sessionId} inert={panelFullscreen}>
           {showsSessionHeader({
             detail: state.detail,
             landing,

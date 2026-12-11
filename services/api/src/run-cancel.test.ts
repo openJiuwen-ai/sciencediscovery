@@ -15,7 +15,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
@@ -26,6 +26,8 @@ import type { TestContext } from "node:test";
 import type { CancelRunResult, ModelProfile, Project, RunnerHealth, Session, SessionDetail, SessionRun, SessionRunEvent, SessionUsageSummary } from "@sciencediscovery/schema";
 
 import { DEFAULT_WAIT_TIMEOUT_MS, waitUntil } from "../../../test/helpers/wait-until.js";
+import { watchDataDirQuiet } from "./testing/data-dir-quiet.js";
+import { AgentVersionRecorder } from "./native-agent/versioning.js";
 import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
 import { closeApiServer, createApiServer, type ServerConfig } from "./server.js";
 
@@ -432,6 +434,7 @@ function startStubRunner(context: TestContext): Promise<string> {
 }
 
 interface TestApi {
+  close: () => Promise<void>;
   dataDir: string;
   gatewayRunCount: () => number;
   modelId: string;
@@ -448,11 +451,13 @@ async function startApi(
   await mkdir(dataDir, { recursive: true });
   let server: ReturnType<typeof createApiServer> | undefined;
   context.after(async () => {
-    // Stop background exports before deleting the directory they write to.
-    if (server) await closeApiServer(server);
-    // A background writer can finish a rename during recursive teardown.
-    // Retry transient ENOTEMPTY and still surface a persistent cleanup error.
-    await rm(dataDir, { force: true, recursive: true, maxRetries: 5, retryDelay: 100 });
+    const quiet = watchDataDirQuiet(dataDir);
+    try {
+      if (server) await closeApiServer(server);
+      quiet.markQuiet();
+      await quiet.assertQuiet(500);
+    } finally { quiet.stop(); }
+    await rm(dataDir, { force: true, recursive: true });
   });
   const [runnerUrl, gateway] = await Promise.all([startStubRunner(context), startGateway(context)]);
   server = createApiServer(testConfig(dataDir, runnerUrl), { mcpTransport: offlineMcpTransport });
@@ -478,6 +483,7 @@ async function startApi(
   });
   assert.equal(projectResponse.status, 201);
   return {
+    close: async () => { if (server) await closeApiServer(server); },
     dataDir,
     gatewayRunCount: gateway.runCount,
     modelId: (await modelResponse.json() as ModelProfile).id,
@@ -1233,4 +1239,55 @@ test("run child stream endpoint serves empty streams and rejects invalid ids", {
 
   assert.equal((await cancelRunById(api, sessionId, blocked.id)).status, 202);
   await waitForRunStatus(api, sessionId, blocked.id, "cancelled", true);
+});
+
+
+test("API close joins cancelled-run trajectory writes before releasing its directory", { tags: ["swarm:required"], timeout: 90_000 }, async context => {
+  let release!: () => void;
+  let entered!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const recordingStarted = new Promise<void>(resolve => { entered = resolve; });
+  const original = AgentVersionRecorder.prototype.flushEvents;
+  let holdFinish = false;
+  let marker = "";
+  let api: TestApi | undefined;
+  AgentVersionRecorder.prototype.flushEvents = async function () {
+    if (!holdFinish) return original.call(this);
+    holdFinish = false;
+    entered();
+    await gate;
+    await original.call(this);
+    await writeFile(marker, "recording finished");
+  };
+  try {
+    api = await startApi(context, "cancelled-recording-shutdown");
+    marker = resolve(api.dataDir, "recording-finished.txt");
+    const sessionId = await createSession(api, "Owned recording shutdown");
+    const run = await startRun(api, sessionId, "Analyze the dataset");
+    const streamed = readUntilTerminal(run);
+    await waitForGatewayTurn(api, 1);
+    holdFinish = true;
+    assert.equal((await cancelRun(api, sessionId)).status, 200);
+    assert.ok((await streamed).includes("run.cancelled"), "Stop stays responsive while recording is still in flight");
+    await recordingStarted;
+    let closed = false;
+    const closing = api.close().then(() => { closed = true; });
+    await new Promise(resolve => setTimeout(resolve, 250));
+    assert.equal(closed, false, "close must join the actual recording work, not just its cancelled waiter");
+    release();
+    await closing;
+    assert.equal(await readFile(marker, "utf8"), "recording finished", "the write is completed, not discarded");
+    // No cleanup retries or grace sleep: close has transferred ownership back.
+    await rm(api.dataDir, { force: true, recursive: true });
+    const quiet = watchDataDirQuiet(api.dataDir);
+    try {
+      quiet.markQuiet();
+      await quiet.assertQuiet(200);
+      await assert.rejects(stat(api.dataDir), { code: "ENOENT" }, "closed work must not recreate the directory");
+    } finally { quiet.stop(); }
+  } finally {
+    release();
+    AgentVersionRecorder.prototype.flushEvents = original;
+    await api?.close();
+  }
 });

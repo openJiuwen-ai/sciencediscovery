@@ -14,8 +14,49 @@
 
 import assert from "node:assert/strict";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
-import { recordingStage, waitForRecording } from "./recording-wait.js";
+import { drainRecordingWork, recordingStage, trackRecordingWork, waitForRecording } from "./recording-wait.js";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
+
+test("shutdown joins detached recording work without delaying user cancellation or another API", async () => {
+  let release!: () => void;
+  let releaseOther!: () => void;
+  const operation = new Promise<void>(resolve => { release = resolve; });
+  const other = trackRecordingWork("/other-api", new Promise<void>(resolve => { releaseOther = resolve; }));
+  const work = trackRecordingWork("/recording-api", operation);
+  const controller = new AbortController();
+  controller.abort(new Error("user stopped"));
+  await assert.rejects(waitForRecording(work, controller.signal), /user stopped/);
+  let drained = false;
+  const closing = drainRecordingWork("/recording-api").then(() => { drained = true; });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(drained, false);
+    release();
+    await closing;
+    assert.equal(drained, true, "another API's recording must not block this API");
+  } finally {
+    release(); releaseOther();
+    await Promise.all([closing, other]);
+  }
+});
+
+test("recording drain includes work queued by a completing task and consumes failures", async () => {
+  let release!: () => void;
+  const next = new Promise<void>(resolve => { release = resolve; });
+  trackRecordingWork("/nested-api", Promise.resolve().then(() => {
+    trackRecordingWork("/nested-api", next);
+    throw new Error("recording failure");
+  }));
+  let drained = false;
+  const closing = drainRecordingWork("/nested-api").then(() => { drained = true; });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(drained, false);
+    release();
+    await closing;
+    assert.equal(drained, true);
+  } finally { release(); await closing; }
+});
 
 test("recording wait preserves results and rejects immediately for an already aborted signal", async () => {
   const controller = new AbortController();

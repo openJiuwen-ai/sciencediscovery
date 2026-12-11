@@ -40,6 +40,7 @@ import { sessionTrajectory, trajectoryMaxEvents } from "../trajectory.js";
 import { jiuwenSwarmConfigFromEnv, jiuwenSwarmWebBackend, webSettingsBackends, type JiuwenSwarmAgentConfig } from "../agent-run/jiuwenswarm-agent.js";
 import { importSkillsToJiuwenSwarm, listJiuwenSwarmSkills, setJiuwenSwarmLanguage, setJiuwenSwarmSkillEnabled, setJiuwenSwarmSkillsEnabled } from "../agent-run/jiuwenswarm-skills.js";
 import { syncWebSettingsToJiuwenSwarm } from "../agent-run/jiuwenswarm-web-settings.js";
+import { drainRecordingWork } from "../agent-run/recording-wait.js";
 import { dirname, join, resolve } from "node:path";
 import { listSshKeyFiles } from "../ssh-key-files.js";
 
@@ -6032,6 +6033,13 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       apiLog.warn("mcp_shutdown_failed", { errorMessage: shortErrorMessage(error) });
     }
   })().finally(async () => {
+    // A cancelled run may already have returned its terminal event while its
+    // uncancellable CAS/trajectory writes still run. Join their owner promises
+    // before draining the Store queues or closing the database they use.
+    await drainRecordingWork(config.dataDir);
+    // Recording can enqueue graph mirrors. Stop their retry/batch timers and
+    // join outstanding requests and failure logs before the directory is free.
+    await memoryGraphSink.close();
     // Array writes are write-temp-then-rename, and closing the store does not
     // stop them (they never touch SQLite). Drain them last, after every other
     // teardown step above has had its chance to write, so a caller removing the

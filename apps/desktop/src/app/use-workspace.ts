@@ -1648,19 +1648,25 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     async (sent: readonly Attachment[]): Promise<boolean> => {
       if (sent.length === 0) return false;
       const ids = sent.map((item) => item.id);
+      const view = viewEpoch.current;
       setUploading(true);
       let target: string | undefined;
       try {
         // Only now, after the local checks: a drop that is going to be refused
         // must not leave an empty session behind.
         target = await ensureSession();
+        if (viewEpoch.current !== view) return false;
         if (target === undefined) {
           commitAttachments((current) => failUpload(current, ids, TEXT.errors.generic));
           return false;
         }
         const result = await uploadWorkspaceFiles(client, target, sent.map((item) => item.file));
+        // The server still owns the upload after navigation; its completion
+        // must not change another view's cards, busy state, or open panel.
+        if (viewEpoch.current !== view || sessionRef.current !== target) return false;
         commitAttachments((current) => mergeUpload(current, ids, result));
         await refreshPanel(target);
+        if (viewEpoch.current !== view || sessionRef.current !== target) return false;
         // The card carries the outcome, so the toast is only for what the card
         // cannot say: the reason. A name already reported by its own entry is
         // not repeated from `errors`, which lists the same failures.
@@ -1675,11 +1681,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         }
         return result.uploaded.some((item) => item.status !== "failed");
       } catch (reason) {
+        if (viewEpoch.current !== view) return false;
         commitAttachments((current) => failUpload(current, ids, errorMessage(reason)));
         report(reason);
         return false;
       } finally {
-        setUploading(false);
+        if (viewEpoch.current === view) setUploading(false);
       }
     },
     [client, commitAttachments, ensureSession, refreshPanel, report, toast],
@@ -2403,11 +2410,21 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const stop = useCallback(async () => {
     const target = sessionRef.current;
     if (!target) return;
+    const view = viewEpoch.current;
+    const epoch = sendEpoch.current;
     try {
       const result = await cancelCurrentRun(client, target);
       // Nothing was running any more, so no terminal event is coming and the
       // stream will simply not close the turn for us.
-      if (!result.cancelled) await settle(target);
+      if (!result.cancelled && sessionRef.current === target
+        && viewEpoch.current === view && sendEpoch.current === epoch) {
+        const wire = abortRef.current;
+        wire?.abort();
+        if (abortRef.current === wire) abortRef.current = undefined;
+        runningRef.current = false;
+        setRunning(false);
+        await settle(target);
+      }
     } catch (reason) {
       report(reason);
     }
@@ -2468,6 +2485,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     // its own workspace, and a card for a file that is not in it would be a
     // receipt for something the user cannot find.
     commitAttachments(() => []);
+    setUploading(false);
     // The listing belonged to the Session being left, so the next one starts
     // with nothing to compare against rather than reading its documents as
     // rewritten because the paths happen to collide.
@@ -2550,7 +2568,11 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       if (sessionRef.current === undefined) {
         // A Session an earlier click is still creating belongs to the Project
         // just left; it must not land as the open one after this switch.
-        if (sessionCreation.current !== undefined) viewEpoch.current += 1;
+        if (sessionCreation.current !== undefined) {
+          viewEpoch.current += 1;
+          commitAttachments(() => []);
+          setUploading(false);
+        }
         // The page stays, but the Project's defaults (model, approval mode)
         // are what the next Session inherits, so they have to be read again.
         // Bumping the epoch discards a catalog read still in flight for the
@@ -2567,7 +2589,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       moveDraft(sessionRef.current, draftKey());
       resetToDraft();
     },
-    [client, projects, refreshModels, resetToDraft, toast],
+    [client, projects, commitAttachments, refreshModels, resetToDraft, toast],
   );
 
   const openSession = useCallback(
@@ -2862,8 +2884,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     async (mode: ApprovalMode) => {
       const target = sessionRef.current;
       if (!target) return;
+      const view = viewEpoch.current;
       try {
         const updated = await updateSession(client, target, { approvalMode: mode });
+        if (sessionRef.current !== target || viewEpoch.current !== view) return;
         setDetail((current) => {
           if (!current) return current;
           const next = { ...current, approvalMode: updated.approvalMode };
@@ -2890,6 +2914,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     async (patch: Partial<SessionReviewerSpecialistSettings>) => {
       const target = sessionRef.current;
       if (!target) return;
+      const view = viewEpoch.current;
       const previous = reviewerSettingsRef.current;
       const next: SessionReviewerSpecialistSettings = {
         automaticReviewEnabled: patch.automaticReviewEnabled ?? previous?.automaticReviewEnabled ?? true,
@@ -2897,9 +2922,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       };
       setReviewerSettings(next);
       try {
-        setReviewerSettings(await updateSessionReviewerSettings(client, target, next));
+        const updated = await updateSessionReviewerSettings(client, target, next);
+        if (sessionRef.current === target && viewEpoch.current === view) setReviewerSettings(updated);
       } catch (reason) {
-        if (sessionRef.current === target) setReviewerSettings(previous);
+        if (sessionRef.current === target && viewEpoch.current === view) setReviewerSettings(previous);
         report(reason);
       }
     },
@@ -3093,8 +3119,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     async (specialistId?: string) => {
       const target = sessionRef.current;
       if (!target) return;
+      const view = viewEpoch.current;
       try {
         const updated = await updateSession(client, target, { specialistId: specialistId ?? null });
+        if (sessionRef.current !== target || viewEpoch.current !== view) return;
         setDetail((current) => {
           if (!current) return current;
           const next = { ...current, specialistId: updated.specialistId };

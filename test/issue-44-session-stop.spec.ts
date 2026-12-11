@@ -12,10 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { randomUUID } from "node:crypto";
 import { expect, type Page } from "@playwright/test";
 
 import { test } from "./helpers/e2e.ts";
 import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
+import { cleanupJourney, createProjectAndSession, openProjectSession, type JourneyFixture } from "./helpers/journeys.js";
 import { HANG_MODEL_ID, HANG_MODEL_NAME, installStubModels, type StubModels } from "./support/stub-models.js";
 
 // Static suite metadata is inherited by each framework-expanded journey.
@@ -35,6 +37,7 @@ const SCREENSHOTS = "screenshots";
 const API_BASE = apiBaseUrl();
 
 let stubs: StubModels | undefined;
+const ownedSessions = new WeakMap<Page, JourneyFixture>();
 
 const state = {
   project: `Issue44 E2E ${Date.now()}`,
@@ -85,8 +88,17 @@ async function createSession(page: Page, name: string) {
   await expect(page.locator("h1")).toContainText(name);
 }
 
-async function openProject(page: Page, name: string) {
-  await page.locator("button.nav-item", { hasText: name }).first().click();
+async function prepareStopSession(page: Page): Promise<string> {
+  if (!stubs) throw new Error("Stop suite model fixtures were not installed");
+  const fixture = await createProjectAndSession(page, {
+    projectName: `Issue44 Stop ${randomUUID()}`,
+    sessionTitle: state.sessionA,
+    modelId: stubs.hangModelId,
+  });
+  ownedSessions.set(page, fixture);
+  await openProjectSession(page, fixture);
+  await expect(page.locator(".composer textarea")).toBeVisible();
+  return fixture.session.id;
 }
 
 async function openSession(page: Page, name: string) {
@@ -132,19 +144,9 @@ async function stopRunAndExpectRecovery(page: Page) {
   await expect(runButton(page)).toBeVisible({ timeout: 20000 });
 }
 
-async function cancelViaApi(page: Page, sessionName: string) {
-  // 会话没有全局列表端点：先按项目名找到 projectId，再按标题匹配 sessionId。
-  const auth = authorizationHeader();
-  const projectsRes = await page.request.get(`${API_BASE}/api/projects`, { headers: auth });
-  const projects = (await projectsRes.json()) as Array<{ id: string; name: string }>;
-  const project = projects.find((p) => p.name === state.project);
-  if (!project) throw new Error(`project not found via API: ${state.project}`);
-  const sessionsRes = await page.request.get(`${API_BASE}/api/projects/${project.id}/sessions`, { headers: auth });
-  const sessions = (await sessionsRes.json()) as Array<{ id: string; title: string }>;
-  const session = sessions.find((s) => s.title === sessionName);
-  if (!session) throw new Error(`session not found via API: ${sessionName}`);
-  return page.request.post(`${API_BASE}/api/sessions/${session.id}/runs/current/cancel`, {
-    headers: auth,
+async function cancelViaApi(page: Page, sessionId: string) {
+  return page.request.post(`${API_BASE}/api/sessions/${sessionId}/runs/current/cancel`, {
+    headers: authorizationHeader(),
   });
 }
 
@@ -157,7 +159,6 @@ test.afterAll(async () => {
 });
 
 test.describe("Session Stop 与 Run 会话隔离", () => {
-  test.describe.configure({ mode: "serial" });
 
   test.beforeEach(async ({ page }) => {
     await page.goto("/");
@@ -216,8 +217,7 @@ test.describe("Session Stop 与 Run 会话隔离", () => {
    * CostSideEffects: none；桩模型在套件结束时删除。
    */
   test("S1 运行中可见可点 Stop，停止后无需刷新可再 Run", { tag: "@mocked" }, async ({ page }) => {
-    await openProject(page, state.project);
-    await openSession(page, state.sessionA);
+    await prepareStopSession(page);
 
     // 发起 Run：按钮应从「Run analysis」切换为可点的「Stop」
     await startRun(page, "请分析这份实验数据（第一轮，会被停掉）");
@@ -280,8 +280,7 @@ test.describe("Session Stop 与 Run 会话隔离", () => {
       await route.fulfill({ response });
     });
     try {
-      await openProject(page, state.project);
-      await openSession(page, state.sessionA);
+      await prepareStopSession(page);
 
       // A 发起并保持卡住
       await startRun(page, "会话 A 的长任务（保持卡住）");
@@ -321,11 +320,11 @@ test.describe("Session Stop 与 Run 会话隔离", () => {
 
   /**
    * E2E-META
-   * Purpose: 无 active run 与重复 Stop 时取消都是幂等的成功，UI 不报错且 composer 继续可用。
+   * Purpose: 无 active run 与重复 Stop 都安全返回，实际取消只发生一次，composer 继续可用。
    * Steps:
-   *   1. 无运行时调用 cancel API，断言 200 且 cancelled=true。
-   *   2. 发起运行后第一次 cancel，断言 200 且 UI 恢复 Run。
-   *   3. 第二次 cancel，断言同样 200 且 cancelled=true。
+   *   1. 创建独立会话并调用 cancel API，断言 200 且 cancelled=false。
+   *   2. 发起运行并等服务端登记，取消后验证 run ID 和 UI 恢复。
+   *   3. 重复 cancel，断言 200 且 cancelled=false。
    *   4. 断言没有 Request error 提示，输入与 Run 仍可用。
    * Environment: 隔离本地栈；hang-model 桩模型让运行停在模型边界。
    * Type: mocked
@@ -338,29 +337,36 @@ test.describe("Session Stop 与 Run 会话隔离", () => {
    * CostSideEffects: none；桩模型在套件结束时删除。
    */
   test("S3 重复 Stop / 无 active run 时不炸", { tag: "@mocked" }, async ({ page }) => {
-    await openProject(page, state.project);
-    await openSession(page, state.sessionA);
+    const sessionId = await prepareStopSession(page);
 
-    // 无 active run 时返回 200 + cancelled:false：请求成功，但没有实际取消运行。
-    const idleCancel = await cancelViaApi(page, state.sessionA);
+    // 无 active run 时返回 200 + cancelled:false，且不会产生新的取消事件。
+    const idleCancel = await cancelViaApi(page, sessionId);
     expect(idleCancel.status()).toBe(200);
-    expect(((await idleCancel.json()) as { cancelled?: boolean }).cancelled).toBe(false);
+    expect(await idleCancel.json()).toEqual({ cancelled: false, sessionId });
     await expect(page.locator("[role='status']").filter({ hasText: "Request error" })).toHaveCount(0);
 
     // 发起 run → 第一次 cancel（API 路径等价于 Stop 的服务端动作）→ 200
     await startRun(page, "幂等性验证任务");
-    const firstCancel = await cancelViaApi(page, state.sessionA);
+    const runs = async () => {
+      const response = await page.request.get(`${API_BASE}/api/sessions/${sessionId}/runs`, { headers: authorizationHeader() });
+      expect(response.ok()).toBe(true);
+      return await response.json() as Array<{ id: string; status: string }>;
+    };
+    await expect.poll(async () => (await runs())[0]?.status).toBe("running");
+    const [active] = await runs();
+    expect(active).toBeDefined();
+    const firstCancel = await cancelViaApi(page, sessionId);
     expect(firstCancel.status()).toBe(200);
-    const body = (await firstCancel.json()) as { cancelled?: boolean };
-    expect(body.cancelled).toBe(true);
+    expect(await firstCancel.json()).toEqual({ cancelled: true, sessionId, runId: active?.id });
 
     // UI 感知到取消并恢复
     await expect(runButton(page)).toBeVisible({ timeout: 20000 });
+    await expect.poll(runs).toEqual([expect.objectContaining({ id: active?.id, status: "cancelled" })]);
 
     // 第二次 cancel → 200 + cancelled:false；重复 Stop 无异常，UI 不崩、Composer 可用
-    const secondCancel = await cancelViaApi(page, state.sessionA);
+    const secondCancel = await cancelViaApi(page, sessionId);
     expect(secondCancel.status()).toBe(200);
-    expect(((await secondCancel.json()) as { cancelled?: boolean }).cancelled).toBe(false);
+    expect(await secondCancel.json()).toEqual({ cancelled: false, sessionId });
     await fillComposer(page, "重复 Stop 后仍然可以输入并运行");
     await expect(runButton(page)).toBeEnabled();
     await expect(page.locator("[role='status']").filter({ hasText: "Request error" })).toHaveCount(0);
@@ -386,8 +392,7 @@ test.describe("Session Stop 与 Run 会话隔离", () => {
    * CostSideEffects: none；桩模型在套件结束时删除。
    */
   test("S4 观感与可理解性（桌面 + 移动视口）", { tag: "@mocked" }, async ({ page }) => {
-    await openProject(page, state.project);
-    await openSession(page, state.sessionA);
+    await prepareStopSession(page);
 
     // 空输入：Run 禁用（防止空提交，可理解）；有输入：可点
     await expect(runButton(page)).toBeDisabled();
@@ -421,8 +426,13 @@ test.describe("Session Stop 与 Run 会话隔离", () => {
   });
 
   test.afterEach(async ({ page }, testInfo) => {
-    if (testInfo.status === "failed" || testInfo.status === "timedOut") {
-      await screenshot(page, `${testInfo.title.slice(0, 2)}-failure`.replace(/\W+/g, "_"));
+    try {
+      if (testInfo.status === "failed" || testInfo.status === "timedOut") {
+        await screenshot(page, `${testInfo.title.slice(0, 2)}-failure`.replace(/\W+/g, "_"));
+      }
+    } finally {
+      const fixture = ownedSessions.get(page);
+      if (fixture) await cleanupJourney(page, fixture);
     }
   });
 });

@@ -201,6 +201,7 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
       // the service came back, and the panel should not keep saying it is down.
       setUnavailable(false);
       setError(keepError);
+      return next.research.status;
     } catch (reason: unknown) {
       if (isUnavailable(reason)) {
         setUnavailable(true);
@@ -225,8 +226,13 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
     let timer: ReturnType<typeof setTimeout> | undefined;
     let attempt = 0;
     const follow = async () => {
+      let lastStatus = status;
       try {
-        await subscribeIdeaResearchEvents(client, sessionId, researchId, (next) => setView(next), controller.signal);
+        await subscribeIdeaResearchEvents(client, sessionId, researchId, (next) => {
+          lastStatus = next.research.status;
+          setView(next);
+        }, controller.signal);
+        if (!LIVE.includes(lastStatus)) return;
       } catch (reason: unknown) {
         if (controller.signal.aborted) return;
         if (isUnavailable(reason)) {
@@ -234,13 +240,14 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
           return;
         }
         setError(refusalMessage(reason));
-        attempt += 1;
-        if (attempt > MAX_RECONNECTS) return;
-        timer = globalThis.setTimeout(() => {
-          if (controller.signal.aborted) return;
-          void load().finally(() => { if (!controller.signal.aborted) void follow(); });
-        }, Math.min(30_000, 1_000 * 2 ** (attempt - 1)));
       }
+      if (controller.signal.aborted || ++attempt > MAX_RECONNECTS) return;
+      timer = globalThis.setTimeout(() => {
+        if (controller.signal.aborted) return;
+        void load().then((current) => {
+          if (!controller.signal.aborted && (!current || LIVE.includes(current))) void follow();
+        });
+      }, Math.min(30_000, 1_000 * 2 ** (attempt - 1)));
     };
     void follow();
     return () => {

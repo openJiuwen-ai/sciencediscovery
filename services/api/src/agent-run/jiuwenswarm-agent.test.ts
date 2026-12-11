@@ -2196,6 +2196,8 @@ test("SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS=ours keeps ScienceDiscovery's web tool
     const env = { SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", SCIENCE_AGENT_ADAPTER_URL: "http://a" };
     assert.equal(jiuwenSwarmConfigFromEnv(env)?.webTools, "ours", "the product Web tools are the default");
     const swarmWeb = jiuwenSwarmConfigFromEnv({ ...env, SCIENCE_AGENT_JIUWENSWARM_WEB_TOOLS: "jiuwenswarm" });
+    assert.equal(swarmWeb?.webTools, "jiuwenswarm", "jiuwenswarm opts out of the product tools");
+    assert.equal(jiuwenSwarmWebBackend(swarmWeb), "jiuwenswarm");
     assert.deepEqual(webSettingsBackends(swarmWeb), { backend: "jiuwenswarm", webBackend: "jiuwenswarm" });
   } finally {
     await adapter.close();

@@ -264,6 +264,7 @@ function ArtifactList({
                 <button
                   className={`panel-list-row${isActive ? " is-active" : ""}`}
                   key={output.artifact.id}
+                  data-artifact-id={output.artifact.id}
                   onClick={() => void actions.openArtifact(output)}
                   title={output.artifact.description ?? artifactPath(output)}
                   type="button"

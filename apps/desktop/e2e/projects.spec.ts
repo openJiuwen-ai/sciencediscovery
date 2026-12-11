@@ -273,6 +273,43 @@ test("a sentence on the welcome page survives choosing another Project", async (
   await expect(page.locator("#composer-textarea")).toHaveValue("");
 });
 
+test("switching Projects during attachment session creation releases the draft upload", async ({ page }) => {
+  const mock = await installMockApi(page, { projects: [DEFAULT_PROJECT, SECOND_PROJECT] });
+  let creating = false;
+  const release = Promise.withResolvers<void>();
+  await page.route("**/api/projects/*/sessions", async (route) => {
+    if (route.request().method() === "POST" && route.request().url().includes(`/projects/${DEFAULT_PROJECT.id}/`)) {
+      creating = true;
+      await release.promise;
+    }
+    await route.fallback();
+  });
+  try {
+    await page.goto("/");
+    await page.getByRole("button", { name: "选择项目" }).click();
+    await page.getByRole("menuitem", { name: DEFAULT_PROJECT.name }).click();
+    const picker = page.locator(".composer-file-input");
+    const upload = page.getByRole("button", { name: "上传文件" });
+    await expect(upload).toBeEnabled();
+    await picker.setInputFiles({ name: "old.csv", mimeType: "text/csv", buffer: Buffer.from("n\n1\n") });
+    await expect.poll(() => creating).toBe(true);
+    await expect(upload).toBeDisabled();
+
+    await page.getByRole("button", { name: "选择项目" }).click();
+    await page.getByRole("menuitem", { name: SECOND_PROJECT.name }).click();
+    await expect(upload).toBeEnabled();
+    release.resolve();
+    await expect(page.locator(".attach-card")).toHaveCount(0);
+    await expect(upload).toBeEnabled();
+
+    await picker.setInputFiles({ name: "new.csv", mimeType: "text/csv", buffer: Buffer.from("n\n2\n") });
+    await expect(page.locator(".attach-card.is-uploaded")).toContainText("new.csv");
+    await expect.poll(() => mock.state.sessions.some((session) => session.projectId === SECOND_PROJECT.id)).toBe(true);
+  } finally {
+    release.resolve();
+  }
+});
+
 test("a new Session's sentence comes back when the reader switches away and returns", async ({ page }) => {
   const mock = await installMockApi(page, { sessions: [makeSessionWithTranscript()] });
   await page.goto("/");

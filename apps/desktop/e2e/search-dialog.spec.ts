@@ -39,6 +39,7 @@
  * a static render green.
  */
 import { expect, test } from "@playwright/test";
+import { searchButton } from "./search-locator.js";
 
 import { DEFAULT_PROJECT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession } from "./fixtures.js";
 
@@ -105,9 +106,9 @@ test("the labelled sidebar Search row opens 搜索, and 全部 groups the hits n
   await installMockApi(page, seed());
   await page.goto("/");
 
-  // The magnifier lives on the title row, beside 收起侧栏, and nothing in the
-  // column is a search row any more.
-  const magnifier = page.locator(".side-search-entry");
+  // Locate the task search entry by its accessible name rather than its
+  // placement inside the task sidebar.
+  const magnifier = searchButton(page);
   await expect(magnifier).toBeVisible();
   await magnifier.click();
 
@@ -135,9 +136,9 @@ test("the labelled sidebar Search row opens 搜索, and 全部 groups the hits n
 test("Ctrl+K opens the same dialog, the arrows walk it, and Enter opens the hit", async ({ page }) => {
   const mock = await installMockApi(page, seed());
   await page.goto("/");
-  // The shortcut is bound by the column, so the column has to be on the page
+  // The shortcut is bound by the task surface, so that surface has to be on the page
   // before the key means anything — the same moment the magnifier appears.
-  await expect(page.locator(".side-search-entry")).toBeVisible();
+  await expect(searchButton(page)).toBeVisible();
 
   await page.keyboard.press("Control+k");
   const dialog = page.locator(".search-panel");
@@ -169,7 +170,7 @@ test("a kind shows only its own hits, and the answer withholds its count", async
   await installMockApi(page, { ...seed(), search: { hasMore: true, results: HITS, total: 9 } });
   await page.goto("/");
 
-  await page.locator(".side-search-entry").click();
+  await searchButton(page).click();
   await page.locator(".search-panel-input").fill("晶");
   await expect(page.locator(".search-hit")).toHaveCount(HITS.length);
 
@@ -208,7 +209,7 @@ test("a hit for an archived Session is not drawn", async ({ page }) => {
   });
   await page.goto("/");
 
-  await page.locator(".side-search-entry").click();
+  await searchButton(page).click();
   await page.locator(".search-panel-input").fill("晶");
   await expect(page.locator(".search-hit")).toHaveCount(1);
   await expect(page.locator(".search-hit-label")).toHaveText("晶体结构分析");
@@ -226,7 +227,7 @@ test("Escape closes from the footer's kinds, and the magnifier takes the focus b
   await installMockApi(page, seed());
   await page.goto("/");
 
-  const magnifier = page.locator(".side-search-entry");
+  const magnifier = searchButton(page);
   const dialog = page.locator(".search-panel");
   await magnifier.click();
   await page.locator(".search-panel-input").fill("晶");
@@ -269,7 +270,7 @@ test("an archived hit disappears when its listing lands after the answer", async
   });
   await page.goto("/");
 
-  await page.locator(".side-search-entry").click();
+  await searchButton(page).click();
   await page.locator(".search-panel-input").fill("晶");
   await expect(page.locator(".search-hit")).toHaveCount(2);
 
@@ -283,7 +284,7 @@ test("a click on the overlay closes 搜索, and the magnifier keeps the focus", 
   await installMockApi(page, seed());
   await page.goto("/");
 
-  const magnifier = page.locator(".side-search-entry");
+  const magnifier = searchButton(page);
   await magnifier.click();
   const dialog = page.locator(".search-panel");
   await expect(dialog).toBeVisible();
@@ -373,7 +374,7 @@ test("a term that only lives in an artifact body is found with its line, and ope
   });
   await page.goto("/");
 
-  await page.locator(".side-search-entry").click();
+  await searchButton(page).click();
   await page.locator(".search-panel-input").fill("membrane");
 
   // The body hit shows the line it matched, under its own name.

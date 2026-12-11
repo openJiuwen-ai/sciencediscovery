@@ -27,7 +27,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { isEvolveRunActive, type EvolveRun } from "@sciencediscovery/schema";
+import { isEvolveRunActive, type EvolveEventRecord, type EvolveRun } from "@sciencediscovery/schema";
 
 import type { ApiClient } from "../../api/client.js";
 import { stopEvolveRun, subscribeEvolveEvents } from "../../api/evolve.js";
@@ -40,7 +40,7 @@ import {
   formatScore,
   headlineScore,
   isPlaceholderGoal,
-  reduceEvolveRecord,
+  reduceEvolveRecords,
   type EvolveRunView,
 } from "../../evolve/model.js";
 import { evolveFailureLabel } from "../../evolve/status.js";
@@ -94,12 +94,28 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
 
     const connect = () => {
       let received = 0;
+      let folded = cursor;
+      const pending = new Map<number, EvolveEventRecord>();
+      const flush = (records: EvolveEventRecord[]) => {
+        if (records.length) setView(current => reduceEvolveRecords(current, records));
+      };
       void subscribeEvolveEvents(client, run.id, cursor, (record) => {
         received += 1;
         if (record.sequence > cursor) cursor = record.sequence;
-        setView((current) => reduceEvolveRecord(current, record));
+        if (record.sequence <= folded) return;
+        // Keep a later event pending while an earlier frame can still arrive on this stream.
+        pending.set(record.sequence, record);
+        const ready: EvolveEventRecord[] = [];
+        for (let next = pending.get(folded + 1); next; next = pending.get(folded + 1)) {
+          ready.push(next);
+          pending.delete(next.sequence);
+          folded = next.sequence;
+        }
+        flush(ready);
       }, controller.signal)
         .then(() => {
+          if (disposed) return;
+          flush([...pending.values()]);
           // Re-read the record however the stream ended: a run whose sidecar
           // died settles without an event, and only the record's status says so.
           callbacks.current.onRunChanged();
@@ -114,6 +130,7 @@ export function EvolveDetail({ client, onError, onRunChanged, run }: EvolveDetai
         })
         .catch((reason: unknown) => {
           if (controller.signal.aborted || disposed) return;
+          flush([...pending.values()]);
           const decision = decideResume(
             { kind: "failed", reason: reason instanceof Error ? reason.message : String(reason) },
             resumes,

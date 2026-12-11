@@ -54,6 +54,59 @@ function render(
   );
 }
 
+it("a completed turn renders the stored full answer even when the stream retained only part of it", () => {
+  const run = {
+    turns: [turn({
+      responses: [{ content: "The first sentence.", responseId: "answer", settled: true, truncated: true }],
+    })],
+    finalContent: "The first sentence. The conclusion was saved.",
+  };
+  const completed = render({ ...run, terminal: true });
+  assert.match(completed, /The conclusion was saved\./u);
+  assert.doesNotMatch(completed, /truncated/iu);
+  assert.doesNotMatch(render({ ...run, terminal: false }), /The conclusion was saved\./u);
+});
+
+it("a completed turn renders finalContent across empty-answer, dropped-delta replay, swarm, and reconnect shapes", () => {
+  // 1. Run that ends without a streamed answer.
+  const noAnswer = render({
+    finalContent: "The run completed without a text response.",
+    terminal: true,
+    turns: [turn()],
+  });
+  assert.match(noAnswer, /The run completed without a text response\./u);
+
+  // 2. Replayed run whose early deltas were dropped.
+  const replayed = render({
+    finalContent: "Opening context. Surviving tail.",
+    terminal: true,
+    turns: [turn({
+      responses: [{ content: "Surviving tail.", responseId: "answer", settled: true, truncated: true }],
+    })],
+  });
+  assert.match(replayed, /Opening context\. Surviving tail\./u);
+
+  // 3. Swarm / subagent reply.
+  const swarmReply = render({
+    finalContent: "Subagent literature-check: Full synthesized swarm answer.",
+    terminal: true,
+    turns: [turn({
+      responses: [{ content: "Partial swarm", responseId: "answer", settled: true, truncated: false }],
+    })],
+  });
+  assert.match(swarmReply, /Full synthesized swarm answer\./u);
+
+  // 4. Stream resumed after reconnect.
+  const resumed = render({
+    finalContent: "Before disconnect. After reconnect.",
+    terminal: true,
+    turns: [turn({
+      responses: [{ content: "After reconnect.", responseId: "answer", settled: true, truncated: true }],
+    })],
+  });
+  assert.match(resumed, /Before disconnect\. After reconnect\./u);
+});
+
 function spinners(html: string): number {
   return (html.match(/class="spinner"/gu) ?? []).length;
 }

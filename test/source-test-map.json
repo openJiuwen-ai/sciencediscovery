@@ -5925,6 +5925,64 @@
           "complexity": "C3"
         }
       ]
+    },
+    {
+      "source": "services/api/src/agent-run/recording-wait.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/recording-wait.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/run-cancel.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/jiuwenswarm-trajectory.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/run-cancel.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/configuration/http.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/configuration/http.integration.test.ts",
+          "layer": "st",
+          "complexity": "C3"
+        },
+        {
+          "source": "services/api/src/research-package-http.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/vite.config.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/e2e/system-idea-research.spec.ts",
+          "layer": "st",
+          "complexity": "C3"
+        }
+      ]
     }
   ]
 }

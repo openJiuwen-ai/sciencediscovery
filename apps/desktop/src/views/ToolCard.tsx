@@ -140,6 +140,7 @@ export function ToolCard({
       content={content}
       key={id}
       label={label}
+      sectionId={id}
       onOpen={onOpenTool === undefined
         ? undefined
         : () => onOpenTool({ content, id, label, name: trace.name, status: trace.status, toolId: trace.id })}

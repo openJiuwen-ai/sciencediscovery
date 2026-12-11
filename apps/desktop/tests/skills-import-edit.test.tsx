@@ -1106,6 +1106,56 @@ test("a save that fails part-way keeps the revision it already wrote", async () 
   } finally { await act(async () => { view.unmount() }); }
 });
 
+test("a second file edited while the first save is in flight stays dirty until saved", async () => {
+  const withResources: SkillDetail = {
+    ...detail,
+    resources: [{ hash: "h1", kind: "reference", path: "references/b.md", size: 3 }],
+  };
+  const afterSkillMd: SkillDetail = { ...withResources, currentRevision: 2 };
+  const afterB: SkillDetail = { ...withResources, currentRevision: 3 };
+  const saveGate = Promise.withResolvers<SkillDetail>();
+  const stub = new StubClient()
+    .reply([skill])
+    .reply({ backend: "jiuwenswarm", skills: [] })
+    .reply(withResources)
+    .reply({ content: "---\nname: review\n---\n\nReview carefully", revision: 1, skillId: "review" })
+    .reply(saveGate.promise)
+    .reply({ content: "# B", hash: "h1", path: "references/b.md", revision: 1, skillId: "review", size: 3 })
+    .reply(afterB);
+  const view = await mount(<SkillsSettings client={stub.asClient()} />);
+  try {
+    await openRowMenu(view, "review");
+    await act(async () => { menuItem(view, TEXT.settings.skills.rowMenu.edit).props.onClick(); });
+    await settle();
+    const editor = () => view.root.findAllByType("textarea")
+      .find((node) => node.props["aria-label"] === TEXT.settings.skills.editor.content);
+
+    await act(async () => { editor()!.props.onChange({ target: { value: "---\nname: review\n---\n\nUpdated SKILL.md" } }); });
+    await act(async () => { void buttonWithText(view, TEXT.settings.skills.editor.save).props.onClick(); });
+    await settle();
+
+    const openResource = (name: string) => view.root.findAllByType("button")
+      .find((node) => textUnder(node) === name);
+    await act(async () => { openResource("b.md")!.props.onClick(); });
+    await settle();
+    await act(async () => { editor()!.props.onChange({ target: { value: "# B while saving" } }); });
+
+    await act(async () => {
+      saveGate.resolve(afterSkillMd);
+      await settle();
+    });
+
+    // The editor remains open because b.md's draft arrived while SKILL.md was saving.
+    assert.equal(editor()!.props.value, "# B while saving");
+    await act(async () => { buttonWithText(view, TEXT.settings.skills.editor.save).props.onClick(); });
+    await settle();
+
+    const bWrites = stub.calls.filter((call) => call.path === "/api/skills/review/files/references%2Fb.md" && call.init.method === "PUT");
+    assert.equal(bWrites.length, 1);
+    assert.deepEqual(json(bWrites[0]!), { content: "# B while saving", expectedRevision: 2 });
+  } finally { await act(async () => { view.unmount() }); }
+});
+
 test("creating a file in the editor writes an empty one at the revision it read", async () => {
   const created: SkillDetail = { ...detail, currentRevision: 2 };
   const stub = new StubClient()
