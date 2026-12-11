@@ -20,7 +20,7 @@ import { createTest } from "../support/tagged/compat.mjs";
 import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
 const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "model:mock", "os:linux", "arch:amd64", "arch:arm64", "swarm:required", "status:external"],
+  tags: ["category:st", "tier:l2", "model:mock", "os:linux", "arch:amd64", "arch:arm64", "swarm:required", "status:external", "fixture:sdk"],
 });
 before(verifySwarmRuntime);
 
