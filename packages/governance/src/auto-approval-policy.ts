@@ -364,7 +364,8 @@ const PATTERN_FILTER_FLAGS = ["--exclude", "--exclude-dir", "--glob", "--iglob",
 /** `--flag` options that carry the search pattern itself. */
 const REGEXP_FLAGS = ["--regexp", "--expression"];
 
-/** sed options that do not write, execute, or name a script by themselves. */
+/** `--flag` options that take a value, across the grep/rg families. */
+const GREP_LONG_OPTIONS = [...PATH_VALUE_FLAGS, ...REGEXP_FLAGS, ...PATTERN_FILTER_FLAGS];
 const SED_LONG_OPTIONS = [
   "--debug", "--expression", "--file", "--help", "--in-place", "--posix", "--quiet",
   "--regexp-extended", "--sanitize", "--separate", "--silent", "--unbuffered", "--version", "--zero-terminated",
@@ -376,8 +377,38 @@ const SED_LONG_OPTIONS = [
  * decide whether that is safe or must ask.
  */
 function resolveLongOption(name: string, options: readonly string[]): string | undefined {
+  // An exact spelling wins before any prefix: `--exclude` is a prefix of
+  // `--exclude-from`, but GNU tools treat the exact name as itself.
+  if (options.includes(name)) return name;
   const matches = options.filter((option) => option.startsWith(name));
   return matches.length === 1 ? matches[0] : undefined;
+}
+
+interface ShortOption {
+  flag: string;
+  value?: string;
+}
+
+/** grep/rg short options that consume the rest of the cluster or the next token. */
+const GREP_VALUE_FLAGS = new Set(["A", "B", "C", "d", "D", "e", "f", "m"]);
+
+/**
+ * Split a short-option cluster. A value-taking flag consumes the rest of the
+ * cluster; when it is last, its value is the next token. Letters after the
+ * value are part of the value, not flags.
+ */
+function shortOptions(arg: string, valueFlags: ReadonlySet<string>): ShortOption[] {
+  const parts: ShortOption[] = [];
+  for (let index = 1; index < arg.length; index += 1) {
+    const flag = arg[index]!;
+    if (valueFlags.has(flag)) {
+      const rest = arg.slice(index + 1);
+      parts.push({ flag, ...(rest ? { value: rest } : {}) });
+      break;
+    }
+    parts.push({ flag });
+  }
+  return parts;
 }
 
 /** `find` predicates whose value is a pattern or a bound, not a path. */
@@ -457,7 +488,7 @@ function grepRecursive(args: string[]): boolean {
       const equal = arg.indexOf("=");
       const name = equal < 0 ? arg : arg.slice(0, equal);
       const inline = equal < 0 ? undefined : arg.slice(equal + 1);
-      const matched = long.find((option) => option.startsWith(name));
+      const matched = resolveLongOption(name, long);
       if (!matched) continue;
       if (matched === "--directories") {
         const value = inline ?? args[index + 1];
@@ -468,12 +499,10 @@ function grepRecursive(args: string[]): boolean {
       continue;
     }
     if (!arg.startsWith("-") || arg.length < 2) continue;
-    for (let offset = 1; offset < arg.length; offset += 1) {
-      const flag = arg[offset]!;
-      if (flag === "r" || flag === "R") return true;
-      if (flag !== "d" && flag !== "D") continue;
-      const rest = arg.slice(offset + 1);
-      const value = rest || args[index + 1];
+    for (const part of shortOptions(arg, GREP_VALUE_FLAGS)) {
+      if (part.flag === "r" || part.flag === "R") return true;
+      if (part.flag !== "d" && part.flag !== "D") continue;
+      const value = part.value ?? args[index + 1];
       if (value !== undefined && "recurse".startsWith(value)) return true;
       // d/D consumes the rest of the cluster (or the next token) as its value.
       break;
@@ -498,20 +527,18 @@ function pathArguments(program: string, argv: string[]): string[] {
       const equal = arg.indexOf("=");
       const name = equal < 0 ? arg : arg.slice(0, equal);
       const inline = equal < 0 ? undefined : arg.slice(equal + 1);
-      const pathFlag = resolveLongOption(name, PATH_VALUE_FLAGS);
-      if (pathFlag) {
+      const resolved = resolveLongOption(name, GREP_LONG_OPTIONS);
+      if (resolved && PATH_VALUE_FLAGS.includes(resolved)) {
         if (inline !== undefined) paths.push(inline);
         else patternPending = false; // the next token is the file
         continue;
       }
-      const regexpFlag = resolveLongOption(name, REGEXP_FLAGS);
-      if (regexpFlag) {
+      if (resolved && REGEXP_FLAGS.includes(resolved)) {
         if (inline === undefined) skipNext = true;
         patternPending = false;
         continue;
       }
-      const filterFlag = resolveLongOption(name, PATTERN_FILTER_FLAGS);
-      if (filterFlag) {
+      if (resolved && PATTERN_FILTER_FLAGS.includes(resolved)) {
         if (inline === undefined) skipNext = true;
         continue;
       }
@@ -526,31 +553,35 @@ function pathArguments(program: string, argv: string[]): string[] {
         skipNext = true;
         continue;
       }
-      if ((program === "grep" || program === "rg" || program === "sed") && arg === "-e") {
+      if (program === "grep" || program === "rg") {
+        const parts = shortOptions(arg, GREP_VALUE_FLAGS);
+        const patternOption = parts.find((part) => part.flag === "e");
+        if (patternOption) {
+          // `-eTOKEN` carries the pattern; a bare -e takes the next token.
+          if (patternOption.value === undefined) skipNext = true;
+          patternPending = false;
+          continue;
+        }
+        const fileOption = parts.find((part) => part.flag === "f");
+        if (fileOption) {
+          if (fileOption.value !== undefined) paths.push(fileOption.value);
+          else patternPending = false; // the next token is the file
+          continue;
+        }
+      }
+      if (program === "sed" && arg === "-e") {
         skipNext = true;
         patternPending = false;
         continue;
       }
-      if ((program === "grep" || program === "rg" || program === "sed") && arg === "-f") {
-        // The next token is a file of patterns or a sed script, so it is a
-        // path operand and must not be swallowed as a pattern.
+      if (program === "sed" && arg === "-f") {
+        // The next token is a sed script, so it is a path operand and must
+        // not be swallowed as a pattern.
         patternPending = false;
         continue;
       }
       if (program === "date" && arg.startsWith("-f") && arg.length > 2) {
         paths.push(arg.slice(2));
-        continue;
-      }
-      if ((program === "grep" || program === "rg") && /^-[A-Za-z]*f/.test(arg)) {
-        const cluster = /^-[A-Za-z]*f/.exec(arg)![0];
-        const rest = arg.slice(cluster.length);
-        // `-nf FILE` takes the next token as the file; `-nfILE` carries it.
-        if (rest) paths.push(rest);
-        else patternPending = false;
-        continue;
-      }
-      if ((program === "grep" || program === "rg") && arg.startsWith("-e") && arg.length > 2) {
-        patternPending = false;
         continue;
       }
       continue;
