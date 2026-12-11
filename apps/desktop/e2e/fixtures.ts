@@ -1722,6 +1722,9 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
       if (path === "/api/environment-source-settings" && method === "GET") {
         return json(route, 200, { condaSource: "upstream", pipSource: "upstream" });
       }
+      if (path === "/api/environments/default" && method === "GET") {
+        return json(route, 200, { environmentId: null });
+      }
       const environmentRead = /^\/api\/runners\/([^/]+)\/(environment-setup|environments|environment-revisions)$/.exec(path);
       if (environmentRead && method === "GET") {
         if (!state.runners.some(runner => runner.id === environmentRead[1])) {
