@@ -70,6 +70,13 @@ test("command credentials are redacted before the request is stored", () => {
   assert.equal(redactPermissionCommand("OPENAI_API_KEY=sk-abc123 ls"), "OPENAI_API_KEY=[REDACTED] ls");
   assert.equal(redactPermissionCommand("AWS_SECRET_ACCESS_KEY=abc123 ls"), "AWS_SECRET_ACCESS_KEY=[REDACTED] ls");
   assert.equal(redactPermissionCommand("PRIVATE_KEY=abc123 ls"), "PRIVATE_KEY=[REDACTED] ls");
+  assert.equal(redactPermissionCommand("ENCRYPTION_KEY=abc123 ls"), "ENCRYPTION_KEY=[REDACTED] ls");
+  assert.equal(redactPermissionCommand("MY_ENCRYPTION_KEY=abc123 ls"), "MY_ENCRYPTION_KEY=[REDACTED] ls");
+  assert.equal(redactPermissionCommand("SIGNING_KEY=abc123 ls"), "SIGNING_KEY=[REDACTED] ls");
+  assert.equal(redactPermissionCommand("curl -u 'user:two words' https://example.org"),
+    "curl -u '[REDACTED]' https://example.org");
+  assert.equal(redactPermissionCommand('curl --user="user:two words" https://example.org'),
+    'curl --user="[REDACTED]" https://example.org');
   assert.equal(redactPermissionCommand("curl -H 'Authorization: token abc123' https://example.org"),
     "curl -H 'Authorization: token [REDACTED]' https://example.org");
   // curl's user/password pair, in all three spellings.
