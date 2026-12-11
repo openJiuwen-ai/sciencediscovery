@@ -23,6 +23,7 @@ the file exists, and nothing invented when the engine changes shape.
 
 import asyncio
 import importlib
+import logging
 import os
 import sys
 import types
@@ -261,13 +262,48 @@ def test_a_path_outside_the_memory_directory_keeps_the_engines_refusal(patch_mod
     assert read.get("error") != "file_not_found", read
 
 
-def test_the_patch_is_idempotent_and_a_missing_seam_is_a_no_op(patch_module, monkeypatch):
+def test_the_patch_is_idempotent_and_a_missing_seam_is_a_no_op(patch_module, monkeypatch, caplog):
     patch_module.apply_memory_tools_patch()
     first = sys.modules[OPS].read_memory_with_context
     patch_module.apply_memory_tools_patch()
     assert sys.modules[OPS].read_memory_with_context is first
 
-    monkeypatch.setitem(sys.modules, OPS, None)
+    # The fixture also binds the module on the package, so a None entry in
+    # sys.modules does not make the import fail; remove the two functions the
+    # seam is made of instead (review F4).
+    ops = sys.modules[OPS]
+    monkeypatch.setattr(ops, "read_memory_with_context", None, raising=False)
+    monkeypatch.setattr(ops, "memory_get_with_context", None, raising=False)
     patch_module._PATCHED = False
-    patch_module.apply_memory_tools_patch()
+    with caplog.at_level(logging.WARNING):
+        patch_module.apply_memory_tools_patch()
     assert patch_module._PATCHED is True
+    assert ops.read_memory_with_context is None, "a missing seam must not be replaced"
+    assert "patch_seam_missing" in caplog.text, caplog.text
+
+
+def test_a_stat_failure_that_is_not_enoent_is_not_a_missing_file(patch_module, tmp_path, monkeypatch):
+    memory_dir = tmp_path / "memory"
+    memory_dir.mkdir()
+    (memory_dir / "MEMORY.md").write_text("x", encoding="utf-8")
+    ctx = Ctx(memory_dir)
+    patch_module.apply_memory_tools_patch()
+
+    def deny(path, *args, **kwargs):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(os, "stat", deny)
+    read = asyncio.run(sys.modules[OPS].read_memory_with_context(ctx, "MEMORY.md"))
+    assert read.get("error") != "file_not_found", read
+
+
+def test_an_engine_refusal_wins_over_the_missing_file_answer(patch_module, tmp_path):
+    memory_dir = tmp_path / "memory"
+    memory_dir.mkdir()
+    ctx = Ctx(memory_dir)
+    # The pinned engine refuses before it reads when the context has no
+    # sys_operation; that message must survive even though the file is absent.
+    ctx.sys_operation = None
+    patch_module.apply_memory_tools_patch()
+    read = asyncio.run(sys.modules[OPS].read_memory_with_context(ctx, "GONE.md"))
+    assert read.get("error") != "file_not_found", read
