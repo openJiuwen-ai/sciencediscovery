@@ -192,7 +192,7 @@ test("R2C-PKG-004 real partial Runner SEA SFTP upload is never promoted and fres
   assert.equal((await readdir(resolve(fixture.dataDir, "bin"))).filter(name => name.startsWith(".upload-")).length, 0);
 });
 
-test("R2C-PKG-002 actual SSH transport loss during sandbox writer leaves an unknown fenced ledger without replay", { timeout: 120_000 }, async t => {
+test("R2C-PKG-002 actual SSH hangup durably cancels its sandbox writer without replay and releases its workspace", { timeout: 120_000 }, async t => {
   const native = new NativeSshTransport(); let active: SshSession | undefined;
   const transport: RemoteTransport = { run: (...args) => native.run(...args), open: async access => {
     const session = await native.open(access);
@@ -205,16 +205,82 @@ test("R2C-PKG-002 actual SSH transport loss during sandbox writer leaves an unkn
     code: "echo entered >> history; (sleep 3; echo late > late.txt) & wait", permissionEpoch: systemEpoch() };
   await fixture.runner.startShellExecution(request);
   await observe(async () => fixture.runner.readRemoteWorkspaceFile(workspace, "history").then(bytes => bytes.toString(), () => ""), text => text === "entered\n", "real remote writer entered");
+  // sshd has its own PID namespace. Discover the Runner from this observer's
+  // /proc using its unique fixture environment, never the remote shell's $$.
+  const identity = (value: string) => value.slice(value.lastIndexOf(")") + 2).split(" ");
+  const matches: Array<{ pid: string; started: string }> = [];
+  let deniedProcesses = 0;
+  for (const pid of (await readdir("/proc")).filter(name => /^[1-9][0-9]*$/u.test(name))) {
+    try {
+      const before = identity(await readFile(`/proc/${pid}/stat`, "utf8"));
+      const command = (await readFile(`/proc/${pid}/cmdline`, "utf8")).split("\0");
+      // Sandbox launchers can inherit the Runner's environment. Match the
+      // deployed SEA as well so descendants cannot impersonate the Runner.
+      if (command[0] !== resolve(fixture.dataDir, "bin", executable.id)) continue;
+      const environment = (await readFile(`/proc/${pid}/environ`, "utf8")).split("\0");
+      if (!environment.includes(`SCIENCE_AGENT_DATA_DIR=${fixture.dataDir}`)
+        || !environment.some(value => value.startsWith(`SCIENCE_AGENT_RUNNER_SOCKET=${fixture.dataDir}/run/`))) continue;
+      const after = identity(await readFile(`/proc/${pid}/stat`, "utf8"));
+      assert.equal(after[19], before[19], "Runner identity must remain stable during discovery");
+      assert.ok(after[19]);
+      matches.push({ pid, started: after[19] });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ESRCH") continue;
+      if (code === "EACCES" || code === "EPERM") { deniedProcesses += 1; continue; }
+      throw error;
+    }
+  }
+  if (matches.length === 0 && deniedProcesses > 0) {
+    throw new Error(`BLOCKED: SSH_RUNNER_PROC_OBSERVATION_DENIED: ${deniedProcesses} process entries were unreadable; cannot establish the Runner identity`);
+  }
+  assert.equal(matches.length, 1, "SSH_RUNNER_IDENTITY_NOT_UNIQUE: exactly one host-visible Runner must own the fixture environment; check procfs visibility if no process matches");
+  const { pid, started } = matches[0]!;
   assert.ok(active); active.close();
   await observe(async () => fixture.client.runnerStatus(fixture.target.id), value => value.state !== "ready", "lost actual SSH transport leaves ready");
+  // Local tunnel closure precedes remote SIGHUP handling. Wait for the original
+  // Runner to exit before reopening its durable ledger, rather than racing its
+  // cancellation/publication or assuming a fixed delay is enough.
+  await observe(async () => {
+    try {
+      const fields = identity(await readFile(`/proc/${pid}/stat`, "utf8"));
+      return fields[0] === "Z" || fields[19] !== started;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ESRCH") return true;
+      if (code === "EACCES" || code === "EPERM") {
+        throw new Error("BLOCKED: SSH_RUNNER_PROC_OBSERVATION_DENIED: cannot observe the identified Runner exiting");
+      }
+      throw error;
+    }
+  }, Boolean, "original SSH Runner exits after durable shutdown");
   const reconnected = await fixture.client.connectRunner(fixture.target, { executable: async () => executable }); assert.equal(reconnected.state, "ready", JSON.stringify(reconnected));
   const runner = fixture.client.runnerClient(fixture.target.id), final = await runner.getShellExecution(request.executionId, executionOwner);
-  assert.equal(final.state, "unknown", JSON.stringify(final)); assert.equal(final.version, undefined);
-  await assert.rejects(runner.startShellExecution({ ...request, executionId: "forbidden-replacement", code: "echo wrong > replacement.txt" }), { statusCode: 409 });
+  const finalClockOffset = runner.clockOffsetMs;
+  assert.equal(final.state, "cancelled", JSON.stringify(final));
+  assert.equal(final.evidence?.processTerminated, true);
+  assert.equal(final.evidence?.terminationReason, "cancelled");
+  assert.ok(final.version && final.finishedAt, "the cancellation is durably published before exit");
   await new Promise(done => setTimeout(done, 3300));
   assert.equal((await runner.readRemoteWorkspaceFile(workspace, "history")).toString(), "entered\n");
-  assert.equal((await runner.listRemoteWorkspaceFiles(workspace)).some(file => file.path === "replacement.txt"), false);
-  assert.equal((await runner.getShellExecution(request.executionId, executionOwner)).state, "unknown");
+  assert.equal((await runner.listRemoteWorkspaceFiles(workspace)).some(file => file.path === "late.txt"), false);
+  const retained = await runner.getShellExecution(request.executionId, executionOwner);
+  const retainedClockOffset = runner.clockOffsetMs;
+  assert.equal(retained.state, final.state);
+  assert.deepEqual(retained.version, final.version);
+  // Each HTTP response refreshes clock skew and projects finishedAt onto the
+  // client clock. Compare the original Runner timestamp, not two projections.
+  assert.ok(retained.finishedAt);
+  assert.equal(Date.parse(retained.finishedAt) + retainedClockOffset,
+    Date.parse(final.finishedAt!) + finalClockOffset);
+  assert.deepEqual(retained.evidence, final.evidence);
+  const next = { ...request, executionId: "after-hangup", code: "echo recovered > replacement.txt" };
+  await runner.startShellExecution(next);
+  const recovered = await observe(() => runner.getShellExecution(next.executionId, executionOwner), value => !["queued", "running"].includes(value.state), "workspace accepts a fresh execution after verified cancellation");
+  assert.equal(recovered.state, "completed", JSON.stringify(recovered));
+  assert.equal(recovered.result?.exitCode, 0);
+  assert.equal((await runner.readRemoteWorkspaceFile(workspace, "history")).toString(), "entered\n");
+  assert.equal((await runner.readRemoteWorkspaceFile(workspace, "replacement.txt")).toString(), "recovered\n");
 });
 
 test("R2C-PKG-005 delayed actual obsolete SSH close cannot poison its ready replacement or replay its command", { timeout: 120_000 }, async t => {
