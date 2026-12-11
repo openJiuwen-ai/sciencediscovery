@@ -1,7 +1,7 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 
-export type ApprovalMode = "always_allow" | "ask_for_dangerous";
+export type ApprovalMode = "always_allow" | "ask_for_dangerous" | "auto";
 
 export type PlanItemStatus = "completed" | "in_progress" | "pending";
 

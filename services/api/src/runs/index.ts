@@ -819,7 +819,7 @@ export type EvolveRuntimeFactory = (context: EvolveTurnContext) => EvolveToolRun
 export interface EvolveTurnContext {
   thinkingMode?: EffectiveRuntimeSettings["thinkingMode"];
   thinkingEffort?: EffectiveRuntimeSettings["thinkingEffort"];
-  approvalMode?: "always_allow" | "ask_for_dangerous";
+  approvalMode?: "always_allow" | "ask_for_dangerous" | "auto";
   /** Publishes `evolve_run.created` into the turn's event stream. */
   emit: RunEventSink;
   /** Pauses the agent's idle clock: the discrimination probe runs real

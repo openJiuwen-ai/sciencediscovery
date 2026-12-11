@@ -232,7 +232,7 @@ ${skillItems}
 
 export interface WorkspacePromptGovernance {
   workflowInstructions?: string;
-  approvalMode?: "always_allow" | "ask_for_dangerous";
+  approvalMode?: "always_allow" | "ask_for_dangerous" | "auto";
   memoryGraphEnabled?: boolean;
   localRunnerAllowed?: boolean;
   /** Additional locations selected for this Session. */
@@ -405,7 +405,7 @@ export interface WorkspaceAgentOptions {
   webFetch?: WorkspaceToolOptions["webFetch"];
   webSearch?: WorkspaceToolOptions["webSearch"];
   recordWebResult?: WorkspaceToolOptions["recordWebResult"];
-  approvalMode?: "always_allow" | "ask_for_dangerous";
+  approvalMode?: "always_allow" | "ask_for_dangerous" | "auto";
   /**
    * [windows-desktop] F6 (gap 1a, 0.B0 审查#5): the run executes on an
    * unsandboxed provider (Provider A). The JiuwenSwarm backend uses this to

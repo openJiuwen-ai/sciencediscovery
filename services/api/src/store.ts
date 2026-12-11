@@ -21,10 +21,11 @@ import { normalizeSpecialistRuntime } from "./specialist-runtime/config.js";
 import type { ConfigurationScope, ConfigurationValues as ScopedConfigurationValues } from "@sciencediscovery/schema";
 import { DEFAULT_MODEL_API_VARIANT, DEFAULT_MODEL_DISCOVERY, effectiveRunnerIds, isEvidenceSessionReadOnly, normalizePermissionDescription, specialistCapabilityAccess } from "@sciencediscovery/schema";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { ExecutionBlocks } from "@sciencediscovery/governance";
+import { decideAutoApproval, ExecutionBlocks, type AutoApprovalPlatform } from "@sciencediscovery/governance";
 import { createHash, randomUUID } from "node:crypto";
+import { homedir } from "node:os";
 import { appendFile, mkdir, open, readFile, readdir, realpath, rename, rm, stat, truncate, writeFile } from "node:fs/promises";
-import { createReadStream } from "node:fs";
+import { createReadStream, realpathSync, statSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { mergePluginSettings } from "@sciencediscovery/plugin-sdk";
 import { replaceFile } from "./atomic-file.js";
@@ -1532,7 +1533,9 @@ export class SessionStore {
         approvalMode: savedApproval.approvalMode === "always_allow"
           || savedApproval.approvalMode === "never_ask"
           ? "always_allow" as const
-          : "ask_for_dangerous" as const,
+          : savedApproval.approvalMode === "auto"
+            ? "auto" as const
+            : "ask_for_dangerous" as const,
         autoApplyLowRiskConfiguration: session.autoApplyLowRiskConfiguration === true,
         ...(session.archivedAt ? { archivedAt: session.archivedAt } : {}),
         ...(session.researchSnapshot ? { researchSnapshot: structuredClone(session.researchSnapshot) } : {}),
@@ -5190,7 +5193,7 @@ export class SessionStore {
     title: string,
     input: RuntimeSettingsOverrides | string = {},
     governance: {
-      approvalMode?: "always_allow" | "ask_for_dangerous";
+      approvalMode?: "always_allow" | "ask_for_dangerous" | "auto";
       autoApplyLowRiskConfiguration?: boolean;
       reviewCriteria?: string[];
       reviewMode?: "auto" | "manual";
@@ -7510,6 +7513,7 @@ export class SessionStore {
     permissionEpochId: string;
     permissionGrantId?: string;
     permissionRequestId?: string;
+    reason?: string;
     resource: string;
     session: Session;
     source: PermissionAuthorizationSource;
@@ -7528,11 +7532,55 @@ export class SessionStore {
       ...(input.permissionGrantId ? { permissionGrantId: input.permissionGrantId } : {}),
       ...(input.permissionRequestId ? { permissionRequestId: input.permissionRequestId } : {}),
       projectId: input.session.projectId,
+      ...(input.reason ? { reason: input.reason } : {}),
       resource: input.resource,
       sessionId: input.session.id,
       source: input.source,
       ...(input.toolCallId ? { toolCallId: input.toolCallId } : {}),
     };
+  }
+
+  /**
+   * The Auto preset's deterministic decision for one action. Remote shell and
+   * Python calls ask without a decision: the policy's platform and workspace
+   * are the API host's, not the remote Runner's.
+   */
+  private autoApprovalDecision(
+    session: Session,
+    action: PermissionAction,
+    resource: string,
+    description: PermissionDescription | undefined,
+  ) {
+    const platform: AutoApprovalPlatform | undefined = process.platform === "linux" ? "linux"
+      : process.platform === "darwin" ? "darwin"
+        : process.platform === "win32" ? "win32"
+          : undefined;
+    if (!platform) return undefined;
+    if ((description?.kind === "shell" || description?.kind === "python") && description.remoteHostAlias) return undefined;
+    const workspaceRoot = this.workspacePath(session.id);
+    return decideAutoApproval({
+      action,
+      ...(description ? { description } : {}),
+      cwd: workspaceRoot,
+      homeDir: homedir(),
+      isDirectory: (candidate) => {
+        try {
+          return statSync(candidate).isDirectory();
+        } catch {
+          return undefined;
+        }
+      },
+      platform,
+      resolveRealPath: (candidate) => {
+        try {
+          return realpathSync(candidate);
+        } catch {
+          return undefined;
+        }
+      },
+      resource,
+      workspaceRoot,
+    });
   }
 
   /**
@@ -7625,6 +7673,26 @@ export class SessionStore {
       return { allowed: true, authorization: structuredClone(authorization) };
     }
     const matcherResource = permissionMatcherResource(action, resource);
+    // The Auto preset decides before any grant: a read-only action is allowed
+    // with an audit record, an uncertain one falls through to the usual grant
+    // or card, and a high-risk match forces a card even when a grant exists.
+    const autoDecision = session.approvalMode === "auto"
+      ? this.autoApprovalDecision(session, action, resource, context.description)
+      : undefined;
+    if (autoDecision?.outcome === "allow") {
+      const authorization = this.createPermissionAuthorization({
+        action,
+        ...context,
+        outcome: "allowed",
+        permissionEpochId: session.permissionEpochId,
+        reason: autoDecision.reason,
+        resource,
+        session,
+        source: "auto",
+      });
+      await this.appendPermissionAuthorizations([authorization]);
+      return { allowed: true, authorization: structuredClone(authorization) };
+    }
     // A direct-host consent names the command's class, so a grant for
     // `gh issue` answers a different `gh issue …` line without a second card —
     // but only on the same Runner, target, account, workspace and cwd the grant was
@@ -7642,7 +7710,8 @@ export class SessionStore {
       && (grant.scope === "global"
         || (grant.scope === "project" && grant.projectId === session.projectId)
         || ((grant.scope === "conversation" || grant.scope === "session") && grant.sessionId === session.id)));
-    const grant = standing ?? this.catalog.permissionGrants.find((candidate) => candidate.action === action
+    // A high-risk match is the one decision a standing grant may not answer.
+    const grant = autoDecision?.rule === "high-risk-command" ? undefined : standing ?? this.catalog.permissionGrants.find((candidate) => candidate.action === action
       && matchesResource(candidate.resource)
       && candidate.state === "active"
       && candidate.scope === "once"
@@ -7852,7 +7921,7 @@ export class SessionStore {
     session: Session;
   }> {
     const session = this.assertSessionWritable(sessionId);
-    if (approvalMode !== "always_allow" && approvalMode !== "ask_for_dangerous") {
+    if (approvalMode !== "always_allow" && approvalMode !== "ask_for_dangerous" && approvalMode !== "auto") {
       throw new Error("Invalid approval mode");
     }
     if (session.approvalMode === approvalMode) {
@@ -7878,6 +7947,9 @@ export class SessionStore {
       session.permissionEpochId = permissionEpoch.id;
       session.updatedAt = permissionEpoch.createdAt;
       this.catalog.permissionEpochs.push(permissionEpoch);
+      // Auto does not settle pending cards: whether each one would be allowed
+      // depends on its command and paths, and leaving the question is safer than
+      // guessing on the reader's behalf. Only Always Allow settles them all.
       const resolvedPendingRequests = approvalMode === "always_allow"
         ? this.catalog.permissionRequests.filter((request) =>
             request.sessionId === session.id && request.state === "pending")

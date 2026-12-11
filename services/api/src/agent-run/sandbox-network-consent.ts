@@ -34,7 +34,7 @@ export interface SandboxNetworkCommandScope {
  * Always Allow auto-authorization that would survive a switch to Ask mode.
  */
 const reusableShellSource = (source?: PermissionAuthorizationSource) =>
-  source !== undefined && source !== "always_allow";
+  source !== undefined && source !== "always_allow" && source !== "auto";
 
 /** Owned by one binding, never the shared root permission cell or Session epoch. */
 export function createSandboxNetworkConsent(options: {

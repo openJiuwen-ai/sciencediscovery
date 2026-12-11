@@ -59,6 +59,7 @@ export type PermissionDecision = "allow_matching" | "allow_once" | "deny";
 
 export type PermissionAuthorizationSource =
   | "always_allow"
+  | "auto"
   | "existing_grant"
   | "legacy_grant"
   | "user_deny"
@@ -144,6 +145,11 @@ export interface PermissionAuthorization {
   permissionGrantId?: string;
   permissionRequestId?: string;
   projectId: string;
+  /**
+   * Why Auto decided this without a card. Written only for `source: "auto"`;
+   * absent on every user decision and on records before Auto existed.
+   */
+  reason?: string;
   resource: string;
   sessionId: string;
   source: PermissionAuthorizationSource;

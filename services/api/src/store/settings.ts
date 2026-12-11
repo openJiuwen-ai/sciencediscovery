@@ -175,10 +175,11 @@ export function normalizeRuntimeSettings(
 
   const normalized: RuntimeSettingsOverrides = {};
   if (hasOwn(value, "defaultApprovalMode")) {
-    if (value.defaultApprovalMode === "ask_for_dangerous" || value.defaultApprovalMode === "always_allow") {
+    if (value.defaultApprovalMode === "ask_for_dangerous" || value.defaultApprovalMode === "always_allow"
+      || value.defaultApprovalMode === "auto") {
       normalized.defaultApprovalMode = value.defaultApprovalMode;
     } else if (strict) {
-      throw new Error("defaultApprovalMode must be ask_for_dangerous or always_allow");
+      throw new Error("defaultApprovalMode must be ask_for_dangerous, always_allow or auto");
     }
   }
   if (hasOwn(value, "plugins")) {
