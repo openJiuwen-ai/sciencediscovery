@@ -58,6 +58,35 @@ run 页 Artifacts 取产物：
 （Materialize step 会死在自己的 size-check 上）——这是设计行为，
 不是故障。
 
+### Nightly 的签名包
+
+每天 00:00（UTC+8）定时触发的 Nightly 一律走签名 + 公证链，所以当天早上 `daily` release
+里的 DMG 就已经是签名包，不需要额外操作。手工 **Nightly** → Run workflow 默认相反：
+既不签名，也不上传 GitCode。要这两件事就在 dispatch 时勾上 `sign-macos` 和/或
+`push-to-gitcode`：
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  -H "Accept: application/vnd.github+json" \
+  https://api.github.com/repos/openJiuwen-ai/sciencediscovery/actions/workflows/nightly.yml/dispatches \
+  -d '{"ref":"main","inputs":{"sign-macos":true,"push-to-gitcode":true}}'
+```
+
+差别只是 macOS job 多走一遍 `build-mac-signed-from-scratch.sh`（sign +
+notarize + staple + spctl），整体多约 35–45 分钟；其余 job 不变。上传的文件名就用
+release 自己的名字，不带任何前缀：签名包是
+`ScienceDiscovery-<date>-mac-arm64.dmg`，ad-hoc 包是
+`ScienceDiscovery-<date>-mac-arm64-unsigned.dmg`，两者在下载表里各占一行。同名资产
+会被后上传的覆盖，这是刻意的：Nightly 是每天自动跑的，Package 是人工补一枪——某天
+夜里测出问题、修好之后再手动跑一次 Package，就把那天有问题的包换掉了。
+
+`macos-signed` 这个输入只在会构建桌面安装包的 profile（`daily`、`release`）
+上生效；PR 和 merge queue 会被 `.ci/tier-policy.mjs` 夹到没有桌面 job 的
+profile，所以 fork PR 传这个输入也拿不到签名链路。
+
+定时 Nightly 既然默认签名，那六个 `SD_MAC_*` secret 就是它的硬依赖：缺一个，
+macOS job 会失败，这一晚的 Nightly 就是红的。
+
 ## 路径 B：本机出包
 
 一台 arm64 Mac（登录 keychain 里有签名身份）+ 一条命令：

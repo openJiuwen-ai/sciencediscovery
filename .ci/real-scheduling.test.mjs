@@ -265,9 +265,14 @@ test('Nightly and Release call all external ST groups outside the PR and merge q
   for (const caller of [nightly, release]) {
     assert.match(caller, /\n  st-external:\n[^]*?    uses: \.\/\.github\/workflows\/external-st\.yml\n/u);
   }
-  assert.match(nightly, /needs: \[guard, stamp, gate, st-external\]/);
-  assert.match(nightly, /EXTERNAL_ST_RESULT: \$\{\{ needs\.st-external\.result \}\}/);
-  assert.match(nightly, /\[\[ "\$\{RESULT\}" == "success" && "\$\{EXTERNAL_ST_RESULT\}" == "success" \]\]/);
+  // Anchored on the report job, not on the file: the GitCode upload now also
+  // declares `needs: [guard, stamp, gate, st-external]`, so a bare substring
+  // match would keep passing while the report's own dependency went stale.
+  const report = nightly.slice(nightly.indexOf('\n  report:\n'));
+  assert.ok(report.startsWith('\n  report:\n'), 'the report job is missing from nightly.yml');
+  assert.match(report, /^    needs: \[guard, stamp, gate, st-external, publish-gitcode\]$/m);
+  assert.match(report, /EXTERNAL_ST_RESULT: \$\{\{ needs\.st-external\.result \}\}/);
+  assert.match(report, /\[\[ "\$\{RESULT\}" == "success" && "\$\{EXTERNAL_ST_RESULT\}" == "success" \]\]/);
 });
 
 test('policy does not depend on L1 and other checks retain their original L1 prerequisite', () => {

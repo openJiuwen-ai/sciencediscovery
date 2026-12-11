@@ -1,0 +1,429 @@
+# Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The one place that mirrors packaged binaries to gitcode.com. Package calls
+# it when a dispatch names a repository and a tag; Nightly calls it for the
+# daily release, on every scheduled night and when a dispatch asks for an
+# upload. The caller owns the decision to run and the release it writes to; this
+# file owns the artifact download, the checksum and version checks, the upload,
+# the daily retention and the download table.
+#
+# The two callers name their artifacts differently. A Package run uploads
+# package-linux-*/package-windows-*/package-macos-*; a Nightly uploads
+# binary-release-* for Linux, windows-desktop-installer, and the same
+# package-macos-arm64-<sha>. One brace pattern below matches both sets. A
+# pattern that matches nothing downloads nothing and is not an error, so the
+# artifact each caller does not have costs it nothing.
+#
+# Two callers can write one date's daily release: a Package dispatch with
+# gitcode-tag `daily`, and a Nightly. Both name their assets
+# ScienceDiscovery-<date>-<platform>, and an upload deletes a same-name asset
+# before its PUT, so the release of a date holds whichever of the two published
+# last. That is the point of having both: the nightly builds every day without
+# being asked, and a Package dispatch is the hand-run that puts a fixed build in
+# place of a night's bad one. The names are the release's names, not a caller's.
+#
+# A Nightly's macOS DMG is signed when the run asked for it, which every
+# scheduled night does, and ad-hoc signed otherwise. The caller passes
+# macos-dmg-unsigned for the latter and the name says which build it is:
+# ScienceDiscovery-<date>-mac-arm64-unsigned.dmg for the ad-hoc one,
+# ScienceDiscovery-<date>-mac-arm64.dmg for the signed and notarized one. The
+# download table lists each of these on its own row.
+
+name: Publish to GitCode
+
+on:
+  workflow_call:
+    inputs:
+      gitcode-repo:
+        description: "GitCode owner/repo to publish to"
+        type: string
+        required: true
+      gitcode-tag:
+        description: "GitCode release tag: daily, or the version a release is named after"
+        type: string
+        required: true
+      gitcode-version:
+        description: >-
+          Version the gate stamped into every artifact, verified before
+          anything is uploaded. Required while require-unified-version is
+          true; a daily-only upload may leave it out.
+        type: string
+        default: ""
+      gitcode-target:
+        description: "Branch/commit in the GitCode repo the tag points at"
+        type: string
+        default: "main"
+      require-unified-version:
+        description: >-
+          Whether every artifact must record the same version. A Package build
+          stamps one version into every platform; a Nightly stamps its Linux
+          binary with the nightly version and leaves the desktop installers on
+          the product version, so that assertion cannot hold there. Only the
+          date-labelled daily release can be published without it.
+        type: boolean
+        default: true
+      build-label:
+        description: >-
+          Date a daily upload is labelled with, as YYYYMMDD. Defaults to the
+          Shanghai date at publish time; a caller that knows when its build ran
+          passes that date so a long upload cannot roll into the next day.
+        type: string
+        default: ""
+      macos-dmg-unsigned:
+        description: >-
+          Set when the caller's macOS DMG is only ad-hoc signed, which is what
+          a Nightly dispatch that did not ask for signing has. The upload then
+          names it mac-arm64-unsigned.dmg, which gives it its own row in the
+          download table instead of the row the signed DMG from a Package build
+          of the same date occupies. A caller that signed passes false and
+          publishes under mac-arm64.dmg.
+        type: boolean
+        default: false
+    secrets:
+      GITCODE_TOKEN:
+        description: "GitCode API token that may write releases on gitcode-repo"
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish-gitcode:
+    name: Upload packages to GitCode
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      GC_REPO: ${{ inputs['gitcode-repo'] }}
+      GC_TAG: ${{ inputs['gitcode-tag'] }}
+      GC_VERSION: ${{ inputs['gitcode-version'] }}
+      GC_TARGET: ${{ inputs['gitcode-target'] }}
+      GC_UNIFIED_VERSION: ${{ inputs['require-unified-version'] }}
+      GC_LABEL: ${{ inputs['build-label'] }}
+      GC_MACOS_UNSIGNED: ${{ inputs['macos-dmg-unsigned'] }}
+      GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+    steps:
+      - name: Download the packaged artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: '{package-*,binary-release-*,windows-desktop-installer}'
+          path: artifacts
+
+      - name: Assemble and upload
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # The gate wrote these sums beside the bytes it smoke-tested; check
+          # them before renaming, the same contract release.yml enforces.
+          sums=0
+          while IFS= read -r sums_file; do
+            ( cd "$(dirname "$sums_file")" && sha256sum --check SHA256SUMS )
+            sums=$((sums + 1))
+          done < <(find artifacts -name SHA256SUMS -type f)
+          echo "verified $sums checksum file(s) written by the gate"
+
+          # The version used for names comes from the artefacts that passed the
+          # gate, never from an input: Linux records it in VERSION, the desktop
+          # installers carry it in their file names. All of them must agree.
+          : > versions.txt
+          while IFS= read -r vf; do
+            sed -n 's/^sciencediscovery=//p' "$vf" >> versions.txt
+          done < <(find artifacts -name VERSION -type f)
+          while IFS= read -r f; do
+            b=$(basename "$f")
+            v=$(printf '%s\n' "$b" | sed -E 's/^ScienceDiscovery-(.+)-(linux-(x86_64|aarch64)|win-x64-setup\.exe|mac-arm64\.dmg)$/\1/')
+            [ "$v" = "$b" ] || printf '%s\n' "$v" >> versions.txt
+          done < <(find artifacts -type f)
+          sort -u versions.txt | grep -v '^$' > versions.uniq || true
+          if [ "$(wc -l < versions.uniq)" -eq 0 ]; then
+            echo "::error::no package artefact records a version"
+            exit 1
+          fi
+          BUILT_VERSION=$(head -n 1 versions.uniq)
+          if [ "${GC_UNIFIED_VERSION}" = "true" ]; then
+            # A Package build hands one version to every platform, so a
+            # disagreement means an artifact was labelled from something other
+            # than the gate's input. Uploading it would publish the wrong name.
+            if [ "$(wc -l < versions.uniq)" -gt 1 ]; then
+              echo "::error::the packaged artefacts disagree on the version:"
+              cat versions.uniq
+              exit 1
+            fi
+            if [ -z "$GC_VERSION" ]; then
+              echo "::error::gitcode-version is required when publishing; the gate built ${BUILT_VERSION}"
+              exit 1
+            fi
+            if [ "$BUILT_VERSION" != "$GC_VERSION" ]; then
+              echo "::error::gitcode-version is ${GC_VERSION} but the gate built ${BUILT_VERSION}"
+              exit 1
+            fi
+            PUBLISH_SUBJECT="${BUILT_VERSION}"
+          else
+            # A Nightly stamps its Linux binary with the nightly version and
+            # leaves the desktop installers on the product version, so these
+            # artifacts cannot agree on one. Nothing is labelled from them
+            # where they differ: the date is the name that ships, and a date
+            # label only exists on the daily tag.
+            if [ "${GC_TAG}" != "daily" ]; then
+              echo "::error::a ${GC_TAG} release needs one version for every artifact; only daily is published without it"
+              exit 1
+            fi
+            echo "artifact versions:"
+            sed 's/^/  /' versions.uniq
+            PUBLISH_SUBJECT="artifacts stamped $(tr '\n' ' ' < versions.uniq)"
+            PUBLISH_SUBJECT="${PUBLISH_SUBJECT% }"
+          fi
+          if [ "$GC_TAG" = "daily" ]; then
+            # The build's own date when the caller knows it, and the publish
+            # clock only as a fallback: an upload that runs past midnight must
+            # still land on the date the build belongs to. Package is the caller
+            # that relies on the fallback — it passes no label and uploads in
+            # the run that just built, so its publish clock is that build's
+            # date. Nightly always passes the stamp's date.
+            BUILD_LABEL="${GC_LABEL:-$(TZ=Asia/Shanghai date +%Y%m%d)}"
+            if ! printf '%s' "$BUILD_LABEL" | grep -Eq '^[0-9]{8}$'; then
+              echo "::error::build-label must be a YYYYMMDD date, not '${BUILD_LABEL}'"
+              exit 1
+            fi
+          else
+            BUILD_LABEL="${BUILT_VERSION}"
+          fi
+          echo "publishing ${PUBLISH_SUBJECT} as ${BUILD_LABEL} to ${GC_REPO}@${GC_TAG}"
+
+          # Every name below starts ScienceDiscovery-<label>-<platform>, the
+          # name the release's own build writes.
+
+          mkdir -p upload
+          while IFS= read -r f; do
+            case "$(basename "$f")" in
+              ScienceDiscovery-*-linux-x86_64)      suffix=linux-x86_64 ;;
+              ScienceDiscovery-*-linux-aarch64)     suffix=linux-aarch64 ;;
+              ScienceDiscovery-*-win-x64-setup.exe) suffix=win-x64-setup.exe ;;
+              # An unsigned DMG ships under a name that says so. It lands on a
+              # row of its own and never displaces the signed DMG a Package
+              # build may have published for the same date.
+              ScienceDiscovery-*-mac-arm64.dmg)
+                if [ "${GC_MACOS_UNSIGNED}" = "true" ]; then
+                  suffix=mac-arm64-unsigned.dmg
+                  echo "the macOS DMG is unsigned; publishing it as ScienceDiscovery-${BUILD_LABEL}-${suffix}"
+                else
+                  suffix=mac-arm64.dmg
+                fi ;;
+              *) continue ;;
+            esac
+            cp "$f" "upload/ScienceDiscovery-${BUILD_LABEL}-${suffix}"
+          done < <(find artifacts -type f)
+          if [ -z "$(ls -A upload)" ]; then
+            echo "::error::no package artefact matched the expected names"
+            exit 1
+          fi
+          ls -lh upload
+
+          api="https://api.gitcode.com/api/v5/repos/${GC_REPO}"
+          if [ -z "${GITCODE_TOKEN:-}" ]; then
+            echo "::error::GITCODE_TOKEN is not configured for this repository"
+            exit 1
+          fi
+          auth=(-H "Authorization: Bearer ${GITCODE_TOKEN}")
+          if [ "$GC_TAG" = "daily" ]; then
+            release_name="Daily Builds"
+            # GitCode rejects a release whose body is empty
+            # (400 "body must not be empty"), and this body is replaced by the
+            # download table once the uploads finish.
+            release_body="# Daily Builds"
+          else
+            release_name="v${BUILT_VERSION} Release Note"
+            release_body=$(printf '# v%s Release Note\n\nBuilt by %s run %s from %s.' "$BUILT_VERSION" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_SHA")
+          fi
+          jq -n --arg t "$GC_TAG" --arg n "$release_name" --arg b "$release_body" --arg c "$GC_TARGET" \
+                '{tag_name:$t,name:$n,body:$b,target_commitish:$c}' > payload.json
+          # A release that already exists answers the create call with an
+          # error, which is fine. What is not fine is leaving the job to fail
+          # later on a 404 for every upload URL, so read the release back and
+          # report the create response when it is really missing.
+          create_code=$(curl -sS "${auth[@]}" -X POST "$api/releases" \
+            -H 'Content-Type: application/json' --data-binary @payload.json \
+            -o create.json -w '%{http_code}' || true)
+          rel_code=$(curl -sS "${auth[@]}" "$api/releases/$GC_TAG" -o rel.json -w '%{http_code}' || true)
+          if [ "$rel_code" = "404" ]; then
+            echo "::error::the ${GC_TAG} release does not exist and could not be created (HTTP ${create_code:-none})"
+            cat create.json 2>/dev/null || true
+            exit 1
+          fi
+          echo "release ${GC_TAG} ready (create ${create_code:-none}, lookup ${rel_code})"
+          jq -r '.assets[]? | select(.type=="attach") | "\(.id) \(.name)"' rel.json > existing.txt || true
+
+          start_upload() {
+            local f="$1" name id code meta url
+            name=$(basename "$f")
+            id=$(awk -v n="$name" '$2==n {print $1}' existing.txt || true)
+            if [ -n "${id:-}" ]; then
+              code=$(curl -sS --fail "${auth[@]}" -X DELETE "$api/releases/$GC_TAG/attach_files/$id" \
+                -o /dev/null -w '%{http_code}' || true)
+              case "${code:-}" in
+                2??|404) echo "replaced $name" ;;
+                *) echo "::error::could not remove the previous $name (HTTP ${code:-none})"; return 1 ;;
+              esac
+            fi
+            meta=$(curl -sS --fail "${auth[@]}" --max-time 60 \
+              "$api/releases/$GC_TAG/upload_url?file_name=$name" || true)
+            url=$(printf '%s' "$meta" | jq -r '.url // empty' 2>/dev/null || true)
+            if [ -z "${url:-}" ]; then
+              echo "::error::no upload URL for $name"
+              printf '%s\n' "$meta"
+              return 1
+            fi
+            local hdrs=()
+            while IFS=$'\t' read -r k v; do hdrs+=(-H "$k: $v"); done \
+              < <(printf '%s' "$meta" | jq -r '.headers | to_entries[] | "\(.key)\t\(.value)"')
+            # -o keeps the storage response body out of result-$name.txt, where
+            # it used to be glued to the -w status ("success200"), and the
+            # retry budget stays below timeout-minutes so a slow attempt still
+            # reaches the error branch below.
+            curl -sS --fail -o "body-$name.txt" --connect-timeout 30 --max-time 5400 \
+              --retry 3 --retry-delay 5 --retry-max-time 6600 \
+              -X PUT -T "$f" "${hdrs[@]}" "$url" \
+              -w '%{http_code} %{size_upload} %{speed_upload} %{time_total}' \
+              > "result-$name.txt" 2> "error-$name.log" &
+            UP_PID=$!
+          }
+
+          files=(upload/*)
+          pids=(); names=(); rc=0
+          for f in "${files[@]}"; do
+            if start_upload "$f"; then
+              pids+=("$UP_PID")
+              names+=("$(basename "$f")")
+            else
+              rc=1
+            fi
+          done
+
+          declare -A LAST LASTT
+          while :; do
+            alive=0; now=$(date +%s)
+            for i in "${!pids[@]}"; do
+              pid=${pids[$i]}; name=${names[$i]}
+              state=$(awk '{print $3}' "/proc/$pid/stat" 2>/dev/null || echo X)
+              if [ "$state" != "Z" ] && [ "$state" != "X" ]; then
+                alive=1
+                cur=$(awk '/^rchar:/{print $2}' "/proc/$pid/io" 2>/dev/null || echo 0)
+                total=$(stat -c%s "upload/$name")
+                p=${LAST[$i]:-0}; t=${LASTT[$i]:-$now}
+                dt=$((now-t)); [ "$dt" -le 0 ] && dt=1
+                rate=$(( (cur-p)/dt )); [ "$rate" -lt 0 ] && rate=0
+                pct=$(awk -v c="$cur" -v t="$total" 'BEGIN{printf "%.1f", (c>t?100:c*100/t)}')
+                printf '[%s] %s%% %d/%d MB %d B/s\n' "$name" "$pct" "$((cur/1048576))" "$((total/1048576))" "$rate"
+                LAST[$i]=$cur; LASTT[$i]=$now
+              fi
+            done
+            [ "$alive" -eq 0 ] && break
+            sleep 10
+          done
+
+          for i in "${!pids[@]}"; do
+            name=${names[$i]}
+            if wait "${pids[$i]}"; then
+              result=$(cat "result-$name.txt" 2>/dev/null || true)
+              code=$(printf '%s\n' "$result" | awk '{print $1}')
+              size=$(printf '%s\n' "$result" | awk '{print $2}')
+              speed=$(printf '%s\n' "$result" | awk '{print $3}')
+              expected=$(stat -c%s "upload/$name")
+              case "${code:-}" in
+                2??) ;;
+                *) echo "::error::${name} returned HTTP ${code:-none}"; cat "body-$name.txt" 2>/dev/null || true; rc=1; continue ;;
+              esac
+              if [ -z "${size:-}" ] || [ "$size" -ne "$expected" ]; then
+                echo "::error::${name} uploaded ${size:-0} of ${expected} bytes"
+                cat "body-$name.txt" 2>/dev/null || true
+                rc=1
+                continue
+              fi
+              echo "done $name http=$code bytes=$size speed=$speed"
+            else
+              rc=1
+              echo "::error::upload failed for $name"
+              cat "error-$name.log" || true
+            fi
+          done
+
+          if [ "$GC_TAG" = "daily" ]; then
+            # Retention: keep the 15 newest build dates. A delete that does not
+            # return 2xx is reported instead of being recorded as pruned, and
+            # the table below is rebuilt from what the release actually holds,
+            # so a file that is still attached never loses its row and a file
+            # that is gone never keeps one.
+            if [ "$rc" -eq 0 ]; then
+              if curl -sS --fail "${auth[@]}" "$api/releases/$GC_TAG" -o rel_prune.json; then
+                jq -r '.assets[]? | select(.type=="attach") | select(.name|test("^ScienceDiscovery-[0-9]{8}-")) | "\(.id)\t\(.name)"' rel_prune.json > prune_list.tsv || true
+                cut -f2 prune_list.tsv | sed -E 's/^ScienceDiscovery-([0-9]{8})-.*/\1/' | sort -ru | head -15 > keep_dates.txt
+                while IFS=$'\t' read -r id name; do
+                  d=$(echo "$name" | sed -E 's/^ScienceDiscovery-([0-9]{8})-.*/\1/')
+                  if ! grep -qx "$d" keep_dates.txt; then
+                    code=$(curl -sS --fail "${auth[@]}" -X DELETE "$api/releases/$GC_TAG/attach_files/$id" \
+                      -o /dev/null -w '%{http_code}' || true)
+                    case "${code:-}" in
+                      2??|404) echo "pruned $name" ;;
+                      *) echo "::error::could not prune $name (HTTP ${code:-none})"; rc=1 ;;
+                    esac
+                  fi
+                done < prune_list.tsv
+              else
+                echo "::warning::could not list the release for pruning; retention is unchanged"
+              fi
+            fi
+
+            # The body is rewritten from a fresh read, including when an upload
+            # failed after its same-name predecessor was already removed.
+            if curl -sS --fail "${auth[@]}" "$api/releases/$GC_TAG" -o rel_final.json; then
+              jq -r '.assets[]? | select(.type=="attach") | select(.name|test("^ScienceDiscovery-[0-9]{8}-")) | .name' rel_final.json > kept_names.txt || true
+              sed -E 's/^ScienceDiscovery-([0-9]{8})-.*/\1/' kept_names.txt | sort -ru | head -15 > keep_dates.txt
+              # One row per name a date can hold, which is also one row per
+              # platform: both callers publish the same names. An unsigned DMG
+              # is the one exception, and it has a row of its own so a date can
+              # hold both DMGs.
+              rows=""
+              while IFS= read -r d; do
+                dd="${d:0:4}-${d:4:2}-${d:6:2}"
+                while IFS='|' read -r platform os; do
+                  name="ScienceDiscovery-${d}-${platform}"
+                  if grep -qx "$name" kept_names.txt; then
+                    rows="${rows}| ${dd} | ${os} | ${name} | [下载](https://gitcode.com/${GC_REPO}/releases/download/${GC_TAG}/${name}) |"$'\n'
+                  fi
+                done <<'PLATFORMS'
+          mac-arm64.dmg|macOS (arm64)
+          mac-arm64-unsigned.dmg|macOS (arm64, unsigned)
+          win-x64-setup.exe|Windows (x64)
+          linux-x86_64|Linux (x86_64)
+          linux-aarch64|Linux (aarch64)
+          PLATFORMS
+              done < keep_dates.txt
+              body=$(printf '# Daily Builds\n\n| 日期 | 操作系统 | 包名 | 下载链接 |\n| --- | --- | --- | --- |\n%s' "$rows")
+              jq -n --arg t "$GC_TAG" --arg n "$release_name" --arg b "$body" '{tag_name:$t,name:$n,body:$b}' > patch.json
+              code=$(curl -sS --fail "${auth[@]}" -X PATCH "$api/releases/$GC_TAG" \
+                -H 'Content-Type: application/json' --data-binary @patch.json \
+                -o /dev/null -w '%{http_code}' || true)
+              case "${code:-}" in
+                2??) echo "daily body updated" ;;
+                *) echo "::error::daily body update failed (HTTP ${code:-none})"; rc=1 ;;
+              esac
+            else
+              echo "::error::could not read the release back; leaving its body untouched"
+              rc=1
+            fi
+          fi
+          exit "$rc"
