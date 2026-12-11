@@ -333,18 +333,20 @@ export async function runCommand(context: RunContext, log: (message: string) => 
     let decision: "allow_once" | "allow_matching" | "deny" = "deny";
     try {
       const rl = createInterface({ input: process.stdin, output: process.stdout });
+      rl.once("SIGINT", onSigInt);
       try {
-        const answer = await rl.question("Choose [1-3]: ");
+        const answer = await rl.question("Choose [1-3]: ", { signal: abortController.signal });
         if (answer.trim() === "1") decision = "allow_once";
         else if (answer.trim() === "2") decision = "allow_matching";
         else decision = "deny";
       } finally {
+        rl.off("SIGINT", onSigInt);
         rl.close();
       }
     } catch {
       // stdin 不可读(被管道占用等)→ 默认拒绝
     }
-    await client.decidePermissionRequest(request.id, decision);
+    if (!abortController.signal.aborted) await client.decidePermissionRequest(request.id, decision);
   };
 
   const handleEvent = (event: RunStreamEvent): void => {
@@ -480,7 +482,9 @@ export async function runCommand(context: RunContext, log: (message: string) => 
     } else if (persisted.status === "cancelled") {
       handleEvent({ type: "run.cancelled" });
     } else {
-      await subscribe(recoverySignal);
+      // Completed Runs have only a finite replay. A live reconnected Run has
+      // the same CLI deadline as the first subscription.
+      await subscribe(persisted.status === "completed" ? recoverySignal : abortController.signal);
       if (!sawTerminal && !abortController.signal.aborted) {
         throw new Error(`Run ${run.id} event stream ended without a final result (last known status: ${persisted.status}).`);
       }
