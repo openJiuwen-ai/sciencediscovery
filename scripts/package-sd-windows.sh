@@ -600,12 +600,39 @@ gate_update_feed() {
 }
 
 # --------------------------------------------------------------------------
+# build_version / this_build_installer —— 本次构建的安装包叫什么名字
+#
+# electron-builder 按 electron-builder.yml 的 artifactName 把安装包命名为
+# ScienceDiscovery-<version>-win-x64-setup.exe，version 取自壳目录的
+# package.json。release/ 是普通目录，上一版的安装包经常还留在里面：
+# 早先这里用 `ls ScienceDiscovery-*-win-x64-setup.exe | head -1` 找安装包，
+# 名称排序后取第一个，目录里同时有 0.4.0 和 0.4.3 时取到的是 0.4.0 ——
+# 出包已经成功，脚本却拿旧包去核对新的 latest.yml，以「版本不一致」收场。
+# 所以按版本号把文件名拼出来。版本号读不到时由 do_dist 中止：猜一个版本号
+# 去找安装包，和取第一个没有区别。
+# 两个函数都只做计算、不检查文件、不调用 die，所以放在 $(...) 里也安全。
+# （会 die 的检查不能放进 $(...)：命令替换在子进程里运行，die 只能结束那个
+# 子进程，调用它的那一行照常往下走。）
+build_version() {
+  sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$WIN_DESKTOP/package.json" | head -1
+}
+this_build_installer() {
+  printf '%s\n' "$WIN_DESKTOP/release/ScienceDiscovery-$1-win-x64-setup.exe"
+}
+
+# --------------------------------------------------------------------------
 # dist —— shell 打包 + payload 组装 + NSIS 安装包
 do_dist() {
   local fp; fp="$(head_fp)"
-  # 首次出包 release/ 为空时 ls 返回 2，set -e 会在赋值处直接终止 —— 必须吞掉退出码
+  # 本次构建的版本号。读不到就中止：猜一个版本号去找安装包，和按通配符
+  # 取第一个没有区别。判断写在赋值之后（不放进 $(...)），所以版本号为空
+  # 时这一行能真正终止脚本。
+  local version
+  version="$(build_version)"
+  [[ -n "$version" ]] || die "读不到 $WIN_DESKTOP/package.json 的 version，无法确定本次构建的安装包文件名"
+  # 首次出包时 release/ 里还没有本次构建的安装包：此时为空，走下面的重新出包
   local exe=""
-  exe=$(ls -1 "$WIN_DESKTOP"/release/ScienceDiscovery-*-win-x64-setup.exe 2>/dev/null | head -1) || true
+  if [[ -f "$(this_build_installer "$version")" ]]; then exe="$(this_build_installer "$version")"; fi
   # 最后一道防线：dist 是唯一真正把产物装进安装包的阶段，所以它自己也检查
   # 一次。`bash package-sd-windows.sh dist` 是常用入口（CI 走的也是这个），
   # 那条路径完全绕过 do_code 的 stamp 判断 —— 上游 job 自己 `pnpm build` 过
@@ -648,8 +675,8 @@ do_dist() {
   pnpm -C "$WIN_DESKTOP" dist --publish never
 
   local exe2=""
-  exe2=$(ls -1 "$WIN_DESKTOP"/release/ScienceDiscovery-*-win-x64-setup.exe 2>/dev/null | head -1) || true
-  [[ -n "$exe2" ]] || die "未找到安装包产物"
+  if [[ -f "$(this_build_installer "$version")" ]]; then exe2="$(this_build_installer "$version")"; fi
+  [[ -n "$exe2" ]] || die "未找到安装包产物 $(this_build_installer "$version")（electron-builder 的 NSIS target 没有写出来；release/ 里其他版本的安装包不算本次产物）"
   gate_update_feed "$exe2"
   log "出包完成: $exe2 ($(du -h "$exe2" | cut -f1))"
   mark_done dist "$fp"
