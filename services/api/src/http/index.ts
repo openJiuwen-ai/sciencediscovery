@@ -3435,7 +3435,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const environmentId = typeof body?.environmentId === "string" && body.environmentId.trim()
           ? body.environmentId.trim()
           : undefined;
-        await store.setDefaultExternalEnvironmentId(environmentId);
+        try {
+          await store.setDefaultExternalEnvironmentId(environmentId);
+        } catch (error) {
+          return sendError(response, 400, error instanceof Error ? error.message : "Default environment rejected");
+        }
         sendJson(response, 200, { environmentId: environmentId ?? null });
         return;
       }

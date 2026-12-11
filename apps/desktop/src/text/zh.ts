@@ -2632,7 +2632,6 @@ export const ZH = {
           externalClearDefault: "取消默认",
           externalRemoveTitle: "删除外部环境？",
           externalRemoveBody: "只删除这条记录，不会删除或修改你机器上的 Python 环境。",
-          externalUnsupported: "当前平台暂不支持外部环境。",
           externalCreate: "保存",
           externalCreating: "保存中…",
           sources: "全局安装源",
