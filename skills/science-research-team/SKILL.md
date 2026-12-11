@@ -46,7 +46,7 @@ pip install [python package] -i https://pypi.tuna.tsinghua.edu.cn/simple
 
 ## Methodology
 
-The team runs in 5 high-level steps. **You MUST read [references/workflow.md](references/workflow.md) in full before executing any step** — it owns each step's detailed execution flow, input formats, validation rules, and iteration rules, and the overview below is not a substitute.
+The team runs in 5 high-level steps. **You MUST read [references/workflow.md](references/workflow.md) in full before executing any step** (via `read_file` on `$SCIENCEDISCOVERY_SKILLS_DIR/science-research-team/references/workflow.md` when mounted, or the resource paths listed by `read_skill`) — it owns each step's detailed execution flow, input formats, validation rules, and iteration rules, and the overview below is not a substitute.
 
 1. **Coarse-grained intent parsing** — identify active domains (knowledge, data, report), capture scope constraints, and verify sub-agents + skills are present (pause and ask the user for any missing). Knowledge runs first when both data and knowledge are activated.
 2. **Knowledge domain** (if activated) — you plan sub-tasks → dispatches `literature-searcher` / `evidence-extractor` → integrates outputs and applies the schema + content rules as integration principles in one step.

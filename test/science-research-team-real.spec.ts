@@ -24,7 +24,7 @@ const roles = ["literature-searcher", "evidence-extractor", "code-engineer", "re
 
 function extension(reviewer: string) {
   return `# Research team with delivery signoff
-Load the built-in science-research-team SKILL.md and read its references/workflow.md completely. Follow that workflow, including analysis-principles.md and its five built-in specialists; do not replace the workflow with your own or do their work yourself. Knowledge must feed data. max_engineer_evaluator_iterations=3 per analysis branch. Pass revision guidance verbatim.
+Load the built-in science-research-team SKILL.md and read its references/workflow.md completely (via read_file on $SCIENCEDISCOVERY_SKILLS_DIR/science-research-team/references/workflow.md when mounted, or the resource paths returned by read_skill). Follow that workflow, including analysis-principles.md and its five built-in specialists; do not replace the workflow with your own or do their work yourself. Knowledge must feed data. max_engineer_evaluator_iterations=3 per analysis branch. Pass revision guidance verbatim.
 This managed extension adds delivery signoff AFTER report-writer finishes and BEFORE final delivery. Delegate to specialistId=${reviewer}, supplying the exact FULL final report text, artifact ID and version ID. Do not summarize the text. Return the checker's actual ok/missing conclusion with the final report. If the report changes, audit the new version again. Never claim a missing/failed audit passed.
 For machine-readable delivery in this test, declare these final artifacts (normal platform artifact handoff, not transient /tmp paths):
 - literature_sources.json: {sources:[{id,title,doi?,pmid?,url?}]} from literature-searcher. Retain the normal source metadata as well.
