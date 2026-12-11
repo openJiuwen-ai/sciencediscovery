@@ -711,7 +711,7 @@
 .config-panel.is-nav-collapsed .settings-group-detail { padding-inline: max(24px, calc((100% - 1400px) / 2)); }
 .settings-nav-scroll { padding-inline: 16px; }
 .settings-tree-category + .settings-tree-category { margin-top: 24px; padding-top: 0; border-top: 0; }
-.settings-tree-heading > button { color: #808080; font-weight: 400; }
+.settings-tree-heading > button { color: #595959; font-weight: 600; }
 .settings-tree-heading strong { font-weight: 400; }
 .settings-group-nav li button { display: flex; align-items: center; gap: 10px; padding: 8px; }
 .settings-group-nav li button svg { flex: 0 0 20px; }

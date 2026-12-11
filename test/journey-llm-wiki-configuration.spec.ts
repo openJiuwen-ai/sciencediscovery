@@ -32,12 +32,11 @@ test.describe("LLM Wiki configuration journey", { tag: ["@isolation:global", "@c
     journey.scenario({ goal: "Check whether a Wiki service is usable before enabling it in a conversation", preconditions: ["Isolated stack running", "No Wiki service on loopback port 9"] });
     await page.addInitScript(() => localStorage.setItem("science-agent-locale", "zh-CN"));
     const fixture = await createProjectAndSession(page, { projectName: `Wiki settings ${Date.now()}`, sessionTitle: "Wiki readiness" });
-    const settings = page.getByRole("dialog", { name: "系统设置" }).locator(".mcp-settings");
+    const settings = page.getByRole("dialog", { name: "设置" }).locator(".mcp-settings");
     try {
       await openProjectSession(page, fixture);
       await journey.step("查看未配置状态", "内置 LLM Wiki 显示未配置", async () => {
-        await page.getByRole("button", { name: /^系统设置/ }).click();
-        await page.getByRole("dialog", { name: "系统设置" }).getByRole("navigation", { name: "设置分组" }).getByRole("button", { name: /^MCP 服务器/ }).click();
+        await page.locator(".rail").getByRole("button", { name: "MCP", exact: true }).click();
         await settings.getByRole("tab", { name: /内置数据源/ }).click();
         await expect(settings.locator(".mcp-builtin").filter({ hasText: "LLM Wiki" })).toContainText("未配置");
       });
