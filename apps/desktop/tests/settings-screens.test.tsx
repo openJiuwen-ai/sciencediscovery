@@ -442,9 +442,12 @@ describe("the directory's search box", () => {
     return view;
   };
   const box = (view: ReactTestRenderer) => view.root.findByProps({ className: "settings-nav-search" }).findByType("input");
+  // A page button is whatever sits directly inside the directory's `li`. The
+  // count must not depend on the tooltip: an entry without a sentence (关于,
+  // design D4) has nothing to say on hover and gets no `title`, and would be
+  // left out of the count.
   const pageButtons = (view: ReactTestRenderer) =>
-    view.root.findAll((node) => node.type === "button" && String(node.props["title"] ?? "") !== "")
-      .filter((node) => node.parent?.type === "li");
+    view.root.findAll((node) => node.type === "button" && node.parent?.type === "li");
   const type = async (view: ReactTestRenderer, value: string) => {
     await act(async () => box(view).props.onChange({ target: { value } }));
   };
