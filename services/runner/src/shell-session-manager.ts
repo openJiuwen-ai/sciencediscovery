@@ -51,9 +51,9 @@ import {
   validatedWorkspace,
   workspaceBindArguments,
   workspaceQuotaExceededMessage,
-  assertWorkspaceWithinLimit,
+  settleWorkspace,
   workspaceLimitFor,
-  workspaceRecoveryGrowthMessage,
+  workspaceRecoveryLimitMessage,
   workspaceSnapshot,
   workspaceUsageBytes,
   type SandboxLaunch,
@@ -413,7 +413,7 @@ export class ShellSessionManager {
       "maxOutputBytes",
     );
     // A workspace already over its quota is admitted with its current size as the limit (#2279).
-    const workspaceLimit = await workspaceLimitFor(workspaceRoot, maxWorkspaceBytes);
+    const workspaceLimit = await workspaceLimitFor(this.config.dataDir, workspaceRoot, maxWorkspaceBytes);
 
     const sessionId = request.permissionEpoch.sessionId;
     const agentKey = agentExecutionKey(sessionId, request.agentId);
@@ -460,14 +460,14 @@ export class ShellSessionManager {
     const before = await workspaceSnapshot(workspaceRoot);
     const startedAt = new Date().toISOString();
     let checkingQuota = false;
-    const quotaTimer = workspaceLimit.ceiling > 0
+    const quotaTimer = workspaceLimit.whileRunning > 0
       ? setInterval(() => {
           if (checkingQuota) return;
           checkingQuota = true;
           void workspaceUsageBytes(workspaceRoot).then((bytes) => {
-            if (bytes > workspaceLimit.ceiling) {
+            if (bytes > workspaceLimit.whileRunning) {
               void shellSession!.stop(workspaceLimit.recovery
-                ? workspaceRecoveryGrowthMessage(workspaceLimit.ceiling)
+                ? workspaceRecoveryLimitMessage(workspaceLimit.ceiling, 0, false)
                 : workspaceQuotaExceededMessage(workspaceLimit.ceiling));
             }
           }).finally(() => { checkingQuota = false; });
@@ -482,10 +482,14 @@ export class ShellSessionManager {
         maxOutputBytes,
         signal,
       );
+    } catch (error) {
+      // A recovery execution that was stopped must not keep what it created either.
+      await settleWorkspace(this.config.dataDir, workspaceRoot, workspaceLimit).catch(() => undefined);
+      throw error;
     } finally {
       if (quotaTimer) clearInterval(quotaTimer);
     }
-    await assertWorkspaceWithinLimit(workspaceRoot, workspaceLimit);
+    await settleWorkspace(this.config.dataDir, workspaceRoot, workspaceLimit);
     // Sediment the post-eval shell state for later cross-language injection.
     // Skipped when the session died mid-eval (the exit trap still reported).
     if (!shellSession.isStopped) {

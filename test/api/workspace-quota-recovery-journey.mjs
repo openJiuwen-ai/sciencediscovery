@@ -15,7 +15,7 @@
 /**
  * E2E-META
  * Purpose: A workspace that is over its quota can be cleaned up from inside an execution, and an execution there cannot make it larger (#2279).
- * Steps: Start the production Runner; write a file that puts the workspace over a 1000-byte quota; remove it with a command; write an ordinary file; put the workspace over the quota again and try to add a copy of the oversized file.
+ * Steps: Start the production Runner; write a file that puts the workspace over a 1000-byte quota; remove it with a command; write an ordinary file; put the workspace over the quota again and try, twice, to add a copy of the oversized file.
  * Environment: Built task worktree (services/runner/dist); the Runner HTTP API on an ephemeral loopback port with a random token and a private data directory; sandbox provider `none`, so the journey needs no Bubblewrap or Seatbelt; no API, model or other service.
  * Type: mocked
  * LLM: none
@@ -81,6 +81,12 @@ async function shell(id, code) {
 
 const files = async () => (await get("/remote-workspace/files?workspace=quota")).map((file) => file.path);
 
+/** The workspace's file names and its size in bytes, as the Runner reports them. */
+const workspace = async () => {
+  const listing = await get("/remote-workspace/files?workspace=quota");
+  return { bytes: listing.reduce((total, file) => total + file.size, 0), names: listing.map((file) => file.path) };
+};
+
 try {
   await mkdir(root, { recursive: true });
   runner = spawn(process.execPath, ["services/runner/dist/server.js"], {
@@ -132,18 +138,26 @@ try {
     return "note.txt was written";
   });
 
-  let before;
   await step("5. An execution cannot make an over-quota workspace larger", async () => {
     assert.equal((await shell("quota-overflow-again", "rm -f note.txt; head -c 100000 /dev/zero > big.bin")).status, 400);
-    before = await files();
     const { body, status } = await shell("quota-growth", "cp big.bin copy.bin");
     assert.equal(status, 400);
-    assert.match(body.error, /grew beyond its 100000 byte starting size/u);
-    // The refusal leaves something to clean up, and cleaning it up still works.
-    const cleanup = await shell("quota-cleanup-again", "rm -f big.bin copy.bin");
+    assert.match(body.error, /above the 100000 bytes an execution may leave in a workspace that is over its quota/u);
+    // The copy the refused execution created is removed, so the workspace is as large as before.
+    assert.deepEqual(await workspace(), { names: ["big.bin"], bytes: 100000 });
+    return "the copy was refused and removed; the workspace is still 100000 bytes";
+  });
+
+  await step("6. A second attempt starts from the same size", async () => {
+    const { body, status } = await shell("quota-growth-again", "cp big.bin copy2.bin");
+    assert.equal(status, 400);
+    assert.match(body.error, /above the 100000 bytes an execution may leave/u);
+    assert.deepEqual(await workspace(), { names: ["big.bin"], bytes: 100000 });
+    // Cleaning it up still works.
+    const cleanup = await shell("quota-cleanup-again", "rm -f big.bin");
     assert.equal(cleanup.status, 200, cleanup.body.error);
-    assert.deepEqual(await files(), []);
-    return `the workspace was ${before.join(", ")}; the copy was refused; both files were then removed`;
+    assert.deepEqual(await workspace(), { names: [], bytes: 0 });
+    return "the second copy was refused and removed; the workspace was then cleaned up";
   });
   outcome = "PASS";
 } catch (error) {
