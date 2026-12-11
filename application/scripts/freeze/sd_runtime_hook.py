@@ -102,6 +102,65 @@ class _PatchBeforePrewarmFinder(importlib.abc.MetaPathFinder):
 
 sys.meta_path.insert(0, _PatchBeforePrewarmFinder())
 
+
+class _PatchMemoryToolsAfterImportLoader(importlib.abc.Loader):
+    def __init__(self, wrapped: importlib.abc.Loader) -> None:
+        self._wrapped = wrapped
+
+    def create_module(self, spec: Any) -> ModuleType | None:
+        create = getattr(self._wrapped, "create_module", None)
+        return create(spec) if create else None
+
+    def exec_module(self, module: ModuleType) -> None:
+        self._wrapped.exec_module(module)
+        # Imported here for the same cold-start reason as the timeout patch: the
+        # frozen exe does not run sitecustomize, so this loader is its only
+        # install point for the memory-tools patch (review F3).
+        try:
+            from sciencediscovery_adapter.memory_tools_patch import apply_memory_tools_patch
+        except ImportError:
+            try:
+                from memory_tools_patch import apply_memory_tools_patch
+            except ImportError as error:
+                # Never fail silently: an exe that cannot import the patch runs
+                # with the upstream memory-tool behaviour, and the build probe in
+                # sd-jw.spec is what keeps that from shipping unnoticed (#2135).
+                print(
+                    "[sd-runtime] memory tools patch unavailable: "
+                    f"{type(error).__name__}: {error}",
+                    file=sys.stderr,
+                )
+                return
+        apply_memory_tools_patch()
+
+
+class _PatchMemoryToolsFinder(importlib.abc.MetaPathFinder):
+    _TARGET = "openjiuwen.harness.tools.memory"
+
+    def find_spec(self, fullname: str, path: Any, target: ModuleType | None = None):
+        if fullname != self._TARGET:
+            return None
+        try:
+            sys.meta_path.remove(self)
+        except ValueError:
+            pass
+        spec = importlib.machinery.PathFinder.find_spec(fullname, path, target)
+        if spec is None:
+            for finder in sys.meta_path:
+                if isinstance(finder, _PatchMemoryToolsFinder):
+                    continue
+                spec = finder.find_spec(fullname, path, target) if hasattr(finder, "find_spec") else None
+                if spec is not None and getattr(spec, "loader", None) is not None:
+                    spec.loader = _PatchMemoryToolsAfterImportLoader(spec.loader)
+                    return spec
+            return None
+        if spec.loader is not None:
+            spec.loader = _PatchMemoryToolsAfterImportLoader(spec.loader)
+        return spec
+
+
+sys.meta_path.insert(0, _PatchMemoryToolsFinder())
+
 # --- Windows process-creation flag (CREATE_NO_WINDOW), same contract as the
 # venv sitecustomize: every child process spawned by the Python side of the
 # desktop app must not flash a console window. macOS is a no-op by design.

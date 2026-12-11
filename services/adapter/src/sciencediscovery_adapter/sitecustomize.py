@@ -12,7 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Apply JiuwenSwarm's MCP timeout patch before its startup prewarms MCP clients.
+"""Apply JiuwenSwarm's startup patches before its first tool call or MCP client.
+
+Today that is the MCP call-timeout patch, the shell-structure narrowing and the
+memory file-not-found answer; the hook is the only place all three share.
 
 Python imports ``sitecustomize`` during interpreter startup when this directory
 is on ``PYTHONPATH``. ScienceDiscovery adds it only to JiuwenSwarm processes.
@@ -67,6 +70,19 @@ class _PatchAfterImportLoader(importlib.abc.Loader):
             from shell_structure_patch import apply_shell_structure_patch
 
         apply_shell_structure_patch()
+
+        # A memory file that does not exist must answer with one structured
+        # error from both memory tools instead of a Python message on one and
+        # `success=True` with an empty body on the other (#2135). Same hook,
+        # same path shape as the shell patch above.
+        try:
+            from sciencediscovery_adapter.memory_tools_patch import (
+                apply_memory_tools_patch,
+            )
+        except ImportError:
+            from memory_tools_patch import apply_memory_tools_patch
+
+        apply_memory_tools_patch()
 
 
 class _PatchBeforePrewarmFinder(importlib.abc.MetaPathFinder):
