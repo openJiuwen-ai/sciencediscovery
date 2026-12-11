@@ -5,7 +5,7 @@
 // token invisible to the user (401 → token-entry fallback page), and close
 // hides to tray (real quit via tray menu — the full running-task
 // confirmation drain is out of scope for this feature).
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, safeStorage, session, shell as electronShell, Tray } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, safeStorage, session, shell as electronShell, Tray } from "electron";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -2261,6 +2261,17 @@ void app.whenReady().then(async () => {
   // module load; never start windows/stack in a process that is leaving.
   if (!gotSingleInstanceLock) return;
   SD_PERF("app-ready", `sinceModuleLoad=${Date.now() - sdPerfT0}ms`);
+  // A suspended machine does not run the renderer's refresh timer, so the
+  // access token can expire while the machine sleeps. Tell every window to
+  // renew as soon as the OS reports the session is usable again; the renderer
+  // owns the account session and its provider write.
+  const broadcastSessionWake = () => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) window.webContents.send("sd-shell:session-wake");
+    }
+  };
+  powerMonitor.on("resume", broadcastSessionWake);
+  powerMonitor.on("unlock-screen", broadcastSessionWake);
   // Be explicit that renderer traffic follows the OS system proxy
   // (Chromium default, stated here so no one "fixes" it to direct; the
   // system source differs per platform — registry on win32, scutil on

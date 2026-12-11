@@ -258,6 +258,215 @@ export function sessionRefreshDelayMs(session: UserSession, nowMs: number = Date
   return Math.max(0, expiresAt - REFRESH_SKEW_MS - nowMs);
 }
 
+/**
+ * A refresh timer that fires this much later than scheduled was not merely
+ * late: the process was frozen (system sleep/suspend). The renewal after that
+ * is the wake-up path, where the network may still be coming back.
+ */
+export const WAKE_TIMER_JUMP_MS = 15_000;
+
+/** Quick retries for a wake-up renewal whose attempt never reached the account
+ *  service; the caller's normal backoff applies once they are spent. Each retry
+ *  is admitted only while `WAKE_RECOVERY_BUDGET_MS` is unspent. */
+export const WAKE_RETRY_DELAYS_MS = [1_000, 2_000, 4_000] as const;
+
+/** True when a timer fired so far past its deadline that the process froze. */
+export function isWakeTimerJump(expectedAtMs: number, nowMs: number = Date.now()): boolean {
+  return nowMs - expectedAtMs > WAKE_TIMER_JUMP_MS;
+}
+
+/** Delay before the next wake-up retry, or the caller's fallback when done. */
+export function wakeRefreshDelayMs(attempt: number, fallbackMs: number): number {
+  return WAKE_RETRY_DELAYS_MS[attempt] ?? fallbackMs;
+}
+
+/**
+ * One account call during a wake-up renewal. It has to cover a normal round
+ * trip on a network that is still reconnecting: a refresh aborted after the
+ * service already rotated the refresh token cannot adopt the late response,
+ * and replaying the old token would end the session — a forced sign-out is
+ * worse than a run that misses its window.
+ */
+export const WAKE_ACCOUNT_REQUEST_TIMEOUT_MS = 8_000;
+
+/**
+ * The client half of the server's 20s wait after a 401 with an expired bearer
+ * (`EXPIRED_BEARER_WAIT_MS` in services/api): from the wake signal until the
+ * last renewal attempt ends. It only reserves the renewal itself; the rest of
+ * the 20s is spoken for by what happens around it:
+ *
+ *   15s renewals + 1.5s wake-signal lag + 2.5s provider write-back + 0.5s poll = 19.5s
+ *
+ * The lag exists because the server's window starts at the 401, which can
+ * precede the renderer's wake event; the write-back is the renderer's own
+ * `onSession` -> provider update (model list + token write), and the poll is
+ * how often the run re-reads the provider token. A retry is admitted only
+ * while this budget can still hold it, and its timeout is capped by what is
+ * left, so a slow attempt cannot push the ladder past the window.
+ */
+export const WAKE_RECOVERY_BUDGET_MS = 15_000;
+
+/** A retry with less time than this left in the budget is not worth starting. */
+export const WAKE_MIN_RETRY_TIMEOUT_MS = 1_000;
+
+/**
+ * A retry may only replay the refresh token when the attempt definitely never
+ * reached the service. Any HTTP response — including a 5xx/429 — proves the
+ * request arrived, and the service may have rotated the single-use token
+ * before answering with an error; a timeout is equally ambiguous. Replaying in
+ * either case ends the session server-side.
+ */
+function isRetryableWakeFailure(error: unknown): boolean {
+  return error instanceof AccountApiError && error.status === 0 && error.code === "network_error";
+}
+
+export interface SessionRefreshLoopOptions {
+  /** The stored session this loop keeps fresh. */
+  session: UserSession;
+  /** Renew when due; resolves the newer session, or undefined when unreadable. */
+  ensureFresh: (
+    session: UserSession,
+    options?: { timeoutMs?: number },
+  ) => Promise<UserSession | undefined>;
+  /** A newer session was adopted and must be stored. */
+  onSession: (session: UserSession) => void;
+  /** The service refused the session; the loop keeps no state. */
+  onDenied?: (error: unknown) => void;
+  /** Backoff after an ordinary attempt; never shorter than this. */
+  normalDelayMs?: number;
+  now?: () => number;
+  setTimer?: (handler: () => void, delayMs: number) => unknown;
+  clearTimer?: (id: unknown) => void;
+}
+
+export interface SessionRefreshLoop {
+  /** Cancels the pending timer and ignores late results. */
+  stop: () => void;
+  /** The process just resumed (system resume/unlock, focus, page show): renew
+   *  now on the wake-up path instead of waiting for a timer that may not fire
+   *  late on every platform. */
+  wake: () => void;
+}
+
+/**
+ * Keeps refreshing a stored account session on its own timer.
+ *
+ * A timer that fires far past its deadline means the process was frozen
+ * (sleep/suspend): the renewal after that is the wake-up path, where the
+ * network may still be coming back. A request that never reached the service
+ * retries (1s/2s/4s) while the recovery budget lasts; a timeout or any HTTP
+ * response does not retry, because the service may already have rotated the
+ * refresh token. `wake()` puts the loop on that same path for wake signals
+ * that arrive without a late timer.
+ *
+ * An attempt already in flight when the wake signal arrives is neither
+ * restarted nor aborted: it may be the pre-sleep request, and replaying its
+ * single-use token would be unsafe. Its outcome still settles on the wake path,
+ * so the retries after it are budget-aware, but the attempt itself keeps the
+ * timeout it started with.
+ */
+export function startSessionRefreshLoop(options: SessionRefreshLoopOptions): SessionRefreshLoop {
+  const now = options.now ?? Date.now;
+  const normalDelayMs = options.normalDelayMs ?? 30_000;
+  const setTimer = options.setTimer
+    ?? ((handler: () => void, delayMs: number) => setTimeout(handler, delayMs));
+  const clearTimer = options.clearTimer
+    ?? ((id: unknown) => clearTimeout(id as ReturnType<typeof setTimeout>));
+  let timer: unknown;
+  let stopped = false;
+  let running = false;
+  let wakePending = false;
+  let wakeRetry = 0;
+  /** When the wake-up path began; the recovery budget is measured from here. */
+  let wakeStartedAt: number | undefined;
+  /** Timeout for the next wake attempt; a retry may get less than the full one. */
+  let attemptTimeoutMs = WAKE_ACCOUNT_REQUEST_TIMEOUT_MS;
+  /** The newest session this loop knows about; a renewal replaces it. */
+  let latest = options.session;
+
+  const attempt = () => {
+    // One renewal at a time: a second one would replay a single-use refresh
+    // token while the first is still in flight.
+    if (stopped || running) return;
+    running = true;
+    let failure: unknown;
+    let failed = false;
+    void options.ensureFresh(
+      latest,
+      wakePending ? { timeoutMs: attemptTimeoutMs } : undefined,
+    ).then((next) => {
+      if (!stopped && next && next.accessToken !== latest.accessToken) {
+        latest = next;
+        options.onSession(next);
+      }
+    }).catch((error: unknown) => {
+      failed = true;
+      failure = error;
+      if (!stopped && error instanceof AccountApiError && error.denied) options.onDenied?.(error);
+    }).finally(() => {
+      running = false;
+      if (stopped) return;
+      if (wakePending && failed) {
+        const retryDelayMs = wakeRefreshDelayMs(wakeRetry, normalDelayMs);
+        const spentMs = now() - (wakeStartedAt ?? now());
+        const remainingMs = WAKE_RECOVERY_BUDGET_MS - spentMs - retryDelayMs;
+        if (isRetryableWakeFailure(failure) && wakeRetry < WAKE_RETRY_DELAYS_MS.length
+          && remainingMs >= WAKE_MIN_RETRY_TIMEOUT_MS) {
+          // A retried attempt still has to finish inside the run's window.
+          attemptTimeoutMs = Math.min(WAKE_ACCOUNT_REQUEST_TIMEOUT_MS, remainingMs);
+          schedule(retryDelayMs);
+          wakeRetry += 1;
+          return;
+        }
+      }
+      wakePending = false;
+      wakeRetry = 0;
+      wakeStartedAt = undefined;
+      attemptTimeoutMs = WAKE_ACCOUNT_REQUEST_TIMEOUT_MS;
+      schedule(Math.max(sessionRefreshDelayMs(latest, now()), normalDelayMs));
+    });
+  };
+
+  const schedule = (delay: number) => {
+    if (stopped) return;
+    const expectedAt = now() + delay;
+    timer = setTimer(() => {
+      if (stopped) return;
+      if (isWakeTimerJump(expectedAt, now()) && sessionNeedsRefresh(latest, now())) {
+        // Count the budget from the first wake-up signal, not from each timer.
+        if (!wakePending) wakeStartedAt = now();
+        wakePending = true;
+        wakeRetry = 0;
+      }
+      attempt();
+    }, delay);
+  };
+
+  const wake = () => {
+    if (stopped) return;
+    if (!wakePending) wakeStartedAt = now();
+    wakePending = true;
+    wakeRetry = 0;
+    // A renewal already in flight settles on the wake-up path: its outcome
+    // schedules the ladder. Starting another one here would race it.
+    if (running) return;
+    if (timer !== undefined) {
+      clearTimer(timer);
+      timer = undefined;
+    }
+    attempt();
+  };
+
+  schedule(sessionRefreshDelayMs(options.session, now()));
+  return {
+    stop: () => {
+      stopped = true;
+      if (timer !== undefined) clearTimer(timer);
+    },
+    wake,
+  };
+}
+
 function clientFetch(options: AccountClientOptions): typeof fetch {
   return options.fetchImpl ?? fetch;
 }
@@ -275,8 +484,16 @@ async function request<T>(
       ...init,
       signal: init.signal ?? AbortSignal.timeout(options.timeoutMs ?? ACCOUNT_REQUEST_TIMEOUT_MS),
     });
-  } catch {
-    throw new AccountApiError(`account service is unreachable: ${path}`, 0, "network_error");
+  } catch (reason) {
+    // A timeout may have reached the service: the single-use refresh token
+    // could already be rotated, so callers must not blindly replay it.
+    const name = (reason as { name?: unknown } | null | undefined)?.name;
+    const timedOut = name === "TimeoutError" || name === "AbortError";
+    throw new AccountApiError(
+      `account service is unreachable: ${path}`,
+      0,
+      timedOut ? "timeout" : "network_error",
+    );
   }
   if (response.ok) return (await response.json()) as T;
 

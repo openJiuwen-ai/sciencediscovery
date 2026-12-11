@@ -164,6 +164,17 @@ const accountSignIn = {
   },
 };
 
+/** Wake signals from the shell (system resume / unlock). A suspended machine
+ *  freezes the refresh timer; the renderer renews the account session as soon
+ *  as the OS reports the session is usable again. */
+const sessionWake = {
+  onWake: (callback: () => void): (() => void) => {
+    const listener = () => callback();
+    ipcRenderer.on("sd-shell:session-wake", listener);
+    return () => ipcRenderer.removeListener("sd-shell:session-wake", listener);
+  },
+};
+
 /** The durable list of finished exports (#1154). Rows carry no filesystem path
  *  the renderer could use for a write: the folder is for display, the token is
  *  the only handle it may hand back. */
@@ -271,6 +282,8 @@ contextBridge.exposeInMainWorld("sdShell", {
   accountSessionStorage,
   /** HUAWEI sign-in through the system browser (one-shot loopback callback). */
   accountSignIn,
+  /** System resume / unlock, forwarded by the main process. */
+  sessionWake,
   /** First-run wizard. */
   wizard,
   /** Study-package export helpers (undefined outside the shell). */

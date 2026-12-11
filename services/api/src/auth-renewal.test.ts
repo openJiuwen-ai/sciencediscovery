@@ -84,3 +84,49 @@ test("authRenewalWaitMs accepts a configured bound and falls back to the default
     else process.env.SCIENCE_AGENT_AUTH_RENEWAL_WAIT_MS = previous;
   }
 });
+
+/** A JWT-shaped bearer whose payload carries `exp`. */
+function bearerExpiredSecondsAgo(secondsAgo: number): string {
+  const payload = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1_000) - secondsAgo })).toString("base64url");
+  return `header.${payload}.signature`;
+}
+
+test("any expired bearer gets the wake-up window, however long the machine slept", () => {
+  const previous = process.env.SCIENCE_AGENT_AUTH_RENEWAL_WAIT_MS;
+  try {
+    delete process.env.SCIENCE_AGENT_AUTH_RENEWAL_WAIT_MS;
+    // A machine woken from sleep: the renewal starts after the network returns.
+    assert.equal(authRenewalWaitMs(bearerExpiredSecondsAgo(7)), 20_000);
+    // A 30-minute and a 2-hour sleep land far past the 15-minute TTL.
+    assert.equal(authRenewalWaitMs(bearerExpiredSecondsAgo(15 * 60)), 20_000);
+    assert.equal(authRenewalWaitMs(bearerExpiredSecondsAgo(105 * 60)), 20_000);
+  } finally {
+    if (previous !== undefined) process.env.SCIENCE_AGENT_AUTH_RENEWAL_WAIT_MS = previous;
+  }
+});
+
+test("a bearer that has not expired keeps the short window", () => {
+  const previous = process.env.SCIENCE_AGENT_AUTH_RENEWAL_WAIT_MS;
+  try {
+    delete process.env.SCIENCE_AGENT_AUTH_RENEWAL_WAIT_MS;
+    // Not a readable JWT, or still valid at the local clock → no renewal is in
+    // flight, so a long wait would only delay recovery.
+    assert.equal(authRenewalWaitMs("opaque-token"), 3_000);
+    assert.equal(authRenewalWaitMs(bearerExpiredSecondsAgo(-600)), 3_000);
+    assert.equal(authRenewalWaitMs(undefined), 3_000);
+  } finally {
+    if (previous !== undefined) process.env.SCIENCE_AGENT_AUTH_RENEWAL_WAIT_MS = previous;
+  }
+});
+
+test("an operator-configured window still overrides the wake-up heuristic", () => {
+  const previous = process.env.SCIENCE_AGENT_AUTH_RENEWAL_WAIT_MS;
+  try {
+    process.env.SCIENCE_AGENT_AUTH_RENEWAL_WAIT_MS = "45";
+    assert.equal(authRenewalWaitMs(bearerExpiredSecondsAgo(7)), 45);
+  } finally {
+    if (previous === undefined) delete process.env.SCIENCE_AGENT_AUTH_RENEWAL_WAIT_MS;
+    else process.env.SCIENCE_AGENT_AUTH_RENEWAL_WAIT_MS = previous;
+  }
+});
+

@@ -277,6 +277,13 @@ export interface ModelGatewayLifecycle {
   onToolBatch?(calls: readonly ModelTurn["toolCalls"][number][]): void;
   turnReviewFeedback?: string;
   /**
+   * The run waits on something outside it, so its deadlines stand still until
+   * the returned release is called. Waiting for the client to renew an expired
+   * credential is such a wait: a run whose turn budget is nearly spent must not
+   * be ended by the time the machine needs to renew its token.
+   */
+  beginExternalWait?(): () => void;
+  /**
    * Whether every task request comes from a Swarm instance with the output-recovery boundary
    * (default true). JiuwenSwarm's own sub-agents share this gateway without it and would take a
    * withheld response for a final answer, so with them unparseable arguments fail the request.
@@ -639,12 +646,20 @@ export async function startModelGateway(
           const classification = classifyModelWireError(error);
           if (isExpiredCredentialError(error, classification) && !auxiliary && !state.text
             && authRenewals < MAX_AUTH_RENEWALS) {
-            const renewed = await waitForRenewedToken({
-              rejected: requestEndpoint.apiToken,
-              resolveToken,
-              signal: controller.signal,
-              ...(renewalWaitMs === undefined ? {} : { waitMs: renewalWaitMs }),
-            });
+            // Renewing is the client's work, not this run's: its deadlines
+            // stand still while the request holds for the renewed token.
+            const releaseWait = lifecycle?.beginExternalWait?.();
+            let renewed: string | undefined;
+            try {
+              renewed = await waitForRenewedToken({
+                rejected: requestEndpoint.apiToken,
+                resolveToken,
+                signal: controller.signal,
+                ...(renewalWaitMs === undefined ? {} : { waitMs: renewalWaitMs }),
+              });
+            } finally {
+              releaseWait?.();
+            }
             if (renewed) {
               authRenewals += 1;
               streamRetryErrors.push(classification);
