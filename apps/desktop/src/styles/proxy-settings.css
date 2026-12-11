@@ -77,3 +77,27 @@
   .proxy-settings .proxy-card .row-control { flex-basis: 100%; width: 100%; }
   .proxy-settings .proxy-card .row-title { flex-basis: 100%; }
 }
+
+/* Each route reports its own result, drawn before its action icons, so running
+   a test no longer pushes the sections below it down (issue #2425, PT-L1). */
+.proxy-status { flex-shrink: 0; font-size: 13px; line-height: 20px; }
+.proxy-status.is-untested { color: #8c8c8c; }
+.proxy-status.is-testing { display: inline-flex; align-items: center; gap: 6px; color: #8c8c8c; }
+.proxy-status.is-ok { color: #0f9d58; }
+.proxy-status.is-failed { color: #d93026; }
+.proxy-status-spinner {
+  width: 12px; height: 12px; border: 1.5px solid currentColor;
+  border-right-color: transparent; border-radius: 50%;
+  animation: proxy-status-spin .8s linear infinite;
+}
+@keyframes proxy-status-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .proxy-status-spinner { animation: none; } }
+
+/* The route's name and badges on the first line, its address on the second
+   (issue #2425, PT-C1). */
+.proxy-server-text { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; }
+.proxy-server-text > .proxy-server-name { flex: none; }
+.proxy-server-url { color: #808080; font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
+
+/* The design's controls on this page are 30 CSS px tall (issue #2425, PX-V3). */
+.proxy-settings .list-select-trigger { height: 30px; }
