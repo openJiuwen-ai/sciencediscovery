@@ -1,6 +1,7 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isEvidenceSessionReadOnly } from "@sciencediscovery/schema";
 import type { ConfigurationSettingsConfirmationInput, ConfigurationCredentialInput, ConfigurationDecisionInput, ConfigurationPreviewInput, ConfigurationRequestView } from "@sciencediscovery/schema";
 import type { SessionStore } from "../store.js";
 import { readJson } from "../http/body.js";
@@ -41,6 +42,10 @@ export async function handleConfigurationHttp(input: {
       return true;
     }
     if (request.method === "GET" && !requestId) {
+      // Restore reopens writes, but never revives a pre-archive proposal.
+      // Archived receipts remain read-only; reconcile once the owner is writable.
+      const session = store.getSession(sessionId);
+      if (session && !session.archivedAt && !isEvidenceSessionReadOnly(session)) await framework.reconcileLifecycle(sessionId);
       const generic = framework.service.list(sessionId).map(project);
       const genericIds = new Set(generic.map(item => item.id));
       const ready = async (proposal: { runId?: string; id: string; state: string }) => {

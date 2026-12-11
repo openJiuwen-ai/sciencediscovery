@@ -15,7 +15,7 @@
 import assert from "node:assert/strict";
 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { leavesMenu, submenuPlacement } from "../src/views/RowMenu.js";
+import { leavesMenu, scrollDismissesMenu, submenuPlacement } from "../src/views/RowMenu.js";
 
 const { describe, it } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 
@@ -57,6 +57,27 @@ describe("a pointerdown and the row menu", () => {
 
   it("ends the menu when the event carries no target", () => {
     assert.equal(leavesMenu(null, menuHolding({})), true);
+  });
+});
+
+describe("scrolling and the row menu", () => {
+  it("keeps the project menu open when an unrelated notification list scrolls", () => {
+    const anchor = menuHolding({});
+    assert.equal(scrollDismissesMenu(menuHolding({}), menuHolding({}), anchor), false);
+  });
+
+  it("closes an anchored menu when the trigger's container scrolls", () => {
+    const anchor = menuHolding({});
+    assert.equal(scrollDismissesMenu(menuHolding(anchor), menuHolding({}), anchor), true);
+  });
+
+  it("keeps the menu open when scrolling inside it", () => {
+    const scroller = menuHolding({});
+    assert.equal(scrollDismissesMenu(scroller, menuHolding(scroller)), false);
+  });
+
+  it("closes a context menu when scrolling outside it", () => {
+    assert.equal(scrollDismissesMenu(menuHolding({}), menuHolding({})), true);
   });
 });
 

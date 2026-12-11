@@ -2,8 +2,36 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
+import { resolve } from "node:path";
 
-/** Stop waiting, not the underlying write. Keep handlers attached for late failures. */
+// Cancellation stops the caller's wait, not a CAS/trajectory write already in
+// progress. Keep ownership until that work really settles so API shutdown can
+// join it before closing SQLite or releasing its data directory.
+const recordingWork = new Map<string, Set<Promise<unknown>>>();
+export function trackRecordingWork<T>(dataDir: string, work: Promise<T>): Promise<T> {
+  const key = resolve(dataDir);
+  const tasks = recordingWork.get(key) ?? new Set<Promise<unknown>>();
+  recordingWork.set(key, tasks);
+  tasks.add(work);
+  const settled = () => {
+    tasks.delete(work);
+    if (!tasks.size && recordingWork.get(key) === tasks) recordingWork.delete(key);
+  };
+  void work.then(settled, settled);
+  return work;
+}
+
+/** Call after stopping producers. Includes work queued by a finishing task. */
+export async function drainRecordingWork(dataDir: string): Promise<void> {
+  const key = resolve(dataDir);
+  while (recordingWork.get(key)?.size) {
+    await Promise.allSettled([...recordingWork.get(key)!]);
+  }
+}
+
+/** Stop waiting, not the underlying write. Keep handlers attached for late failures.
+ * Server-owned writes must also be registered with trackRecordingWork: aborting
+ * this waiter does not release the server's responsibility for their teardown. */
 export function waitForRecording<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const abort = () => reject(signal.reason ?? new Error("Recording wait cancelled"));

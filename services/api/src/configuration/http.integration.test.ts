@@ -333,6 +333,13 @@ test("CFG HTTP: capability entry, ownership, revision, resource versions and arc
   const archived = await f.decision(latest);
   assert.equal(archived.status, 409);
   assert.deepEqual((await f.ok<RuntimeSettingsDetails>(`/api/sessions/${f.session.id}/settings`)).overrides, beforeArchive.overrides);
+  const archivedList = await f.ok<{ items: ConfigurationRequestView[] }>(`/api/sessions/${f.session.id}/configuration-requests`);
+  assert.equal(archivedList.items.find(item => item.id === reversal.body.id)?.state, "cancelled", "Archiving cancels pending proposals before read-only listing");
+  await f.ok(`/api/sessions/${f.session.id}/restore`, {}, "POST", 200);
+  const restoredList = await f.ok<{ items: ConfigurationRequestView[] }>(`/api/sessions/${f.session.id}/configuration-requests`);
+  assert.equal(restoredList.items.find(item => item.id === reversal.body.id)?.state, "cancelled", "Restoration cannot revive a cancelled proposal");
+  assert.equal((await f.decision(reversal.body)).status, 409, "Restoration cannot make the old decision actionable");
+  assert.deepEqual((await f.ok<RuntimeSettingsDetails>(`/api/sessions/${f.session.id}/settings`)).overrides, beforeArchive.overrides);
   assert.equal(f.probes.length, 0, "Rejected proposals and archived/stale decisions cannot make a model call");
 });
 

@@ -22,6 +22,56 @@ import http from "node:http";
 import { MEMORY_GRAPH_UNAUTHORIZED, MemoryGraphClient, MemoryGraphSink } from "./memory-graph.js";
 import type { ObserveExecutionPayload, ObserveToolCallPayload } from "./memory-graph.js";
 
+test("MemoryGraphSink.close cancels queued retries and admits no new mirror work", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let calls = 0;
+  const client = { observeExecution: async () => { calls++; throw new Error("temporary network failure"); } } as unknown as MemoryGraphClient;
+  const sink = new MemoryGraphSink(client, () => true, { retryDelaysMs: [1000] });
+  sink.observeExecution(executionPayload("closing-retry"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 1);
+  await sink.close();
+  t.mock.timers.tick(2000);
+  sink.observeExecution(executionPayload("after-close"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 1, "a timer or new call cannot restart a closed mirror");
+});
+
+test("MemoryGraphSink.close joins non-retrying mirror work rather than just ignoring its result", async () => {
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const client = { observeToolCall: () => pending } as unknown as MemoryGraphClient;
+  const sink = new MemoryGraphSink(client, () => true);
+  sink.observeToolCall({ taskId: "closing-tool", sessionId: "session", products: [] } as unknown as ObserveToolCallPayload);
+  let closed = false;
+  const closing = sink.close().then(() => { closed = true; });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(closed, false);
+    release();
+    await closing;
+    assert.equal(closed, true);
+  } finally { release(); await closing; }
+});
+
+test("MemoryGraphSink.close aborts a real stalled mirror request", async () => {
+  let started!: () => void;
+  const received = new Promise<void>(resolve => { started = resolve; });
+  const server = http.createServer((request, _response) => { request.resume(); started(); });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const sink = new MemoryGraphSink(new MemoryGraphClient({ url: `http://127.0.0.1:${portOf(server)}` }), () => true);
+  try {
+    sink.observeExecution(executionPayload("closing-stalled-request"));
+    await received;
+    await sink.close();
+    assert.equal(sink.enabled, false);
+  } finally {
+    await sink.close();
+    server.closeAllConnections();
+    await close(server);
+  }
+});
+
 /**
  * A tiny loopback server impersonating the Python memory-graph sidecar, used
  * to assert the API-side client/sink posts the right shape to /observe/tool-call

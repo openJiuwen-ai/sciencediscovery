@@ -132,6 +132,33 @@ export const layers = {
   ut: [step(sharedSlice("ut"))],
 };
 
+// Documentation-only inventory of opt-in entry points. The automatic selector
+// imports `testCases`, not this array: registering these modes changes no CI
+// layer, PR/queue gate, nightly or release plan. See manual-desktop-tests.md.
+export const manualTestCases = [
+  {
+    id: "manual.desktop-native-windows",
+    command: ["node", ".ci/run-desktop-e2e.mjs", "round2-native"],
+    platform: "windows",
+    config: "apps/desktop/e2e/native.config.ts",
+    requirements: ["graphical desktop", "native Electron", "JiuwenSwarm adapter"],
+  },
+  {
+    id: "manual.desktop-native-macos",
+    command: ["node", ".ci/run-desktop-e2e.mjs", "round2-macos"],
+    platform: "macos",
+    config: "apps/desktop/e2e/macos.config.ts",
+    requirements: ["disposable graphical desktop", "native Electron", "JiuwenSwarm adapter", "Accessibility/Automation permissions"],
+  },
+  {
+    id: "manual.desktop-store-ui",
+    command: ["node", ".ci/run-desktop-e2e.mjs", "round2-store-ui"],
+    platform: "linux",
+    config: "apps/desktop/e2e/store-ui.config.ts",
+    requirements: ["ROUND2_API_ROOT with a compiled production backend", "JiuwenSwarm adapter", "Chromium"],
+  },
+];
+
 export const testCases = [
   {
     id: "ut.all",

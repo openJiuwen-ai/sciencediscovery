@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { recordingStage } from "./recording-wait.js";
+import { recordingStage, trackRecordingWork } from "./recording-wait.js";
 import { createHash } from "node:crypto";
 
 import { canonicalState, captureStateView, type StateProvider, type StateView } from "@sciencediscovery/context";
@@ -103,9 +103,11 @@ export class JiuwenSwarmTrajectory {
   private readonly readAuthorities: () => Promise<unknown>;
   private readonly trajectoryId: string;
   private readonly sessionId: string;
+  private readonly dataDir: string;
   private stateCapture?: { providers: readonly StateProvider[]; scope: string; signal: AbortSignal };
 
   constructor(options: NativeAgentOptions, readRuntime: () => unknown = () => ({ executor: "jiuwenswarm" })) {
+    this.dataDir = options.config.dataDir;
     this.sessionId = options.sessionId;
     this.readRuntime = readRuntime;
     // The same fallback the recorder's own assembler uses, so a view reports what a viewless
@@ -179,7 +181,7 @@ export class JiuwenSwarmTrajectory {
   private run(name: string, step: () => Promise<void>): Promise<void> {
     const ready = this.stage(`${name}.queue`, () => this.queue.catch(() => undefined));
     this.queue = ready.then(step, step);
-    return this.queue;
+    return trackRecordingWork(this.dataDir, this.queue);
   }
 
   /** A model call is about to be made: the turn before it is over, and this one begins with its exact input. */

@@ -138,6 +138,11 @@ test("incremental previews match exported evidence and profile sizes", async (co
   const target = await project();
   const historical = researchTrajectoryFixture();
   await request(`/api/projects/${target.id}/research-package/import?sessionId=${target.firstSession.id}`, { method: "POST", body: Buffer.from(historical.bytes) });
+  // Session bootstrap reads this alongside the imported transcript. It must
+  // remain readable without attempting a write transaction on locked evidence.
+  const configuration = await request(`/api/sessions/${target.firstSession.id}/configuration-requests`);
+  assert.equal(configuration.status, 200);
+  assert.ok(Array.isArray((await configuration.json() as { items: unknown[] }).items));
   for (const level of ["necessary", "complete"]) for (const trajectory of [false, true]) for (const memory of [false, true]) {
     const query = `sessionId=${target.firstSession.id}&level=${level}&includeFullTrajectory=${Number(trajectory)}&includeFullMemoryGraph=${Number(memory)}`;
     const base = `/api/projects/${target.id}/research-package`;

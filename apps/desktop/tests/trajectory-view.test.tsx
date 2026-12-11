@@ -111,10 +111,6 @@ async function settle(): Promise<void> {
   await act(async () => {});
 }
 
-async function wait(milliseconds: number): Promise<void> {
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, milliseconds)); });
-}
-
 /** The component listens for Esc on `window`; this suite has no DOM, so the
  *  listener is captured here and pressed directly. */
 function keyboardHost(): { press(key: string): Promise<void>; restore(): void } {
@@ -536,13 +532,14 @@ describe("trajectory board", () => {
     }
   });
 
-  it("re-reads a running session and appends the records that landed", async () => {
+  it("re-reads a running session and appends the records that landed", async (context) => {
+    context.mock.timers.enable({ apis: ["setInterval"] });
     const landed = {
       id: "entry-a2", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "write_file",
       timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one", preview: "write_file b.cif",
     };
     const nextIndex = { ...index, entries: [...index.entries, landed] };
-    const stub = client().reply(nextIndex);
+    const stub = new StubClient().reply(index).reply(inputs).reply(nextIndex);
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
@@ -551,7 +548,8 @@ describe("trajectory board", () => {
     try {
       await settle();
       assert.equal(markup(view).includes("write_file"), false);
-      await wait(90);
+      await act(async () => { context.mock.timers.tick(30); });
+      await settle();
       assert.match(markup(view), /write_file/);
       assert.equal(rows(view, "tool").length, 2, "the new call is drawn beside the recorded one");
       assert.ok(stub.calls.length >= 3, "the board asked again without a refresh click");
@@ -561,8 +559,9 @@ describe("trajectory board", () => {
     }
   });
 
-  it("stops reading once the session is no longer running", async () => {
-    const stub = client();
+  it("stops reading once the session is no longer running", async (context) => {
+    context.mock.timers.enable({ apis: ["setInterval"] });
+    const stub = new StubClient().reply(index).reply(inputs).reply(index).reply(index);
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
@@ -570,15 +569,17 @@ describe("trajectory board", () => {
     });
     try {
       await settle();
-      await wait(50);
+      await act(async () => { context.mock.timers.tick(20); });
+      await settle();
       const beforeStop = stub.calls.length;
       await act(async () => {
         view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={20} running={false} sessionId="s" />);
       });
-      await wait(120);
+      await settle();
       const afterStop = stub.calls.length;
       assert.equal(afterStop, beforeStop + 1, "one final read after the run ended");
-      await wait(120);
+      await act(async () => { context.mock.timers.tick(120); });
+      await settle();
       assert.equal(stub.calls.length, afterStop, "and no more");
     } finally {
       await act(async () => { view.unmount(); });
@@ -586,7 +587,8 @@ describe("trajectory board", () => {
     }
   });
 
-  it("re-reads the detail of a selected record that has not ended", async () => {
+  it("re-reads the detail of a selected record that has not ended", async (context) => {
+    context.mock.timers.enable({ apis: ["setInterval"] });
     const toolEntry = {
       id: "entry-t1", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "bash",
       timestamp: "2026-12-04T10:00:03.000Z", turn: 1, contextId: "context:one",
@@ -597,7 +599,8 @@ describe("trajectory board", () => {
     const liveIndex = { ...index, entries: index.entries.map((entry) => entry.id === "entry-t1" ? toolEntry : entry) };
     // The refreshed detail lands after a render, as a real request does, so a
     // controller torn down by this tick would abort it and the test would fail.
-    const delayed = new Promise((resolve) => setTimeout(() => resolve(detail("still running")), 20));
+    let deliverDetail!: (value: unknown) => void;
+    const delayed = new Promise<unknown>((resolve) => { deliverDetail = resolve; });
     const stub = new StubClient().reply(liveIndex).reply(inputs).reply(detail("partial")).reply(liveIndex).reply(delayed);
     const host = keyboardHost();
     let view!: ReactTestRenderer;
@@ -615,11 +618,13 @@ describe("trajectory board", () => {
       await act(async () => {
         view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={120} running sessionId="s" />);
       });
-      await wait(150);
+      await act(async () => { context.mock.timers.tick(120); });
       await settle();
       const details = stub.calls.filter((call) => split(call).pathname.endsWith("/trajectory/detail"));
-      assert.ok(details.length >= 2, "the selected record was read again");
+      assert.equal(details.length, 2, "the selected record was read again");
       assert.equal(split(details[1]!).query.get("id"), "entry-t1");
+      await act(async () => { deliverDetail(detail("still running")); });
+      await settle();
       assert.match(markup(view), /still running/);
     } finally {
       await act(async () => { view.unmount(); });
@@ -627,7 +632,8 @@ describe("trajectory board", () => {
     }
   });
 
-  it("updates the selected row when its record ends during a tick", async () => {
+  it("updates the selected row when its record ends during a tick", async (context) => {
+    context.mock.timers.enable({ apis: ["setInterval"] });
     const runningEntry = {
       id: "entry-t1", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "bash",
       timestamp: "2026-12-04T10:00:03.000Z", turn: 1, contextId: "context:one",
@@ -655,7 +661,7 @@ describe("trajectory board", () => {
       await act(async () => {
         view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={120} running sessionId="s" />);
       });
-      await wait(150);
+      await act(async () => { context.mock.timers.tick(120); });
       await settle();
       // Replacing the row must not reset the panel the reader has open.
       assert.equal(buttonWith(view, TEXT.trajectoryView.inspector.raw)[0]!.props["aria-selected"], true);
@@ -669,12 +675,26 @@ describe("trajectory board", () => {
     }
   });
 
-  it("reads once more when the run ends", async () => {
+  it("reads once more when the run ends", async (context) => {
+    context.mock.timers.enable({ apis: ["setInterval"] });
     const tick = { id: "entry-tick", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "tick_record", timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one" };
     const final = { id: "entry-final", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "final_record", timestamp: "2026-12-04T10:00:07.000Z", turn: 1, contextId: "context:one" };
-    const stub = client()
-      .reply({ ...index, entries: [...index.entries, tick] })
-      .reply({ ...index, entries: [...index.entries, final] });
+    const stub = new StubClient();
+    let phase: "initial" | "tick" | "final" = "initial";
+    let indexReads = 0;
+    let deliverFinal!: (value: unknown) => void;
+    const finalResponse = new Promise<unknown>((resolve) => { deliverFinal = resolve; });
+    // Route by endpoint and explicit phase: detail/row reads must never consume
+    // a response intended for a poll, regardless of React's scheduling order.
+    context.mock.method(stub, "request", <T,>(path: string): Promise<T> => {
+      const pathname = new URL(path, "http://fixture").pathname;
+      if (pathname.endsWith("/trajectory/input-rows")) return Promise.resolve(inputs as T);
+      if (pathname.endsWith("/trajectory/detail")) return Promise.resolve(detail as T);
+      assert.equal(pathname, "/api/sessions/s/trajectory");
+      indexReads++;
+      if (phase === "final") return finalResponse as Promise<T>;
+      return Promise.resolve((phase === "tick" ? { ...index, entries: [...index.entries, tick] } : index) as T);
+    });
     const host = keyboardHost();
     let view!: ReactTestRenderer;
     await act(async () => {
@@ -682,21 +702,32 @@ describe("trajectory board", () => {
     });
     try {
       await settle();
-      await wait(80);
+      assert.equal(indexReads, 1, "initial read completed before polling");
+      phase = "tick";
+      await act(async () => { context.mock.timers.tick(40); });
+      await settle();
+      assert.equal(indexReads, 2, "exactly one running poll");
       assert.match(markup(view), /tick_record/);
       assert.equal(markup(view).includes("final_record"), false);
+      phase = "final";
       await act(async () => {
         view.update(<Trajectory client={stub.asClient()} onClose={() => undefined} pollMs={40} running={false} sessionId="s" />);
       });
-      await wait(250);
+      assert.equal(indexReads, 3, "ending the run starts its final read");
+      assert.equal(markup(view).includes("final_record"), false, "the final response is still pending");
+      await act(async () => { deliverFinal({ ...index, entries: [...index.entries, tick, final] }); });
+      await settle();
       assert.match(markup(view), /final_record/);
+      await act(async () => { context.mock.timers.tick(1_000); });
+      assert.equal(indexReads, 3, "no further polling after the final read");
     } finally {
       await act(async () => { view.unmount(); });
       host.restore();
     }
   });
 
-  it("keeps polling when the first request-rows read fails", async () => {
+  it("keeps polling when the first request-rows read fails", async (context) => {
+    context.mock.timers.enable({ apis: ["setInterval"] });
     const late = { id: "entry-late", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "late_record", timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one" };
     const stub = new StubClient()
       .reply(index)
@@ -710,7 +741,8 @@ describe("trajectory board", () => {
     });
     try {
       await settle();
-      await wait(90);
+      await act(async () => { context.mock.timers.tick(30); });
+      await settle();
       assert.match(markup(view), /late_record/, "the tick recovered without the first batch");
       assert.equal(markup(view).includes(TEXT.trajectoryView.errors.inputs), false, "the recovered read cleared the banner");
     } finally {

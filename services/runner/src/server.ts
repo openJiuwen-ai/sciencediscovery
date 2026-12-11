@@ -642,7 +642,10 @@ export function createRunnerServer(
     }
   };
 
-  const server = createServer(async (request, response) => {
+  // Status entries can disappear as soon as a queued request is cancelled.
+  // Keep ownership through the handler's final error logging as well.
+  const requestWork = new Set<Promise<unknown>>();
+  const handleRequest = async (request: IncomingMessage, response: ServerResponse) => {
     try {
       const url = new URL(request.url ?? "/", "http://runner.local");
       if (request.method === "GET" && url.pathname === "/health") {
@@ -1275,6 +1278,11 @@ export function createRunnerServer(
         ...(error instanceof ExecutionManagerError ? { code: error.code } : {}),
       } satisfies ApiError);
     }
+  };
+  const server = createServer((request, response) => {
+    const work = handleRequest(request, response);
+    requestWork.add(work);
+    void work.then(() => requestWork.delete(work), () => requestWork.delete(work));
   });
   // Each resource closes in its own step, in this order. Executions come first,
   // so each one is cancelled and recorded while the gateway and the Shell
@@ -1292,6 +1300,9 @@ export function createRunnerServer(
     for (let waited = 0; activeExecutions.size > 0 && waited < SYNCHRONOUS_DRAIN_MS; waited += 10) {
       await new Promise((done) => setTimeout(done, 10));
     }
+  });
+  registerServerCleanup(server, async () => {
+    while (requestWork.size) await Promise.allSettled([...requestWork]);
   });
   registerServerCleanup(server, () => gateways.close());
   server.once("close", () => { void runServerCleanup(server); });

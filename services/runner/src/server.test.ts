@@ -51,7 +51,7 @@ import {
   EXECUTION_SIGNATURE_HEADER,
   EXECUTION_TIMESTAMP_HEADER,
 } from "./request-auth.js";
-import { createRunnerServer, loadRunnerConfig, startRunnerServer, type RunnerConfig } from "./server.js";
+import { createRunnerServer, loadRunnerConfig, startRunnerServer, stopRunnerServer, type RunnerConfig } from "./server.js";
 
 const protenixPipelineScriptsDir = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -550,11 +550,11 @@ test("runner health remains available while Python base bootstraps in the backgr
   assert.deepEqual(store.list().map((environment) => environment.id), ["starter-python"]);
 });
 
-async function workspaceFixture(context: { after: (callback: () => Promise<void>) => void }) {
+async function workspaceFixture(context: { after: (callback: () => Promise<void>) => void }, beforeRemove?: () => Promise<void>) {
   const dataDir = resolve(process.cwd(), ".tmp", `runner-${Date.now()}-${process.pid}-${Math.random()}`);
   const workspaceRoot = resolve(dataDir, "projects", "project", "sessions", "session", "workspace");
   await mkdir(workspaceRoot, { recursive: true });
-  context.after(() => rm(dataDir, { force: true, recursive: true }));
+  context.after(async () => { await beforeRemove?.(); await rm(dataDir, { force: true, recursive: true }); });
   return { dataDir, workspaceRoot };
 }
 
@@ -2109,10 +2109,10 @@ test("runner status reports an active execution and removes it after completion"
 });
 
 test("runner aborts a disconnected sandbox and removes cancelled queued work from status", async (context) => {
-  const fixture = await workspaceFixture(context);
-  const server = createRunnerServer({ ...config(fixture.dataDir), execTimeoutMs: 0 });
+  let server: ReturnType<typeof createRunnerServer>;
+  const fixture = await workspaceFixture(context, async () => { if (server) await stopRunnerServer(server); });
+  server = createRunnerServer({ ...config(fixture.dataDir), execTimeoutMs: 0 });
   await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
-  context.after(() => new Promise<void>((resolveClose) => server.close(() => resolveClose())));
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const status = async () => await (await fetch(`${origin}/status`, {
     headers: { authorization: "Bearer runner-test-token" },
@@ -2174,6 +2174,11 @@ test("runner aborts a disconnected sandbox and removes cancelled queued work fro
   runningController.abort();
   assert.equal(await running, "AbortError");
   await waitFor((current) => current.activeExecutions.length === 0);
+  await stopRunnerServer(server);
+  // Stop joins handlers and their final log writes, even after status is empty.
+  await rm(fixture.dataDir, { recursive: true, force: true });
+  await new Promise(done => setTimeout(done, 200));
+  await assert.rejects(stat(fixture.dataDir), { code: "ENOENT" });
 });
 
 for (const sharedWorkspace of [false, true]) test(sharedWorkspace

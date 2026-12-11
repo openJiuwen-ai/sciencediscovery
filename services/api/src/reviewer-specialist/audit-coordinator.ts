@@ -344,10 +344,13 @@ export class ReviewerAuditCoordinator {
 
   private async skipTask(task: ReviewerAuditTask, skipReason: ReviewerSkipReason): Promise<void> {
     await this.publishCheckpoint(task);
-    const settled = await this.store.updateReviewerAuditTask(task.sessionId, task.id, {
+    // Publish the checkpoint before the observable terminal task state, just
+    // like completion. Readers use that state as the durable handoff barrier;
+    // exposing it first lets them observe a skipped task with a running card.
+    await this.settleSkippedCheckpoint({ ...task, skipReason });
+    await this.store.updateReviewerAuditTask(task.sessionId, task.id, {
       finishedAt: new Date().toISOString(), skipReason, status: "skipped",
     });
-    if (settled.status === "skipped") await this.settleSkippedCheckpoint(settled);
   }
 
   private scheduleAt(sessionId: string, dueAt: number): void {

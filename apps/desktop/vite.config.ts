@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import react from "@vitejs/plugin-react";
-import { defineConfig, loadEnv, type Plugin } from "vite";
+import { defineConfig, loadEnv, type Plugin, type ProxyOptions } from "vite";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -30,6 +30,20 @@ try { build = execFileSync("git", ["rev-parse", "--short=12", "HEAD"], { encodin
  *  already using 4310 for something else can point elsewhere without editing
  *  the file. */
 const controlPlane = process.env.SCIENCE_AGENT_API_URL ?? "http://127.0.0.1:4310";
+
+// A broken upstream SSE response must also end the browser-facing response.
+// Otherwise the dev/preview proxy can leave its reader waiting forever and the
+// product never gets the disconnect that starts its bounded recovery policy.
+const apiProxy: ProxyOptions = {
+  target: controlPlane,
+  configure(proxy) {
+    proxy.on("proxyRes", (upstream, _request, downstream) => {
+      upstream.once("aborted", () => {
+        if (!downstream.writableEnded) downstream.destroy();
+      });
+    });
+  },
+};
 
 /** Account service a desktop build talks to when nothing else names one.
  *
@@ -96,7 +110,7 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 4174,
     proxy: {
-      "/api": controlPlane,
+      "/api": apiProxy,
       "/health": controlPlane,
     },
   },
@@ -105,7 +119,7 @@ export default defineConfig({
     // 5173 belongs to apps/web; the two front ends run side by side in dev.
     port: 5174,
     proxy: {
-      "/api": controlPlane,
+      "/api": apiProxy,
       "/health": controlPlane,
     },
   },

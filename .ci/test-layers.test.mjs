@@ -52,6 +52,14 @@ test('PR inputs cannot enable real calls; every merge_group gets L3',()=>{
   assert.throws(()=>route('pull_request','pr','silently-fallback'));
 });
 
+test('the mocked Desktop PR plan excludes specs with dedicated Playwright configs', () => {
+  const ordinary = 'apps/desktop/e2e/projects.spec.ts';
+  const specialized = ['system-runs', 'native-auth', 'macos-cleanup']
+    .map(name => `apps/desktop/e2e/${name}.spec.ts`);
+  assert.equal(route('pull_request', 'pr', 'jiuwenswarm', specialized).desktop_specs, 'none');
+  assert.deepEqual(JSON.parse(route('pull_request', 'pr', 'jiuwenswarm', [ordinary, ...specialized]).desktop_specs), [ordinary]);
+});
+
 test('aggregate gate rejects failed, missing, skipped and cancelled required jobs',()=>{
   const needs=Object.fromEntries(['policy','l1','ut','st','st-legacy','st-real','e2e-plan','e2e','desktop-mocked','desktop-system','real-merge','real-scheduled','binary','docker','windows-desktop','macos-desktop'].map(n=>[n,{result:'success'}]));
   for(const n of ['real-scheduled','st-real','binary','docker','windows-desktop','macos-desktop']) needs[n]={result:'skipped'};
