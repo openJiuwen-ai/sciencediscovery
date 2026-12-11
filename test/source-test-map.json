@@ -5207,6 +5207,23 @@
     },
     {
       "owner": "desktop",
+      "risk": "P2",
+      "source": "apps/desktop/src/app/chat-timing.ts",
+      "tests": [
+        {
+          "complexity": "C1",
+          "layer": "ut",
+          "source": "apps/desktop/tests/chat-timing.test.ts"
+        },
+        {
+          "complexity": "C2",
+          "layer": "ut",
+          "source": "apps/desktop/tests/workspace-chat-timing.test.ts"
+        }
+      ]
+    },
+    {
+      "owner": "desktop",
       "risk": "P1",
       "source": "apps/desktop/src/views/SearchDialog.tsx",
       "tests": [
@@ -5799,6 +5816,54 @@
           "source": "services/api/src/evolution/orchestrator.test.ts",
           "layer": "ut",
           "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/first-turn-warmup.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/first-turn-warmup.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/chat-timing.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/chat-timing.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/api/stream.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/api-client.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/state/storage.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/bootstrap.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     }

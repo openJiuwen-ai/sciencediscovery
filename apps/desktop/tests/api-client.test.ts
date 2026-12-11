@@ -560,6 +560,42 @@ test("a clean stream delivers every frame and says nothing about skips", async (
   assert.deepEqual(skips, []);
 });
 
+test("a send reports when its request leaves and when the response headers arrive", async () => {
+  // The two points of the wire a latency trace needs from this layer. The
+  // second comes before any frame: a run can queue for a while and say
+  // nothing, which is not the same wait as the request itself.
+  const client = new ApiClient("t");
+  const order: string[] = [];
+  await withFetch(
+    () => {
+      order.push("fetch");
+      return Promise.resolve(sseResponse(['id: 1\ndata: {"type":"assistant.delta","delta":"hello"}\n\n']));
+    },
+    async () => {
+      await streamMessage(client, "session-1", { content: "hi" }, (event) => {
+        order.push(`event:${event?.type}`);
+      }, undefined, { onWire: (phase) => order.push(phase) });
+    },
+  );
+  assert.deepEqual(order, ["request", "fetch", "response", "event:assistant.delta"]);
+});
+
+test("a refused send reports its request and no response", async () => {
+  const client = new ApiClient("t");
+  const order: string[] = [];
+  await withFetch(
+    () => Promise.resolve(jsonResponse({ error: "nope" }, 500)),
+    async () => {
+      await assert.rejects(
+        streamMessage(client, "session-1", { content: "hi" }, () => {}, undefined, {
+          onWire: (phase) => order.push(phase),
+        }),
+      );
+    },
+  );
+  assert.deepEqual(order, ["request"]);
+});
+
 test("an exception from the event handler is not swallowed", async () => {
   // A bug in the handler is this app's bug, not the server's bad frame: it has
   // to reach the caller's error path rather than be counted as unreadable.

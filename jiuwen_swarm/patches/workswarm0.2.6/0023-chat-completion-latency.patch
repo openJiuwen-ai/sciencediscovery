@@ -1,0 +1,77 @@
+SD-patch 0023: finish platform streams on explicit EOF and avoid named-key
+redaction scans when a log has no quoted scalar value.
+
+The server emits EOF only after stream exhaustion and cleanup. Legacy streams
+retain their tail window; completed rounds can still have trailing status frames.
+The sanitizer guard is a necessary condition of the existing regex, preserving
+all redaction patterns, ordering and fingerprints.
+
+--- a/jiuwenswarm/gateway/routing/agent_client.py
++++ b/jiuwenswarm/gateway/routing/agent_client.py
+@@ -556,6 +556,15 @@
+                 if isinstance(data, _ReceiverFailure):
+                     raise RuntimeError("AgentServer WebSocket connection closed") from data.exc
+                 chunk = parse_agent_server_wire_chunk(data)
++                # Platform streams have an explicit EOF after all trailing
++                # status frames and server cleanup. Older servers/other callers
++                # retain the grace window above, including duplicate completes.
++                if (envelope.params.get("sci_persistent_output")
++                        and isinstance(chunk.payload, dict)
++                        and chunk.payload.get("event_type") == "runtime.stream_closed"):
++                    if not saw_complete:
++                        raise RuntimeError("AgentServer stream closed without a completion event")
++                    break
+                 chunk_count += 1
+                 if chunk_count <= 3:
+                     _pl = getattr(chunk, "payload", None) or {}
+--- a/jiuwenswarm/server/agent_ws_server.py
++++ b/jiuwenswarm/server/agent_ws_server.py
+@@ -4693,6 +4693,21 @@
+             # Push plan.mode_exited if exit_plan_mode restored mode during processing
+             if not readonly_goal_get:
+                 await self._check_post_process_plan_exit(request, agent)
++        if request.params.get("sci_persistent_output"):
++            # The iterator is exhausted and its cleanup (including plan/status
++            # updates) has finished. Unlike an agent completion marker, this
++            # transport EOF guarantees that no more response chunks will follow.
++            closed = AgentResponseChunk(
++                request_id=request.request_id,
++                channel_id=channel_id,
++                agent_ref=request.agent_ref,
++                payload={"event_type": "runtime.stream_closed"},
++                is_complete=True,
++            )
++            async with send_lock:
++                await send_wire_payload(ws, encode_agent_chunk_for_wire(
++                    closed, response_id=request.request_id, sequence=chunk_count,
++                ))
+         logger.info(
+             "[AgentWebSocketServer] 流式响应已发送: request_id=%s 共 %s 个 chunk",
+             request.request_id,
+--- a/jiuwenswarm/common/utils.py
++++ b/jiuwenswarm/common/utils.py
+@@ -2737,6 +2737,10 @@
+     r"amap[_-]?key|map[_-]?ak)"
+     r"[A-Za-z0-9_.-]*[\"']?\s*[:=]\s*)([\"'])(.*?)(\2)"
+ )
++# A necessary part of every named-key match. Reject tool-name lists cheaply
++# before the unanchored key pattern backtracks over every name in the list.
++# Keep the full matcher authoritative whenever a quoted value is possible.
++_QUOTED_LOG_VALUE_PATTERN = re.compile(r'''[:=]\s*["']''')
+ # 匹配 Authorization Bearer 令牌，保留 "Bearer " 前缀，仅掩码后面的令牌值。
+ # 分组：1) "Bearer " 前缀；2) 令牌值本体（用于算指纹）。
+ _BEARER_SENSITIVE_PATTERN = re.compile(r"(?i)\b(Bearer\s+)([A-Za-z0-9\-._~+/]+=*)")
+@@ -2828,9 +2832,10 @@
+         lambda m: f"{m.group(1)}{m.group(2)}{_masked_with_fp(m.group(4))}", masked
+     )
+     # _NAMED_SENSITIVE_KV_PATTERN: 组1=键+分隔符, 组2=起始引号, 组3=值, 组4=结束引号。
+-    masked = _NAMED_SENSITIVE_KV_PATTERN.sub(
+-        lambda m: f"{m.group(1)}{m.group(2)}{_masked_with_fp(m.group(3))}{m.group(4)}", masked
+-    )
++    if _QUOTED_LOG_VALUE_PATTERN.search(masked):
++        masked = _NAMED_SENSITIVE_KV_PATTERN.sub(
++            lambda m: f"{m.group(1)}{m.group(2)}{_masked_with_fp(m.group(3))}{m.group(4)}", masked
++        )
+     # _BEARER_SENSITIVE_PATTERN: 组1=Bearer 前缀, 组2=令牌值。
+     masked = _BEARER_SENSITIVE_PATTERN.sub(
+         lambda m: f"{m.group(1)}{_masked_with_fp(m.group(2))}", masked
