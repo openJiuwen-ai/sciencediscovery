@@ -95,6 +95,15 @@ test("a checkpoint without the current envelope still yields its text", () => {
   assert.equal(aligned.rows[0]!.text, "legacy body");
 });
 
+test("a CRLF checkpoint still yields the summary body, not its envelope", () => {
+  const message = checkpoint("## Primary request\nbody & <keep>");
+  const crlf = { ...message, content: message.content.replaceAll("\n", "\r\n") };
+  const aligned = alignModelInput(undefined, input([crlf, user("q1")]));
+  assert.equal(aligned.rows[0]!.text, "## Primary request\nbody & <keep>");
+  assert.equal((aligned.rows[0]!.text ?? "").includes("Durable context authority contract"), false);
+  assert.equal((aligned.rows[0]!.text ?? "").includes("<durable_context_data>"), false);
+});
+
 test("a rewritten old message marks a trim without inventing a message count", () => {
   const previous = input([user("q1"), assistant("a1"), tool("old output"), assistant("a2")]);
   const aligned = alignModelInput(previous, input([user("q1"), assistant("a1"), tool("pruned preview"), assistant("a2"), user("q2")]));

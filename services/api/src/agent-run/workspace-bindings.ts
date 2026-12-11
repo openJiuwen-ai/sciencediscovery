@@ -97,6 +97,10 @@ export interface WorkspaceExecutionBindingOptions {
   sessionId: string;
   store: SessionStore;
   workspaceRoot: string;
+  /** The validated external Project root when the workspace is the user's own
+   *  folder. Sent with every execution so the Runner can authorize it (and
+   *  exempt it from the product workspace quota). */
+  workspaceExternalRoot?: string;
   /** When set, this workspace runs inside a subagent: passed through to
    * provenanceRecorder.execute* so products hang off the subagent's child
    * SubTask instead of a per-execution SubTask. Absent in main-agent context. */
@@ -180,6 +184,9 @@ export function createWorkspaceExecutionBindings(
         runnerClient: options.runnerClient,
         ...(options.skillPackagesRoot ? { skillPackagesRoot: options.skillPackagesRoot } : {}),
       };
+    }
+    if (options.workspaceExternalRoot) {
+      throw new Error("An external workspace Project can only run on the local machine; its folder exists only there");
     }
     const target = options.remoteTargets?.find((candidate) => candidate.runnerId === requested);
     if (!target) {
@@ -351,6 +358,14 @@ export function createWorkspaceExecutionBindings(
    */
   const prepareExecutionTarget = async (machine: string | undefined, signal?: AbortSignal, toolCallId?: string,
     summary = "Scientific execution", requiresShell = false) => {
+    if (options.workspaceExternalRoot) {
+      // Say the folder is gone before spending a Runner readiness probe or
+      // creating an execution record the user would see as a mystery failure.
+      const status = await options.store.projectWorkspaceStatus(options.store.getSession(options.sessionId)!.projectId);
+      if (!status.exists || !status.writable) {
+        throw new Error(`${status.reason ?? "The external workspace folder is unavailable"}. Choose the folder again for this Project.`);
+      }
+    }
     const runner = await checkRunner(machine, signal, false, requiresShell);
     if (!runner.ready) {
       const shellUnavailable = requiresShell && runner.capability?.shell?.available === false;
@@ -458,6 +473,7 @@ export function createWorkspaceExecutionBindings(
         ...npuDevices(target.runnerId),
         ...(target.remoteHostAlias ? { remoteHostAlias: target.remoteHostAlias } : {}),
         ...(target.runnerWorkspaceKey ? { runnerWorkspaceKey: target.runnerWorkspaceKey } : {}),
+        ...(!target.runnerWorkspaceKey && options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
         ...sandboxEgressProxy(permissionEpoch),
         sessionId: options.sessionId,
         signal,
@@ -511,6 +527,9 @@ export function createWorkspaceExecutionBindings(
   };
   const directScope = async (runnerId: string, cwdValue: string, signal?: AbortSignal) => {
     signal?.throwIfAborted();
+    if (options.workspaceExternalRoot) {
+      throw new Error("Direct host execution is not available for an external workspace Project; run the command in the sandboxed workspace instead");
+    }
     const target = resolveExecutionTarget(runnerId);
     options.store.assertSessionWritable(options.sessionId);
     if (!options.rootRunId) throw new Error("Direct execution requires an active owning run");
@@ -772,6 +791,7 @@ export function createWorkspaceExecutionBindings(
         ...npuDevices(target.runnerId),
         ...(target.remoteHostAlias ? { remoteHostAlias: target.remoteHostAlias } : {}),
         ...(target.runnerWorkspaceKey ? { runnerWorkspaceKey: target.runnerWorkspaceKey } : {}),
+        ...(!target.runnerWorkspaceKey && options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
         ...sandboxEgressProxy(),
         sessionId: options.sessionId,
         signal,
@@ -808,6 +828,7 @@ export function createWorkspaceExecutionBindings(
             context: { parentExecutionId: environment.recoveryContext.parentExecutionId,
               recoveryPointId: environment.recoveryContext.recoveryPointId, manifestDigest: environment.recoveryContext.manifestDigest },
             runnerId: prepared.runnerId, workspaceRoot: prepared.workspaceRoot, runnerWorkspaceKey: prepared.runnerWorkspaceKey ?? null,
+            workspaceExternalRoot: prepared.workspaceExternalRoot ?? null,
             readOnlyWorkspaceRoot: prepared.readOnlyWorkspaceRoot ?? null, skillPackagesRoot: prepared.skillPackagesRoot ?? null,
             npuDevices: prepared.npuDevices ?? [], networkAccess: epochSandboxNetworkAccess(prepared.permissionEpoch),
             mounts: prepared.permissionEpoch.mounts, explicitHandoff: prepared.explicitHandoff ?? false,
@@ -954,6 +975,7 @@ export function createWorkspaceExecutionBindings(
           ...npuDevices(target.runnerId),
           ...(target.remoteHostAlias ? { remoteHostAlias: target.remoteHostAlias } : {}),
           ...(target.runnerWorkspaceKey ? { runnerWorkspaceKey: target.runnerWorkspaceKey } : {}),
+          ...(!target.runnerWorkspaceKey && options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
           ...sandboxEgressProxy(),
           sessionId: options.sessionId,
           signal,

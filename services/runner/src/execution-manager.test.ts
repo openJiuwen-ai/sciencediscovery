@@ -8,11 +8,11 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 
-import { lstat, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { RefStore, VersionStore, withWorkspaceMutation, withWorkspaceRetirement, workspaceHeadName } from "@sciencediscovery/cas";
+import { markExternalWorkspaceRoot, RefStore, VersionStore, withWorkspaceMutation, withWorkspaceRetirement, workspaceHeadName } from "@sciencediscovery/cas";
 import type { ExecutionOwner, ShellExecutionRequest, ShellExecutionResult } from "@sciencediscovery/schema";
 import { executionDigestVectors } from "../../../test/support/execution-digest-vectors.js";
 import { ExecutionManager, ExecutionManagerError, type ExecutionQuarantineDiagnostic } from "./execution-manager.js";
@@ -294,6 +294,49 @@ test("failed atomic ref publication never reports an unrooted Execution version"
   assert.equal(execution.version, undefined, "CAS bytes alone are not a committed Workspace version");
   assert.match(execution.error!, /ref publication failure/);
   assert.throws(() => manager.start(request(workspace, "later"), async () => result("later")), /repair storage/);
+});
+
+test("an external workspace's publication failure keeps the failure verdict without poisoning the user's folder", async (context) => {
+  const { manager, root } = await fixture(context);
+  const outside = await mkdtemp(resolve(tmpdir(), "external-workspace-"));
+  const folder = resolve(outside, "user-folder");
+  await mkdir(folder);
+  context.after(() => rm(outside, { recursive: true, force: true }));
+  // The Project recorded this folder as an external root before the run; that
+  // marker is what keeps versioning and coordination out of the user's folder
+  // (Issue #2142). The data directory is the Runner's own root.
+  const externalRoot = await markExternalWorkspaceRoot(root, folder);
+  const external = (id: string) => ({ ...request(externalRoot, id), workspaceExternalRoot: externalRoot });
+  // Fail the record write that precedes the publication journal, so the catch
+  // that settles a failed publication is the one under test: with the journal
+  // already written the execution would (correctly) stay `unknown` instead.
+  const putRecord = VersionStore.prototype.putRecord;
+  context.mock.method(VersionStore.prototype, "putRecord", async function (this: VersionStore, kind: string, ...rest: unknown[]) {
+    if (kind === "WorkspaceExecution") throw new Error("injected workspace version commit failure");
+    return (putRecord as (...args: unknown[]) => Promise<unknown>).apply(this, [kind, ...rest]);
+  });
+  manager.start(external("external-publication"), async () => {
+    await writeFile(resolve(externalRoot, "analysis.csv"), "x,y\n");
+    return result("external-publication");
+  });
+  await until(() => manager.get("external-publication", owner).state === "failed");
+  const record = manager.get("external-publication", owner);
+  // The command exited 0, but a versioning failure is the Runner's own failure
+  // (#2058), so the record reports it and commits no workspace version.
+  assert.equal(record.outcome, "infrastructure-failed");
+  assert.match(record.error!, /injected workspace version commit failure/);
+  assert.equal(record.version, undefined, "CAS bytes alone are not a committed Workspace version");
+  assert.equal(record.result!.workspaceSnapshot, undefined, "an external folder is never snapshotted");
+  // The user's folder holds only what the command wrote, and no coordination or
+  // poisoning marker is left in it or beside it: those stay in the data directory.
+  assert.deepEqual(await readdir(externalRoot), ["analysis.csv"]);
+  assert.deepEqual(await readdir(outside), ["user-folder"]);
+  // The failure is not durable: once storage recovers the same folder runs again,
+  // so a versioning failure cannot brick a Project the user chose.
+  context.mock.restoreAll();
+  manager.start(external("external-retry"), async () => result("external-retry"));
+  await until(() => manager.get("external-retry", owner).state === "completed");
+  assert.equal(manager.get("external-retry", owner).outcome, "succeeded");
 });
 
 test("a caught HTTP denial still fails the managed execution and commits its partial workspace", async context => {

@@ -1705,6 +1705,7 @@ async function executeAgentRun(
       ...(scientificEnvironments ? { scientificEnvironments } : {}),
       sessionId,
       store,
+      ...(store.externalRootForSession(sessionId) ? { workspaceExternalRoot: store.externalRootForSession(sessionId)! } : {}),
       workspaceRoot: store.workspacePath(sessionId),
     }),
     ...mainMcpTools,

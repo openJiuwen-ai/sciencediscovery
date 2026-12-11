@@ -9,9 +9,9 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, s
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { stat } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
-import { dirname, join, basename } from "node:path";
+import { dirname, isAbsolute, join, basename, relative, resolve } from "node:path";
 import { parseEnv } from "node:util";
 import { bootstrapPackaged, buildIdentity, needsUnpack, packagedEnv, packagedPaths, readBuildManifest, type PackagedPaths } from "./bootstrap.ts";
 import { healthUrl, resolveDataDir, resolveRepoRoot, tokenFilePath, uiUrl, usesJiuwenAdapter } from "./config.ts";
@@ -2204,6 +2204,72 @@ ipcMain.handle("sd-shell:export-history-forget", async (_event, id: unknown) => 
   if (!row) return { ok: false };
   exportDestinations.forget(row.token);
   return { ok: exportHistory().forget(id) };
+});
+
+// --- external Project folders (issue #2142) -----------------------------------
+// The renderer never supplies a path of its own choosing to open: it may ask
+// for a native folder picker, and it may open a folder this process handed out
+// earlier (or one inside the current data dir). The server still validates the
+// folder before a Project uses it; this list only keeps "open in file manager"
+// from becoming an arbitrary-path primitive.
+interface RegisteredExternalRoots { roots: string[] }
+function registeredExternalRootsPath(): string {
+  return join(app.getPath("userData"), "external-workspaces.json");
+}
+function readRegisteredExternalRoots(): Set<string> {
+  try {
+    const parsed = JSON.parse(readFileSync(registeredExternalRootsPath(), "utf8")) as Partial<RegisteredExternalRoots>;
+    return new Set((Array.isArray(parsed.roots) ? parsed.roots : []).filter((root): root is string => typeof root === "string" && isAbsolute(root)));
+  } catch {
+    return new Set();
+  }
+}
+const registeredExternalRoots = readRegisteredExternalRoots();
+function saveRegisteredExternalRoots(): void {
+  try {
+    writeFileSync(registeredExternalRootsPath(), JSON.stringify({ roots: [...registeredExternalRoots] }, null, 2), "utf8");
+  } catch (error) {
+    log(`external folder registry could not be saved: ${String(error)}`);
+  }
+}
+function pathIsInside(path: string, parent: string): boolean {
+  const candidate = relative(parent, path);
+  return candidate === "" || (!candidate.startsWith("..") && !isAbsolute(candidate));
+}
+function registerExternalRoot(real: string): void {
+  if (registeredExternalRoots.has(real)) return;
+  registeredExternalRoots.add(real);
+  saveRegisteredExternalRoots();
+}
+
+ipcMain.handle("sd-shell:workspace-pick", async () => {
+  if (!mainWindow) return null;
+  const picked = await dialog.showOpenDialog(mainWindow, { properties: ["openDirectory", "createDirectory"] });
+  const chosen = picked.canceled ? undefined : picked.filePaths[0];
+  if (!chosen) return null;
+  try {
+    const real = await realpath(chosen);
+    registerExternalRoot(real);
+    return { path: real };
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle("sd-shell:storage-open", async (_event, target: unknown) => {
+  if (typeof target !== "string" || !target.trim()) return { ok: false, reason: "invalid" };
+  let real: string;
+  try {
+    real = await realpath(target);
+  } catch {
+    return { ok: false, reason: "missing" };
+  }
+  const dataDir = effectiveDataDir(process.env, wizardData);
+  const allowed = (dataDir !== null && pathIsInside(real, resolve(dataDir)))
+    || [...registeredExternalRoots].some((root) => pathIsInside(real, root));
+  if (!allowed) return { ok: false, reason: "not-authorized" };
+  const failure = await electronShell.openPath(real);
+  return failure ? { ok: false, message: failure, reason: "unopenable" } : { ok: true };
 });
 
 const appStartAt = Date.now();

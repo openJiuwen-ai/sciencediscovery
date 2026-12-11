@@ -1959,7 +1959,7 @@ export function App({ initialToken }: Props) {
   },
     onClearAttachments: actions.clearAttachments,
     onClearCommand: () => setSeededCommand(undefined),
-    onCreateProject: (name) => void actions.createProject(name),
+    onCreateProject: (name, externalRoot) => void actions.createProject(name, externalRoot),
     onEvolve: openEvolve,
     onIdeaTree: openIdeaTree,
     onOpenSettings: () => openSettings("models"),

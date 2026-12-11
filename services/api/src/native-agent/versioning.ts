@@ -7,7 +7,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  RefStore, committedWorkspaceSnapshot, StepCommitCoordinator, VersionStore,
+  RefStore, committedWorkspaceSnapshot, isExternalWorkspaceRoot, StepCommitCoordinator, VersionStore,
   type AgentStateRef, type TrajectoryStep,
 } from "@sciencediscovery/cas";
 import type { RuntimeMessage, RuntimeToolCall, RunEvent, TurnLifecycle } from "@sciencediscovery/runtime-core";
@@ -125,11 +125,16 @@ export class AgentStateAssembler {
   async assemble(input: Omit<AgentStateSnapshot, "workspace" | "runtime" | "authorities" | "forkFidelity">, view?: StateView): Promise<AgentStateRef> {
     const authorities = view ? view.read("authorities") : await recordingStage("authority_capture", this.identity, () => this.readAuthorities());
     const workspace = view ? view.read<AgentStateRef>("workspace") : await this.captureWorkspace();
+    // An external Project's folder is intentionally not versioned. Record that
+    // honestly instead of claiming the empty tree beside it is restorable.
+    const externalWorkspace = await isExternalWorkspaceRoot(this.store.dataDir, this.workspaceRoot);
     return this.store.putRecord("AgentStateSnapshot", jsonValue({
       ...input, workspace, runtime: view ? view.read("runtime") : this.readRuntime(), authorities,
       ...(view ? { checkpoint: view.checkpoint } : {}),
       forkFidelity: [
-        { component: "agent-state-and-workspace", fidelity: "restorable", detail: "Captured logical state and Linux file tree; no restore API in this phase" },
+        externalWorkspace
+          ? { component: "agent-state-and-workspace", fidelity: "reference-only", detail: "The external workspace folder is not captured; its files are not restorable from this snapshot" }
+          : { component: "agent-state-and-workspace", fidelity: "restorable", detail: "Captured logical state and Linux file tree; no restore API in this phase" },
         { component: "kernel-environment-memory-graph", fidelity: "reference-only", detail: "External authority identifiers are captured; process heaps and graph databases are not snapshotted" },
         { component: "external-effects", fidelity: "external-side-effect", detail: "Network calls, remote jobs and external writes cannot be rolled back" },
       ],
@@ -156,7 +161,7 @@ export class AgentVersionRecorder<M extends RuntimeMessage, I, U> implements Tur
   private assemblyTrace: unknown = null;
   private currentTurn = 0;
   private responseId?: string;
-  /** The turn esponseId was announced for, so a late id is only reused by its own record. */
+  /** The turn responseId was announced for, so a late id is only reused by its own record. */
   private responseIdTurn?: number;
   private pending = Promise.resolve();
   private readonly assembler: AgentStateAssembler;

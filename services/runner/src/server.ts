@@ -62,6 +62,8 @@ import {
   RESOURCE_LIMIT_MODE,
   RUNNER_VERSION,
   sandboxLaunchProfile,
+  assertExternalWorkspaceGrant,
+  authorizedWorkspaceRoots,
   validatedWorkspace,
   type ExecutorConfig,
 } from "./executor.js";
@@ -82,7 +84,7 @@ import { SessionEnvProfileStore } from "./session-env-profile.js";
 import { ShellSessionManager } from "./shell-session-manager.js";
 import { agentExecutionKey, KeyedTaskQueue, requestAgentExecutionKey } from "./agent-execution.js";
 import { ExecutionManager, ExecutionManagerError } from "./execution-manager.js";
-import { committedWorkspaceSnapshot, publishWorkspaceFile, RefStore, streamSnapshotFile, VersionStore, withWorkspaceMutation,
+import { committedWorkspaceSnapshot, markExternalWorkspaceRoot, publishWorkspaceFile, RefStore, streamSnapshotFile, VersionStore, withWorkspaceMutation,
   workspaceSnapshotFiles, type AgentStateRef, type SnapshotFile } from "@sciencediscovery/cas";
 import { HostNpuJobBroker } from "./npu-broker.js";
 
@@ -307,10 +309,20 @@ async function resolveExecutionWorkspace(
   execution: PythonExecutionRequest | ShellExecutionRequest,
 ): Promise<void> {
   if (execution.runnerWorkspaceKey) {
+    // A logical remote workspace and a host path the control API authorized are
+    // different machines' paths; a request carrying both is malformed.
+    if (execution.workspaceExternalRoot) throw new Error("An external workspace cannot be resolved through runnerWorkspaceKey");
     execution.workspaceRoot = await remoteWorkspaceRoot(config.dataDir, execution.runnerWorkspaceKey);
     delete execution.readOnlyWorkspaceRoot;
   }
-  execution.workspaceRoot = await validatedWorkspace(config.dataDir, execution.workspaceRoot, config.extraWorkspaceRoots);
+  if (execution.workspaceExternalRoot) await assertExternalWorkspaceGrant(config.dataDir, execution.workspaceExternalRoot);
+  execution.workspaceRoot = await validatedWorkspace(config.dataDir, execution.workspaceRoot, authorizedWorkspaceRoots(config, execution));
+  if (execution.workspaceExternalRoot) {
+    // Record the grant before any execution wraps this root: workspace
+    // versioning then knows not to snapshot the user's whole folder and not to
+    // leave coordination or a failure marker beside it.
+    await markExternalWorkspaceRoot(config.dataDir, execution.workspaceRoot);
+  }
 }
 
 function currentExecutionUser(): string {

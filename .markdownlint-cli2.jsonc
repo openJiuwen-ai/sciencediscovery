@@ -3,6 +3,7 @@
     "README.md",
     "README_zh.md",
     "CONTRIBUTING.md",
+    ".github/PULL_REQUEST_TEMPLATE.md",
     "docs/**/*.md",
     "skills/**/*.md"
   ],

@@ -2,35 +2,6 @@
   "version": 1,
   "entries": [
     {
-      "source": "services/api/src/subagents/index.ts",
-      "risk": "P1",
-      "owner": "api",
-      "tests": [
-        {
-          "source": "services/api/src/server.test.ts",
-          "layer": "ut",
-          "complexity": "C3"
-        }
-      ]
-    },
-    {
-      "source": "services/api/src/workspace-transfers.ts",
-      "risk": "P1",
-      "owner": "api",
-      "tests": [
-        {
-          "source": "services/api/src/workspace-transfers.test.ts",
-          "layer": "ut",
-          "complexity": "C3"
-        },
-        {
-          "source": "services/api/src/server.test.ts",
-          "layer": "ut",
-          "complexity": "C3"
-        }
-      ]
-    },
-    {
       "source": "services/api/src/runs/subagent-foreground-executions.ts",
       "risk": "P2",
       "owner": "api",
@@ -87,18 +58,6 @@
           "source": "services/api/src/agent-run/hyperbot-agent.test.ts",
           "layer": "ut",
           "complexity": "C2"
-        }
-      ]
-    },
-    {
-      "source": "services/api/src/agent-run/workspace-bindings.ts",
-      "risk": "P1",
-      "owner": "api",
-      "tests": [
-        {
-          "source": "services/api/src/agent-run/workspace-bindings.test.ts",
-          "layer": "ut",
-          "complexity": "C3"
         }
       ]
     },
@@ -5932,6 +5891,201 @@
           "source": "services/api/src/mcp/transport-fault-st.test.ts",
           "layer": "st",
           "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/NewProjectDialog.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/new-project-dialog.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/store/external-workspace.ts",
+      "risk": "P0",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/store-external-workspace.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "packages/cas/src/external-workspaces.ts",
+      "risk": "P0",
+      "owner": "cas",
+      "tests": [
+        {
+          "source": "packages/cas/src/external-workspaces.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/api/sessions.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/api-sessions.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/app/shell-bridge.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/shell-bridge.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/store.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/store-external-workspace.test.ts",
+          "layer": "ut",
+          "complexity": "C4"
+        },
+        {
+          "source": "services/api/src/store-deletion.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/workspace-bindings.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/workspace-bindings.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "packages/schema/src/project.ts",
+      "risk": "P2",
+      "owner": "schema",
+      "tests": [
+        {
+          "source": "packages/schema/src/project-runner-selection.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
+      "source": "packages/schema/src/environment.ts",
+      "risk": "P2",
+      "owner": "schema",
+      "tests": [
+        {
+          "source": "services/runner/src/direct-execution-host-shell.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "packages/cas/src/workspace-copy.ts",
+      "risk": "P1",
+      "owner": "cas",
+      "tests": [
+        {
+          "source": "services/api/src/workspace-copy.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/subagents/index.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/subagents-external-workspace.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        },
+        {
+          "source": "services/api/src/server.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/workspace-transfers.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/workspace-transfers.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/server.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/evolution/workspace-input.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/evolution/workspace-input.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/native-agent/versioning.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/native-agent/versioning.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/evolution/orchestrator.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/evolution/orchestrator.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
         }
       ]
     }

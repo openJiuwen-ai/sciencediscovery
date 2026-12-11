@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { TestContext } from "node:test";
 
-import { VersionStore } from "@sciencediscovery/cas";
+import { markExternalWorkspaceRoot, VersionStore } from "@sciencediscovery/cas";
 import type { RunnerClient } from "@sciencediscovery/executor";
 import { WorkspaceTransfers, type TransferEndpoint } from "./workspace-transfers.js";
 const owner = { sessionId: "session", agentId: "main" };
@@ -57,6 +57,19 @@ test("one Transfer service covers local/local, local/remote, remote/local and re
   assert.equal(b.get("data")?.toString(), "original");
   assert.throws(() => manager.get(manager.list(owner)[0]!.id, { ...owner, agentId: "child" }), /not found/);
   assert.throws(() => manager.start(owner, { sourceWorkspaceId: "foreign", targetWorkspaceId: "local-a", files: [{ sourcePath: "data", targetPath: "data" }] }, { resolve }), /unauthorized/);
+});
+
+test("a transfer from an external workspace is refused instead of reading an empty snapshot", async (t) => {
+  const { root, source, target, manager } = await fixture(t);
+  await writeFile(join(source, "data"), "user data");
+  await markExternalWorkspaceRoot(root, source);
+  const started = manager.start(owner, { sourceWorkspaceId: "external", targetWorkspaceId: "local", files: [{ sourcePath: "data", targetPath: "data" }] }, {
+    resolve: (id) => ({ id, root: id === "external" ? source : target }),
+  });
+  const result = await manager.wait(started.id, owner);
+  assert.equal(result.state, "failed");
+  assert.match(result.error ?? "", /external workspace folder.*not versioned/i);
+  await assert.rejects(readFile(join(target, "data")), { code: "ENOENT" });
 });
 
 test("partial failure retains completed files and never labels the entire transfer completed", async (t) => {

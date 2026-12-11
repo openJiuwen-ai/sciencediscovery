@@ -173,6 +173,16 @@ export interface ScientificExecutionRequest {
   sandboxEgressProxy?: ResolvedProxy;
   /** Logical persistent workspace resolved below the runner's own data root. */
   runnerWorkspaceKey?: string;
+  /**
+   * An external Project root the control API has already validated (realpath,
+   * not a sensitive root, outside the data dir). The Runner accepts it as one
+   * more authorized workspace root and skips the data-dir workspace quota for
+   * it: the directory holds the user's existing repository or dataset, not a
+   * workspace the application allocated. Only the authenticated control plane
+   * sets it, and only the local Runner can honour it — a remote Runner has no
+   * such host path.
+   */
+  workspaceExternalRoot?: string;
   workspaceRoot: string;
 }
 
@@ -330,6 +340,8 @@ export interface ShellExecutionRequest extends ShellRecoveryOptions {
   sandboxEgressProxy?: ResolvedProxy;
   /** Logical persistent workspace resolved below the runner's own data root. */
   runnerWorkspaceKey?: string;
+  /** See ScientificExecutionRequest.workspaceExternalRoot. */
+  workspaceExternalRoot?: string;
   workspaceRoot: string;
 }
 
