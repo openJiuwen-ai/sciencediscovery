@@ -1236,6 +1236,46 @@ class PublicBiomedMcpTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await _arxiv_search("x", 1, 0, "2021-01-01", "2020-01-01")
 
+    async def test_literature_search_compacts_structured_metadata(self) -> None:
+        async def stub(url: str, *, params=None):
+            if "esearch" in url:
+                return {"esearchresult": {"idlist": ["33471974"]}}
+            if "esummary" in url:
+                return {"result": {"33471974": {
+                    "uid": "33471974", "title": "BRCA1 risk", "pubdate": "2021 Feb",
+                    "fulljournalname": "N Engl J Med", "authors": [{"name": "Hu C"}],
+                    "articleids": [{"idtype": "doi", "value": "10.1056/NEJMoa2005936"}],
+                    "history": [{"pubstatus": "pubmed", "date": "2021/01/20"}],
+                    "references": ["huge-ref-list"],
+                }}}
+            return {"resultList": {"result": [{
+                "id": "39475295", "source": "MED", "pmid": "39475295", "pmcid": "PMC11834567",
+                "doi": "10.1200/JCO.24.01146", "title": "Second primary cancer risks",
+                "authorString": "Allen I", "firstPublicationDate": "2025-01-01",
+                "journalTitle": "J Clin Oncol", "citedByCount": 12,
+                "abstractText": "Detailed abstract text.",
+                "authorList": {"author": [{"fullName": "Allen I"}]},
+                "meshHeadingList": {"meshHeading": [{"descriptorName": "BRCA1"}]},
+            }]}}
+
+        with patch("sciencediscovery_gateway.public_biomed_mcp._get_json", new=AsyncMock(side_effect=stub)):
+            epmc = await _europe_pmc_search("brca1", 5)
+            pm = await _pubmed_search("brca1", 5)
+
+        epmc_meta = epmc["records"][0]["structuredData"]
+        self.assertEqual(epmc_meta["doi"], "10.1200/JCO.24.01146")
+        self.assertEqual(epmc_meta["journalTitle"], "J Clin Oncol")
+        self.assertEqual(epmc_meta["citedByCount"], 12)
+        self.assertNotIn("abstractText", epmc_meta)
+        self.assertNotIn("authorList", epmc_meta)
+        self.assertNotIn("meshHeadingList", epmc_meta)
+
+        pm_meta = pm["records"][0]["structuredData"]
+        self.assertEqual(pm_meta["doi"], "10.1056/NEJMoa2005936")
+        self.assertEqual(pm_meta["fulljournalname"], "N Engl J Med")
+        self.assertNotIn("history", pm_meta)
+        self.assertNotIn("references", pm_meta)
+
 
 
 if __name__ == "__main__":

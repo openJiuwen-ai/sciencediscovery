@@ -121,6 +121,7 @@ test("literature searches shed duplicated provider payload before abstract text"
   const { response, store } = await dispatch(canonical, false, "europe-pmc", "search");
   const view = JSON.parse(response.content);
   assert.ok(Buffer.byteLength(response.content) <= 48 * 1024);
+  assert.ok(Array.isArray(view.records), response.content);
   assert.equal(view.records.length, 8);
   for (const record of view.records) {
     assert.equal(record.abstract, abstract);
@@ -148,6 +149,7 @@ test("structured sources keep provider payload while reducing abstract text", as
   const { response } = await dispatch(canonical, false, "pdb", "lookup_structure");
   const view = JSON.parse(response.content);
   assert.ok(Buffer.byteLength(response.content) <= 48 * 1024);
+  assert.ok(Array.isArray(view.records), response.content);
   assert.equal(view.records.length, 8);
   for (const [index, record] of view.records.entries()) {
     assert.equal(record.id, `4HHB${index}`);
@@ -352,6 +354,7 @@ test("field-level reduction says so instead of advising a smaller query (#1891)"
   const view = JSON.parse(response.content);
 
   assert.equal(view.truncated, true);
+  assert.ok(Array.isArray(view.records), response.content);
   assert.equal(view.records.length, 8);
   assert.equal(view.recordsOmitted, undefined);
   assert.ok(view.records.some((record: { abstractTruncated?: boolean }) => record.abstractTruncated === true));
@@ -405,4 +408,22 @@ test("the three loss shapes name different recoveries (#2091 M08)", async () => 
   assert.equal(paged.hasMore, true);
   assert.equal(paged.nextOffset, 25);
   assert.equal(paged._retainedOutput, undefined);
+});
+
+test("literature searches stay within the tighter 28 KiB search budget", async () => {
+  const canonical = { records: Array.from({ length: 8 }, (_, index) => ({
+    abstract: "B".repeat(1_200),
+    identifier: `3347197${index}`,
+    primaryCitation: { identifier: `3347197${index}`, source: "pubmed",
+      markdown: `[PubMed:3347197${index}](https://pubmed.ncbi.nlm.nih.gov/3347197${index}/)` },
+    structuredData: { rawBlob: "R".repeat(3_500) },
+    title: `PubMed study ${index}`,
+  })) };
+  const { response } = await dispatch(canonical, false, "pubmed", "search");
+  const view = JSON.parse(response.content);
+  assert.ok(Buffer.byteLength(response.content, "utf8") <= 29 * 1024);
+  assert.ok(Array.isArray(view.records), response.content);
+  assert.equal(view.records.length, 8);
+  assert.ok(view.records.every((record: { abstract?: string }) => record.abstract === "B".repeat(1_200)));
+  assert.ok(view.records.some((record: { structuredData?: { truncated?: boolean } }) => record.structuredData?.truncated === true));
 });

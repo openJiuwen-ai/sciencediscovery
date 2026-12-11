@@ -412,12 +412,33 @@ async def _pubmed_search(query: str, limit: int,
         title = _clean(item.get("title"), 1_000) or f"PubMed {pmid}"
         authors = [_clean(author.get("name"), 200) for author in item.get("authors", []) if isinstance(author, dict)]
         pubdate = _clean(item.get("pubdate"), 40)
+        doi = next(
+            (a.get("value") for a in item.get("articleids", []) if isinstance(a, dict) and a.get("idtype") == "doi"),
+            None,
+        )
+        compact_meta = {
+            key: value
+            for key, value in (
+                ("uid", item.get("uid")),
+                ("source", item.get("source")),
+                ("pubdate", pubdate),
+                ("epubdate", item.get("epubdate")),
+                ("fulljournalname", item.get("fulljournalname")),
+                ("volume", item.get("volume")),
+                ("issue", item.get("issue")),
+                ("pages", item.get("pages")),
+                ("elocationid", item.get("elocationid")),
+                ("pubtype", item.get("pubtype")),
+                ("doi", doi),
+            )
+            if value not in (None, "", [])
+        }
         records.append(_record(
             "pubmed",
             pmid,
             title,
             format_external_url("data_sources.ncbi.pubmed_article_template", pmid=pmid),
-            item,
+            compact_meta,
             authors=[author for author in authors if author],
             role="primary-literature",
             scope="metadata",
@@ -454,12 +475,35 @@ async def _europe_pmc_search(query: str, limit: int,
                 "data_sources.europe_pmc.article_template", source=source or "MED", identifier=source_id
             )
         )
+        journal_info = item.get("journalInfo") if isinstance(item.get("journalInfo"), dict) else {}
+        journal = journal_info.get("journal") if isinstance(journal_info.get("journal"), dict) else {}
+        pub_type_list = item.get("pubTypeList") if isinstance(item.get("pubTypeList"), dict) else {}
+        compact_meta = {
+            key: value
+            for key, value in (
+                ("id", source_id),
+                ("source", source),
+                ("pmid", item.get("pmid")),
+                ("pmcid", pmcid or None),
+                ("doi", item.get("doi")),
+                ("journalTitle", item.get("journalTitle") or journal.get("title")),
+                ("pubYear", item.get("pubYear")),
+                ("firstPublicationDate", item.get("firstPublicationDate")),
+                ("volume", item.get("journalVolume")),
+                ("issue", item.get("issue")),
+                ("pageInfo", item.get("pageInfo")),
+                ("pubType", pub_type_list.get("pubType")),
+                ("citedByCount", item.get("citedByCount")),
+                ("isOpenAccess", item.get("isOpenAccess")),
+            )
+            if value not in (None, "", [])
+        }
         records.append(_record(
             "europe-pmc",
             identifier,
             title,
             url,
-            item,
+            compact_meta,
             abstract=abstract or None,
             authors=[name.strip() for name in _clean(item.get("authorString"), 4_000).split(",") if name.strip()],
             role="primary-literature",

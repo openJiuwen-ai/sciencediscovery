@@ -21,6 +21,7 @@ import { neutralizeUntrustedTags } from "@sciencediscovery/tools";
 export const MCP_MODEL_RESULT_MAX_BYTES = 48 * 1024;
 // Reserve room for the registry's full-result reference and recovery instruction.
 const MCP_VIEW_BUDGET = MCP_MODEL_RESULT_MAX_BYTES - 1_024;
+const LITERATURE_SEARCH_VIEW_BUDGET = 28 * 1024 - 1_024;
 // The retained copy exists so read_tool_output can page the complete safe
 // result back in, and it costs a whole second copy of the provider result on
 // every lossy call: a full JSON serialization plus the stored text. Measured on
@@ -175,7 +176,13 @@ function artifactView(result: JsonObject, sourceId: string, toolId: string, stat
   };
 }
 
-function fitEvidenceView(view: JsonObject, recordsKey: "papers" | "records", state: ProjectionState, duplicatePayloadFirst = false): JsonObject {
+function fitEvidenceView(
+  view: JsonObject,
+  recordsKey: "papers" | "records",
+  state: ProjectionState,
+  duplicatePayloadFirst = false,
+  budgetBytes = MCP_VIEW_BUDGET,
+): JsonObject {
   const records = view[recordsKey] as JsonObject[];
   let omitted = 0;
   let payloadTruncated = false;
@@ -193,7 +200,7 @@ function fitEvidenceView(view: JsonObject, recordsKey: "papers" | "records", sta
     payloadTruncated = true;
     return true;
   };
-  while (utf8Bytes(view) > MCP_VIEW_BUDGET) {
+  while (utf8Bytes(view) > budgetBytes - 256) {
     state.lossy = true;
     if (duplicatePayloadFirst && reduceLargestPayload(["structuredData"])) continue;
     const withAbstract = records
@@ -247,7 +254,7 @@ function fitEvidenceView(view: JsonObject, recordsKey: "papers" | "records", sta
       if (view.hasMore === true) view.instruction += " Use nextOffset to request the next result page.";
     }
   }
-  if (utf8Bytes(view) <= MCP_VIEW_BUDGET) return view;
+  if (utf8Bytes(view) <= budgetBytes) return view;
   return {
     sourceId: view.sourceId,
     toolId: view.toolId,
@@ -283,7 +290,8 @@ function evidenceView(result: JsonObject, sourceId: string, toolId: string, stat
     view.instruction = "Use nextOffset to request the next result page.";
   }
   if (Object.keys(result).some(key => !RESULT_ENVELOPE_KEYS.has(key))) state.lossy = true;
-  return fitEvidenceView(view, recordsKey, state, LITERATURE_SOURCE_IDS.has(sourceId));
+  const isLiteratureSearch = LITERATURE_SOURCE_IDS.has(sourceId) && toolId.includes("search");
+  return fitEvidenceView(view, recordsKey, state, LITERATURE_SOURCE_IDS.has(sourceId), isLiteratureSearch ? LITERATURE_SEARCH_VIEW_BUDGET : MCP_VIEW_BUDGET);
 }
 
 function compactUnknown(value: unknown, state: ProjectionState, depth = 0): unknown {
