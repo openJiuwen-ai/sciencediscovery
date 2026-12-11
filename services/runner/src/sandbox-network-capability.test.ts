@@ -63,4 +63,10 @@ test("the startup banner does not advertise a boundary the host cannot hold", as
 
   const seatbelt = sandboxNetworkBanner(await sandboxNetworkCapability("seatbelt", gateways));
   assert.equal(seatbelt, ", domain-allowlist and open available");
+
+  // An answer that does not say whether the host enforces it is not evidence
+  // that it does: the banner fails closed rather than advertising the modes.
+  const unknown = sandboxNetworkBanner({ available: true, modes: ["none", "domain-allowlist", "open"] });
+  assert.match(unknown, /domain-allowlist unavailable/);
+  assert.doesNotMatch(unknown, /and open available/);
 });
