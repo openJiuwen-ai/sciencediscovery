@@ -22,6 +22,7 @@ import { commitsOnEnter } from "../app/ime-enter.js";
 import { TEXT } from "../text.js";
 import { claimsEscape } from "./dialog-escape.js";
 import { useDialogFocusTrap } from "./use-dialog-focus-trap.js";
+import { NavigationGlyph } from "./NavigationGlyph.js";
 import { SidebarToggle } from "./SidebarToggle.js";
 import { AboutSettings } from "./settings/AboutSettings.js";
 import { GeneralSettings } from "./settings/GeneralSettings.js";
@@ -69,7 +70,7 @@ const CATEGORIES: { groups: SettingsGroup[]; id: CategoryId }[] = [
   // 科学记忆 is how the agent remembers what it read and made, so it sits with
   // the intelligence settings and after 专家, the last thing that is given to
   // the agent rather than the environment it runs in.
-  { groups: ["models", "usage", "skills", "mcp", "specialists", "idea-tree", "memory", "web"], id: "intelligence" },
+  { groups: ["models", "usage", "idea-tree", "memory", "web"], id: "intelligence" },
   { groups: ["sandbox-network", "proxies", "remote"], id: "connection" },
   { groups: ["timeouts", "quotas", "session-management", "export-history"], id: "workspace" },
 ];
@@ -120,6 +121,7 @@ export function SystemSettingsDialog({
   signedIn,
   state,
 }: Props) {
+  const capabilityPage = group === "skills" || group === "mcp" || group === "specialists";
   const [collapsed, setCollapsed] = useState<Partial<Record<CategoryId, boolean>>>({});
   /** The directory folds away like the session sidebar it sits where of; the
    *  pane keeps the width rather than reflowing around a zero column. */
@@ -319,7 +321,7 @@ export function SystemSettingsDialog({
       <section
         aria-label={TEXT.settings.system.title}
         aria-modal="true"
-        className={`config-panel${navOpen ? "" : " is-nav-collapsed"}${group === "specialists" && specialistSubpage ? " is-specialist-subpage" : ""}`}
+        className={`config-panel${navOpen && !capabilityPage ? "" : " is-nav-collapsed"}${group === "specialists" && specialistSubpage ? " is-specialist-subpage" : ""}`}
         ref={panel}
         role="dialog"
         tabIndex={-1}
@@ -438,7 +440,7 @@ export function SystemSettingsDialog({
                           title={TEXT.settings.system.groups[item].description}
                           type="button"
                         >
-                          <strong>{TEXT.settings.system.groups[item].label}</strong>
+                          <NavigationGlyph group={item} /><strong>{TEXT.settings.system.groups[item].label}</strong>
                         </button>
                       </li>
                     ))}
@@ -453,7 +455,7 @@ export function SystemSettingsDialog({
           {/* Folded, the directory's folder moves to the pane's top-left,
               where the session bar keeps its own: outside the scrolling
               detail, so a long page cannot carry it away. */}
-          {navOpen ? null : (
+          {navOpen || capabilityPage ? null : (
             <div className="settings-main-fold">
               <SidebarToggle onClick={() => setNavOpen(true)} open={false} />
             </div>

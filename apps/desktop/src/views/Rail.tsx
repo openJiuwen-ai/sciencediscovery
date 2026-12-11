@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import type { UserSession } from "../auth/session.js";
+import { NavigationGlyph } from "./NavigationGlyph.js";
 import { TEXT } from "../text.js";
 
 interface Props {
@@ -28,6 +29,8 @@ interface Props {
   /** Leaves 设置 for the task surface. */
   onSelectTask: () => void;
   settingsOpen: boolean;
+  activeCapability?: "skills" | "mcp" | "specialists";
+  onOpenCapability?: (group: "skills" | "mcp" | "specialists") => void;
 }
 
 /** The rail's glyphs are drawn here rather than imported: the handoff ships
@@ -69,7 +72,8 @@ function UserGlyph() {
  * collapsed left column sits at the left edge of the page itself, not in this
  * rail: the expand control is part of the surface that lost its column.
  */
-export function Rail({ account, accountOpen, onOpenAccount, onOpenSettings, onSelectTask, settingsOpen }: Props) {
+export function Rail({ account, accountOpen, onOpenAccount, onOpenSettings, onSelectTask, settingsOpen, activeCapability, onOpenCapability }: Props) {
+  const onSettings = settingsOpen && !activeCapability;
   const onTask = !settingsOpen && !accountOpen;
   return (
     <nav aria-label={TEXT.appName} className="rail">
@@ -87,9 +91,16 @@ export function Rail({ account, accountOpen, onOpenAccount, onOpenSettings, onSe
           <TaskGlyph />
           <span>{TEXT.rail.task}</span>
         </button>
+        {(["skills", "mcp", "specialists"] as const).map((group) => (
+          <button key={group} type="button" className={`rail-item${settingsOpen && activeCapability === group ? " is-active" : ""}`}
+            aria-current={settingsOpen && activeCapability === group ? "page" : undefined}
+            onClick={() => onOpenCapability?.(group)} title={TEXT.settings.system.groups[group].label}>
+            <NavigationGlyph group={group} /><span>{group === "mcp" ? "MCP" : TEXT.settings.system.groups[group].label}</span>
+          </button>
+        ))}
         <button
-          aria-current={settingsOpen ? "page" : undefined}
-          className={`rail-item${settingsOpen ? " is-active" : ""}`}
+          aria-current={onSettings ? "page" : undefined}
+          className={`rail-item${onSettings ? " is-active" : ""}`}
           data-guide="settings"
           onClick={onOpenSettings}
           title={TEXT.rail.settings}
