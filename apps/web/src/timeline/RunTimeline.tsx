@@ -18,6 +18,7 @@ import type {
   ArtifactReviewRun,
   ComposerReference,
   IdeaTreePhase,
+  PermissionAction,
   PermissionDecision,
   PermissionRequest,
   RunStreamEvent,
@@ -143,6 +144,14 @@ export type RunTimelineEntry =
       purpose: string;
       runnerId: string;
       type: "network-authorization";
+    }
+  | {
+      action: PermissionAction;
+      authorizationId: string;
+      id: string;
+      reason: string;
+      resource: string;
+      type: "auto-approved";
     }
   | {
       id: string;
@@ -672,11 +681,22 @@ export function reduceRunTimeline(
   // only account of what it opened. Keyed by the authorization so a live event
   // and its replay land on one entry instead of stacking duplicates.
   if (event.type === "permission.auto_authorized") {
-    // The web timeline only draws the sandbox-egress form. Auto's read-only
-    // decisions are shown on the desktop; skipping them here keeps the web
-    // timeline from inventing an empty network line.
-    if (!event.hosts?.length) return finishThinking(entries);
+    // Sandbox egress and Auto's read-only decisions share this event. Both are
+    // rendered: the first is scoped to one execution, the second is the
+    // transcript's only account of what Auto let through without a card.
     const finished = finishThinking(entries);
+    if (!event.hosts?.length) {
+      const id = `auto-approved-${event.authorizationId}`;
+      if (finished.some((entry) => entry.id === id)) return finished;
+      return [...finished, {
+        action: event.action ?? "code",
+        authorizationId: event.authorizationId,
+        id,
+        reason: event.reason ?? "",
+        resource: event.resource ?? "",
+        type: "auto-approved",
+      }];
+    }
     const id = `network-authorization-${event.authorizationId}`;
     if (finished.some((entry) => entry.id === id)) return finished;
     return [...finished, {
@@ -995,6 +1015,21 @@ export function RunTimeline({
                 purpose: entry.purpose,
                 runner: entry.runnerId,
               })}</p>
+            </aside>
+          );
+        }
+
+        if (entry.type === "auto-approved") {
+          const actionLabel = permissionActionLabel(entry.action, t) ?? entry.action;
+          return (
+            <aside className="boundary-note process-notice auto-approved" key={entry.id}>
+              <span>{statusIcon("completed")}</span>
+              <p>
+                {entry.reason
+                  ? t("timeline.autoApprovedReason", { action: actionLabel, reason: entry.reason })
+                  : t("timeline.autoApproved", { action: actionLabel })}
+                {entry.resource ? <code>{entry.resource}</code> : null}
+              </p>
             </aside>
           );
         }

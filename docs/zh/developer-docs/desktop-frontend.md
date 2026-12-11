@@ -76,7 +76,7 @@
 | `turn.continued` | 工具轮次停在开场白后自动继续一次时的一条可见提示；若续跑仍停在开场白，再显示一条独立提示说明仍未产出结果 |
 | `tool.started`、`tool.completed` | 「工具调用」卡片，按调用发生时所在的回答下标插进回答块之间 |
 | `permission.required`、`permission.resolved` | 带三个按钮的「需要权限」卡片，按 `request.id` 归并，因此重发来的快照不会把决定撤销掉 |
-| `permission.auto_authorized` | 「完全访问」无卡片自动批准的沙箱网络授权状态行，写明 runner、hosts、用途与仅本次执行的范围，按 authorization id 归并，实时与重放只画一行 |
+| `permission.auto_authorized` | 「完全访问」与「自动审批」两档无卡片放行共用这一个事件：带 `hosts` 时是「完全访问」自动批准的沙箱网络授权状态行，写明 runner、hosts、用途与仅本次执行的范围；`source: auto` 时携带 Auto 做出的只读决定的动作、资源与策略原因，作为该轮汇总里的一行普通说明。按 authorization id 归并，实时与重放只画一行 |
 | `artifact.*`、`plan.*`、`subagent.*`、`agent.*`、`session.updated` | 有意延后；单独计数，不计入「未知事件」 |
 
 有两个事件需要表格之外的解释。工具调用是**落位**的而不是罗列的：`AssistantTool` 记下 `after`，即它所跟随的那条 `responses` 的下标，`-1` 表示「在第一条回答之前」。方向要看准：`after === i` 是排在第 i 条回答**之后**，因为这个值是在 `tool.started` 到达时按 `responses.length - 1` 记下的，而那一刻模型刚刚说完第 i 条；把它当成「插在第 i 条之前」会让工具卡跑在它所解释的那句话前面。这正是 agent 循环的形状：模型说一段话、调一次工具、再被重新调用。`tool.completed` 不重复携带参数，所以 reducer 从 start 事件把它们带过来；更早的记录若仍然重复携带，则以完成事件里那份为准。
