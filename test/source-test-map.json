@@ -292,6 +292,11 @@
           "source": "apps/desktop/tests/session-environment-row.test.ts",
           "layer": "ut",
           "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/e2e/session-environment.spec.ts",
+          "layer": "ui-st",
+          "complexity": "C3"
         }
       ]
     },

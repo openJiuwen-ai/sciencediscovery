@@ -34,7 +34,12 @@ export function selectionFrom(value: string | null | undefined): Selection {
  * record pins the Session to it. The server ends the persistent kernel when
  * the choice changes, so the row states that before the click.
  */
-export function SessionEnvironmentRow({ client, sessionId }: { client: ApiClient; sessionId: string }) {
+export function SessionEnvironmentRow({ client, sessionId, disabled = false }: {
+  client: ApiClient;
+  sessionId: string;
+  /** A run in flight owns the persistent kernel the switch would end. */
+  disabled?: boolean;
+}) {
   const loaded = useLoaded(async () => {
     const [settings, environments] = await Promise.all([
       getSessionSettings(client, sessionId),
@@ -78,15 +83,21 @@ export function SessionEnvironmentRow({ client, sessionId }: { client: ApiClient
   const externalName = value?.mode === "external"
     ? loaded.value?.environments.find((environment) => environment.id === value.environmentId)?.name
     : undefined;
+  // A stored pin can outlive the environment when a venv is moved or
+  // re-registered. Do not render its raw id as if it were a name, and do not
+  // silently fall back to the managed environment either.
+  const missing = value?.mode === "external" && externalName === undefined;
   const label = value?.mode === "managed"
     ? TEXT.composer.environmentManaged
-    : value?.mode === "external" ? (externalName ?? value.environmentId) : TEXT.composer.environmentFollowGlobal;
+    : value?.mode === "external"
+      ? (externalName ?? TEXT.composer.environmentMissing)
+      : TEXT.composer.environmentFollowGlobal;
   return <>
     <button
       aria-expanded={open}
       aria-haspopup="true"
       className={`session-menu-row${open ? " is-open" : ""}`}
-      disabled={busy || loaded.loading}
+      disabled={disabled || busy || loaded.loading}
       onClick={() => setOpen((current) => !current)}
       title={TEXT.composer.environmentHint}
       type="button"
@@ -98,12 +109,16 @@ export function SessionEnvironmentRow({ client, sessionId }: { client: ApiClient
     {open ? <div className="session-menu-flyout">
       {loaded.error ? <p className="session-menu-note" role="alert">{TEXT.composer.environmentLoadFailed}</p> : null}
       {!loaded.error ? <>
+        {missing ? <p className="session-menu-note" role="status">
+          {TEXT.composer.environmentMissingHint} <code>{value?.mode === "external" ? value.environmentId : ""}</code>
+        </p> : null}
         <SelectionRow label={TEXT.composer.environmentFollowGlobal} selected={value?.mode === "inherit"}
-          onSelect={() => void select({ mode: "inherit" })} />
+          disabled={disabled} onSelect={() => void select({ mode: "inherit" })} />
         <SelectionRow label={TEXT.composer.environmentManaged} selected={value?.mode === "managed"}
-          onSelect={() => void select({ mode: "managed" })} />
+          disabled={disabled} onSelect={() => void select({ mode: "managed" })} />
         {(loaded.value?.environments ?? []).map((environment) => <SelectionRow key={environment.id} label={environment.name}
           selected={value?.mode === "external" && value.environmentId === environment.id}
+          disabled={disabled}
           onSelect={() => void select({ mode: "external", environmentId: environment.id })} />)}
         {(loaded.value?.environments.length ?? 0) === 0 ? <p className="session-menu-note">{TEXT.composer.environmentNone}</p> : null}
         <p className="session-menu-note">{TEXT.composer.environmentHint}</p>
@@ -113,8 +128,14 @@ export function SessionEnvironmentRow({ client, sessionId }: { client: ApiClient
   </>;
 }
 
-function SelectionRow({ label, selected, onSelect }: { label: string; selected: boolean; onSelect: () => void }) {
-  return <button className={`session-flyout-row${selected ? " is-selected" : ""}`} onClick={onSelect} type="button">
+function SelectionRow({ label, selected, disabled = false, onSelect }: {
+  label: string;
+  selected: boolean;
+  disabled?: boolean;
+  onSelect: () => void;
+}) {
+  return <button className={`session-flyout-row${selected ? " is-selected" : ""}`} disabled={disabled}
+    onClick={onSelect} type="button">
     <span className="session-flyout-text"><span className="session-flyout-label">{label}</span></span>
     {selected ? <span className="session-flyout-check" aria-hidden="true">✓</span> : null}
   </button>;

@@ -89,3 +89,25 @@ test("the Session's environment row follows the global default and pins an exter
   await expect(row).toContainText("跟随全局");
   expect(mock.state.sessionEnvironment).toBeUndefined();
 });
+
+test("a Session pinned to a disappeared environment says so and keeps follow-global reachable", async ({ page }) => {
+  const mock = await installMockApi(page, {
+    externalEnvironments: [],
+    sessionEnvironment: "external-gone",
+    sessions: [makeSession()],
+  });
+  await page.goto("/");
+
+  await expect(page.locator(".side-session-name", { hasText: "晶体结构分析" })).toBeVisible();
+  await page.getByRole("button", { name: "会话设置" }).click();
+  const row = page.locator(".session-menu .session-menu-row").filter({ hasText: "科学环境" });
+  await expect(row).toContainText("该环境已失效");
+
+  await row.click();
+  const flyout = page.locator(".session-menu-flyout");
+  await expect(flyout).toContainText("原先选择的外部环境已不在列表中");
+  await expect(flyout).toContainText("external-gone");
+  await flyout.getByRole("button", { name: "跟随全局", exact: true }).click();
+  await expect(row).toContainText("跟随全局");
+  expect(mock.state.sessionEnvironment).toBeUndefined();
+});
