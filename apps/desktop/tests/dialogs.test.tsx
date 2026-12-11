@@ -80,11 +80,10 @@ describe("the confirmation dialog", () => {
     assert.ok(markup.includes("删除会话？"));
     assert.ok(markup.includes("删除后无法恢复"));
     assert.ok(markup.includes(request.accept));
-    // One 取消 (the footer). The design draws no × (#2427), so the footer,
-    // Escape and the backdrop are the ways out; two controls with one name was
-    // the defect the × was introduced to fix (#1790).
+    // One 取消 (the footer), and the top-right × answers to the shared close
+    // name instead: two controls with one name was the defect (#1790).
     assert.equal(markup.split(TEXT.menu.cancel).length - 1, 1);
-    assert.ok(!markup.includes(`aria-label="${TEXT.dialog.close}"`), "the confirmation draws no ×");
+    assert.match(markup, new RegExp(`aria-label="${TEXT.dialog.close}"`, "u"));
     assert.ok(markup.includes(TEXT.menu.confirm));
   });
 
@@ -290,17 +289,30 @@ describe("the close control of a dialog", () => {
     title: "删除会话？",
   };
 
-  it("leaves the footer's 取消 as the only named way out", () => {
+  it("is named 关闭, so the footer keeps the only 取消", () => {
     const markup = renderToStaticMarkup(<ConfirmDialog onDismiss={noop} request={request} />);
     // The accessible name of a control is its `aria-label`, or its text when it
     // has none — the footer's 取消 is text, so both have to be read.
     const names = [...markup.matchAll(/<button([^>]*)>(.*?)<\/button>/gsu)].map(([, attrs, inner]) =>
       /aria-label="([^"]*)"/u.exec(attrs ?? "")?.[1] ?? (inner ?? "").replace(/<[^>]*>/gu, "").trim());
-    // #2427 removed the × from the shared confirmation: the footer's answer and
-    // Escape are the exits, and one of them must not be a second 取消 (#1790).
-    assert.ok(!names.includes(TEXT.dialog.close), "the confirmation carries no close control");
+    // The × is not a second 取消: that is where this started (#1790).
+    assert.ok(names.includes(TEXT.dialog.close), "the × carries the shared close name");
     assert.equal(names.filter((name) => name === TEXT.menu.cancel).length, 1, "one 取消, the footer's");
     // And no two controls in one dialog answer to the same name.
+    assert.equal(new Set(names).size, names.length, "every control has its own name");
+  });
+
+  it("draws no × in the plain variant (#2427), and the footer 取消 is the named exit", () => {
+    const markup = renderToStaticMarkup(
+      <ConfirmDialog onDismiss={noop} request={{ ...request, eyebrow: "", variant: "plain" }} />,
+    );
+    const names = [...markup.matchAll(/<button([^>]*)>(.*?)<\/button>/gsu)].map(([, attrs, inner]) =>
+      /aria-label="([^"]*)"/u.exec(attrs ?? "")?.[1] ?? (inner ?? "").replace(/<[^>]*>/gu, "").trim());
+    // The variant is the design's one-decision drawing: no × and no chip.
+    assert.ok(!names.includes(TEXT.dialog.close), "the plain confirmation draws no close control");
+    assert.doesNotMatch(markup, /modal-eyebrow/u, "and no chip above the title");
+    assert.match(markup, /confirm-dialog-plain/u, "the panel carries the variant class");
+    assert.equal(names.filter((name) => name === TEXT.menu.cancel).length, 1, "one 取消, the footer's");
     assert.equal(new Set(names).size, names.length, "every control has its own name");
   });
 

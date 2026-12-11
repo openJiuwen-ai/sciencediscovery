@@ -168,6 +168,11 @@ export interface ConfirmRequest {
   title: string;
   /** Leads the body with a warning triangle instead of a bare sentence. */
   warning?: boolean;
+  /** "plain" draws the confirmation as one decision — title, consequence, two
+   *  answers, no chip, no ×, no rules, a 400px panel over a scrim that only
+   *  dims. It is opt-in because the shared shell serves every irreversible
+   *  action, and only the 开放网络 question is drawn that way (#2427). */
+  variant?: "plain";
 }
 
 /** The composer's optimistic echo of the message being sent. It is replaced by
