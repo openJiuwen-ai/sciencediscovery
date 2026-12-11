@@ -1633,3 +1633,186 @@ test("F14: the copy-row label is one of two fixed strings, never the facts' own 
   assert.ok(!copyRow.includes("&lt;b&gt;") && !copyRow.includes("<b>"),
     "the facts' own text must never become the copy row's label");
 });
+
+// --- F21: a host with NO install must still find the installer it was asked about
+//
+// windowsInstallFacts() used to short-circuit with `if (!facts.appExists) return
+// facts;` BEFORE scanning homedir()/Downloads. On a machine that never installed
+// the product — the CI runner — ① therefore read `missing` instead of the
+// over-the-line value the setup .exe carries, and the report exited 0 for a
+// 900MB installer against an 830MB line. Four F6 tests caught it in CI and all
+// four pass on a developer machine that HAS the product installed, because
+// there the early return never fires.
+//
+// So these pins must not depend on this host's install state: they read the
+// function's structure. A structural pin is the only kind that goes red on
+// every machine for a defect that is invisible on the machine it was written on.
+
+/** windowsInstallFacts()'s own source, comments stripped. */
+function windowsInstallFactsSource() {
+  const src = readFileSync(SCRIPT, "utf8");
+  const start = src.indexOf("function windowsInstallFacts() {");
+  const end = src.indexOf("function windowsInstallDuration(installDir) {");
+  assert.ok(start > 0 && end > start, "windowsInstallFacts() must be locatable in the script");
+  return src.slice(start, end)
+    .split("\n")
+    .filter((line) => !/^\s*\/\//.test(line))
+    .join("\n");
+}
+
+/**
+ * Blank out comments and string/template literals, preserving length and line
+ * breaks, so brace matching sees only code.
+ *
+ * Regex literals are not recognised as such. That is safe for this function —
+ * its one regex carries no quote and no brace — and the self-checks in
+ * appExistsGuardRanges() fail loudly rather than silently if that stops being
+ * true.
+ */
+function stripNonCode(code) {
+  const out = [];
+  const n = code.length;
+  let i = 0;
+  const blank = () => { out.push(code[i] === "\n" ? "\n" : " "); i += 1; };
+  while (i < n) {
+    const c = code[i];
+    const d = code[i + 1];
+    if (c === "/" && d === "/") {
+      while (i < n && code[i] !== "\n") blank();
+    } else if (c === "/" && d === "*") {
+      blank(); blank();
+      while (i < n && !(code[i] === "*" && code[i + 1] === "/")) blank();
+      if (i < n) { blank(); blank(); }
+    } else if (c === "'" || c === '"' || c === "`") {
+      const q = c;
+      blank();
+      while (i < n && code[i] !== q) {
+        if (code[i] === "\\" && i + 1 < n) blank();
+        blank();
+      }
+      if (i < n) blank();
+    } else {
+      out.push(code[i]); i += 1;
+    }
+  }
+  return out.join("");
+}
+
+/**
+ * [open, close] of every `if (facts.appExists) {` block, by brace matching.
+ *
+ * Three earlier versions of this pin were each wrong in a way that let a real
+ * defect through:
+ *
+ *   1. Counting raw braces. Object literals (`readdirSync(dir, { withFileTypes:
+ *      true })`) and `catch {` blocks move a naive counter, which reported
+ *      depth 1 for a scan that is plainly at function top level.
+ *   2. Matching the guard to "the first later line that is exactly its own
+ *      indent + `}`". A mutation that wraps the scan in a SECOND guard survived:
+ *      the first guard's closing brace still comes before the scan, so the scan
+ *      read as "outside the guard" while sitting inside one.
+ *   3. Reading only the first guard. The question is not "is the scan after the
+ *      guard closes" but "is the scan enclosed by ANY appExists guard".
+ */
+function appExistsGuardRanges(code) {
+  const clean = stripNonCode(code);
+  assert.equal(clean.length, code.length,
+    "stripNonCode must preserve length, or indices no longer point into `code`");
+  assert.ok(clean !== code,
+    "stripNonCode must have blanked something — a no-op stripper makes the brace match below meaningless");
+  assert.ok(!clean.includes("//") && !clean.includes("/*"),
+    "no comment syntax may survive stripping, or a commented-out brace would count");
+  const ranges = [];
+  const re = /if \(facts\.appExists\) \{/g;
+  for (let m = re.exec(clean); m !== null; m = re.exec(clean)) {
+    const open = m.index + m[0].length - 1;
+    let depth = 0;
+    let close = -1;
+    for (let i = open; i < clean.length; i += 1) {
+      if (clean[i] === "{") depth += 1;
+      else if (clean[i] === "}") { depth -= 1; if (depth === 0) { close = i; break; } }
+    }
+    assert.ok(close > open, "every `if (facts.appExists) {` block must be balanced");
+    ranges.push([m.index, close]);
+  }
+  return ranges;
+}
+
+function scanIsInsideGuard(code) {
+  const scanAt = code.indexOf("const dl = join(homedir()");
+  assert.ok(scanAt > 0, "the Downloads scan must exist");
+  const ranges = appExistsGuardRanges(code);
+  assert.ok(ranges.length > 0, "the appExists guard must exist");
+  return ranges.some(([a, b]) => scanAt > a && scanAt < b);
+}
+
+/** [open, close] of the `const facts = { ... }` object literal. */
+function factsLiteralRange(code) {
+  const clean = stripNonCode(code);
+  const start = clean.indexOf("const facts = {");
+  assert.ok(start > 0, "windowsInstallFacts must build a `const facts = {` object");
+  const open = clean.indexOf("{", start);
+  let depth = 0;
+  for (let i = open; i < clean.length; i += 1) {
+    if (clean[i] === "{") depth += 1;
+    else if (clean[i] === "}") { depth -= 1; if (depth === 0) return [open, i]; }
+  }
+  throw new Error("the `const facts = { ... }` literal must be balanced");
+}
+
+test("F21: the Downloads scan runs even when no install dir resolves", () => {
+  const code = windowsInstallFactsSource();
+  // Comments legitimately quote the old line (the fix's rationale names it), so
+  // every assertion here runs against comment-stripped source.
+  assert.ok(!/if\s*\(!facts\.appExists\)\s*return facts;/.test(code),
+    "windowsInstallFacts must not short-circuit on a missing install dir — the Downloads scan sits below it");
+  assert.ok(!/if\s*\(!installDir\)\s*return facts;/.test(code),
+    "nor may any other install-dir test return before the scan");
+  assert.match(code, /if \(facts\.appExists\) \{/,
+    "the install-dir reads must be guarded by an appExists block, as the macOS branch does");
+  assert.ok(!scanIsInsideGuard(code),
+    "the Downloads scan must NOT sit inside the appExists guard — nesting it there is the same defect as returning early");
+  // And nothing anywhere before it may return: only the function's own
+  // trailing `return facts;` may exist.
+  const before = code.slice(0, code.indexOf("const dl = join(homedir()"));
+  assert.ok(!/return facts;/.test(before),
+    "no `return facts;` may precede the Downloads scan — any early return there skips ① on a host with no install");
+});
+
+test("F21: a host with no install still carries the three ② fields", () => {
+  // The early return also skipped the ② fields entirely, so installRows() fell
+  // through to its generic 没有读到安装耗时 instead of naming `no-install-dir`
+  // — the one reason that is actually true on such a host.
+  //
+  // The fields are declared on the `const facts = { ... }` literal itself, and
+  // that is what is pinned: "declared somewhere before the guard" was the
+  // earlier wording and a mutation moved them into a throwaway sibling object
+  // that still satisfied it. Declaring them on the literal is what makes them
+  // survive any future early return added after the scan.
+  const code = windowsInstallFactsSource();
+  const [open, close] = factsLiteralRange(code);
+  const literal = code.slice(open, close);
+  for (const field of ["installDurationMs", "installDurationSource", "installDurationReason"]) {
+    assert.match(literal, new RegExp(`\\b${field}: null\\b`),
+      `${field} must be declared inside the \`const facts = { ... }\` literal — a host with no install has to carry it`);
+  }
+  // And the declaration must precede the guarded install-dir reads, so nothing
+  // between the two can drop them.
+  assert.ok(open < code.indexOf("if (facts.appExists) {"),
+    "the facts literal must be built before the guarded install-dir reads");
+});
+
+test("F21: installRows names no-install-dir rather than falling through", (t) => {
+  // The user-visible half, pinned on the rows themselves so the wording cannot
+  // regress while the structure stays right. This is the reason a machine that
+  // never installed the product must be told, and a machine whose log merely
+  // lacks the line must NOT be told the same thing.
+  const rows = installRows({ install: { installDurationMs: null, installDurationReason: "no-install-dir" } }, []);
+  assert.equal(rows[0].verdict, "missing");
+  assert.match(rows[0].note, /注册表里没有本产品的安装项/,
+    "a host with no install must be told the registry has no entry, not handed the generic fallback");
+  const other = installRows({ install: { installDurationMs: null, installDurationReason: "no-log" } }, []);
+  assert.ok(!other[0].note.includes("注册表里没有本产品的安装项"),
+    "a host that HAS an install must not be told the registry is empty");
+});
+
