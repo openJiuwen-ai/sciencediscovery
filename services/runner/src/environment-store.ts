@@ -977,6 +977,7 @@ export class EnvironmentStore {
     id: string,
     packages: string[],
     manager: EnvironmentPackageManager,
+    indexUrl?: string,
   ): Promise<EnvironmentRevision> {
     this.assertExternalAvailable();
     const environment = this.requiredEnvironment(id);
@@ -986,12 +987,18 @@ export class EnvironmentStore {
       throw new Error("Package installation is not authorized for this external environment; enable it in settings");
     }
     if (manager !== "pip") throw new Error("External environments support pip installs only");
+    if (packages.some(isLocalWheelPath)) {
+      throw new Error("External environments cannot install workspace wheel files; install them in the environment itself");
+    }
     const inputs = uniqueSorted(packages.map(safePackage));
     if (!inputs.length) throw new Error("At least one package is required");
+    const normalizedIndexUrl = normalizePipIndexUrl(indexUrl ?? (process.env.SCIENCE_AGENT_PYPI_INDEX?.trim()
+      || externalUrl("package_indexes.pypi_simple")));
     const before = details.validation.packages;
     try {
       await execFileAsync(details.interpreterPath, [
-        "-m", "pip", "install", "--disable-pip-version-check", "--no-input", ...inputs,
+        "-I", "-m", "pip", "install", "--disable-pip-version-check", "--no-input",
+        "--index-url", normalizedIndexUrl, ...inputs,
       ], {
         encoding: "utf8",
         env: {
@@ -1064,7 +1071,10 @@ export class EnvironmentStore {
       environment: structuredClone(environment),
       interpreterPath: details.interpreterPath,
       prefixPath: details.prefixPath,
-      writable: details.installAuthorized,
+      // Authorized installs run outside the sandbox; execution always mounts
+      // the user's environment read-only so ordinary code cannot rewrite the
+      // interpreter that the next install executes on the host.
+      writable: false,
       revision: {
         channels: [],
         createdAt: environment.createdAt,
@@ -1342,7 +1352,7 @@ export class EnvironmentStore {
     this.assertAvailable();
     const environment = this.requiredEnvironment(id);
     if (environment.kind === "starter") throw new Error("Starter environments are read-only; create a task environment first");
-    if (environment.kind === "external") return await this.installExternalUnlocked(id, packages, manager);
+    if (environment.kind === "external") return await this.installExternalUnlocked(id, packages, manager, indexUrl);
     if (!["bioconductor", "conda", "cran", "pip"].includes(manager)) {
       throw new Error(`Unsupported environment package manager: ${String(manager)}`);
     }

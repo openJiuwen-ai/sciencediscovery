@@ -3357,7 +3357,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         sendJson(response, 200, { deleted: skillId });
         return;
       }
-      const runnerManagement = url.pathname.match(/^\/api\/(?:remote-hosts|runners)\/([^/]+)\/(environment-setup|environment-revisions|environments(?:\/(?:validate-external|[^/]+(?:\/(?:install|uninstall))?))?|workspaces(?:\/[^/]+(?:\/files)?)?)$/);
+      const runnerManagement = url.pathname.match(/^\/api\/(?:remote-hosts|runners)\/([^/]+)\/(environment-setup|environment-revisions|environments(?:\/(?:validate-external|[^/]+(?:\/(?:install|uninstall|authorization))?))?|workspaces(?:\/[^/]+(?:\/files)?)?)$/);
       if (runnerManagement) {
         const hostId = decodePathParam(runnerManagement[1]!, "hostId");
         const host = store.getRemoteHost(hostId);
@@ -3391,7 +3391,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           sendJson(response, 200, { deleted: true });
           return;
         }
-        const body = request.method === "POST" ? await readJson(request) : undefined;
+        const body = request.method === "POST" || (request.method === "PUT" && operation.endsWith("/authorization"))
+          ? await readJson(request) : undefined;
         const result = await manageRunnerEnvironment(target, store, operation, request.method ?? "GET", body);
         // Mirroring the built-in catalog lists the Runner's environments, which the Runner
         // refuses until its setup reaches ready. Setup queries exist to report the states
