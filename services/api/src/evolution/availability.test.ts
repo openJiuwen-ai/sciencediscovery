@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import { EvolveAvailability } from "./availability.js";
 import { EvolveSidecarClient } from "./sidecar.js";
 import { loadServerConfig } from "../bootstrap/config.js";
+import { ownedHttp } from "../http.fixture.js";
 
 const config = () => loadServerConfig({ SCIENCE_AGENT_AUTH_TOKEN: "synthetic", SCIENCE_AGENT_RUNNER_TOKEN: "synthetic" });
 test("default config and all sidecar operations refuse an uninitialized service without transport or credential forwarding", async () => {
@@ -86,33 +87,59 @@ test("managed Init uses authenticated private launcher transport, hides credenti
     assert.equal(settings.internalToken, "");
   } finally { globalThis.fetch = original; }
 });
-test("dynamic sidecar transport uses only the authenticated owned endpoint and gives contextual auth errors", async () => {
-  const original = globalThis.fetch; let rejectAuth = true; const targets: string[] = [];
-  const settings = { url: "", internalToken: "", controlUrl: "http://launcher.invalid", controlToken: "synthetic-control" };
-  globalThis.fetch = async (url, init) => {
-    const target = String(url); targets.push(target);
-    if (target.startsWith("http://launcher.invalid/")) return Response.json({ state: "ready", canInitialize: true, connection: { url: "http://owned.invalid", internalToken: "synthetic-owned" } });
-    assert(target.startsWith("http://owned.invalid/"));
-    if (target.endsWith("/health")) return Response.json({ status: "healthy" });
-    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer synthetic-owned");
-    if (target.endsWith("/probe")) {
-      assert.equal(JSON.parse(String(init?.body)).llm.token, "synthetic-model-only");
-      return rejectAuth ? Response.json({ detail: "invalid internal token" }, { status: 401 }) : Response.json({ baseline: 0.5, flat: false, label: "fixture", worsened: 0 });
+test("dynamic sidecar transport uses only the authenticated owned endpoint and gives contextual auth errors", async context => {
+  let rejectAuth = true;
+  const sidecarRequests: Array<{ path?: string; auth?: string; body: string }> = [];
+  const sidecar = await ownedHttp(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    sidecarRequests.push({ path: request.url, auth: request.headers.authorization, body });
+    response.setHeader("content-type", "application/json");
+    switch (request.url) {
+      case "/health": return response.end(JSON.stringify({ status: "healthy" }));
+      case "/probe":
+        response.statusCode = rejectAuth ? 401 : 200;
+        return response.end(JSON.stringify(rejectAuth ? { detail: "invalid internal token" }
+          : { baseline: 0.5, flat: false, label: "fixture", worsened: 0 }));
+      case "/runs":
+        return response.end(JSON.stringify({ createdAt: "2026-10-18T00:00:00Z", sequence: 1,
+          event: { type: "search_finished", status: "succeeded" } }) + "\n");
+      case "/runs/fixture/stop": return response.end(JSON.stringify({ stopped: true }));
+      default: return response.writeHead(404).end();
     }
-    if (target.endsWith("/stop")) return Response.json({ stopped: true });
-    return new Response(JSON.stringify({ createdAt: "2026-10-18T00:00:00Z", sequence: 1, event: { type: "search_finished", status: "succeeded" } }) + "\n");
-  };
-  try {
-    const availability = new EvolveAvailability(settings);
-    const client = new EvolveSidecarClient({ ...settings, connection: () => availability.connection() });
-    const spec = { searchId: "fixture", algorithm: "puct", expansions: 1, scorecardHash: "fixture", llm: { url: "http://synthetic.invalid", token: "synthetic-model-only" } };
-    await assert.rejects(client.probe(spec), /Evolve authentication failed/);
-    rejectAuth = false; assert.equal((await client.probe(spec)).flat, false);
-    assert.equal((await client.health())!.status, "healthy");
-    const events = []; for await (const event of client.stream(spec)) events.push(event);
-    assert.equal(events.length, 1); assert.equal(await client.stop("fixture"), true);
-    assert(targets.every(target => target.startsWith("http://launcher.invalid/") || target.startsWith("http://owned.invalid/")));
-  } finally { globalThis.fetch = original; }
+  });
+  context.after(sidecar.close);
+  const launcherRequests: Array<{ path?: string; auth?: string }> = [];
+  const launcher = await ownedHttp((request, response) => {
+    launcherRequests.push({ path: request.url, auth: request.headers.authorization });
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify({ state: "ready", canInitialize: true,
+      connection: { url: sidecar.url, internalToken: "synthetic-owned" } }));
+  });
+  context.after(launcher.close);
+
+  const settings = { url: "", internalToken: "", controlUrl: launcher.url, controlToken: "synthetic-control" };
+  const availability = new EvolveAvailability(settings);
+  const client = new EvolveSidecarClient({ ...settings, connection: () => availability.connection() });
+  const spec = { searchId: "fixture", algorithm: "puct", expansions: 1, scorecardHash: "fixture", llm: { url: "http://synthetic.invalid", token: "synthetic-model-only" } };
+  await assert.rejects(client.probe(spec), /Evolve authentication failed/);
+  rejectAuth = false;
+  assert.equal((await client.probe(spec)).flat, false);
+  assert.equal((await client.health())!.status, "healthy");
+  const events = [];
+  for await (const event of client.stream(spec)) events.push(event);
+  assert.equal(events.length, 1);
+  assert.equal(await client.stop("fixture"), true);
+
+  assert.deepEqual(sidecarRequests.map(request => request.path), ["/probe", "/probe", "/health", "/runs", "/runs/fixture/stop"]);
+  for (const request of sidecarRequests.filter(request => request.path !== "/health")) {
+    assert.equal(request.auth, "Bearer synthetic-owned");
+  }
+  for (const request of sidecarRequests.filter(request => request.path === "/probe")) {
+    assert.equal(JSON.parse(request.body).llm.token, "synthetic-model-only");
+  }
+  assert.ok(launcherRequests.length > 0);
+  assert.ok(launcherRequests.every(request => request.path === "/status" && request.auth === "Bearer synthetic-control"));
 });
 test("concurrent operator refreshes share health/auth work without caching stale connections", async () => {
   const original = globalThis.fetch; let calls = 0; let release: () => void;
