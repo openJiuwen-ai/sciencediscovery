@@ -4239,7 +4239,11 @@ export class SessionStore {
       const input: RuntimeSettingsOverrides = { ...session.settingsOverrides };
       if (selection.mode === "inherit") delete input.externalEnvironmentId;
       else input.externalEnvironmentId = selection.mode === "managed" ? null : selection.environmentId;
-      session.settingsOverrides = this.normalizeSessionOverrides(input, session.settingsOverrides);
+      const normalized = this.normalizeSessionOverrides(input, session.settingsOverrides);
+      if (normalized.externalEnvironmentId === session.settingsOverrides.externalEnvironmentId) {
+        return this.getSessionSettings(sessionId);
+      }
+      session.settingsOverrides = normalized;
       session.updatedAt = new Date().toISOString();
       await this.saveCatalog();
       return this.getSessionSettings(sessionId);
@@ -7989,6 +7993,19 @@ export class SessionStore {
     return [...this.catalog.environments];
   }
 
+  /** Drop Session pins naming environments that left the local catalog. */
+  private clearSessionEnvironmentPins(environmentIds: ReadonlySet<string>): void {
+    for (const session of this.catalog.sessions) {
+      const pinned = session.settingsOverrides?.externalEnvironmentId;
+      if (typeof pinned !== "string" || !environmentIds.has(pinned)) continue;
+      const input: RuntimeSettingsOverrides = { ...session.settingsOverrides };
+      delete input.externalEnvironmentId;
+      const normalized = this.normalizeSessionOverrides(input, session.settingsOverrides);
+      session.settingsOverrides = normalized;
+      session.updatedAt = new Date().toISOString();
+    }
+  }
+
   async replaceScientificEnvironmentCatalog(
     environments: Environment[],
     revisions: EnvironmentRevision[],
@@ -7996,11 +8013,21 @@ export class SessionStore {
   ): Promise<void> {
     // Remote execution imports immutable audit revisions, not the local
     // environment picker. Refreshing either Runner must retain past run refs.
+    const previousExternalIds = new Set(this.catalog.environments
+      .filter((environment) => environment.kind === "external")
+      .map((environment) => environment.id));
     if (runnerId === "local") this.catalog.environments = structuredClone(environments);
     if (this.catalog.defaultExternalEnvironmentId
       && !this.catalog.environments.some((environment) => environment.id === this.catalog.defaultExternalEnvironmentId
         && environment.kind === "external")) {
       delete this.catalog.defaultExternalEnvironmentId;
+    }
+    if (runnerId === "local") {
+      // A Session pinned to an environment that no longer exists would fail
+      // every execution until someone reset the row by hand.
+      const current = new Set(this.catalog.environments.map((environment) => environment.id));
+      const removed = new Set([...previousExternalIds].filter((id) => !current.has(id)));
+      if (removed.size) this.clearSessionEnvironmentPins(removed);
     }
     const systemRevisions = this.catalog.environmentRevisions
       .filter((revision) => isSystemEnvironmentRevisionId(revision.id));

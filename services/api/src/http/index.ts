@@ -4157,10 +4157,17 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           ? { environmentId: String(body.environmentId).trim(), mode }
           : { mode };
         try {
+          const previous = store.getSessionSettings(sessionId).effective.externalEnvironmentId;
           const settings = await store.setSessionEnvironment(sessionId, selection);
           // A persistent kernel belongs to the previous environment; the next
-          // execution must build a new one rather than silently keep the old one.
-          await runnerClient.teardownKernels(sessionId, "Environment selection changed; persistent memory was lost");
+          // execution must build a new one rather than silently keep the old
+          // one. Re-selecting the effective value changes nothing, so the
+          // kernel keeps its memory. Teardown is best-effort after the write:
+          // the selection is already stored, and a failed teardown must not
+          // report the write as rejected.
+          if (settings.effective.externalEnvironmentId !== previous) {
+            await teardownSessionKernels(sessionId, "Environment selection changed; persistent memory was lost");
+          }
           sendJson(response, 200, settings);
         } catch (error) {
           return sendError(response, 400, error instanceof Error ? error.message : "Environment selection rejected");

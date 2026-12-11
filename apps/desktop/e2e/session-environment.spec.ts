@@ -66,9 +66,26 @@ test("the Session's environment row follows the global default and pins an exter
   await flyout.getByRole("button", { name: "科研环境", exact: true }).click();
   await expect(row).toContainText("科研环境");
   expect(mock.state.sessionEnvironment).toBe("external-1");
-  expect(mock.calls.some((call) =>
+  expect(mock.calls.filter((call) =>
     call.method === "PUT"
-    && call.path === "/api/sessions/session-1/environment"
-    && call.body?.includes('"mode":"external"') === true
-    && call.body?.includes('"environmentId":"external-1"') === true)).toBe(true);
+    && call.path === "/api/sessions/session-1/environment").length).toBe(1);
+
+  // Re-selecting the checked row is a no-op: no second write and no kernel loss.
+  await row.click();
+  await flyout.getByRole("button", { name: "科研环境", exact: true }).click();
+  await expect(row).toContainText("科研环境");
+  expect(mock.calls.filter((call) =>
+    call.method === "PUT"
+    && call.path === "/api/sessions/session-1/environment").length).toBe(1);
+
+  // The two other choices are reachable from the same row.
+  await row.click();
+  await flyout.getByRole("button", { name: "托管环境", exact: true }).click();
+  await expect(row).toContainText("托管环境");
+  expect(mock.state.sessionEnvironment).toBeNull();
+
+  await row.click();
+  await flyout.getByRole("button", { name: "跟随全局", exact: true }).click();
+  await expect(row).toContainText("跟随全局");
+  expect(mock.state.sessionEnvironment).toBeUndefined();
 });

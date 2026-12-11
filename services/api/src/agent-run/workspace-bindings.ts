@@ -352,12 +352,16 @@ export function createWorkspaceExecutionBindings(
    * `environment_id`. `undefined` follows the global default; `null` forces the
    * managed environment; a string names an external one.
    */
-  const sessionEnvironment = (): { environmentId?: string } | undefined => {
-    const override = options.store.getSessionSettings(options.sessionId).effective.externalEnvironmentId;
-    const selected = override !== undefined ? override : options.store.getDefaultExternalEnvironmentId();
+  const sessionEnvironment = (runnerId: string): { environmentId?: string } | undefined => {
+    // The catalog behind the control plane belongs to the local Runner. A
+    // remote Runner has its own environments and would fail on an id it never
+    // registered, so the override only applies where it can be resolved.
+    if (runnerId !== "local") return undefined;
+    const override = options.store.getSessionSettings?.(options.sessionId)?.effective?.externalEnvironmentId;
+    const selected = override !== undefined ? override : options.store.getDefaultExternalEnvironmentId?.();
     if (selected === undefined) return undefined;
     if (selected === null) return { environmentId: undefined };
-    const environment = options.store.listEnvironments().find((candidate) => candidate.id === selected);
+    const environment = options.store.listEnvironments?.().find((candidate) => candidate.id === selected);
     if (!environment || environment.kind !== "external" || environment.status !== "ready") {
       throw new Error(`The selected external environment is missing or not ready: ${selected}`);
     }
@@ -404,7 +408,7 @@ export function createWorkspaceExecutionBindings(
       }
       target = await prepareExecutionTarget(machine, signal, toolCallId, "Run shell: " + code, true);
       const permissionEpoch = await networkConsent.consume(environment?.networkAuthorizationId, target.runnerId, signal);
-      const selection = sessionEnvironment();
+      const selection = sessionEnvironment(target.runnerId);
       const environmentId = selection ? selection.environmentId : environment?.environmentId;
       return { prepared: {
         agentId: options.agentId,
@@ -961,7 +965,7 @@ export function createWorkspaceExecutionBindings(
           },
         });
         target = await prepareExecutionTarget(machine, signal, toolCallId, "Run scientific code: " + code);
-        const selection = sessionEnvironment();
+        const selection = sessionEnvironment(target.runnerId);
         const selectedRevisionId = selection
           ? selection.environmentId
             ? options.store.listEnvironments().find((environment) => environment.id === selection.environmentId)?.currentRevisionId

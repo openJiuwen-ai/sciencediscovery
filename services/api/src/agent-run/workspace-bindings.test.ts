@@ -1157,7 +1157,7 @@ test("NPU broker bindings omit observeNpuJob when the broker is disabled", () =>
   assert.equal(bindings.npuBroker, undefined);
 });
 
-async function directBindingFixture(t: TestContext, machine = "local", initiallyReady = false) {
+async function directBindingFixture(t: TestContext, machine = "local", initiallyReady = false, pinnedExternal = false) {
   const root = await mkdtemp(resolve(tmpdir(), "direct-binding-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   let allowed = true, connected = true, active = true, unknown = false, revoked = false, selected = true, ready = initiallyReady;
@@ -1185,6 +1185,14 @@ async function directBindingFixture(t: TestContext, machine = "local", initially
     // fixture measures, so they answer "no cards, no egress proxy".
     npuDeviceSelection: () => [],
     resolveSandboxEgressProxy: () => undefined,
+    getSessionSettings: () => ({
+      effective: pinnedExternal ? { externalEnvironmentId: "external-1" } : {},
+      overrides: {}, sources: {},
+    }),
+    getDefaultExternalEnvironmentId: () => undefined,
+    listEnvironments: () => pinnedExternal
+      ? [{ currentRevisionId: "external-rev-1", id: "external-1", kind: "external", status: "ready" }]
+      : [],
     notifications: { markRead() {} },
     shellExecutions: { list: () => unknown ? [{ runnerId: machine, state: "unknown" }] : [],
       start: async (_owner: unknown, identity: Record<string, unknown>, _runner: unknown, record: (id: string) => Promise<unknown>) => {
@@ -1202,9 +1210,13 @@ async function directBindingFixture(t: TestContext, machine = "local", initially
   } } as unknown as AgentPermissionRuntime;
   const make = (agentId = "main", executionId = "run") => createWorkspaceExecutionBindings({
     rootRunId: "run", agentId, executionId, sessionId: "session", workspaceRoot: root,
+    scientificEnvironments: [],
     store, runnerClient: machine === "local" ? runnerClient : {} as RunnerClient,
     remoteTargets: machine === "local" ? [] : [{ runnerId: machine, hostAlias: "remote alias", runnerClient: () => runnerClient, get workspaceKey() { return workspaceKey; } }],
-    permission, permissionScopeLabel: "test", provenanceRecorder: { executeShell: async (input: Record<string, unknown>) => { dispatches.push(input); } } as unknown as ProvenanceRecorder,
+    permission, permissionScopeLabel: "test", provenanceRecorder: {
+      executeScientific: async (input: Record<string, unknown>) => { dispatches.push(input); },
+      executeShell: async (input: Record<string, unknown>) => { dispatches.push(input); },
+    } as unknown as ProvenanceRecorder,
   });
   const binding = make();
   let operationId = "";
@@ -1223,6 +1235,18 @@ async function directBindingFixture(t: TestContext, machine = "local", initially
     remove: () => { selected = false; }, recover: () => { ready = true; }, changeWorkspace: () => { workspaceKey = "other/main"; },
     changeTarget: () => { target = "replacement"; }, changeAccount: () => { account = "other"; } };
 }
+
+test("a Session-pinned external environment only applies on the Runner that owns it", async t => {
+  const local = await directBindingFixture(t, "local", true, true);
+  await local.binding.executeScientific!("python", "print('local')", undefined, "ephemeral");
+  assert.equal(local.dispatches.at(-1)?.environmentRevisionId, "external-rev-1",
+    "the local Runner resolves the Session's external environment");
+
+  const remote = await directBindingFixture(t, "remote", true, true);
+  await remote.binding.executeScientific!("python", "print('remote')", undefined, "ephemeral", undefined, undefined, "remote");
+  assert.equal(remote.dispatches.at(-1)?.environmentRevisionId, undefined,
+    "a remote Runner must not receive a local external revision id");
+});
 
 test("shell and direct-host approvals carry the structured description a client composes", async t => {
   const root = await mkdtemp(resolve(tmpdir(), "permission-description-"));
