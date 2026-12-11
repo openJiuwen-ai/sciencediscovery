@@ -2543,7 +2543,6 @@ export const EN: Text = {
           externalClearDefault: "Clear default",
           externalRemoveTitle: "Remove external environment?",
           externalRemoveBody: "This removes only the record. Your Python environment on disk is not deleted or modified.",
-          externalUnsupported: "External environments are not supported on this platform.",
           externalCreate: "Save",
           externalCreating: "Saving…",
           sources: "Global package sources",

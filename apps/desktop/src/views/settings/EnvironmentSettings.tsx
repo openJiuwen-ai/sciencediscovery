@@ -14,6 +14,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { ApiClient } from "../../api/client.js";
+import { ApiRequestError } from "../../api/client.js";
 import {
   getDefaultExternalEnvironment,
   getEnvironmentSource,
@@ -69,9 +70,15 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
     // do not gate the list on setup.state. A 503 here means neither route exists.
     const setup = await api.setup();
     const [environments, revisions, defaultExternal] = await Promise.all([
-      api.list().catch(() => [] as Environment[]),
-      api.revisions().catch(() => [] as EnvironmentRevision[]),
-      getDefaultExternalEnvironment(client).catch(() => ({ environmentId: null })),
+      api.list().catch(error => {
+        if (error instanceof ApiRequestError && error.status === 503) return [] as Environment[];
+        throw error;
+      }),
+      api.revisions().catch(error => {
+        if (error instanceof ApiRequestError && error.status === 503) return [] as EnvironmentRevision[];
+        throw error;
+      }),
+      getDefaultExternalEnvironment(client),
     ]);
     return { setup, environments, revisions, defaultEnvironmentId: defaultExternal.environmentId };
   });
