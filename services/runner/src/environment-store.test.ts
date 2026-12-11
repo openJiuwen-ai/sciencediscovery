@@ -1385,7 +1385,7 @@ test("deleting an external environment removes only the record", async (context)
 
 test("external environments are refused on platforms this release does not support", async (context) => {
   const fixture = await externalEnvironmentFixture(context);
-  const store = externalStore(fixture.storeRoot, "darwin");
+  const store = externalStore(fixture.storeRoot, "aix");
   await store.initialize();
   assert.equal(store.externalCapability.supported, false);
   assert.match(store.externalCapability.reason ?? "", /not supported/);
@@ -1507,6 +1507,35 @@ test("Windows reports external environments without requiring a sandbox", async 
   });
   await store.initialize();
   assert.deepEqual(store.externalCapability, { readOnlyEnforced: false, supported: true });
+});
+
+test("macOS requires seatbelt (sandbox-exec) before advertising external environments", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const missing = new EnvironmentStore({
+    allowedChannels: ["conda-forge"],
+    enabled: true,
+    platform: "darwin",
+    root: fixture.storeRoot,
+    runnerVersion: "test",
+    seatbeltPath: resolve(fixture.root, "missing-sandbox-exec"),
+  });
+  await missing.initialize();
+  assert.equal(missing.externalCapability.supported, false);
+  assert.match(missing.externalCapability.reason ?? "", /seatbelt/u);
+
+  const seatbelt = resolve(fixture.root, "sandbox-exec");
+  await writeFile(seatbelt, "#!/bin/sh\n");
+  await chmod(seatbelt, 0o755);
+  const store = new EnvironmentStore({
+    allowedChannels: ["conda-forge"],
+    enabled: true,
+    platform: "darwin",
+    root: fixture.storeRoot,
+    runnerVersion: "test",
+    seatbeltPath: seatbelt,
+  });
+  await store.initialize();
+  assert.deepEqual(store.externalCapability, { readOnlyEnforced: true, supported: true });
 });
 
 test("an external environment below the recommended Python is saved with a warning", async (context) => {

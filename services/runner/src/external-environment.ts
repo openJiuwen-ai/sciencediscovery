@@ -28,6 +28,7 @@ import {
 } from "@sciencediscovery/schema";
 
 import { hostInterpreterMaskArguments } from "./host-interpreter-mask.js";
+import { buildSeatbeltProfile } from "./seatbelt.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -69,6 +70,8 @@ export interface ExternalInterpreterLocation {
 export interface ExternalEnvironmentProbeOptions {
   /** Linux bubblewrap executable; the probe runs inside it and refuses without it. */
   bwrapPath?: string;
+  /** macOS sandbox-exec; the probe runs under a read-only Seatbelt profile. */
+  seatbeltPath?: string;
   platform?: string;
   timeoutMs?: number;
 }
@@ -334,6 +337,41 @@ export async function probeExternalEnvironment(
     }
   }
 
+  if (platform === "macos") {
+    // Seatbelt is path-based and enforced without mounts: the same deny-by-
+    // default profile, with the environment readable and nothing writable,
+    // proves the interpreter will run under the profile execution uses.
+    try {
+      const stdout = await probeInSeatbelt(
+        location,
+        options.seatbeltPath ?? "/usr/bin/sandbox-exec",
+        options.timeoutMs ?? SANDBOX_PROBE_TIMEOUT_MS,
+        INVENTORY_SCRIPT,
+      );
+      const inventory = parseInventory(stdout);
+      const pythonVersion = typeof inventory.version === "string" ? inventory.version : "";
+      if (!/^\d+\.\d+/u.test(pythonVersion)) {
+        return invalid(location.inputPath, platform, "The interpreter did not report a valid Python version", checkedAt);
+      }
+      const architecture = typeof inventory.machine === "string" && inventory.machine.trim()
+        ? inventory.machine.trim()
+        : process.arch;
+      return validatedResult(
+        location,
+        platform,
+        { architecture, packages: parsePackages(inventory.packages), pythonVersion },
+        checkedAt,
+      );
+    } catch (error) {
+      return invalid(
+        location.inputPath,
+        platform,
+        `The sandbox cannot execute this interpreter read-only: ${errorMessage(error)}`,
+        checkedAt,
+      );
+    }
+  }
+
   // The selected executable comes from the caller. Run it only inside the
   // read-only sandbox: on the host, with process.env, `validate-external`
   // would be an arbitrary execution primitive for the Runner user.
@@ -529,6 +567,44 @@ async function probeInSandbox(
   try {
     const result = await execFileAsync(bwrapPath, args, {
       encoding: "utf8",
+      killSignal: "SIGTERM",
+      maxBuffer: 8 * 1024 * 1024,
+      timeout: timeoutMs,
+    });
+    return result.stdout;
+  } catch (error) {
+    const detail = error as { killed?: unknown; stderr?: unknown; message?: unknown };
+    if (detail.killed) throw new Error(`sandbox probe timed out after ${timeoutMs / 1000}s`);
+    const stderr = typeof detail.stderr === "string" ? detail.stderr.trim() : "";
+    throw new Error(stderr || (typeof detail.message === "string" ? detail.message : "sandbox probe failed"));
+  }
+}
+
+/**
+ * A minimal Seatbelt run: the environment is readable and nothing is writable,
+ * with no workspace and no network. The environment is built explicitly rather
+ * than inherited so the host's Python setup stays out.
+ */
+async function probeInSeatbelt(
+  location: ExternalInterpreterLocation,
+  seatbeltPath: string,
+  timeoutMs: number,
+  script: string,
+): Promise<string> {
+  const profile = await buildSeatbeltProfile({ readPaths: [location.prefixPath], writePaths: [] });
+  const condaPrefix = await pathExists(resolve(location.prefixPath, "conda-meta"));
+  try {
+    const result = await execFileAsync(seatbeltPath, [
+      "-p", profile, location.interpreterPath, "-I", "-c", script,
+    ], {
+      cwd: "/",
+      encoding: "utf8",
+      env: {
+        HOME: "/",
+        PATH: [resolve(location.prefixPath, "bin"), "/usr/bin", "/bin"].join(":"),
+        PYTHONNOUSERSITE: "1",
+        ...(condaPrefix ? { CONDA_PREFIX: location.prefixPath } : {}),
+      },
       killSignal: "SIGTERM",
       maxBuffer: 8 * 1024 * 1024,
       timeout: timeoutMs,

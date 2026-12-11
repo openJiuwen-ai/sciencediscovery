@@ -1414,6 +1414,8 @@ interface NativeSandboxLaunchOptions {
   readOnlyWorkspaceRoot?: string;
   readPaths: string[];
   skillRoots?: SandboxSkillRoots;
+  /** External environment prefixes an authorized install may write. */
+  writableEnvironmentPaths?: string[];
   workspaceRoot: string;
 }
 
@@ -1554,7 +1556,12 @@ async function buildSeatbeltLaunch(
     // that line as the reason its command failed (#1799). It is granted by file
     // so the rest of the per-user temp directory stays out of reach.
     shimsCache: await darwinShimsCache(),
-    writePaths: [options.workspaceRoot, privateTemp, ...(pythonUserBase ? [pythonUserBase] : [])],
+    writePaths: [
+      options.workspaceRoot,
+      privateTemp,
+      ...(pythonUserBase ? [pythonUserBase] : []),
+      ...(options.writableEnvironmentPaths ?? []),
+    ],
   });
   return {
     args: ["-p", profile],
@@ -1588,6 +1595,8 @@ export interface PreparedSandboxOptions {
   skillRoots?: SandboxSkillRoots;
   workspaceBindArgs: string[];
   workspaceRoot: string;
+  /** External environment prefixes an authorized install may write. */
+  writableEnvironmentPaths?: string[];
 }
 
 /**
@@ -1992,6 +2001,7 @@ export async function executePython(
       ...(localPythonPackages ? [localPythonPackages] : []),
       ...(hostPython ? [dirname(dirname(hostPython))] : []),
     ],
+    writableEnvironmentPaths: runtime?.writable === true ? [runtime.prefixPath] : [],
     envProfile,
     hostInterpreterMasks,
     hostRuntimeSupport,
@@ -2175,6 +2185,7 @@ export async function executeShell(
       ...(runtime ? [] : localPythonPackages ? [localPythonPackages] : []),
       ...(shellPythonPrefix === undefined ? [] : [shellPythonPrefix]),
     ],
+    writableEnvironmentPaths: runtime?.writable === true ? [runtime.prefixPath] : [],
     envProfile,
     hostInterpreterMasks: [],
     hostRuntimeSupport,
