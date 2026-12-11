@@ -108,7 +108,8 @@ globalThis.fetch = async (input, init = {}) => {
     } else {
       result = sessions.filter(candidate => candidate.projectId === projectId);
     }
-  } else if (/^\/api\/sessions\/[^/]+\/settings$/u.test(path)) result = sessionSettings;
+  } else if (path === "/api/environments") result = [];
+  else if (/^\/api\/sessions\/[^/]+\/settings$/u.test(path)) result = sessionSettings;
   else if (/^\/api\/sessions\/[^/]+\/usage$/u.test(path)) {
     const sessionId = path.split("/")[3];
     const bucket = {
