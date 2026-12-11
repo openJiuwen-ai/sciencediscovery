@@ -1816,3 +1816,34 @@ test("F21: installRows names no-install-dir rather than falling through", (t) =>
     "a host that HAS an install must not be told the registry is empty");
 });
 
+
+test("F20: a measured ② wears 未判定, never 未测量", (t) => {
+  // The defect this pins: the row printed a real 58.4s next to a badge that
+  // said 未测量 ("not measured"). The two halves of one row contradicted each
+  // other, on every Windows report that carried ② at all.
+  //
+  // It is pinned on the RENDERED card rather than on `rows[0].verdict` — the
+  // verdict was already `not-judged` and already correct, and a test reading
+  // the field would have passed the whole time. The label is the only thing
+  // that was wrong, and the label only exists in the HTML.
+  const html = renderHtmlWithInstall(t, WIN_FACTS);
+  const card = /<section class="card">[\s\S]*?② 安装时长[\s\S]*?<\/section>/.exec(html);
+  assert.ok(card, "the ② card must be rendered");
+  assert.match(card[0], /58\.4s|58412/, "the card must carry the measured value");
+  assert.match(card[0], /未判定/, "a measured row that reached no verdict is 未判定");
+  assert.ok(!/未测量/.test(card[0]),
+    "a row that prints a real number must never be labelled 未测量");
+});
+
+test("F20: the label asserts no reason — the note column carries it", (t) => {
+  // 未判定（无预算） would be wrong on the ② row: ② has no budget because its
+  // span is not comparable with the automation line, not because a budget is
+  // missing. `not-judged` has four sources with four different reasons
+  // (no size row, no per-component budget, incomparable span, no e2e row), so
+  // no single reason can sit in a shared label without lying on three of them.
+  const rows = installRows({ install: { installDurationMs: 58412, installDurationReason: null } }, []);
+  assert.match(rows[0].note, /口径不同/, "the reason stays where it can be specific");
+  const html = renderHtmlWithInstall(t, WIN_FACTS);
+  assert.ok(!/未判定（无预算）/.test(html),
+    "a shared label must not name one source's reason");
+});
