@@ -532,7 +532,7 @@ describe("a running turn shows how long it has been going and what it is on", ()
       terminal: true,
       turns: [turn(answered)],
     });
-    assert.match(html, /已完成 32 分 32 秒/u);
+    assert.match(html, /用时 32 分 32 秒/u);
     assert.doesNotMatch(html, /已用/u);
     assert.doesNotMatch(html, /class="collapse-elapsed"/u);
     assert.doesNotMatch(html, /run-spinner/u);
@@ -636,7 +636,7 @@ describe("a stopped run ends on a hairline, not a notice", () => {
     assert.doesNotMatch(html, /run-fold/u);
     assert.match(html, /run-failure-row/u);
     assert.match(html, /class="run-duration"/u);
-    assert.match(html, /用时 32 分 32 秒/u);
+    assert.match(html, /已完成 32 分 32 秒/u);
   });
 
   it("prints the span for an answer-only terminal run too", () => {
