@@ -77,6 +77,8 @@ async function setup(t: TestContext, generateReport = false) {
   const runner = generateReport ? await runnerProcess(t) : undefined;
   const f = await swarmArtifactFixture(t, { memoryGraph: { url: memory.url, internalToken: token, available: true },
     ...(runner ? { dataDir: runner.root, runnerUrl: runner.origin, runnerToken } : {}) });
+  // The Runner owns the shared data directory. Stop the API before it removes it.
+  runner?.beforeStop.push(f.api.stop);
   const settings = await f.api.json("/api/memory/settings", { enabled: true, backend: "local" });
   assert.equal(settings.status, 200, await settings.clone().text());
   if (runner) {
