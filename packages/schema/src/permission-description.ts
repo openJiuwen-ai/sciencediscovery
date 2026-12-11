@@ -38,8 +38,8 @@ export type PermissionEnvironmentOperation = "create" | "delete" | "install" | "
  * values that look like credentials.
  */
 export type PermissionDescription =
-  | { command?: string; kind: "shell"; remoteHostAlias?: string; subagentId?: string; truncated?: boolean }
-  | { command?: string; kind: "python"; remoteHostAlias?: string; subagentId?: string; truncated?: boolean }
+  | { command?: string; cwd?: string; kind: "shell"; remoteHostAlias?: string; subagentId?: string; truncated?: boolean }
+  | { command?: string; cwd?: string; kind: "python"; remoteHostAlias?: string; subagentId?: string; truncated?: boolean }
   | { kind: "language"; language: string; remoteHostAlias?: string; subagentId?: string }
   | { kind: "file-copy"; fileCount: number }
   | { kind: "npu"; operation: "cancel" | "run"; subject: string; subagentId?: string }
@@ -182,10 +182,12 @@ export function normalizePermissionDescription(value: unknown): PermissionDescri
     case "shell":
     case "python": {
       const command = boundedText(raw.command, MAX_COMMAND);
+      const cwd = text(raw.cwd, MAX_PATH);
       const remoteHostAlias = text(raw.remoteHostAlias);
       const subagentId = text(raw.subagentId);
       return {
         ...(command.text ? { command: command.text } : {}),
+        ...(cwd ? { cwd } : {}),
         kind: raw.kind,
         ...(remoteHostAlias ? { remoteHostAlias } : {}),
         ...(subagentId ? { subagentId } : {}),

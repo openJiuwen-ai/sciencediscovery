@@ -379,6 +379,7 @@ export function createWorkspaceExecutionBindings(
           summary: `Run a shell script ${target.remoteHostAlias ? `on ${target.remoteHostAlias} ` : ""}${options.permissionScopeLabel}`,
           description: {
             command: redactPermissionCommand(code),
+            ...(environment?.cwd ? { cwd: environment.cwd } : {}),
             kind: "shell",
             ...(target.remoteHostAlias ? { remoteHostAlias: target.remoteHostAlias } : {}),
             ...permissionScope(),
