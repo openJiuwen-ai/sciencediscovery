@@ -14,7 +14,7 @@ This guide covers custom MCP management in system settings. On desktop, All MCP,
 
 ## Add and manage a server
 
-1. In the desktop UI, open **Settings → MCP servers → Add MCP server → Manual entry** using the dark header menu. In the Web UI, open system settings, select **MCP servers → Custom**, and choose **Add server**.
+1. In the desktop UI, open **MCP** in the left rail, then **Add MCP server → Manual entry**. In the Web UI, open system settings, select **MCP servers → Custom**, and choose **Add server**.
 2. Enter a name and optional description, select a transport, and complete its fields.
 3. Set **Tool timeout (seconds)**. The default is 60, with an allowed integer range of 1-600. This timeout cannot be disabled.
 4. The **Enable service** switch at the bottom of the desktop create/edit form controls the entire server and starts off for a new configuration. The custom card, details and edit switches update the same saved value. **Use by default** is a separate switch in details: selecting a default does not enable a disabled server. **Enable all / Disable all** affect only currently visible custom servers and do not change session defaults. Built-in card switches control default selection, not service enablement. The Web UI retains its own list enable control.
