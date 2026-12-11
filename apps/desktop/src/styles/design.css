@@ -72,8 +72,8 @@ body.is-resizing {
 }
 
 .rail {
-  width: 64px;
-  flex: 0 0 64px;
+  width: var(--d-rail);
+  flex: 0 0 var(--d-rail);
   display: flex;
   flex-direction: column;
   align-items: center;

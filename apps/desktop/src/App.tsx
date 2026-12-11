@@ -2089,9 +2089,11 @@ export function App({ initialToken }: Props) {
             setSettingsOpen(false);
             setAccountOpen(true);
           }}
-          onOpenSettings={() => openSettings(settingsGroup)}
+          onOpenSettings={() => openSettings(["skills", "mcp", "specialists"].includes(settingsGroup) ? "general" : settingsGroup)}
+          activeCapability={settingsGroup === "skills" || settingsGroup === "mcp" || settingsGroup === "specialists" ? settingsGroup : undefined}
+          onOpenCapability={openSettings}
           onSelectTask={() => {
-            setSettingsOpen(false);
+            closeSettings();
             setAccountOpen(false);
           }}
           settingsOpen={settingsOpen}
