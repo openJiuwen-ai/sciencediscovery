@@ -1475,8 +1475,25 @@ test("win smoke: perf-smoke-win.ps1 keeps the mac smoke's rails and chat chain (
   const waitLoop = rail3For(ps1).slice(rail3For(ps1).indexOf("while ($true)"));
   assert.match(waitLoop, /UtcNow\s+-ge\s+\$probeDeadline/,
     "rail 3: the probe wait must compare the clock against $probeDeadline INSIDE the while loop — the bound, not just its name");
-  assert.match(waitLoop, /UtcNow\s+-ge\s+\$probeDeadline\s*\)\s*\{\s*break/,
+  // The branch body may carry statements before the break (F26 records that the
+  // bound expired), so this matches "break somewhere in the branch" rather than
+  // "break immediately after the condition". What must not regress is a
+  // deadline that is only COMPUTED: that leaves the loop polling until the job
+  // times out instead of leaving after 180s.
+  assert.match(waitLoop, /UtcNow\s+-ge\s+\$probeDeadline\s*\)\s*\{[^}]*?\bbreak\b/,
     "rail 3: reaching the deadline must break the loop, not merely be computed");
+  // F26: the bound expiring is a real outcome — the smoke launches anyway and
+  // the probe may still be hashing inside metric 3. The comment used to claim
+  // the wait "keeps the probes' IO off metric 3" flatly, which is more than the
+  // code delivers. The code now says so at runtime: the deadline branch records
+  // that it fired, and that flag drives a line naming the contention, so a
+  // reader can tell a cold start that carried a probe's IO from one that did not.
+  assert.match(waitLoop, /UtcNow\s+-ge\s+\$probeDeadline\s*\)\s*\{\s*\$hitDeadline\s*=\s*\$true/,
+    "rail 3: taking the deadline branch must record that it fired — the contention note is driven by this flag");
+  assert.match(rail3For(ps1), /if \(\$hitDeadline\)\s*\{[\s\S]{0,600}?Write-Host[^\n]*metric 3/,
+    "rail 3: a run whose probe wait hit its bound must print that metric 3 may carry the probe's disk contention");
+  assert.ok(!/It also keeps the probes' IO off metric 3:/.test(ps1),
+    "rail 3: the comment must not state the IO guarantee unconditionally — the deadline branch is exactly the case where it does not hold");
   // A bare exe must NOT be classified as a probe: no rule may treat "no
   // arguments" as safe. Every `continue` that skips a process has to be one of
   // exactly two kinds, and each has to be gated on what it claims:

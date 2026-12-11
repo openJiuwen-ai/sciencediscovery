@@ -127,8 +127,18 @@ Step "smoke target: $ExePath"
 # first, and only then ask the original question.
 #
 # The wait is bounded and only spends time when something is actually running.
-# It also keeps the probes' IO off metric 3: a probe still hashing 839.5MB while the
-# smoke measures a cold start is contention this measurement should not carry.
+# It also keeps the probes' IO off metric 3 WHEN THE WAIT SUCCEEDS: a probe
+# still hashing 839.5MB while the smoke measures a cold start is contention
+# this measurement should not carry.
+#
+# That is a best effort, not a barrier (F26). The loop below breaks on the
+# deadline with a process still running, and the smoke then launches anyway,
+# so a probe that outlives the bound can still contend for the disk inside
+# metric 3. Nothing about that run is wrong -- it is a slow probe, not a slow
+# app -- but a metric 3 that carries the contention is indistinguishable from
+# one that does not, which is why the deadline exit prints the line below
+# instead of passing silently. This comment used to state the guarantee flatly,
+# which claimed more than the code delivers.
 if ($env:SD_SMOKE_SKIP_LOCK -ne "1") {
   $probeWaitMs = 180000
   if ($env:SD_SMOKE_PROBE_WAIT_MS) {
@@ -137,15 +147,25 @@ if ($env:SD_SMOKE_SKIP_LOCK -ne "1") {
   }
   $probeDeadline = [DateTime]::UtcNow.AddMilliseconds($probeWaitMs)
   $sawProbes = $false
+  $hitDeadline = $false
   while ($true) {
     $running = Get-Process -Name "ScienceDiscovery" -ErrorAction SilentlyContinue
     if (-not $running) { break }
     $sawProbes = $true
-    if ([DateTime]::UtcNow -ge $probeDeadline) { break }
+    if ([DateTime]::UtcNow -ge $probeDeadline) { $hitDeadline = $true; break }
     Start-Sleep -Seconds 2
   }
   if ($sawProbes -and -not $running) {
     Write-Host "[perf-smoke-win] waited out the install-time probes (they hold no single-instance lock)"
+  }
+  if ($hitDeadline) {
+    # F26: the bound expired with a process still alive, so the smoke runs
+    # without the guarantee the comment above describes. This is NOT a failure
+    # -- the classification below still decides whether anything real is
+    # running -- but it must not pass silently: a probe still hashing inside
+    # metric 3 is contention this run's cold start may be carrying, and a
+    # reader has no other way to tell that from the number alone.
+    Write-Host "[perf-smoke-win] probe wait hit its ${probeWaitMs}ms bound with a process still running - metric 3 may carry its disk contention"
   }
   if ($running) {
     $real = @()
