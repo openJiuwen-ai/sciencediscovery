@@ -1423,6 +1423,57 @@ test("win smoke: perf-smoke-win.ps1 keeps the mac smoke's rails and chat chain (
   assert.ok(/Get-Process -Name "ScienceDiscovery"/.test(ps1), "rail 3: running-instance preflight (single-instance lock)");
   assert.ok(/SD_SMOKE_SKIP_LOCK/.test(ps1), "rail 3: SD_SMOKE_SKIP_LOCK=1 bypass for mock runs");
 
+  // rail 3, what it must NOT do: treat the installer's own detached probes as a
+  // running app. installer.nsh launches this very exe in ELECTRON_RUN_AS_NODE
+  // mode (probe 3 at :749, probe 5 at :816, install_prewarm_sentinel.ps1:90), and
+  // D5 exits on the installer PROCESS while they live on — so the first Windows
+  // CI job that ever reached this step died on "a ScienceDiscovery instance is
+  // already running (pid 7848)" (run 48703667908). A name-only match is the
+  // defect; these pin that the probes are told apart from a real instance.
+  //
+  // The classification is deliberately one-sided. Probe 5's own script name is
+  // the only argv that is safely a probe: probe 3 and the sentinel launch the
+  // BARE exe, which is exactly what a user double-clicking the app produces, so
+  // "bare exe" must keep counting as real — letting it through would reintroduce
+  // the launch losing the single-instance lock, which is the thing rail 3 exists
+  // to prevent. Unreadable command lines count as real for the same reason.
+  assert.ok(/frozen-verify-probe\\\.cjs/.test(ps1),
+    "rail 3: the installer's frozen-verify probe is recognised by its own script argument");
+  assert.ok(/Get-CimInstance Win32_Process/.test(ps1),
+    "rail 3: the probe's argv is read from Win32_Process (a parent cannot read a child's environment)");
+  assert.ok(/SD_SMOKE_PROBE_WAIT_MS/.test(ps1),
+    "rail 3: the wait for the detached probes is bounded and configurable");
+  // A bare exe must NOT be classified as a probe: no rule may treat "no
+  // arguments" as safe. The only `continue` that skips a process has to be the
+  // frozen-verify-probe one.
+  const rail3 = ps1.slice(ps1.indexOf("# --- rail 3"), ps1.indexOf("# --- throwaway dirs"));
+  assert.ok(rail3.length > 0, "rail 3 block must be locatable");
+  const continues = rail3.match(/continue/g) ?? [];
+  assert.equal(continues.length, 1,
+    "rail 3: exactly one process may be skipped as a probe — the frozen-verify one; any other skip lets a real instance through");
+  assert.ok(/frozen-verify-probe\\\.cjs'\)\s*\{[\s\S]{0,400}?continue/.test(rail3),
+    "rail 3: the one skip must be gated on the frozen-verify-probe script name");
+
+  // ③ measures a first-install shape, so the copy must not carry the install
+  // probe's stamps. Both would change what ③ means, and which one lands depends
+  // on whether the probe finished before robocopy ran: a warm stamp demotes
+  // bootstrapPackaged to the stat+size fast tier, and an .inflight marker parks
+  // it on the L4 gate (bootstrap.ts:882-890) for up to 10s INSIDE ③. macOS has
+  // no equivalent — its install chain runs no probes and perf-smoke-mac.sh never
+  // touches a stamp — so leaving the race in place would make the Windows ③
+  // incomparable with the mac one and non-repeatable against itself.
+  assert.ok(/\.frozen-verified/.test(ps1),
+    "win smoke: the copy's install-probe stamp is removed so ③ judges the full first-install hash");
+  assert.ok(/\.frozen-verified\.inflight/.test(ps1),
+    "win smoke: the probe's inflight marker is removed too — it parks bootstrap's L4 gate inside ③");
+  // And the D5 install tree itself must be left alone: it is the install this
+  // job measured, and the probe's stamp there is what a real first launch finds.
+  const copyBlock = ps1.slice(ps1.indexOf("drop the install-time probe's stamps"), ps1.indexOf("# rail 2: the smoke's copied install logs"));
+  assert.ok(copyBlock.length > 0, "the stamp-cleanup block must be locatable");
+  assert.ok(!/installRoot/.test(copyBlock),
+    "the cleanup must touch only the smoke's COPY ($targetRoot), never the D5 install tree ($installRoot)");
+  assert.ok(/\$targetRoot/.test(copyBlock), "the cleanup operates on the copy's root");
+
   // the chat chain (⑤'s own measurement): every mac step, win spelling
   // chat 1: the HEALTH-200 regex as written in the ps1 (dots escaped PS-style)
   assert.ok(/url=http:\/\/127\\\.0\\\.0\\\.1:\\d\+\/api\/health/.test(ps1), "chat 1: API origin from the run's HEALTH-200 evidence line");

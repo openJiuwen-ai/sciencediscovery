@@ -45,6 +45,9 @@
 #   SD_SMOKE_KEEP=1       keep the throwaway dirs (paths printed on exit)
 #   SD_SMOKE_NO_CHAT=1    skip the chat (launch-only; (5) = no-chat exemption)
 #   SD_SMOKE_SKIP_LOCK=1  bypass the single-instance preflight (mock runs)
+#   SD_SMOKE_PROBE_WAIT_MS  how long to wait out the installer's detached
+#                         probes before the preflight judges what is left
+#                         (default 180000; 0 = do not wait)
 #   SD_SMOKE_LOG_OUT=path also copy the judged delta to <path>
 #   SD_SMOKE_DATA_DIR=dir reuse a WARM data dir instead of the throwaway one.
 #                         Off by default so CI keeps the first-run shape. The
@@ -100,10 +103,66 @@ if (-not (Test-Path $ExePath)) { Die "exe not found: $ExePath" 2 }
 Step "smoke target: $ExePath"
 
 # --- rail 3: single-instance preflight --------------------------------------------
+# The preflight must catch a REAL running app and nothing else. A process named
+# ScienceDiscovery is not by itself that: installer.nsh's customInstall launches
+# install-time probes that run this very exe in ELECTRON_RUN_AS_NODE mode
+# (probe 3 at :749, the W39 frozen-verify probe 5 at :816, and
+# install_prewarm_sentinel.ps1:90). Those hold no Electron single-instance lock,
+# so they cannot steal the smoke instance's launch - but they share the process
+# name, and a name-only match reported them as "a ScienceDiscovery instance is
+# already running (pid 7848)" and killed the run at the first Windows CI job
+# that ever reached this step (run 48703667908, 2026-12-11). D5 times the
+# installer PROCESS and exits while the detached probes live on.
+#
+# argv alone cannot classify them. Probe 5 carries frozen-verify-probe.cjs and
+# is unmistakable, but probe 3 and the sentinel launch the BARE exe - exactly
+# what a user double-clicking the app produces - so treating "bare exe" as a
+# probe would let a real running instance through, and the smoke's own launch
+# would then lose the single-instance lock and exit instantly. That is the
+# failure rail 3 exists to prevent, so bare means real, always.
+#
+# What separates them is that the probes EXIT: probe 3 and the sentinel close
+# stdin from NUL and die as soon as the image load completes, and probe 5 stops
+# when its hash finishes. A real app does not exit. So wait out the probes
+# first, and only then ask the original question.
+#
+# The wait is bounded and only spends time when something is actually running.
+# It also keeps the probes' IO off metric 3: a probe still hashing 839.5MB while the
+# smoke measures a cold start is contention this measurement should not carry.
 if ($env:SD_SMOKE_SKIP_LOCK -ne "1") {
-  $running = Get-Process -Name "ScienceDiscovery" -ErrorAction SilentlyContinue
+  $probeWaitMs = 180000
+  if ($env:SD_SMOKE_PROBE_WAIT_MS) {
+    $t = 0
+    if ([int]::TryParse($env:SD_SMOKE_PROBE_WAIT_MS, [ref]$t) -and $t -ge 0) { $probeWaitMs = $t }
+  }
+  $probeDeadline = [DateTime]::UtcNow.AddMilliseconds($probeWaitMs)
+  $sawProbes = $false
+  while ($true) {
+    $running = Get-Process -Name "ScienceDiscovery" -ErrorAction SilentlyContinue
+    if (-not $running) { break }
+    $sawProbes = $true
+    if ([DateTime]::UtcNow -ge $probeDeadline) { break }
+    Start-Sleep -Seconds 2
+  }
+  if ($sawProbes -and -not $running) {
+    Write-Host "[perf-smoke-win] waited out the install-time probes (they hold no single-instance lock)"
+  }
   if ($running) {
-    Die "a ScienceDiscovery instance is already running (pid $($running[0].Id)) - quit it first" 2
+    $real = @()
+    foreach ($p in @($running)) {
+      $cmdline = $null
+      try { $cmdline = (Get-CimInstance Win32_Process -Filter "ProcessId = $($p.Id)" -ErrorAction Stop).CommandLine } catch { }
+      # Unreadable command line, or anything that is not probe 5's own script:
+      # assume a real app. Fail toward the check, never away from it.
+      if ($null -ne $cmdline -and $cmdline -match 'frozen-verify-probe\.cjs') {
+        Write-Host "[perf-smoke-win] the install's frozen-verify probe is still running (pid $($p.Id)) - not a real instance, continuing"
+        continue
+      }
+      $real += $p
+    }
+    if ($real.Count -gt 0) {
+      Die "a ScienceDiscovery instance is already running (pid $($real[0].Id)) - quit it first" 2
+    }
   }
 }
 
@@ -232,6 +291,36 @@ try {
   if ($LASTEXITCODE -ge 8) { Die "copying the install tree failed (robocopy exit $LASTEXITCODE): $installRoot -> $targetRoot" 2 }
   $Bin = Join-Path $targetRoot "ScienceDiscovery.exe"
   if (-not (Test-Path $Bin)) { Die "copied install lost its exe at $Bin" 2 }
+
+  # --- drop the install-time probe's stamps from the COPY --------------------------
+  # The copy must be a first-install shape, and the W39 probe makes that
+  # timing-dependent. installer.nsh's probe 5 (frozen-verify) runs detached and
+  # writes <resources>\.frozen-verified into the INSTALL tree; robocopy /E
+  # copies it into the smoke's tree whenever the probe finished before the
+  # copy, and copies the .inflight marker instead whenever it did not. Two
+  # runs of this same script would then measure two different metric 3s:
+  #
+  #   - stamp present -> bootstrapPackaged demotes to the stat+size fast tier
+  #     (<1s) and metric 3 never pays the hash;
+  #   - .inflight present -> bootstrap's L4 gate (bootstrap.ts:882-890) parks
+  #     up to 10s waiting for the probe, and that wait lands inside metric 3.
+  #
+  # Neither is what metric 3 is supposed to be, and macOS has no equivalent: the mac
+  # install chain runs no probes and perf-smoke-mac.sh never touches a stamp, so
+  # its metric 3 always pays the full hash. Removing both here puts the two platforms
+  # on the same measurement rather than on whatever the probe's race happened
+  # to leave behind.
+  #
+  # Only the COPY is cleaned, never the D5 install tree: that tree is the
+  # install this job just measured, and the probe's own stamp is legitimate
+  # there (it is what a real user's first launch would find).
+  foreach ($stamp in @(".frozen-verified", ".frozen-verified.inflight", ".frozen-verified.tmp")) {
+    $stampPath = Join-Path $targetRoot "resources\$stamp"
+    if (Test-Path -LiteralPath $stampPath) {
+      Remove-Item -LiteralPath $stampPath -Force -ErrorAction SilentlyContinue
+      Write-Host "[perf-smoke-win] removed the install probe's $stamp from the copy - metric 3 judges the full first-install hash"
+    }
+  }
   # rail 2: the smoke's copied install logs to <copy>\logs\shell.log
   $LogPath = Join-Path $targetRoot "logs\shell.log"
   $LogDir = Join-Path $targetRoot "logs"
