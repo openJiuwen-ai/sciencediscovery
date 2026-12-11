@@ -649,6 +649,8 @@ export const ZH = {
     expertsNone: "无",
     environment: "科学环境",
     environmentFollowGlobal: "跟随全局",
+    environmentMissing: "该环境已失效",
+    environmentMissingHint: "原先选择的外部环境已不在列表中。请重新选择，或改为跟随全局。",
     environmentManaged: "托管环境",
     environmentHint: "只影响之后的执行；切换会结束当前持久内核。",
     environmentLoadFailed: "无法读取环境列表。",
