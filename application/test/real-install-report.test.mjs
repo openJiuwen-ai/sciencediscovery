@@ -391,7 +391,7 @@ test("over the real line is a regression; the same value passes under the mock l
   // the mock line (1877) but under the real one (1960). This is the whole
   // reason the real table exists — a genuine first-install cost must not be
   // reported as a regression forever. The window is only 83ms wide since #1770
-  // finding 2 re-baselined first/warm skills-import from the cold DMG
+  // finding 2 re-baselined the first table's skills-import from the cold DMG
   // measurement (1341ms, n=1), just under the real table's cold 1400ms.
   const f = fixture({ api: chatLog({ skillsImportMs: 1900 }), shell: launchLog() });
   t.after(() => cleanup(f));
