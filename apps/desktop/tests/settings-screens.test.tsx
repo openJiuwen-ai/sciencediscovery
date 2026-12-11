@@ -59,6 +59,12 @@ function state(over: Partial<WorkspaceState> = {}): WorkspaceState {
   } as unknown as WorkspaceState;
 }
 
+// Skills / MCP / Specialists moved to the primary rail (#2404), so they are no
+// longer directory entries. The directory carries every other group.
+const DIRECTORY_GROUPS = Object.entries(TEXT.settings.system.groups)
+  .filter(([key]) => !["skills", "mcp", "specialists"].includes(key))
+  .map(([, group]) => group);
+
 describe("the model list", () => {
   it("marks exactly one default and offers to change it on the others", () => {
     const markup = renderToStaticMarkup(
@@ -198,7 +204,7 @@ describe("the settings dialog", () => {
     for (const category of Object.values(TEXT.settings.system.categories)) {
       assert.ok(markup.includes(category), `missing category ${category}`);
     }
-    for (const group of Object.values(TEXT.settings.system.groups)) {
+    for (const group of DIRECTORY_GROUPS) {
       assert.ok(markup.includes(group.label), `missing group ${group.label}`);
     }
     assert.match(markup, /aria-current="page"[^>]*class="active"/);
@@ -325,7 +331,7 @@ describe("the directory's search box", () => {
   it("keeps the pages a query matches, and opens their category", async () => {
     const view = await mountDialog();
     try {
-      assert.equal(pageButtons(view).length, Object.keys(TEXT.settings.system.groups).length,
+      assert.equal(pageButtons(view).length, DIRECTORY_GROUPS.length,
         "the whole directory is drawn before anything is typed");
 
       await type(view, "超时");
@@ -334,7 +340,7 @@ describe("the directory's search box", () => {
       assert.ok(JSON.stringify(view.toJSON()).includes(TEXT.settings.system.groups.timeouts.label));
 
       await type(view, "");
-      assert.equal(pageButtons(view).length, Object.keys(TEXT.settings.system.groups).length,
+      assert.equal(pageButtons(view).length, DIRECTORY_GROUPS.length,
         "clearing the box brings the directory back");
     } finally {
       await act(async () => view.unmount());
@@ -354,7 +360,7 @@ describe("the directory's search box", () => {
       });
       assert.equal(box(view).props.value, "", "Escape empties the box");
       assert.equal(stopped, true, "and keeps the key from the surface's own Escape");
-      assert.equal(pageButtons(view).length, Object.keys(TEXT.settings.system.groups).length,
+      assert.equal(pageButtons(view).length, DIRECTORY_GROUPS.length,
         "the directory is back");
     } finally {
       await act(async () => view.unmount());

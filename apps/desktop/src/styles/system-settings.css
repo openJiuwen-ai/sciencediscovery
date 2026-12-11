@@ -20,7 +20,7 @@
 
 .config-backdrop {
   position: fixed;
-  inset: 0 0 0 var(--d-rail, 64px);
+  inset: 0 0 0 var(--d-rail, 72px);
   z-index: 1200;
   display: flex;
   padding: 0;
