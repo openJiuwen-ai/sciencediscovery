@@ -238,9 +238,40 @@ describe("resolvePortReadyTimeoutMs", () => {
     );
   });
 
+  // The shell path's port_budget_seconds (scripts/jiuwenswarm.sh) is pinned to
+  // the same table in scripts/jiuwenswarm.test.mjs. If the two ever disagree,
+  // one environment value works on one start path and hard-fails on the other
+  // — which is exactly what these cases exist to prevent.
+  //
+  // Surrounding whitespace is accepted on both paths: `X= 180` in a .env or a
+  // CI variable is a value a person wrote, not a typo to reject.
+  for (const [value, milliseconds] of [["180", 180_000], [" 180", 180_000], ["180 ", 180_000], ["\t180\t", 180_000], ["0180", 180_000]] as const) {
+    test(`reads ${JSON.stringify(value)} as ${milliseconds}ms`, () => {
+      assert.equal(
+        resolvePortReadyTimeoutMs({ SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS: value }),
+        milliseconds,
+      );
+    });
+  }
+
+  // Blank falls back to the default rather than failing.
+  for (const value of ["", "   "]) {
+    test(`falls back to the default for ${JSON.stringify(value)}`, () => {
+      assert.equal(
+        resolvePortReadyTimeoutMs({ SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS: value }),
+        180_000,
+      );
+    });
+  }
+
   // Same shape as evolveStartupTimeoutMs: a typo must fail loudly rather than
   // silently fall back to a bound the operator did not ask for.
-  for (const value of ["0", "-1", "0.5", "invalid", "Infinity", "9007199254740991"]) {
+  //
+  // The non-decimal forms are here because Number() used to accept them and the
+  // shell cannot: "1e9" would have been a 31-year budget on this path and a
+  // hard failure on the shell path. Both now refuse them, and the message says
+  // "positive whole seconds", which is what the grammar actually is.
+  for (const value of ["0", "000", "-1", "0.5", "180.5", "1e9", "0x10", "invalid", "Infinity", "1 80", "9007199254740991"]) {
     test(`rejects ${value}`, () => {
       assert.throws(
         () => resolvePortReadyTimeoutMs({ SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS: value }),
@@ -248,4 +279,25 @@ describe("resolvePortReadyTimeoutMs", () => {
       );
     });
   }
+
+  // Capped where seconds x 1000 stops being a safe integer — the same bound the
+  // shell path applies.
+  test("accepts the largest whole-second budget whose millisecond form is safe", () => {
+    assert.equal(
+      resolvePortReadyTimeoutMs({ SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS: "9007199254740" }),
+      9_007_199_254_740_000,
+    );
+    assert.throws(
+      () => resolvePortReadyTimeoutMs({ SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS: "9007199254741" }),
+      /JIUWENSWARM_PORT_TIMEOUT_SECONDS/,
+    );
+  });
+
+  test("rejects with the message the shell path uses", () => {
+    assert.throws(
+      () => resolvePortReadyTimeoutMs({ SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS: "1e9" }),
+      (error: unknown) => error instanceof Error
+        && error.message === "SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS must be positive whole seconds",
+    );
+  });
 });

@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Huawei Technologies Co., Ltd
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -94,9 +94,9 @@ for (const explicit of [false, true]) {
 // the web channel can still be unbound when the caller starts talking — and
 // every management call the adapter makes goes to the web port over a
 // connection it opens once with no retry, so the first message came back 502.
-// `ports_accept` is what now gates that return; `is_up` keeps its own, narrower
-// question ("already running?") because `cmd_start` uses it to decide whether
-// to spawn a second copy.
+// `status_state` + `tcp_accepts` are what now gate that return; `is_up` keeps
+// its own, narrower question ("already running?") because `cmd_start` uses it
+// to decide whether to spawn a second copy.
 //
 // Real listening sockets, not a stubbed probe: the functions open
 // /dev/tcp connections, so the only honest check is against a port that is
@@ -141,8 +141,9 @@ const closedPort = () => new Promise((resolvePort, reject) => {
 });
 
 /**
- * Run is_up / ports_accept against a fake `jiuwenswarm-start` whose --status
- * output is `lines`, with `jw` pointed at it. Returns {isUp, portsAccept}.
+ * Run is_up / status_state / the TCP pair against a fake `jiuwenswarm-start`
+ * whose --status output is `lines`, with `jw` pointed at it.
+ * Returns {isUp, state, portsAccept}.
  */
 const probe = (temporary, lines) => {
   const bin = join(temporary, "src/.venv/bin");
@@ -155,14 +156,23 @@ set -uo pipefail
 jw_instance=sciencediscovery
 jw() { local tool="$1"; shift; "${bin}/$tool" "$@"; }
 ${shellFunction("is_up")}
-${shellFunction("ports_accept")}
+${shellFunction("status_state")}
+${shellFunction("tcp_accepts")}
 is_up && printf 'isUp=1' || printf 'isUp=0'
 printf ' '
-ports_accept && printf 'portsAccept=1' || printf 'portsAccept=0'
+if ports="$(status_state)"; then state=0; else state=$?; fi
+printf 'state=%s' "$state"
+printf ' '
+if [[ "$state" == 0 ]]; then
+  read -r gateway web <<<"$ports"
+  if tcp_accepts "$gateway" && tcp_accepts "$web"; then printf 'portsAccept=1'; else printf 'portsAccept=0'; fi
+else
+  printf 'portsAccept=0'
+fi
 `;
   const out = execFileSync("bash", ["-c", script], { cwd: repo, encoding: "utf8" });
-  const [, isUp, portsAccept] = /isUp=(\d) portsAccept=(\d)/.exec(out) ?? [];
-  return { isUp: isUp === "1", portsAccept: portsAccept === "1" };
+  const [, isUp, state, portsAccept] = /isUp=(\d) state=(\d) portsAccept=(\d)/.exec(out) ?? [];
+  return { isUp: isUp === "1", state: Number(state), portsAccept: portsAccept === "1" };
 };
 
 test("start waits for the web port, and is_up keeps its narrower question", async () => {
@@ -172,28 +182,36 @@ test("start waits for the web port, and is_up keeps its narrower question", asyn
   const dead = await closedPort();
   try {
     const both = probe(temporary, `Status: running\\n  gateway: ${gateway.port}\\n  web: ${web.port}\\n`);
-    assert.deepEqual(both, { isUp: true, portsAccept: true },
+    assert.deepEqual(both, { isUp: true, state: 0, portsAccept: true },
       "both ports bound: both probes agree");
 
     // The state the fixed sleep raced: reported running, gateway up, web not
-    // yet bound. is_up says yes — that is its job — and ports_accept says no,
+    // yet bound. is_up says yes — that is its job — and the TCP pair says no,
     // which is what keeps `start` from returning into a 502.
     const webMissing = probe(temporary, `Status: running\\n  gateway: ${gateway.port}\\n  web: ${dead}\\n`);
-    assert.deepEqual(webMissing, { isUp: true, portsAccept: false },
-      "web unbound: is_up still true, ports_accept false");
+    assert.deepEqual(webMissing, { isUp: true, state: 0, portsAccept: false },
+      "web unbound: is_up still true, the pair false");
 
     const gatewayMissing = probe(temporary, `Status: running\\n  gateway: ${dead}\\n  web: ${web.port}\\n`);
-    assert.deepEqual(gatewayMissing, { isUp: false, portsAccept: false },
+    assert.deepEqual(gatewayMissing, { isUp: false, state: 0, portsAccept: false },
       "gateway unbound: both false");
 
+    // State 2 is what lets the wait stop on a crash instead of running out the
+    // budget and then blaming the ports. A single boolean could not carry it.
     const stopped = probe(temporary, `Status: stopped\\n  gateway: ${gateway.port}\\n  web: ${web.port}\\n`);
-    assert.deepEqual(stopped, { isUp: false, portsAccept: false },
-      "not running: neither probe may claim readiness");
+    assert.deepEqual(stopped, { isUp: false, state: 2, portsAccept: false },
+      "not running: state 2, and no readiness claim");
 
     // A status line with no web port must not be read as "port 0" or as ready.
     const noWeb = probe(temporary, `Status: running\\n  gateway: ${gateway.port}\\n`);
-    assert.deepEqual(noWeb, { isUp: true, portsAccept: false },
-      "web port absent: ports_accept false");
+    assert.deepEqual(noWeb, { isUp: true, state: 1, portsAccept: false },
+      "web port absent: state 1, keep waiting");
+
+    // An unreadable --status is NOT evidence of death: a failed status call
+    // must keep the wait going rather than report a crash that did not happen.
+    const unreadable = probe(temporary, ``);
+    assert.deepEqual(unreadable, { isUp: false, state: 1, portsAccept: false },
+      "empty status: state 1, not state 2");
   } finally {
     gateway.close();
     web.close();
@@ -201,15 +219,77 @@ test("start waits for the web port, and is_up keeps its narrower question", asyn
   }
 });
 
-test("start no longer returns on a fixed delay, and the port budget is validated", () => {
+test("start waits on a wall-clock deadline and stops when the instance stops running", () => {
   const start = service.split("cmd_start() {")[1].split("\ncmd_")[0];
   assert.doesNotMatch(start, /\bsleep 6\b/, "the fixed six-second race must be gone");
-  assert.match(start, /ports_accept/, "start must gate its return on both ports accepting");
-  // The budget is read from the environment, so a typo must fail loudly rather
-  // than silently falling back to a number the caller did not ask for.
-  assert.match(start, /SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS/);
-  assert.match(start, /\^\[1-9\]\[0-9\]\*\$/, "the budget must be validated as positive whole seconds");
-  // The loop must be able to exit early: a bound that only ends on timeout
-  // would pay the whole budget on every successful start.
-  assert.match(start, /ports_accept && break/, "the wait must break as soon as both ports accept");
+  assert.doesNotMatch(start, /ports_accept/, "ports_accept is gone; the wait uses status_state + tcp_accepts");
+  assert.match(start, /status_state/, "start must read the status to learn the ports");
+  assert.match(start, /tcp_accepts "\$gateway" && tcp_accepts "\$web"/,
+    "the wait must gate its return on BOTH ports accepting");
+  // Counting rounds would make the enforced bound rounds x (status cost + 0.25s)
+  // while the message claims ready_budget_s. A real deadline is the fix.
+  assert.doesNotMatch(start, /seq 1 \$\(\( ready_budget_s \* 4 \)\)/,
+    "the port wait must not be bounded by a round count");
+  assert.match(start, /deadline=\$\(\( SECONDS \+ ready_budget_s \)\)/,
+    "the port wait must be bounded by elapsed time");
+  assert.match(start, /SECONDS >= deadline/, "the loop must test the deadline");
+  // A crash after the fork must leave the wait early with a message that names
+  // the crash, not the ports.
+  assert.match(start, /state == 2/, "the wait must recognise a non-running status");
+  assert.match(start, /exited before its ports came up/,
+    "a stopped instance must be reported as an exit, not as a port failure");
+  // An unreadable status keeps waiting: a failed status call is not death.
+  assert.match(start, /State 1 \(unreadable\) keeps waiting/);
+});
+
+test("the port budget parses exactly as the packaged launcher parses it", () => {
+  // The value goes in through the environment, not an inline assignment: a
+  // literal tab or backslash in an inline `VAR="..."` would be read as the
+  // characters backslash-t, and the test would then be pinning a value the
+  // function never receives.
+  const budget = (value) => {
+    const script = `
+set -uo pipefail
+${shellFunction("port_budget_seconds")}
+if out="$(port_budget_seconds 2>/dev/null)"; then printf 'ok:%s' "$out"; else printf 'reject'; fi
+`;
+    const env = { ...process.env };
+    if (value === undefined) delete env.SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS;
+    else env.SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS = value;
+    return execFileSync("bash", ["-c", script], { cwd: repo, encoding: "utf8", env });
+  };
+  // Accepted: plain digits, and the surrounding whitespace a .env or CI
+  // variable can easily carry. These are the forms that must NOT diverge.
+  for (const [value, seconds] of [["180", "180"], [" 180", "180"], ["180 ", "180"], ["\t180\t", "180"], ["0180", "180"], ["600", "600"]]) {
+    assert.equal(budget(value), `ok:${seconds}`, `${JSON.stringify(value)} must read as ${seconds}s`);
+  }
+  // Blank falls back to the default rather than failing, on both paths.
+  for (const value of [undefined, "", "   "]) {
+    assert.equal(budget(value), "ok:180", `${JSON.stringify(value)} must fall back to 180s`);
+  }
+  // Rejected: non-positive, fractional, and the non-decimal forms Number()
+  // used to accept — the shell cannot match those without re-implementing that
+  // parse, so both paths now refuse them.
+  for (const value of ["0", "000", "-1", "180.5", "1e9", "0x10", "invalid", "Infinity", "1 80"]) {
+    assert.equal(budget(value), "reject", `${JSON.stringify(value)} must be rejected`);
+  }
+  // Capped where seconds x 1000 stops being a safe integer — the launcher's
+  // own bound, so both paths refuse the same values.
+  assert.equal(budget("9007199254740"), "ok:9007199254740");
+  for (const value of ["9007199254741", "9007199254740991"]) {
+    assert.equal(budget(value), "reject", `${value} must be rejected`);
+  }
+  // A large-but-safe budget is accepted, and is now only a long deadline: the
+  // wait no longer turns it into `seq 1 <budget * 4>`, which is what made a
+  // large value dangerous before.
+  assert.equal(budget("999999999"), "ok:999999999");
+  // The message is the launcher's, verbatim — one contract, one wording.
+  const script = `set -uo pipefail\n${shellFunction("port_budget_seconds")}\nport_budget_seconds`;
+  const result = spawnSync("bash", ["-c", script], {
+    cwd: repo,
+    encoding: "utf8",
+    env: { ...process.env, SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS: "1e9" },
+  });
+  assert.equal(result.stderr.trim(),
+    "SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS must be positive whole seconds");
 });
