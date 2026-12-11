@@ -1092,7 +1092,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 .assistant-head .role {
   margin: 0;
   color: #191919;
-  font-size: 15px;
+  font-size: 13px;
   font-weight: 600;
   letter-spacing: normal;
   line-height: 20px;
@@ -1157,11 +1157,11 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   word-break: break-word;
 }
 
-/* The transcript's prose is a step larger than a document preview's: it is
- *  read at arm's length, in a column, rather than scanned in a panel. */
+/* The transcript's prose: 14px on a 22px line, the design's size for the
+ *  conversation column (#2391). A document preview sets its own size. */
 .message .text {
-  font-size: 15px;
-  line-height: 24px;
+  font-size: 14px;
+  line-height: 22px;
 }
 
 .text > :first-child {
@@ -1296,7 +1296,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   min-height: 24px;
   padding: 0;
   color: #9a9a9a;
-  font-size: 14.5px;
+  font-size: 13px;
   line-height: 22px;
   cursor: pointer;
   list-style: none;
@@ -1311,7 +1311,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   margin: 8px 0 10px;
   padding: 0;
   color: var(--muted-light);
-  font-size: 14.5px;
+  font-size: 13px;
   font-weight: 400;
   letter-spacing: normal;
   line-height: 22px;
