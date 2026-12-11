@@ -23,6 +23,7 @@ export const SWARM_TAG = 'swarm:required';
 /** The execution lock for that one instance; every other group needs none. */
 export const SWARM = 'jiuwenswarm';
 export const declaresSwarm = entry => entry.tags.includes(SWARM_TAG);
+const swarmBatchSize = 8;
 
 /**
  * Split executable plan entries into worker groups: one process per Node test
@@ -30,6 +31,9 @@ export const declaresSwarm = entry => entry.tags.includes(SWARM_TAG);
  * that declare `swarm:required` get a process of their own, which holds the
  * JiuwenSwarm lock, so the queue covers those tests and nothing else in the
  * file; the rest of the file runs beside other groups without the instance.
+ * Node Swarm groups are bounded to eight cases per process, independently of
+ * fixture selection: cases that start runtimes must not accumulate into one
+ * worker exceeding its deadline when they live in the standard shard.
  * `name` is unique per group, so each process files its coverage separately.
  */
 export function planGroups(entries) {
@@ -42,7 +46,15 @@ export function planGroups(entries) {
     group.entries.push(entry);
     groups.set(key, group);
   }
-  return [...groups.values()];
+  return [...groups.values()].flatMap(group => {
+    if (group.runner !== 'node' || group.resource !== SWARM || group.entries.length <= swarmBatchSize) return [group];
+    const batches = [];
+    for (let start = 0; start < group.entries.length; start += swarmBatchSize) {
+      batches.push({ ...group, name: `${group.name}.batch.${batches.length + 1}`,
+        entries: group.entries.slice(start, start + swarmBatchSize) });
+    }
+    return batches;
+  });
 }
 
 /** Bounded process tasks, with stable results even when completion is reordered. */

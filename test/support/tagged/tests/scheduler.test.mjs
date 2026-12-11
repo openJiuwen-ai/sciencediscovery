@@ -79,14 +79,29 @@ test('undeclared groups overlap up to the worker count; declared ones never over
   assert.deepEqual(results.map(result => result.value), groups.map((_, index) => index));
 });
 
-test('standard Swarm cases retain their source group and serial lane without losing identities', () => {
+test('standard Swarm cases keep bounded serial batches without losing or reordering identities', () => {
   const source = 'test/api/swarm-process.st.test.ts';
-  const cases = Array.from({ length: 19 }, (_, index) => entry(source, `wire-${index}`, ['fixture:standard', 'swarm:required']));
-  const groups = planGroups(cases);
-  assert.deepEqual(groups.map(group => group.entries.length), [19]);
-  assert.deepEqual(groups.flatMap(group => group.entries), cases);
-  assert.ok(groups.every(group => group.resource === SWARM));
-  assert.equal(new Set(groups.map(group => group.name)).size, groups.length);
+  for (const fixture of [[], ['fixture:standard']]) {
+    for (const [count, sizes] of [[1, [1]], [8, [8]], [9, [8, 1]], [19, [8, 8, 3]], [80, Array(10).fill(8)]]) {
+      const cases = Array.from({ length: count }, (_, index) => entry(source, `wire-${index}`, [...fixture, 'swarm:required']));
+      const groups = planGroups(cases);
+      assert.deepEqual(groups.map(group => group.entries.length), sizes);
+      assert.deepEqual(groups.flatMap(group => group.entries), cases);
+      assert.ok(groups.every(group => group.resource === SWARM && group.source === source));
+      assert.equal(new Set(groups.map(group => group.name)).size, groups.length);
+      assert.deepEqual(planGroups(cases), groups, 'batch boundaries and names are deterministic');
+    }
+  }
+});
+
+test('batching preserves ordinary Node groups and Python project groups', () => {
+  for (const [runner, tags] of [['node', []], ['python', ['swarm:required']]]) {
+    const source = runner === 'node' ? 'test/api/plain.test.ts' : 'services/adapter/tests/test_wire.py';
+    const cases = Array.from({ length: 19 }, (_, index) => entry(source, `case-${index}`, tags, runner));
+    const groups = planGroups(cases);
+    assert.equal(groups.length, 1);
+    assert.deepEqual(groups[0].entries, cases);
+  }
 });
 
 test('bounded workers overlap while the declared lane and result order stay stable', async () => {
