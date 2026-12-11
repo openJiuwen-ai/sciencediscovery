@@ -113,6 +113,9 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
       {setup.external && !setup.external.supported && setup.external.reason
         ? <p className="settings-note">{text.externalUnavailable}：{setup.external.reason}</p>
         : null}
+      {setup.external?.supported && setup.external.readOnlyEnforced === false
+        ? <p className="settings-note">{text.externalUnenforcedNote}</p>
+        : null}
       {setup.state !== "ready" ? <div className="environment-setup-progress" role="status">
         <Tag>{text.states[setup.state]}</Tag>
         <p>{setup.message}</p>
@@ -134,7 +137,9 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
             <strong>{environment.name}</strong>
             <small>{environment.language.toUpperCase()} · {environment.kind === "starter"
               ? text.base : externalEnvironment
-                ? (environment.external?.installAuthorized ? text.externalAuthorized : text.externalReadOnly)
+                ? (environment.external?.installAuthorized
+                  ? text.externalAuthorized
+                  : setup.external?.readOnlyEnforced === false ? text.externalUnenforced : text.externalReadOnly)
                 : text.managed}</small>
             {externalEnvironment && environment.external
               ? <small><code>{environment.external.interpreterPath}</code></small> : null}

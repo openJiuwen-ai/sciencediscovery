@@ -25,10 +25,15 @@ import { environmentPrefixBindArguments } from "./executor.js";
 import {
   externalEnvironmentProvenanceId,
   externalEnvironmentRevisionId,
+  externalInterpreterCandidate,
+  externalPathKey,
   probeExternalEnvironment,
   RECOMMENDED_PYTHON,
   resolveExternalInterpreter,
+  WINDOWS_MAX_PATH,
+  windowsPathExceedsLimit,
 } from "./external-environment.js";
+import { externalEnvironmentSupport } from "@sciencediscovery/schema";
 
 function fakeInterpreter(version: string, options: { exitCode?: number; hang?: boolean } = {}): string {
   const body = options.hang
@@ -177,11 +182,30 @@ test("probeExternalEnvironment refuses Linux without a bubblewrap path", async (
 
 test("probeExternalEnvironment rejects a platform this release does not support", async (context) => {
   const fixture = await makeEnvironment(context);
-  for (const platform of ["darwin", "win32"]) {
-    const result = await probeExternalEnvironment(fixture.interpreter, { platform });
-    assert.equal(result.status, "invalid");
-    assert.match(result.error ?? "", /not supported/);
-  }
+  const result = await probeExternalEnvironment(fixture.interpreter, { platform: "darwin" });
+  assert.equal(result.status, "invalid");
+  assert.match(result.error ?? "", /not supported/);
+});
+
+test("externalInterpreterCandidate follows each platform's environment layout", () => {
+  assert.equal(externalInterpreterCandidate("/opt/venv", "linux"), "/opt/venv/bin/python");
+  assert.equal(externalInterpreterCandidate("/opt/venv", "macos"), "/opt/venv/bin/python");
+  assert.equal(externalInterpreterCandidate("C:\\envs\\sci", "windows"), "C:\\envs\\sci\\python.exe");
+});
+
+test("Windows is enabled without a read-only promise; macOS stays refused", () => {
+  assert.deepEqual(externalEnvironmentSupport("win32"), { readOnlyEnforced: false, supported: true });
+  assert.equal(externalEnvironmentSupport("darwin").supported, false);
+});
+
+test("Windows path identity ignores case; POSIX paths stay case-sensitive", () => {
+  assert.equal(externalPathKey("C:\\Envs\\Sci\\python.exe", "windows"), "c:\\envs\\sci\\python.exe");
+  assert.equal(externalPathKey("/opt/Venv/bin/python", "linux"), "/opt/Venv/bin/python");
+});
+
+test("the Windows path budget is reported before a long path is probed", () => {
+  assert.equal(windowsPathExceedsLimit(`C:\\${"a".repeat(WINDOWS_MAX_PATH - 40)}`), false);
+  assert.equal(windowsPathExceedsLimit(`C:\\${"a".repeat(WINDOWS_MAX_PATH)}`), true);
 });
 
 test("provenance id is stable for one interpreter and changes with its version or packages", () => {

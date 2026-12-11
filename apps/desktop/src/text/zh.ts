@@ -2660,6 +2660,8 @@ export const ZH = {
           externalWarning: "可用（有警告）",
           externalInvalid: "不可用",
           externalReadOnly: "外部环境 · 只读",
+          externalUnenforced: "外部环境 · 无法强制只读",
+          externalUnenforcedNote: "当前平台没有沙箱，无法阻止代码写入这个环境；「允许安装软件包」只控制平台发起的安装，关闭后代码仍可直接写入文件。",
           externalDefault: "默认",
           externalUnavailable: "外部环境不可用",
           externalAuthorize: "允许安装软件包",
