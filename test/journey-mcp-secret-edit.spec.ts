@@ -48,7 +48,7 @@ for (const field of ["env", "headers"] as const) {
     const label = field === "env" ? "环境变量" : "请求头";
     const oldKey = field === "env" ? "MCP_TEST_SECRET" : "Authorization";
     const newKey = field === "env" ? "MCP_TEST_RENAMED" : "authorization";
-    const settings = page.getByRole("dialog", { name: "设置" }).locator(".mcp-settings");
+    const settings = page.getByRole("dialog", { name: "系统设置" }).locator(".mcp-settings");
     const row = settings.locator(".mcp-server").filter({ has: page.locator("strong", { hasText: name }) });
     const key = settings.getByLabel(`${label} 键名 1`, { exact: true });
     const value = settings.getByLabel(`${label} 值 1`, { exact: true });
@@ -80,7 +80,8 @@ for (const field of ["env", "headers"] as const) {
       }
       await openProjectSession(page, fixture);
       await journey.step("保存带凭据的 MCP", "本地服务校验模拟凭据并成功发现两个工具", async () => {
-        await page.locator(".rail").getByRole("button", { name: "MCP", exact: true }).click();
+        await page.getByRole("button", { name: /^系统设置/ }).click();
+        await page.getByRole("navigation", { name: "设置分组" }).getByRole("button", { name: /^MCP 服务器/ }).click();
         await settings.getByRole("button", { name: "添加服务器", exact: true }).click();
         await settings.getByLabel("名称", { exact: true }).fill(name);
         await settings.getByLabel("连接方式").selectOption(field === "env" ? "stdio" : "http");

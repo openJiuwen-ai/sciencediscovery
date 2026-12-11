@@ -4644,23 +4644,6 @@
       ]
     },
     {
-      "source": "apps/desktop/src/app/panel-width.ts",
-      "risk": "P2",
-      "owner": "desktop",
-      "tests": [
-        {
-          "source": "apps/desktop/tests/panel-width.test.ts",
-          "layer": "ut",
-          "complexity": "C2"
-        },
-        {
-          "source": "apps/desktop/tests/sidebar-width.test.ts",
-          "layer": "ut",
-          "complexity": "C2"
-        }
-      ]
-    },
-    {
       "source": "apps/desktop/src/app/use-sidebar-width.ts",
       "risk": "P2",
       "owner": "desktop",

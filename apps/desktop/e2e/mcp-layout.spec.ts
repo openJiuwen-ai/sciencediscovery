@@ -129,6 +129,7 @@ test("MCP 服务器 cards, read-only details and responsive bilingual dialogs", 
     });
     await journey.step("Read the English UI", "The same source and check semantics are available in English.", async () => {
       await page.setViewportSize({ width: 1440, height: 1000 });
+      await page.locator(".rail").getByRole("button", { name: "设置", exact: true }).click();
       await settings.getByRole("button", { name: "通用", exact: true }).click();
       await settings.getByRole("button", { name: "界面语言", exact: true }).click();
       await page.getByRole("option", { name: "English", exact: true }).click();
