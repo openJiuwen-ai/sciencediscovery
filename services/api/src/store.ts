@@ -1511,7 +1511,8 @@ export class SessionStore {
         : [];
       const reviewMode = session.reviewMode === "manual" ? "manual" as const : "auto" as const;
       const settingsOverrides = isRecord(session.settingsOverrides)
-        ? normalizeRuntimeSettings(session.settingsOverrides, modelIds, this.skillIds, false, this.connectorIds)
+        ? normalizeRuntimeSettings(session.settingsOverrides, modelIds, this.skillIds, false, this.connectorIds,
+          { allowExternalEnvironment: true })
         : {
             enabledConnectorIds,
             ...(modelId && modelIds.has(modelId) ? { modelId } : {}),
@@ -4089,9 +4090,22 @@ export class SessionStore {
   }
 
   private replaceRuntimeOverridesSync(scope: ConfigurationScope, value: unknown): void {
-    const normalized = scope.kind === "session"
-      ? this.normalizeSessionOverrides(value, this.assertSessionWritable(scope.id).settingsOverrides)
-      : this.normalizeSettings(value);
+    let normalized: RuntimeSettingsOverrides;
+    if (scope.kind === "session") {
+      // The generic settings route and the plugin bridge are not the
+      // environment switch: preserve the stored pin instead of accepting an
+      // arbitrary id without catalog validation or a kernel teardown.
+      const session = this.assertSessionWritable(scope.id);
+      const incoming = isRecord(value) ? { ...value } : value;
+      if (isRecord(incoming)) {
+        delete incoming.externalEnvironmentId;
+        const pinned = session.settingsOverrides.externalEnvironmentId;
+        if (pinned === null || typeof pinned === "string") incoming.externalEnvironmentId = pinned;
+      }
+      normalized = this.normalizeSessionOverrides(incoming, session.settingsOverrides);
+    } else {
+      normalized = this.normalizeSettings(value);
+    }
     if (scope.kind === "global") {
       this.catalog.globalSettings = withoutIdeaTreeOverride(withoutSkillSelection(normalized));
       this.syncSessionCompatibilityForProject();
@@ -4203,8 +4217,14 @@ export class SessionStore {
   }
 
   /** Keep an existing unavailable choice while validating every new field value. */
+  /** Session settings are the only layer that may carry an environment pin. */
+  private normalizeSessionSettings(value: unknown): RuntimeSettingsOverrides {
+    return normalizeRuntimeSettings(value, new Set(this.catalog.models.map((model) => model.id)),
+      this.skillIds, true, this.connectorIds, { allowExternalEnvironment: true });
+  }
+
   private normalizeSessionOverrides(value: unknown, previous: RuntimeSettingsOverrides): RuntimeSettingsOverrides {
-    if (!isRecord(value)) return this.normalizeSettings(value);
+    if (!isRecord(value)) return this.normalizeSessionSettings(value);
     const input = { ...value };
     const unavailable: RuntimeSettingsOverrides = {};
     for (const field of ["modelId", "reviewModelId"] as const) {
@@ -4214,7 +4234,7 @@ export class SessionStore {
         delete input[field];
       }
     }
-    return { ...this.normalizeSettings(input), ...unavailable };
+    return { ...this.normalizeSessionSettings(input), ...unavailable };
   }
 
   async replaceSessionSettings(sessionId: string, value: unknown, assertCurrent?: () => void): Promise<RuntimeSettingsDetails> {
