@@ -606,20 +606,13 @@ do_dist() {
   # 首次出包 release/ 为空时 ls 返回 2，set -e 会在赋值处直接终止 —— 必须吞掉退出码
   local exe=""
   exe=$(ls -1 "$WIN_DESKTOP"/release/ScienceDiscovery-*-win-x64-setup.exe 2>/dev/null | head -1) || true
-  if stage_done dist "$fp" && [[ -n "$exe" ]]; then
-    # The stamp says this HEAD already produced an installer. It does not say
-    # the release is still shippable: release/ is a plain directory, so the
-    # feed files can be deleted, renamed, or left behind by a hand-run
-    # electron-builder between two invocations. Gate the short-circuit too —
-    # otherwise the fast path (the one local releases actually take, since
-    # --force is not passed) is the one path with no check at all (#1873).
-    gate_update_feed "$exe"
-    log "== dist: 跳过（HEAD $fp 已出包: $(basename "$exe")） =="; return 0
-  fi
   # 最后一道防线：dist 是唯一真正把产物装进安装包的阶段，所以它自己也检查
   # 一次。`bash package-sd-windows.sh dist` 是常用入口（CI 走的也是这个），
   # 那条路径完全绕过 do_code 的 stamp 判断 —— 上游 job 自己 `pnpm build` 过
   # 就没问题，但如果那一步因为缓存或手改而陈旧，这里能拦住。
+  # 这道检查放在「跳过」判断之前，跳过与重新出包两条路都要过。stamp 只认
+  # HEAD：同一个 HEAD 下 code 阶段重新构建之后，dist 的 stamp 仍然有效，
+  # 直接返回的是上一轮的安装包，装进去的是重新构建之前的旧界面。
   # 陈旧就失败，不只是告警：这个阶段产出的就是发布出去的安装包，告警写进
   # 几百页日志里没人会看。确认要出的就是当前内容时，显式加 --allow-stale。
   # --force 只是忽略阶段缓存，它不放过陈旧的产物。
@@ -636,6 +629,16 @@ do_dist() {
     else
       die "产物比源码旧（见上）。这个包会带上旧行为，例如设置页缺「检查更新」、自定义模型测试连接返回 404。先跑 code 阶段重建；确认要出的就是当前内容，加 --allow-stale。"
     fi
+  fi
+  if stage_done dist "$fp" && [[ -n "$exe" ]]; then
+    # The stamp says this HEAD already produced an installer. It does not say
+    # the release is still shippable: release/ is a plain directory, so the
+    # feed files can be deleted, renamed, or left behind by a hand-run
+    # electron-builder between two invocations. Gate the short-circuit too —
+    # otherwise the fast path (the one local releases actually take, since
+    # --force is not passed) is the one path with no check at all (#1873).
+    gate_update_feed "$exe"
+    log "== dist: 跳过（HEAD $fp 已出包: $(basename "$exe")） =="; return 0
   fi
   clean_orphans
   log "== dist: 壳目录（$(basename "$WIN_DESKTOP")）依赖 =="
