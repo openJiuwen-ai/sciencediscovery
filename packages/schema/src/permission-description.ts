@@ -118,12 +118,13 @@ export function formatPermissionDescription(
 export function redactPermissionCommand(command: string): string {
   // A prefix is part of the variable name (`OPENAI_API_KEY`, `MY_TOKEN`), so
   // the key pattern anchors on the suffix rather than on a word boundary.
-  const secretKey = "(?:[A-Za-z0-9_]*(?:TOKEN|PASSWORD|SECRET(?:_[A-Z]+)*|PRIVATE_KEY|ACCESS_KEY|API[_-]?KEY|ACCESS[_-]?TOKEN|REFRESH[_-]?TOKEN))";
+  const secretKey = "(?:[A-Za-z0-9_]*(?:TOKEN|PASSWORD|SECRET(?:_[A-Z]+)*|KEY|ACCESS[_-]?TOKEN|REFRESH[_-]?TOKEN))";
   return command
     // Quoted values first: a secret can contain a space, and the unquoted
     // pattern below deliberately stops at the opening quote.
     .replace(new RegExp(`(${secretKey}\\s*[=:]\\s*)(["'])([^"']*)\\2`, "gi"), "$1$2[REDACTED]$2")
     .replace(/(--(?:password|token|api-key|secret)(?:\s+|=))(["'])([^"']*)\2/gi, "$1$2[REDACTED]$2")
+    .replace(/(\s(?:-u|--user)(?:\s+|=))(["'])([^"']*)\2/gi, "$1$2[REDACTED]$2")
     .replace(new RegExp(`(${secretKey}\\s*[=:]\\s*)([^\\s"'\`;]+)`, "gi"), "$1[REDACTED]")
     .replace(/(--(?:password|token|api-key|secret)(?:\s+|=))([^\s"'`;]+)/gi, "$1[REDACTED]")
     .replace(/(\s(?:-u|--user)(?:\s+|=))([^\s:]+):([^\s"'`;]+)/gi, "$1$2:[REDACTED]")
