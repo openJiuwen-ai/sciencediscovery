@@ -649,6 +649,7 @@ export const ZH = {
     expertsNone: "无",
     environment: "科学环境",
     environmentFollowGlobal: "跟随全局",
+    environmentSettingsFailed: "无法读取会话环境设置。",
     environmentMissing: "该环境已失效",
     environmentMissingHint: "原先选择的外部环境已不在列表中。请重新选择，或改为跟随全局。",
     environmentManaged: "托管环境",

@@ -642,6 +642,7 @@ export const EN: Text = {
     expertsNone: "None",
     environment: "Scientific environment",
     environmentFollowGlobal: "Follow global",
+    environmentSettingsFailed: "Could not read the Session environment setting.",
     environmentMissing: "This environment is no longer available",
     environmentMissingHint: "The external environment this Session was pinned to is no longer listed. Choose another one, or follow the global default.",
     environmentManaged: "Managed environment",

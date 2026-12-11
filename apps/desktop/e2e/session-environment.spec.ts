@@ -150,3 +150,18 @@ test("a failed environment list does not claim a valid pin is gone", async ({ pa
   await expect(flyout.getByRole("button", { name: "跟随全局", exact: true })).toBeEnabled();
   await expect(flyout.getByRole("button", { name: "托管环境", exact: true })).toBeEnabled();
 });
+
+test("a failed settings read does not claim the Session follows the global default", async ({ page }) => {
+  await installMockApi(page, {
+    externalEnvironments: [EXTERNAL],
+    failOnce: { method: "GET", message: "settings unavailable", path: "/api/sessions/session-1/settings", status: 503 },
+    sessions: [makeSession()],
+  });
+  await page.goto("/");
+
+  await expect(page.locator(".side-session-name", { hasText: "晶体结构分析" })).toBeVisible();
+  await page.getByRole("button", { name: "会话设置" }).click();
+  const row = page.locator(".session-menu .session-menu-row").filter({ hasText: "科学环境" });
+  await expect(row).toContainText("无法读取会话环境设置");
+  await expect(row).not.toContainText("跟随全局");
+});

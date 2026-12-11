@@ -99,7 +99,9 @@ export function SessionEnvironmentRow({ client, sessionId, disabled = false }: {
   // silently fall back to the managed environment either.
   const listLoaded = loaded.value?.listError === undefined;
   const missing = value?.mode === "external" && externalName === undefined && listLoaded;
-  const label = value?.mode === "managed"
+  const label = value === undefined && loaded.error !== undefined
+    ? TEXT.composer.environmentSettingsFailed
+    : value?.mode === "managed"
     ? TEXT.composer.environmentManaged
     : value?.mode === "external"
       ? (externalName ?? (listLoaded ? TEXT.composer.environmentMissing : value.environmentId))
@@ -119,7 +121,7 @@ export function SessionEnvironmentRow({ client, sessionId, disabled = false }: {
       <span className="session-menu-value"><span className="session-menu-value-text">{label}</span><span aria-hidden="true">›</span></span>
     </button>
     {open ? <div className="session-menu-flyout" ref={flyout.ref} style={flyout.style}>
-      {loaded.error ? <p className="session-menu-note" role="alert">{TEXT.composer.environmentLoadFailed}</p> : null}
+      {loaded.error ? <p className="session-menu-note" role="alert">{TEXT.composer.environmentSettingsFailed}</p> : null}
       {!loaded.error ? <>
         {missing ? <p className="session-menu-note" role="status">
           {TEXT.composer.environmentMissingHint} <code>{value?.mode === "external" ? value.environmentId : ""}</code>
