@@ -245,24 +245,35 @@ describe("resolvePortReadyTimeoutMs", () => {
   //
   // Surrounding whitespace is accepted on both paths: `X= 180` in a .env or a
   // CI variable is a value a person wrote, not a typo to reject.
-  for (const [value, milliseconds] of [["180", 180_000], [" 180", 180_000], ["180 ", 180_000], ["\t180\t", 180_000], ["0180", 180_000]] as const) {
-    test(`reads ${JSON.stringify(value)} as ${milliseconds}ms`, () => {
-      assert.equal(
-        resolvePortReadyTimeoutMs({ SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS: value }),
-        milliseconds,
-      );
-    });
-  }
+  //
+  // One static declaration per case, not a loop: audit-node.mjs only accepts a
+  // literal test name, so a name built from JSON.stringify(value) is refused as
+  // dynamic registration and the whole collection step fails before a single
+  // test runs. The loop over a literal array is allowed; a computed name inside
+  // it is not.
+  test("reads a plain value", () => {
+    assert.equal(resolvePortReadyTimeoutMs({ SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS: "180" }), 180_000);
+  });
+  test("reads a value with a leading space", () => {
+    assert.equal(resolvePortReadyTimeoutMs({ SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS: " 180" }), 180_000);
+  });
+  test("reads a value with a trailing space", () => {
+    assert.equal(resolvePortReadyTimeoutMs({ SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS: "180 " }), 180_000);
+  });
+  test("reads a value padded with tabs", () => {
+    assert.equal(resolvePortReadyTimeoutMs({ SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS: "\t180\t" }), 180_000);
+  });
+  test("reads a zero-padded value as decimal, not octal", () => {
+    assert.equal(resolvePortReadyTimeoutMs({ SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS: "0180" }), 180_000);
+  });
 
   // Blank falls back to the default rather than failing.
-  for (const value of ["", "   "]) {
-    test(`falls back to the default for ${JSON.stringify(value)}`, () => {
-      assert.equal(
-        resolvePortReadyTimeoutMs({ SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS: value }),
-        180_000,
-      );
-    });
-  }
+  test("falls back to the default for an empty value", () => {
+    assert.equal(resolvePortReadyTimeoutMs({ SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS: "" }), 180_000);
+  });
+  test("falls back to the default for a whitespace-only value", () => {
+    assert.equal(resolvePortReadyTimeoutMs({ SCIENCE_DISCOVERY_JIUWENSWARM_PORT_TIMEOUT_SECONDS: "   " }), 180_000);
+  });
 
   // Same shape as evolveStartupTimeoutMs: a typo must fail loudly rather than
   // silently fall back to a bound the operator did not ask for.
@@ -271,6 +282,9 @@ describe("resolvePortReadyTimeoutMs", () => {
   // shell cannot: "1e9" would have been a 31-year budget on this path and a
   // hard failure on the shell path. Both now refuse them, and the message says
   // "positive whole seconds", which is what the grammar actually is.
+  //
+  // The loop over a literal array is allowed by the audit; only the name has to
+  // stay a plain template literal over the bound variable.
   for (const value of ["0", "000", "-1", "0.5", "180.5", "1e9", "0x10", "invalid", "Infinity", "1 80", "9007199254740991"]) {
     test(`rejects ${value}`, () => {
       assert.throws(
