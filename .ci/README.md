@@ -587,6 +587,13 @@ prepare one task selected by the frozen plan, at dataset revision
 The DRB evaluator remains pinned to `852f4022d1f98fb707222e395405136e8f0e8d52`.
 Missing prerequisites fail before model calls; they do not filter selection.
 
+`observe-real-shard.sh` wraps the shard command of every real worker. It
+writes a host baseline, the system journal lines that name privilege use,
+memory exhaustion or a shutdown, and a memory, disk and load sample every five
+minutes to the step log. They are the only record left when GitHub stops a
+hosted runner before a worker finishes, because that job's upload steps never
+run. The observation is best effort and never changes the shard's exit status.
+
 Research preparation and `run-research-python.sh unit` share the exact pins in
 `research-requirements.txt` and require binary wheels, including on Python 3.14.
 Both default to Python 3.14 independently of the product service environments;

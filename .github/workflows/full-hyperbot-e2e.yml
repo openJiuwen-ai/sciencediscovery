@@ -234,7 +234,10 @@ jobs:
       - name: Build Hyperbot Worker and server
         run: bash .ci/provision-hyperbot-e2e.sh
       - name: Run full real E2E shard on Hyperbot
-        run: pnpm ci:e2e:real -- --profile "$CI_PROFILE" --shard "$CI_REAL_SHARD"
+        # observe-real-shard.sh writes host journal events and resource samples
+        # to the step log, which is all a shard leaves behind when GitHub stops
+        # its runner before the evidence upload steps can run.
+        run: bash .ci/observe-real-shard.sh -- pnpm ci:e2e:real -- --profile "$CI_PROFILE" --shard "$CI_REAL_SHARD"
       - name: Upload full real-model E2E evidence
         if: always()
         uses: actions/upload-artifact@v4
