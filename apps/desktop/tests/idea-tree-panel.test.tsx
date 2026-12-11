@@ -12,6 +12,7 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { ApiRequestError, type ApiClient } from "../src/api/client.js";
 import type { IdeaResearchView } from "@sciencediscovery/schema";
 import { IdeaResearchPanel } from "../src/views/idea/IdeaResearchPanel.js";
+import { IdeaTreeView } from "../src/views/idea/IdeaTree.js";
 import { TEXT } from "../src/text.js";
 
 const t = TEXT.ideaTree;
@@ -765,17 +766,24 @@ test("the panel goes full screen and comes back, staying mounted", async () => {
 
   const section = () => panel.root.findAll((node) => typeof node.type === "string" && String(node.props?.className ?? "").startsWith("idea-panel"))[0]!;
   const control = () => panel.root.findAll((node) => node.type === "button" && node.props["aria-pressed"] !== undefined)[0]!;
+  const treeFitMode = () => {
+    const tree = panel.root.findAll((node) => node.type === IdeaTreeView)[0]!;
+    return tree.props.fitMode;
+  };
 
   assert.equal(control().props["aria-pressed"], false, "it starts in the column");
   assert.equal(String(section().props.className).includes("is-fullscreen"), false);
+  assert.equal(treeFitMode(), "width", "the column fits by width only");
 
   await act(async () => { control().props.onClick(); });
   assert.equal(control().props["aria-pressed"], true, "the control reports the mode");
   assert.match(String(section().props.className), /is-fullscreen/u, "and the column takes the mode");
+  assert.equal(treeFitMode(), "contain", "full screen also fits to the height");
 
   await act(async () => { control().props.onClick(); });
   assert.equal(control().props["aria-pressed"], false, "and it steps back out");
   assert.equal(String(section().props.className).includes("is-fullscreen"), false);
+  assert.equal(treeFitMode(), "width", "leaving full screen returns to width-only fitting");
   panel.unmount();
 });
 

@@ -392,7 +392,7 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
         </div>
       ) : null}
       <div className="idea-panel-body">
-        <IdeaTreeView graph={view.graph} onSelect={(node) => setSelectedId(node.id)} selectedId={selectedId} />
+        <IdeaTreeView fitMode={fullscreen ? "contain" : "width"} graph={view.graph} onSelect={(node) => setSelectedId(node.id)} selectedId={selectedId} />
         {selectedNode ? <IdeaNodeDetail node={selectedNode} /> : null}
       </div>
       <footer className="idea-panel-actions">
