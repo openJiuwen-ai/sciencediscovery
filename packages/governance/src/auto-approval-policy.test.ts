@@ -124,13 +124,23 @@ test("paths outside the workspace ask, paths inside do not", () => {
   assertAsks(shell("cat .[e]nv"), "glob-path");
   // A recursive reader reaches dotfiles at any depth; rg only with --hidden.
   assertAsks(shell("grep -rn TOKEN ."), "recursive-hidden");
+  assertAsks(shell("grep -d recurse TOKEN ."), "recursive-hidden");
+  assertAsks(shell("grep --directories=recurse TOKEN ."), "recursive-hidden");
+  assertAsks(shell("grep -D recurse TOKEN ."), "recursive-hidden");
   assertAsks(shell("rg --hidden KEY ."), "recursive-hidden");
+  assertAsks(shell("rg -L KEY ."), "recursive-hidden");
+  assertAsks(shell("rg --follow KEY ."), "recursive-hidden");
+  assertAsks(shell("rg --no-ignore KEY ."), "recursive-hidden");
+  assertAsks(shell("rg --no-ignore-vcs KEY ."), "recursive-hidden");
   assertAllowed(shell("rg KEY ."));
   // A filter pattern is not a path; a file operand still is.
   assertAllowed(shell("grep --include='*.py' -n KEY notes.md"));
   assertAllowed(shell("rg --glob='*.ts' KEY ."));
   assertAsks(shell("date -f /etc/passwd"), "path-outside-workspace");
   assertAsks(shell("sed --in-place=.bak 's/a/b/' notes.md"), "writes-or-runs");
+  // The operand of -f is a file, and a sed script file can write or execute.
+  assertAsks(shell("grep -f /etc/passwd notes.md"), "path-outside-workspace");
+  assertAsks(shell("sed -n -f /tmp/evil.sed '1p' notes.md"), "writes-or-runs");
   // A workspace root of `/` cannot prove anything is inside it.
   assertAsks(shell("cat notes.md", { workspaceRoot: "/" }), "path-outside-workspace");
   // A command with no path acts on its cwd, so an outside cwd asks.
