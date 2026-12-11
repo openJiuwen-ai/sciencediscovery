@@ -1551,15 +1551,36 @@ test("F13: the ② explainer no longer tells a Windows reader a real install can
   // That sentence was true before the instrumentation and is false on this
   // head. It is asserted on the RENDERED card, not on the COMPARABILITY
   // object, because the object is only wrong if the report actually prints it.
+  //
+  // Which wording gets printed follows the HOST, not the facts handed in:
+  // COMPARABILITY.install and the card's note both branch on the running
+  // platform's IS_WIN. So the expectation branches with it. Asserting the
+  // Windows wording unconditionally made this case red on every Linux and
+  // macOS machine — for a reason unrelated to the defect it exists to catch —
+  // which is what stopped this suite from being usable as a local gate there.
   const dl = renderWithInstall(t, WIN_FACTS);
   const html = renderHtmlWithInstall(t, WIN_FACTS);
   const card = /<section class="card">\s*<header><span class="title">② 安装时长<\/span>[\s\S]*?<\/section>/.exec(html);
   assert.ok(card, "the ② metric card must be rendered");
-  assert.ok(!card[0].includes("真机安装没有打点"),
-    "the report must not claim a real install has no instrumentation — it does now");
-  assert.match(card[0], /安装向导启动/, "the card must say where the real line's clock starts");
-  assert.match(card[0], /文件全部展开完/, "and where it stops");
-  assert.match(card[0], /安装进程退出/, "and what the automation line stops at instead");
+  if (IS_WIN) {
+    assert.ok(!card[0].includes("真机安装没有打点"),
+      "the report must not claim a real install has no instrumentation — it does now");
+    assert.match(card[0], /安装向导启动/, "the card must say where the real line's clock starts");
+    assert.match(card[0], /文件全部展开完/, "and where it stops");
+    assert.match(card[0], /安装进程退出/, "and what the automation line stops at instead");
+  } else {
+    // The other half is equally worth holding: a Linux/macOS install really is
+    // untimed, so the macOS wording must still be the one printed there. The
+    // comparison note is the part that branches on the host — the table row's
+    // own note does not, and is unreachable off Windows because
+    // installFacts() only fills installDurationMs on Windows.
+    const hint = /<p class="hint">([\s\S]*?)<\/p>/.exec(card[0]);
+    assert.ok(hint, "the ② card must carry its comparison note");
+    assert.match(hint[1], /真机安装没有打点/,
+      "off Windows a real install still has no instrumentation, and the card must keep saying so");
+    assert.ok(!hint[1].includes("安装向导启动"),
+      "the Windows-only span must not be printed on a host that never reads the installer's clock");
+  }
   assert.ok(dl.length > 0, "the install-facts table is still rendered");
 });
 
@@ -1567,6 +1588,12 @@ test("F13: the trend card stops saying 再跑多少次也不会有点 on a host 
   // `structurallyMissing` was a constant when ② could never carry a number.
   // On Windows it can, so leaving it true tells a reader to stop trying on a
   // machine where reinstalling with a current build does produce a point.
+  //
+  // The first two assertions read the SOURCE, so they hold on every host. The
+  // rendered half follows the host, because `structurallyMissing: !IS_WIN` is
+  // evaluated on the running machine: off Windows the flag is still true and
+  // the growth hint is the correct thing to print there. Pinning the Windows
+  // rendering unconditionally made this case red on Linux/macOS.
   const src = readFileSync(SCRIPT, "utf8");
   assert.match(src, /structurallyMissing:\s*!IS_WIN/,
     "②'s structurallyMissing must follow the host — macOS has no instrumentation, Windows reads the installer's line");
@@ -1577,8 +1604,13 @@ test("F13: the trend card stops saying 再跑多少次也不会有点 on a host 
   const html = renderHtmlWithInstall(t, WIN_FACTS);
   const trend = /<details class="card trend"[\s\S]*?② 安装时长[\s\S]*?<\/details>/.exec(html);
   assert.ok(trend, "the ② trend card must be rendered");
-  assert.ok(!trend[0].includes("再跑多少次也不会有点"),
-    "a Windows reader must not be told that no number of runs can produce a point");
+  if (IS_WIN) {
+    assert.ok(!trend[0].includes("再跑多少次也不会有点"),
+      "a Windows reader must not be told that no number of runs can produce a point");
+  } else {
+    assert.ok(trend[0].includes("再跑多少次也不会有点"),
+      "off Windows no number of runs can produce a ② point, and the hint must still say so");
+  }
 });
 
 test("F14: the copy-row label is one of two fixed strings, never the facts' own text", (t) => {
