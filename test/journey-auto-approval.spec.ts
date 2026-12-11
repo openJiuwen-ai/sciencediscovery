@@ -75,7 +75,9 @@ test("a researcher sees Auto approve read-only work and ask for writes", {
       await openProjectSession(page, fixture);
       const run = await sendUserMessage(page, fixture.session.id, "Inspect the workspace, write one note, then try to remove it.");
       await expect(autoLine).toContainText("Auto approve allowed");
-      await expect(card).toHaveCount(0);
+      // The write's card may already be on screen by now, so this asks
+      // specifically that the read-only command never raised one.
+      await expect(page.locator("article.permission-card code").filter({ hasText: /^ls$/ })).toHaveCount(0);
       runId = run.id;
     });
     await journey.step("2. A write asks and Allow once runs it", "The write creates one card; allowing it executes the command.", async () => {
