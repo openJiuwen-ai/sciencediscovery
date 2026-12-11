@@ -966,9 +966,19 @@ export class EnvironmentStore {
       this.assertExternalAvailable();
       const environment = this.externalEnvironments.find((candidate) => candidate.id === id);
       if (!environment?.external) throw new Error(`Unknown external environment: ${id}`);
+      const previousAuthorized = environment.external.installAuthorized;
+      const previousUpdatedAt = environment.updatedAt;
       environment.external.installAuthorized = authorized;
       environment.updatedAt = new Date().toISOString();
-      await this.saveExternalEnvironments();
+      try {
+        await this.saveExternalEnvironments();
+      } catch (error) {
+        // The API reports the failure, so the process must not keep an
+        // authorization the caller was told did not save.
+        environment.external.installAuthorized = previousAuthorized;
+        environment.updatedAt = previousUpdatedAt;
+        throw error;
+      }
       return structuredClone(environment);
     });
   }
@@ -1012,20 +1022,39 @@ export class EnvironmentStore {
     delete childEnvironment.PYTHONHOME;
     delete childEnvironment.PYTHONPATH;
     delete childEnvironment.PYTHONUSERBASE;
-    try {
-      await execFileAsync(details.interpreterPath, [...pipArguments, ...inputs], {
-        encoding: "utf8",
-        env: childEnvironment,
-        killSignal: "SIGTERM",
-        maxBuffer: 8 * 1024 * 1024,
-        timeout: 300_000,
-      });
-    } catch (error) {
-      const detail = error as { killed?: unknown; stderr?: unknown };
-      if (detail.killed) throw new Error("pip install timed out after 300s");
-      const stderr = typeof detail.stderr === "string" ? detail.stderr.trim() : "";
-      throw new Error(stderr || (error instanceof Error ? error.message : String(error)));
+    const runPip = async (arguments_: string[], timeout = 300_000): Promise<void> => {
+      try {
+        await execFileAsync(details.interpreterPath, arguments_, {
+          encoding: "utf8",
+          env: childEnvironment,
+          killSignal: "SIGTERM",
+          maxBuffer: 8 * 1024 * 1024,
+          timeout,
+        });
+      } catch (error) {
+        const detail = error as { killed?: unknown; stderr?: unknown };
+        if (detail.killed) throw new Error(`pip install timed out after ${timeout / 1000}s`);
+        const stderr = typeof detail.stderr === "string" ? detail.stderr.trim() : "";
+        throw new Error(stderr || (error instanceof Error ? error.message : String(error)));
+      }
+    };
+    const installed = [...inputs];
+    // pip reaches a SOCKS route through its own urllib3/requests stack, so the
+    // external interpreter needs PySocks just like a managed prefix does. The
+    // offline cache is seeded with the starter contract and skips the probe,
+    // matching the managed branch.
+    if (!this.config.packageCacheDir) {
+      const socksRouted = [childEnvironment.all_proxy, childEnvironment.ALL_PROXY]
+        .find((value) => typeof value === "string" && value.startsWith("socks5:"));
+      if (socksRouted) {
+        const hasSocks = await runPip(["-I", "-c", "import socks"], 30_000).then(() => true, () => false);
+        if (!hasSocks) {
+          await runPip([...pipArguments, "pysocks"]);
+          installed.push("pysocks");
+        }
+      }
     }
+    await runPip([...pipArguments, ...installed]);
     let inventory: Awaited<ReturnType<typeof externalEnvironmentInventory>>;
     try {
       inventory = await externalEnvironmentInventory({
@@ -1042,7 +1071,7 @@ export class EnvironmentStore {
         at: new Date().toISOString(),
         before,
         error: error instanceof Error ? error.message : String(error),
-        packages: inputs,
+        packages: installed,
       }].slice(-20);
       environment.updatedAt = new Date().toISOString();
       await this.saveExternalEnvironments();
@@ -1067,7 +1096,7 @@ export class EnvironmentStore {
       after: inventory.packages,
       at: new Date().toISOString(),
       before,
-      packages: inputs,
+      packages: installed,
     }].slice(-20);
     environment.currentRevisionId = externalEnvironmentRevisionId(details.provenanceId);
     environment.updatedAt = new Date().toISOString();

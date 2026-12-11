@@ -1264,6 +1264,8 @@ async function externalEnvironmentFixture(context: { after: (callback: () => Pro
   await writeFile(interpreter, [
     "#!/bin/sh",
     "case \"$*\" in",
+    "  *\"import socks\"*) exit 1 ;;",
+    `  *"-m pip"*) printf '%s\\n' "$*" >> ${JSON.stringify(resolve(root, "interpreter.log"))}; exit 0 ;;`,
     "  *\"print('ok')\"*) echo ok ;;",
     `  *) printf '%s\\n' '${JSON.stringify({
       version,
@@ -1402,6 +1404,41 @@ test("an authorized external install records the revision and audit", async (con
   assert.equal(saved.currentRevisionId, revision.id);
   assert.equal(saved.external?.installAudit?.length, 1);
   assert.deepEqual(saved.external?.installAudit?.[0]?.packages, ["numpy"]);
+});
+
+test("a SOCKS-routed external install provisions PySocks through the external interpreter", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  await store.setExternalInstallAuthorization(environment.id, true);
+  await store.withNetworkProxy({ mode: "url", url: "socks5://proxy.example.test:1080" },
+    () => store.install(environment.id, ["numpy"], undefined, "pip"));
+
+  const log = (await readFile(resolve(fixture.root, "interpreter.log"), "utf8"))
+    .trim().split("\n").filter(Boolean);
+  const pysocksIndex = log.findIndex(line => line.includes("pysocks"));
+  const numpyIndex = log.findIndex(line => line.includes("numpy"));
+  assert.ok(pysocksIndex >= 0, `expected PySocks to be installed first (log: ${log.join(" | ")})`);
+  assert.ok(numpyIndex > pysocksIndex, `PySocks precedes the requested package (log: ${log.join(" | ")})`);
+  const audit = store.getEnvironment(environment.id)?.external?.installAudit?.at(-1);
+  assert.deepEqual(audit?.packages, ["numpy", "pysocks"]);
+});
+
+test("a failed authorization save restores the previous authorization", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  // Make the catalog write fail: the atomic rename cannot replace a directory.
+  const catalog = resolve(fixture.storeRoot, "external-environments.json");
+  await rm(catalog, { force: true });
+  await mkdir(catalog);
+
+  await assert.rejects(() => store.setExternalInstallAuthorization(environment.id, true));
+  const listed = store.listExternal()[0]!;
+  assert.equal(listed.external?.installAuthorized, false);
+  assert.equal(listed.updatedAt, environment.updatedAt);
 });
 
 test("an external environment below the recommended Python is saved with a warning", async (context) => {
