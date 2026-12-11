@@ -151,7 +151,33 @@ if ($env:SD_SMOKE_SKIP_LOCK -ne "1") {
     $real = @()
     foreach ($p in @($running)) {
       $cmdline = $null
-      try { $cmdline = (Get-CimInstance Win32_Process -Filter "ProcessId = $($p.Id)" -ErrorAction Stop).CommandLine } catch { }
+      $gone = $false
+      try {
+        $cim = Get-CimInstance Win32_Process -Filter "ProcessId = $($p.Id)" -ErrorAction Stop
+        # A query that SUCCEEDS and returns nothing means WMI no longer sees the
+        # pid. Measured on this host: a filter matching no process returns $null
+        # without throwing, for one pid and for several.
+        #
+        # $null alone is not enough to drop the process, though  --  it is the same
+        # value an unreadable command line produces, and this preflight is
+        # fail-closed on purpose. So the pid is only dropped when a SECOND,
+        # independent read agrees it is gone: Get-Process, the very call that
+        # put it in $running, no longer finds it either. Two sources agreeing is
+        # what separates "exited between the two round trips" from "this one
+        # query could not see it".
+        if ($null -eq $cim) {
+          $still = Get-Process -Id $($p.Id) -ErrorAction SilentlyContinue
+          if ($null -eq $still) { $gone = $true } else { $cmdline = $null }
+        } else {
+          $cmdline = $cim.CommandLine
+        }
+      } catch { }
+      if ($gone) {
+        # A pid that two reads agree is gone cannot be holding the single-instance
+        # lock, so failing on it would report an instance that already left (F23).
+        Write-Host "[perf-smoke-win] pid $($p.Id) exited while the preflight was reading it - not a running instance, continuing"
+        continue
+      }
       # Unreadable command line, or anything that is not probe 5's own script:
       # assume a real app. Fail toward the check, never away from it.
       if ($null -ne $cmdline -and $cmdline -match 'frozen-verify-probe\.cjs') {
