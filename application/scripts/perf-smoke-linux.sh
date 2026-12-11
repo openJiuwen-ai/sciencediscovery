@@ -269,12 +269,17 @@ CHAT_BUDGET_S=$(( CHAT_BUDGET_MS / 1000 ))
 CHAT_ROUNDS=$(( CHAT_BUDGET_MS / 2000 ))
 
 step "first chat: session=$SESSION_ID model=$MODEL_ID mock=127.0.0.1:$MOCK_PORT (budget ${CHAT_BUDGET_S}s)"
-# curl's stderr goes to its OWN file, not into the SSE stream: a --max-time
-# cut is the NORMAL way this returns (the stream stays open after the run
-# completes), so curl's "Operation timed out" text would otherwise be mixed
-# into the very log the terminal-status patterns below read, and would land
-# on the job log as if something broke. Splitting them keeps the stream pure
-# for the greps while the diagnostic text stays available for debugging.
+# curl's stderr goes to its OWN file, not into the SSE stream. The handler
+# ends the response itself once the run reaches a terminal state
+# (streamStoredRunEvents is called with closeOnTerminal true at
+# services/api/src/runs/index.ts), so a healthy run returns well inside
+# --max-time: the real Linux runs finish the whole first-chat window in
+# 4.5s against a 180s ceiling. --max-time is the BACKSTOP for a run that
+# never terminates, not the normal way this returns. Either way curl's
+# "Operation timed out" text must not be mixed into the very log the
+# terminal-status patterns below read, nor land on the job log as if
+# something broke. Splitting them keeps the stream pure for the greps while
+# the diagnostic text stays available for debugging.
 curl -sN --max-time "$CHAT_BUDGET_S" -X POST "$API_ORIGIN/api/sessions/$SESSION_ID/messages" \
   -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"content":"smoke first chat"}' > "$SSE_LOG" 2> "$CURL_LOG" || true
