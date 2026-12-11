@@ -38,6 +38,7 @@ import {
   effectiveDataDir, loadWizardState, needsWizard, pidAlive, saveWizardState, type WizardState,
 } from "./wizard-state.ts";
 import { defaultDataDir, ensureWritableDir, probeDataDir } from "./wizard-data-dir.ts";
+import { isWithinDataDir, resolveSessionWorkspace, storageLocations } from "./storage-location.ts";
 import {
   runSelfCheck,
 } from "./wizard-api.ts";
@@ -2260,6 +2261,95 @@ ipcMain.handle("sd-shell:storage-open", async (_event, target: unknown) => {
   if (!allowed) return { ok: false, reason: "not-authorized" };
   const failure = await electronShell.openPath(real);
   return failure ? { ok: false, message: failure, reason: "unopenable" } : { ok: true };
+});
+
+// --- storage locations (issue #2134) ---------------------------------------
+// 设置 › 存储 shows where the live data and log directories are and opens them;
+// a session's `⋯` menu opens that session's workspace. The renderer never
+// receives or sends a filesystem path: `storage-locations-open` takes only a
+// kind and the reveal takes only ids, so no message can ask the shell to open
+// an arbitrary directory. (`sd-shell:storage-open` is #2142's path-based
+// external-workspace channel, not this one.) What the shell derives itself is
+// still checked: ids must be single safe segments and the joined workspace
+// must stay under the live data dir (storage-location.ts) before `openPath`
+// sees it. A plain
+// browser has no bridge at all (preload.ts), so both entrances render as
+// unknown/unavailable there instead of calling anything.
+function isDirectoryAt(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+ipcMain.handle("sd-shell:storage-locations-info", () => {
+  // effectiveDataDir, not the raw wizard record: SCIENCE_DISCOVERY_DATA_DIR is
+  // the dev/enterprise override and the stack runs on it, so the pane must show
+  // the directory actually in use (the uninstall dialog reads the same value).
+  let logsDir: string | null = null;
+  try {
+    logsDir = shellLogDir();
+  } catch {
+    logsDir = null; // a missing logs answer must not break the pane
+  }
+  return storageLocations(process.env, persistedWizard, logsDir);
+});
+
+// Kind-based open for 设置 › 存储. The path-based `sd-shell:storage-open`
+// belongs to #2142 external workspaces (it takes a renderer path and checks it
+// against the data dir plus registered external roots); the two channels must
+// stay separate, and this one never accepts a path.
+ipcMain.handle("sd-shell:storage-locations-open", async (_event, kind: unknown) => {
+  if (kind !== "data" && kind !== "logs") return { ok: false, reason: "unknown-kind" };
+  let dir: string;
+  if (kind === "data") {
+    const dataDir = effectiveDataDir(process.env, persistedWizard);
+    if (!dataDir) return { ok: false, reason: "no-data-dir" };
+    // The data dir is created by the wizard; a missing one is reported rather
+    // than re-created here, so a moved/deleted tree is visible to the user.
+    if (!isDirectoryAt(dataDir)) return { ok: false, missing: true };
+    dir = dataDir;
+  } else {
+    try {
+      dir = shellLogDir();
+      // The logs folder belongs to the shell: create it before opening, like
+      // the wizard's own open-logs button, so a first run has a folder to show.
+      mkdirSync(dir, { recursive: true });
+    } catch {
+      return { ok: false, reason: "unavailable" };
+    }
+  }
+  // openPath resolves with an error string instead of rejecting; surface it so
+  // the click does not look like it did nothing.
+  const err = await electronShell.openPath(dir);
+  if (err) {
+    log(`storage folder open FAILED: ${dir} (${err})`);
+    return { ok: false, reason: "open-failed" };
+  }
+  logToDisk(`storage folder opened: ${dir}`);
+  return { ok: true };
+});
+
+ipcMain.handle("sd-shell:session-workspace-reveal", async (_event, args: unknown) => {
+  const { projectId, sessionId } = (args ?? {}) as { projectId?: unknown; sessionId?: unknown };
+  const dataDir = effectiveDataDir(process.env, persistedWizard);
+  const resolved = resolveSessionWorkspace(dataDir, projectId, sessionId);
+  if (!resolved.ok) return { ok: false, reason: resolved.reason };
+  // Last gate before the OS call: resolveSessionWorkspace already checked
+  // this, and the check is cheap enough to repeat at the privileged boundary.
+  if (!isWithinDataDir(resolved.workspace, dataDir)) return { ok: false, reason: "outside-data-dir" };
+  // The workspace is created on the session's first write, so an untouched
+  // session legitimately has none: report it instead of opening a parent and
+  // pretending the folder is there.
+  if (!isDirectoryAt(resolved.workspace)) return { ok: false, missing: true };
+  const err = await electronShell.openPath(resolved.workspace);
+  if (err) {
+    log(`session workspace open FAILED: ${resolved.workspace} (${err})`);
+    return { ok: false, reason: "open-failed" };
+  }
+  logToDisk(`session workspace opened: ${resolved.workspace}`);
+  return { ok: true };
 });
 
 const appStartAt = Date.now();

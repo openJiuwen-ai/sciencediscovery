@@ -40,11 +40,13 @@ import { SpecialistsSettings } from "./settings/system/Specialists.js";
 import { TimeoutSettings } from "./settings/system/Timeouts.js";
 import { ExportHistorySettings } from "./settings/system/ExportHistory.js";
 import { SessionManagementSettings } from "./settings/system/Sessions.js";
+import { StorageSettings } from "./settings/system/Storage.js";
 import { IdeaTreeSettings } from "./settings/IdeaTreeSettings.js";
 
 /** The original desktop nav, extended with MCP, 专家, 科学记忆 and 超时. */
 export type SettingsGroup =
   | "general"
+  | "storage"
   | "about"
   | "memory"
   | "models"
@@ -65,7 +67,10 @@ export type SettingsGroup =
 type CategoryId = "system" | "intelligence" | "connection" | "workspace";
 
 const CATEGORIES: { groups: SettingsGroup[]; id: CategoryId }[] = [
-  { groups: ["general", "about"], id: "system" },
+  // 存储 sits between the device preferences and 关于: it is a fact about this
+  // installation (where its files are) plus two actions on it, not build
+  // identity, and 关于 stays the read-only last entry (#2134).
+  { groups: ["general", "storage", "about"], id: "system" },
   // 科学记忆 is how the agent remembers what it read and made, so it sits with
   // the intelligence settings and after 专家, the last thing that is given to
   // the agent rather than the environment it runs in.
@@ -223,6 +228,8 @@ export function SystemSettingsDialog({
     switch (group) {
       case "general":
         return <GeneralSettings onShowGuide={onShowGuide} />;
+      case "storage":
+        return <StorageSettings />;
       case "about":
         return <AboutSettings client={client} />;
       case "memory":

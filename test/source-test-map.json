@@ -5801,6 +5801,35 @@
           "complexity": "C3"
         }
       ]
+    },
+    {
+      "source": "apps/desktop/src/app/storage-bridge.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/storage-settings.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/tests/session-workspace-reveal.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/settings/system/Storage.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/storage-settings.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
     }
   ]
 }

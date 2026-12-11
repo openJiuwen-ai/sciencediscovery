@@ -421,6 +421,9 @@ export const ZH = {
     confirm: "确认",
     cancel: "取消",
     export: "导出",
+    /** The session's `⋯` entry that opens its workspace in the OS file manager
+     *  (#2134). Names the destination, not the mechanism. */
+    revealWorkspace: "打开所在文件夹",
   },
 
   projectFolders: {
@@ -1533,6 +1536,32 @@ export const ZH = {
         action: "重新查看",
       },
     },
+    /** 设置 › 存储: where the app keeps its files, and the two buttons that
+     *  open them in the OS file manager (#2134). Directories are shown only
+     *  when the shell reports them — a plain browser has no filesystem to
+     *  name, and inventing a path there would be a lie about the device. */
+    storage: {
+      heading: "存储位置",
+      dataDir: "数据目录",
+      dataDirHint: "会话、项目与模型配置都保存在这里。",
+      logsDir: "日志目录",
+      // #2134 review (zhaozhaozz): the button opens shellLogDir() only —
+      // <install>\logs on win32, ~/Library/Logs/… on darwin — so the hint must
+      // not promise service logs. Those live under <dataDir>/logs and are
+      // reachable through 打开数据目录.
+      logsDirHint: "应用外壳与安装程序的诊断日志（shell.log 等）；服务日志在数据目录下的 logs 子目录，可用「打开数据目录」查看。",
+      structure: "每个会话的文件在 projects/<项目>/sessions/<会话>/workspace 下。",
+      openData: "打开数据目录",
+      openLogs: "打开日志目录",
+      unknown: "未知（尚未设置数据目录）",
+      noShell: "未知（当前页面不经过桌面端 shell）",
+      unavailable: "存储位置与打开目录只在桌面应用内可用。",
+      loading: "正在读取存储位置…",
+      openFailed: "无法在系统文件管理器中打开该目录。",
+      dataMissing: "数据目录不存在，可能已被移动或删除。",
+      logsMissing: "日志目录不存在，暂时无法打开。",
+      missingWorkspace: "这个会话还没有工作区目录：产生文件后才会创建。",
+    },
     /** 设置 › 关于. Read-only: the values come from the installation's own
      *  version.json (through the shell) or, without a shell, from `/health`.
      *  Every row can be copied, and the summary line is the text to paste into
@@ -2231,6 +2260,7 @@ export const ZH = {
       },
       groups: {
         general: { label: "通用", description: "界面语言与这台设备上的偏好" },
+        storage: { label: "存储", description: "数据与日志目录的位置，可在系统文件管理器中打开" },
         about: { label: "关于", description: "应用版本、构建提交与构建时间" },
         memory: { label: "科学记忆", description: "证据与产物的记忆服务" },
         models: { label: "模型", description: "模型档案与服务商凭据" },
