@@ -40,6 +40,7 @@ import {
 } from "@sciencediscovery/schema";
 
 import {
+  externalEnvironmentInventory,
   externalEnvironmentProvenanceId,
   externalEnvironmentRevisionId,
   externalEnvironmentSnapshot,
@@ -167,6 +168,8 @@ export interface EnvironmentRuntime {
   interpreterPath: string;
   prefixPath: string;
   revision: EnvironmentRevision;
+  /** Authorized external environments mount read-write; managed ones never do. */
+  writable?: boolean;
 }
 
 /**
@@ -957,6 +960,88 @@ export class EnvironmentStore {
     }
   }
 
+  async setExternalInstallAuthorization(id: string, authorized: boolean): Promise<Environment> {
+    this.assertExternalAvailable();
+    return await this.enqueueMutation(async () => {
+      this.assertExternalAvailable();
+      const environment = this.externalEnvironments.find((candidate) => candidate.id === id);
+      if (!environment?.external) throw new Error(`Unknown external environment: ${id}`);
+      environment.external.installAuthorized = authorized;
+      environment.updatedAt = new Date().toISOString();
+      await this.saveExternalEnvironments();
+      return structuredClone(environment);
+    });
+  }
+
+  private async installExternalUnlocked(
+    id: string,
+    packages: string[],
+    manager: EnvironmentPackageManager,
+  ): Promise<EnvironmentRevision> {
+    this.assertExternalAvailable();
+    const environment = this.requiredEnvironment(id);
+    const details = environment.external;
+    if (!details) throw new Error(`Environment ${id} is not an external environment`);
+    if (!details.installAuthorized) {
+      throw new Error("Package installation is not authorized for this external environment; enable it in settings");
+    }
+    if (manager !== "pip") throw new Error("External environments support pip installs only");
+    const inputs = uniqueSorted(packages.map(safePackage));
+    if (!inputs.length) throw new Error("At least one package is required");
+    const before = details.validation.packages;
+    try {
+      await execFileAsync(details.interpreterPath, [
+        "-m", "pip", "install", "--disable-pip-version-check", "--no-input", ...inputs,
+      ], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          ...(existsSync(resolve(details.prefixPath, "conda-meta")) ? { CONDA_PREFIX: details.prefixPath } : {}),
+          PYTHONNOUSERSITE: "1",
+        },
+        killSignal: "SIGTERM",
+        maxBuffer: 8 * 1024 * 1024,
+        timeout: 300_000,
+      });
+    } catch (error) {
+      const detail = error as { killed?: unknown; stderr?: unknown };
+      if (detail.killed) throw new Error("pip install timed out after 300s");
+      const stderr = typeof detail.stderr === "string" ? detail.stderr.trim() : "";
+      throw new Error(stderr || (error instanceof Error ? error.message : String(error)));
+    }
+    const inventory = await externalEnvironmentInventory({
+      inputPath: details.inputPath,
+      interpreterPath: details.interpreterPath,
+      platform: details.platform,
+      prefixPath: details.prefixPath,
+    });
+    details.architecture = inventory.architecture;
+    details.pythonVersion = inventory.pythonVersion;
+    details.provenanceId = externalEnvironmentProvenanceId(
+      details.interpreterPath,
+      details.pythonVersion,
+      details.platform,
+      details.architecture,
+      inventory.packages,
+    );
+    details.validation = {
+      checkedAt: new Date().toISOString(),
+      packages: inventory.packages,
+      status: details.validation.status,
+      ...(details.validation.warning ? { warning: details.validation.warning } : {}),
+    };
+    details.installAudit = [...(details.installAudit ?? []), {
+      after: inventory.packages,
+      at: new Date().toISOString(),
+      before,
+      packages: inputs,
+    }].slice(-20);
+    environment.currentRevisionId = externalEnvironmentRevisionId(details.provenanceId);
+    environment.updatedAt = new Date().toISOString();
+    await this.saveExternalEnvironments();
+    return this.externalRuntime(environment).revision;
+  }
+
   private assertExternalRuntimeUsable(environment: Environment): void {
     const interpreterPath = environment.external?.interpreterPath;
     if (!interpreterPath) throw new Error(`External environment ${environment.id} has no interpreter details`);
@@ -979,6 +1064,7 @@ export class EnvironmentStore {
       environment: structuredClone(environment),
       interpreterPath: details.interpreterPath,
       prefixPath: details.prefixPath,
+      writable: details.installAuthorized,
       revision: {
         channels: [],
         createdAt: environment.createdAt,
@@ -1256,7 +1342,7 @@ export class EnvironmentStore {
     this.assertAvailable();
     const environment = this.requiredEnvironment(id);
     if (environment.kind === "starter") throw new Error("Starter environments are read-only; create a task environment first");
-    if (environment.kind === "external") throw new Error("External environments are read-only; authorized installs arrive in a later release");
+    if (environment.kind === "external") return await this.installExternalUnlocked(id, packages, manager);
     if (!["bioconductor", "conda", "cran", "pip"].includes(manager)) {
       throw new Error(`Unsupported environment package manager: ${String(manager)}`);
     }

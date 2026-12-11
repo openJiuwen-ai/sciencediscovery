@@ -681,12 +681,13 @@ export async function resolveHostRuntimeSupport(dataDir?: string): Promise<HostR
   return { bindArgs, env };
 }
 
-export function environmentPrefixBindArguments(prefixPath: string): string[] {
+export function environmentPrefixBindArguments(prefixPath: string, writable = false): string[] {
   // Conda packages may embed their installation prefix. Bind only this revision at
   // both the stable tool path and its original absolute path; no parent is exposed.
+  const flag = writable ? "--bind" : "--ro-bind";
   return [
-    "--ro-bind", prefixPath, "/opt/science-env",
-    "--ro-bind", prefixPath, prefixPath,
+    flag, prefixPath, "/opt/science-env",
+    flag, prefixPath, prefixPath,
   ];
 }
 
@@ -1984,7 +1985,7 @@ export async function executePython(
     chdir: await resolveProfileChdir(envProfile, workspaceBinds, workspaceRoot, readOnlyWorkspaceRoot),
     egress,
     environmentBinds: runtime
-      ? environmentPrefixBindArguments(runtime.prefixPath)
+      ? environmentPrefixBindArguments(runtime.prefixPath, runtime.writable === true)
       : localPythonPackageBindArguments(localPythonPackages),
     environmentPaths: [
       ...(runtime ? [runtime.prefixPath] : []),
@@ -2168,7 +2169,7 @@ export async function executeShell(
     npu,
     chdir,
     egress: await prepareSandboxEgress(config.dataDir, networkAccess, gateways, sandbox, request.sandboxEgressProxy),
-    environmentBinds: runtime ? environmentPrefixBindArguments(runtime.prefixPath) : localPythonPackageBindArguments(localPythonPackages),
+    environmentBinds: runtime ? environmentPrefixBindArguments(runtime.prefixPath, runtime.writable === true) : localPythonPackageBindArguments(localPythonPackages),
     environmentPaths: [
       ...(runtime ? [runtime.prefixPath] : []),
       ...(runtime ? [] : localPythonPackages ? [localPythonPackages] : []),

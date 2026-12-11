@@ -291,6 +291,43 @@ export async function probeExternalEnvironment(
   };
 }
 
+/**
+ * Read the current inventory outside the sandbox. Only an authorized write
+ * uses this: the interpreter was already validated, and the user asked for
+ * package installation into their own environment.
+ */
+export async function externalEnvironmentInventory(
+  location: ExternalInterpreterLocation,
+  timeoutMs = 5_000,
+): Promise<{ architecture: string; packages: ExternalEnvironmentPackage[]; pythonVersion: string }> {
+  try {
+    const result = await execFileAsync(location.interpreterPath, ["-I", "-c", INVENTORY_SCRIPT], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        ...(await pathExists(resolve(location.prefixPath, "conda-meta")) ? { CONDA_PREFIX: location.prefixPath } : {}),
+        PYTHONNOUSERSITE: "1",
+      },
+      killSignal: "SIGTERM",
+      maxBuffer: 8 * 1024 * 1024,
+      timeout: timeoutMs,
+    });
+    const inventory = parseInventory(result.stdout);
+    const pythonVersion = typeof inventory.version === "string" ? inventory.version : "";
+    if (!/^\d+\.\d+/u.test(pythonVersion)) throw new Error("The interpreter did not report a valid Python version");
+    return {
+      architecture: typeof inventory.machine === "string" && inventory.machine.trim() ? inventory.machine.trim() : process.arch,
+      packages: parsePackages(inventory.packages),
+      pythonVersion,
+    };
+  } catch (error) {
+    const detail = error as { killed?: unknown; stderr?: unknown };
+    if (detail.killed) throw new Error(`The interpreter did not answer within ${timeoutMs / 1000}s`);
+    const stderr = typeof detail.stderr === "string" ? detail.stderr.trim() : "";
+    throw new Error(stderr || errorMessage(error));
+  }
+}
+
 function parseInventory(stdout: string): HostProbeOutput {
   let parsed: unknown;
   try {

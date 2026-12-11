@@ -1467,3 +1467,21 @@ test("an external record can still be deleted after the Runner loses bubblewrap"
   await restarted.deleteExternal(environment.id);
   assert.equal(restarted.listExternal().length, 0);
 });
+
+test("external install authorization is off by default and persists when enabled", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  assert.equal(environment.external?.installAuthorized, false);
+
+  const authorized = await store.setExternalInstallAuthorization(environment.id, true);
+  assert.equal(authorized.external?.installAuthorized, true);
+
+  const reopened = externalStore(fixture.storeRoot);
+  await reopened.initialize();
+  assert.equal(reopened.listExternal()[0]?.external?.installAuthorized, true);
+
+  await reopened.setExternalInstallAuthorization(environment.id, false);
+  assert.equal(reopened.listExternal()[0]?.external?.installAuthorized, false);
+});
