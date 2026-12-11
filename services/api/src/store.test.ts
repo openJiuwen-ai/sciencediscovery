@@ -314,7 +314,7 @@ interface PersistedCatalog {
   reviewerSpecialistDefaultOnMigrated?: boolean;
   subagents: Array<Record<string, unknown>>;
   sessions: Array<{
-    approvalMode: "always_allow" | "ask_for_dangerous";
+    approvalMode: "always_allow" | "ask_for_dangerous" | "auto";
     id: string;
     modelId?: string;
     permissionEpochId: string;

@@ -190,7 +190,8 @@ export function createPlatformServices(
       let forced = 0;
       for (const project of store.listProjects()) {
         for (const session of store.listSessions(project.id, "all")) {
-          if (session.approvalMode !== "always_allow") continue;
+          if (session.approvalMode !== "always_allow" && session.approvalMode !== "auto") continue;
+          const previousApprovalMode = session.approvalMode;
           const modeChange = await store.setApprovalMode(
             session.id,
             "ask_for_dangerous",
@@ -199,7 +200,7 @@ export function createPlatformServices(
           await publishApprovalModeChange(store, session.id, {
             approvalMode: modeChange.session.approvalMode,
             permissionEpochId: modeChange.permissionEpoch.id,
-            previousApprovalMode: "always_allow",
+            previousApprovalMode,
           });
           forced += 1;
         }

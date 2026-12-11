@@ -62,7 +62,7 @@ export interface AutoApprovalInput {
    * directory, including non-hidden credential-shaped names, so a directory
    * operand (or no operand, which searches the cwd) asks. Absent means ask.
    */
-  isDirectory?: (candidate: string) => boolean;
+  isDirectory?: (candidate: string) => boolean | undefined;
   platform: AutoApprovalPlatform;
   /**
    * Resolve a path through symlinks. The API supplies `fs.realpath`; tests

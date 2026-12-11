@@ -59,3 +59,14 @@ test("archived sessions disable the toggle", () => {
   }));
   assert.match(markup, /disabled=""/);
 });
+
+test("auto mode is shown read-only in the web composer", () => {
+  const markup = renderToStaticMarkup(createElement(ApprovalModeToggle, {
+    mode: "auto",
+    onChange: () => undefined,
+  }));
+  assert.match(markup, /aria-label="Approvals: Auto approve"/);
+  assert.match(markup, /aria-pressed="false"/);
+  assert.match(markup, /disabled=""/);
+  assert.match(markup, /title="Auto approve: read-only actions run without a card; everything else still asks\. Change this in the desktop app\."/);
+});
