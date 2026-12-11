@@ -4170,7 +4170,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           }
           sendJson(response, 200, settings);
         } catch (error) {
-          return sendError(response, 400, error instanceof Error ? error.message : "Environment selection rejected");
+          const status = error instanceof SessionStoreHttpError ? error.statusCode : 400;
+          return sendError(response, status, error instanceof Error ? error.message : "Environment selection rejected");
         }
         return;
       }
