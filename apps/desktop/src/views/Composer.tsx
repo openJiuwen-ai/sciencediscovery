@@ -45,6 +45,7 @@ import { modelBrand } from "./model-brand.js";
 import { modelLabel, providerName } from "./provider-name.js";
 import { ProjectPicker } from "./ProjectPicker.js";
 import { SessionEnvironmentRow } from "./SessionEnvironmentRow.js";
+import { useFlyoutPlacement } from "./use-flyout-placement.js";
 import { Switch } from "./settings/rows.js";
 
 /** The category chip the welcome page puts in front of the input. */
@@ -403,37 +404,6 @@ function scrollRowIntoList(list: HTMLDivElement | null) {
  * `style` stays `undefined` while the stylesheet's own `left: calc(100% + 4px)`
  * fits, so the ordinary window carries no inline geometry at all.
  */
-function useFlyoutPlacement() {
-  const [node, setNode] = useState<HTMLDivElement | null>(null);
-  const [left, setLeft] = useState<number>();
-
-  useLayoutEffect(() => {
-    if (node === null) return;
-    const place = () => {
-      const host = node.offsetParent as HTMLElement | null;
-      if (host === null) return;
-      const margin = 8;
-      const hostRect = host.getBoundingClientRect();
-      // An absolutely positioned box is laid out from its containing block's
-      // padding box, which is where the stylesheet's percentage starts too.
-      const hostLeft = hostRect.left + host.clientLeft;
-      const width = node.getBoundingClientRect().width;
-      const room = window.innerWidth - margin;
-      setLeft(hostLeft + host.clientWidth + 4 + width <= room
-        ? undefined
-        : Math.max(0, room - width - hostLeft));
-    };
-    place();
-    window.addEventListener("resize", place);
-    return () => window.removeEventListener("resize", place);
-  }, [node]);
-
-  return {
-    ref: setNode,
-    style: left === undefined ? undefined : { left: `${left}px` },
-  };
-}
-
 /**
  * 权限模式's choices, beside the row that opened them.
  *

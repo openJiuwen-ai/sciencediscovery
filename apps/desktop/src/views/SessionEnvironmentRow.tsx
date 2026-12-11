@@ -18,6 +18,7 @@ import type { ApiClient } from "../api/client.js";
 import { getSessionSettings, listExternalEnvironments, updateSessionEnvironment } from "../api/sessions.js";
 import type { SessionEnvironmentSelection } from "../api/types.js";
 import { useLoaded } from "../app/use-loaded.js";
+import { useFlyoutPlacement } from "./use-flyout-placement.js";
 import { TEXT } from "../text.js";
 
 type Selection = { mode: "inherit" } | { mode: "managed" } | { mode: "external"; environmentId: string };
@@ -41,15 +42,25 @@ export function SessionEnvironmentRow({ client, sessionId, disabled = false }: {
   disabled?: boolean;
 }) {
   const loaded = useLoaded(async () => {
-    const [settings, environments] = await Promise.all([
+    const [settings, environments] = await Promise.allSettled([
       getSessionSettings(client, sessionId),
       listExternalEnvironments(client),
     ]);
+    // The stored choice and the list are independent: a Runner that cannot
+    // list environments must not remove 跟随全局 / 托管环境, which are always
+    // available and are the way out of a pin naming a dead environment.
+    if (settings.status === "rejected") throw settings.reason;
     return {
-      environments: environments.filter((environment) => environment.kind === "external"),
-      value: selectionFrom(settings.effective.externalEnvironmentId),
+      environments: environments.status === "fulfilled"
+        ? environments.value.filter((environment) => environment.kind === "external")
+        : [],
+      listError: environments.status === "rejected"
+        ? (environments.reason instanceof Error ? environments.reason.message : String(environments.reason))
+        : undefined,
+      value: selectionFrom(settings.value.effective.externalEnvironmentId),
     };
   });
+  const flyout = useFlyoutPlacement();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -106,7 +117,7 @@ export function SessionEnvironmentRow({ client, sessionId, disabled = false }: {
       <span className="session-menu-label">{TEXT.composer.environment}</span>
       <span className="session-menu-value"><span className="session-menu-value-text">{label}</span><span aria-hidden="true">›</span></span>
     </button>
-    {open ? <div className="session-menu-flyout">
+    {open ? <div className="session-menu-flyout" ref={flyout.ref} style={flyout.style}>
       {loaded.error ? <p className="session-menu-note" role="alert">{TEXT.composer.environmentLoadFailed}</p> : null}
       {!loaded.error ? <>
         {missing ? <p className="session-menu-note" role="status">
@@ -120,7 +131,9 @@ export function SessionEnvironmentRow({ client, sessionId, disabled = false }: {
           selected={value?.mode === "external" && value.environmentId === environment.id}
           disabled={disabled}
           onSelect={() => void select({ mode: "external", environmentId: environment.id })} />)}
-        {(loaded.value?.environments.length ?? 0) === 0 ? <p className="session-menu-note">{TEXT.composer.environmentNone}</p> : null}
+        {loaded.value?.listError ? <p className="session-menu-note" role="status">{TEXT.composer.environmentLoadFailed}</p> : null}
+        {(loaded.value?.environments.length ?? 0) === 0 && !loaded.value?.listError
+          ? <p className="session-menu-note">{TEXT.composer.environmentNone}</p> : null}
         <p className="session-menu-note">{TEXT.composer.environmentHint}</p>
       </> : null}
     </div> : null}
