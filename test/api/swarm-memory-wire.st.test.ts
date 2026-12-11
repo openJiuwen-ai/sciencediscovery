@@ -17,7 +17,7 @@ import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
 const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external", "fixture:sdk"],
 });
 before(verifySwarmRuntime);
 
@@ -536,6 +536,7 @@ test("citing a report that is not in the Project returns the catalog-miss diagno
   ]);
   assert.equal(refusal?.status, "error", JSON.stringify(refusal));
   assert.equal(refusal?.code, "artifact_version_not_found");
-  assert.match(String(refusal?.message), /owned-unpublished-report is not in this Project/u);
+  assert.match(String(refusal?.message), /artifact owned-unpublished-report is not in this Project/u);
+  assert.match(String(refusal?.instruction), /list_artifacts/u);
   assert.ok(!(await f.snapshot()).nodes.some(node => node.labels.includes("Claim")));
 });

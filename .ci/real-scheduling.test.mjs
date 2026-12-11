@@ -2,15 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { globSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { createTest } from '../test/support/tagged/compat.mjs';
+import { nodeExtraSources, nodeSources } from '../test/support/tagged/profiles.mjs';
 import { gate, route } from './tier-policy.mjs';
 
 const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64'] });
 const readWorkflow = name => readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+const repositoryRoot = fileURLToPath(new URL('../', import.meta.url));
 const workflow = readWorkflow('ci');
 const realWorkflow = readWorkflow('real-e2e');
 const jobs = Object.fromEntries([workflow, realWorkflow].flatMap(text =>
@@ -268,6 +271,62 @@ test('Nightly and Release call all external ST groups outside the PR and merge q
   assert.match(nightly, /needs: \[guard, stamp, gate, st-external\]/);
   assert.match(nightly, /EXTERNAL_ST_RESULT: \$\{\{ needs\.st-external\.result \}\}/);
   assert.match(nightly, /\[\[ "\$\{RESULT\}" == "success" && "\$\{EXTERNAL_ST_RESULT\}" == "success" \]\]/);
+});
+
+/**
+ * Every tag array a tagged source declares. Both the node harness
+ * (`createTest(..., { tags: [...] })`) and Playwright (`{ tag: [...] }`) spell it
+ * this way; opt-in command sources carry `science-tags: [...]` in a comment.
+ * Only complete `group:value` tokens count, so prose or selector strings are
+ * not mistaken for a declaration.
+ */
+function declaredTagArrays(text) {
+  const arrays = [];
+  for (const match of text.matchAll(/\btags?\s*:\s*\[([^\]]*)\]/gu)) {
+    arrays.push([...match[1].matchAll(/["']@?([a-z]+:[a-z0-9]+)["']/gu)].map(token => token[1]));
+  }
+  for (const match of text.matchAll(/science-tags:\s*(\[[^\n]*\])/gu)) {
+    try { arrays.push(JSON.parse(match[1])); } catch { /* a malformed comment is not a declaration */ }
+  }
+  return arrays;
+}
+
+/**
+ * The `fixture` group has a schema default (`standard`), materialised on every
+ * identity by `normalizeTags`. A source that never names the group therefore
+ * still selects `fixture:standard`; a guard that grepped for `fixture:` would
+ * miss that, and a guard that forgot the default would report `standard` dead.
+ */
+function fixtureValues(arrays) {
+  return arrays.map(tags => {
+    const explicit = tags.filter(tag => tag.startsWith('fixture:')).map(tag => tag.slice('fixture:'.length));
+    return explicit.length ? explicit : ['standard'];
+  });
+}
+
+test('every external ST matrix fixture still selects at least one tagged source', () => {
+  const external = readWorkflow('external-st');
+  const matrix = external.match(/^\s*fixture:\s*\[([^\]]+)\]/m);
+  assert.ok(matrix, 'external-st.yml must declare the fixture matrix');
+  const fixtures = matrix[1].split(',').map(value => value.trim()).filter(Boolean);
+  assert.ok(fixtures.length > 0, 'the fixture matrix must not be empty');
+
+  const sources = [...new Set([
+    ...globSync(nodeSources, { cwd: repositoryRoot }).map(path => path.replaceAll('\\', '/')),
+    ...nodeExtraSources,
+  ])].sort();
+  const selectedBy = new Map(fixtures.map(fixture => [fixture, new Set()]));
+  for (const source of sources) {
+    const arrays = declaredTagArrays(readFileSync(join(repositoryRoot, source), 'utf8'));
+    for (const values of fixtureValues(arrays)) {
+      for (const value of values) selectedBy.get(value)?.add(source);
+    }
+  }
+  for (const fixture of fixtures) {
+    assert.ok(selectedBy.get(fixture).size > 0,
+      `external-st.yml matrix fixture '${fixture}' selects no tagged source; `
+      + `declared fixtures are ${[...selectedBy].filter(([, rows]) => rows.size).map(([value]) => value).join(', ') || '(none)'}`);
+  }
 });
 
 test('policy does not depend on L1 and other checks retain their original L1 prerequisite', () => {
