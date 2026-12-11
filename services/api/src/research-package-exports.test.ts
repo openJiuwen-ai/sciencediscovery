@@ -161,6 +161,26 @@ test("a completed export keeps its archive size across a restart so its status r
   } finally { await exports.close(); await rm(root, { recursive: true, force: true }); }
 });
 
+test("a restart that loses a completed archive reports failed without a stale byte count", async () => {
+  // #2421 review: the loader must clear the size, not leave a number for an
+  // archive the failed row can no longer download.
+  const root = await mkdtemp(join(tmpdir(), "research-exports-"));
+  const archive = [1, 2, 3, 4, 5, 6, 7];
+  const exports = new ResearchPackageExports(root, async () => "r1", bytesCreated(archive));
+  try {
+    const task = await exports.start(options, "missing.sdresearch");
+    await exports.close();
+    assert.equal((await exports.get(task.id, "project"))?.bytesWritten, archive.length);
+    await rm(join(root, `${task.id}.sdresearch`), { force: true });
+    const restored = new ResearchPackageExports(root, async () => "r1", bytesCreated(archive));
+    try {
+      const status = await restored.get(task.id, "project");
+      assert.equal(status?.status, "failed");
+      assert.ok(!("bytesWritten" in (status ?? {})), "a failed record does not report a size for a missing archive");
+    } finally { await restored.close(); }
+  } finally { await exports.close(); await rm(root, { recursive: true, force: true }); }
+});
+
 test("a running or canceled export persists no byte count, so a restart cannot resurrect progress", async () => {
   const root = await mkdtemp(join(tmpdir(), "research-exports-"));
   const crashed = await mkdtemp(join(tmpdir(), "research-exports-crashed-"));
