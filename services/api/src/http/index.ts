@@ -3104,53 +3104,13 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           throw new SkillLibraryCatalogError("SKILL_LIBRARY_VALIDATION", "Built-in Skill Library is read-only");
         }
         const published = await skillCatalog.publishReviewDraft(draftId, body, async (prepared) => {
-          let library = skillLibraryCatalog.get(libraryId);
-          if (!library) {
+          if (!skillLibraryCatalog.get(libraryId)) {
             if (requestedLibraryId && libraryId !== DEFAULT_WRITABLE_SKILL_LIBRARY_ID) {
               throw new SkillLibraryCatalogError("SKILL_LIBRARY_NOT_FOUND", `Skill library not found: ${libraryId}`);
             }
-            library = await skillLibraryCatalog.create({ id: libraryId, name: "Project Skills" });
+            await skillLibraryCatalog.create({ id: libraryId, name: "Project Skills" });
           }
-          const commit = await skillLibraryCatalog.commitVersion(libraryId, {
-            author: {
-              ...(prepared.provenance.sessionId ? { id: prepared.provenance.sessionId } : {}),
-              kind: "user",
-              name: "Reviewed Skill draft",
-            },
-            baseVersionId: library.headVersionId,
-            evaluation: {
-              review: {
-                draftId,
-                source: prepared.provenance.source,
-                ...(prepared.provenance.sessionId ? { sessionId: prepared.provenance.sessionId } : {}),
-                ...(body.sourceVersionId ? { sourceVersionId: body.sourceVersionId } : {}),
-              },
-            },
-            operations: [{
-              package: {
-                files: [...prepared.files].map(([path, bytes]) => ({
-                  content: bytes.toString("base64"),
-                  encoding: "base64" as const,
-                  path,
-                })),
-              },
-              type: "upsert",
-            }],
-          });
-          if (commit.conflicts.length || !commit.version) {
-            throw new SkillLibraryCatalogError(
-              "SKILL_LIBRARY_CONFLICT",
-              commit.conflicts.map((conflict) => conflict.message).join(" ") || "Skill Library version was not created",
-            );
-          }
-          const skill = commit.version.skills.find((candidate) => candidate.id === prepared.detail.id);
-          if (!skill) throw new Error(`Published Skill is missing from library version: ${prepared.detail.id}`);
-          return {
-            contentHash: commit.version.contentHash,
-            libraryId,
-            skillId: skill.id,
-            versionId: commit.version.id,
-          };
+          return await skillLibraryCatalog.publishReviewedDraft(libraryId, draftId, prepared, body.sourceVersionId);
         });
         // The publication also installed the package into the catalog; that set is
         // what `resolveRuntimeSettings` resolves `all` mode from and what a run
