@@ -1,0 +1,79 @@
+/* Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+.settings-group-detail.is-proxy-page {
+  --proxy-content-width: 1200px;
+  padding: 40px 24px 48px;
+}
+.config-panel.is-nav-collapsed .settings-group-detail.is-proxy-page {
+  --proxy-content-width: 1400px;
+  padding-inline: 48px;
+}
+.is-proxy-page > .settings-detail-header, .is-proxy-page > .proxy-settings {
+  width: 100%; max-width: var(--proxy-content-width); margin-inline: auto;
+}
+.is-proxy-page .settings-detail-header { margin-bottom: 32px; }
+.proxy-settings > .settings-detail-meta:empty { display: none; }
+.is-proxy-page .settings-detail-header h3 { font-size: 24px; line-height: 32px; }
+.is-proxy-page .settings-detail-header p { margin-top: 8px; font-size: 14px; line-height: 22px; }
+.proxy-settings > .settings-section { margin: 0 0 32px; padding: 0; border: 0; }
+.proxy-settings > .settings-section > h3,
+.proxy-settings > .settings-section > .settings-list-heading h3 {
+  margin: 0; font-size: 16px; line-height: 24px; font-weight: 600;
+}
+.proxy-settings > .settings-section > h3 { margin-bottom: 8px; }
+.proxy-settings .settings-list-heading {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 12px; margin: 0 0 16px;
+}
+.proxy-settings .settings-list-heading > .row-inline-control { flex-wrap: wrap; gap: 16px; }
+.proxy-card { padding-inline: 16px; border-radius: 16px; background: #f8f8f8; }
+.proxy-settings .proxy-card > .settings-row {
+  min-height: 80px; margin: 0; padding: 16px 0; border: 0; border-radius: 0; background: transparent;
+}
+.proxy-settings .proxy-card > .settings-row + .settings-row,
+.proxy-server-row + .proxy-server-row,
+.proxy-bypass-row + .proxy-bypass-row { border-top: 1px solid #e9e9e9; }
+.proxy-settings .proxy-card .row-title strong { font-size: 14px; font-weight: 400; line-height: 22px; }
+.proxy-settings .proxy-card .row-title small { margin-top: 8px; font-size: 14px; line-height: 22px; }
+.proxy-settings .proxy-card .row-control { flex: 0 1 280px; width: 280px; min-width: 0; }
+.proxy-settings .list-select { width: 100%; min-width: 0; }
+.proxy-settings .list-select-trigger { min-height: 32px; height: 32px; padding: 0 12px; border-radius: 6px; font-size: 14px; }
+.proxy-server-row, .proxy-bypass-row { display: flex; align-items: center; gap: 12px; min-height: 68px; padding: 16px 0; }
+.proxy-server-name { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; flex: 1; }
+.proxy-server-name strong { font-size: 14px; font-weight: 400; overflow-wrap: anywhere; }
+.proxy-badge { padding: 1px 8px; background: #e6e6e6; border-radius: 2px; font-size: 12px; line-height: 18px; }
+.proxy-badge.is-current { color: #0066ff; background: #deebff; }
+.proxy-row-actions { display: flex; gap: 12px; margin-left: auto; flex-shrink: 0; }
+.proxy-bypass-row > span { min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
+.proxy-bypass-row > svg { flex-shrink: 0; }
+.proxy-text-button, .proxy-icon-button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border: 0; background: transparent; color: #191919; font: inherit; font-size: 14px; cursor: pointer;
+}
+.proxy-text-button { min-height: 24px; padding: 0; }
+.proxy-icon-button { width: 24px; height: 28px; padding: 0; border-radius: 4px; }
+.proxy-text-button:hover:not(:disabled), .proxy-icon-button:hover:not(:disabled) { color: #0066ff; background: #eef3ff; }
+.proxy-text-button:focus-visible, .proxy-icon-button:focus-visible { outline: 2px solid #1677ff; outline-offset: 3px; }
+.proxy-text-button:disabled, .proxy-icon-button:disabled { opacity: .4; cursor: default; }
+.proxy-settings > .settings-section > .settings-note,
+.proxy-section-note { margin: 8px 0 16px; color: #808080; font-size: 14px; line-height: 22px; overflow-wrap: anywhere; }
+.proxy-settings .proxy-card > .settings-note, .proxy-settings .proxy-card > .settings-empty { padding-block: 16px; margin: 0; }
+@media (max-width: 900px) {
+  .settings-group-detail.is-proxy-page { padding-inline: 24px; }
+  .proxy-settings .proxy-card > .settings-row { flex-wrap: wrap; gap: 12px; }
+  .proxy-settings .proxy-card .row-control { flex-basis: 100%; width: 100%; }
+  .proxy-settings .proxy-card .row-title { flex-basis: 100%; }
+}

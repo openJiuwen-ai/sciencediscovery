@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useState } from "react";
+import React, { useState } from "react";
 import type { ApiClient } from "../../api/client.js";
 import {
   createProxyServer, deleteProxyServer, getMcpProxyPolicies, getProxySettings, getWebSettings,
@@ -22,6 +22,7 @@ import type { CreateProxyServerRequest, ProxyPolicy, ProxyServer, ProxySettingsD
 import { useLoaded } from "../../app/use-loaded.js";
 import type { ConfirmRequest } from "../../app/use-workspace.js";
 import { TEXT } from "../../text.js";
+import { ListSelect } from "./ListSelect.js";
 import { SettingsModal } from "./SettingsModal.js";
 import { Group, LoadGate, Row, Select } from "./rows.js";
 import { useSettingsWrite, WriteStatus } from "./setting-controls.js";
@@ -70,7 +71,7 @@ function PolicySelect({ settings, value, disabled, label, inherit = true, onChan
     { value: "none", label: text.none },
     ...settings.servers.map(server => ({ value: `proxy:${server.id}` as const, label: serverLabel(server, text) })),
   ];
-  return <Select label={label} value={value} disabled={disabled} options={options}
+  return <ListSelect caption={false} label={label} value={value} disabled={disabled} choices={options}
     onChange={next => { const option = options.find(item => item.value === next); if (option) onChange(option.value); }} />;
 }
 
@@ -99,42 +100,45 @@ export function ProxySettings({ client, onConfirm }: { client: ApiClient; onConf
       const result = await testProxyConnectivity(client, proxy);
       setTestResult(`${result.ok ? extra.testOk : extra.testFailed} · ${result.message} (${result.elapsedMs} ms)`);
     }, false);
-    return <>
+    return <div className="proxy-settings">
       <Group heading={text.defaultHeading}>
-        <p className="settings-note">{extra.scope}</p>
-        <Row title={text.default} hint={text.defaultHint}>
-          <div className="proxy-default-controls">
-            <div className="row-inline-control">
-              <PolicySelect label={text.default} settings={settings}
-                value={settings.defaultPolicy} inherit={false} disabled={disabled} onChange={defaultPolicy => {
-                  if (defaultPolicy !== "inherit") void run(() => updateProxySettings(client, { defaultPolicy }));
-                }} />
-              <button className="secondary-button" type="button" disabled={disabled || selected?.kind === "system"}
-                title={selected?.kind === "system" ? extra.systemTest : undefined}
-                onClick={() => { setTestResult(undefined); test(); }}>{extra.test}</button>
-            </div>
-            {selected?.kind === "system" ? <small className="settings-note">{extra.systemTest}</small> : null}
-            {testResult ? <p className="settings-note" role="status">{testResult}</p> : null}
-          </div>
-        </Row>
-        <ProxyBypass key={settings.noProxy ?? ""} value={settings.noProxy ?? ""} disabled={disabled}
-          onSave={async noProxy => { await run(() => updateProxySettings(client, { defaultPolicy: settings.defaultPolicy, noProxy })); }} />
+        <div className="proxy-card">
+          <Row title={text.default} hint={extra.scope} hintVisible>
+            <PolicySelect label={text.default} settings={settings}
+              value={settings.defaultPolicy} inherit={false} disabled={disabled} onChange={defaultPolicy => {
+                if (defaultPolicy !== "inherit") void run(() => updateProxySettings(client, { defaultPolicy }));
+              }} />
+          </Row>
+        </div>
       </Group>
-      <Group heading={text.serversHeading} actions={
-        <button className="secondary-button" type="button" disabled={disabled} onClick={() => setEditing({})}>{text.add}</button>
-      }>
-        {!settings.servers.length ? <p className="settings-empty">{text.empty}</p> : settings.servers.map(server => {
-          const name = serverName(server, text);
-          const kind = kindLabel(server.kind);
-          const seeded = isSeededEnvironmentProxy(server);
-          return <Row key={server.id} title={name} hint={seeded && name === kind ? undefined : kind}>
-            <div className="row-inline-control"><button className="secondary-button" type="button" disabled={disabled} onClick={() => setEditing({ server })}>{common.edit}</button>
-              <button className="danger-button" type="button" disabled={disabled} aria-label={`${name} · ${common.remove}`}
-                onClick={() => onConfirm({ title: text.deleteTitle(name), body: extra.deleteBody, eyebrow: text.serversHeading, accept: common.remove,
-                  onAccept: async () => { await run(() => deleteProxyServer(client, server.id)); } })}>{common.remove}</button></div>
-          </Row>;
-        })}
+      <Group heading={text.serversHeading} actions={<>
+        <button className="proxy-text-button" type="button" disabled={disabled || selected?.kind === "system"}
+          title={selected?.kind === "system" ? extra.systemTest : undefined}
+          onClick={() => { setTestResult(undefined); test(); }}><ProxyIcon kind="test" />{extra.test}</button>
+        <button className="proxy-text-button" type="button" disabled={disabled} onClick={() => setEditing({})}><ProxyIcon kind="add" />{text.add}</button>
+      </>}>
+        <div className="proxy-card proxy-server-list">
+          {!settings.servers.length ? <p className="settings-empty">{text.empty}</p> : settings.servers.map(server => {
+            const name = serverName(server, text);
+            return <div className="proxy-server-row" key={server.id}>
+              <div className="proxy-server-name"><strong>{name}</strong>
+                <span className="proxy-badge">{kindLabel(server.kind)}</span>
+                {selected?.id === server.id ? <span className="proxy-badge is-current">{text.current}</span> : null}
+              </div>
+              <div className="proxy-row-actions">
+                <button className="proxy-icon-button" type="button" disabled={disabled} aria-label={`${name} · ${common.edit}`} title={common.edit} onClick={() => setEditing({ server })}><ProxyIcon kind="edit" /></button>
+                <button className="proxy-icon-button" type="button" disabled={disabled} aria-label={`${name} · ${common.remove}`} title={common.remove}
+                  onClick={() => onConfirm({ title: text.deleteTitle(name), body: extra.deleteBody, eyebrow: text.serversHeading, accept: common.remove,
+                    onAccept: async () => { await run(() => deleteProxyServer(client, server.id)); } })}><ProxyIcon kind="delete" /></button>
+              </div>
+            </div>;
+          })}
+        </div>
+        {selected?.kind === "system" ? <p className="settings-note">{extra.systemTest}</p> : null}
+        {testResult ? <p className="settings-note" role="status">{testResult}</p> : null}
       </Group>
+      <ProxyBypass key={settings.noProxy ?? ""} value={settings.noProxy ?? ""} disabled={disabled} write={write}
+        onSave={noProxy => run(() => updateProxySettings(client, { defaultPolicy: settings.defaultPolicy, noProxy }))} />
       <WriteStatus state={write} />
       <ProxyModules key={settings.servers.map(server => server.id).join(":")} client={client} settings={settings} />
       {editing ? <ProxyForm key={editing.server?.id ?? "new"} server={editing.server} disabled={disabled} write={write}
@@ -142,22 +146,62 @@ export function ProxySettings({ client, onConfirm }: { client: ApiClient; onConf
           const server = editing.server;
           if (await run(() => server ? updateProxyServer(client, server.id, body) : createProxyServer(client, body))) setEditing(undefined);
         }} /> : null}
-    </>;
+    </div>;
   }}</LoadGate>;
 }
 
-function ProxyBypass({ value, disabled, onSave }: { value: string; disabled: boolean; onSave: (value: string) => Promise<void> }) {
-  const [draft, setDraft] = useState(value);
+function ProxyIcon({ kind }: { kind: "add" | "edit" | "delete" | "test" | "globe" }) {
+  const paths = {
+    add: "M12 4v16M4 12h16",
+    edit: "m15 4 5 5M4 20l5-1L21 7a2 2 0 0 0-4-4L5 15zM14 20h7",
+    delete: "M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7",
+    test: "M5 3h14l2 5v12H3V8zM3 8h18M7 12h1M16 12h1M8 16h8",
+    globe: "M3 12h18M12 2c-6 5-6 15 0 20M12 2c6 5 6 15 0 20",
+  };
+  return <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+    {kind === "globe" ? <circle cx="12" cy="12" r="10" /> : null}<path d={paths[kind]} />
+  </svg>;
+}
+
+function ProxyBypass({ value, disabled, write, onSave }: { value: string; disabled: boolean; write: ReturnType<typeof useSettingsWrite>; onSave: (value: string) => Promise<boolean> }) {
+  const [editing, setEditing] = useState<number>();
+  const [draft, setDraft] = useState("");
   const text = TEXT.settings.system.migrated.proxy;
-  return (
-    <Row title={text.noProxy} hint={text.noProxyHint} tone="stack">
-      <form className="proxy-bypass-editor" onSubmit={event => { event.preventDefault(); void onSave(draft.trim()); }}>
-        <input className="field-input" aria-label={text.noProxy} value={draft} maxLength={4000}
-          disabled={disabled} onChange={event => setDraft(event.target.value)} />
-        <button className="secondary-button" type="submit" disabled={disabled || draft.trim() === value}>{TEXT.settings.system.migrated.common.save}</button>
+  const common = TEXT.settings.system.migrated.common;
+  const entries = value.split(",").map(entry => entry.trim()).filter(Boolean);
+  const nextEntries = [...entries];
+  if (editing !== undefined) nextEntries[editing] = draft.trim();
+  const nextValue = nextEntries.join(",");
+  const invalid = !draft.trim() || nextValue.length > 4000;
+  const edit = (index: number) => { setDraft(entries[index] ?? ""); setEditing(index); };
+  return <Group heading={text.noProxy} actions={
+    <button className="proxy-text-button" type="button" disabled={disabled} onClick={() => edit(entries.length)}><ProxyIcon kind="add" />{text.addBypass}</button>
+  }>
+    <p className="proxy-section-note">{text.noProxyHint}</p>
+    {entries.length ? <div className="proxy-card">{entries.map((entry, index) => <div className="proxy-bypass-row" key={`${index}:${entry}`}>
+      <ProxyIcon kind="globe" /><span>{entry}</span>
+      <div className="proxy-row-actions">
+        <button className="proxy-icon-button" type="button" disabled={disabled} aria-label={`${entry} · ${common.edit}`} title={common.edit} onClick={() => edit(index)}><ProxyIcon kind="edit" /></button>
+        <button className="proxy-icon-button" type="button" disabled={disabled} aria-label={`${entry} · ${common.remove}`} title={common.remove} onClick={() => void onSave(entries.filter((_, item) => item !== index).join(","))}><ProxyIcon kind="delete" /></button>
+      </div>
+    </div>)}</div> : null}
+    {editing !== undefined ? <SettingsModal label={text.noProxy} closeDisabled={disabled} onClose={() => setEditing(undefined)}>
+      <form className="settings-card-form" onSubmit={event => {
+        event.preventDefault();
+        if (invalid) return;
+        void onSave(nextValue).then(saved => { if (saved) setEditing(undefined); });
+      }}>
+        <Row title={text.noProxy} hint={text.noProxyHint} hintVisible tone="stack">
+          <input className="field-input" aria-label={text.noProxy} value={draft} maxLength={4000} required disabled={disabled} onChange={event => setDraft(event.target.value)} />
+        </Row>
+        <WriteStatus state={write} />
+        <div className="settings-form-actions">
+          <button className="secondary-button" type="button" disabled={disabled} onClick={() => setEditing(undefined)}>{common.cancel}</button>
+          <button className="primary-button" type="submit" disabled={disabled || invalid}>{common.save}</button>
+        </div>
       </form>
-    </Row>
-  );
+    </SettingsModal> : null}
+  </Group>;
 }
 
 function ProxyForm({ server, disabled, write, onSave, onClose }: {
@@ -206,14 +250,17 @@ function ProxyModules({ client, settings }: { client: ApiClient; settings: Proxy
   const write = useSettingsWrite();
   const text = TEXT.settings.system.migrated.proxy;
   return <LoadGate loaded={loaded}>{page => <Group heading={text.modules}>
-    {(page.web.webBackend ?? page.web.backend) === "jiuwenswarm" ? <p className="settings-note">{text.swarmNote}</p> : <Row title={text.web}>
+    {(page.web.webBackend ?? page.web.backend) === "jiuwenswarm" ? <p className="settings-note">{text.swarmNote}</p> : null}
+    <div className="proxy-card">
+    {(page.web.webBackend ?? page.web.backend) !== "jiuwenswarm" ? <Row title={text.web}>
       <PolicySelect label={text.web} settings={settings} disabled={write.busy || loaded.loading} value={page.web.proxyPolicy}
         onChange={proxyPolicy => void write.run(async () => { await updateWebSettings(client, { proxyPolicy }); loaded.reload(); })} />
-    </Row>}
-    {!page.servers.length ? <p className="settings-note">{TEXT.settings.system.proxies.mcpEmpty}</p> : page.servers.map(([id, names]) => <Row key={id} title={names.join(", ")} hint={id}>
+    </Row> : null}
+    {!page.servers.length ? <p className="settings-note">{TEXT.settings.system.proxies.mcpEmpty}</p> : page.servers.map(([id, names]) => <Row key={id} title={names.join(", ")} hint={id} hintVisible>
       <PolicySelect label={`${text.mcp} · ${names.join(", ")}`} settings={settings} value={page.policies[id] ?? "inherit"} disabled={write.busy || loaded.loading}
         onChange={policy => void write.run(async () => { await updateMcpProxyPolicies(client, { ...page.policies, [id]: policy }); loaded.reload(); })} />
     </Row>)}
+    </div>
     <WriteStatus state={write} />
   </Group>}</LoadGate>;
 }
