@@ -149,6 +149,7 @@ test("paths outside the workspace ask, paths inside do not", () => {
   assertAsks(shell("rg --no-ignore KEY ."), "recursive-hidden");
   assertAsks(shell("rg --no-ignore-vcs KEY ."), "recursive-hidden");
   assertAsks(shell("rg KEY .", { isDirectory: () => true }), "directory-search");
+  assertAsks(shell("rg KEY notes.md", { isDirectory: () => { throw new Error("ENOENT"); } }), "directory-search");
   assertAsks(shell("rg KEY"), "directory-search");
   assertAllowed(shell("rg KEY notes.md"));
   assertAsks(shell("rg KEY credentials.json"), "sensitive-path");
