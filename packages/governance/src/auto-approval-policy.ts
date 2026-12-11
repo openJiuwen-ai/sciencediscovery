@@ -315,23 +315,15 @@ function checkPaths(program: string, argv: string[], input: AutoApprovalInput): 
  */
 function checkRecursiveReader(program: string, argv: string[]): AutoApprovalDecision | undefined {
   const args = argv.slice(1);
-  if (program === "grep") {
-    const recursive = args.some((arg, index) =>
-      /^-[A-Za-z]*[rR]/.test(arg) || arg === "--recursive" || arg === "--dereference-recursive"
-      // `-d recurse` / `-D recurse` / `--directories[= ]recurse` walk
-      // directories exactly like -r, including dotfiles.
-      || ((arg === "-d" || arg === "-D" || arg === "--directories") && args[index + 1] === "recurse")
-      || arg === "-drecurse" || arg === "-Drecurse" || arg === "--directories=recurse");
-    if (recursive) {
-      return ask("recursive-hidden", "A recursive grep reads hidden files, including credentials, under every directory it walks.");
-    }
+  if (program === "grep" && grepRecursive(args)) {
+    return ask("recursive-hidden", "A recursive grep reads hidden files, including credentials, under every directory it walks.");
   }
   if (program === "rg") {
     const followsOrIgnores = args.some((arg) =>
       arg === "--hidden" || arg === "--unrestricted" || /^-[A-Za-z]*u/.test(arg)
-      // -L/--follow follows symlinks out of the workspace; the --no-ignore
-      // family re-enables entries the default walker skips.
-      || arg === "-L" || arg === "--follow"
+      // -L/--follow follows symlinks out of the workspace; a clustered -nL/-Ln
+      // is the same flag. The --no-ignore family re-enables hidden entries.
+      || arg === "--follow" || /^-[A-Za-z]*L/.test(arg)
       || arg === "--no-ignore" || arg === "--no-ignore-vcs" || arg === "--no-ignore-dot"
       || arg === "--no-ignore-parent" || arg === "--no-ignore-global" || arg === "--no-ignore-exclude"
       || arg.startsWith("--no-ignore="));
@@ -340,6 +332,46 @@ function checkRecursiveReader(program: string, argv: string[]): AutoApprovalDeci
     }
   }
   return undefined;
+}
+
+/**
+ * GNU grep accepts clustered short options and unambiguous long-option
+ * abbreviations. Compare the meaning, not the spelling: split short clusters,
+ * let `d`/`D` take the rest of the cluster or the next token as its value, and
+ * resolve every long option by prefix against the three that walk directories.
+ * A value that starts with `recurse` counts; over-asking is safe.
+ */
+function grepRecursive(args: string[]): boolean {
+  const long = ["--recursive", "--dereference-recursive", "--directories"];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg.startsWith("--")) {
+      const equal = arg.indexOf("=");
+      const name = equal < 0 ? arg : arg.slice(0, equal);
+      const inline = equal < 0 ? undefined : arg.slice(equal + 1);
+      const matched = long.find((option) => option.startsWith(name));
+      if (!matched) continue;
+      if (matched === "--directories") {
+        const value = inline ?? args[index + 1];
+        if (value !== undefined && "recurse".startsWith(value)) return true;
+      } else {
+        return true;
+      }
+      continue;
+    }
+    if (!arg.startsWith("-") || arg.length < 2) continue;
+    for (let offset = 1; offset < arg.length; offset += 1) {
+      const flag = arg[offset]!;
+      if (flag === "r" || flag === "R") return true;
+      if (flag !== "d" && flag !== "D") continue;
+      const rest = arg.slice(offset + 1);
+      const value = rest || args[index + 1];
+      if (value !== undefined && "recurse".startsWith(value)) return true;
+      // d/D consumes the rest of the cluster (or the next token) as its value.
+      break;
+    }
+  }
+  return false;
 }
 
 function pathArguments(program: string, argv: string[]): string[] {
@@ -373,6 +405,11 @@ function pathArguments(program: string, argv: string[]): string[] {
       if ((program === "grep" || program === "rg" || program === "sed")
         && (arg === "-e" || arg === "--regexp" || arg === "--expression")) {
         skipNext = true;
+        patternPending = false;
+        continue;
+      }
+      if ((program === "grep" || program === "rg") && (arg === "--exclude-from" || arg === "--ignore-file")) {
+        // The next token is a file of patterns, so it is a path operand.
         patternPending = false;
         continue;
       }

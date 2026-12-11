@@ -127,8 +127,15 @@ test("paths outside the workspace ask, paths inside do not", () => {
   assertAsks(shell("grep -d recurse TOKEN ."), "recursive-hidden");
   assertAsks(shell("grep --directories=recurse TOKEN ."), "recursive-hidden");
   assertAsks(shell("grep -D recurse TOKEN ."), "recursive-hidden");
+  // Clustered short options and unambiguous long-option abbreviations.
+  assertAsks(shell("grep -nd recurse TOKEN ."), "recursive-hidden");
+  assertAsks(shell("grep --recurs TOKEN ."), "recursive-hidden");
+  assertAsks(shell("grep --direct=recurse TOKEN ."), "recursive-hidden");
+  assertAsks(shell("grep --dereference-recurs TOKEN ."), "recursive-hidden");
   assertAsks(shell("rg --hidden KEY ."), "recursive-hidden");
   assertAsks(shell("rg -L KEY ."), "recursive-hidden");
+  assertAsks(shell("rg -nL root ."), "recursive-hidden");
+  assertAsks(shell("rg -Ln root ."), "recursive-hidden");
   assertAsks(shell("rg --follow KEY ."), "recursive-hidden");
   assertAsks(shell("rg --no-ignore KEY ."), "recursive-hidden");
   assertAsks(shell("rg --no-ignore-vcs KEY ."), "recursive-hidden");
@@ -140,6 +147,7 @@ test("paths outside the workspace ask, paths inside do not", () => {
   assertAsks(shell("sed --in-place=.bak 's/a/b/' notes.md"), "writes-or-runs");
   // The operand of -f is a file, and a sed script file can write or execute.
   assertAsks(shell("grep -f /etc/passwd notes.md"), "path-outside-workspace");
+  assertAsks(shell("grep --exclude-from /etc/passwd notes.md"), "path-outside-workspace");
   assertAsks(shell("sed -n -f /tmp/evil.sed '1p' notes.md"), "writes-or-runs");
   // A workspace root of `/` cannot prove anything is inside it.
   assertAsks(shell("cat notes.md", { workspaceRoot: "/" }), "path-outside-workspace");
