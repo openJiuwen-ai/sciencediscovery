@@ -450,7 +450,9 @@ async function startApi(
   context.after(async () => {
     // Stop background exports before deleting the directory they write to.
     if (server) await closeApiServer(server);
-    await rm(dataDir, { force: true, recursive: true });
+    // A background writer can finish a rename during recursive teardown.
+    // Retry transient ENOTEMPTY and still surface a persistent cleanup error.
+    await rm(dataDir, { force: true, recursive: true, maxRetries: 5, retryDelay: 100 });
   });
   const [runnerUrl, gateway] = await Promise.all([startStubRunner(context), startGateway(context)]);
   server = createApiServer(testConfig(dataDir, runnerUrl), { mcpTransport: offlineMcpTransport });

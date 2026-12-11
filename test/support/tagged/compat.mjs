@@ -20,6 +20,8 @@ const declares = (tags, group, value) => {
   const declared = tags.filter(tag => tag.startsWith(`${group}:`));
   return !declared.length || declared.includes(`${group}:${value}`);
 };
+const swarmMissing = () => process.env.SCIENCE_AGENT_EXECUTOR !== 'jiuwenswarm' || !process.env.SCIENCE_AGENT_ADAPTER_URL;
+const swarmUnavailable = 'requires the tagged JiuwenSwarm runner or scripts/with-jiuwenswarm.sh';
 
 /**
  * A package's own `node --test` command has no plan and no target, so a file
@@ -54,6 +56,7 @@ export function createTest(file, options) {
   const unmet = [];
   if (!declares(tags, 'os', hostOs)) unmet.push('os');
   if (!declares(tags, 'arch', hostCpu)) unmet.push('arch');
+  if (!unmet.length && tags.includes('swarm:required') && swarmMissing()) return inapplicable(swarmUnavailable);
   if (!unmet.length) return native;
   const declared = tags.filter(tag => unmet.some(group => tag.startsWith(`${group}:`)));
   return inapplicable(`host ${hostOs}/${hostCpu} is not declared by ${declared.join(', ')}`);

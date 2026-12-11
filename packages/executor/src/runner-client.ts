@@ -413,10 +413,11 @@ export class RunnerClient {
     return await this.request("/kernels");
   }
 
-  async teardownKernels(sessionId: string, reason: string): Promise<{ count: number; reason: string }> {
+  async teardownKernels(sessionId: string, reason: string, signal?: AbortSignal): Promise<{ count: number; reason: string }> {
     return await this.request("/kernels/teardown", {
       body: JSON.stringify({ reason, sessionId }),
       method: "POST",
+      signal,
     });
   }
 
