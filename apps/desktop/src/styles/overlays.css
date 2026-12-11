@@ -878,45 +878,31 @@
 
 
 
-/* ===== the window as a drop target ===== */
-/* Above the shell, below the two scrims that `useFileDrop` treats as a dialog
-   (`.modal-backdrop` 1300, `.config-backdrop` 1200). A drag belongs to the
-   surface under the pointer, and over a dialog that surface is the dialog:
-   `useFileDrop` raises no overlay there, so this only has to stay under those
-   two for the moment a dialog opens during a drag. The 搜索 palette is the
-   exception — its panel declares `aria-modal="true"` and raises nothing, but
-   its dimmed surround `.search-overlay` (60) declares nothing, so there the
-   window still owns the drag and this card does paint over the palette. It has
-   to cover the three columns, because all three accept a drop. */
+/* ===== the conversation column as a drop target ===== */
+/* The component is mounted inside `.main-area`, so the rail and workspace
+   panel remain clear while a file is dragged over the session. */
 .drop-overlay {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 500;
   display: grid;
   place-items: center;
-  background: rgba(255, 255, 255, .72);
-  backdrop-filter: blur(1.5px);
+  background: rgba(255, 255, 255, .12);
+  backdrop-filter: blur(8px);
   pointer-events: none;
 }
 .drop-card {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  min-width: 260px;
-  max-width: 420px;
-  padding: 22px 26px;
-  border: 1.5px dashed var(--primary-border-soft);
-  border-radius: var(--radius-l);
-  background: var(--surface);
-  box-shadow: var(--shadow-3);
+  gap: 14px;
+  padding: 0;
   text-align: center;
 }
-.drop-card.is-blocked { border-color: var(--border-strong); }
-.drop-mark { font-size: 22px; color: var(--primary-strong); }
+.drop-mark { width: 40px; height: 48px; color: #1677ff; }
 .drop-card.is-blocked .drop-mark { color: var(--muted); }
-.drop-title { color: var(--text-heading); font-size: 14px; font-weight: 600; }
-.drop-body { color: var(--muted); font-size: 12px; line-height: 1.6; }
+.drop-title { color: var(--text-heading); font-size: 18px; font-weight: 600; }
+.drop-card.is-blocked .drop-title { font-size: 14px; }
 
 /* ===== jiuwenswarm readiness banner ===== */
 /* Bottom-right card while the shell-managed agent cluster is still starting:
