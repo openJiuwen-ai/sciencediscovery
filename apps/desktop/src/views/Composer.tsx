@@ -1678,6 +1678,7 @@ export function Composer({
               onRunReview={onRunReview}
               onStopReview={onStopReview}
               reviewLevel={reviewLevel}
+              running={running}
               onApprovalMode={onApprovalMode}
               onClose={() => setMenu(undefined)}
               // The draft is carried into the setup dialog: a sentence already

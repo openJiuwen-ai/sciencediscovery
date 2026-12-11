@@ -4156,6 +4156,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const selection: import("@sciencediscovery/schema").SessionEnvironmentSelection = mode === "external"
           ? { environmentId: String(body.environmentId).trim(), mode }
           : { mode };
+        if (await sessionHasActiveRun(store, sessionId)) {
+          return sendError(response, 409, "Cannot change the Session environment during an active run");
+        }
         try {
           const previous = store.getSessionSettings(sessionId).effective.externalEnvironmentId;
           const settings = await store.setSessionEnvironment(sessionId, selection);
