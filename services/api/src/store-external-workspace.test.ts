@@ -21,25 +21,25 @@ import { join, resolve, sep } from "node:path";
 import type { TestContext } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 
+import { createCanonicalFolder } from "../../../test/support/external-workspace.fixture.js";
 import { SessionStore } from "./store.js";
 import { externalWorkspaceRejection } from "./store/external-workspace.js";
 
 async function fixture(context: TestContext): Promise<{ dataDir: string; store: SessionStore }> {
-  const dataDir = await mkdtemp(join(tmpdir(), "store-external-"));
+  // Not `os.tmpdir()`: on macOS that is a symlinked `/var/folders/...` under
+  // `/private`, which the external-workspace rules refuse as a data directory.
+  const dataDir = await createCanonicalFolder(context, "store-external-data-");
   const store = new SessionStore(dataDir);
   await store.load();
   context.after(async () => {
     await store.whenDeletionsSettle();
     store.close();
-    await rm(dataDir, { recursive: true, force: true });
   });
   return { dataDir, store };
 }
 
 async function externalFolder(context: TestContext, prefix = "store-external-root-"): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), prefix));
-  context.after(() => rm(root, { recursive: true, force: true }));
-  return root;
+  return createCanonicalFolder(context, prefix);
 }
 
 /** Every file's path and bytes, hidden files included. */
@@ -70,9 +70,14 @@ test("external workspace validation rejects roots, system folders, home and the 
   assert.deepEqual(accepted.runnerIds, ["local"], "an external root can only run on this machine");
 
   await assert.rejects(create("/"), /filesystem root|cannot use/i);
+  // The `/etc` `/proc` `/sys` rule reads the path, not the machine: macOS has
+  // neither `/proc` nor `/sys`, so `create()` there would answer "The folder
+  // /proc does not exist" before the rule is ever consulted. A folder that
+  // exists on every declared platform still reaches the rule through `create()`.
   for (const sensitive of ["/etc", "/proc", "/sys"]) {
-    await assert.rejects(create(sensitive), /cannot use/i, sensitive);
+    assert.match(externalWorkspaceRejection(sensitive, dataDir) ?? "", /cannot use/i, sensitive);
   }
+  await assert.rejects(create("/etc"), /cannot use/i);
   await assert.rejects(create(homedir()), /home directory/i);
   await assert.rejects(create(dataDir), /application data directory/i);
   const inside = join(dataDir, "inside");

@@ -23,6 +23,7 @@ import type { TestContext } from "node:test";
 
 import { SYSTEM_SHELL_ENVIRONMENT_REVISION_ID, type PermissionEpoch, type RunnerExecutionCapability } from "@sciencediscovery/schema";
 
+import { createCanonicalFolder } from "../../../test/support/external-workspace.fixture.js";
 import { EgressGatewayRegistry } from "./egress-gateway.js";
 import type { EnvironmentRuntime, EnvironmentStore } from "./environment-store.js";
 import { assertExternalWorkspaceGrant, effectiveWorkspaceQuota, EXTERNAL_WORKSPACE_QUOTA_BYTES, executeShell } from "./executor.js";
@@ -113,8 +114,9 @@ test("none-provider run_shell runs the host /bin/bash with the managed environme
 
 test("an authorized external Project root runs above the data-dir workspace quota", async (context) => {
   const { dataDir } = await workspace(context);
-  const external = await mkdtemp(resolve(tmpdir(), "sd-external-workspace-"));
-  context.after(() => rm(external, { force: true, recursive: true }));
+  // Not `os.tmpdir()`: on macOS the grant would fail on the temp directory's
+  // own `/private` symlink rather than on the rule this case is about.
+  const external = await createCanonicalFolder(context, "sd-external-workspace-");
   // The folder already holds more than the configured workspace quota, as a
   // real repository or dataset does. An external root is the user's directory,
   // not an allocated workspace, so the quota must not refuse the run.
@@ -238,8 +240,7 @@ test("a none-provider Runner advertises the host Shell it will run", async (cont
 
 test("the Runner re-validates a granted external root instead of trusting the request", async (context) => {
   const { dataDir } = await workspace(context);
-  const external = await mkdtemp(resolve(tmpdir(), "sd-granted-external-"));
-  context.after(() => rm(external, { force: true, recursive: true }));
+  const external = await createCanonicalFolder(context, "sd-granted-external-");
   await assertExternalWorkspaceGrant(dataDir, external);
   for (const rejected of ["/", "/etc", homedir(), dataDir]) {
     await assert.rejects(assertExternalWorkspaceGrant(dataDir, rejected), /External workspace/i, rejected);
