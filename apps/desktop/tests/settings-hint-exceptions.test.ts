@@ -152,26 +152,32 @@ describe("the settings rows that keep their explanation painted", () => {
 
   it("leaves every other hinted row behind the mark", () => {
     const rows = allRowTags().filter((row) => WITH_HINT(row.tag));
+    // 设置 › 关于 has no row with an explanation at all any more (design D4):
+    // its only row is the version line, whose outcomes go on a note, not a hint.
+    // The build-identity group that held the two it used to have is gone.
+    assert.equal(rows.filter((row) => row.file.endsWith("/AboutSettings.tsx")).length, 0,
+      "the About page drew a row with a hint again");
     // How the hinted rows add up. 34 row hints in the settings pages, plus 5 in
     // the idea-tree override card. (The 33rd `hint=` the issue counted is
     // `SettingsModal`'s title subtitle in ModelSettings, which is a dialog's
     // one-line purpose, not a row control's explanation — it is not a Row and
-    // stays where it is.) 设置 › 关于 adds two hidden `<Row>` tags: the shared
-    // value-row helper used by version, build time and platform, plus the
-    // commit row with its link. The native Web matrix adds three hinted rows:
+    // stays where it is.) 设置 › 关于 used to add two hidden `<Row>` tags: the
+    // shared value-row helper used by version, build time and platform, plus
+    // the commit row with its link. Design D4 removed the build-identity
+    // group, so both are gone. The native Web matrix adds three hinted rows:
     // the DeepSeek opt-in and its paid row's inactive state, both hidden, and
     // the reader row, which keeps its line painted when the stored choice
     // cannot run (a prerequisite) and when DeepSeek fetch costs money (the
     // answer to "why is this different"), so it counts as a visible row.
     // The external-environment dialog and details add three hidden hints
     // (interpreter path, installed packages and install authorization).
-    // That is 45: the 12 above stay painted, the other 33 stay behind the mark.
+    // That is 43: the 12 above stay painted, the other 31 stay behind the mark.
     // 设置 › 关于 › 当前版本 is no longer among them. Its two sentences (the
     // reason a browser cannot check, and the result of a check) used to be the
     // row's visible hint, which is what the allowance used to count 14 and 44;
     // both now sit on the row's outcome line, a note rather than a hint.
-    assert.equal(rows.length, 45, "a Row gained or lost a hint");
+    assert.equal(rows.length, 43, "a Row gained or lost a hint");
     const hidden = rows.filter((row) => !VISIBLE(row.tag));
-    assert.equal(hidden.length, 33, "a hint escaped the mark without joining the allowance");
+    assert.equal(hidden.length, 31, "a hint escaped the mark without joining the allowance");
   });
 });

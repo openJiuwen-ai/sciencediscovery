@@ -13,7 +13,7 @@ const CATEGORIES = [
   { groups: ["models", "usage", "skills", "mcp", "specialists", "idea-tree", "memory", "web"], id: "intelligence" as const },
   { groups: ["sandbox-network", "proxies", "remote"], id: "connection" as const },
   { groups: ["timeouts", "quotas", "session-management", "export-history"], id: "workspace" as const },
-  // D2 place 9: 关于 is a category of its own at the bottom of the menu.
+  // 关于 is the page a reader opens once, so it stands last, on its own.
   { groups: ["about"], id: "about" as const },
 ];
 
@@ -47,4 +47,18 @@ test("the description matches as well as the label, and case is ignored", () => 
 test("a query nothing matches keeps no category at all", () => {
   assert.deepEqual(filterSettingsGroups("没有这一页", GROUPS, CATEGORIES), []);
   assert.deepEqual(filteredSettingsGroups("没有这一页", GROUPS, CATEGORIES), []);
+});
+
+test("D4: the 关于 page is found by its name only, since its entry has no sentence", () => {
+  // The entry used to carry a description naming the build commit and build
+  // time, which the search matched. Design D4 removed both the sentence and
+  // what it described, so those words no longer find the page — while its
+  // name still does.
+  assert.equal(GROUPS.about.description, "");
+  assert.deepEqual(filteredSettingsGroups("关于", GROUPS, CATEGORIES), ["about"]);
+  assert.deepEqual(filteredSettingsGroups("构建提交", GROUPS, CATEGORIES), [],
+    "the words of the removed build details still find the 关于 page");
+  // Every other page still carries its sentence, so the search over them is
+  // unchanged.
+  assert.equal(Object.values(GROUPS).filter((group) => group.description !== "").length, 16);
 });

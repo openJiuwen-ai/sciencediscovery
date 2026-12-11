@@ -84,22 +84,29 @@ const loading = "正在读取…";
 
 describe("the settings tree", () => {
   it("includes the desktop groups and migrated Runner, quota, search, proxy and Idea Tree pages", () => {
-    assert.deepEqual(Object.values(TEXT.settings.system.categories), ["系统", "智能", "连接", "工作区", "关于"]);
+    // Four categories are named. The fifth, 关于, is not: its single page
+    // carries the word, so the menu draws that page without a heading above
+    // it (design D4).
+    assert.deepEqual(Object.values(TEXT.settings.system.categories), ["系统", "智能", "连接", "工作区"]);
     assert.deepEqual(
       Object.values(TEXT.settings.system.groups).map((group) => group.label),
       ["通用", "关于", "科学记忆", "模型", "模型用量", "技能", "MCP 服务器", "专家", "沙箱网络", "运行环境", "运行配额", "联网搜索", "网络代理", "超时", "会话管理", "导出记录", "研究思路树"],
     );
   });
 
-  it("D2 place 9: 关于 is the last category on its own, holding one page", () => {
+  it("D2 place 9 / D4: 关于 is the last category on its own, holding one page, named once", () => {
     // 关于 moved out of 系统 to the bottom of the menu as a category of its
-    // own. The category and its single page are both called 关于 (agreed with
-    // the owner), so the label appears once as a heading and once as the item.
-    const categories = Object.keys(TEXT.settings.system.categories);
-    assert.equal(categories.at(-1), "about", "关于 is not the last category");
-    assert.equal(TEXT.settings.system.categories.about, "关于");
+    // own (D2). Design D4 then removed the category's name, which repeated
+    // its page's name: the only 关于 the menu writes is the page's entry.
+    // So the category is known by its place in the dialog's own list (pinned
+    // in about-settings.test.tsx), not by an entry in the dictionary.
+    assert.equal("about" in TEXT.settings.system.categories, false, "the 关于 category has a name again");
     // The page count is unchanged: the page moved, it was not added.
     assert.equal(Object.keys(TEXT.settings.system.groups).length, 17);
+    assert.equal(TEXT.settings.system.groups.about.label, "关于");
+    // D4: the entry carries no sentence any more — the one it had described
+    // build details that are no longer on the page.
+    assert.equal(TEXT.settings.system.groups.about.description, "");
   });
 });
 

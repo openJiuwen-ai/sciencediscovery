@@ -1561,17 +1561,16 @@ export const ZH = {
         action: "重新查看",
       },
     },
-    /** 设置 › 关于. The values come from the installation's own version.json
-     *  (through the shell) or, without a shell, from `/health`. Every row can
-     *  be copied, and the summary line is the text to paste into an Issue.
-     *  Missing fields say 未知 — never 0.0.0 or an empty row.
+    /** 设置 › 关于. The version comes from the installation's own version.json
+     *  (through the shell) or, without a shell, from `/health`. A missing
+     *  version says 未知 — never 0.0.0 or an empty row.
      *
-     *  The page also carries the manual update check: it is the page that says
-     *  which version is running, so "is there a newer one" belongs beside it. */
+     *  The page is that one line, and it carries the manual update check: it is
+     *  the page that says which version is running, so "is there a newer one"
+     *  belongs beside it. */
     about: {
-      heading: "构建身份",
-      /** The first line of the page: the running version, and the button that
-       *  asks whether a newer one exists. */
+      /** The line of the page: the running version, and the button that asks
+       *  whether a newer one exists. */
       currentVersion: "当前版本",
       update: {
         action: "检查更新",
@@ -1591,25 +1590,8 @@ export const ZH = {
         unknown: "更新服务器返回了无法识别的内容：请稍后重试，仍不行请联系发布者",
         inactive: "当前运行的是开发版，没有可用的更新来源",
       },
-      appVersion: "版本号",
-      appVersionHint: "安装包声明的应用版本，与 Release note 一致。",
-      repoCommit: "构建提交",
-      repoCommitHint: "打包时所在的 Git 提交；完整 SHA 可以点开 GitHub。",
-      builtAt: "构建时间",
-      builtAtHint: "打包机写入 version.json 的 UTC 时间，同时按本机时区显示。",
-      platform: "平台",
-      platformHint: "安装包面向的系统平台。",
-      copy: "复制",
-      copyRow: (label: string) => `复制${label}`,
-      copied: "已复制",
-      copyFailed: "复制失败",
-      copySummary: "复制版本信息",
       unknown: "未知",
-      noShell: "未知（当前页面不经过桌面端 shell）",
-      healthSource: "当前页面不经过桌面端 shell；以下构建信息来自本地服务 /health。",
-      shellSource: "来自桌面端安装包的 resources/version.json。",
       loading: "正在读取构建信息…",
-      builtAtValue: (local: string, utc: string) => `${local}（本地时区） · ${utc}（UTC）`,
     },
     loading: "正在读取…",
     retry: "重试",
@@ -2293,12 +2275,13 @@ export const ZH = {
         intelligence: "智能",
         connection: "连接",
         workspace: "工作区",
-        // 单独一组，排在最下方。与组内唯一的一项「关于」同名。
-        about: "关于",
+        // 最下面一个分类在这里没有名字。它只有一项，而这一项已经叫「关于」，
+        // 所以菜单直接画这一项，不在它上面再写一遍分类名。
       },
       groups: {
         general: { label: "通用", description: "界面语言与这台设备上的偏好" },
-        about: { label: "关于", description: "应用版本、构建提交与构建时间" },
+        // 「关于」没有说明句：这一页只有一行，这一行的名字已经说清楚了。
+        about: { label: "关于", description: "" },
         memory: { label: "科学记忆", description: "证据与产物的记忆服务" },
         models: { label: "模型", description: "模型档案与服务商凭据" },
         usage: { label: "模型用量", description: "当前服务记录的模型 Token 用量" },

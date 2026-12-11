@@ -1519,17 +1519,16 @@ export const EN: Text = {
         action: "Replay",
       },
     },
-    /** 设置 › 关于. The values come from the installation's own version.json
-     *  (through the shell) or, without a shell, from `/health`. Every row can
-     *  be copied, and the summary line is the text to paste into an Issue.
-     *  Missing fields say Unknown — never 0.0.0 or an empty row.
+    /** 设置 › 关于. The version comes from the installation's own version.json
+     *  (through the shell) or, without a shell, from `/health`. A missing
+     *  version says Unknown — never 0.0.0 or an empty row.
      *
-     *  The page also carries the manual update check: it is the page that says
-     *  which version is running, so "is there a newer one" belongs beside it. */
+     *  The page is that one line, and it carries the manual update check: it is
+     *  the page that says which version is running, so "is there a newer one"
+     *  belongs beside it. */
     about: {
-      heading: "Build identity",
-      /** The first line of the page: the running version, and the button that
-       *  asks whether a newer one exists. */
+      /** The line of the page: the running version, and the button that asks
+       *  whether a newer one exists. */
       currentVersion: "Current version",
       update: {
         action: "Check for updates",
@@ -1553,25 +1552,8 @@ export const EN: Text = {
         unknown: "The update server returned something the app could not read. Try again later; if it keeps happening, contact the publisher",
         inactive: "This is a development build, so there is no update source to check",
       },
-      appVersion: "Version",
-      appVersionHint: "The application version the installer declares, matching the release note.",
-      repoCommit: "Build commit",
-      repoCommitHint: "The Git commit this payload was built from; the full SHA opens on GitHub.",
-      builtAt: "Build time",
-      builtAtHint: "The UTC time written into version.json by the build machine, also shown in this device's time zone.",
-      platform: "Platform",
-      platformHint: "The system platform this payload targets.",
-      copy: "Copy",
-      copyRow: (label: string) => `Copy ${label}`,
-      copied: "Copied",
-      copyFailed: "Copy failed",
-      copySummary: "Copy version information",
       unknown: "Unknown",
-      noShell: "Unknown (this page is not running inside the desktop shell)",
-      healthSource: "This page is not running inside the desktop shell; the build information below comes from the local /health service.",
-      shellSource: "From the desktop package's resources/version.json.",
       loading: "Reading build information…",
-      builtAtValue: (local: string, utc: string) => `${local} (local time) · ${utc} (UTC)`,
     },
     loading: "Loading…",
     retry: "Retry",
@@ -2259,13 +2241,14 @@ export const EN: Text = {
         intelligence: "Intelligence",
         connection: "Connection",
         workspace: "Workspace",
-        // A category of its own, last in the menu. It shares its name with
-        // its single page.
-        about: "About",
+        // The last category has no entry here. It holds one page that is
+        // already called About, so the menu draws that page's line without a
+        // heading above it instead of writing the word twice.
       },
       groups: {
         general: { label: "General", description: "Interface language and preferences for this device" },
-        about: { label: "About", description: "App version, build commit and build time" },
+        // 关于 has no sentence: the page is one line, whose label says it all.
+        about: { label: "About", description: "" },
         memory: { label: "Scientific memory", description: "The memory service behind evidence and artifacts" },
         models: { label: "Models", description: "Profiles and provider credentials" },
         usage: { label: "Model usage", description: "Model tokens recorded by the connected service" },
