@@ -266,8 +266,14 @@ test('the macOS signing choice is on for the schedule, off for a dispatch, and r
   assert.match(stamp, /if \[\[ "\$\{EVENT\}" == "schedule" \]\]; then\n\s+publish=true\n\s+sign_macos=true/,
     'a scheduled night has to sign by itself: no input exists to ask it to');
   assert.match(stamp, /INPUT_SIGN: \$\{\{ inputs\['sign-macos'\] \}\}/);
-  // It has to reach the reusable workflow, or the decision is decoration.
-  assert.match(jobBlock(nightly, 'gate'), /macos-signed: \$\{\{ needs\.stamp\.outputs\.sign_macos \}\}/);
+  // It has to reach the reusable workflow as a boolean, or the decision is
+  // decoration: `needs.*.outputs.*` is a string and ci.yml declares the input
+  // as `type: boolean`, so the raw form makes the Gate job fail to start.
+  const gate = jobBlock(nightly, 'gate');
+  assert.match(gate, /macos-signed: \$\{\{ needs\.stamp\.outputs\.sign_macos == 'true' \}\}/,
+    'the boolean input must receive a comparison, not the output string');
+  assert.doesNotMatch(gate, /macos-signed: \$\{\{ needs\.stamp\.outputs\.sign_macos \}\}/,
+    'the raw output is a string, so the Gate workflow_call never starts');
   // ci.yml must declare it and hand it to the policy step: macos_signed is the
   // only thing the macOS job reads to decide whether it signs.
   const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');

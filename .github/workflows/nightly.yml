@@ -185,7 +185,9 @@ jobs:
       release-version: ${{ needs.stamp.outputs.version }}
       # Only the desktop installer job reads this; ci.yml's policy clamps it to
       # the daily/release profiles, so a nightly cannot sign by asking twice.
-      macos-signed: ${{ needs.stamp.outputs.sign_macos }}
+      # A workflow_call boolean rejects a raw `needs.*.outputs.*` string, so
+      # compare it: the expression, not the output, is the boolean.
+      macos-signed: ${{ needs.stamp.outputs.sign_macos == 'true' }}
 
   st-external:
     name: External ST
