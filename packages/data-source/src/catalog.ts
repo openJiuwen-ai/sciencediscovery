@@ -66,6 +66,12 @@ export function inputSchemasCompatible(
   return true;
 }
 
+/** What an app-supplied readiness probe can say about a ready source. */
+export interface SourceReadinessOverride {
+  error?: string;
+  status: "misconfigured" | "unavailable";
+}
+
 function statusFor(manifest: McpSourceManifest, catalog: McpCatalog): McpSourceStatus {
   const toolIds = Object.keys(manifest.tools);
   const server = catalog.servers.find((candidate) => candidate.id === manifest.transport.mcpServerId);
@@ -114,6 +120,11 @@ export class McpSourceCatalog {
     private readonly outages: SourceOutages = sourceOutages,
     /** Reject discovery results captured before a configuration/auth mutation. */
     private readonly configurationRevision?: () => string,
+    /** Per-source readiness supplied by the app layer: the shared catalog knows
+     *  nothing about one connector's configuration or the environment it reads
+     *  (review F3). Returning an override replaces the listed status; throwing
+     *  marks the source unavailable with the thrown message. */
+    private readonly readinessProbe?: (sourceId: string) => Promise<SourceReadinessOverride | undefined> | SourceReadinessOverride | undefined,
   ) {}
 
   private apply(catalog: McpCatalog): McpCatalog {
@@ -126,17 +137,53 @@ export class McpSourceCatalog {
     return structuredClone(catalog);
   }
 
+  /** Ask the app layer whether each ready source is actually usable. The
+   *  catalog stays a generic status table; the probe owns any connector-specific
+   *  configuration and upstream request (review F3). */
+  private async probeReadiness(): Promise<void> {
+    if (!this.readinessProbe) return;
+    for (const source of this.registry.list()) {
+      const id = source.manifest.id;
+      const current = this.statuses.get(id);
+      if (!current) continue;
+      const down = (status: SourceReadinessOverride["status"], error?: string): void => {
+        this.statuses.set(id, {
+          ...current, availableTools: [], missingTools: Object.keys(source.manifest.tools),
+          status, ...(error ? { error } : {}),
+        });
+      };
+      try {
+        // Probes run for every source, not only the ready ones: a connector whose
+        // transport the catalog could not start (an unconfigured Wiki hides its
+        // server from the bundled gateway) is exactly the state the app layer has
+        // to explain, and skipping it made that override unreachable (#2043 F3/F5).
+        const override = await this.readinessProbe(id);
+        if (override) down(override.status, override.error);
+      } catch (error) {
+        if (current.status === "ready") down("unavailable", error instanceof Error ? error.message : String(error));
+      }
+    }
+  }
+
   async refresh(signal?: AbortSignal): Promise<McpCatalog> {
     const revision = this.configurationRevision?.();
     const run = this.gateway.catalog(signal, this.proxyMapProvider?.())
-      .then((catalog) => this.applyCurrent(catalog, revision));
+      .then(async (catalog) => {
+        const applied = this.applyCurrent(catalog, revision);
+        if (revision === this.configurationRevision?.()) await this.probeReadiness();
+        return applied;
+      });
     return this.trackInFlight(run);
   }
 
   async reload(signal?: AbortSignal): Promise<McpCatalog> {
     const revision = this.configurationRevision?.();
     const run = this.gateway.reload(this.proxyMapProvider?.(), signal)
-      .then((catalog) => this.applyCurrent(catalog, revision));
+      .then(async (catalog) => {
+        const applied = this.applyCurrent(catalog, revision);
+        if (revision === this.configurationRevision?.()) await this.probeReadiness();
+        return applied;
+      });
     return this.trackInFlight(run);
   }
 

@@ -159,9 +159,11 @@ test.describe("Desktop Specialist management", { tag: ["@isolation:global", "@fi
           const composer = page.locator("#composer-textarea");
           await composer.fill("");
           await page.locator(".side-session").filter({ hasText: fixture!.session.title }).click();
-          await expect(page.locator(".task-head-title")).toContainText(fixture!.session.title);
+          // Both Sessions are empty until step 7, so the welcome page draws no task
+          // header (#2217): the active row says which one opened.
+          await expect(page.locator(".side-row.side-sub.is-active").filter({ hasText: fixture!.session.title }).first()).toBeVisible();
           await page.locator(".side-session").filter({ hasText: name }).filter({ hasNotText: fixture!.session.title }).click();
-          await expect(page.locator(".task-head-title")).toHaveText(name);
+          await expect(page.locator(".side-row.side-sub.is-active").filter({ hasText: name }).first()).toBeVisible();
           await expect(composer).toHaveValue("");
           await api(page, `/api/sessions/${trials[0]!.id}`, { method: "DELETE", data: { confirmationId: trials[0]!.id } }); await openDesktopSession(page, { ...fixture!, modelOwned: true }); await openSettings();
         });

@@ -65,3 +65,71 @@ export function isEmptyTranscript({ detail, pending, replays, run }: TranscriptS
 export function landingKey(session: { draftEpoch: number; sessionId?: string }): string {
   return session.sessionId ?? `draft-${session.draftEpoch}`;
 }
+
+/** The Session's configuration queue, as the landing decision reads it. */
+export interface LandingConfiguration {
+  /** A failed read is not "nothing to show": the page has something to say. */
+  error?: unknown;
+  legacyRequests: readonly unknown[];
+  loading: boolean;
+  requests: readonly unknown[];
+}
+
+/**
+ * Whether the welcome page is what the session area shows.
+ *
+ * One definition, read by the page itself and by the header above it: the header
+ * names a conversation that has content, so the empty page must not draw it. The
+ * configuration queue is part of the question rather than a second one — a
+ * request waiting for an answer is content, and its card needs the header's
+ * context — which is also why a failed read keeps the transcript: it has an error
+ * to show.
+ */
+export function isLandingPage({ configuration, loadingSession, running, transcript }: {
+  configuration: LandingConfiguration;
+  loadingSession: boolean;
+  running: boolean;
+  transcript: TranscriptSnapshot;
+}): boolean {
+  return !loadingSession && !running && isEmptyTranscript(transcript)
+    && !configuration.requests.length && !configuration.legacyRequests.length
+    && !configuration.loading && !configuration.error;
+}
+
+/**
+ * Whether the task header is drawn at all.
+ *
+ * An empty Session's page is the welcome page, and the header — the name, the
+ * timestamp, the 对话/轨迹 switch, the panel button — belongs to a conversation
+ * that has something to read.
+ *
+ * Two things keep the rule honest:
+ *
+ *  - The trajectory view is not the welcome page, and the header holds the switch
+ *    that leaves it, so hiding the header there would take away the way back.
+ *    That exception is for a Session only: a draft has no board, and the frame
+ *    between 新建会话 and the view reset must not draw the bar over the welcome
+ *    page (the `Trajectory` element is not even mounted without a Session).
+ *  - A read-only Session is not the welcome page's to rewrite. An archived
+ *    Session and an imported evidence snapshot carry the only notice that says
+ *    why they refuse writes, and #2217 leaves them unchanged; with an empty
+ *    transcript they would otherwise lose the bar, the notice and the way back.
+ *  - A Session whose own record has not arrived yet is not *known* to be empty.
+ *    `landing` is true for that frame too (the transcript it reads is the empty
+ *    one it has), and hiding the header for it would make the header blink on
+ *    every open of an ordinary conversation. So while a Session is open and its
+ *    record is still in flight, the header stays; a draft — which has no record
+ *    coming — and a Session whose record arrived empty both lose it.
+ */
+export function showsSessionHeader({ detail, landing, readOnly, sessionId, view }: {
+  detail: { messages: readonly unknown[] } | undefined;
+  landing: boolean;
+  readOnly: boolean;
+  sessionId: string | undefined;
+  view: "conversation" | "trajectory";
+}): boolean {
+  if (readOnly || !landing) return true;
+  if (view === "trajectory" && sessionId !== undefined) return true;
+  return sessionId !== undefined && detail === undefined;
+}
+

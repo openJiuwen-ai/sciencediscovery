@@ -345,7 +345,11 @@ test("the import action defaults to no project and allows an existing project", 
     await expect(page.getByRole("button", { name: "导入会话", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "在「默认项目」中导入会话" })).toHaveCount(0);
     await page.getByRole("button", { name: "新建会话", exact: true }).click();
-    await expect(page.locator(".task-head-title")).toHaveText("未命名会话");
+    // A brand new Session has no transcript, so it is the welcome page and draws
+    // no task header (#2217). Assert the settled page instead of the bar: the
+    // transient header during creation made the old title assertion pass alone
+    // and fail in a full run.
+    await expect(page.locator(".main-area > .landing")).toBeVisible();
     await expect(page.locator("#composer-textarea")).toBeVisible();
     expect(targets).toEqual([]);
   });

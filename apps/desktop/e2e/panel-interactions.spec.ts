@@ -44,6 +44,7 @@ import {
   TOKEN_STORAGE_KEY,
   installMockApi,
   makeSession,
+  makeSessionWithTranscript,
   type JsonRecord,
   type Mock,
   type MockOptions,
@@ -51,9 +52,10 @@ import {
 
 const SESSION = "session-1";
 const OTHER_SESSION = "session-2";
-/** The title `makeSession()` gives the open Session; the artifact records below
+/** The title `makeSessionWithTranscript()` gives the open Session; the artifact records below
  *  are headed by it unless a case says otherwise. */
 const SESSION_TITLE = "晶体结构分析";
+
 
 /** One artifact and one of its versions, in the shape the API answers with. */
 function output(
@@ -145,8 +147,8 @@ test.describe("产物列表", () => {
         })],
       },
       sessions: [
-        makeSession(),
-        makeSession({ id: OTHER_SESSION, title: "轨道分析" }),
+        makeSessionWithTranscript(),
+        makeSessionWithTranscript({ id: OTHER_SESSION, title: "轨道分析" }),
       ],
     });
     const panel = await openArtifacts(page);
@@ -175,7 +177,7 @@ test.describe("产物列表", () => {
         output("artifact-1", 1, { name: "plot.png", path: "figures/plot.png", title: "晶格图" }),
         output("artifact-2", 1, { name: "data.csv", path: "tables/data.csv", title: "数据表" }),
       ],
-      sessions: [makeSession()],
+      sessions: [makeSessionWithTranscript()],
     });
     const panel = await openArtifacts(page);
     const search = panel.getByLabel("搜索产物");
@@ -204,7 +206,7 @@ test.describe("产物列表", () => {
         { modifiedAt: "2026-10-01T09:30:00.000Z", path: "data/a.csv", size: 16 },
         { modifiedAt: "2026-10-01T09:30:00.000Z", path: "notes.md", size: 32 },
       ],
-      sessions: [makeSession()],
+      sessions: [makeSessionWithTranscript()],
     });
     const panel = await openPanel(page);
     // The panel opens on 产物; the file tree is a click away.
@@ -233,7 +235,7 @@ test.describe("版本", () => {
         output("artifact-1", 2, { title: "综述", path: "reports/summary.md" }),
         output("artifact-1", 3, { title: "综述", path: "reports/summary.md" }),
       ],
-      sessions: [makeSession()],
+      sessions: [makeSessionWithTranscript()],
     });
     const panel = await openArtifacts(page);
 
@@ -292,7 +294,7 @@ test.describe("版本", () => {
           }),
         ],
       },
-      sessions: [makeSession(), makeSession({ id: OTHER_SESSION, title: "轨道分析" })],
+      sessions: [makeSessionWithTranscript(), makeSessionWithTranscript({ id: OTHER_SESSION, title: "轨道分析" })],
     });
     const panel = await openArtifacts(page);
 
@@ -315,7 +317,7 @@ test.describe("版本", () => {
         output("artifact-1", 1, { title: "综述" }),
         output("artifact-1", 2, { title: "综述" }),
       ],
-      sessions: [makeSession()],
+      sessions: [makeSessionWithTranscript()],
     });
     const panel = await openArtifacts(page);
     await panel.getByRole("button", { name: "综述" }).click();
@@ -341,7 +343,7 @@ test.describe("读取失败", () => {
         method: "GET",
         path: /artifact-versions\/artifact-1-v1\/content/u,
       },
-      sessions: [makeSession()],
+      sessions: [makeSessionWithTranscript()],
     };
     const mock = await installMockApi(page, options);
     const panel = await openArtifacts(page);
@@ -421,7 +423,7 @@ test.describe("子代理的运行记录", () => {
           run,
         }],
       },
-      sessions: [makeSession({
+      sessions: [makeSessionWithTranscript({
         messages: [
           { content: "分析晶体结构", createdAt: CREATED_AT, id: "message-user", role: "user" },
           { content: "存下来的回答。", createdAt: CREATED_AT, id: "message-assistant", role: "assistant" },
@@ -736,7 +738,7 @@ test.describe("列表分隔条", () => {
   test("the divider is a separator the arrow keys resize, and the way back when the document closes", async ({ page }) => {
     await installMockApi(page, {
       artifacts: [output("artifact-1", 1, { title: "综述" })],
-      sessions: [makeSession()],
+      sessions: [makeSessionWithTranscript()],
     });
     const panel = await openArtifacts(page);
 
@@ -795,7 +797,7 @@ test.describe("三栏的窄端", () => {
         [LOCALE_KEY, locale === "en" ? "en" : "zh-CN"] as const,
       );
       await page.setViewportSize({ width: 1440, height: 800 });
-      await installMockApi(page, { sessions: [makeSession()] });
+      await installMockApi(page, { sessions: [makeSessionWithTranscript()] });
       await page.goto("/");
       await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
       await page.getByRole("button", { name: toggle }).click();
@@ -822,7 +824,7 @@ test.describe("三栏的窄端", () => {
         [LOCALE_KEY, locale === "en" ? "en" : "zh-CN"] as const,
       );
       await page.setViewportSize({ width: 1199, height: 800 });
-      await installMockApi(page, { sessions: [makeSession()] });
+      await installMockApi(page, { sessions: [makeSessionWithTranscript()] });
       await page.goto("/");
       await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
       await expect(page.locator(".sidebar")).toBeVisible();
@@ -850,7 +852,7 @@ test.describe("三栏的窄端", () => {
         [LOCALE_KEY, locale === "en" ? "en" : "zh-CN"] as const,
       );
       await page.setViewportSize({ width: 1200, height: 800 });
-      await installMockApi(page, { sessions: [makeSession()] });
+      await installMockApi(page, { sessions: [makeSessionWithTranscript()] });
       await page.goto("/");
       await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
       await page.getByRole("button", { name: toggle }).click();
@@ -867,7 +869,7 @@ test.describe("三栏的窄端", () => {
         [LOCALE_KEY, locale === "en" ? "en" : "zh-CN"] as const,
       );
       await page.setViewportSize({ width: 1280, height: 800 });
-      await installMockApi(page, { sessions: [makeSession()] });
+      await installMockApi(page, { sessions: [makeSessionWithTranscript()] });
       await page.goto("/");
       await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
       await page.getByRole("button", { name: toggle }).click();
@@ -889,7 +891,7 @@ test.describe("三栏的窄端", () => {
         [LOCALE_KEY, locale === "en" ? "en" : "zh-CN"] as const,
       );
       await page.setViewportSize({ width: 960, height: 800 });
-      await installMockApi(page, { sessions: [makeSession()] });
+      await installMockApi(page, { sessions: [makeSessionWithTranscript()] });
       await page.goto("/");
       await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
       await expect(page.locator(".sidebar")).toBeVisible();

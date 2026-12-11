@@ -483,6 +483,24 @@ export function makeSession(over: Partial<SessionRecord> = {}): SessionRecord {
   };
 }
 
+/**
+ * A Session that has something to read.
+ *
+ * The task header — the title, the panel entry, the 对话/轨迹 switch — belongs to
+ * a conversation with content: an empty Session is the welcome page and draws
+ * none of it (#2217). A spec that drives one of those through the header starts
+ * from this fixture, so the header is there for the reason a user's would be.
+ */
+export function makeSessionWithTranscript(over: Partial<SessionRecord> = {}): SessionRecord {
+  return makeSession({
+    messages: [
+      { content: "看一下这个晶体结构", createdAt: CREATED_AT, id: "message-user", role: "user" },
+      { content: "晶格常数是 5.43 Å。", createdAt: CREATED_AT, id: "message-assistant", role: "assistant" },
+    ],
+    ...over,
+  });
+}
+
 /** The clock every write on a Session moves forward, so a record the fixture
  *  writes reads as newer than the seeded one — and a spec can seed a replay
  *  that is older than the write it must not undo. */

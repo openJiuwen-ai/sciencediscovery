@@ -49,6 +49,7 @@ import {
   TOKEN_STORAGE_KEY,
   installMockApi,
   makeSession,
+  makeSessionWithTranscript,
   type JsonRecord,
   type Mock,
   type MockOptions,
@@ -362,7 +363,7 @@ test("a report's evidence chip opens its details and provenance", async ({ page 
     },
     artifactsBySession: { [SESSION]: [REPORT_OUTPUT, INPUT_OUTPUT] },
     memory: MEMORY,
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
   const panel = await openReport(page);
@@ -430,7 +431,7 @@ test(`a citation card deletes one evidence record and the report keeps working (
     },
     artifactsBySession: { [SESSION]: [REPORT_OUTPUT, INPUT_OUTPUT] },
     memory: MEMORY,
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
   const panel = await openReport(page, locale);
@@ -484,7 +485,7 @@ test("a report's artifact chip opens the artifact itself, in a dialog over the r
     artifactsBySession: { [SESSION]: [REPORT_OUTPUT, INPUT_OUTPUT] },
     artifactVersions: { [`${SESSION}|artifact-input`]: [INPUT_OUTPUT.version] },
     memory: MEMORY,
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
   const panel = await openReport(page);
@@ -560,7 +561,7 @@ test("Escape closes the card opened over a report's dialog, not the dialog under
     artifactsBySession: { [SESSION]: [SUMMARY_OUTPUT, REPORT_OUTPUT, INPUT_OUTPUT] },
     artifactVersions: { [`${SESSION}|artifact-report`]: [REPORT_OUTPUT.version] },
     memory: MEMORY,
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
   await page.getByRole("button", { name: "工作区面板" }).click();
@@ -606,7 +607,7 @@ test("a chip press draws the dialog's frame before the version's bytes land", as
     },
     artifactsBySession: { [SESSION]: [REPORT_OUTPUT, INPUT_OUTPUT] },
     memory: MEMORY,
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   // Hold the version's bytes so the frame it is drawn before can be observed:
   // on a local API the gap is milliseconds and a test that only waits for the
@@ -639,7 +640,7 @@ test("a provenance tab opens at its first line, not where the preview was left",
     artifactProvenance: { "long-version-1": LONG_PROVENANCE },
     artifactsBySession: { [SESSION]: [LONG_REPORT, LONG_OUTPUT] },
     memory: MEMORY,
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
   await page.getByRole("button", { name: "工作区面板" }).click();
@@ -679,7 +680,7 @@ test("a 上游文件 link opens the dependency beside the dialog, not in place o
       [`${SESSION}|artifact-trend`]: [TREND_OUTPUT.version],
     },
     memory: MEMORY,
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
   const panel = await openReport(page);
@@ -728,7 +729,7 @@ test("the card names a rejected credential instead of blaming a timeout", async 
     artifactContents: { "version-1": REPORT_BODY },
     artifactsBySession: { [SESSION]: [REPORT_OUTPUT] },
     memory: { hits: [], reason: "memory_graph_unauthorized" },
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
   const panel = await openReport(page);
@@ -750,7 +751,7 @@ test("a disabled memory graph says so in the card instead of an empty story", as
     artifactsBySession: { [SESSION]: [REPORT_OUTPUT] },
     memory: { reason: "memory_graph_disabled" },
     memorySettings: { enabled: false },
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
   const panel = await openReport(page);
@@ -780,7 +781,7 @@ for (const reason of ["memory_graph_unreachable", "memory_graph_query_limit"]) {
       artifactContents: { "version-1": REPORT_BODY },
       artifactsBySession: { [SESSION]: [REPORT_OUTPUT] },
       memory,
-      sessions: [makeSession()],
+      sessions: [makeSessionWithTranscript()],
     });
     await page.goto("/");
     const panel = await openReport(page);
@@ -816,7 +817,7 @@ test("the card retries a citation when the query request itself fails", async ({
     artifactsBySession: { [SESSION]: [REPORT_OUTPUT] },
     fail: { message: "gateway timed out", method: "POST", path: "/api/memory/query/by-node-type", status: 500 },
     memory: { hits: [EVIDENCE] },
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
   const panel = await openReport(page);
@@ -852,7 +853,7 @@ test("a provenance hop that cannot reach the graph is an error, not an empty sto
         },
       },
     },
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
   const panel = await openReport(page);
@@ -884,7 +885,7 @@ test("a provenance hop that is refused for its credential offers the settings ro
         },
       },
     },
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
   const panel = await openReport(page);
@@ -903,7 +904,7 @@ test("a provenance hop that is refused for its credential offers the settings ro
 test("the memory state reads beside the switch, and only while the switch is on", async ({ page }) => {
   const mock = await installMockApi(page, {
     memorySettings: { enabled: false },
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
 
@@ -1046,7 +1047,7 @@ test("a refused settings save leaves the switch on and shows the reason", async 
       status: 500,
     },
     memorySettings: { enabled: true },
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
 
@@ -1105,7 +1106,7 @@ test("an uploaded PDF is the provenance of evidence, and a deletion leaves the c
       },
     },
     memory: PDF_MEMORY,
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
   const panel = await openReport(page);
@@ -1165,7 +1166,7 @@ test("a report chip pinned to an old artifact version opens that version, not th
     artifactVersions: { [`${SESSION}|artifact-data`]: [DATA_V1.version, DATA_V2.version] },
     artifactsBySession: { [SESSION]: [HISTORY_REPORT, DATA_V2] },
     memory: MEMORY,
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
   const panel = await openReport(page);
@@ -1215,7 +1216,7 @@ test("Escape after switching tabs closes only the card above the report dialog",
     artifactVersions: { [`${SESSION}|artifact-report`]: [REPORT_OUTPUT.version] },
     artifactsBySession: { [SESSION]: [SUMMARY_OUTPUT, REPORT_OUTPUT, INPUT_OUTPUT] },
     memory: MEMORY,
-    sessions: [makeSession()],
+    sessions: [makeSessionWithTranscript()],
   });
   await page.goto("/");
   await page.getByRole("button", { name: "工作区面板" }).click();

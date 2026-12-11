@@ -62,6 +62,16 @@ function config(): ExecutorConfig {
   };
 }
 
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    throw error;
+  }
+}
+
 test("macOS Seatbelt writes only the workspace and denies direct network", async (context) => {
   if (process.platform !== "darwin" || !seatbeltUsable) {
     assert.fail("Seatbelt is unavailable on this host");
@@ -94,6 +104,40 @@ test("macOS Seatbelt writes only the workspace and denies direct network", async
     assert.match(result.stdout, /network=denied:1/);
     assert.deepEqual(result.createdFiles, ["created.txt"]);
     assert.equal(await readFile(join(workspaceRoot, "created.txt"), "utf8"), "seatbelt");
+  } finally {
+    await gateways.close();
+  }
+});
+
+test("macOS Seatbelt execution leaves no background process behind", async (context) => {
+  if (process.platform !== "darwin" || !seatbeltUsable) {
+    assert.fail("Seatbelt is unavailable on this host");
+    return;
+  }
+  // #2278: Seatbelt has no PID namespace. A process the command left running
+  // used to outlive the execution and keep writing the workspace afterwards.
+  const gateways = new EgressGatewayRegistry(dataDir, undefined, async () => [
+    { address: "127.0.0.1", family: 4 },
+  ]);
+  try {
+    const result = await executeShell(config(), {
+      agentId: "main",
+      code: "sleep 30 >/dev/null 2>&1 & printf '%s' $!",
+      executionId: "macos-seatbelt-descendant",
+      permissionEpoch: epoch("macos-descendant"),
+      workspaceRoot,
+    }, undefined, undefined, gateways);
+    assert.equal(result.exitCode, 0, result.stderr);
+    const pid = Number(result.stdout.trim());
+    assert.ok(Number.isInteger(pid) && pid > 1, `the command reported its background process as ${result.stdout}`);
+    // Registered only now that there is a process to remove. A hook that ran
+    // while the pid was still unset would signal this test's own process group.
+    context.after(() => { try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ } });
+    // The kill is asynchronous, so the process can still be visible for a moment.
+    for (let waited = 0; alive(pid) && waited < 2_000; waited += 10) {
+      await new Promise((done) => setTimeout(done, 10));
+    }
+    assert.equal(alive(pid), false, "the background process outlived the execution");
   } finally {
     await gateways.close();
   }

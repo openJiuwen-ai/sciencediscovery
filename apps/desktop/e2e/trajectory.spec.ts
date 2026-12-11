@@ -33,7 +33,7 @@
 
 import { expect, test } from "@playwright/test";
 
-import { TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession, trajectoryFixture } from "./fixtures.js";
+import { TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSessionWithTranscript, trajectoryFixture } from "./fixtures.js";
 
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1280 });
@@ -44,7 +44,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test("the trajectory board opens from the header, reads a request and returns to the chat", async ({ page }) => {
-  await installMockApi(page, { sessions: [makeSession({ title: "轨迹对照" })] });
+  await installMockApi(page, { sessions: [makeSessionWithTranscript({ title: "轨迹对照" })] });
   await page.goto("/");
   await expect(page.locator("#composer-textarea")).toBeVisible();
   await expect(page.locator(".side-session-name", { hasText: "轨迹对照" })).toBeVisible();
@@ -201,7 +201,7 @@ test("the trajectory board opens from the header, reads a request and returns to
   await expect(toggle.getByRole("button", { name: "对话" })).toHaveAttribute("aria-pressed", "true");
 });
 test("a running session's board appends records without a refresh click", async ({ page }) => {
-  const session = makeSession({ title: "实时轨迹" });
+  const session = makeSessionWithTranscript({ title: "实时轨迹" });
   const fixture = trajectoryFixture(session.id);
   const landed = {
     id: "entry-live", agentId: `main:${session.id}`, kind: "tool", eventType: "tool.started",
@@ -239,7 +239,7 @@ test("a running session's board appends records without a refresh click", async 
 });
 
 test("a running board leaves a reader at the top where they are, and follows one at the bottom", async ({ page }) => {
-  const session = makeSession({ title: "滚动跟随" });
+  const session = makeSessionWithTranscript({ title: "滚动跟随" });
   const agentId = `main:${session.id}`;
   const row = (index: number) => ({
     id: `scroll-${index}`, agentId, kind: "tool", eventType: "tool.completed", label: `tool_${index}`,
@@ -295,7 +295,7 @@ test("a running board leaves a reader at the top where they are, and follows one
 });
 
 test("the board stays usable and aligned as the window narrows", async ({ page }) => {
-  await installMockApi(page, { sessions: [makeSession({ title: "窄屏轨迹" })] });
+  await installMockApi(page, { sessions: [makeSessionWithTranscript({ title: "窄屏轨迹" })] });
   await page.goto("/");
   await expect(page.locator("#composer-textarea")).toBeVisible();
   await page.locator(".view-toggle").getByRole("button", { name: "轨迹" }).click();

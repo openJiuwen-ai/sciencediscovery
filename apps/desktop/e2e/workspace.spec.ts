@@ -296,6 +296,11 @@ test("an archived session opens from 会话管理 read-only and refuses the drop
     await expect(dialog).toBeHidden();
     // The conversation opens read-only: the composer says why it is inert.
     await expect(page.getByPlaceholder("已归档的会话不能发消息，恢复后即可继续。")).toBeDisabled();
+    // An archived Session keeps its bar even with an empty transcript: the bar is
+    // where its read-only badge is named, and #2217 leaves archived Sessions
+    // unchanged (#2217 review).
+    await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
+    await expect(page.locator(".research-readonly-badge")).toBeVisible();
   });
 
   await test.step("2. The drop is refused and says why", async () => {

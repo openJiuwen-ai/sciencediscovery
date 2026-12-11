@@ -416,6 +416,73 @@ export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env, cwd = rep
   };
 }
 
+/**
+ * How long a stop waits for running executions to be cancelled and recorded.
+ * It stays below the launcher's ten seconds, so the Runner still chooses its own
+ * exit if an execution will not die.
+ */
+export const RUNNER_SHUTDOWN_GRACE_MS = 8_000;
+
+/**
+ * How long a stop waits for the synchronous executions it has aborted to finish
+ * releasing their workspaces. It is part of the grace above, not added to it,
+ * and it is shorter, so that on a slow stop the deadline is what ends the wait.
+ */
+const SYNCHRONOUS_DRAIN_MS = RUNNER_SHUTDOWN_GRACE_MS / 2;
+
+/** What a server owns and must stop before its process leaves, in order. */
+const serverCleanupSteps = new WeakMap<Server, Array<() => Promise<void>>>();
+const serverCleanupRuns = new WeakMap<Server, Promise<void>>();
+
+function registerServerCleanup(server: Server, step: () => Promise<void>): void {
+  serverCleanupSteps.set(server, [...serverCleanupSteps.get(server) ?? [], step]);
+}
+
+/**
+ * Run a server's cleanup steps once. A service stop and the server's own close
+ * event both arrive here, and the second one waits on the first.
+ *
+ * Every step runs even when an earlier one fails: a ledger that will not close
+ * must not leave Shell sessions, kernels and gateways open behind it. The first
+ * failure is reported once all of them have run.
+ */
+function runServerCleanup(server: Server): Promise<void> {
+  const running = serverCleanupRuns.get(server);
+  if (running) return running;
+  const run = (async () => {
+    let failed = false;
+    let failure: unknown;
+    for (const step of serverCleanupSteps.get(server) ?? []) {
+      try {
+        await step();
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          failure = error;
+        }
+      }
+    }
+    if (failed) throw failure;
+  })();
+  serverCleanupRuns.set(server, run);
+  return run;
+}
+
+/**
+ * Stop a Runner server: refuse new connections, cancel what it is running and
+ * record each outcome, then end the connections that are left. It resolves when
+ * the cleanup has finished, whether or not every connection has closed yet.
+ */
+export async function stopRunnerServer(server: Server): Promise<void> {
+  try {
+    server.close();
+  } catch {
+    // Already closed: its cleanup has run, or is running.
+  }
+  await runServerCleanup(server);
+  server.closeAllConnections();
+}
+
 export function createRunnerServer(
   config: RunnerConfig,
   environmentStore?: EnvironmentStore,
@@ -550,11 +617,15 @@ export function createRunnerServer(
       activeExecutions.delete(status.executionId);
     }
   };
+  // One controller per synchronous request in flight, so a service stop can
+  // end them the way a client disconnect does.
+  const synchronousSignals = new Set<AbortController>();
   const abortOnDisconnect = async <T>(
     response: ServerResponse,
     operation: (signal: AbortSignal) => Promise<T>,
   ): Promise<T> => {
     const controller = new AbortController();
+    synchronousSignals.add(controller);
     const abort = () => {
       if (!response.writableEnded) controller.abort();
     };
@@ -563,6 +634,7 @@ export function createRunnerServer(
       return await operation(controller.signal);
     } finally {
       response.removeListener("close", abort);
+      synchronousSignals.delete(controller);
     }
   };
 
@@ -1172,11 +1244,25 @@ export function createRunnerServer(
       } satisfies ApiError);
     }
   });
-  server.once("close", () => {
-    void managedExecutions.close();
-    void shellSessions.close();
-    void gateways.close();
+  // Each resource closes in its own step, in this order. Executions come first,
+  // so each one is cancelled and recorded while the gateway and the Shell
+  // session it may still be using are open. A step that fails does not stop the
+  // steps after it.
+  registerServerCleanup(server, async () => {
+    // A stop is a disconnect for every synchronous request in flight. Each one
+    // then aborts its own execution and releases its workspace lease.
+    for (const controller of synchronousSignals) controller.abort();
   });
+  registerServerCleanup(server, () => managedExecutions.close());
+  registerServerCleanup(server, () => shellSessions.close());
+  registerServerCleanup(server, async () => {
+    // The aborted synchronous executions release their leases before the process may leave.
+    for (let waited = 0; activeExecutions.size > 0 && waited < SYNCHRONOUS_DRAIN_MS; waited += 10) {
+      await new Promise((done) => setTimeout(done, 10));
+    }
+  });
+  registerServerCleanup(server, () => gateways.close());
+  server.once("close", () => { void runServerCleanup(server); });
   return server;
 }
 
@@ -1315,7 +1401,8 @@ export async function startRunnerServer(config = loadRunnerConfig()): Promise<Se
     egressGateways,
     readiness,
   );
-  server.once("close", () => { void kernelManager.close(); });
+  registerServerCleanup(server, () => kernelManager.close());
+  server.once("close", () => { void runServerCleanup(server); });
   if (config.socketPath) {
     // A stale socket file from a killed runner would make bind fail; only this
     // product writes into the directory it hands out, so removing it is safe.
@@ -1331,19 +1418,12 @@ export async function startRunnerServer(config = loadRunnerConfig()): Promise<Se
     if (config.socketPath) server.listen(config.socketPath, ready);
     else server.listen(config.port, config.host, ready);
   });
-  if (config.socketPath) {
-    const socketPath = config.socketPath;
+  const socketPath = config.socketPath;
+  if (socketPath) {
     await chmod(socketPath, 0o600);
+    // A stale socket file would make the next start's bind fail; only this
+    // product writes into the directory it hands out.
     server.once("close", () => { void rm(socketPath, { force: true }); });
-    // A socket-mode runner is tied to the SSH session that started it, and that
-    // session ends with a hangup rather than a graceful stop. Removing the
-    // socket here keeps a dead address from being left behind on the host.
-    for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"] as const) {
-      process.once(signal, () => {
-        rmSync(socketPath, { force: true });
-        process.exit(0);
-      });
-    }
     logger.info("service_started", { socketPath });
     console.log(`ScienceDiscovery runner listening on unix:${socketPath}`);
   } else {
@@ -1352,6 +1432,43 @@ export async function startRunnerServer(config = loadRunnerConfig()): Promise<Se
     logger.info("service_started", { host: config.host, port });
     console.log(`ScienceDiscovery runner listening on http://${config.host}:${port}`);
   }
+  // A service stop arrives as a signal. With no handler the process simply
+  // left: executions stayed `running`, and the next start could not tell whether
+  // their processes were still alive, so it quarantined the workspace while a
+  // writer might still have been in it (#2278). The stop now cancels them the
+  // way a request to cancel does, records each outcome, and only then exits.
+  // A socket-mode runner is tied to the SSH session that started it, and that
+  // session ends with a hangup rather than a graceful stop, so it stops on one.
+  let stopping = false;
+  const stopHandlers = (socketPath ? ["SIGHUP", "SIGINT", "SIGTERM"] : ["SIGINT", "SIGTERM"] as const)
+    .map((signal) => {
+      const handler = (): void => {
+        if (stopping) return;
+        stopping = true;
+        logger.info("service_shutdown_started", { signal });
+        // Nothing else may submit through the socket from here on.
+        if (socketPath) rmSync(socketPath, { force: true });
+        const deadline = setTimeout(() => {
+          logger.error("service_shutdown_timed_out", { signal, timeoutMs: RUNNER_SHUTDOWN_GRACE_MS });
+          process.exit(1);
+        }, RUNNER_SHUTDOWN_GRACE_MS);
+        void stopRunnerServer(server).then(() => {
+          clearTimeout(deadline);
+          logger.info("service_shutdown_completed", { signal });
+          process.exit(0);
+        }, (error: unknown) => {
+          clearTimeout(deadline);
+          logger.error("service_shutdown_failed", { errorMessage: shortErrorMessage(error), signal });
+          process.exit(1);
+        });
+      };
+      process.on(signal, handler);
+      return { handler, signal };
+    });
+  // A server that was closed by its caller, as tests do, leaves no handler behind.
+  server.once("close", () => {
+    for (const { handler, signal } of stopHandlers) process.off(signal, handler);
+  });
   // F10.6p: heartbeat. The runner is a single event loop; a field incident
   // (2026-10-19) left it listening but never answering — alive on the port,
   // frozen inside — and nothing in its log showed when it stopped making

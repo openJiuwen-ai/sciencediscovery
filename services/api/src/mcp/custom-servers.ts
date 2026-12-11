@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type {
   CustomMcpServerConfig,
@@ -24,6 +24,7 @@ import type {
 } from "@sciencediscovery/schema";
 import type { ConfigurationExternalOperation, ConfigurationExternalOutcome } from "../configuration/types.js";
 import type { McpSourceRegistry } from "@sciencediscovery/mcp-sources";
+import { createLlmWikiSource } from "@sciencediscovery/mcp-sources";
 import { shortErrorMessage } from "@sciencediscovery/operational-logging";
 
 import { apiLog } from "../logging.js";
@@ -146,6 +147,13 @@ export class CustomMcpServers {
   private readonly path: string;
   private backgroundRefresh: Promise<void> = Promise.resolve();
   private closed = false;
+  private readonly wikiPath: string;
+  private wikiUrl = "";
+  private wikiToken = "";
+  /** What the deployment supplied (compose/.env). A cleared setting falls back
+   *  to these instead of pinning an empty override that wins every boot. */
+  private deploymentWikiUrl = "";
+  private deploymentWikiToken = "";
 
   constructor(
     private readonly dataDir: string,
@@ -156,11 +164,16 @@ export class CustomMcpServers {
     private readonly probeProxy: (id: string) => ResolvedProxy | undefined = () => undefined,
   ) {
     this.path = resolve(dataDir, "custom-mcp-servers.enc");
+    this.wikiPath = resolve(dataDir, "llm-wiki.enc");
     this.oauth = new McpOAuthManager(dataDir, (id) => this.configs[id], probeProxy);
   }
 
   async load(): Promise<void> {
     await mkdir(this.dataDir, { recursive: true });
+    // The LLM Wiki settings are their own ciphertext and keep the same laziness
+    // as the custom-server file below: a data dir without one must not resolve
+    // the model-secret key just because this feature exists (W34 ordering).
+    await this.loadWikiSettings();
     // [W33-1] Lazy key resolution: only users who actually have a saved
     // encrypted configuration pay the DPAPI unwrap (a powershell.exe child
     // measured ~5s under the startup CPU-contention window — the 13th
@@ -215,6 +228,68 @@ export class CustomMcpServers {
     for (const operationId of Object.keys(this.pendingConfigurationDeletions)) { await this.finishConfigurationDeletion(operationId); }
   }
 
+  /** Read the LLM Wiki ciphertext before touching the key, so a data dir without
+   *  one keeps `load()` free of secret-key resolution (W34 contract). */
+  private async loadWikiSettings(): Promise<void> {
+    this.deploymentWikiUrl = process.env.SCIENCE_AGENT_LLM_WIKI_URL ?? "";
+    this.deploymentWikiToken = process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN ?? "";
+    this.wikiUrl = this.deploymentWikiUrl;
+    this.wikiToken = this.deploymentWikiToken;
+    let encryptedWiki: string | undefined;
+    try {
+      encryptedWiki = await readFile(this.wikiPath, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    if (encryptedWiki === undefined) return;
+    this.key = await modelSecretKey(resolve(this.dataDir, "model-secrets.key"));
+    const saved = JSON.parse(decryptSecretValue(this.key, "llm-wiki", encryptedWiki)) as { url: string; token: string };
+    this.wikiUrl = saved.url;
+    this.wikiToken = saved.token;
+    process.env.SCIENCE_AGENT_LLM_WIKI_URL = saved.url;
+    process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN = saved.token;
+  }
+
+  wikiSettings(): { url: string; hasToken: boolean } {
+    return { url: this.wikiUrl, hasToken: !!this.wikiToken };
+  }
+
+  async saveWikiSettings(value: unknown): Promise<{ url: string; hasToken: boolean }> {
+    return this.mutate(async () => {
+      if (!object(value) || typeof value.url !== "string" || value.url.length > 2048
+        || (value.token !== null && value.token !== undefined && (typeof value.token !== "string" || value.token.length > 16384 || /[\r\n\0]/.test(value.token)))) {
+        throw new Error("Invalid LLM Wiki settings");
+      }
+      const url = value.url.trim();
+      if (!url) {
+        // Clearing means "stop overriding": drop the saved file and give the
+        // deployment's own value back (review F9). The file used to win on every
+        // boot, which turned one cleared field into a permanent switch-off.
+        await rm(this.wikiPath, { force: true });
+        this.wikiUrl = this.deploymentWikiUrl;
+        this.wikiToken = this.deploymentWikiToken;
+        process.env.SCIENCE_AGENT_LLM_WIKI_URL = this.deploymentWikiUrl;
+        process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN = this.deploymentWikiToken;
+        this.registry.upsert(createLlmWikiSource(this.deploymentWikiUrl || "http://127.0.0.1:8100"));
+        await this.refresh();
+        return this.wikiSettings();
+      }
+      createLlmWikiSource(url);
+      const token = value.token === null || value.token === undefined ? this.wikiToken : value.token as string;
+      this.key ??= await modelSecretKey(resolve(this.dataDir, "model-secrets.key"));
+      const next = encryptSecretValue(this.key, "llm-wiki", JSON.stringify({ url, token }));
+      await writeFile(`${this.wikiPath}.tmp`, next, { mode: 0o600 });
+      await rename(`${this.wikiPath}.tmp`, this.wikiPath);
+      this.wikiUrl = url;
+      this.wikiToken = token;
+      process.env.SCIENCE_AGENT_LLM_WIKI_URL = url;
+      process.env.SCIENCE_AGENT_LLM_WIKI_TOKEN = token;
+      this.registry.upsert(createLlmWikiSource(url));
+      await this.refresh();
+      return this.wikiSettings();
+    });
+  }
+
   private sync(): void {
     for (const [id, config] of Object.entries(this.configs)) {
       this.registry.upsert(customMcpAdapter(id, config, config.enabled ? this.checks.get(id)?.tools ?? [] : []));
@@ -225,6 +300,9 @@ export class CustomMcpServers {
   transportConfig(): ExtensionsConfigFile {
     const base = loadExtensionsConfig();
     const servers = { ...base.servers };
+    if (servers["llm-wiki"] && !process.env.SCIENCE_AGENT_LLM_WIKI_URL?.trim()) {
+      servers["llm-wiki"] = { ...servers["llm-wiki"], enabled: false };
+    }
     for (const [id, config] of Object.entries(this.configs)) servers[id] = entry(config);
     return { ...base, servers, signature: createHash("sha256").update(JSON.stringify(servers)).digest("hex") };
   }

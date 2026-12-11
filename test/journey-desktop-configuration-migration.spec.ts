@@ -33,7 +33,9 @@ async function stopFixture() {
 }
 async function openSession(page: Page, session: Row) {
   await page.locator(".side-session", { hasText: session.title }).click();
-  await expect(page.locator(".task-head-title")).toContainText(session.title);
+  // A Session with an empty transcript is the welcome page and draws no task
+  // header (#2217); the active row is what says it opened.
+  await expect(page.locator(".side-row.side-sub.is-active").filter({ hasText: session.title }).first()).toBeVisible();
 }
 async function boot(page: Page, fixture: HistoricalFixture) {
   await page.addInitScript(({ origin, token, locale }) => {

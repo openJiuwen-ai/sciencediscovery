@@ -54,7 +54,12 @@ test.beforeEach(async ({ page }) => {
 });
 
 test("a title renamed in the bar is written through and survives a reload", async ({ page }) => {
-  const mock = await installMockApi(page, { sessions: [makeSession()] });
+  // A conversation with something to read: an empty Session is the welcome page
+  // and has no bar to rename in (#2217).
+  const mock = await installMockApi(page, { sessions: [makeSession({ messages: [
+    { content: "晶体结构分析请从晶格常数开始", createdAt: CREATED_AT, id: "message-user", role: "user" },
+    { content: "晶格常数是 5.43 Å。", createdAt: CREATED_AT, id: "message-assistant", role: "assistant" },
+  ] })] });
   await page.goto("/");
   await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
 
@@ -139,10 +144,10 @@ test("deleting the open Session asks first, then returns to a draft", async ({ p
   await page.getByRole("menuitem", { name: "删除" }).click({ position: { x: 10, y: 10 } });
   await page.getByRole("dialog").getByRole("button", { name: "删除" }).click();
 
-  // The draft left behind has no title until its first message, so the bar
-  // says the same 未命名会话 the sidebar uses for a Session the server has not
-  // named.
-  await expect(page.locator(".task-head-title")).toHaveText("未命名会话");
+  // The draft left behind is the welcome page: it has no name, no timestamp and
+  // no 对话/轨迹 switch to show, so the header is not drawn at all (#2217).
+  await expect(page.locator(".task-head")).toHaveCount(0);
+  await expect(page.locator(".main-area > .landing")).toBeVisible();
   await expect(page.getByText("暂无会话", { exact: true })).toBeVisible();
   await expect.poll(() => mock.state.sessions.length).toBe(0);
   expect(
@@ -165,9 +170,11 @@ test("新建会话 writes no row until the first message names it", async ({ pag
 
   // The Session exists on the server — the composer writes into it — but the
   // column lists conversations, and this one has nothing in it yet. A row here
-  // would be a page the user has not said anything on.
+  // would be a page the user has not said anything on. The header follows the
+  // same rule: with nothing to read, it is not drawn (#2217).
   await expect.poll(() => mock.state.sessions.length).toBe(2);
-  await expect(page.locator(".task-head-title")).toHaveText("未命名会话");
+  await expect(page.locator(".task-head")).toHaveCount(0);
+  await expect(page.locator(".main-area > .landing")).toBeVisible();
   await expect(page.locator(".side-session-name")).toHaveCount(1);
 
   await page.locator("#composer-textarea").fill("请分析这个晶体结构");
@@ -187,14 +194,18 @@ test("the first message names the bar as soon as it names the sidebar row", asyn
   // saying 未命名会话 for as long as the answer streams.
   const mock = await installMockApi(page, {
     hold: { method: "GET", path: "/api/sessions/session-2" },
-    sessions: [makeSession()],
+    sessions: [makeSession({ messages: [
+      { content: "晶体结构分析请从晶格常数开始", createdAt: CREATED_AT, id: "message-user", role: "user" },
+      { content: "晶格常数是 5.43 Å。", createdAt: CREATED_AT, id: "message-assistant", role: "assistant" },
+    ] })],
   });
   await page.goto("/");
   // Boot resumes the Session the workspace already had; the click has to land
   // after that, or the resume's own open replaces the draft it makes.
   await expect(page.locator(".task-head-title")).toHaveText("晶体结构分析");
   await page.getByRole("button", { name: "新建会话", exact: true }).click();
-  await expect(page.locator(".task-head-title")).toHaveText("未命名会话");
+  // The draft is the welcome page, so there is no header yet to carry a name.
+  await expect(page.locator(".task-head")).toHaveCount(0);
 
   await page.locator("#composer-textarea").fill("请分析这个晶体结构");
   await page.locator("#composer-textarea").press("Enter");
@@ -207,6 +218,94 @@ test("the first message names the bar as soon as it names the sidebar row", asyn
   await expect(page.locator(".message.assistant")).toHaveCount(1);
   await expect(page.locator(".message.assistant")).toContainText("晶格常数是 5.43 Å。");
   await expect(page.locator(".task-head-title")).toHaveText("请分析这个晶体结构");
+});
+
+test("an empty Session's first message is what draws the header", async ({ page }) => {
+  // The send is held open, so the header that appears with it can be read before
+  // the service has named the Session.
+  const mock = await installMockApi(page, {
+    hold: { method: "POST", path: /\/api\/sessions\/session-2\/messages$/u },
+    sessions: [makeSession()],
+  });
+  await page.goto("/");
+  // The Session already open has nothing to read either, so it is the same
+  // welcome page: no header before the draft is even created (#2217).
+  await expect(page.locator(".main-area > .landing")).toBeVisible();
+  await expect(page.locator(".task-head")).toHaveCount(0);
+  await page.getByRole("button", { name: "新建会话", exact: true }).click();
+
+  // Nothing the header says is true yet — no name, no timestamp, no view switch,
+  // no panel button — and it leaves no empty row where it used to sit (#2217).
+  await expect(page.locator(".task-head")).toHaveCount(0);
+  await expect(page.locator(".view-toggle")).toHaveCount(0);
+  await expect(page.locator(".main-area > .landing")).toBeVisible();
+  const area = await page.locator(".main-area").boundingBox();
+  const landing = await page.locator(".main-area > .landing").boundingBox();
+  if (area === null || landing === null) throw new Error("the session area was not measured");
+  expect(Math.round(landing.y - area.y)).toBeLessThanOrEqual(1);
+
+  await page.locator("#composer-textarea").fill("请分析这个晶体结构");
+  await page.locator("#composer-textarea").press("Enter");
+
+  // The first message is what the header describes, so it arrives with the name
+  // the service has not written yet.
+  await expect(page.locator(".task-head")).toHaveCount(1);
+  await expect(page.locator(".task-head-title")).toHaveText("未命名会话");
+
+  await mock.release();
+  await expect(page.locator(".task-head-title")).toHaveText("请分析这个晶体结构");
+});
+
+test("an empty Session with a configuration request keeps the header", async ({ page }) => {
+  const mock = await installMockApi(page, { sessions: [makeSession()] });
+  const existing = mock.state.sessions[0]!.id;
+  // A Session created after boot has a model request waiting for an answer. The
+  // card needs the header's context, so the page is not the welcome page even
+  // though the transcript is empty.
+  await page.route("**/configuration-requests", async (route) => {
+    const id = new URL(route.request().url()).pathname.split("/")[3];
+    if (id === existing) return route.fallback();
+    // A complete ConfigurationRequestView: the card is rendered as soon as the
+    // header appears, and a partial object throws in classifyDesktopConfiguration
+    // and unmounts the tree (review F7). Kept in sync with the unit fixture in
+    // apps/desktop/tests/configuration-conversation.test.tsx.
+    return route.fulfill({
+      json: {
+        items: [{
+          activation: { mode: "next_run", state: "not_requested" },
+          adapterVersion: 1,
+          allowedActions: ["preview", "apply", "dismiss"],
+          capabilityId: "model.select",
+          changes: [{ after: "model", before: "old", field: "modelId" }],
+          createdAt: "2026-10-01T09:30:00.000Z",
+          fields: [{
+            choices: [{ id: "model", label: "Model" }], id: "modelId", kind: "enum",
+            label: "Task model", required: true, value: "model",
+          }],
+          id: `request-${id}`,
+          impact: { effectiveScope: "This session", message: "No other sessions change", resourceLocation: "Model registry" },
+          previewDigest: "sha256:preview",
+          projectId: "project-1",
+          reason: { code: "MODEL_REQUIRED", message: "Review the model change" },
+          resumption: { state: "not_requested" },
+          revision: 1,
+          schemaVersion: 1,
+          scope: { id, kind: "session" },
+          sessionId: id,
+          state: "awaiting_confirmation",
+          stateVersion: 1,
+          updatedAt: "2026-10-01T09:30:00.000Z",
+          verificationPlan: { actions: [], maxRequests: 0, mayCharge: false, targets: [] },
+        }],
+      },
+    });
+  });
+  await page.goto("/");
+  await expect(page.locator(".main-area > .landing")).toBeVisible();
+  await page.getByRole("button", { name: "新建会话", exact: true }).click();
+
+  await expect(page.locator(".task-head-title")).toHaveText("未命名会话");
+  await expect(page.locator(".main-area > .landing")).toHaveCount(0);
 });
 
 test("a run's replayed record cannot undo a newer name", async ({ page }) => {
@@ -223,8 +322,14 @@ test("a run's replayed record cannot undo a newer name", async ({ page }) => {
     hold: { method: "GET", path: /\/runs\/run-1\/events$/ },
     runsBySession: { "session-1": runs },
     sessions: [
-      makeSession(),
-      makeSession({ id: "session-2", title: "另一个会话", updatedAt: CREATED_AT }),
+      makeSession({ messages: [
+        { content: "晶体结构分析请从晶格常数开始", createdAt: CREATED_AT, id: "message-user", role: "user" },
+        { content: "晶格常数是 5.43 Å。", createdAt: CREATED_AT, id: "message-assistant", role: "assistant" },
+      ] }),
+      makeSession({ id: "session-2", messages: [
+        { content: "带隙是多少", createdAt: CREATED_AT, id: "message-user-2", role: "user" },
+        { content: "直接带隙约 1.5 eV。", createdAt: CREATED_AT, id: "message-assistant-2", role: "assistant" },
+      ], title: "另一个会话", updatedAt: CREATED_AT }),
     ],
   });
   await page.goto("/");
@@ -266,7 +371,7 @@ test("a run's replayed record cannot undo a newer name", async ({ page }) => {
   await expect(page.locator(".task-head-title")).toHaveText("钙钛矿带隙");
 
   mock.release();
-  await expect(page.locator(".message.assistant")).toContainText("旧运行仍在继续");
+  await expect(page.locator(".message.assistant").filter({ hasText: "旧运行仍在继续" })).toBeVisible();
   // The replay landed and changed nothing it was not entitled to change.
   await expect(page.locator(".task-head-title")).toHaveText("钙钛矿带隙");
   await expect(page.locator(".side-session-name", { hasText: "钙钛矿带隙" })).toBeVisible();
@@ -293,9 +398,11 @@ test("a draft left in one Project is not carried to the next", async ({ page }) 
   await dialog.getByRole("button", { name: "确认" }).click();
 
   // A new Project opens on its own empty Session, and neither Project lists a
-  // row for a conversation nobody has had.
+  // row for a conversation nobody has had. That Session is the welcome page, so
+  // it carries no header either (#2217).
   await expect(page.locator(".side-project-toggle", { hasText: "钙钛矿" })).toBeVisible();
-  await expect(page.locator(".task-head-title")).toHaveText("未命名会话");
+  await expect(page.locator(".task-head")).toHaveCount(0);
+  await expect(page.locator(".main-area > .landing")).toBeVisible();
   await expect(page.locator(".side-session-name")).toHaveCount(1);
   await expect.poll(() => mock.state.sessions.length).toBe(3);
 });
