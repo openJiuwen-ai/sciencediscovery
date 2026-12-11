@@ -2628,7 +2628,7 @@ export const ZH = {
           externalInvalid: "不可用",
           externalReadOnly: "外部环境 · 只读",
           externalDefault: "默认",
-          externalUnsupported: "当前平台暂不支持外部环境。",
+          externalUnavailable: "外部环境不可用",
           externalSetDefault: "设为默认",
           externalClearDefault: "取消默认",
           externalRemoveTitle: "删除外部环境？",

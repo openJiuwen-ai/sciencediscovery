@@ -111,7 +111,7 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
         onClick={() => setCreating(true)}>{text.create}</button> : null}
     </>}>
       {setup.external && !setup.external.supported && setup.external.reason
-        ? <p className="settings-note" title={setup.external.reason}>{text.externalUnsupported}</p>
+        ? <p className="settings-note">{text.externalUnavailable}：{setup.external.reason}</p>
         : null}
       {setup.state !== "ready" ? <div className="environment-setup-progress" role="status">
         <Tag>{text.states[setup.state]}</Tag>

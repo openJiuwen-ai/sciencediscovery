@@ -2593,7 +2593,7 @@ export const EN: Text = {
           externalInvalid: "Unavailable",
           externalReadOnly: "External · read-only",
           externalDefault: "Default",
-          externalUnsupported: "External environments are not supported on this platform.",
+          externalUnavailable: "External environments are unavailable",
           externalSetDefault: "Set as default",
           externalClearDefault: "Clear default",
           externalRemoveTitle: "Remove external environment?",
