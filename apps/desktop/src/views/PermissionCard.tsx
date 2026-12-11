@@ -16,16 +16,16 @@ import type { PermissionDecision, PermissionRequest } from "../api/types.js";
 import { formatPermissionRequest, waitSeconds } from "../permission-summary.js";
 import { formatStamp, TEXT } from "../text.js";
 
-/** The three answers, in the order the server ranks them: least to most.
+/** The three answers, in the order shown on the authorization card.
  *
  * The label is read when a card renders, not when this module loads. `TEXT` is
  * a proxy over the language store, so a string captured here at import time
  * would stay in the language the app started in — the buttons would keep
  * saying 仅允许一次 after the interface had been switched to English. */
 const DECISIONS: Array<{ decision: PermissionDecision; label: () => string; tone: "danger" | "secondary" }> = [
-  { decision: "allow_once", label: () => TEXT.permission.allowOnce, tone: "secondary" },
-  { decision: "allow_matching", label: () => TEXT.permission.allowMatching, tone: "secondary" },
   { decision: "deny", label: () => TEXT.permission.deny, tone: "danger" },
+  { decision: "allow_matching", label: () => TEXT.permission.allowMatching, tone: "secondary" },
+  { decision: "allow_once", label: () => TEXT.permission.allowOnce, tone: "secondary" },
 ];
 
 /**

@@ -1352,9 +1352,9 @@ export const ZH = {
 
   permission: {
     required: "需要权限",
-    allowOnce: "仅允许一次",
-    allowMatching: "允许同类操作",
-    deny: "拒绝",
+    allowOnce: "授权单次",
+    allowMatching: "授权本次对话的同类操作",
+    deny: "跳过（拒绝授权）",
     details: "详情",
     action: "操作",
     resource: "资源",

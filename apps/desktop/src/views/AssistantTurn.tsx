@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import { memo, useEffect, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 import { Markdown } from "../Markdown.js";
 import { formatBytes } from "../app/format-bytes.js";
@@ -313,14 +314,15 @@ function TurnBlock({
  * person reading, and a question folded shut behind a summary is a run that
  * appears to have stopped for no reason. It is drawn whether the run is over or
  * still going, which also keeps it in one place instead of two. */
-function PendingCards({ asked, context, requests }: {
+function PendingCards({ asked, context, requests, host }: {
   /** Each request's 1-based place in the turn, for the repeated-ask count. */
   asked: ReadonlyMap<string, number>;
   context: ToolContext;
   requests: PermissionRequest[];
+  host?: HTMLDivElement | null;
 }) {
   if (requests.length === 0) return null;
-  return (
+  const cards = (
     <>
       {requests.map((request) => (
         <PermissionCard
@@ -335,6 +337,7 @@ function PendingCards({ asked, context, requests }: {
       ))}
     </>
   );
+  return context.interactive && host ? createPortal(cards, host) : cards;
 }
 
 /** The server's own wording for a cancellation nobody needs to read twice: it
@@ -853,6 +856,7 @@ export const AssistantTurns = memo(function AssistantTurns({
   sessionId,
   files,
   workspaceMedia,
+  permissionHost,
 }: {
   usage?: ReactNode;
   onBranch?: () => void;
@@ -901,6 +905,7 @@ export const AssistantTurns = memo(function AssistantTurns({
   retryBlockedReason?: string;
   run: RunStreamState;
   sessionId?: string;
+  permissionHost?: HTMLDivElement | null;
 }) {
   const [deciding, setDeciding] = useState<ReadonlySet<string>>(() => new Set());
   // The stored message is the copy that outlives a pruned event log, so it
@@ -1014,7 +1019,7 @@ export const AssistantTurns = memo(function AssistantTurns({
             })}
           </div>
         ))}
-        <PendingCards asked={asked} context={tools} requests={pending} />
+        <PendingCards asked={asked} context={tools} host={permissionHost} requests={pending} />
         <RefusedPermissionRow requests={refused} />
       </>
     );
@@ -1098,7 +1103,7 @@ export const AssistantTurns = memo(function AssistantTurns({
           onOpenArtifactPanel={onOpenArtifactPanel}
         />
       ) : null}
-      <PendingCards asked={asked} context={tools} requests={pending} />
+      <PendingCards asked={asked} context={tools} host={permissionHost} requests={pending} />
       <RefusedPermissionRow requests={refused} />
     </>
   );
