@@ -23,6 +23,7 @@ export type AutoApprovalRule =
   | "artifact-download"
   | "command-not-recorded"
   | "command-truncated"
+  | "directory-search"
   | "follow-symlink"
   | "glob-path"
   | "high-risk-command"
@@ -56,6 +57,12 @@ export interface AutoApprovalInput {
   description?: PermissionDescription;
   /** Used only to expand `~`; absent means a home-relative path asks. */
   homeDir?: string;
+  /**
+   * Say whether a path operand is a directory. `rg` reads files under a
+   * directory, including non-hidden credential-shaped names, so a directory
+   * operand (or no operand, which searches the cwd) asks. Absent means ask.
+   */
+  isDirectory?: (candidate: string) => boolean;
   platform: AutoApprovalPlatform;
   /**
    * Resolve a path through symlinks. The API supplies `fs.realpath`; tests
@@ -258,7 +265,8 @@ function checkArguments(program: string, argv: string[]): AutoApprovalDecision |
     return ask("writes-or-runs", "This find option deletes files, writes a report, or runs another program.");
   }
   if ((program === "find" || program === "du" || program === "file" || program === "stat" || program === "ls")
-    && args.some((arg) => arg === "-L" || arg === "-H" || arg === "--dereference")) {
+    && args.some((arg) => arg === "-follow" || arg === "--dereference" || arg === "--dereference-args"
+      || /^-[A-Za-z]*[LH]/.test(arg))) {
     return ask("follow-symlink", "This option follows a symlink out of the workspace.");
   }
   if ((program === "grep" || program === "rg") && args.some((arg) => arg === "--pre" || arg.startsWith("--pre="))) {
@@ -266,13 +274,13 @@ function checkArguments(program: string, argv: string[]): AutoApprovalDecision |
   }
   if (program === "sed") {
     const inPlace = args.some((arg) => arg === "-i" || arg.startsWith("-i") || arg.startsWith("--in-place"));
-    const extended = args.some((arg) => arg === "-e" || arg === "--expression");
     // A script file named by -f (including a cluster such as -nf) can contain
     // `w` (write) or `e` (execute), so it is never proven read-only.
     const scriptFile = args.some((arg) => /^-[A-Za-z]*f/.test(arg) || arg === "--file" || arg.startsWith("--file="));
     const quiet = args.includes("-n") || args.includes("--quiet") || args.includes("--silent");
-    const prints = args.some((arg) => /^\d+(,\d+)?p$/.test(arg));
-    if (inPlace || extended || scriptFile || !quiet || !prints) {
+    // The script itself must be a print range; a `1p` token that is only an
+    // input file name does not make `e …` or `w …` read-only.
+    if (inPlace || scriptFile || !quiet || !sedScriptIsPrint(args)) {
       return ask("writes-or-runs", "Only a sed range that prints with -n is read-only.");
     }
   }
@@ -288,7 +296,40 @@ function checkArguments(program: string, argv: string[]): AutoApprovalDecision |
   return undefined;
 }
 
-/** Programs whose non-flag arguments name files the process will open. */
+/**
+ * True only when the sed script operand is exactly a print range (`1p`,
+ * `1,10p`). `-e`/`--expression` values and the first non-flag operand are
+ * scripts; later non-flag operands are input files.
+ */
+function sedScriptIsPrint(args: string[]): boolean {
+  let script: string | undefined;
+  let scripts = 0;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === "-e" || arg === "--expression") {
+      scripts += 1;
+      script = args[index + 1];
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("--expression=")) {
+      scripts += 1;
+      script = arg.slice("--expression=".length);
+      continue;
+    }
+    if (arg.startsWith("-e") && arg.length > 2) {
+      scripts += 1;
+      script = arg.slice(2);
+      continue;
+    }
+    if (arg.startsWith("-")) continue;
+    if (scripts === 0) {
+      scripts = 1;
+      script = arg;
+    }
+  }
+  return scripts === 1 && script !== undefined && /^\d+(,\d+)?p$/.test(script);
+}
 const PATH_PROGRAMS = new Set(["cat", "date", "df", "du", "file", "find", "grep", "head", "ls", "rg", "sed", "stat", "tail", "wc"]);
 
 /** `--flag=value` options whose value is a file of patterns or ignore rules. */
@@ -306,6 +347,13 @@ function checkPaths(program: string, argv: string[], input: AutoApprovalInput): 
   const recursive = checkRecursiveReader(program, argv);
   if (recursive) return recursive;
   const candidates = PATH_PROGRAMS.has(program) ? pathArguments(program, argv) : [];
+  // rg reads files under a directory, including non-hidden credential names.
+  // A named file can be checked; a directory (or no operand, which searches
+  // the cwd) cannot.
+  if (program === "rg"
+    && (candidates.length === 0 || candidates.some((candidate) => input.isDirectory?.(candidate) !== false))) {
+    return ask("directory-search", "Searching a directory can read credential-shaped files.");
+  }
   for (const candidate of candidates) {
     // The shell expands a glob after this function has looked at the text, so
     // a glob cannot be proven to name only workspace files.
