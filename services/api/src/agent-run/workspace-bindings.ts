@@ -411,6 +411,26 @@ export function createWorkspaceExecutionBindings(
   const networkConsent = createSandboxNetworkConsent({ ...options,
     assertRunner: (runnerId) => { resolveExecutionTarget(runnerId); },
   });
+  /**
+   * The environment a user pinned for this Session, before the model's own
+   * `environment_id`. `undefined` follows the global default; `null` forces the
+   * managed environment; a string names an external one.
+   */
+  const sessionEnvironment = (runnerId: string): { environmentId?: string } | undefined => {
+    // The catalog behind the control plane belongs to the local Runner. A
+    // remote Runner has its own environments and would fail on an id it never
+    // registered, so the override only applies where it can be resolved.
+    if (runnerId !== "local") return undefined;
+    const override = options.store.getSessionSettings?.(options.sessionId)?.effective?.externalEnvironmentId;
+    const selected = override !== undefined ? override : options.store.getDefaultExternalEnvironmentId?.();
+    if (selected === undefined) return undefined;
+    if (selected === null) return { environmentId: undefined };
+    const environment = options.store.listEnvironments?.().find((candidate) => candidate.id === selected);
+    if (!environment || environment.kind !== "external" || environment.status !== "ready") {
+      throw new Error(`The selected external environment is missing or not ready: ${selected}`);
+    }
+    return { environmentId: selected };
+  };
   const prepareShell = async (
       code: string,
       kernelMode: KernelMode,
@@ -443,6 +463,7 @@ export function createWorkspaceExecutionBindings(
           summary: `Run a shell script ${target.remoteHostAlias ? `on ${target.remoteHostAlias} ` : ""}${options.permissionScopeLabel}`,
           description: {
             command: redactPermissionCommand(code),
+            ...(environment?.cwd ? { cwd: environment.cwd } : {}),
             kind: "shell",
             ...(target.remoteHostAlias ? { remoteHostAlias: target.remoteHostAlias } : {}),
             ...permissionScope(),
@@ -451,13 +472,18 @@ export function createWorkspaceExecutionBindings(
         shellApprovalSource = authorization?.source;
       }
       target = await prepareExecutionTarget(machine, signal, toolCallId, "Run shell: " + code, true);
+      // Resolve the pinned environment before spending a one-use network
+      // ticket: a stale pin must fail without destroying the approval the
+      // user just gave.
+      const selection = sessionEnvironment(target.runnerId);
+      const environmentId = selection ? selection.environmentId : environment?.environmentId;
       const permissionEpoch = await networkConsent.consume(environment?.networkAuthorizationId, target.runnerId, signal);
       return { prepared: {
         agentId: options.agentId,
         code,
         ...(environment?.recoveryMetadataPath ? { recoveryMetadataPath: environment.recoveryMetadataPath } : {}),
         ...(environment?.recoveryContext ? { recoveryContext: environment.recoveryContext } : {}),
-        ...(environment?.environmentId ? { environmentId: environment.environmentId } : {}),
+        ...(environmentId ? { environmentId } : {}),
         ...(environment?.cwd !== undefined ? { cwd: environment.cwd } : {}),
         artifactPathPrefix: options.artifactPathPrefix,
         executionTimeoutMs: options.executionTimeoutMs,
@@ -505,6 +531,13 @@ export function createWorkspaceExecutionBindings(
    */
   const delivered = <T extends Pick<AgentShellExecution, "id" | "state">>(record: T): T => {
     if (!pending(record)) options.store.notifications.markRead(executionOwner, "execution", record.id);
+    const result = (record as Partial<AgentShellExecution>).result;
+    const authorizationId = result?.networkPermission?.authorizationId;
+    if (authorizationId && !networkConsent.isAuthorizationActive(authorizationId)) {
+      const view = structuredClone(record);
+      delete (view as Partial<AgentShellExecution>).result!.networkPermission!.authorizationId;
+      return view;
+    }
     return record;
   };
   const readSessionNpuJob = async (jobId: string) => {
@@ -824,7 +857,7 @@ export function createWorkspaceExecutionBindings(
         (context, failure) => options.provenanceRecorder.commitExistingShellExecutionFailure(context, failure),
         environment.recoveryContext ? { context: environment.recoveryContext,
           requestDigest: createHash("sha256").update(JSON.stringify({
-            code, cwd: environment.cwd ?? ".", environmentId: environment.environmentId ?? null,
+            code, cwd: environment.cwd ?? ".", environmentId: prepared.environmentId ?? null,
             recoveryMetadataPath: environment.recoveryMetadataPath ?? null,
             context: { parentExecutionId: environment.recoveryContext.parentExecutionId,
               recoveryPointId: environment.recoveryContext.recoveryPointId, manifestDigest: environment.recoveryContext.manifestDigest },
@@ -957,11 +990,17 @@ export function createWorkspaceExecutionBindings(
           },
         });
         target = await prepareExecutionTarget(machine, signal, toolCallId, "Run scientific code: " + code);
+        const selection = sessionEnvironment(target.runnerId);
+        const selectedRevisionId = selection
+          ? selection.environmentId
+            ? options.store.listEnvironments().find((environment) => environment.id === selection.environmentId)?.currentRevisionId
+            : undefined
+          : environmentRevisionId;
         return options.provenanceRecorder.executeScientific({
           agentId: options.agentId,
           code,
           artifactPathPrefix: options.artifactPathPrefix,
-          environmentRevisionId,
+          environmentRevisionId: selectedRevisionId,
           executionTimeoutMs: options.executionTimeoutMs,
           kernelIdleTimeoutMs: options.kernelIdleTimeoutMs,
           maxOutputBytes: options.maxOutputBytes,

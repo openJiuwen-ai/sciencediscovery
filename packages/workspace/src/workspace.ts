@@ -649,7 +649,7 @@ export interface WorkspaceToolOptions {
   recordWebResult?: (toolCallId: string, result:
     | { kind: "search"; toolName: string; rows: Array<{ url: string; title?: string; snippet?: string }> }
     | { kind: "fetch"; toolName: string; url: string; content: string }) => Promise<void>;
-  approvalMode?: "always_allow" | "ask_for_dangerous";
+  approvalMode?: "always_allow" | "ask_for_dangerous" | "auto";
   runSubagent?: (input: SubagentInput, signal?: AbortSignal) => Promise<Subagent>;
   /**
    * Remote machines this Session is allowed to use. Being allowed is not being

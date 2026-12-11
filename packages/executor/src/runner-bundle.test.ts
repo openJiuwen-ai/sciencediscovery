@@ -60,6 +60,7 @@ test("the deployable runner bundle carries the runner and every workspace packag
   assert.ok(paths.has("node_modules/@sciencediscovery/network/src/index.mjs"));
   assert.ok(paths.has("node_modules/undici/index.js"));
   assert.ok(paths.has("node_modules/undici/lib/dispatcher/proxy-agent.js"));
+  assert.ok(paths.has("node_modules/undici/LICENSE"));
   // Test files and type declarations would double the transfer without ever
   // being loaded by a running runner.
   assert.equal(entries.some((entry) => /\.test\.js$|\.d\.ts$|\.map$/.test(entry.path)), false);

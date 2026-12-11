@@ -39,6 +39,9 @@ class Client extends ApiClient {
   override async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const call = { path, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) as unknown : undefined };
     this.calls.push(call);
+    // The environment pane reads the global external default alongside the
+    // Runner catalog; no existing case is about that value.
+    if (path === "/api/environments/default") return { environmentId: null } as T;
     return await this.handle(call) as T;
   }
 }
@@ -591,6 +594,8 @@ test("initialization exposes failure and retries only the selected Runner", asyn
     if (call.path === "/api/runners") return [];
     if (call.path === "/api/environment-source-settings") return { condaSource: "upstream", pipSource: "upstream" };
     if (call.path.endsWith("environment-setup")) return { ...setup, state: "failed", error: "download failed" };
+    if (call.path.endsWith("environment-revisions")) return [];
+    if (call.path.endsWith("environments")) return [];
     throw new Error(`Unexpected ${call.path}`);
   });
   const view = await mount(<RunnerEnvironmentPane client={client} runnerId="local" onConfirm={noConfirm} />);

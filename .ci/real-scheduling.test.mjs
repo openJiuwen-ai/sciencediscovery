@@ -2,15 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { globSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { createTest } from '../test/support/tagged/compat.mjs';
+import { nodeExtraSources, nodeSources, pythonProjects, pythonSources } from '../test/support/tagged/profiles.mjs';
+import { normalizeTags } from '../test/support/tagged/tags.mjs';
 import { gate, route } from './tier-policy.mjs';
 
 const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64'] });
 const readWorkflow = name => readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+const repositoryRoot = fileURLToPath(new URL('../', import.meta.url));
 const workflow = readWorkflow('ci');
 const realWorkflow = readWorkflow('real-e2e');
 const jobs = Object.fromEntries([workflow, realWorkflow].flatMap(text =>
@@ -312,9 +316,104 @@ test('Nightly and Release call all external ST groups outside the PR and merge q
   for (const caller of [nightly, release]) {
     assert.match(caller, /\n  st-external:\n[^]*?    uses: \.\/\.github\/workflows\/external-st\.yml\n/u);
   }
-  assert.match(nightly, /needs: \[guard, stamp, gate, st-external\]/);
-  assert.match(nightly, /EXTERNAL_ST_RESULT: \$\{\{ needs\.st-external\.result \}\}/);
-  assert.match(nightly, /\[\[ "\$\{RESULT\}" == "success" && "\$\{EXTERNAL_ST_RESULT\}" == "success" \]\]/);
+  // Anchored on the report job, not on the file: the GitCode upload now also
+  // declares `needs: [guard, stamp, gate, st-external]`, so a bare substring
+  // match would keep passing while the report's own dependency went stale.
+  const report = nightly.slice(nightly.indexOf('\n  report:\n'));
+  assert.ok(report.startsWith('\n  report:\n'), 'the report job is missing from nightly.yml');
+  assert.match(report, /^    needs: \[guard, stamp, gate, st-external, publish-gitcode\]$/m);
+  assert.match(report, /EXTERNAL_ST_RESULT: \$\{\{ needs\.st-external\.result \}\}/);
+  assert.match(report, /\[\[ "\$\{RESULT\}" == "success" && "\$\{EXTERNAL_ST_RESULT\}" == "success" \]\]/);
+});
+
+/**
+ * Every tag array a tagged source declares. Both the node harness
+ * (`createTest(..., { tags: [...] })`) and Playwright (`{ tag: [...] }`) spell it
+ * this way; opt-in command sources carry `science-tags: [...]` in a comment.
+ * Python sources declare the same vocabulary through `pytest.mark.science_tags`.
+ * Only complete `group:value` tokens count, so prose or selector strings are
+ * not mistaken for a declaration.
+ */
+function declaredTagArrays(text, source) {
+  const arrays = [];
+  if (source.endsWith('.py')) {
+    const marker = 'science_tags(';
+    for (let start = text.indexOf(marker); start >= 0; start = text.indexOf(marker, start + marker.length)) {
+      let depth = 1;
+      let end = start + marker.length;
+      for (; end < text.length && depth; end++) {
+        if (text[end] === '(') depth++;
+        else if (text[end] === ')') depth--;
+      }
+      const args = text.slice(start + marker.length, end - 1);
+      const tags = [];
+      for (const match of args.matchAll(/\b([a-z]+)\s*=\s*(?:\(([^)]*)\)|\[([^\]]*)\]|(['"])([^'"]*)\4)/gu)) {
+        const group = match[1];
+        const body = match[2] ?? match[3];
+        const values = body === undefined
+          ? [match[5]]
+          : [...body.matchAll(/['"]([^'"]+)['"]/gu)].map(value => value[1]);
+        for (const value of values) tags.push(`${group}:${value}`);
+      }
+      arrays.push(tags);
+    }
+    return arrays;
+  }
+  for (const match of text.matchAll(/\btags?\s*:\s*\[([^\]]*)\]/gu)) {
+    arrays.push([...match[1].matchAll(/["']@?([a-z]+:[a-z0-9]+)["']/gu)].map(token => token[1]));
+  }
+  for (const match of text.matchAll(/science-tags:\s*(\[[^\n]*\])/gu)) {
+    try { arrays.push(JSON.parse(match[1])); } catch { /* a malformed comment is not a declaration */ }
+  }
+  return arrays;
+}
+
+/**
+ * The external-ST selector is the query in `external-st.yml`: category st,
+ * tier l2, external status, Linux/amd64, no NPU, a mock/none model and no judge.
+ * Only a source that the selector can actually pick may satisfy a fixture. The
+ * `fixture` group has a schema default (`standard`), materialised on every
+ * identity by `normalizeTags`; a source that never names the group therefore
+ * still selects `fixture:standard`, which a guard that merely grepped for
+ * `fixture:` would miss.
+ */
+const externalStTags = ['category:st', 'tier:l2', 'status:external', 'os:linux', 'arch:amd64', 'npu:none', 'judge:none'];
+
+function isExternalSt(tags) {
+  const set = new Set(tags);
+  return externalStTags.every(tag => set.has(tag)) && (set.has('model:none') || set.has('model:mock'));
+}
+
+test('every external ST matrix fixture still selects at least one external-ST source', () => {
+  const external = readWorkflow('external-st');
+  const matrix = external.match(/^\s*fixture:\s*\[([^\]]+)\]/m);
+  assert.ok(matrix, 'external-st.yml must declare the fixture matrix');
+  const fixtures = matrix[1].split(',').map(value => value.trim()).filter(Boolean);
+  assert.ok(fixtures.length > 0, 'the fixture matrix must not be empty');
+
+  const sources = [...new Set([
+    ...globSync(nodeSources, { cwd: repositoryRoot }).map(path => path.replaceAll('\\', '/')),
+    ...nodeExtraSources,
+    ...pythonProjects.flatMap(project => globSync(pythonSources(project), { cwd: repositoryRoot }).map(path => path.replaceAll('\\', '/'))),
+  ])].sort();
+  const selectedBy = new Map(fixtures.map(fixture => [fixture, new Set()]));
+  for (const source of sources) {
+    for (const tags of declaredTagArrays(readFileSync(join(repositoryRoot, source), 'utf8'), source)) {
+      // Only an external ST declaration can be selected by the query; other
+      // `tags:` arrays in the tree (such as a helper's own catalog fixture) are
+      // not test identities and need not carry the complete vocabulary.
+      if (!tags.includes('category:st') || !tags.includes('status:external')) continue;
+      const normalized = normalizeTags(tags);
+      if (!isExternalSt(normalized)) continue;
+      const fixture = normalized.find(tag => tag.startsWith('fixture:'))?.slice('fixture:'.length) ?? 'standard';
+      selectedBy.get(fixture)?.add(source);
+    }
+  }
+  for (const fixture of fixtures) {
+    assert.ok(selectedBy.get(fixture).size > 0,
+      `external-st.yml matrix fixture '${fixture}' selects no external-ST source; `
+      + `declared fixtures are ${[...selectedBy].filter(([, rows]) => rows.size).map(([value]) => value).join(', ') || '(none)'}`);
+  }
 });
 
 test('policy does not depend on L1 and other checks retain their original L1 prerequisite', () => {

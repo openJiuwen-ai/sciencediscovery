@@ -122,7 +122,16 @@ export function isPrivateAddress(address: string, family: number): boolean {
     if (value.startsWith("fe80:") || value.startsWith("fc") || value.startsWith("fd")) return true;
     // IPv4-mapped IPv6 (::ffff:10.0.0.1) is still the IPv4 address.
     const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(value);
-    return mapped ? isPrivateAddress(mapped[1]!, 4) : false;
+    if (mapped) return isPrivateAddress(mapped[1]!, 4);
+    // WHATWG URL parsing canonicalizes the dotted spelling to two hex groups.
+    // Apply the same IPv4 decision after that normalization, too.
+    const hexadecimal = /^::ffff:([a-f\d]{1,4}):([a-f\d]{1,4})$/u.exec(value);
+    if (hexadecimal) {
+      const high = Number.parseInt(hexadecimal[1]!, 16);
+      const low = Number.parseInt(hexadecimal[2]!, 16);
+      return isPrivateAddress(`${high >>> 8}.${high & 255}.${low >>> 8}.${low & 255}`, 4);
+    }
+    return false;
   }
   const octets = address.split(".").map(Number);
   const [first, second] = octets as [number, number];
@@ -378,6 +387,7 @@ export class EgressGateway {
       clientSocket.pipe(upstream);
       upstream.on("error", (error: Error) => fail(error));
       clientSocket.on("error", () => upstream.destroy());
+      clientSocket.once("close", () => upstream.destroy());
     };
     if (proxy) {
       // The proxy resolves the name itself, so the pinned address is not used
@@ -453,6 +463,10 @@ export class EgressGateway {
       response.writeHead(upstreamResponse.statusCode ?? 502, upstreamResponse.headers);
       upstreamResponse.pipe(response);
     });
+    // A cancelled sandbox closes its downstream response. Piping alone does
+    // not cancel the ClientRequest, so an endless origin would keep its socket
+    // and workload alive after the execution's gateway was released.
+    response.once("close", () => upstream.destroy());
     upstream.on("error", (error) => {
       const reasons = failureReasons(error, { proxied: proxy !== undefined, target: target.hostname });
       this.log?.("denied", {

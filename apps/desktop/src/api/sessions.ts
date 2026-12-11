@@ -16,6 +16,7 @@ import { ApiRequestError, type ApiClient } from "./client.js";
 import type {
   ArtifactVersionProvenance,
   CreateSessionRequest,
+  Environment,
   Project,
   RuntimeSettingsDetails,
   ScientificArtifact,
@@ -27,6 +28,7 @@ import type {
   SessionFileDiff,
   SessionListState,
   SessionRun,
+  SessionEnvironmentSelection,
   Subagent,
   UpdateSessionRequest,
   WorkspaceConflictPolicy,
@@ -153,6 +155,22 @@ export function updateSession(
  *  this so it opens on the values in force rather than on the global ones. */
 export function getSessionSettings(client: ApiClient, sessionId: string): Promise<RuntimeSettingsDetails> {
   return client.request<RuntimeSettingsDetails>(`/api/sessions/${encodeURIComponent(sessionId)}/settings`);
+}
+
+/** The environment choices offered to one Session. External records are global. */
+export function listExternalEnvironments(client: ApiClient): Promise<Environment[]> {
+  return client.request<Environment[]>("/api/environments");
+}
+
+export function updateSessionEnvironment(
+  client: ApiClient,
+  sessionId: string,
+  selection: SessionEnvironmentSelection,
+): Promise<RuntimeSettingsDetails> {
+  return client.request<RuntimeSettingsDetails>(`/api/sessions/${encodeURIComponent(sessionId)}/environment`, {
+    body: JSON.stringify(selection),
+    method: "PUT",
+  });
 }
 
 /** The only place a run id is available after the fact: `POST /messages`

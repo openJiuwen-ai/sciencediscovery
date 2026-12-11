@@ -19,6 +19,7 @@ import type { NpuJob } from "./npu-job.js";
 
 export type RuntimeSettingsField =
   | "defaultApprovalMode"
+  | "externalEnvironmentId"
   | "plugins"
   | "enabledConnectorIds"
   | "enabledSkillLibraries"
@@ -61,6 +62,12 @@ export function isSkillSelectionMode(value: unknown): value is SkillSelectionMod
 export interface RuntimeSettingsOverrides {
   /** Global/Project default for new Sessions only; never changes existing Sessions. */
   defaultApprovalMode?: import("./plan.js").ApprovalMode;
+  /**
+   * Session-only external environment selection. Absent follows the global
+   * default, `null` explicitly forces the managed environment, and a string
+   * names an external environment. Changes affect subsequent executions.
+   */
+  externalEnvironmentId?: string | null;
   /** Per-plugin overrides. Changes affect newly queued runs, never an active composition. */
   plugins?: Record<string, { enabled?: boolean; config?: Record<string, import("./mcp-result.js").JsonValue> }>;
   enabledConnectorIds?: ConnectorId[];
@@ -87,8 +94,16 @@ export interface RuntimeSettingsOverrides {
   thinkingMode?: ModelThinkingMode;
 }
 
+/** Tri-state Session environment choice; `inherit` follows the global default. */
+export type SessionEnvironmentSelection =
+  | { mode: "inherit" }
+  | { mode: "managed" }
+  | { mode: "external"; environmentId: string };
+
 export interface EffectiveRuntimeSettings {
   defaultApprovalMode?: import("./plan.js").ApprovalMode;
+  /** Resolved session override: absent follows global, null is managed, string is external. */
+  externalEnvironmentId?: string | null;
   plugins?: RuntimeSettingsOverrides["plugins"];
   enabledConnectorIds: ConnectorId[];
   /** Versioned skill libraries searched at run creation/execution time. */

@@ -424,3 +424,32 @@ test("an automatic allow does not forget a refusal the reader made", async () =>
   assert.equal(asked, 2, "the automatic allow must not re-ask the refused capability");
   assert.equal(emitted, 1, "and must not raise a second card");
 });
+
+test("an Auto authorization is reported to the run without a card", async () => {
+  const currentEpoch = epoch("epoch-1");
+  const auto: PermissionAuthorization = {
+    action: "code",
+    approvalMode: "auto",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    id: "auto-1",
+    outcome: "allowed",
+    permissionEpochId: currentEpoch.id,
+    projectId: "project-1",
+    reason: "The command only reads files in the session workspace.",
+    resource: "workspace-code",
+    sessionId: "session-1",
+    source: "auto",
+  };
+  const seen: PermissionAuthorization[] = [];
+  const runtime = createAgentPermissionRuntime(currentEpoch, {
+    emitRequired: () => { throw new Error("Auto must not raise a card"); },
+    onAutoAuthorized: (authorization) => seen.push(authorization),
+    readAuthorization: () => undefined,
+    readEpoch: () => currentEpoch,
+    requestPermission: async () => ({ allowed: true, authorization: auto }),
+    waitForDecision: async () => { throw new Error("Auto must not wait"); },
+  });
+  const result = await runtime.requirePrivilege({ action: "code", resource: "workspace-code", summary: "Run code" });
+  assert.equal(result, auto);
+  assert.deepEqual(seen, [auto]);
+});

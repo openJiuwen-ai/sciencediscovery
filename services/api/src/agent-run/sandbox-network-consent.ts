@@ -34,7 +34,7 @@ export interface SandboxNetworkCommandScope {
  * Always Allow auto-authorization that would survive a switch to Ask mode.
  */
 const reusableShellSource = (source?: PermissionAuthorizationSource) =>
-  source !== undefined && source !== "always_allow";
+  source !== undefined && source !== "always_allow" && source !== "auto";
 
 /** Owned by one binding, never the shared root permission cell or Session epoch. */
 export function createSandboxNetworkConsent(options: {
@@ -93,6 +93,7 @@ export function createSandboxNetworkConsent(options: {
     if (authorization.source === "always_allow") {
       try {
         await options.publishRunEvent?.({
+          action: "sandbox_network",
           agentId: options.agentId,
           authorizationId: authorization.id,
           executionId: options.executionId,
@@ -116,6 +117,11 @@ export function createSandboxNetworkConsent(options: {
   };
   return {
     request,
+    /** Model-facing inspection may repeat only a still-owned, unspent ticket. */
+    isAuthorizationActive(id: string): boolean {
+      const ticket = tickets.get(id);
+      return Boolean(ticket && grantActive(ticket.grantId));
+    },
     /**
      * The shell approval a matching token re-run may reuse, or undefined when
      * it must ask again. Reuse requires the exact command/cwd/Runner scope, an

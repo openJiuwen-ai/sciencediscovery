@@ -68,6 +68,7 @@ export function knownConnectorIdSet(): ReadonlySet<string> {
 
 export const RUNTIME_SETTINGS_FIELDS = [
   "defaultApprovalMode",
+  "externalEnvironmentId",
   "plugins",
   "enabledConnectorIds",
   "enabledSkillLibraries",
@@ -163,6 +164,7 @@ export function normalizeRuntimeSettings(
   skillIds: ReadonlySet<string>,
   strict: boolean,
   connectorIds: ReadonlySet<string> = knownConnectorIdSet(),
+  options: { allowExternalEnvironment?: boolean } = {},
 ): RuntimeSettingsOverrides {
   if (!isRecord(value)) {
     if (strict) throw new Error("Runtime settings must be an object");
@@ -175,10 +177,11 @@ export function normalizeRuntimeSettings(
 
   const normalized: RuntimeSettingsOverrides = {};
   if (hasOwn(value, "defaultApprovalMode")) {
-    if (value.defaultApprovalMode === "ask_for_dangerous" || value.defaultApprovalMode === "always_allow") {
+    if (value.defaultApprovalMode === "ask_for_dangerous" || value.defaultApprovalMode === "always_allow"
+      || value.defaultApprovalMode === "auto") {
       normalized.defaultApprovalMode = value.defaultApprovalMode;
     } else if (strict) {
-      throw new Error("defaultApprovalMode must be ask_for_dangerous or always_allow");
+      throw new Error("defaultApprovalMode must be ask_for_dangerous, always_allow or auto");
     }
   }
   if (hasOwn(value, "plugins")) {
@@ -207,6 +210,16 @@ export function normalizeRuntimeSettings(
   if (hasOwn(value, "enabledSkillLibraries")) {
     const libraries = normalizeEnabledSkillLibraries(value.enabledSkillLibraries, strict);
     if (libraries) normalized.enabledSkillLibraries = libraries;
+  }
+  if (options.allowExternalEnvironment && hasOwn(value, "externalEnvironmentId")) {
+    const environmentId = value.externalEnvironmentId;
+    if (environmentId === null) {
+      normalized.externalEnvironmentId = null;
+    } else if (typeof environmentId === "string" && environmentId.trim()) {
+      normalized.externalEnvironmentId = environmentId.trim();
+    } else if (strict) {
+      throw new Error("externalEnvironmentId must be an external environment id or null");
+    }
   }
   for (const field of ["modelId", "reviewModelId"] as const) {
     if (!hasOwn(value, field)) continue;

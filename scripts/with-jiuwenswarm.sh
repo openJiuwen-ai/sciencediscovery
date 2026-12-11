@@ -64,14 +64,21 @@ blocked() {
   exit 2
 }
 
+load_endpoints() {
+  local exports
+  exports="$("$repository_root/scripts/jiuwenswarm.sh" env 2>>"$log")" || return 1
+  unset JIUWENSWARM_GATEWAY_URL JIUWENSWARM_MGMT_URL
+  eval "$exports" || return 1
+  [[ -n "${JIUWENSWARM_GATEWAY_URL:-}" && -n "${JIUWENSWARM_MGMT_URL:-}" ]]
+}
+
 "$repository_root/scripts/jiuwenswarm.sh" setup >> "$log" 2>&1 || blocked "JiuwenSwarm could not be installed"
-eval "$("$repository_root/scripts/jiuwenswarm.sh" env)" || blocked "the JiuwenSwarm instance $JIUWENSWARM_INSTANCE is not set up"
-gateway_port="${JIUWENSWARM_GATEWAY_URL##*:}"; gateway_port="${gateway_port%%/*}"
+load_endpoints || blocked "the JiuwenSwarm instance $JIUWENSWARM_INSTANCE has no configured endpoints"
 if ! "$repository_root/scripts/jiuwenswarm.sh" status >/dev/null 2>&1; then
   jiuwenswarm_started=1
   "$repository_root/scripts/jiuwenswarm.sh" start >> "$log" 2>&1 || blocked "JiuwenSwarm did not start"
 fi
-eval "$("$repository_root/scripts/jiuwenswarm.sh" env)" || blocked "the started instance has no endpoints"
+load_endpoints || blocked "the started instance has no endpoints"
 
 # The adapter's own environment, next to the state directory, so a test run never touches the one a stack uses.
 adapter_env="$state_dir/adapter-env"

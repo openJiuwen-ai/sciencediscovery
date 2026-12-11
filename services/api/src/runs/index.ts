@@ -814,7 +814,7 @@ export type EvolveRuntimeFactory = (context: EvolveTurnContext) => EvolveToolRun
 export interface EvolveTurnContext {
   thinkingMode?: EffectiveRuntimeSettings["thinkingMode"];
   thinkingEffort?: EffectiveRuntimeSettings["thinkingEffort"];
-  approvalMode?: "always_allow" | "ask_for_dangerous";
+  approvalMode?: "always_allow" | "ask_for_dangerous" | "auto";
   /** Publishes `evolve_run.created` into the turn's event stream. */
   emit: RunEventSink;
   /** Pauses the agent's idle clock: the discrimination probe runs real
@@ -1293,6 +1293,7 @@ async function executeAgentRun(
     content: messagePromptContent(message),
   }));
   const pendingManualNotice = previousMessages.at(-1)?.kind === "review_notice" ? previousMessages.at(-1) : undefined;
+  const approvalsByJiuwenSwarm = Boolean(jiuwenSwarmConfigFromEnv());
   const readyReviewFeedback = (await store.listReviewFeedback(sessionId)).filter((feedback) => feedback.status === "ready");
   const reviewFeedbackContext = readyReviewFeedback.length
     ? [
@@ -1316,7 +1317,7 @@ async function executeAgentRun(
         "A manual Reviewer notice is pending. Address its findings in this response by correcting the work or explaining why a finding does not apply, with record evidence.",
         pendingManualNotice.content,
       ] : []),
-      ...(reviewFeedbackContext ? [reviewFeedbackContext] : []),
+      ...(!approvalsByJiuwenSwarm && reviewFeedbackContext ? [reviewFeedbackContext] : []),
     ].join("\n\n"),
   };
   const promptMessages = [...manifestHistory, promptUserMessage];
@@ -1463,7 +1464,6 @@ async function executeAgentRun(
   };
   let mainExecution: ReturnType<typeof runMainRequestExecution> | undefined;
   const externalWaitByExecution = new Map<string, () => () => void>();
-  const approvalsByJiuwenSwarm = Boolean(jiuwenSwarmConfigFromEnv());
   // Hyperbot also needs the same bridge: native write tools (propose_bot_memory)
   // pause in waiting_user and SD must show a permission card, then resolve the
   // Hyperbot action with a human owner token.
@@ -1502,12 +1502,31 @@ async function executeAgentRun(
     emitRequired: (permissionRequest) => {
       responseSink.emit({ request: permissionRequest, type: "permission.required" });
     },
+    onAutoAuthorized: (authorization) => {
+      const description = authorization.description;
+      const subagentId = description?.kind === "shell" || description?.kind === "python"
+        ? description.subagentId
+        : undefined;
+      void emit({
+        action: authorization.action,
+        agentId: subagentId ? `subagent:${subagentId}` : "main",
+        authorizationId: authorization.id,
+        executionId: authorization.executionId ?? runId,
+        ...(authorization.reason ? { reason: authorization.reason } : {}),
+        resource: authorization.resource,
+        runId,
+        scope: "execution",
+        source: "auto",
+        type: "permission.auto_authorized",
+      });
+    },
     readEpoch: () => store.getSessionPermissionEpoch(sessionId),
     readAuthorization: (authorizationId) => store.getPermissionAuthorization(authorizationId),
-    // With the JiuwenSwarm backend its permission engine decides before a tool runs; ScienceDiscovery records that.
-    // That path authorizes outright and never waits, so it carries no wait limit.
+    // Record decisions JiuwenSwarm already made without a local wait limit.
+    // The ScienceDiscovery web broker still owns per-query and per-host approval in product-tool mode.
     requestPermission: routeSpecialistPermissions(
       (action, resource, summary, context) => approvalsByJiuwenSwarm && action !== "direct_code" && action !== "sandbox_network"
+        && context?.description?.kind !== "web"
         ? store.authorizeByJiuwenSwarm(sessionId, action, resource, context)
         : store.requestPermission(sessionId, action, resource, summary, withWaitLimit(context)),
       (action, resource, summary, context) => store.requestPermission(sessionId, action, resource, summary, withWaitLimit(context)),
@@ -1677,6 +1696,7 @@ async function executeAgentRun(
     // A disclosure an earlier run of this Session already paid for stays paid.
     toolDisclosure: disclosureLedger(sessionId),
     ...(bridgeExternalApprovals ? { requestApproval } : {}),
+    ...(approvalsByJiuwenSwarm && reviewFeedbackContext ? { turnReviewFeedback: reviewFeedbackContext } : {}),
     memoryGraphEnabled: memoryGraphSink.enabled,
     seedModelContext: Boolean(session.researchSnapshot && promptHistory.length),
     ...createArtifactBindings(store.workspacePath(sessionId), runId),
@@ -2885,6 +2905,7 @@ async function executeAgentRun(
         ...(Object.keys(event.args).length ? { args: structuredClone(event.args) } : {}),
         id: event.toolCallId,
         name: event.toolName,
+        outputStream: toolOutputStreamId(event.toolCallId),
         status: "running",
       };
       traces.set(trace.id, trace);
@@ -3319,7 +3340,10 @@ export async function cancelCurrentSessionRun(
   store.invalidateConnectorConfigurationRequestsForStop(sessionId);
   const active = await findCurrentCancelableRun(store, sessionId);
   if (!active) {
-    sendJson(response, legacyResponse ? 202 : 200, { cancelled: true, sessionId } satisfies CancelRunResult);
+    // The modern Stop client settles from the stored terminal record when
+    // there is no active run: no cancellation SSE will arrive in this case.
+    // Legacy callers retain their historical accepted/idempotent response.
+    sendJson(response, legacyResponse ? 202 : 200, { cancelled: legacyResponse ? true : false, sessionId } satisfies CancelRunResult);
     return;
   }
   cancelledRuns.add(active.id);

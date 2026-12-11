@@ -636,10 +636,10 @@ test("Hyperbot E2E provision creates the Worker venv without requiring .venv fir
 });
 
 test("GitCode stages a verifiable checksum beside each renamed package", async t => {
-  const workflow = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "package.yml"), "utf8");
+  const workflow = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "publish-gitcode.yml"), "utf8");
   const job = workflowJobs(workflow)["publish-gitcode"];
-  const stage = job.match(/mkdir -p upload\n([\s\S]+?)\n\s*ls -lh upload/)?.[0];
-  assert.ok(stage, "GitCode staging script must be present");
+  const stage = job.match(/case "\$GC_BACKEND" in\n[\s\S]+?\n\s*ls -lh upload/)?.[0];
+  assert.ok(stage, "GitCode version check and staging script must be present");
   await mkdir(testRoot, { recursive: true });
   const root = await mkdtemp(join(testRoot, "gitcode-checksum-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -647,7 +647,19 @@ test("GitCode stages a verifiable checksum beside each renamed package", async t
   await mkdir(artifacts);
   await writeFile(join(artifacts, "ScienceDiscovery-1.0.0-hyperbot-linux-x86_64"), "linux bytes");
   await writeFile(join(artifacts, "ScienceDiscovery-1.0.0-mac-arm64.dmg"), "macOS bytes");
-  execFileSync("bash", ["-euc", stage], { cwd: root, env: { ...process.env, BUILD_LABEL: "20261210" } });
+  execFileSync("bash", ["-euc", stage], {
+    cwd: root,
+    env: {
+      ...process.env,
+      GC_BACKEND: "hyperbot",
+      GC_LABEL: "20261210",
+      GC_MACOS_UNSIGNED: "false",
+      GC_REPO: "test/releases",
+      GC_TAG: "daily",
+      GC_UNIFIED_VERSION: "true",
+      GC_VERSION: "1.0.0",
+    },
+  });
   const upload = join(root, "upload");
   const names = ["ScienceDiscovery-20261210-linux-x86_64", "ScienceDiscovery-20261210-mac-arm64.dmg"];
   assert.deepEqual((await readdir(upload)).sort(), names.flatMap(name => [name, `${name}.sha256`]));
@@ -661,7 +673,9 @@ test("the GitCode upload keeps the storage response body out of its status file"
   // as `success200`, and the job failed after every asset was attached
   // (#2339). A later edit that drops -o must fail here instead of in a live
   // publish where 30+ minutes of uploading look like a failure.
-  const workflow = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "package.yml"), "utf8");
+  // The upload lives in its own reusable workflow because Nightly mirrors to
+  // the same GitCode release; Package calls it.
+  const workflow = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "publish-gitcode.yml"), "utf8");
   const job = workflowJobs(workflow)["publish-gitcode"];
   assert.ok(job, "publish-gitcode job was not found");
   const uploads = job.split(/\n(?=\s*curl )/).filter((block) => /-X PUT -T "\$f"/.test(block));
@@ -671,6 +685,39 @@ test("the GitCode upload keeps the storage response body out of its status file"
     "the response body must go to its own file, not into result-<name>.txt");
   assert.match(put, /> "result-\$name\.txt"/,
     "the -w status fields must stay the only content of result-<name>.txt");
+});
+
+test("both publishers of one date write the release's own names", async () => {
+  // A Package dispatch with gitcode-tag daily and a Nightly both write one
+  // date's daily release, and start_upload deletes a same-name asset before its
+  // PUT. So the release of a date holds whichever of the two published last:
+  // the published names are the release's names, `ScienceDiscovery-<date>-
+  // <platform>`, and no caller prefixes them to claim a corner of the page.
+  // Pinned here so a qualifier cannot come back on one side alone.
+  const workflow = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "publish-gitcode.yml"), "utf8");
+  assert.ok(!workflow.includes("artifact-qualifier"),
+    "no caller may prefix a published name: the two callers share one set of names");
+  assert.ok(!workflow.includes("QUALIFIER"), "the qualified-name machinery must be gone, not unused");
+
+  const job = workflowJobs(workflow)["publish-gitcode"];
+  assert.match(job, /cp "\$f" "upload\/ScienceDiscovery-\$\{BUILD_LABEL\}-\$\{suffix\}"/,
+    "the uploaded name is the date and the platform, nothing else");
+
+  // One row per name a date can hold, which is one row per platform.
+  for (const row of [
+    "mac-arm64\\.dmg\\|macOS \\(arm64\\)",
+    "win-x64-setup\\.exe\\|Windows \\(x64\\)",
+    "linux-x86_64\\|Linux \\(x86_64\\)",
+    "linux-aarch64\\|Linux \\(aarch64\\)",
+  ]) assert.match(job, new RegExp(row), `the table has no row for ${row}`);
+
+  // The DMG is the one artifact whose name carries a second fact: whether it
+  // was signed. A nightly's is signed when its run asked for it, so the upload
+  // reads the caller's answer instead of assuming one, and an unsigned build
+  // never publishes under the name the signed one occupies.
+  assert.match(job, /GC_MACOS_UNSIGNED: \$\{\{ inputs\['macos-dmg-unsigned'\] \}\}/);
+  assert.match(job, /suffix=mac-arm64-unsigned\.dmg/);
+  assert.match(job, /mac-arm64-unsigned\.dmg\|macOS \(arm64, unsigned\)/);
 });
 
 async function filesBelow(root, relative = "") {

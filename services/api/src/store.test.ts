@@ -338,7 +338,7 @@ interface PersistedCatalog {
   reviewerSpecialistDefaultOnMigrated?: boolean;
   subagents: Array<Record<string, unknown>>;
   sessions: Array<{
-    approvalMode: "always_allow" | "ask_for_dangerous";
+    approvalMode: "always_allow" | "ask_for_dangerous" | "auto";
     id: string;
     modelId?: string;
     permissionEpochId: string;
@@ -369,6 +369,33 @@ test("remote environment audit revisions never replace the local catalog or disa
   for (const id of ["rev-local", "rev-local-next", "rev-remote"]) {
     assert.ok(store.listEnvironmentRevisions().some((entry) => entry.id === id));
   }
+});
+
+test("default external environment only accepts external records and clears when it disappears", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `default-external-${Date.now()}-${process.pid}`);
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const now = new Date().toISOString();
+  const managed = { createdAt: now, currentRevisionId: "rev-local", id: "starter-python", kind: "starter", language: "python", name: "base", updatedAt: now } as Environment;
+  const external = {
+    createdAt: now, currentRevisionId: "external-rev-1", id: "external-1", kind: "external",
+    language: "python", name: "sci", status: "ready", updatedAt: now,
+  } as Environment;
+  await store.replaceScientificEnvironmentCatalog([managed, external], []);
+
+  await store.setDefaultExternalEnvironmentId("external-1");
+  assert.equal(store.getDefaultExternalEnvironmentId(), "external-1");
+  const reopened = new SessionStore(tempRoot);
+  await reopened.load();
+  assert.equal(reopened.getDefaultExternalEnvironmentId(), "external-1", "the default survives a restart");
+  await assert.rejects(
+    () => store.setDefaultExternalEnvironmentId("starter-python"),
+    /must be an external environment/,
+  );
+
+  await store.replaceScientificEnvironmentCatalog([managed], []);
+  assert.equal(store.getDefaultExternalEnvironmentId(), undefined, "a removed environment cannot stay the default");
 });
 
 test("server-generated Artifacts reject non-server versions with the same logical name", async (context) => {
@@ -2897,6 +2924,7 @@ test("SessionStore migrates legacy runtime settings once and preserves effective
       plugins: "unset",
       enabledConnectorIds: "session",
       enabledSkillLibraries: "unset",
+      externalEnvironmentId: "unset",
       enabledSkillIds: "unset",
       ideaTreeOverride: "unset",
       modelId: "session",
@@ -3027,6 +3055,7 @@ test("SessionStore resolves and persists hierarchical runtime settings", async (
       plugins: "unset",
       enabledConnectorIds: "project",
       enabledSkillLibraries: "unset",
+      externalEnvironmentId: "unset",
       enabledSkillIds: "project",
       ideaTreeOverride: "unset",
       modelId: "project",
@@ -6768,4 +6797,53 @@ test("a managed credits model follows the provider rotation instead of a per-mod
   await custom.updateProvider(customProvider.id, { apiToken: "provider-key-2" });
   assert.equal(custom.getModelApiToken(customModel.id), "model-key",
     "a custom provider's explicit model credential is not overwritten");
+});
+
+test("a session can inherit, force managed, or pin an external environment", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `session-environment-${Date.now()}-${process.pid}`);
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const now = new Date().toISOString();
+  const external = { createdAt: now, currentRevisionId: "external-rev-1", id: "external-1", kind: "external", language: "python", name: "sci", status: "ready", updatedAt: now } as Environment;
+  await store.replaceScientificEnvironmentCatalog([external], []);
+  const project = await store.createProject("Environment session");
+  const session = await store.createSession(project.id, "Environment session", {}, {}, { allowUnconfiguredModel: true });
+
+  const inherited = await store.setSessionEnvironment(session.id, { mode: "inherit" });
+  assert.equal(inherited.effective.externalEnvironmentId, undefined);
+  assert.equal(inherited.overrides.externalEnvironmentId, undefined);
+
+  const managed = await store.setSessionEnvironment(session.id, { mode: "managed" });
+  assert.equal(managed.effective.externalEnvironmentId, null);
+  assert.equal(managed.overrides.externalEnvironmentId, null);
+
+  const pinned = await store.setSessionEnvironment(session.id, { environmentId: "external-1", mode: "external" });
+  assert.equal(pinned.effective.externalEnvironmentId, "external-1");
+  await assert.rejects(
+    () => store.setSessionEnvironment(session.id, { environmentId: "missing", mode: "external" }),
+    /not an external environment/,
+  );
+
+  const reopened = new SessionStore(tempRoot);
+  await reopened.load();
+  assert.equal(reopened.getSessionSettings(session.id).effective.externalEnvironmentId, "external-1");
+
+  const unchanged = reopened.getSession(session.id)!.updatedAt;
+  await reopened.setSessionEnvironment(session.id, { environmentId: "external-1", mode: "external" });
+  assert.equal(reopened.getSession(session.id)!.updatedAt, unchanged, "re-selecting the same value is not a write");
+
+  // Only the dedicated route may write the pin. The generic session write and
+  // the global/project layers must not store an unvalidated id.
+  await reopened.replaceSessionSettings(session.id, { externalEnvironmentId: "missing" });
+  assert.equal(reopened.getSessionSettings(session.id).effective.externalEnvironmentId, "external-1");
+  await reopened.replaceGlobalSettings({ externalEnvironmentId: "external-1" });
+  assert.equal(reopened.getGlobalSettings().overrides.externalEnvironmentId, undefined);
+  await reopened.replaceProjectSettings(project.id, { externalEnvironmentId: "external-1" });
+  assert.equal(reopened.getProjectSettings(project.id).overrides.externalEnvironmentId, undefined);
+
+  // Removing the environment must not leave the Session pointing at an id no
+  // Runner can resolve.
+  await reopened.replaceScientificEnvironmentCatalog([], []);
+  assert.equal(reopened.getSessionSettings(session.id).effective.externalEnvironmentId, undefined);
 });

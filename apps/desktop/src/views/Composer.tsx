@@ -22,9 +22,11 @@ import type {
   ModelProvider,
   Project,
   ReviewerSpecialistLevel,
+  SessionEnvironmentSelection,
   SkillDescriptor,
   Specialist,
 } from "../api/types.js";
+import { getSessionSettings, listExternalEnvironments, updateSessionEnvironment } from "../api/sessions.js";
 import { REVIEWER_LEVELS } from "../api/reviewer.js";
 import { clipboardImageFiles, type Attachment } from "../app/attachments.js";
 import type { ComposerDraft } from "../app/draft-store.js";
@@ -42,6 +44,8 @@ import { filterExperts } from "./expert-catalog.js";
 import { modelBrand } from "./model-brand.js";
 import { modelLabel, providerName } from "./provider-name.js";
 import { ProjectPicker } from "./ProjectPicker.js";
+import { SessionEnvironmentRow } from "./SessionEnvironmentRow.js";
+import { useFlyoutPlacement } from "./use-flyout-placement.js";
 import { Switch } from "./settings/rows.js";
 
 /** The category chip the welcome page puts in front of the input. */
@@ -133,6 +137,8 @@ interface Props {
   /** Reads the expert catalog for 专家's flyout. Absent in a static render,
    *  where the flyout is never opened and there is nothing to fetch. */
   client?: ApiClient;
+  /** The open Session, for settings rows that read the session record. */
+  sessionId?: string;
   /** The per-file ceiling to state in that tooltip, already formatted. */
   attachLimit?: string;
   /** The files this turn already holds, shown above the input. */
@@ -398,37 +404,6 @@ function scrollRowIntoList(list: HTMLDivElement | null) {
  * `style` stays `undefined` while the stylesheet's own `left: calc(100% + 4px)`
  * fits, so the ordinary window carries no inline geometry at all.
  */
-function useFlyoutPlacement() {
-  const [node, setNode] = useState<HTMLDivElement | null>(null);
-  const [left, setLeft] = useState<number>();
-
-  useLayoutEffect(() => {
-    if (node === null) return;
-    const place = () => {
-      const host = node.offsetParent as HTMLElement | null;
-      if (host === null) return;
-      const margin = 8;
-      const hostRect = host.getBoundingClientRect();
-      // An absolutely positioned box is laid out from its containing block's
-      // padding box, which is where the stylesheet's percentage starts too.
-      const hostLeft = hostRect.left + host.clientLeft;
-      const width = node.getBoundingClientRect().width;
-      const room = window.innerWidth - margin;
-      setLeft(hostLeft + host.clientWidth + 4 + width <= room
-        ? undefined
-        : Math.max(0, room - width - hostLeft));
-    };
-    place();
-    window.addEventListener("resize", place);
-    return () => window.removeEventListener("resize", place);
-  }, [node]);
-
-  return {
-    ref: setNode,
-    style: left === undefined ? undefined : { left: `${left}px` },
-  };
-}
-
 /**
  * 权限模式's choices, beside the row that opened them.
  *
@@ -478,6 +453,31 @@ export function PermissionFlyout({
           </span>
         </span>
         {mode === "ask_for_dangerous" ? (
+          <span className="session-flyout-check">
+            <CheckGlyph />
+          </span>
+        ) : null}
+      </button>
+      <button
+        aria-describedby="session-permission-auto-desc"
+        aria-label={TEXT.composer.permissionAuto}
+        className={`session-flyout-row${mode === "auto" ? " is-selected" : ""}`}
+        onClick={() => {
+          onApprovalMode("auto");
+          onClose();
+        }}
+        type="button"
+      >
+        <span className="session-flyout-icon">
+          <ShieldGlyph />
+        </span>
+        <span className="session-flyout-text">
+          <span className="session-flyout-label">{TEXT.composer.permissionAuto}</span>
+          <span className="session-flyout-desc" id="session-permission-auto-desc">
+            {TEXT.composer.permissionAutoDesc}
+          </span>
+        </span>
+        {mode === "auto" ? (
           <span className="session-flyout-check">
             <CheckGlyph />
           </span>
@@ -551,6 +551,8 @@ export function SessionSettingsMenu({
   reviewLevel,
   running,
   selectedSpecialistId,
+  sessionId,
+  client,
 }: {
   approvalMode?: ApprovalMode;
   /** Absent until the session's Reviewer record has been read. */
@@ -579,6 +581,8 @@ export function SessionSettingsMenu({
   onIdeaTree?: () => void;
   onSelectSpecialist?: (specialistId?: string) => void;
   selectedSpecialistId?: string;
+  sessionId?: string;
+  client?: ApiClient;
 }) {
   const [panel, setPanel] = useState<SettingsPanel>();
   const reviewerFlyout = useFlyoutPlacement();
@@ -742,6 +746,9 @@ export function SessionSettingsMenu({
             <span aria-hidden="true" className="session-menu-tip">{expertHint}</span>
           </button>
           <span className="sr-only" id="session-experts-hint">{expertHint}</span>
+          {sessionId !== undefined && client !== undefined
+            ? <SessionEnvironmentRow client={client} disabled={running || reviewerRunning} sessionId={sessionId} />
+            : null}
         </div>
 
         {panel === "reviewer" ? (
@@ -1065,6 +1072,7 @@ export function Composer({
   jwBlocked,
   readOnlyReason,
   client,
+  sessionId,
   initialDraft,
   landing = false,
   models,
@@ -1110,6 +1118,7 @@ export function Composer({
   // there is no third "follow settings" state (#1204 owner decision).
   const mode = approvalMode ?? "ask_for_dangerous";
   const fullAccess = mode === "always_allow";
+  const autoMode = mode === "auto";
   /** The seed this surface may draw: only the one it created itself.
    *
    *  The shell drops a seed when the session changes, but as an effect, so the
@@ -1626,6 +1635,8 @@ export function Composer({
           </button>
           {menu === "settings" ? (
             <SessionSettingsMenu
+              sessionId={sessionId}
+              client={client}
               approvalMode={approvalMode}
               automaticReviewEnabled={automaticReviewEnabled}
               reviewerEnabled={reviewerEnabled}
@@ -1637,6 +1648,7 @@ export function Composer({
               onRunReview={onRunReview}
               onStopReview={onStopReview}
               reviewLevel={reviewLevel}
+              running={running}
               onApprovalMode={onApprovalMode}
               onClose={() => setMenu(undefined)}
               // The draft is carried into the setup dialog: a sentence already
@@ -1655,7 +1667,7 @@ export function Composer({
         <span className="composer-menu-anchor is-permission">
           <button
             aria-expanded={menu === "permission"}
-            aria-label={fullAccess ? TEXT.composer.permissionFull : TEXT.composer.permission}
+            aria-label={fullAccess ? TEXT.composer.permissionFull : autoMode ? TEXT.composer.permissionAuto : TEXT.composer.permission}
             className={`composer-permission${fullAccess ? " is-danger" : ""}`}
             onClick={(event) => {
               event.stopPropagation();
@@ -1666,7 +1678,7 @@ export function Composer({
           >
             <ShieldGlyph alert={fullAccess} />
             <span className="composer-permission-label">
-              {fullAccess ? TEXT.composer.permissionFull : TEXT.composer.permission}
+              {fullAccess ? TEXT.composer.permissionFull : autoMode ? TEXT.composer.permissionAuto : TEXT.composer.permission}
             </span>
           </button>
           {menu === "permission" ? (

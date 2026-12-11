@@ -21,10 +21,11 @@ import { normalizeSpecialistRuntime } from "./specialist-runtime/config.js";
 import type { ConfigurationScope, ConfigurationValues as ScopedConfigurationValues } from "@sciencediscovery/schema";
 import { DEFAULT_MODEL_API_VARIANT, DEFAULT_MODEL_DISCOVERY, effectiveRunnerIds, isEvidenceSessionReadOnly, normalizePermissionDescription, specialistCapabilityAccess } from "@sciencediscovery/schema";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { ExecutionBlocks } from "@sciencediscovery/governance";
+import { decideAutoApproval, ExecutionBlocks, type AutoApprovalPlatform } from "@sciencediscovery/governance";
 import { createHash, randomUUID } from "node:crypto";
+import { homedir } from "node:os";
 import { appendFile, mkdir, open, readFile, readdir, realpath, rename, rm, stat, truncate, writeFile } from "node:fs/promises";
-import { createReadStream } from "node:fs";
+import { createReadStream, realpathSync, statSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { mergePluginSettings } from "@sciencediscovery/plugin-sdk";
 import { replaceFile } from "./atomic-file.js";
@@ -34,7 +35,7 @@ import { externalWorkspaceStatus, resolveExternalWorkspaceRoot, type ExternalWor
 import { apiLog } from "./logging.js";
 import { PluginControl } from "./plugins/control.js";
 import { canonicalize, markExternalWorkspaceRoot, resetExternalWorkspaceCoordination, unmarkExternalWorkspaceRoot, type AgentStateRef, VersionStore, RefStore, workspaceHeadName, withWorkspaceMutation, withWorkspaceAdmission, withWorkspaceRetirement, checkpointRetiredWorkspace } from "@sciencediscovery/cas";
-import { dirname, relative, resolve } from "node:path";
+import { dirname, posix, relative, resolve, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AgentNotifications } from "./agent-notifications.js";
 import { ShellExecutions } from "./shell-executions.js";
@@ -1342,6 +1343,11 @@ export class SessionStore {
       || JSON.stringify(projects) !== JSON.stringify(saved.projects ?? [])
       || !webConnectorMigrated;
     const environments = Array.isArray(saved.environments) ? saved.environments : [];
+    const defaultExternalEnvironmentId = typeof saved.defaultExternalEnvironmentId === "string"
+      && environments.some((environment) => environment.id === saved.defaultExternalEnvironmentId
+        && environment.kind === "external" && environment.status === "ready")
+      ? saved.defaultExternalEnvironmentId
+      : undefined;
     const savedEnvironmentRevisions = Array.isArray(saved.environmentRevisions) && saved.environmentRevisions.length
       ? saved.environmentRevisions
       : [defaultEnvironmentRevision(), defaultShellEnvironmentRevision()];
@@ -1505,7 +1511,8 @@ export class SessionStore {
         : [];
       const reviewMode = session.reviewMode === "manual" ? "manual" as const : "auto" as const;
       const settingsOverrides = isRecord(session.settingsOverrides)
-        ? normalizeRuntimeSettings(session.settingsOverrides, modelIds, this.skillIds, false, this.connectorIds)
+        ? normalizeRuntimeSettings(session.settingsOverrides, modelIds, this.skillIds, false, this.connectorIds,
+          { allowExternalEnvironment: true })
         : {
             enabledConnectorIds,
             ...(modelId && modelIds.has(modelId) ? { modelId } : {}),
@@ -1532,7 +1539,9 @@ export class SessionStore {
         approvalMode: savedApproval.approvalMode === "always_allow"
           || savedApproval.approvalMode === "never_ask"
           ? "always_allow" as const
-          : "ask_for_dangerous" as const,
+          : savedApproval.approvalMode === "auto"
+            ? "auto" as const
+            : "ask_for_dangerous" as const,
         autoApplyLowRiskConfiguration: session.autoApplyLowRiskConfiguration === true,
         ...(session.runnerRecovery === "ask" || session.runnerRecovery === "fail" ? { runnerRecovery: session.runnerRecovery } : {}),
         ...(session.archivedAt ? { archivedAt: session.archivedAt } : {}),
@@ -1690,6 +1699,7 @@ export class SessionStore {
       environments,
       environmentRevisions,
       environmentSourceSettings,
+      ...(defaultExternalEnvironmentId ? { defaultExternalEnvironmentId } : {}),
       globalSettings,
       ideaTreeSettings,
       mcpProxyPolicies,
@@ -2686,6 +2696,7 @@ export class SessionStore {
         else if (field === "enabledSkillLibraries") effective.enabledSkillLibraries = structuredClone(value) as EffectiveRuntimeSettings["enabledSkillLibraries"];
         else if (field === "enabledSkillIds") effective.enabledSkillIds = [...value as string[]];
         else if (field === "defaultApprovalMode") effective.defaultApprovalMode = value as Session["approvalMode"];
+        else if (field === "externalEnvironmentId") effective.externalEnvironmentId = value as string | null;
         else if (field === "semanticReviewEnabled") effective.semanticReviewEnabled = value as boolean;
         else if (field === "skillSelectionMode") effective.skillSelectionMode = value as SkillSelectionMode;
         else if (field === "ideaTreeOverride") effective.ideaTreeOverride = { ...effective.ideaTreeOverride, ...value as IdeaTreeSettingsOverride };
@@ -3194,6 +3205,25 @@ export class SessionStore {
 
   getEnvironmentSourceSettings(): EnvironmentSourceSettings {
     return structuredClone(this.catalog.environmentSourceSettings);
+  }
+
+  getDefaultExternalEnvironmentId(): string | undefined {
+    return this.catalog.defaultExternalEnvironmentId;
+  }
+
+  async setDefaultExternalEnvironmentId(environmentId: string | undefined): Promise<string | undefined> {
+    if (environmentId) {
+      const environment = this.catalog.environments.find((candidate) => candidate.id === environmentId);
+      if (!environment || environment.kind !== "external") {
+        throw new Error("Default environment must be an external environment");
+      }
+      if (environment.status !== undefined && environment.status !== "ready") {
+        throw new Error(`Environment ${environmentId} is ${environment.status}`);
+      }
+    }
+    this.catalog.defaultExternalEnvironmentId = environmentId;
+    await this.saveCatalog();
+    return environmentId;
   }
 
   async updateEnvironmentSourceSettings(
@@ -4061,9 +4091,22 @@ export class SessionStore {
   }
 
   private replaceRuntimeOverridesSync(scope: ConfigurationScope, value: unknown): void {
-    const normalized = scope.kind === "session"
-      ? this.normalizeSessionOverrides(value, this.assertSessionWritable(scope.id).settingsOverrides)
-      : this.normalizeSettings(value);
+    let normalized: RuntimeSettingsOverrides;
+    if (scope.kind === "session") {
+      // The generic settings route and the plugin bridge are not the
+      // environment switch: preserve the stored pin instead of accepting an
+      // arbitrary id without catalog validation or a kernel teardown.
+      const session = this.assertSessionWritable(scope.id);
+      const incoming = isRecord(value) ? { ...value } : value;
+      if (isRecord(incoming)) {
+        delete incoming.externalEnvironmentId;
+        const pinned = session.settingsOverrides.externalEnvironmentId;
+        if (pinned === null || typeof pinned === "string") incoming.externalEnvironmentId = pinned;
+      }
+      normalized = this.normalizeSessionOverrides(incoming, session.settingsOverrides);
+    } else {
+      normalized = this.normalizeSettings(value);
+    }
     if (scope.kind === "global") {
       this.catalog.globalSettings = withoutIdeaTreeOverride(withoutSkillSelection(normalized));
       this.syncSessionCompatibilityForProject();
@@ -4175,8 +4218,14 @@ export class SessionStore {
   }
 
   /** Keep an existing unavailable choice while validating every new field value. */
+  /** Session settings are the only layer that may carry an environment pin. */
+  private normalizeSessionSettings(value: unknown): RuntimeSettingsOverrides {
+    return normalizeRuntimeSettings(value, new Set(this.catalog.models.map((model) => model.id)),
+      this.skillIds, true, this.connectorIds, { allowExternalEnvironment: true });
+  }
+
   private normalizeSessionOverrides(value: unknown, previous: RuntimeSettingsOverrides): RuntimeSettingsOverrides {
-    if (!isRecord(value)) return this.normalizeSettings(value);
+    if (!isRecord(value)) return this.normalizeSessionSettings(value);
     const input = { ...value };
     const unavailable: RuntimeSettingsOverrides = {};
     for (const field of ["modelId", "reviewModelId"] as const) {
@@ -4186,7 +4235,7 @@ export class SessionStore {
         delete input[field];
       }
     }
-    return { ...this.normalizeSettings(input), ...unavailable };
+    return { ...this.normalizeSessionSettings(input), ...unavailable };
   }
 
   async replaceSessionSettings(sessionId: string, value: unknown, assertCurrent?: () => void): Promise<RuntimeSettingsDetails> {
@@ -4196,6 +4245,31 @@ export class SessionStore {
       this.replaceRuntimeOverridesSync({ kind: "session", id: sessionId }, value);
       await this.saveCatalog();
       this.pluginControl?.changed(session.projectId, sessionId);
+      return this.getSessionSettings(sessionId);
+    });
+  }
+
+  async setSessionEnvironment(
+    sessionId: string,
+    selection: import("@sciencediscovery/schema").SessionEnvironmentSelection,
+  ): Promise<RuntimeSettingsDetails> {
+    return this.withSettingsMutation(async () => {
+      const session = this.assertSessionWritable(sessionId);
+      if (selection.mode === "external") {
+        const environment = this.catalog.environments.find((candidate) => candidate.id === selection.environmentId);
+        if (!environment || environment.kind !== "external") throw new Error("Selected environment is not an external environment");
+        if (environment.status !== undefined && environment.status !== "ready") throw new Error(`Environment ${environment.id} is ${environment.status}`);
+      }
+      const input: RuntimeSettingsOverrides = { ...session.settingsOverrides };
+      if (selection.mode === "inherit") delete input.externalEnvironmentId;
+      else input.externalEnvironmentId = selection.mode === "managed" ? null : selection.environmentId;
+      const normalized = this.normalizeSessionOverrides(input, session.settingsOverrides);
+      if (normalized.externalEnvironmentId === session.settingsOverrides.externalEnvironmentId) {
+        return this.getSessionSettings(sessionId);
+      }
+      session.settingsOverrides = normalized;
+      session.updatedAt = new Date().toISOString();
+      await this.saveCatalog();
       return this.getSessionSettings(sessionId);
     });
   }
@@ -5191,7 +5265,7 @@ export class SessionStore {
     title: string,
     input: RuntimeSettingsOverrides | string = {},
     governance: {
-      approvalMode?: "always_allow" | "ask_for_dangerous";
+      approvalMode?: "always_allow" | "ask_for_dangerous" | "auto";
       autoApplyLowRiskConfiguration?: boolean;
       runnerRecovery?: Session["runnerRecovery"];
       reviewCriteria?: string[];
@@ -7520,6 +7594,7 @@ export class SessionStore {
     permissionEpochId: string;
     permissionGrantId?: string;
     permissionRequestId?: string;
+    reason?: string;
     resource: string;
     session: Session;
     source: PermissionAuthorizationSource;
@@ -7538,11 +7613,64 @@ export class SessionStore {
       ...(input.permissionGrantId ? { permissionGrantId: input.permissionGrantId } : {}),
       ...(input.permissionRequestId ? { permissionRequestId: input.permissionRequestId } : {}),
       projectId: input.session.projectId,
+      ...(input.reason ? { reason: input.reason } : {}),
       resource: input.resource,
       sessionId: input.session.id,
       source: input.source,
       ...(input.toolCallId ? { toolCallId: input.toolCallId } : {}),
     };
+  }
+
+  /**
+   * The Auto preset's deterministic decision for one action. Remote shell and
+   * Python calls ask without a decision: the policy's platform and workspace
+   * are the API host's, not the remote Runner's.
+   */
+  private autoApprovalDecision(
+    session: Session,
+    action: PermissionAction,
+    resource: string,
+    description: PermissionDescription | undefined,
+  ) {
+    const platform: AutoApprovalPlatform | undefined = process.platform === "linux" ? "linux"
+      : process.platform === "darwin" ? "darwin"
+        : process.platform === "win32" ? "win32"
+          : undefined;
+    if (!platform) return undefined;
+    if ((description?.kind === "shell" || description?.kind === "python") && description.remoteHostAlias) return undefined;
+    const subagentId = description?.kind === "shell" || description?.kind === "python" ? description.subagentId : undefined;
+    const workspaceRoot = subagentId ? this.agentWorkspacePath(session.id, subagentId) : this.workspacePath(session.id);
+    const api = platform === "win32" ? win32 : posix;
+    const rawCwd = description?.kind === "shell" || description?.kind === "python" ? description.cwd : undefined;
+    const cwd = rawCwd
+      ? api.normalize(api.isAbsolute(rawCwd) ? rawCwd : api.resolve(workspaceRoot, rawCwd))
+      : workspaceRoot;
+    return decideAutoApproval({
+      action,
+      ...(description ? { description } : {}),
+      cwd,
+      homeDir: homedir(),
+      isDirectory: (candidate) => {
+        try {
+          // The policy hands over the operand as written; relative names are
+          // relative to the command's cwd, not to the API process.
+          const absolute = api.isAbsolute(candidate) ? candidate : api.resolve(cwd, candidate);
+          return statSync(absolute).isDirectory();
+        } catch {
+          return undefined;
+        }
+      },
+      platform,
+      resolveRealPath: (candidate) => {
+        try {
+          return realpathSync(candidate);
+        } catch {
+          return undefined;
+        }
+      },
+      resource,
+      workspaceRoot,
+    });
   }
 
   /**
@@ -7635,6 +7763,26 @@ export class SessionStore {
       return { allowed: true, authorization: structuredClone(authorization) };
     }
     const matcherResource = permissionMatcherResource(action, resource);
+    // The Auto preset decides before any grant: a read-only action is allowed
+    // with an audit record, an uncertain one falls through to the usual grant
+    // or card, and a high-risk match forces a card even when a grant exists.
+    const autoDecision = session.approvalMode === "auto"
+      ? this.autoApprovalDecision(session, action, resource, context.description)
+      : undefined;
+    if (autoDecision?.outcome === "allow") {
+      const authorization = this.createPermissionAuthorization({
+        action,
+        ...context,
+        outcome: "allowed",
+        permissionEpochId: session.permissionEpochId,
+        reason: autoDecision.reason,
+        resource,
+        session,
+        source: "auto",
+      });
+      await this.appendPermissionAuthorizations([authorization]);
+      return { allowed: true, authorization: structuredClone(authorization) };
+    }
     // A direct-host consent names the command's class, so a grant for
     // `gh issue` answers a different `gh issue …` line without a second card —
     // but only on the same Runner, target, account, workspace and cwd the grant was
@@ -7652,7 +7800,8 @@ export class SessionStore {
       && (grant.scope === "global"
         || (grant.scope === "project" && grant.projectId === session.projectId)
         || ((grant.scope === "conversation" || grant.scope === "session") && grant.sessionId === session.id)));
-    const grant = standing ?? this.catalog.permissionGrants.find((candidate) => candidate.action === action
+    // A high-risk match is the one decision a standing grant may not answer.
+    const grant = autoDecision?.rule === "high-risk-command" ? undefined : standing ?? this.catalog.permissionGrants.find((candidate) => candidate.action === action
       && matchesResource(candidate.resource)
       && candidate.state === "active"
       && candidate.scope === "once"
@@ -7862,7 +8011,7 @@ export class SessionStore {
     session: Session;
   }> {
     const session = this.assertSessionWritable(sessionId);
-    if (approvalMode !== "always_allow" && approvalMode !== "ask_for_dangerous") {
+    if (approvalMode !== "always_allow" && approvalMode !== "ask_for_dangerous" && approvalMode !== "auto") {
       throw new Error("Invalid approval mode");
     }
     if (session.approvalMode === approvalMode) {
@@ -7888,6 +8037,9 @@ export class SessionStore {
       session.permissionEpochId = permissionEpoch.id;
       session.updatedAt = permissionEpoch.createdAt;
       this.catalog.permissionEpochs.push(permissionEpoch);
+      // Auto does not settle pending cards: whether each one would be allowed
+      // depends on its command and paths, and leaving the question is safer than
+      // guessing on the reader's behalf. Only Always Allow settles them all.
       const resolvedPendingRequests = approvalMode === "always_allow"
         ? this.catalog.permissionRequests.filter((request) =>
             request.sessionId === session.id && request.state === "pending")
@@ -7952,6 +8104,19 @@ export class SessionStore {
     return [...this.catalog.environments];
   }
 
+  /** Drop Session pins naming environments that left the local catalog. */
+  private clearSessionEnvironmentPins(environmentIds: ReadonlySet<string>): void {
+    for (const session of this.catalog.sessions) {
+      const pinned = session.settingsOverrides?.externalEnvironmentId;
+      if (typeof pinned !== "string" || !environmentIds.has(pinned)) continue;
+      const input: RuntimeSettingsOverrides = { ...session.settingsOverrides };
+      delete input.externalEnvironmentId;
+      const normalized = this.normalizeSessionOverrides(input, session.settingsOverrides);
+      session.settingsOverrides = normalized;
+      session.updatedAt = new Date().toISOString();
+    }
+  }
+
   async replaceScientificEnvironmentCatalog(
     environments: Environment[],
     revisions: EnvironmentRevision[],
@@ -7959,7 +8124,22 @@ export class SessionStore {
   ): Promise<void> {
     // Remote execution imports immutable audit revisions, not the local
     // environment picker. Refreshing either Runner must retain past run refs.
+    const previousExternalIds = new Set(this.catalog.environments
+      .filter((environment) => environment.kind === "external")
+      .map((environment) => environment.id));
     if (runnerId === "local") this.catalog.environments = structuredClone(environments);
+    if (this.catalog.defaultExternalEnvironmentId
+      && !this.catalog.environments.some((environment) => environment.id === this.catalog.defaultExternalEnvironmentId
+        && environment.kind === "external")) {
+      delete this.catalog.defaultExternalEnvironmentId;
+    }
+    if (runnerId === "local") {
+      // A Session pinned to an environment that no longer exists would fail
+      // every execution until someone reset the row by hand.
+      const current = new Set(this.catalog.environments.map((environment) => environment.id));
+      const removed = new Set([...previousExternalIds].filter((id) => !current.has(id)));
+      if (removed.size) this.clearSessionEnvironmentPins(removed);
+    }
     const systemRevisions = this.catalog.environmentRevisions
       .filter((revision) => isSystemEnvironmentRevisionId(revision.id));
     if (!systemRevisions.some((revision) => revision.id === DEFAULT_ENVIRONMENT_REVISION_ID)) {

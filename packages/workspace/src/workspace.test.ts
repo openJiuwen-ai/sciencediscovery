@@ -3269,7 +3269,10 @@ test("write_file and edit_file manage workspace scripts safely without run_shell
   try {
     await writeFile(resolve(outside, "secret.txt"), "outside\n", "utf8");
     await symlink(resolve(outside, "secret.txt"), resolve(root, "escape.txt"));
-    const tools = createWorkspaceTools(root, { enabledConnectorIds: [] });
+    const tools = createWorkspaceTools(root, {
+      enabledConnectorIds: [],
+      executePython: async () => { throw new Error("not used"); },
+    });
     const writeTool = tools.find((candidate) => candidate.name === "write_file");
     const editTool = tools.find((candidate) => candidate.name === "edit_file");
     assert.ok(writeTool);

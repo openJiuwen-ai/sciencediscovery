@@ -59,3 +59,15 @@ test("archived sessions disable the toggle", () => {
   }));
   assert.match(markup, /disabled=""/);
 });
+
+test("auto mode can tighten back to ask", () => {
+  assert.equal(nextApprovalMode("auto"), "ask_for_dangerous");
+  const markup = renderToStaticMarkup(createElement(ApprovalModeToggle, {
+    mode: "auto",
+    onChange: () => undefined,
+  }));
+  assert.match(markup, /aria-label="Approvals: Auto approve"/);
+  assert.match(markup, /aria-pressed="false"/);
+  assert.doesNotMatch(markup, /disabled/);
+  assert.match(markup, /title="Auto approve: read-only actions run without a card; everything else still asks\. Click to switch back to asking\."/);
+});

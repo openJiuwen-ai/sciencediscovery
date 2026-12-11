@@ -899,6 +899,24 @@ export function createRunnerServer(
         sendJson(response, 200, npuBroker.listJobSummaries(requireNpuSessionId(url)));
         return;
       }
+      if (request.method === "POST" && url.pathname === "/npu/jobs/fence/clear") {
+        const body = await readBody(request);
+        const timestamp = request.headers[EXECUTION_TIMESTAMP_HEADER] as string | undefined;
+        const signature = request.headers[EXECUTION_SIGNATURE_HEADER] as string | undefined;
+        if (!verifyExecutionSignature(config.authToken, timestamp, body, signature)) {
+          sendJson(response, 401, { error: "Invalid or expired NPU fence clear signature" } satisfies ApiError);
+          return;
+        }
+        const payload = body.trim() ? JSON.parse(body) as { confirmed?: boolean } | null : {};
+        if (payload?.confirmed !== true) {
+          sendJson(response, 400, { error: "NPU fence clear requires operator confirmation" } satisfies ApiError);
+          return;
+        }
+        const result = npuBroker.clearProcessFence();
+        logger.warn("npu_broker_fence_cleared", result);
+        sendJson(response, 200, result);
+        return;
+      }
       if (request.method === "POST" && url.pathname === "/npu/jobs") {
         const body = await readBody(request);
         const timestamp = request.headers[EXECUTION_TIMESTAMP_HEADER] as string | undefined;

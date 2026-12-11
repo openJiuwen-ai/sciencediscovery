@@ -1118,7 +1118,7 @@ describe("an answer's citations become chips", () => {
 describe("a Full access sandbox network grant is visible without a card", () => {
   it("names the runner and every approved host after replay", () => {
     const html = render({
-      autoAuthorizedNetworks: [{
+      autoAuthorizedActions: [{
         agentId: "main",
         authorizationId: "authorization-1",
         executionId: "r1",
@@ -1134,5 +1134,34 @@ describe("a Full access sandbox network grant is visible without a card", () => 
     assert.match(html, /eutils\.ncbi\.nlm\.nih\.gov:443/u);
     assert.match(html, /Retrieve requested PubMed records/u);
     assert.match(html, /仅本次执行/u);
+  });
+});
+
+describe("Auto approvals are one summary line", () => {
+  it("counts the actions and names each reason when expanded", () => {
+    const html = render({
+      autoAuthorizedActions: [
+        {
+          action: "code",
+          agentId: "main",
+          authorizationId: "authorization-auto-1",
+          executionId: "r1",
+          reason: "The command only reads files in the session workspace.",
+        },
+        {
+          action: "connector",
+          agentId: "main",
+          authorizationId: "authorization-auto-2",
+          executionId: "r1",
+          reason: "Web search reads public results and does not change local files.",
+        },
+      ],
+      terminal: true,
+      turns: [turn({ responses: [{ content: "done", responseId: "a", settled: true, truncated: false }] })],
+    });
+    assert.match(html, /class="status-strip auto-approved-strip"/u);
+    assert.match(html, /自动审批已放行 2 次/u);
+    assert.match(html, /运行本地代码：The command only reads files/u);
+    assert.match(html, /使用连接器：Web search reads public results/u);
   });
 });

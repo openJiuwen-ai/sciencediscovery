@@ -75,6 +75,16 @@ on:
         description: "Package targets: linux-windows, macos, macos-signed (Developer ID sign + notarize, needs repo secrets) or all (includes macos-signed)"
         type: string
         default: linux-windows
+      macos-signed:
+        description: >-
+          Sign, notarize and staple the macOS desktop installer (needs the
+          SD_MAC_* repo secrets and adds ~35-45 min). Off by default: the
+          ad-hoc DMG needs no credentials. Only a profile that builds a desktop
+          installer can act on it (daily, release), so a pull_request or
+          merge_group run ignores it. The package profile keeps selecting the
+          signed chain through package-platform instead.
+        type: boolean
+        default: false
       package-backend:
         description: "Agent backend for distribution packages: jiuwenswarm or hyperbot"
         type: string
@@ -149,6 +159,7 @@ jobs:
         env:
           CI_REQUESTED_PROFILE: ${{ inputs.profile || 'pr' }}
           CI_REQUESTED_PACKAGE_PLATFORM: ${{ inputs['package-platform'] }}
+          CI_REQUESTED_MACOS_SIGN: ${{ inputs['macos-signed'] }}
           CI_REQUESTED_BACKEND: ${{ inputs.backend || vars.CI_E2E_BACKEND || 'hyperbot' }}
           CI_SELF_HOSTED_MERGE_QUEUE: ${{ vars.CI_SELF_HOSTED_MERGE_QUEUE }}
           # Dispatch/call always have a profile input, even if explicitly empty.

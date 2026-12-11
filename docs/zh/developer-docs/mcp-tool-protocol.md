@@ -301,10 +301,10 @@ ExtractionJob ID、PaperAcquisition ID、文本路径、Manifest 路径、页数
 
 ## 8. 权限与审计
 
-Session 只有两种审批策略：
+Session 有三种审批策略：
 
 ```ts
-type ApprovalMode = "always_allow" | "ask_for_dangerous";
+type ApprovalMode = "always_allow" | "ask_for_dangerous" | "auto";
 ```
 
 `ask_for_dangerous` 是默认值。危险动作创建相互独立的 `PermissionRequest`，用户可以选择：
@@ -322,13 +322,18 @@ type ApprovalMode = "always_allow" | "ask_for_dangerous";
 JiuwenSwarm 的审批问题直接走 store（`services/api/src/runs/index.ts` 的 `requestApproval`），
 不进入这份记录，所以那个后端下同一能力会不会再问，是 JiuwenSwarm 自己的规则，不是这一条。
 
-`always_allow` 直接允许危险动作，但不创建通配或一次性 Grant。允许、拒绝以及命中已有 Grant 的动作
+`always_allow` 直接允许危险动作，但不创建通配或一次性 Grant。`auto` 在任何 Grant 之前用
+`packages/governance/src/auto-approval-policy.ts` 的确定性策略判定：只读动作直接执行，
+写一条 `source="auto"` 并带上判定 `reason` 的 Authorization；其余动作继续走 Grant 或弹卡。
+命中高危集合时即使有 Grant 也弹卡，而且 Auto 不创建 Grant，切回请求批准后不会继承自动结论。
+远程 shell/Python 直接弹卡，不用本机路径判断远端。允许、拒绝以及命中已有 Grant 的动作
 都追加一条 `PermissionAuthorization`。Authorization 是单次、不可复用的审计事实；Grant 才是
 可复用、可撤销的能力。
 
 ```text
 危险动作
   ├─ always_allow    → Authorization(source=always_allow) → 执行
+  ├─ auto            → 只读：Authorization(source=auto, reason) → 执行；否则继续判断 Grant 或弹卡
   ├─ 命中 Grant      → Authorization(source=existing_grant) → 执行
   └─ PermissionRequest
        ├─ allow_once     → Authorization(source=user_once) → 执行
@@ -433,7 +438,7 @@ PATCH  /api/sessions/:sessionId
 ```
 
 Permission decision 使用 `allow_once | allow_matching | deny`。Session PATCH 的
-`approvalMode` 使用 `ask_for_dangerous | always_allow`。加载 catalog 时，短期使用过的
+`approvalMode` 使用 `ask_for_dangerous | always_allow | auto`。加载 catalog 时，短期使用过的
 `approvalMode: never_ask` 会迁移为 `always_allow`。
 
 Agent 使用 `artifact_download` 和 `paper_extract_pdf` 工具创建并等待任务。HTTP 接口主要供审计、

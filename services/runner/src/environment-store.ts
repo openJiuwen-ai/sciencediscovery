@@ -677,6 +677,7 @@ export class EnvironmentStore {
       completedAt: this.setupCompletedAt,
       components: structuredClone(this.setupComponents),
       error: this.lastSetupError ?? null,
+      external: this.externalCapability,
       ...(this.lastSetupError ? { lastError: this.lastSetupError } : {}),
       managedProvisioner: !this.config.provisionerPath,
       message: this.starterUpgradeNotice

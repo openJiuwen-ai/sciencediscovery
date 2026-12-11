@@ -1242,7 +1242,7 @@ test("NPU broker bindings omit observeNpuJob when the broker is disabled", () =>
   assert.equal(bindings.npuBroker, undefined);
 });
 
-async function directBindingFixture(t: TestContext, machine = "local", initiallyReady = false) {
+async function directBindingFixture(t: TestContext, machine = "local", initiallyReady = false, pinnedExternal = false, defaultExternal = false, managedExternal = false) {
   const root = await mkdtemp(resolve(tmpdir(), "direct-binding-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   let allowed = true, connected = true, active = true, unknown = false, revoked = false, selected = true, ready = initiallyReady;
@@ -1270,6 +1270,16 @@ async function directBindingFixture(t: TestContext, machine = "local", initially
     // fixture measures, so they answer "no cards, no egress proxy".
     npuDeviceSelection: () => [],
     resolveSandboxEgressProxy: () => undefined,
+    getSessionSettings: () => ({
+      effective: managedExternal
+        ? { externalEnvironmentId: null }
+        : pinnedExternal ? { externalEnvironmentId: "external-1" } : {},
+      overrides: {}, sources: {},
+    }),
+    getDefaultExternalEnvironmentId: () => defaultExternal ? "external-1" : undefined,
+    listEnvironments: () => pinnedExternal || defaultExternal
+      ? [{ currentRevisionId: "external-rev-1", id: "external-1", kind: "external", status: "ready" }]
+      : [],
     notifications: { markRead() {} },
     shellExecutions: { list: () => unknown ? [{ runnerId: machine, state: "unknown" }] : [],
       start: async (_owner: unknown, identity: Record<string, unknown>, _runner: unknown, record: (id: string) => Promise<unknown>) => {
@@ -1287,9 +1297,13 @@ async function directBindingFixture(t: TestContext, machine = "local", initially
   } } as unknown as AgentPermissionRuntime;
   const make = (agentId = "main", executionId = "run") => createWorkspaceExecutionBindings({
     rootRunId: "run", agentId, executionId, sessionId: "session", workspaceRoot: root,
+    scientificEnvironments: [],
     store, runnerClient: machine === "local" ? runnerClient : {} as RunnerClient,
     remoteTargets: machine === "local" ? [] : [{ runnerId: machine, hostAlias: "remote alias", runnerClient: () => runnerClient, get workspaceKey() { return workspaceKey; } }],
-    permission, permissionScopeLabel: "test", provenanceRecorder: { executeShell: async (input: Record<string, unknown>) => { dispatches.push(input); } } as unknown as ProvenanceRecorder,
+    permission, permissionScopeLabel: "test", provenanceRecorder: {
+      executeScientific: async (input: Record<string, unknown>) => { dispatches.push(input); },
+      executeShell: async (input: Record<string, unknown>) => { dispatches.push(input); },
+    } as unknown as ProvenanceRecorder,
   });
   const binding = make();
   let operationId = "";
@@ -1308,6 +1322,30 @@ async function directBindingFixture(t: TestContext, machine = "local", initially
     remove: () => { selected = false; }, recover: () => { ready = true; }, changeWorkspace: () => { workspaceKey = "other/main"; },
     changeTarget: () => { target = "replacement"; }, changeAccount: () => { account = "other"; } };
 }
+
+test("a Session-pinned external environment only applies on the Runner that owns it", async t => {
+  const local = await directBindingFixture(t, "local", true, true);
+  await local.binding.executeScientific!("python", "print('local')", undefined, "ephemeral");
+  assert.equal(local.dispatches.at(-1)?.environmentRevisionId, "external-rev-1",
+    "the local Runner resolves the Session's external environment");
+
+  const remote = await directBindingFixture(t, "remote", true, true);
+  await remote.binding.executeScientific!("python", "print('remote')", undefined, "ephemeral", undefined, undefined, "remote");
+  assert.equal(remote.dispatches.at(-1)?.environmentRevisionId, undefined,
+    "a remote Runner must not receive a local external revision id");
+});
+
+test("the global environment default applies when the Session inherits, and managed suppresses it", async t => {
+  const inherited = await directBindingFixture(t, "local", true, false, true);
+  await inherited.binding.executeScientific!("python", "print('global')", "model-revision", "ephemeral");
+  assert.equal(inherited.dispatches.at(-1)?.environmentRevisionId, "external-rev-1",
+    "an inherited Session resolves the global external default");
+
+  const managed = await directBindingFixture(t, "local", true, false, false, true);
+  await managed.binding.executeScientific!("python", "print('managed')", "model-revision", "ephemeral");
+  assert.equal(managed.dispatches.at(-1)?.environmentRevisionId, undefined,
+    "an explicit managed choice suppresses the model's environment");
+});
 
 test("shell and direct-host approvals carry the structured description a client composes", async t => {
   const root = await mkdtemp(resolve(tmpdir(), "permission-description-"));
@@ -1373,7 +1411,7 @@ test("shell and direct-host approvals carry the structured description a client 
 async function networkReuseFixture(t: TestContext) {
   const root = await mkdtemp(resolve(tmpdir(), "network-reuse-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  let runActive = true, revoked = false, denyNetwork = false, alwaysAllow = false, managedExecutions = 0;
+  let runActive = true, revoked = false, denyNetwork = false, alwaysAllow = false, managedExecutions = 0, staleEnvironment = false;
   const epoch = { id: "epoch", networkPolicy: "none", networkAccess: NO_SANDBOX_NETWORK_ACCESS } as PermissionEpoch;
   const cards: Array<{ action: string; resource: string; summary: string }> = [];
   const dispatched: Array<{ code: string; cwd: string; networkPolicy: string; allowedDomains: string[] }> = [];
@@ -1389,6 +1427,12 @@ async function networkReuseFixture(t: TestContext) {
     getSessionRun: async () => ({ status: runActive ? "running" : "completed" }),
     getPermissionGrant: () => ({ state: revoked ? "revoked" : "active" }),
     npuDeviceSelection: () => [],
+    getSessionSettings: () => ({ effective: { externalEnvironmentId: "external-1" }, overrides: {}, sources: {} }),
+    getDefaultExternalEnvironmentId: () => undefined,
+    listEnvironments: () => [{
+      currentRevisionId: "external-rev-1", id: "external-1", kind: "external",
+      status: staleEnvironment ? "failed" : "ready",
+    }],
     notifications: { markRead() {} },
     resolveSandboxEgressProxy: () => undefined,
     workspaceIdentity: () => ({ id: "workspace" }),
@@ -1449,7 +1493,8 @@ async function networkReuseFixture(t: TestContext) {
     options: { token?: string; cwd?: string; machine?: string } = {}) => binding.shellExecutions!.start(code, environment(options),
     undefined, undefined, options.machine ?? "local");
   return { make, run, runManaged, cards, dispatched, epoch, setAlwaysAllow: (value: boolean) => { alwaysAllow = value; },
-    revoke: () => { revoked = true; }, denyNetwork: () => { denyNetwork = true; } };
+    revoke: () => { revoked = true; }, denyNetwork: () => { denyNetwork = true; },
+    staleEnvironment: (value: boolean) => { staleEnvironment = value; } };
 }
 
 const blockedCommand = "curl -sS -m 8 https://example.com/";
@@ -1463,6 +1508,20 @@ async function blockedToken(f: Awaited<ReturnType<typeof networkReuseFixture>>, 
   f.cards.length = 0;
   return token!.authorizationId!;
 }
+
+test("a stale environment does not spend the one-use network ticket", async t => {
+  const f = await networkReuseFixture(t);
+  const binding = f.make();
+  const token = await blockedToken(f, binding);
+  f.staleEnvironment(true);
+  await assert.rejects(() => f.run(binding, blockedCommand, { cwd: "retrieval", token }),
+    /missing or not ready/u);
+  f.cards.length = 0;
+  f.staleEnvironment(false);
+  const retried = await f.run(binding, blockedCommand, { cwd: "retrieval", token });
+  assert.equal(f.cards.length, 0, "the ticket survived the failed lookup");
+  assert.equal(retried.exitCode, 0);
+});
 
 test("a token re-run of the same command, cwd and Runner reuses the shell approval", async t => {
   const f = await networkReuseFixture(t);

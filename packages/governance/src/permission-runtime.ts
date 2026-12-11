@@ -40,6 +40,8 @@ export interface AgentPermissionRuntime {
 
 export interface AgentPermissionRuntimeBindings {
   emitRequired(request: PermissionRequest): void;
+  /** Auto allowed this action without a card; the run may publish it. */
+  onAutoAuthorized?(authorization: PermissionAuthorization): void;
   readAuthorization(id: string): PermissionAuthorization | undefined;
   readEpoch(): PermissionEpoch | undefined;
   requestPermission(
@@ -136,6 +138,7 @@ export function createAgentPermissionRuntime(
         // the epoch would hide the rotation a later real grant produces. Leave
         // both alone: the comparison at the top of the next call is the grant
         // signal.
+        if (check.authorization.source === "auto") bindings.onAutoAuthorized?.(check.authorization);
         return check.authorization;
       }
 

@@ -191,6 +191,30 @@ test("a 401 invalid_token waits for the client's renewal and retries the request
   } finally { await g.close(); }
 });
 
+test("waiting for a renewed token holds the run's deadlines still", async () => {
+  // A run whose turn budget is nearly spent must not be ended by the time the
+  // client needs to renew its token: the wait is the client's, not the run's.
+  let token = "token-expired";
+  let waits = 0;
+  let released = 0;
+  const streamer = (async (endpoint) => {
+    if ((endpoint as { apiToken?: string }).apiToken === "token-expired") {
+      setTimeout(() => { token = "token-renewed"; }, 20);
+      throw new ModelRequestError('Model request failed with status 401: {"error":{"code":"invalid_token","message":"access token is not valid"}}', 401);
+    }
+    return answer();
+  }) as typeof streamModelTurn;
+  const g = await startModelGateway({ ...ENDPOINT, apiToken: token }, POLICY, new AbortController().signal, streamer, undefined, {
+    progress: () => undefined,
+    beginExternalWait: () => { waits += 1; return () => { released += 1; }; },
+  }, () => token);
+  try {
+    assert.equal((await post(g, { messages: [{ role: "user", content: "after sleep" }], stream: false })).status, 200);
+    assert.equal(waits, 1, "the bounded renewal wait is an external wait");
+    assert.equal(released, 1, "the wait ends as soon as the renewal arrives");
+  } finally { await g.close(); }
+});
+
 test("an expiring credential with no renewal still fails as 401 after the bounded wait", async () => {
   process.env.SCIENCE_AGENT_AUTH_RENEWAL_WAIT_MS = "30";
   const streamer = (async () => {
