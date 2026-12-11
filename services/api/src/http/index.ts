@@ -4142,6 +4142,31 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         ));
         return;
       }
+      const sessionEnvironmentMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/environment$/);
+      if (sessionEnvironmentMatch && request.method === "PUT") {
+        const sessionId = sessionEnvironmentMatch[1]!;
+        const body = await readJsonValue<{ mode?: unknown; environmentId?: unknown }>(request);
+        const mode = body?.mode;
+        if (mode !== "inherit" && mode !== "managed" && mode !== "external") {
+          return sendError(response, 400, "mode must be inherit, managed, or external");
+        }
+        if (mode === "external" && (typeof body.environmentId !== "string" || !body.environmentId.trim())) {
+          return sendError(response, 400, "environmentId is required for mode=external");
+        }
+        const selection: import("@sciencediscovery/schema").SessionEnvironmentSelection = mode === "external"
+          ? { environmentId: String(body.environmentId).trim(), mode }
+          : { mode };
+        try {
+          const settings = await store.setSessionEnvironment(sessionId, selection);
+          // A persistent kernel belongs to the previous environment; the next
+          // execution must build a new one rather than silently keep the old one.
+          await runnerClient.teardownKernels(sessionId, "Environment selection changed; persistent memory was lost");
+          sendJson(response, 200, settings);
+        } catch (error) {
+          return sendError(response, 400, error instanceof Error ? error.message : "Environment selection rejected");
+        }
+        return;
+      }
       const sessionThinkingControlsMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/thinking-controls$/);
       if (sessionThinkingControlsMatch && request.method === "GET") {
         if (!store.getSession(sessionThinkingControlsMatch[1]!)) return sendError(response, 404, "Session not found");

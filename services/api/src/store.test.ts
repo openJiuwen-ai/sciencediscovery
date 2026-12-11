@@ -6772,3 +6772,34 @@ test("a managed credits model follows the provider rotation instead of a per-mod
   assert.equal(custom.getModelApiToken(customModel.id), "model-key",
     "a custom provider's explicit model credential is not overwritten");
 });
+
+test("a session can inherit, force managed, or pin an external environment", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `session-environment-${Date.now()}-${process.pid}`);
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const now = new Date().toISOString();
+  const external = { createdAt: now, currentRevisionId: "external-rev-1", id: "external-1", kind: "external", language: "python", name: "sci", status: "ready", updatedAt: now } as Environment;
+  await store.replaceScientificEnvironmentCatalog([external], []);
+  const project = await store.createProject("Environment session");
+  const session = await store.createSession(project.id, "Environment session", {}, {}, { allowUnconfiguredModel: true });
+
+  const inherited = await store.setSessionEnvironment(session.id, { mode: "inherit" });
+  assert.equal(inherited.effective.externalEnvironmentId, undefined);
+  assert.equal(inherited.overrides.externalEnvironmentId, undefined);
+
+  const managed = await store.setSessionEnvironment(session.id, { mode: "managed" });
+  assert.equal(managed.effective.externalEnvironmentId, null);
+  assert.equal(managed.overrides.externalEnvironmentId, null);
+
+  const pinned = await store.setSessionEnvironment(session.id, { environmentId: "external-1", mode: "external" });
+  assert.equal(pinned.effective.externalEnvironmentId, "external-1");
+  await assert.rejects(
+    () => store.setSessionEnvironment(session.id, { environmentId: "missing", mode: "external" }),
+    /not an external environment/,
+  );
+
+  const reopened = new SessionStore(tempRoot);
+  await reopened.load();
+  assert.equal(reopened.getSessionSettings(session.id).effective.externalEnvironmentId, "external-1");
+});

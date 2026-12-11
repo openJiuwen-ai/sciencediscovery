@@ -22,9 +22,11 @@ import type {
   ModelProvider,
   Project,
   ReviewerSpecialistLevel,
+  SessionEnvironmentSelection,
   SkillDescriptor,
   Specialist,
 } from "../api/types.js";
+import { getSessionSettings, listExternalEnvironments, updateSessionEnvironment } from "../api/sessions.js";
 import { REVIEWER_LEVELS } from "../api/reviewer.js";
 import { clipboardImageFiles, type Attachment } from "../app/attachments.js";
 import type { ComposerDraft } from "../app/draft-store.js";
@@ -42,6 +44,7 @@ import { filterExperts } from "./expert-catalog.js";
 import { modelBrand } from "./model-brand.js";
 import { modelLabel, providerName } from "./provider-name.js";
 import { ProjectPicker } from "./ProjectPicker.js";
+import { SessionEnvironmentRow } from "./SessionEnvironmentRow.js";
 import { Switch } from "./settings/rows.js";
 
 /** The category chip the welcome page puts in front of the input. */
@@ -133,6 +136,8 @@ interface Props {
   /** Reads the expert catalog for 专家's flyout. Absent in a static render,
    *  where the flyout is never opened and there is nothing to fetch. */
   client?: ApiClient;
+  /** The open Session, for settings rows that read the session record. */
+  sessionId?: string;
   /** The per-file ceiling to state in that tooltip, already formatted. */
   attachLimit?: string;
   /** The files this turn already holds, shown above the input. */
@@ -576,6 +581,8 @@ export function SessionSettingsMenu({
   reviewLevel,
   running,
   selectedSpecialistId,
+  sessionId,
+  client,
 }: {
   approvalMode?: ApprovalMode;
   /** Absent until the session's Reviewer record has been read. */
@@ -604,6 +611,8 @@ export function SessionSettingsMenu({
   onIdeaTree?: () => void;
   onSelectSpecialist?: (specialistId?: string) => void;
   selectedSpecialistId?: string;
+  sessionId?: string;
+  client?: ApiClient;
 }) {
   const [panel, setPanel] = useState<SettingsPanel>();
   const reviewerFlyout = useFlyoutPlacement();
@@ -767,6 +776,9 @@ export function SessionSettingsMenu({
             <span aria-hidden="true" className="session-menu-tip">{expertHint}</span>
           </button>
           <span className="sr-only" id="session-experts-hint">{expertHint}</span>
+          {sessionId !== undefined && client !== undefined
+            ? <SessionEnvironmentRow client={client} sessionId={sessionId} />
+            : null}
         </div>
 
         {panel === "reviewer" ? (
@@ -1090,6 +1102,7 @@ export function Composer({
   jwBlocked,
   readOnlyReason,
   client,
+  sessionId,
   initialDraft,
   landing = false,
   models,
@@ -1652,6 +1665,8 @@ export function Composer({
           </button>
           {menu === "settings" ? (
             <SessionSettingsMenu
+              sessionId={sessionId}
+              client={client}
               approvalMode={approvalMode}
               automaticReviewEnabled={automaticReviewEnabled}
               reviewerEnabled={reviewerEnabled}

@@ -284,6 +284,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/views/SessionEnvironmentRow.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/session-environment-row.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/ResearchPackage.tsx",
       "risk": "P1",
       "owner": "desktop",
