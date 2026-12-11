@@ -15,6 +15,7 @@
 import type {
   ChatMessage,
   ComposerReference,
+  PermissionAction,
   PermissionRequest,
   SessionRunBlockedReason,
   SessionRunEndedOn,
@@ -90,19 +91,22 @@ export interface PermissionEntry {
 }
 
 /**
- * A sandbox network authorization Full access auto-approved for one execution.
+ * One action an approval mode auto-approved for an execution.
  *
- * No card was shown, so without this record the transcript would never say
- * which hosts one execution could reach. It is keyed by the authorization id,
- * so the live event and its replay keep one line.
+ * Always Allow publishes sandbox egress (hosts/purpose); Auto publishes the
+ * read-only decision with its action and reason. Keyed by authorization id, so
+ * the live event and its replay keep one entry.
  */
-export interface AutoAuthorizedNetwork {
+export interface AutoAuthorizedAction {
+  action?: PermissionAction;
   agentId: string;
   authorizationId: string;
   executionId: string;
-  hosts: string[];
-  purpose: string;
-  runnerId: string;
+  hosts?: string[];
+  purpose?: string;
+  reason?: string;
+  resource?: string;
+  runnerId?: string;
 }
 
 /**
@@ -185,7 +189,7 @@ export interface RunStreamState {
   lastSequence?: number;
   modelName?: string;
   /** Every sandbox network grant Full access auto-approved, oldest first. */
-  autoAuthorizedNetworks: AutoAuthorizedNetwork[];
+  autoAuthorizedActions: AutoAuthorizedAction[];
   /** Every authorization request this run raised, oldest first. */
   permissions: PermissionEntry[];
   /**
@@ -236,7 +240,7 @@ export interface RunStreamState {
 
 export function emptyRunStream(): RunStreamState {
   return {
-    autoAuthorizedNetworks: [],
+    autoAuthorizedActions: [],
     continuedTurns: 0,
     droppedEvents: 0,
     evolveRunsCreated: 0,

@@ -337,12 +337,15 @@ test("a permission option says on screen what it allows", () => {
   // Both consequences are text in the row. They were `title`s, which only a
   // mouse reaches, and this is the one switch that widens the session's reach.
   assert.match(markup, /class="session-flyout-desc" id="session-permission-ask-desc">编辑外部文件和使用互联网时始终询问/u);
+  assert.match(markup, /class="session-flyout-desc" id="session-permission-auto-desc">只读操作直接执行，其余仍会询问/u);
   assert.match(markup, /class="session-flyout-desc" id="session-permission-full-desc">可不受限制地访问互联网和您电脑上的任何文件/u);
   assert.doesNotMatch(markup, /title=/);
   // The name is the option; the sentence is its description, not part of it.
   assert.match(markup, /aria-label="请求批准"/);
   assert.match(markup, /aria-describedby="session-permission-ask-desc"/);
+  assert.match(markup, /aria-describedby="session-permission-auto-desc"/);
   assert.match(markup, /aria-describedby="session-permission-full-desc"/);
+  assert.match(markup, /aria-label="自动审批"/);
   // The mode in force is the one marked.
   assert.equal(markup.split("is-selected").length - 1, 1);
   // Idle: no running-turn note, so the flyout is not longer than its choices.

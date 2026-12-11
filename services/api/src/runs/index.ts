@@ -1507,6 +1507,24 @@ async function executeAgentRun(
     emitRequired: (permissionRequest) => {
       responseSink.emit({ request: permissionRequest, type: "permission.required" });
     },
+    onAutoAuthorized: (authorization) => {
+      const description = authorization.description;
+      const subagentId = description?.kind === "shell" || description?.kind === "python"
+        ? description.subagentId
+        : undefined;
+      void emit({
+        action: authorization.action,
+        agentId: subagentId ? `subagent:${subagentId}` : "main",
+        authorizationId: authorization.id,
+        executionId: authorization.executionId ?? runId,
+        ...(authorization.reason ? { reason: authorization.reason } : {}),
+        resource: authorization.resource,
+        runId,
+        scope: "execution",
+        source: "auto",
+        type: "permission.auto_authorized",
+      });
+    },
     readEpoch: () => store.getSessionPermissionEpoch(sessionId),
     readAuthorization: (authorizationId) => store.getPermissionAuthorization(authorizationId),
     // Record decisions JiuwenSwarm already made without a local wait limit.

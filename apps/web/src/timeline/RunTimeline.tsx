@@ -672,6 +672,10 @@ export function reduceRunTimeline(
   // only account of what it opened. Keyed by the authorization so a live event
   // and its replay land on one entry instead of stacking duplicates.
   if (event.type === "permission.auto_authorized") {
+    // The web timeline only draws the sandbox-egress form. Auto's read-only
+    // decisions are shown on the desktop; skipping them here keeps the web
+    // timeline from inventing an empty network line.
+    if (!event.hosts?.length) return finishThinking(entries);
     const finished = finishThinking(entries);
     const id = `network-authorization-${event.authorizationId}`;
     if (finished.some((entry) => entry.id === id)) return finished;
@@ -681,8 +685,8 @@ export function reduceRunTimeline(
       executionId: event.executionId,
       hosts: event.hosts,
       id,
-      purpose: event.purpose,
-      runnerId: event.runnerId,
+      purpose: event.purpose ?? "",
+      runnerId: event.runnerId ?? "",
       type: "network-authorization",
     }];
   }

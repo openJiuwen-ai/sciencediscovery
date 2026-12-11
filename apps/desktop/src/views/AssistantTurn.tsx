@@ -23,7 +23,7 @@ import { RunFailureCard } from "./RunFailureCard.js";
 import { waitSeconds } from "../permission-summary.js";
 import { TEXT } from "../text.js";
 import { isTerminalRunStatus } from "../run-stream/model.js";
-import type { AssistantTurn as Turn, PermissionEntry, RunStreamState } from "../run-stream/model.js";
+import type { AssistantTurn as Turn, AutoAuthorizedAction, PermissionEntry, RunStreamState } from "../run-stream/model.js";
 import { permissionAskIndex, permissionMatchingKey, refusedPermissions, visiblePermissions } from "../run-stream/permission.js";
 import { subagentTask } from "../run-stream/subagent.js";
 import type {
@@ -62,6 +62,47 @@ export function markOf(name: string): string {
  *  transparent PNG keeps its own soft edge instead of being redrawn in SVG. */
 export function AssistantAvatar() {
   return <div aria-hidden="true" className="avatar-mini is-brand" />;
+}
+
+/**
+ * What the approval mode let through without a card.
+ *
+ * Sandbox egress keeps its per-execution line, because the hosts are what the
+ * reader needs to see. Auto decisions are one collapsed line per turn: the
+ * count, then the action and the reason once expanded.
+ */
+function AutoAuthorizedStrip({ entries }: { entries: AutoAuthorizedAction[] }) {
+  const network = entries.filter((entry) => (entry.hosts?.length ?? 0) > 0);
+  const auto = entries.filter((entry) => entry.action !== undefined && !(entry.hosts?.length));
+  if (!network.length && !auto.length) return null;
+  return (
+    <>
+      {network.map((entry) => (
+        <div className="status-strip" key={entry.authorizationId}>
+          {TEXT.conversation.sandboxNetworkAuthorized({
+            hosts: (entry.hosts ?? []).join(", "),
+            purpose: entry.purpose ?? "",
+            runner: entry.runnerId ?? "",
+          })}
+        </div>
+      ))}
+      {auto.length > 0 ? (
+        <details className="status-strip auto-approved-strip">
+          <summary>{TEXT.conversation.autoApprovedCount(auto.length)}</summary>
+          <ul>
+            {auto.map((entry) => (
+              <li key={entry.authorizationId}>
+                {TEXT.conversation.autoApprovedDetail({
+                  action: entry.action ? TEXT.permission.actions[entry.action] : (entry.resource ?? ""),
+                  reason: entry.reason ?? "",
+                })}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </>
+  );
 }
 
 /** Actions belong to the completed reply they act on. */
@@ -1005,15 +1046,7 @@ export const AssistantTurns = memo(function AssistantTurns({
             onOpenArtifactPanel={onOpenArtifactPanel}
           />
         ) : null}
-        {run.autoAuthorizedNetworks.map((entry) => (
-          <div className="status-strip" key={entry.authorizationId}>
-            {TEXT.conversation.sandboxNetworkAuthorized({
-              hosts: entry.hosts.join(", "),
-              purpose: entry.purpose,
-              runner: entry.runnerId,
-            })}
-          </div>
-        ))}
+        <AutoAuthorizedStrip entries={run.autoAuthorizedActions} />
         <PendingCards asked={asked} context={tools} requests={pending} />
         <RefusedPermissionRow requests={refused} />
       </>
@@ -1076,17 +1109,9 @@ export const AssistantTurns = memo(function AssistantTurns({
               workspaceMedia={workspaceMedia}
             />
           ) : null}
-          {/* Full access approved these without a card, so this is the one
-              place the transcript can say which hosts an execution reached. */}
-          {run.autoAuthorizedNetworks.map((entry) => (
-            <div className="status-strip" key={entry.authorizationId}>
-              {TEXT.conversation.sandboxNetworkAuthorized({
-                hosts: entry.hosts.join(", "),
-                purpose: entry.purpose,
-                runner: entry.runnerId,
-              })}
-            </div>
-          ))}
+          {/* The approval mode approved these without a card; egress keeps its
+              per-execution line and Auto decisions share one summary. */}
+          <AutoAuthorizedStrip entries={run.autoAuthorizedActions} />
         </div>
       </div>
       <RunStatusLine aboveFiles={written} onPublishArtifact={onPublishArtifact} onRetry={onRetry} retryBlockedReason={retryBlockedReason} run={run} />

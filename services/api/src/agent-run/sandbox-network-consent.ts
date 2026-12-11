@@ -93,6 +93,7 @@ export function createSandboxNetworkConsent(options: {
     if (authorization.source === "always_allow") {
       try {
         await options.publishRunEvent?.({
+          action: "sandbox_network",
           agentId: options.agentId,
           authorizationId: authorization.id,
           executionId: options.executionId,

@@ -484,6 +484,31 @@ export function PermissionFlyout({
         ) : null}
       </button>
       <button
+        aria-describedby="session-permission-auto-desc"
+        aria-label={TEXT.composer.permissionAuto}
+        className={`session-flyout-row${mode === "auto" ? " is-selected" : ""}`}
+        onClick={() => {
+          onApprovalMode("auto");
+          onClose();
+        }}
+        type="button"
+      >
+        <span className="session-flyout-icon">
+          <ShieldGlyph />
+        </span>
+        <span className="session-flyout-text">
+          <span className="session-flyout-label">{TEXT.composer.permissionAuto}</span>
+          <span className="session-flyout-desc" id="session-permission-auto-desc">
+            {TEXT.composer.permissionAutoDesc}
+          </span>
+        </span>
+        {mode === "auto" ? (
+          <span className="session-flyout-check">
+            <CheckGlyph />
+          </span>
+        ) : null}
+      </button>
+      <button
         aria-describedby="session-permission-full-desc"
         aria-label={TEXT.composer.permissionFull}
         className={`session-flyout-row is-danger${mode === "always_allow" ? " is-selected" : ""}`}

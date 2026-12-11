@@ -677,24 +677,31 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
   | { request: PermissionRequest; type: "permission.required" }
   | { request: PermissionRequest; type: "permission.resolved" }
   /**
-   * Full-access (Always Allow) approval mode auto-approved sandbox egress for
-   * one execution without showing a card. Publishing the authorization itself
-   * keeps those grants readable in the transcript and the trajectory after a
-   * reload; it never changes the approval policy and carries no credentials.
+   * An approval mode auto-approved an action for one execution without showing
+   * a card. Always Allow publishes sandbox egress this way; Auto publishes the
+   * read-only decision it made, with its reason. Publishing the authorization
+   * itself keeps those grants readable in the transcript after a reload; it
+   * never changes the approval policy and carries no credentials.
    */
   | {
+      /** The action, when the source distinguishes more than sandbox egress. */
+      action?: PermissionAction;
       /** The Agent that asked: "main" or "subagent:<id>". */
       agentId: string;
       authorizationId: string;
       executionId: string;
-      hosts: string[];
-      purpose: string;
+      /** Sandbox egress only: the hosts the execution was allowed to reach. */
+      hosts?: string[];
+      purpose?: string;
+      /** Auto only: the policy's one-sentence reason. */
+      reason?: string;
+      resource?: string;
       /** The owning run, repeated here so the record is self-describing. */
       runId: string;
-      runnerId: string;
+      runnerId?: string;
       /** The grant only widens the one execution that consumes it. */
       scope: "execution";
-      source: "always_allow";
+      source: "always_allow" | "auto";
       type: "permission.auto_authorized";
     }
   | { review: ArtifactReviewRun; type: "artifact_review.completed" }
