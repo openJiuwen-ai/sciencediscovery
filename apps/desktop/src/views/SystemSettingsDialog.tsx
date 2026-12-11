@@ -469,7 +469,7 @@ export function SystemSettingsDialog({
             </div>
           )}
           {group === "skills" || group === "mcp" ? pane : (
-            <div className="settings-group-detail" key={group}>
+            <div className={`settings-group-detail${group === "proxies" ? " is-proxy-page" : ""}`} key={group}>
               <header className="settings-detail-header">
                 <div>
                   <h3>{meta.label}</h3>

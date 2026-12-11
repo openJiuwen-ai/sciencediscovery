@@ -2557,7 +2557,8 @@ export const ZH = {
         deleteBody: (name: string) => `删除「${name}」后不能再把任务指派给它，已经跑完的结果不受影响。`,
       },
       proxies: {
-        defaultHeading: "全局默认",
+        defaultHeading: "全局设置",
+        current: "当前",
         default: "默认策略",
         defaultHint: "未单独设置代理的模块使用此策略。",
         serversHeading: "代理服务器",
@@ -2740,6 +2741,7 @@ export const ZH = {
         },
         proxy: {
           noProxy: "绕过代理",
+          addBypass: "新增网站",
           noProxyHint: "主机或域名用逗号分隔，如 localhost,.example.com；留空使用后端的 NO_PROXY。",
           scope: "代理配置在后端机器上生效。",
           swarmNote: "JiuwenSwarm 的搜索与网页读取使用独立的网络配置，不受此处设置影响。",
