@@ -66,40 +66,89 @@ function PolicySelect({ settings, value, disabled, label, inherit = true, onChan
   onChange: (policy: ProxyPolicy) => void;
 }) {
   const text = TEXT.settings.system.proxies;
-  const options: { value: ProxyPolicy; label: string }[] = [
+  // The design's list puts the built-in routes (system, environment) before the
+  // ones the reader created, and marks the built-ins (issue #2425, PD-T1/PX-V3).
+  // The order inside each group stays the server list's own.
+  const ordered = [...settings.servers].sort((left, right) =>
+    Number(left.kind === "custom_url") - Number(right.kind === "custom_url"));
+  const options: { value: ProxyPolicy; label: string; badge?: string }[] = [
     ...(inherit ? [{ value: "inherit" as const, label: text.inherit }] : []),
     { value: "none", label: text.none },
-    ...settings.servers.map(server => ({ value: `proxy:${server.id}` as const, label: serverLabel(server, text) })),
+    ...ordered.map(server => ({
+      value: `proxy:${server.id}` as const,
+      label: serverLabel(server, text),
+      ...(server.kind === "custom_url" ? {} : { badge: text.builtIn }),
+    })),
   ];
   return <ListSelect caption={false} label={label} value={value} disabled={disabled} choices={options}
     onChange={next => { const option = options.find(item => item.value === next); if (option) onChange(option.value); }} />;
+}
+
+/** Where one route's own connection test stands. The four states the design
+ *  names, and only those: untested is the absence of an entry (issue #2425). */
+type RowTest = { state: "testing" } | { state: "ok"; elapsedMs: number } | { state: "failed"; detail?: string };
+
+/** The proxy a route stands for, or `undefined` for a route with none of its own
+ *  to test: the seeded system route reads the host's own configuration. */
+function proxyFor(server: ProxyServer, noProxy: string): ResolvedProxy | undefined {
+  if (server.kind === "environment") return { mode: "environment", noProxy };
+  if (server.kind === "custom_url" && server.url) return { mode: "url", url: server.url, noProxy };
+  return undefined;
+}
+
+/** One route's result, drawn where that route is (issue #2425, PT-V1/PT-T1):
+ *  grey 未测试, a spinner with 连接测试中, red 连接失败, and the bare elapsed
+ *  time in green once it answers. */
+function ProxyStatus({ test }: { test?: RowTest }) {
+  const text = TEXT.settings.system.proxies;
+  if (test?.state === "testing") {
+    return <span className="proxy-status is-testing" role="status">
+      <span aria-hidden="true" className="proxy-status-spinner" />{text.statusTesting}
+    </span>;
+  }
+  // One text node: `742ms`, the way the design writes it, not "742" beside "ms".
+  if (test?.state === "ok") return <span className="proxy-status is-ok" role="status">{`${test.elapsedMs}ms`}</span>;
+  if (test?.state === "failed") return <span className="proxy-status is-failed" role="status" title={test.detail}>{text.statusFailed}</span>;
+  return <span className="proxy-status is-untested">{text.statusUntested}</span>;
 }
 
 export function ProxySettings({ client, onConfirm }: { client: ApiClient; onConfirm: (request: ConfirmRequest) => void }) {
   const loaded = useLoaded(() => getProxySettings(client));
   const write = useSettingsWrite();
   const [editing, setEditing] = useState<{ server?: ProxyServer }>();
-  const [testResult, setTestResult] = useState<string>();
+  const [rowTests, setRowTests] = useState<Record<string, RowTest>>({});
   const text = TEXT.settings.system.proxies;
   const extra = TEXT.settings.system.migrated.proxy;
   const common = TEXT.settings.system.migrated.common;
   const run = (operation: () => Promise<unknown>) => write.run(async () => {
-    await operation(); setTestResult(undefined); loaded.reload();
+    await operation(); setRowTests({}); loaded.reload();
   });
   return <LoadGate loaded={loaded}>{settings => {
     const disabled = write.busy || loaded.loading;
     const selected = settings.servers.find(server => `proxy:${server.id}` === settings.defaultPolicy);
-    const test = () => void write.run(async () => {
-      let proxy: ResolvedProxy;
-      if (!selected) {
-        if (settings.defaultPolicy !== "none") throw new Error(TEXT.settings.saveFailed);
-        proxy = { mode: "direct", noProxy: settings.noProxy };
-      } else if (selected.kind === "environment") proxy = { mode: "environment", noProxy: settings.noProxy };
-      else if (selected.kind === "custom_url" && selected.url) proxy = { mode: "url", url: selected.url, noProxy: settings.noProxy };
-      else throw new Error(extra.systemTest);
-      const result = await testProxyConnectivity(client, proxy);
-      setTestResult(`${result.ok ? extra.testOk : extra.testFailed} · ${result.message} (${result.elapsedMs} ms)`);
+    // Every route that has a proxy of its own is tested, one request each: the
+    // API tests one configuration at a time, so the page asks it once per row
+    // rather than inventing a batch route (issue #2425, PT-L1). Each answer
+    // stays on its own row, so the sections below never move.
+    const testAll = () => void write.run(async () => {
+      const results: Record<string, RowTest> = {};
+      for (const server of settings.servers) {
+        const proxy = proxyFor(server, settings.noProxy ?? "");
+        if (!proxy) continue;
+        results[server.id] = { state: "testing" };
+        setRowTests({ ...results });
+        try {
+          const result = await testProxyConnectivity(client, proxy);
+          results[server.id] = result.ok
+            ? { state: "ok", elapsedMs: result.elapsedMs }
+            : { state: "failed", detail: result.message };
+        } catch (error) {
+          results[server.id] = { state: "failed", detail: error instanceof Error ? error.message : String(error) };
+        }
+        setRowTests({ ...results });
+      }
     }, false);
+    const testable = settings.servers.some(server => proxyFor(server, settings.noProxy ?? "") !== undefined);
     return <div className="proxy-settings">
       <Group heading={text.defaultHeading}>
         <div className="proxy-card">
@@ -112,19 +161,25 @@ export function ProxySettings({ client, onConfirm }: { client: ApiClient; onConf
         </div>
       </Group>
       <Group heading={text.serversHeading} actions={<>
-        <button className="proxy-text-button" type="button" disabled={disabled || selected?.kind === "system"}
-          title={selected?.kind === "system" ? extra.systemTest : undefined}
-          onClick={() => { setTestResult(undefined); test(); }}><ProxyIcon kind="test" />{extra.test}</button>
+        <button className="proxy-text-button" type="button" disabled={disabled || !testable}
+          onClick={() => { setRowTests({}); testAll(); }}><ProxyIcon kind="test" />{extra.test}</button>
         <button className="proxy-text-button" type="button" disabled={disabled} onClick={() => setEditing({})}><ProxyIcon kind="add" />{text.add}</button>
       </>}>
         <div className="proxy-card proxy-server-list">
           {!settings.servers.length ? <p className="settings-empty">{text.empty}</p> : settings.servers.map(server => {
             const name = serverName(server, text);
             return <div className="proxy-server-row" key={server.id}>
-              <div className="proxy-server-name"><strong>{name}</strong>
-                <span className="proxy-badge">{kindLabel(server.kind)}</span>
-                {selected?.id === server.id ? <span className="proxy-badge is-current">{text.current}</span> : null}
+              <div className="proxy-server-text">
+                <span className="proxy-server-name"><strong>{name}</strong>
+                  <span className="proxy-badge">{kindLabel(server.kind)}</span>
+                  {selected?.id === server.id ? <span className="proxy-badge is-current">{text.current}</span> : null}
+                </span>
+                {/* The address a custom route points at was only in a tooltip
+                    before; the design shows it as the row's second line
+                    (issue #2425, PT-C1). */}
+                {server.kind === "custom_url" && server.url ? <span className="proxy-server-url">{server.url}</span> : null}
               </div>
+              <ProxyStatus test={rowTests[server.id]} />
               <div className="proxy-row-actions">
                 <button className="proxy-icon-button" type="button" disabled={disabled} aria-label={`${name} · ${common.edit}`} title={common.edit} onClick={() => setEditing({ server })}><ProxyIcon kind="edit" /></button>
                 <button className="proxy-icon-button" type="button" disabled={disabled} aria-label={`${name} · ${common.remove}`} title={common.remove}
@@ -134,12 +189,10 @@ export function ProxySettings({ client, onConfirm }: { client: ApiClient; onConf
             </div>;
           })}
         </div>
-        {selected?.kind === "system" ? <p className="settings-note">{extra.systemTest}</p> : null}
-        {testResult ? <p className="settings-note" role="status">{testResult}</p> : null}
       </Group>
       <ProxyBypass key={settings.noProxy ?? ""} value={settings.noProxy ?? ""} disabled={disabled} write={write}
         onSave={noProxy => run(() => updateProxySettings(client, { defaultPolicy: settings.defaultPolicy, noProxy }))} />
-      <WriteStatus state={write} />
+      <WriteStatus state={write} successLabel={null} />
       <ProxyModules key={settings.servers.map(server => server.id).join(":")} client={client} settings={settings} />
       {editing ? <ProxyForm key={editing.server?.id ?? "new"} server={editing.server} disabled={disabled} write={write}
         onClose={() => setEditing(undefined)} onSave={async body => {
