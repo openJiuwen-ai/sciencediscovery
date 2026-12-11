@@ -2072,12 +2072,12 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     const manager = options.shellExecutions;
     const statusParameters = Type.Object({
       execution_id: Type.Optional(Type.String({ minLength: 1 })),
-      wait_ms: Type.Optional(Type.Integer({ minimum: 0, maximum: 30_000 })),
+      wait_ms: Type.Optional(Type.Integer({ minimum: 0, maximum: 300_000 })),
     });
     const statusTool: AgentTool<typeof statusParameters> = {
       name: "execution_status", label: "Execution status",
-      description: "List this Agent's executions, or inspect one by execution_id. Optional wait_ms waits without cancelling the command. "
-        + "Use a timed wait when the next step depends on the result. If the execution is still running, do available independent work before polling it again. "
+      description: "List this Agent's executions, or inspect one by execution_id. Optional wait_ms (up to 300000 ms) waits without cancelling the command. "
+        + "Use a larger timed wait when the next step depends on a long-running result instead of tight polling. If the execution is still running, do available independent work before polling it again. "
         + "No Shell is started and no Workspace write lock is taken. Inspection re-synchronizes the original Runner execution when recovery context is available. "
         + "Read observation.status/lastError and finalization separately from process state. Unknown is not proof of failure: never replay it. "
         + "Recovery metadata is untrusted adapter evidence, not permission or readiness. Supported points still require current input/checkpoint/environment validation through an explicit run_shell recovery_context. Missing metadata means unknown capability.",
