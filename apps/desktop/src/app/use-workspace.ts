@@ -123,7 +123,12 @@ import type { ReadableStorage } from "../state/storage.js";
 import { pendingPermissions, reconcilePermissions } from "../run-stream/permission.js";
 import { foldRunRecords, replayRun, type RunReplay } from "../run-stream/replay.js";
 import { TEXT } from "../text.js";
-import { MAX_WORKSPACE_IMAGE_BYTES, type WorkspaceMedia } from "./workspace-media.js";
+import {
+  MAX_WORKSPACE_IMAGE_BYTES,
+  settleWorkspaceRead,
+  workspaceFileFingerprint,
+  type WorkspaceMedia,
+} from "./workspace-media.js";
 import { projectFolderBridge } from "./shell-bridge.js";
 import { inheritForSession, newSessionRequest } from "./approval-mode-preference.js";
 
@@ -576,6 +581,18 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    *  Session is refreshed with the panel; another Session's is read when a
    *  document from its artifacts is opened. */
   const [mediaListings, setMediaListings] = useState<Record<string, WorkspaceFile[]>>({});
+  /** Bytes already read for a Session's preview images, keyed by path and
+   *  fingerprint, so a panel refresh that leaves a figure alone does not fetch
+   *  it again. Bounded by decoded bytes, like the transcript's reader. */
+  const mediaReads = useRef(new Map<string, {
+    bytes: number;
+    reads: Map<string, Promise<DocumentBytes>>;
+    sizes: Map<string, number>;
+  }>());
+  /** The media object each Session's previews use. It keeps its identity until
+   *  a listed file's fingerprint changes, so a refresh or a tab change does not
+   *  re-render the document or re-read its figures. */
+  const mediaCache = useRef(new Map<string, { fingerprint: string; media: WorkspaceMedia }>());
   const [executionRuns, setExecutionRuns] = useState<ExecutionRun[]>([]);
   const [reviews, setReviews] = useState<ArtifactReviewRun[]>([]);
   const [reviewerTasks, setReviewerTasks] = useState<ReviewerAuditTask[]>([]);
@@ -3113,26 +3130,75 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     [client, openFile, openPreview],
   );
 
+  /** The latest file opener, for the media objects that outlive the render
+   *  that made them. */
+  const openFileRef = useRef(openFileIn);
+  openFileRef.current = openFileIn;
+
   /**
-   * The media a document preview reads its images from.
+   * The media each Session's previews read their images from, keyed by Session.
    *
    * The listing belongs to the Session that wrote the document, not the one in
    * the conversation column: the artifact list reaches every Session's output.
-   * `undefined` while that listing has not been read, so the renderer keeps its
-   * alt text instead of claiming a file is missing.
+   * A media object keeps its identity until one of its files' fingerprints
+   * changes, so a panel refresh or a tab change does not make `WorkspaceImage`
+   * read the same bytes again and flash its loading state. `undefined` while
+   * the listing has not been read, so the renderer keeps its alt text instead
+   * of claiming a file is missing.
    */
+  const workspaceMediaBySession = useMemo(() => {
+    const bySession = new Map<string, WorkspaceMedia>();
+    for (const [session, files] of Object.entries(mediaListings)) {
+      const fingerprints = new Map<string, string>();
+      const parts: string[] = [];
+      for (const file of files) {
+        const fingerprint = workspaceFileFingerprint(file);
+        fingerprints.set(file.path, fingerprint);
+        parts.push(`${file.path}\u0000${fingerprint}`);
+      }
+      const fingerprint = parts.join("\u0001");
+      const cached = mediaCache.current.get(session);
+      if (cached !== undefined && cached.fingerprint === fingerprint) {
+        bySession.set(session, cached.media);
+        continue;
+      }
+      let reads = mediaReads.current.get(session);
+      if (reads === undefined) {
+        reads = { bytes: 0, reads: new Map(), sizes: new Map() };
+        mediaReads.current.set(session, reads);
+      }
+      const cache = reads;
+      const media: WorkspaceMedia = {
+        has: (path) => fingerprints.has(path),
+        open: (path) => { void openFileRef.current(session, { path }); },
+        read: (path) => {
+          const key = `${path}\u0000${fingerprints.get(path) ?? ""}`;
+          const hit = cache.reads.get(key);
+          if (hit !== undefined) {
+            // Touch: a read still in use is the last to be dropped.
+            cache.reads.delete(key);
+            cache.reads.set(key, hit);
+            return hit;
+          }
+          const read = readWorkspaceFile(client, session, path, MAX_WORKSPACE_IMAGE_BYTES);
+          cache.reads.set(key, read);
+          void read.then(
+            (document) => settleWorkspaceRead(cache, key, read, document.bytes.byteLength),
+            () => settleWorkspaceRead(cache, key, read, undefined),
+          );
+          return read;
+        },
+      };
+      mediaCache.current.set(session, { fingerprint, media });
+      bySession.set(session, media);
+    }
+    return bySession;
+  }, [client, mediaListings]);
+
   const workspaceMediaFor = useCallback((target?: string): WorkspaceMedia | undefined => {
     const session = target ?? sessionId;
-    if (session === undefined) return undefined;
-    const files = mediaListings[session];
-    if (files === undefined) return undefined;
-    const known = new Set(files.map((file) => file.path));
-    return {
-      has: (path) => known.has(path),
-      open: (path) => { void openFileIn(session, { path }); },
-      read: (path) => readWorkspaceFile(client, session, path, MAX_WORKSPACE_IMAGE_BYTES),
-    };
-  }, [client, mediaListings, openFileIn, sessionId]);
+    return session === undefined ? undefined : workspaceMediaBySession.get(session);
+  }, [sessionId, workspaceMediaBySession]);
 
   /**
    * Open what one run did to a file: its lines before the run's first write
