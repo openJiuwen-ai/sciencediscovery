@@ -872,13 +872,21 @@ async function runSandboxed(
       // descendant that inherited stdout/stderr keeps them open. Its own exit
       // is the outcome; whatever output already arrived stays, and a paused
       // stream still holds its buffered bytes.
+      // A process that died by a signal has no exit code. Unless something asked
+      // for the stop, which keeps its own reason (a cancel, a timeout or the
+      // quota), the signal is the outcome and is reported as a termination. It
+      // must not be dressed up as an ordinary exit 1 (#2278).
+      const termination = (): Error | undefined =>
+        child?.exitCode === null && child.signalCode !== null && stopError === undefined
+          ? new Error(`${timeoutLabel} was terminated by signal ${child.signalCode}`)
+          : undefined;
       const settleExited = () => {
         if (settled || !child) return;
         stdout += stdoutDecoder.write(drainPaused(child.stdout));
         stderr += stderrDecoder.write(drainPaused(child.stderr));
         // A normal exit is the outcome, including exit 0. A signal leaves
         // exitCode null, so the abort, quota, or timeout reason still wins.
-        finish(child.exitCode !== null ? undefined : stopError, child.exitCode ?? 1);
+        finish(termination() ?? (child.exitCode !== null ? undefined : stopError), child.exitCode ?? 1);
       };
       const stop = (error: Error) => {
         stopError ??= error;
@@ -945,7 +953,7 @@ async function runSandboxed(
           // Leave the streams paused so the buffered bytes are still readable.
           stdout += stdoutDecoder.write(drainPaused(child.stdout));
           stderr += stderrDecoder.write(drainPaused(child.stderr));
-          finish(stopError, child.exitCode ?? 1);
+          finish(termination() ?? stopError, child.exitCode ?? 1);
           return;
         }
         child.stdout.on("data", (chunk: Buffer) => {
@@ -979,7 +987,7 @@ async function runSandboxed(
           exitTimer ??= setTimeout(settleExited, graceMs);
         });
         child.once("error", (error) => finish(error));
-        child.once("close", (code) => finish(stopError, code ?? 1));
+        child.once("close", (code) => finish(termination() ?? stopError, code ?? 1));
         // The sandbox can already be gone by the time its payload is written —
         // that is what an aborted or crashed execution looks like from here.
         // A stream error with no listener becomes an uncaught exception, so a

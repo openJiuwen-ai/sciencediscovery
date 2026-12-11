@@ -796,10 +796,12 @@ describe("an execution request drives the sandbox's cards", () => {
     await closed;
   });
 
-  test("a signalled child whose close was missed keeps the stop reason", { timeout: 5_000 }, async (context) => {
+  test("a child that dies by signal ends its execution as a termination, not as a command exit", { timeout: 5_000 }, async (context) => {
     // Die by SIGKILL after listeners are attached, and leave a grandchild on
-    // the same pipes so Node records signalCode without emitting close. The
-    // timeout settle path must reject with that reason: exitCode is null.
+    // the same pipes. Nothing asked for the stop, so the signal is the outcome
+    // and has no exit code. The rest of the process group is killed with the
+    // child (#2278), so the pipes close at once: the execution ends with the
+    // signal and does not wait for a timeout to supply a reason.
     const { config, request } = await fixture(context);
     const shim = resolve(config.dataDir, "bwrap");
     await writeFile(shim, [
@@ -812,10 +814,37 @@ describe("an execution request drives the sandbox's cards", () => {
     ].join("\n"));
     await chmod(shim, 0o755);
     config.bwrapPath = shim;
-    config.execTimeoutMs = 800;
+    config.execTimeoutMs = 2_000;
     await assert.rejects(
       executePython(config, { ...request, code: "print('unreached')" }),
-      /Python execution timed out after 800 ms/u,
+      /Python execution was terminated by signal SIGKILL/u,
+    );
+  });
+
+  test("a stop's reason still wins when a signalled child's close is missed", { timeout: 5_000 }, async (context) => {
+    // The same death by signal, but the grandchild starts its own session, so
+    // the group kill cannot reach it and it keeps the pipes open: `close` never
+    // arrives. The execution timeout then asks for the stop, and that reason is
+    // what the execution reports once the observed exit is taken as its outcome.
+    const { config, request } = await fixture(context);
+    const escaped = resolve(request.workspaceRoot, "escaped").replaceAll("'", "'\\''");
+    const shim = resolve(config.dataDir, "bwrap");
+    await writeFile(shim, [
+      "#!/bin/sh",
+      "if [ \"$1\" = \"--unshare-all\" ]; then exit 0; fi",
+      `python3 -c 'import os, time; os.setsid(); open("${escaped}", "w").close(); time.sleep(2)' &`,
+      // Die only once the grandchild has left the process group.
+      `while [ ! -e "${escaped}" ]; do sleep 0.02; done`,
+      "kill -9 $$",
+      "",
+    ].join("\n"));
+    await chmod(shim, 0o755);
+    config.bwrapPath = shim;
+    config.execTimeoutMs = 400;
+    config.terminationGraceMs = 1_000;
+    await assert.rejects(
+      executePython(config, { ...request, code: "print('unreached')" }),
+      /Python execution timed out after 400 ms/u,
     );
   });
 
