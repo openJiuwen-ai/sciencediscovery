@@ -68,6 +68,10 @@ test("command credentials are redacted before the request is stored", () => {
   // A prefix is part of the variable name.
   assert.equal(redactPermissionCommand("MY_TOKEN=abc123 ls"), "MY_TOKEN=[REDACTED] ls");
   assert.equal(redactPermissionCommand("OPENAI_API_KEY=sk-abc123 ls"), "OPENAI_API_KEY=[REDACTED] ls");
+  assert.equal(redactPermissionCommand("AWS_SECRET_ACCESS_KEY=abc123 ls"), "AWS_SECRET_ACCESS_KEY=[REDACTED] ls");
+  assert.equal(redactPermissionCommand("PRIVATE_KEY=abc123 ls"), "PRIVATE_KEY=[REDACTED] ls");
+  assert.equal(redactPermissionCommand("curl -H 'Authorization: token abc123' https://example.org"),
+    "curl -H 'Authorization: token [REDACTED]' https://example.org");
   // curl's user/password pair, in all three spellings.
   assert.equal(redactPermissionCommand("curl -u user:pass https://example.org"),
     "curl -u user:[REDACTED] https://example.org");

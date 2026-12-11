@@ -261,9 +261,12 @@ function checkArguments(program: string, argv: string[]): AutoApprovalDecision |
   if (program === "sed") {
     const inPlace = args.some((arg) => arg === "-i" || arg.startsWith("-i") || arg.startsWith("--in-place"));
     const extended = args.some((arg) => arg === "-e" || arg === "--expression");
+    // A script file named by -f can contain `w` (write) or `e` (execute), so
+    // it is never proven read-only, whatever the file's path.
+    const scriptFile = args.some((arg) => arg === "-f" || arg.startsWith("-f") || arg === "--file" || arg.startsWith("--file="));
     const quiet = args.includes("-n") || args.includes("--quiet") || args.includes("--silent");
     const prints = args.some((arg) => /^\d+(,\d+)?p$/.test(arg));
-    if (inPlace || extended || !quiet || !prints) {
+    if (inPlace || extended || scriptFile || !quiet || !prints) {
       return ask("writes-or-runs", "Only a sed range that prints with -n is read-only.");
     }
   }
@@ -312,13 +315,29 @@ function checkPaths(program: string, argv: string[], input: AutoApprovalInput): 
  */
 function checkRecursiveReader(program: string, argv: string[]): AutoApprovalDecision | undefined {
   const args = argv.slice(1);
-  if (program === "grep"
-    && args.some((arg) => /^-[A-Za-z]*[rR]/.test(arg) || arg === "--recursive" || arg === "--dereference-recursive")) {
-    return ask("recursive-hidden", "A recursive grep reads hidden files, including credentials, under every directory it walks.");
+  if (program === "grep") {
+    const recursive = args.some((arg, index) =>
+      /^-[A-Za-z]*[rR]/.test(arg) || arg === "--recursive" || arg === "--dereference-recursive"
+      // `-d recurse` / `-D recurse` / `--directories[= ]recurse` walk
+      // directories exactly like -r, including dotfiles.
+      || ((arg === "-d" || arg === "-D" || arg === "--directories") && args[index + 1] === "recurse")
+      || arg === "-drecurse" || arg === "-Drecurse" || arg === "--directories=recurse");
+    if (recursive) {
+      return ask("recursive-hidden", "A recursive grep reads hidden files, including credentials, under every directory it walks.");
+    }
   }
-  if (program === "rg"
-    && args.some((arg) => arg === "--hidden" || arg === "--unrestricted" || /^-[A-Za-z]*u/.test(arg))) {
-    return ask("recursive-hidden", "This ripgrep option reads hidden files, including credentials.");
+  if (program === "rg") {
+    const followsOrIgnores = args.some((arg) =>
+      arg === "--hidden" || arg === "--unrestricted" || /^-[A-Za-z]*u/.test(arg)
+      // -L/--follow follows symlinks out of the workspace; the --no-ignore
+      // family re-enables entries the default walker skips.
+      || arg === "-L" || arg === "--follow"
+      || arg === "--no-ignore" || arg === "--no-ignore-vcs" || arg === "--no-ignore-dot"
+      || arg === "--no-ignore-parent" || arg === "--no-ignore-global" || arg === "--no-ignore-exclude"
+      || arg.startsWith("--no-ignore="));
+    if (followsOrIgnores) {
+      return ask("recursive-hidden", "This ripgrep option follows symlinks or reads hidden/ignored files, including credentials.");
+    }
   }
   return undefined;
 }
@@ -358,7 +377,9 @@ function pathArguments(program: string, argv: string[]): string[] {
         continue;
       }
       if ((program === "grep" || program === "rg" || program === "sed") && (arg === "-f" || arg === "--file")) {
-        // The next token is a file of patterns, so it is a path.
+        // The next token is a file of patterns or a sed script, so it is a
+        // path operand and must not be swallowed as a pattern.
+        patternPending = false;
         continue;
       }
       if (program === "date" && arg.startsWith("-f") && arg.length > 2) {
