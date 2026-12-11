@@ -26,7 +26,7 @@
       "externalReferences": [
         {
           "type": "vcs",
-          "url": "https://github.com/ThinkFlowLab/hyperbot/tree/674625ab148e4be357d1031a74265420defba894/packages/contracts"
+          "url": "https://github.com/ThinkFlowLab/hyperbot/tree/a3035c1043fe5f24c6a338c0ccce0472d0c31b33/packages/contracts"
         }
       ]
     },
@@ -46,7 +46,7 @@
       "externalReferences": [
         {
           "type": "vcs",
-          "url": "https://github.com/ThinkFlowLab/hyperbot/tree/674625ab148e4be357d1031a74265420defba894/packages/sdk"
+          "url": "https://github.com/ThinkFlowLab/hyperbot/tree/a3035c1043fe5f24c6a338c0ccce0472d0c31b33/packages/sdk"
         }
       ]
     }
