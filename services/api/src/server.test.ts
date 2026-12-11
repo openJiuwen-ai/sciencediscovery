@@ -1689,6 +1689,21 @@ test("the environment route refuses a change while a run is active", async (cont
     headers: authorization,
   });
   assert.equal(settings.body.effective.externalEnvironmentId, undefined);
+
+  await writeFile(resolve(root, "session-runs", `${sessionId}.json`), "[]");
+  const first = await jsonRequest<RuntimeSettingsDetails>(`${origin}/api/sessions/${sessionId}/environment`, {
+    body: JSON.stringify({ mode: "managed" }),
+    headers: authorization,
+    method: "PUT",
+  });
+  assert.equal(first.response.status, 200);
+  const noop = await jsonRequest<RuntimeSettingsDetails>(`${origin}/api/sessions/${sessionId}/environment`, {
+    body: JSON.stringify({ mode: "managed" }),
+    headers: authorization,
+    method: "PUT",
+  });
+  assert.equal(noop.response.status, 200);
+  assert.equal(noop.body.effective.externalEnvironmentId, null);
 });
 
 test("a Session's thinking controls are those of the model its next run resolves to", async (context) => {

@@ -1157,7 +1157,7 @@ test("NPU broker bindings omit observeNpuJob when the broker is disabled", () =>
   assert.equal(bindings.npuBroker, undefined);
 });
 
-async function directBindingFixture(t: TestContext, machine = "local", initiallyReady = false, pinnedExternal = false) {
+async function directBindingFixture(t: TestContext, machine = "local", initiallyReady = false, pinnedExternal = false, defaultExternal = false, managedExternal = false) {
   const root = await mkdtemp(resolve(tmpdir(), "direct-binding-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   let allowed = true, connected = true, active = true, unknown = false, revoked = false, selected = true, ready = initiallyReady;
@@ -1186,11 +1186,13 @@ async function directBindingFixture(t: TestContext, machine = "local", initially
     npuDeviceSelection: () => [],
     resolveSandboxEgressProxy: () => undefined,
     getSessionSettings: () => ({
-      effective: pinnedExternal ? { externalEnvironmentId: "external-1" } : {},
+      effective: managedExternal
+        ? { externalEnvironmentId: null }
+        : pinnedExternal ? { externalEnvironmentId: "external-1" } : {},
       overrides: {}, sources: {},
     }),
-    getDefaultExternalEnvironmentId: () => undefined,
-    listEnvironments: () => pinnedExternal
+    getDefaultExternalEnvironmentId: () => defaultExternal ? "external-1" : undefined,
+    listEnvironments: () => pinnedExternal || defaultExternal
       ? [{ currentRevisionId: "external-rev-1", id: "external-1", kind: "external", status: "ready" }]
       : [],
     notifications: { markRead() {} },
@@ -1246,6 +1248,18 @@ test("a Session-pinned external environment only applies on the Runner that owns
   await remote.binding.executeScientific!("python", "print('remote')", undefined, "ephemeral", undefined, undefined, "remote");
   assert.equal(remote.dispatches.at(-1)?.environmentRevisionId, undefined,
     "a remote Runner must not receive a local external revision id");
+});
+
+test("the global environment default applies when the Session inherits, and managed suppresses it", async t => {
+  const inherited = await directBindingFixture(t, "local", true, false, true);
+  await inherited.binding.executeScientific!("python", "print('global')", "model-revision", "ephemeral");
+  assert.equal(inherited.dispatches.at(-1)?.environmentRevisionId, "external-rev-1",
+    "an inherited Session resolves the global external default");
+
+  const managed = await directBindingFixture(t, "local", true, false, false, true);
+  await managed.binding.executeScientific!("python", "print('managed')", "model-revision", "ephemeral");
+  assert.equal(managed.dispatches.at(-1)?.environmentRevisionId, undefined,
+    "an explicit managed choice suppresses the model's environment");
 });
 
 test("shell and direct-host approvals carry the structured description a client composes", async t => {
