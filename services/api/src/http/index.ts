@@ -3427,11 +3427,16 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const environmentId = typeof body?.environmentId === "string" && body.environmentId.trim()
           ? body.environmentId.trim()
           : undefined;
-        try {
-          await store.setDefaultExternalEnvironmentId(environmentId);
-        } catch (error) {
-          return sendError(response, 400, error instanceof Error ? error.message : "Default environment rejected");
+        if (environmentId) {
+          const environment = store.listEnvironments().find((candidate) => candidate.id === environmentId);
+          if (!environment || environment.kind !== "external") {
+            return sendError(response, 400, "Default environment must be an external environment");
+          }
+          if (environment.status !== undefined && environment.status !== "ready") {
+            return sendError(response, 400, `Environment ${environmentId} is ${environment.status}`);
+          }
         }
+        await store.setDefaultExternalEnvironmentId(environmentId);
         sendJson(response, 200, { environmentId: environmentId ?? null });
         return;
       }

@@ -12213,6 +12213,13 @@ test("API validates, creates, defaults and deletes external environments without
   const createdEnvironment = JSON.parse(createdText) as Environment;
   assert.equal(createdEnvironment.kind, "external");
 
+  const unknownDefault = await fetch(`${origin}/api/environments/default`, {
+    body: JSON.stringify({ environmentId: "not-an-environment" }),
+    headers: { ...authorization, "content-type": "application/json" },
+    method: "PUT",
+  });
+  assert.equal(unknownDefault.status, 400);
+
   const setDefault = await fetch(`${origin}/api/environments/default`, {
     body: JSON.stringify({ environmentId: createdEnvironment.id }),
     headers: { ...authorization, "content-type": "application/json" },
