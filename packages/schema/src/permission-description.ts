@@ -125,6 +125,7 @@ export function redactPermissionCommand(command: string): string {
     .replace(new RegExp(`(${secretKey}\\s*[=:]\\s*)(["'])([^"']*)\\2`, "gi"), "$1$2[REDACTED]$2")
     .replace(/(--(?:password|token|api-key|secret)(?:\s+|=))(["'])([^"']*)\2/gi, "$1$2[REDACTED]$2")
     .replace(/(\s(?:-u|--user)(?:\s+|=))(["'])([^"']*)\2/gi, "$1$2[REDACTED]$2")
+    .replace(/(\s(?:-u|--user))(["'])([^"']*)\2/gi, "$1$2[REDACTED]$2")
     .replace(new RegExp(`(${secretKey}\\s*[=:]\\s*)([^\\s"'\`;]+)`, "gi"), "$1[REDACTED]")
     .replace(/(--(?:password|token|api-key|secret)(?:\s+|=))([^\s"'`;]+)/gi, "$1[REDACTED]")
     .replace(/(\s(?:-u|--user)(?:\s+|=))([^\s:]+):([^\s"'`;]+)/gi, "$1$2:[REDACTED]")
