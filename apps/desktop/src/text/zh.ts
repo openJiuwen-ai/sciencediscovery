@@ -2643,7 +2643,7 @@ export const ZH = {
           externalDefault: "默认",
           externalUnavailable: "外部环境不可用",
           externalAuthorize: "允许安装软件包",
-          externalAuthorized: "可安装",
+          externalAuthorized: "外部环境 · 可安装",
           externalAuthorizeTitle: "允许向这个环境安装软件包？",
           externalAuthorizeBody: "平台会直接写入你的环境，可能升级、覆盖或与已有包冲突。关闭授权后不再写入。",
           externalAuthorizeHint: "默认只读；只有明确授权后，平台发起的安装才会写入这个环境。",

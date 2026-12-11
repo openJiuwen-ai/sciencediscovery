@@ -2609,7 +2609,7 @@ export const EN: Text = {
           externalDefault: "Default",
           externalUnavailable: "External environments are unavailable",
           externalAuthorize: "Allow package installation",
-          externalAuthorized: "Writable",
+          externalAuthorized: "External · installs allowed",
           externalAuthorizeTitle: "Allow package installation into this environment?",
           externalAuthorizeBody: "The platform writes directly into your environment and may upgrade, overwrite or conflict with existing packages. Turning it off stops further writes.",
           externalAuthorizeHint: "Read-only by default; only an explicit authorization lets platform installs write here.",
