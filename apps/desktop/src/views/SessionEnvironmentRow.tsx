@@ -97,11 +97,12 @@ export function SessionEnvironmentRow({ client, sessionId, disabled = false }: {
   // A stored pin can outlive the environment when a venv is moved or
   // re-registered. Do not render its raw id as if it were a name, and do not
   // silently fall back to the managed environment either.
-  const missing = value?.mode === "external" && externalName === undefined;
+  const listLoaded = loaded.value?.listError === undefined;
+  const missing = value?.mode === "external" && externalName === undefined && listLoaded;
   const label = value?.mode === "managed"
     ? TEXT.composer.environmentManaged
     : value?.mode === "external"
-      ? (externalName ?? TEXT.composer.environmentMissing)
+      ? (externalName ?? (listLoaded ? TEXT.composer.environmentMissing : value.environmentId))
       : TEXT.composer.environmentFollowGlobal;
   return <>
     <button
