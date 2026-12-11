@@ -310,6 +310,11 @@
           "source": "services/api/src/mcp/model-view-retention-st.test.ts",
           "layer": "st",
           "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/http/archive-configuration.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
@@ -5814,6 +5819,11 @@
           "source": "services/api/src/artifact-annotation-diff.st.test.ts",
           "layer": "st",
           "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/composer-reference-lifecycle.st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
         }
       ]
     },
@@ -5824,6 +5834,11 @@
       "tests": [
         {
           "source": "services/api/src/artifact-annotation-diff.st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/account-body.st.test.ts",
           "layer": "st",
           "complexity": "C2"
         }
@@ -5884,6 +5899,11 @@
       "tests": [
         {
           "source": "services/api/src/download-restart.st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/continuation-process-recovery.st.test.ts",
           "layer": "st",
           "complexity": "C2"
         }

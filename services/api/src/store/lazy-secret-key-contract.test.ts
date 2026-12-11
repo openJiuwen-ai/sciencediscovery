@@ -147,7 +147,7 @@ test("ensureSecretKey emits resolution telemetry with the boot anchor (W34-4)", 
     "load() must record the boot anchor for ensureSecretKey's bootMs field");
 });
 
-test("the sample-session seed is fire-and-forget off the ready path (W37-1)", async () => {
+test("the sample-session seed runs after the ready path and drains at shutdown (W37-1)", async () => {
   // Live regression context: the 18th package's first-install boot measured
   // initialize_platform_services at 6307ms, of which 5426ms was the DPAPI
   // key resolution parked there by the seed chain — seedSampleSession →

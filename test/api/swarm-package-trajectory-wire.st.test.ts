@@ -91,7 +91,8 @@ test("excluding the full Swarm trajectory keeps the transcript, outcome and traj
   const original = await f.execute("Keep the final instrument statement with no private working trace.");
   const originalAnswer = (await f.transcript(f.sessionId)).messages.find(row => row.id === original.assistantMessageId);
   assert.ok(originalAnswer?.role === "assistant" && originalAnswer.content);
-  const source = await f.input(f.sessionId, original.id);
+  const source = (await f.index(f.sessionId)).entries.filter(row => row.requestExecutionId === original.id && row.eventType === "context.captured");
+  assert.ok(source.length > 0);
   const target = await f.project("Transcript only calibration archive");
   const session = await f.restore(target, await f.download({ trajectory: false }));
   const stored = (await f.runs(session)).find(row => row.prompt === original.prompt);
@@ -99,13 +100,24 @@ test("excluding the full Swarm trajectory keeps the transcript, outcome and traj
   const copied = await f.transcript(session);
   assert.ok(copied.messages.some(row => row.content === original.prompt));
   assert.ok(copied.messages.some(row => row.role === "assistant" && row.content === originalAnswer.content));
-  const summary = await f.input(session, stored.id);
-  assert.ok(summary.context && source.context);
-  assert.deepEqual(summary.context.input, source.context.input);
-  assert.deepEqual(summary.context.assembly, {});
-  assert.deepEqual(summary.context.state, {});
-  assert.equal((summary.value as { exportSummary?: boolean }).exportSummary, true);
-  assert.equal((await f.item(session, source.entry.id)).status, 404);
+  // The complete default is a superset of necessary: it keeps every trajectory
+  // index entry and summarizes the details instead of dropping the inputs
+  // (#1629), so the imported session retains the captured model inputs.
+  const retained = (await f.index(session)).entries.filter(row => row.requestExecutionId === stored.id && row.eventType === "context.captured");
+  assert.deepEqual(retained.map(entry => entry.turn), source.map(entry => entry.turn));
+  for (const [offset, entry] of retained.entries()) {
+    const originalEntry = source[offset]!;
+    const [originalDetail, summary] = await Promise.all([
+      f.item(f.sessionId, originalEntry.id).then(response => json<TrajectoryDetail>(response)),
+      f.item(session, entry.id).then(response => json<TrajectoryDetail>(response)),
+    ]);
+    assert.ok(summary.context && originalDetail.context);
+    assert.deepEqual(summary.context.input, originalDetail.context.input);
+    assert.deepEqual(summary.context.assembly, {});
+    assert.deepEqual(summary.context.state, {});
+    assert.equal((summary.value as { exportSummary?: boolean } | null)?.exportSummary, true);
+    assert.equal((await f.item(session, originalEntry.id)).status, 404);
+  }
 });
 
 test("a single-session complete Swarm package excludes the sibling SDK trajectory while preserving the selected run", async t => {

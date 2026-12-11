@@ -332,6 +332,8 @@ test("the actual Agent graph search ranks a later record matching two terms abov
     [{ name: "query_graph", args: { query: "rubidium neon" } }]);
   const hits = result.results[0]?.hits as MemoryGraphHit[];
   assert.ok(Array.isArray(hits));
+  // Each upload is mirrored as a SourceFile and as its Artifact version, so the
+  // graph returns both; count the input files this case is about.
   assert.deepEqual(hits.filter(hit => hit.label === "SourceFile").map(hit => hit.id), [twoTerms, singleTerm]);
 });
 

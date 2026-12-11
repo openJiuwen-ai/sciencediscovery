@@ -3615,7 +3615,18 @@ export async function publishRunEvent(
     });
     record = { ...persisted, event };
   } else {
-    record = await store.appendSessionRunEvent(sessionId, runId, event);
+    try {
+      record = await store.appendSessionRunEvent(sessionId, runId, event);
+    } catch (error) {
+      // The in-memory reservation suppresses concurrent duplicate publishers,
+      // but a failed append did not commit a resolution. Leave its owner known
+      // so a retry of the already-decided permission can repair durable replay.
+      if (event.type === "permission.resolved") {
+        const owner = permissionEventOwners.get(permissionEventKey(sessionId, event.request.id));
+        if (owner?.runId === runId) owner.resolved = false;
+      }
+      throw error;
+    }
   }
   const subscribers = runEventSubscribers.get(runSubscriberKey(sessionId, runId));
   if (subscribers) {
