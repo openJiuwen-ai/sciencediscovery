@@ -1,12 +1,13 @@
 // Copyright (C) 2026 Huawei Technologies Co., Ltd
 // SPDX-License-Identifier: Apache-2.0
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { createTest } from '../test/support/tagged/compat.mjs';
 
 const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
 
-const callers = ['nightly.yml', 'release.yml', 'package.yml'];
+const workflowDirectory = new URL('../.github/workflows/', import.meta.url);
+const callerFiles = readdirSync(workflowDirectory).filter((file) => file.endsWith('.yml')).sort();
 
 const indentation = (line) => line.length - line.trimStart().length;
 const isContent = (line) => line.trim() !== '' && !line.trimStart().startsWith('#');
@@ -177,8 +178,10 @@ function workflowCallProblems(file, text, readWorkflow) {
 }
 
 test('every reusable-workflow call matches the called workflow_call input contract', () => {
-  const read = (file) => readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), 'utf8');
-  const problems = callers.flatMap((file) => workflowCallProblems(file, read(file), (called) => {
+  const read = (file) => readFileSync(new URL(file, workflowDirectory), 'utf8');
+  const calls = callerFiles.flatMap((file) => localWorkflowCalls(read(file)));
+  assert.ok(calls.length > 0, 'the workflow scan found no local workflow_call');
+  const problems = callerFiles.flatMap((file) => workflowCallProblems(file, read(file), (called) => {
     try {
       return read(called);
     } catch {
