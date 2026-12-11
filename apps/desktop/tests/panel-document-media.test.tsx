@@ -146,7 +146,8 @@ function backend(): Backend {
       if (url.pathname.endsWith("/artifact-reviews")) return [];
       if (url.pathname.endsWith("/reviewer-audit-tasks")) return [];
       if (url.pathname.endsWith("/reviewer-specialist/settings")) return { enabled: false };
-      if (url.pathname.endsWith("/files")) return files[sessionId] ?? [];
+      // A real listing read returns a new array and new objects every time.
+      if (url.pathname.endsWith("/files")) return (files[sessionId] ?? []).map((file) => ({ ...file }));
       if (url.pathname.endsWith("/workspace/artifacts")) return reportOutput(sessionId);
       if (url.pathname.endsWith("/runs") || url.pathname.endsWith("/executions")) return [];
       if (/^\/api\/sessions\/[^/]+$/.test(url.pathname)) return session(sessionId);
@@ -184,6 +185,25 @@ async function mountWorkspace(client: ApiClient) {
   }
   await act(async () => { renderer = create(<Harness />); });
   return { get handle() { return handle; }, close: () => act(async () => renderer.unmount()) };
+}
+
+/** A workspace whose ApiClient can be replaced, the way App rebuilds it when the token changes. */
+async function mountSwitchableWorkspace(client: ApiClient) {
+  let handle!: ReturnType<typeof useWorkspace>;
+  let renderer!: ReactTestRenderer;
+  let setActive!: (client: ApiClient) => void;
+  function Harness({ initial }: { initial: ApiClient }) {
+    const [active, setClient] = React.useState(initial);
+    setActive = setClient;
+    handle = useWorkspace(active, () => {});
+    return null;
+  }
+  await act(async () => { renderer = create(<Harness initial={client} />); });
+  return {
+    get handle() { return handle; },
+    setClient: (next: ApiClient) => act(async () => { setActive(next); }),
+    close: () => act(async () => renderer.unmount()),
+  };
 }
 
 async function mountPanel(client: ApiClient) {
@@ -305,6 +325,41 @@ test("a panel refresh that leaves the figure alone reuses the media and its read
     const beforeRewrite = api.fileReads.length;
     await third!.read("reports/fig.png");
     assert.ok(api.fileReads.length > beforeRewrite, "the rewritten file is read again");
+  } finally {
+    await view.close();
+  }
+});
+
+test("a new ApiClient makes new media and reads with its own token", async () => {
+  const first = backend();
+  const second = backend();
+  // The same listing content; only the client (and its bearer token) changed.
+  second.files = first.files;
+  const view = await mountSwitchableWorkspace(first.client);
+  try {
+    await act(async () => { await view.handle.actions.openSession("a"); });
+    await flush();
+
+    const before = view.handle.actions.workspaceMediaFor("a");
+    assert.ok(before);
+    await before.read("reports/fig.png");
+    assert.equal(first.fileReads.length, 1);
+
+    // Same client and fingerprint: the refresh reuses the media and its read.
+    await act(async () => { await view.handle.actions.publishWorkspaceArtifact("reports/fig.png", "run-1"); });
+    await flush();
+    assert.equal(view.handle.actions.workspaceMediaFor("a"), before);
+
+    // A token change rebuilds the client. The old media must not be handed back,
+    // and its cached read must not be served under the new token.
+    await view.setClient(second.client);
+    await flush();
+    const after = view.handle.actions.workspaceMediaFor("a");
+    assert.ok(after);
+    assert.notEqual(after, before, "a new client makes a new media object");
+    await after.read("reports/fig.png");
+    assert.equal(second.fileReads.length, 1, "the new client reads the figure");
+    assert.equal(first.fileReads.length, 1, "the old client is not used after the token change");
   } finally {
     await view.close();
   }
