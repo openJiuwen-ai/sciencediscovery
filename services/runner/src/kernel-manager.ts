@@ -56,9 +56,9 @@ import {
   validatedWorkspace,
   workspaceBindArguments,
   workspaceQuotaExceededMessage,
-  assertWorkspaceWithinLimit,
+  settleWorkspace,
   workspaceLimitFor,
-  workspaceRecoveryGrowthMessage,
+  workspaceRecoveryLimitMessage,
   workspaceSnapshot,
   workspaceUsageBytes,
   type SandboxLaunch,
@@ -373,7 +373,7 @@ export class KernelManager {
       "maxOutputBytes",
     );
     // A workspace already over its quota is admitted with its current size as the limit (#2279).
-    const workspaceLimit = await workspaceLimitFor(workspaceRoot, maxWorkspaceBytes);
+    const workspaceLimit = await workspaceLimitFor(this.config.dataDir, workspaceRoot, maxWorkspaceBytes);
 
     const lostStateKey = JSON.stringify([request.permissionEpoch.sessionId, request.agentId, language]);
     for (const [existingKey, existing] of this.kernels) {
@@ -428,14 +428,14 @@ export class KernelManager {
     const before = await workspaceSnapshot(workspaceRoot);
     const startedAt = new Date().toISOString();
     let checkingQuota = false;
-    const quotaTimer = workspaceLimit.ceiling > 0
+    const quotaTimer = workspaceLimit.whileRunning > 0
       ? setInterval(() => {
           if (checkingQuota) return;
           checkingQuota = true;
           void workspaceUsageBytes(workspaceRoot).then((bytes) => {
-            if (bytes > workspaceLimit.ceiling) {
+            if (bytes > workspaceLimit.whileRunning) {
               void kernel!.stop(workspaceLimit.recovery
-                ? workspaceRecoveryGrowthMessage(workspaceLimit.ceiling)
+                ? workspaceRecoveryLimitMessage(workspaceLimit.ceiling, 0, false)
                 : workspaceQuotaExceededMessage(workspaceLimit.ceiling));
             }
           }).finally(() => { checkingQuota = false; });
@@ -450,10 +450,14 @@ export class KernelManager {
         maxOutputBytes,
         signal,
       );
+    } catch (error) {
+      // A recovery execution that was stopped must not keep what it created either.
+      await settleWorkspace(this.config.dataDir, workspaceRoot, workspaceLimit).catch(() => undefined);
+      throw error;
     } finally {
       if (quotaTimer) clearInterval(quotaTimer);
     }
-    await assertWorkspaceWithinLimit(workspaceRoot, workspaceLimit);
+    await settleWorkspace(this.config.dataDir, workspaceRoot, workspaceLimit);
     const after = await workspaceSnapshot(workspaceRoot);
     const createdFiles = [...after.keys()].filter((path) => !before.has(path)).toSorted();
     const modifiedFiles = [...after.entries()]

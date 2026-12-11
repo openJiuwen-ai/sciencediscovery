@@ -20,7 +20,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
-import { access, lstat, mkdir, mkdtemp, open, readdir, readlink, realpath, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
+import { access, lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
 import { dirname, delimiter, isAbsolute, parse, relative, resolve, sep } from "node:path";
 
 import {
@@ -269,10 +269,30 @@ export function workspaceOverQuotaMessage(limit: number): string {
     + `(current limit from system quota settings / SCIENCE_AGENT_MAX_WORKSPACE_BYTES; set to 0 for unlimited)`;
 }
 
-export function workspaceRecoveryGrowthMessage(limit: number): string {
-  return `Workspace grew beyond its ${limit} byte starting size during the execution `
-    + `(the workspace is over its quota, so an execution there may only remove content; `
-    + `current limit from system quota settings / SCIENCE_AGENT_MAX_WORKSPACE_BYTES, set to 0 for unlimited)`;
+/**
+ * Said when an execution in a workspace that is over its quota leaves it larger
+ * than the execution was allowed to. `removed` counts the files the execution
+ * created, which the Runner has removed again. `unrepaid` says that the
+ * workspace is still above the limit, so that no execution can start in it.
+ */
+export function workspaceRecoveryLimitMessage(limit: number, removed: number, unrepaid: boolean): string {
+  return `Workspace is above the ${limit} bytes an execution may leave in a workspace that is over its quota, `
+    + "so an execution there may remove content but not add to it"
+    + (removed > 0 ? `. The Runner removed the ${removed} file${removed === 1 ? "" : "s"} this execution created` : "")
+    + (unrepaid
+      ? ". Files that already existed are larger than before, so no execution can start in this workspace"
+        + " until content is removed outside an execution or the quota is raised"
+      : `. Remove content until the workspace is at or below ${limit} bytes, or raise the quota`)
+    + ` (current limit from system quota settings / SCIENCE_AGENT_MAX_WORKSPACE_BYTES; set to 0 for unlimited)`;
+}
+
+/**
+ * Said when no execution can start in a workspace that is over its quota,
+ * because an earlier execution left the workspace larger than allowed.
+ */
+export function workspaceUnrepaidMessage(quota: number, allowed: number): string {
+  return `${workspaceOverQuotaMessage(quota)} An earlier execution left the workspace larger than the ${allowed} bytes allowed there, `
+    + "so no execution can start in it until content is removed outside an execution or the quota is raised";
 }
 
 export async function workspaceSnapshot(workspaceRoot: string): Promise<Map<string, string>> {
@@ -672,38 +692,151 @@ export function environmentPrefixBindArguments(prefixPath: string): string[] {
 
 /** The largest workspace an execution may leave behind. A ceiling of `0` means no limit. */
 export interface WorkspaceLimit {
+  /** The size the workspace must not exceed once the execution has ended. */
   ceiling: number;
-  /** The workspace was already over its quota when the execution started, so the execution may only keep it from growing. */
+  /**
+   * The workspace was already over its quota when the execution started. Such
+   * an execution may remove content, but it may not leave the workspace larger
+   * than `ceiling`.
+   */
   recovery: boolean;
+  /** The size the workspace must not exceed while the execution runs. */
+  whileRunning: number;
+  /** Every path in the workspace when the execution started. Empty when nothing is limited. */
+  paths: ReadonlySet<string>;
+}
+
+/** The bytes in a workspace snapshot. Symlinks are recorded with a size of 0. */
+function snapshotUsage(snapshot: Map<string, string>): number {
+  let total = 0;
+  for (const fingerprint of snapshot.values()) total += Number(fingerprint.slice(0, fingerprint.indexOf(":")));
+  return total;
+}
+
+/**
+ * Where the Runner remembers, per workspace, the size at which the workspace
+ * first went over its quota. The file lives with the Runner's other
+ * per-workspace state and not in the workspace: a command must not read or
+ * change it, and an external folder must not receive files beside it. The key
+ * is a digest for the same reason as in `persistentPythonUserBase`.
+ */
+async function recoveryCeilingFile(dataDir: string, workspaceRoot: string): Promise<string> {
+  // The real path, so that two spellings of one workspace share one remembered size.
+  const key = createHash("sha256").update(await realpath(workspaceRoot)).digest("hex");
+  return resolve(dataDir, "runner-runtime", "workspace-quota", `${key}.json`);
+}
+
+/** The remembered size for a workspace, or `undefined` when it has none. */
+async function rememberedCeiling(dataDir: string, workspaceRoot: string): Promise<number | undefined> {
+  const text = await readFile(await recoveryCeilingFile(dataDir, workspaceRoot), "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  // A file that cannot be read as a size is treated as none. The cost of that
+  // is one admission without a remembered size, not a workspace that cannot run.
+  const ceiling = text === undefined ? undefined : (JSON.parse(text) as { ceiling?: unknown }).ceiling;
+  return typeof ceiling === "number" && Number.isSafeInteger(ceiling) && ceiling > 0 ? ceiling : undefined;
+}
+
+/** Remembers the size for a workspace, or forgets it when `ceiling` is `undefined`. */
+async function rememberCeiling(dataDir: string, workspaceRoot: string, ceiling: number | undefined): Promise<void> {
+  const file = await recoveryCeilingFile(dataDir, workspaceRoot);
+  if (ceiling === undefined) {
+    await rm(file, { force: true });
+    return;
+  }
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, `${JSON.stringify({ ceiling })}\n`);
 }
 
 /**
  * The limit an execution works under, taken from the workspace as it is when
- * the execution starts. A workspace within its quota gets the quota as its limit.
+ * the execution starts. A workspace within its quota gets the quota as its
+ * limit.
  *
- * One that is already over its quota is admitted as a recovery execution whose
- * limit is its current size. It used to be refused before its command ran,
- * which also refused the command that would have removed the oversized content:
- * nothing could then run in that workspace until a person raised the quota or
- * switched it off (#2279). A recovery execution can only leave the workspace
- * smaller than it found it.
+ * A workspace that is already over its quota used to be refused before its
+ * command ran. That also refused the command that would have removed the
+ * oversized content, so nothing could run there until a person raised the
+ * quota or switched it off (#2279). It is now admitted as a recovery
+ * execution, which may remove content but may not leave the workspace larger.
+ *
+ * The size a recovery execution may leave behind is remembered per workspace:
+ * it is the size the workspace had when it first went over its quota, and it
+ * only goes down. Without that, every refused attempt to add content would
+ * raise the size the next attempt starts from. A workspace that is larger than
+ * its remembered size has been left so by an earlier execution, and no
+ * execution starts in it until the excess is gone.
  */
-export async function workspaceLimitFor(workspaceRoot: string, maxWorkspaceBytes: number): Promise<WorkspaceLimit> {
-  if (maxWorkspaceBytes === 0) return { ceiling: 0, recovery: false };
-  const usage = await workspaceUsageBytes(workspaceRoot);
-  return usage > maxWorkspaceBytes
-    ? { ceiling: usage, recovery: true }
-    : { ceiling: maxWorkspaceBytes, recovery: false };
+export async function workspaceLimitFor(dataDir: string, workspaceRoot: string, maxWorkspaceBytes: number): Promise<WorkspaceLimit> {
+  if (maxWorkspaceBytes === 0) return { ceiling: 0, recovery: false, whileRunning: 0, paths: new Set() };
+  const snapshot = await workspaceSnapshot(workspaceRoot);
+  const admitted = snapshotUsage(snapshot);
+  if (admitted <= maxWorkspaceBytes) {
+    // Back within its quota, so there is no size left to recover to.
+    await rememberCeiling(dataDir, workspaceRoot, undefined);
+    return { ceiling: maxWorkspaceBytes, recovery: false, whileRunning: maxWorkspaceBytes, paths: new Set() };
+  }
+  const remembered = await rememberedCeiling(dataDir, workspaceRoot);
+  if (remembered !== undefined && admitted > remembered) throw new Error(workspaceUnrepaidMessage(maxWorkspaceBytes, remembered));
+  const ceiling = remembered ?? admitted;
+  await rememberCeiling(dataDir, workspaceRoot, ceiling);
+  return { ceiling, recovery: true, whileRunning: admitted, paths: new Set(snapshot.keys()) };
 }
 
-/** Fails when the workspace is larger than the execution was allowed to leave it. */
-export async function assertWorkspaceWithinLimit(workspaceRoot: string, limit: WorkspaceLimit): Promise<void> {
+/**
+ * Applies an execution's limit once its process has ended. It is also called
+ * when the run itself failed, so that a stopped recovery execution keeps
+ * nothing it created either.
+ *
+ * A workspace within its limit is accepted. A recovery execution that left the
+ * workspace smaller than its remembered size lowers that size.
+ *
+ * One that left the workspace above its limit fails. In a recovery execution
+ * the files it created are then removed, so a refused attempt to add content
+ * cannot make the workspace larger. What it changed in files that already
+ * existed stays, because the Runner has no copy of their earlier content: the
+ * workspace is then above its remembered size, and `workspaceLimitFor` admits
+ * no further execution in it until the excess is removed.
+ */
+export async function settleWorkspace(dataDir: string, workspaceRoot: string, limit: WorkspaceLimit): Promise<void> {
   if (limit.ceiling === 0) return;
-  if (await workspaceUsageBytes(workspaceRoot) > limit.ceiling) {
-    throw new Error(limit.recovery
-      ? workspaceRecoveryGrowthMessage(limit.ceiling)
-      : workspaceOverQuotaMessage(limit.ceiling));
+  const after = await workspaceSnapshot(workspaceRoot);
+  const remaining = snapshotUsage(after);
+  if (remaining <= limit.ceiling) {
+    if (limit.recovery) await rememberCeiling(dataDir, workspaceRoot, Math.min(limit.ceiling, remaining));
+    return;
   }
+  if (!limit.recovery) throw new Error(workspaceOverQuotaMessage(limit.ceiling));
+  const created = [...after.keys()].filter((path) => !limit.paths.has(path));
+  for (const path of created) {
+    const target = resolve(workspaceRoot, ...path.split("/"));
+    // A snapshot path is relative to the workspace, so this holds for each of them.
+    if (!relative(workspaceRoot, target).startsWith("..")) await rm(target, { force: true });
+  }
+  const unrepaid = created.length === 0 || snapshotUsage(await workspaceSnapshot(workspaceRoot)) > limit.ceiling;
+  throw new Error(workspaceRecoveryLimitMessage(limit.ceiling, created.length, unrepaid));
+}
+
+/**
+ * Runs an execution's process under its workspace limit. The limit is applied
+ * when the process has ended, and also when the run fails, so that nothing a
+ * recovery execution created is kept because the run was stopped.
+ */
+async function runWithinWorkspaceLimit<T>(
+  dataDir: string,
+  workspaceRoot: string,
+  limit: WorkspaceLimit,
+  run: () => Promise<T>,
+): Promise<T> {
+  let result: T;
+  try {
+    result = await run();
+  } catch (error) {
+    await settleWorkspace(dataDir, workspaceRoot, limit).catch(() => undefined);
+    throw error;
+  }
+  await settleWorkspace(dataDir, workspaceRoot, limit);
+  return result;
 }
 
 const LOCAL_PYTHON_PACKAGES_MOUNT = "/opt/sciencediscovery-python-packages";
@@ -956,15 +1089,15 @@ async function runSandboxed(
             }
           }, timeoutMs)
         : undefined;
-      const quotaTimer = limit.ceiling > 0
+      const quotaTimer = limit.whileRunning > 0
         ? setInterval(() => {
             if (checkingQuota || settled) return;
             checkingQuota = true;
             void workspaceUsageBytes(workspaceRoot)
               .then((bytes) => {
-                if (bytes > limit.ceiling && !settled) {
+                if (bytes > limit.whileRunning && !settled) {
                   stop(new Error(limit.recovery
-                    ? workspaceRecoveryGrowthMessage(limit.ceiling)
+                    ? workspaceRecoveryLimitMessage(limit.ceiling, 0, false)
                     : workspaceQuotaExceededMessage(limit.ceiling)));
                 }
               })
@@ -1787,7 +1920,7 @@ export async function executePython(
   const maxWorkspaceBytes = effectiveWorkspaceQuota(resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes"), request);
   const maxOutputBytes = resolveQuotaBytes(request.maxOutputBytes, config.maxOutputBytes, "maxOutputBytes");
   const workspaceRoot = await validatedWorkspace(config.dataDir, request.workspaceRoot, authorizedWorkspaceRoots(config, request));
-  const workspaceLimit = await workspaceLimitFor(workspaceRoot, maxWorkspaceBytes);
+  const workspaceLimit = await workspaceLimitFor(config.dataDir, workspaceRoot, maxWorkspaceBytes);
   const readOnlyWorkspaceRoot = request.readOnlyWorkspaceRoot
     ? await validatedWorkspace(config.dataDir, request.readOnlyWorkspaceRoot, authorizedWorkspaceRoots(config, request))
     : undefined;
@@ -1895,7 +2028,7 @@ export async function executePython(
     ] : ["--vanilla", "--slave"]),
   ];
 
-  const processResult = await runSandboxed(
+  const processResult = await runWithinWorkspaceLimit(config.dataDir, workspaceRoot, workspaceLimit, () => runSandboxed(
     config,
     launch,
     commandArguments,
@@ -1907,8 +2040,7 @@ export async function executePython(
     workspaceLimit,
     maxOutputBytes,
     seccompVariantFor(networkAccess, Boolean(npu)),
-  );
-  await assertWorkspaceWithinLimit(workspaceRoot, workspaceLimit);
+  ));
 
   const after = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
   const createdFiles = [...after.keys()].filter((path) => !before.has(path)).toSorted();
@@ -1985,7 +2117,7 @@ export async function executeShell(
   const maxWorkspaceBytes = effectiveWorkspaceQuota(resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes"), request);
   const maxOutputBytes = resolveQuotaBytes(request.maxOutputBytes, config.maxOutputBytes, "maxOutputBytes");
   const workspaceRoot = await validatedWorkspace(config.dataDir, request.workspaceRoot, authorizedWorkspaceRoots(config, request));
-  const workspaceLimit = await workspaceLimitFor(workspaceRoot, maxWorkspaceBytes);
+  const workspaceLimit = await workspaceLimitFor(config.dataDir, workspaceRoot, maxWorkspaceBytes);
   const readOnlyWorkspaceRoot = request.readOnlyWorkspaceRoot
     ? await validatedWorkspace(config.dataDir, request.readOnlyWorkspaceRoot, authorizedWorkspaceRoots(config, request))
     : undefined;
@@ -2072,7 +2204,7 @@ export async function executeShell(
     "-s",
   ];
 
-  const processResult = await runSandboxed(
+  const processResult = await runWithinWorkspaceLimit(config.dataDir, workspaceRoot, workspaceLimit, () => runSandboxed(
     config,
     launch,
     commandArguments,
@@ -2085,8 +2217,7 @@ export async function executeShell(
     maxOutputBytes,
     seccompVariantFor(networkAccess, Boolean(npu)),
     onOutput,
-  );
-  await assertWorkspaceWithinLimit(workspaceRoot, workspaceLimit);
+  ));
   // Every shim invocation prints the same Xcode cache warnings (#1799). They
   // never change the exit code, so they are removed before the model reads
   // stderr and reported once through the diagnostic instead.
@@ -2174,14 +2305,14 @@ export async function executeDirectShell(
   const cwd = resolve(workspaceRoot, canonicalCwd);
   const maxWorkspaceBytes = resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes");
   const maxOutputBytes = resolveQuotaBytes(request.maxOutputBytes, config.maxOutputBytes, "maxOutputBytes");
-  const workspaceLimit = await workspaceLimitFor(workspaceRoot, maxWorkspaceBytes);
+  const workspaceLimit = await workspaceLimitFor(config.dataDir, workspaceRoot, maxWorkspaceBytes);
   const before = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
   const startedAt = new Date().toISOString();
   // Do not inject Runner service credentials into the process environment. Host
   // filesystem/network access is still unrestricted and is disclosed at consent.
   const env = { PATH: "/usr/bin:/bin", HOME: userInfo().homedir, LANG: "C.UTF-8", PYTHONUNBUFFERED: "1" };
   const launch: SandboxLaunch = { args: [], chdir: cwd, commandPrefix: [], env };
-  const result = await runSandboxed(config, launch, [], request.code,
+  const result = await runWithinWorkspaceLimit(config.dataDir, workspaceRoot, workspaceLimit, () => runSandboxed(config, launch, [], request.code,
     executionTimeoutMs(request.executionTimeoutMs, config.execTimeoutMs), workspaceRoot, signal,
     "Direct shell execution", workspaceLimit, maxOutputBytes, "baseline", onOutput, async () => {
       signal.throwIfAborted();
@@ -2190,9 +2321,8 @@ export async function executeDirectShell(
       sandboxProcessGroups.add(child);
       child.once("close", () => sandboxProcessGroups.delete(child));
       return child;
-    });
+    }));
   const diagnostic = shellFailureDiagnostic(result.exitCode, result.stderr, "none");
-  await assertWorkspaceWithinLimit(workspaceRoot, workspaceLimit);
   const after = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
   // The direct host shell reaches the same shims as `runDirectShell`; this
   // exit builds its own result, so it strips on its own too (#2058).
@@ -2311,7 +2441,7 @@ async function runDirectShell(
   const maxWorkspaceBytes = effectiveWorkspaceQuota(resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes"), request);
   const maxOutputBytes = resolveQuotaBytes(request.maxOutputBytes, config.maxOutputBytes, "maxOutputBytes");
   const workspaceRoot = await validatedWorkspace(config.dataDir, request.workspaceRoot, authorizedWorkspaceRoots(config, request));
-  const workspaceLimit = await workspaceLimitFor(workspaceRoot, maxWorkspaceBytes);
+  const workspaceLimit = await workspaceLimitFor(config.dataDir, workspaceRoot, maxWorkspaceBytes);
   const before = await workspaceSnapshot(workspaceRoot);
   const startedAt = new Date().toISOString();
   const networkAccess = epochSandboxNetworkAccess(request.permissionEpoch);
@@ -2336,7 +2466,7 @@ async function runDirectShell(
     pathEnv: source.pathEnv,
     workspaceRoot,
   });
-  const processResult = await runSandboxed(
+  const processResult = await runWithinWorkspaceLimit(config.dataDir, workspaceRoot, workspaceLimit, () => runSandboxed(
     config,
     launch,
     ["--noprofile", "--norc", "-euo", "pipefail", "-s"],
@@ -2349,9 +2479,8 @@ async function runDirectShell(
     maxOutputBytes,
     "baseline",
     onOutput,
-  );
+  ));
   const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr, "none");
-  await assertWorkspaceWithinLimit(workspaceRoot, workspaceLimit);
 
   const after = await workspaceSnapshot(workspaceRoot);
   const createdFiles = [...after.keys()].filter((path) => !before.has(path)).toSorted();

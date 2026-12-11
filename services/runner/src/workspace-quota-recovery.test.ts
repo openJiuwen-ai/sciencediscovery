@@ -13,10 +13,10 @@
 // limitations under the License.
 
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64", "sandbox:bubblewrap"] });
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { TestContext } from "node:test";
@@ -24,13 +24,21 @@ import type { TestContext } from "node:test";
 import type { PermissionEpoch } from "@sciencediscovery/schema";
 
 import { EgressGatewayRegistry } from "./egress-gateway.js";
-import { executeShell, workspaceLimitFor } from "./executor.js";
+import { executeShell, workspaceLimitFor, workspaceUsageBytes } from "./executor.js";
+import { SessionEnvProfileStore } from "./session-env-profile.js";
+import { ShellSessionManager } from "./shell-session-manager.js";
 
-// #2279: a workspace over its quota refused every execution before the command
+// #2279: a workspace over its quota refused every execution before its command
 // ran, including the one that would have removed the oversized file. Nothing
 // could then run there until a person raised the quota or switched it off.
+//
+// It is now admitted as a recovery execution. Such an execution may remove
+// content but may not leave the workspace larger than it was when the workspace
+// first went over its quota, a size the Runner remembers. Otherwise every
+// refused attempt to add content would raise the size the next one starts from.
 const QUOTA = 1_000;
 const OVERSIZED = 100_000;
+const ALLOWED = /Workspace is above the 100000 bytes an execution may leave in a workspace that is over its quota/u;
 
 function epoch(): PermissionEpoch {
   return {
@@ -67,31 +75,43 @@ async function oversizedWorkspace(context: TestContext): Promise<{ dataDir: stri
   return paths;
 }
 
-function config(dataDir: string) {
+function config(dataDir: string, sandboxProvider: "none" | "seatbelt" | "bubblewrap" = "none") {
   return {
-    bwrapPath: "unused", dataDir, execTimeoutMs: 30_000, maxOutputBytes: 1_000_000, maxWorkspaceBytes: 0,
-    sandboxProvider: "none" as const,
+    bwrapPath: process.env.SCIENCE_AGENT_BWRAP_PATH?.trim() || "bwrap", dataDir, execTimeoutMs: 30_000,
+    maxOutputBytes: 1_000_000, maxWorkspaceBytes: 0, sandboxProvider, seatbeltPath: "/usr/bin/sandbox-exec",
   };
 }
 
-function shell(context: TestContext, paths: { dataDir: string; workspaceRoot: string }, code: string) {
+function shell(context: TestContext, paths: { dataDir: string; workspaceRoot: string }, code: string, signal?: AbortSignal) {
   return executeShell(config(paths.dataDir), {
     agentId: "main", code, executionId: "quota-recovery", maxWorkspaceBytes: QUOTA, permissionEpoch: epoch(),
     workspaceRoot: paths.workspaceRoot,
-  }, undefined, undefined, gatewaysFor(context, paths.dataDir));
+  }, signal, undefined, gatewaysFor(context, paths.dataDir));
+}
+
+/** The files in a workspace, as the Runner sees them when it applies the quota. */
+async function files(paths: { workspaceRoot: string }): Promise<string[]> {
+  const names: string[] = [];
+  for (const entry of await readdir(paths.workspaceRoot)) {
+    if ((await stat(join(paths.workspaceRoot, entry))).isFile()) names.push(entry);
+  }
+  return names.toSorted();
 }
 
 test("a workspace within its quota is admitted with the quota as its limit", async (context) => {
   const paths = await fixture(context);
   await writeFile(join(paths.workspaceRoot, "note.txt"), "abc");
-  assert.deepEqual(await workspaceLimitFor(paths.workspaceRoot, QUOTA), { ceiling: QUOTA, recovery: false });
+  assert.deepEqual(await workspaceLimitFor(paths.dataDir, paths.workspaceRoot, QUOTA),
+    { ceiling: QUOTA, recovery: false, whileRunning: QUOTA, paths: new Set() });
   // No quota means no limit to recover from.
-  assert.deepEqual(await workspaceLimitFor(paths.workspaceRoot, 0), { ceiling: 0, recovery: false });
+  assert.deepEqual(await workspaceLimitFor(paths.dataDir, paths.workspaceRoot, 0),
+    { ceiling: 0, recovery: false, whileRunning: 0, paths: new Set() });
 });
 
 test("a workspace over its quota is admitted with its current size as its limit", async (context) => {
   const paths = await oversizedWorkspace(context);
-  assert.deepEqual(await workspaceLimitFor(paths.workspaceRoot, QUOTA), { ceiling: OVERSIZED, recovery: true });
+  assert.deepEqual(await workspaceLimitFor(paths.dataDir, paths.workspaceRoot, QUOTA),
+    { ceiling: OVERSIZED, recovery: true, whileRunning: OVERSIZED, paths: new Set(["big.bin"]) });
 });
 
 test("an over-quota workspace can be cleaned up from inside an execution", async (context) => {
@@ -100,6 +120,8 @@ test("an over-quota workspace can be cleaned up from inside an execution", async
   const cleanup = await shell(context, paths, "rm -f big.bin");
   assert.equal(cleanup.exitCode, 0, cleanup.stderr);
   assert.equal(existsSync(join(paths.workspaceRoot, "big.bin")), false);
+  // Back within its quota, the workspace is admitted like any other.
+  assert.equal((await workspaceLimitFor(paths.dataDir, paths.workspaceRoot, QUOTA)).recovery, false);
 });
 
 test("an execution in an over-quota workspace may inspect it without shrinking it", async (context) => {
@@ -114,15 +136,84 @@ test("an execution in an over-quota workspace may inspect it without shrinking i
 
 test("an execution in an over-quota workspace cannot grow it", async (context) => {
   const paths = await oversizedWorkspace(context);
-  await assert.rejects(shell(context, paths, "cp big.bin copy.bin"),
-    /Workspace grew beyond its 100000 byte starting size during the execution/u);
-  // The refusal says what to do about it, and that still works.
-  const cleanup = await shell(context, paths, "rm -f copy.bin big.bin");
-  assert.equal(cleanup.exitCode, 0, cleanup.stderr);
+  await assert.rejects(shell(context, paths, "cp big.bin copy.bin"), ALLOWED);
+  // The copy was removed again, so the workspace is exactly as large as before.
+  assert.deepEqual(await files(paths), ["big.bin"]);
+  assert.equal(await workspaceUsageBytes(paths.workspaceRoot), OVERSIZED);
+});
+
+test("repeated attempts to grow an over-quota workspace never leave it larger than it was", async (context) => {
+  const paths = await oversizedWorkspace(context);
+  // Each attempt starts from the same size. A refused attempt used to leave its
+  // copy behind, and the next one was then admitted with that larger size.
+  for (const name of ["copy1.bin", "copy2.bin"]) {
+    await assert.rejects(shell(context, paths, `cp big.bin ${name}`), ALLOWED);
+    assert.equal(await workspaceUsageBytes(paths.workspaceRoot), OVERSIZED, `${name} stayed behind`);
+  }
+  assert.deepEqual(await files(paths), ["big.bin"]);
+});
+
+test("when an execution makes an existing file larger, the workspace accepts no execution until the excess is removed", async (context) => {
+  const paths = await oversizedWorkspace(context);
+  await assert.rejects(shell(context, paths, "head -c 50000 /dev/zero >> big.bin"), ALLOWED);
+  // The Runner has no copy of the file's earlier content, so the appended bytes
+  // stay. The workspace is then above the size an execution may leave, and no
+  // execution starts in it until the excess is gone.
+  assert.equal(await workspaceUsageBytes(paths.workspaceRoot), OVERSIZED * 1.5);
+  await assert.rejects(shell(context, paths, "ls"),
+    /An earlier execution left the workspace larger than the 100000 bytes allowed there/u);
+  await writeFile(join(paths.workspaceRoot, "big.bin"), Buffer.alloc(OVERSIZED, 1));
+  assert.equal((await shell(context, paths, "ls big.bin")).exitCode, 0);
+});
+
+test("the remembered size does not rise when the workspace grows outside an execution", async (context) => {
+  const paths = await oversizedWorkspace(context);
+  assert.equal((await workspaceLimitFor(paths.dataDir, paths.workspaceRoot, QUOTA)).recovery, true);
+  // Something other than an execution adds content. The next execution is
+  // admitted only once the workspace is back at the remembered size.
+  await writeFile(join(paths.workspaceRoot, "extra.bin"), Buffer.alloc(OVERSIZED / 2, 1));
+  await assert.rejects(shell(context, paths, "ls"),
+    /An earlier execution left the workspace larger than the 100000 bytes allowed there/u);
+  await rm(join(paths.workspaceRoot, "extra.bin"));
+  assert.equal((await shell(context, paths, "ls big.bin")).exitCode, 0);
+});
+
+test("a recovery execution that is stopped keeps nothing it created", async (context) => {
+  const paths = await oversizedWorkspace(context);
+  const controller = new AbortController();
+  const running = shell(context, paths, "cp big.bin copy.bin && sleep 30", controller.signal);
+  for (let waited = 0; !existsSync(join(paths.workspaceRoot, "copy.bin")) && waited < 10_000; waited += 10) {
+    await new Promise((done) => setTimeout(done, 10));
+  }
+  controller.abort();
+  await assert.rejects(running);
+  assert.deepEqual(await files(paths), ["big.bin"]);
 });
 
 test("a workspace that grows past its quota during an execution still fails that execution", async (context) => {
   const paths = await fixture(context);
   await assert.rejects(shell(context, paths, "head -c 100000 /dev/zero > big.bin"),
     /Workspace exceeds the 1000 byte execution quota/u);
+});
+
+// The persistent Shell session has its own sampler and its own check after the
+// run, so it is driven through the host's sandbox as well.
+test("a persistent Shell session in an over-quota workspace can remove content but not add it", async (context) => {
+  const paths = await oversizedWorkspace(context);
+  const gateways = gatewaysFor(context, paths.dataDir);
+  const manager = new ShellSessionManager({ ...config(paths.dataDir, process.platform === "darwin" ? "seatbelt" : "bubblewrap"), idleTimeoutMs: 0 },
+    new SessionEnvProfileStore(), gateways);
+  const request = (executionId: string, code: string) => ({
+    agentId: "main", code, executionId, kernelMode: "persistent" as const, maxWorkspaceBytes: QUOTA,
+    permissionEpoch: epoch(), workspaceRoot: paths.workspaceRoot,
+  });
+  try {
+    await assert.rejects(manager.execute(request("quota-session-growth", "cp big.bin copy.bin")), ALLOWED);
+    assert.deepEqual(await files(paths), ["big.bin"]);
+    const cleanup = await manager.execute(request("quota-session-cleanup", "rm -f big.bin"));
+    assert.equal(cleanup.exitCode, 0, cleanup.stderr);
+    assert.equal(existsSync(join(paths.workspaceRoot, "big.bin")), false);
+  } finally {
+    await manager.close();
+  }
 });
