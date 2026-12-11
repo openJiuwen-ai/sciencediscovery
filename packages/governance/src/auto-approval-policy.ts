@@ -350,9 +350,18 @@ function checkPaths(program: string, argv: string[], input: AutoApprovalInput): 
   // rg reads files under a directory, including non-hidden credential names.
   // A named file can be checked; a directory (or no operand, which searches
   // the cwd) cannot.
-  if (program === "rg"
-    && (candidates.length === 0 || candidates.some((candidate) => input.isDirectory?.(candidate) !== false))) {
-    return ask("directory-search", "Searching a directory can read credential-shaped files.");
+  if (program === "rg") {
+    const isDirectory = (candidate: string): boolean | undefined => {
+      try {
+        return input.isDirectory?.(candidate);
+      } catch {
+        // A missing or unreadable operand cannot be proven to be a file.
+        return undefined;
+      }
+    };
+    if (candidates.length === 0 || candidates.some((candidate) => isDirectory(candidate) !== false)) {
+      return ask("directory-search", "Searching a directory can read credential-shaped files.");
+    }
   }
   for (const candidate of candidates) {
     // The shell expands a glob after this function has looked at the text, so
