@@ -74,8 +74,13 @@ export function ConfirmDialog({
     ? TEXT.menu.confirm
     : named === request.accept ? "" : named;
 
+  // The panel is one decision — title, consequence, two answers — and the
+  // design draws nothing else: no chip, no ×, no rules. Its own class on the
+  // scrim keeps the blur off this dialog only (#2427, CF-V1); Escape and the
+  // backdrop are the ways out besides the footer, so dropping the × does not
+  // drop a reachable exit.
   return (
-    <div className="modal-backdrop" onPointerDown={onDismiss}>
+    <div className="modal-backdrop confirm-backdrop" onPointerDown={onDismiss}>
       <div
         aria-labelledby="confirm-title"
         aria-modal="true"
@@ -86,9 +91,6 @@ export function ConfirmDialog({
         <header className="modal-header">
           {eyebrow === "" ? null : <span className="modal-eyebrow">{eyebrow}</span>}
           <h2 id="confirm-title">{request.title}</h2>
-          <button aria-label={TEXT.dialog.close} className="modal-close" onClick={onDismiss} type="button">
-            ×
-          </button>
         </header>
         <div className="modal-body">
           <p className={request.warning === true ? "modal-body-warning" : undefined}>

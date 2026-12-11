@@ -158,6 +158,10 @@ test("开放网络 confirms, cancel keeps 无网络, and accept writes open exac
   assert.equal(confirms.length, 1, "the press raises one confirmation");
   assert.equal(confirms[0]!.title, t.modeOpen);
   assert.equal(confirms[0]!.body, t.modeOpenWarning);
+  // #2427: the question is the design's one-decision dialog — no context chip,
+  // and the button answers 确定 rather than repeating the title's 开放网络.
+  assert.equal(confirms[0]!.accept, t.modeOpenAccept);
+  assert.equal(confirms[0]!.eyebrow, "", "no chip above the title");
   // Cancel is the dialog dismissing without accepting: nothing is written and
   // the mode stays where it was.
   assert.equal(puts(api).length, 0, "the question is asked before any write");
