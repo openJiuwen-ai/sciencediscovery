@@ -5,9 +5,9 @@ import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 import type { SessionRun, SessionRunEvent } from "../../packages/schema/src/index.js";
 import { object, type TrajectoryDetail, type TrajectoryIndex } from "../../packages/trajectory/src/index.js";
-import { nativeArtifactFixture, waitFor } from "../../services/api/src/native-artifact.fixture.js";
+import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
 const { test, before } = createTest(import.meta.url, {
   tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external", "fixture:sdk"],
@@ -20,7 +20,7 @@ async function json<T>(response: Response, status = 200): Promise<T> {
 }
 
 async function setup(t: TestContext) {
-  const f = await nativeArtifactFixture(t);
+  const f = await swarmArtifactFixture(t);
   await json(await f.api.json("/api/memory/settings", { enabled: false }));
   const session = `/api/sessions/${f.sessionId}`;
   const path = `${session}/trajectory`;

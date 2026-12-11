@@ -13,7 +13,8 @@ export async function waitFor<T>(read: () => Promise<T>, matches: (value: T) => 
 }
 
 export async function nativeArtifactFixture(context: { after(fn: () => Promise<unknown>): void }, overrides: Partial<ServerConfig> = {},
-  respondToModelRequest?: (body: Record<string, unknown>, response: ServerResponse) => boolean | Promise<boolean>, dependencies?: ApiServerDependencies) {
+  respondToModelRequest?: (body: Record<string, unknown>, response: ServerResponse) => boolean | Promise<boolean>, dependencies?: ApiServerDependencies,
+  { discoverDeferredTools = false } = {}) {
   type PlannedTool = { name: string; arguments: Record<string, unknown>; rawArguments?: string; id?: string; discover?: boolean };
   const planned: Array<PlannedTool | PlannedTool[]> = [];
   const discoveryAttempts = new WeakSet<object>();
@@ -40,8 +41,13 @@ export async function nativeArtifactFixture(context: { after(fn: () => Promise<u
       return;
     }
     const queued = planned[0];
-    const discovery = !reply && queued && !Array.isArray(queued) && queued.discover
-      ? discoverOwnedModelTool(body, queued, discoveryAttempts) : undefined;
+    let discovery: ReturnType<typeof discoverOwnedModelTool>;
+    if (!reply && queued) {
+      for (const tool of Array.isArray(queued) ? queued : [queued]) {
+        if (discoverDeferredTools || tool.discover) discovery = discoverOwnedModelTool(body, tool, discoveryAttempts);
+        if (discovery) break;
+      }
+    }
     const next: PlannedTool | PlannedTool[] | undefined = reply ? undefined : discovery ?? planned.shift();
     const tools = Array.isArray(next) ? next : next ? [next] : [];
     const delta = tools.length

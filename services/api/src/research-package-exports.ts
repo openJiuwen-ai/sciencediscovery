@@ -98,7 +98,11 @@ export class ResearchPackageExports {
           await this.persist(task);
         }
         if (task.status === "completed") {
-          try { await stat(resolve(this.root, `${task.id}.sdresearch`)); task.outputPath = resolve(this.root, `${task.id}.sdresearch`); }
+          const outputPath = resolve(this.root, `${task.id}.sdresearch`);
+          try {
+            task.bytesWritten = (await stat(outputPath)).size;
+            task.outputPath = outputPath;
+          }
           catch { task = { ...task, status: "failed", error: "导出文件已过期，请重新导出。" }; }
         }
         this.tasks.set(task.id, task);

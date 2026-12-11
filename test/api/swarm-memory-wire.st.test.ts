@@ -12,9 +12,9 @@ import { promisify } from "node:util";
 import type { ScientificArtifact, ScientificArtifactVersion, SessionRun } from "../../packages/schema/src/index.js";
 import { runnerProcess, runnerToken } from "../helpers/runner-process.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { nativeArtifactFixture, waitFor } from "../../services/api/src/native-artifact.fixture.js";
+import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
-import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
 const { test, before } = createTest(import.meta.url, {
   tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external", "fixture:sdk"],
@@ -75,7 +75,7 @@ async function memoryFixture(t: TestContext) {
 async function setup(t: TestContext, generateReport = false) {
   const memory = await memoryFixture(t);
   const runner = generateReport ? await runnerProcess(t) : undefined;
-  const f = await nativeArtifactFixture(t, { memoryGraph: { url: memory.url, internalToken: token, available: true },
+  const f = await swarmArtifactFixture(t, { memoryGraph: { url: memory.url, internalToken: token, available: true },
     ...(runner ? { dataDir: runner.root, runnerUrl: runner.origin, runnerToken } : {}) });
   const settings = await f.api.json("/api/memory/settings", { enabled: true, backend: "local" });
   assert.equal(settings.status, 200, await settings.clone().text());

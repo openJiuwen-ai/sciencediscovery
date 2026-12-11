@@ -5,9 +5,9 @@ import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 import type { Session, SessionDetail, SessionRun } from "../../packages/schema/src/index.js";
 import type { TrajectoryDetail, TrajectoryIndex } from "../../packages/trajectory/src/index.js";
-import { nativeArtifactFixture, waitFor } from "../../services/api/src/native-artifact.fixture.js";
+import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
 const { test, before } = createTest(import.meta.url, {
   tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external", "fixture:sdk"],
@@ -22,7 +22,7 @@ async function json<T>(response: Response, status = 200): Promise<T> {
 }
 
 async function setup(t: TestContext) {
-  const f = await nativeArtifactFixture(t);
+  const f = await swarmArtifactFixture(t);
   await json(await f.api.json("/api/memory/settings", { enabled: false }));
   const project = (name: string) => f.api.json("/api/projects", { name }, "POST").then(response => json<Project>(response, 201));
   const sibling = () => f.api.json(`/api/projects/${f.project.id}/sessions`, { title: "Parallel calibration record" }, "POST")
@@ -89,6 +89,8 @@ test("a complete package relocates a Swarm run's navigation IDs while preserving
 test("excluding the full Swarm trajectory keeps the transcript and run outcome while omitting portable model inputs", async t => {
   const f = await setup(t);
   const original = await f.execute("Keep the final instrument statement with no private working trace.");
+  const originalAnswer = (await f.transcript(f.sessionId)).messages.find(row => row.id === original.assistantMessageId);
+  assert.ok(originalAnswer?.role === "assistant" && originalAnswer.content);
   const source = await f.input(f.sessionId, original.id);
   const target = await f.project("Transcript only calibration archive");
   const session = await f.restore(target, await f.download({ trajectory: false }));
@@ -96,7 +98,7 @@ test("excluding the full Swarm trajectory keeps the transcript and run outcome w
   assert.equal(stored?.status, "completed");
   const copied = await f.transcript(session);
   assert.ok(copied.messages.some(row => row.content === original.prompt));
-  assert.ok(copied.messages.some(row => row.role === "assistant" && row.content === "The owned task is complete."));
+  assert.ok(copied.messages.some(row => row.role === "assistant" && row.content === originalAnswer.content));
   assert.ok((await f.index(session)).entries.every(row => row.eventType !== "context.captured"));
   assert.equal((await f.item(session, source.entry.id)).status, 404);
 });

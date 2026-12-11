@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { builtinMcpSourcePlugins } from "../../packages/mcp-sources/src/plugin.js";
 import type { CustomMcpServerDetails, McpInvocation, SessionRun } from "../../packages/schema/src/index.js";
-import { apiFixture, ownedHttp } from "../../services/api/src/http.fixture.js";
+import { apiFixture, discoverOwnedModelTool, ownedHttp } from "../../services/api/src/http.fixture.js";
 import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
@@ -26,7 +26,15 @@ const toolName = "read_measurement";
 const schema = { type: "object", properties: { sample: { type: "string", minLength: 1 } }, required: ["sample"], additionalProperties: false };
 type Call = { endpoint: string; identity?: string; mcpSession?: string; sample: string };
 type Message = { role: string; content: string; tool_call_id?: string };
-type Plan = { id: string; steps: Array<{ server: string; sample: unknown }>; offered: string[][]; messages: Message[][] };
+type Plan = {
+  id: string;
+  steps: Array<{ server: string; sample: unknown; name: string }>;
+  dispatched: number;
+  discoveryProbe?: { name: string };
+  offered: string[][];
+  messages: Message[][];
+};
+const instrumentTool = (server: string) => `mcp__${server.replace(/[^A-Za-z0-9_-]/g, "_")}__${toolName}`;
 
 async function read<T>(request: IncomingMessage): Promise<T> {
   const chunks: Buffer[] = [];
@@ -39,13 +47,13 @@ async function json<T>(response: Response, status = 200): Promise<T> {
   return await response.json() as T;
 }
 
-function sse(response: ServerResponse, plan: Plan, tool?: { id: string; name: string; sample: unknown }) {
+function sse(response: ServerResponse, modelCallId: string, tool?: { id: string; name: string; args: Record<string, unknown> }) {
   const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: tool.id, type: "function", function: {
-    name: tool.name, arguments: JSON.stringify({ sample: tool.sample }),
+    name: tool.name, arguments: JSON.stringify(tool.args),
   } }] } : { role: "assistant", content: "The instrument lookup finished." };
   const frames = [{ delta, finish_reason: null }, { delta: {}, finish_reason: tool ? "tool_calls" : "stop" }];
   response.setHeader("content-type", "text/event-stream");
-  response.end(frames.map(choice => `data: ${JSON.stringify({ id: plan.id, choices: [{ index: 0, ...choice }] })}\n\n`).join("") + "data: [DONE]\n\n");
+  response.end(frames.map(choice => `data: ${JSON.stringify({ id: modelCallId, choices: [{ index: 0, ...choice }] })}\n\n`).join("") + "data: [DONE]\n\n");
 }
 
 async function setup(t: TestContext, toolReply?: Record<string, unknown>) {
@@ -89,6 +97,7 @@ async function setup(t: TestContext, toolReply?: Record<string, unknown>) {
   t.after(instruments.close);
 
   const plans = new Map<string, Plan>();
+  const discoveryAttempts = new WeakSet<object>();
   const provider = await ownedHttp(async (request, response) => {
     const body = await read<{ stream: boolean; messages: Message[]; tools?: Array<{ function: { name: string } }> }>(request);
     if (!body.stream) {
@@ -98,15 +107,22 @@ async function setup(t: TestContext, toolReply?: Record<string, unknown>) {
     }
     const user = body.messages?.findLast(message => message.role === "user")?.content;
     const plan = [...plans.values()].find(candidate => typeof user === "string" && user.includes(candidate.id));
-    if (!plan) { sse(response, { id: "housekeeping", steps: [], offered: [], messages: [] }); return; }
+    if (!plan) { sse(response, "housekeeping"); return; }
     const offered = body.tools?.map(item => item.function.name) ?? [];
-    const turn = plan.messages.length;
     plan.messages.push(body.messages);
     plan.offered.push(offered);
-    const step = plan.steps[turn];
-    const prefix = step ? `mcp__${step.server.replace(/[^A-Za-z0-9_-]/g, "_")}__` : "";
-    const selected = step && offered.find(name => name.startsWith(prefix) && name.includes(toolName));
-    sse(response, plan, step && selected ? { id: `${plan.id}-${turn}`, name: selected, sample: step.sample } : undefined);
+    const step = plan.steps[plan.dispatched];
+    const target = step ?? plan.discoveryProbe;
+    const discovery = target && discoverOwnedModelTool(body, target, discoveryAttempts);
+    if (discovery) {
+      sse(response, plan.id, { id: `${plan.id}-discovery-${plan.dispatched}`, name: discovery.name, args: discovery.arguments });
+      return;
+    }
+    if (step && offered.includes(step.name)) {
+      sse(response, plan.id, { id: `${plan.id}-${plan.dispatched++}`, name: step.name, args: { sample: step.sample } });
+      return;
+    }
+    sse(response, plan.id);
   });
   t.after(provider.close);
 
@@ -131,8 +147,11 @@ async function setup(t: TestContext, toolReply?: Record<string, unknown>) {
     await json(await api.json(`/api/sessions/${details.id}/settings`, { enabledConnectorIds, semanticReviewEnabled: false }));
     return details.id;
   };
-  const run = async (id: string, steps: Plan["steps"] = []) => {
-    const plan: Plan = { id: `owned-task-${randomUUID()}`, steps, offered: [], messages: [] };
+  const run = async (id: string, steps: Array<{ server: string; sample: unknown }> = [], probeServer?: string) => {
+    const plan: Plan = { id: `owned-task-${randomUUID()}`,
+      steps: steps.map(step => ({ ...step, name: instrumentTool(step.server) })),
+      ...(probeServer ? { discoveryProbe: { name: instrumentTool(probeServer) } } : {}),
+      dispatched: 0, offered: [], messages: [] };
     plans.set(plan.id, plan);
     const root = `/api/sessions/${id}/runs`;
     const queued = await json<SessionRun>(await api.json(root, { content: `Measure the owned sample ${plan.id}.` }, "POST"), 201);
@@ -145,7 +164,7 @@ async function setup(t: TestContext, toolReply?: Record<string, unknown>) {
       assert.ok(receipt, JSON.stringify(plan.offered));
       return modelToolText(receipt.content);
     }));
-    return { result, contents, offered: plan.offered[0]! };
+    return { result, contents, offered: [...new Set(plan.offered.flat())] };
   };
   const audit = async (id: string) => json<McpInvocation[]>(await api.request(`/api/sessions/${id}/mcp/invocations`));
   return { api, calls, instruments, discover, save, session, run, audit };
@@ -305,7 +324,7 @@ test("a configured but unselected MCP instrument is omitted from the sibling Swa
   const server = await f.save("/selected", "selected-only");
   const sibling = await f.session([]);
   const owner = await f.session([server.id]);
-  const unselected = await f.run(sibling);
+  const unselected = await f.run(sibling, [], server.id);
   assert.ok(!unselected.offered.some(name => name.includes(toolName)));
   assert.deepEqual(await f.audit(sibling), []);
   assert.equal(f.calls.length, 0);
@@ -379,7 +398,7 @@ test("disabling a previously used MCP instrument removes its actual Swarm tool u
   const first = await f.run(session, [{ server: server.id, sample: "enabled first" }]);
   assert.ok(first.offered.some(name => name.includes(toolName)));
   await json(await f.api.json(`${path}/${server.id}`, { ...server, enabled: false }));
-  const whileDisabled = await f.run(session);
+  const whileDisabled = await f.run(session, [], server.id);
   assert.ok(!whileDisabled.offered.some(name => name.includes(toolName)));
   assert.equal(f.calls.length, 1);
   await json(await f.api.json(`${path}/${server.id}`, { ...server, enabled: true }));

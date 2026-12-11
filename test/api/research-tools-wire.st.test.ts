@@ -13,11 +13,11 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { appendEvolveDirection, isEvolveRunActive } from "../../packages/schema/src/index.js";
 import type { EvolveEventRecord, EvolveRun, EvolveRunSummary, ScientificArtifact, ScientificArtifactVersion, Session, SessionDetail } from "../../packages/schema/src/index.js";
-import { nativeArtifactFixture, waitFor } from "../../services/api/src/native-artifact.fixture.js";
+import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { ownedHttp } from "../../services/api/src/http.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
 const { test, before } = createTest(import.meta.url, {
   tags: ["category:st", "tier:l2", "model:mock", "os:linux", "arch:amd64", "arch:arm64", "swarm:required", "status:external", "fixture:sdk"],
@@ -182,7 +182,7 @@ async function setup(t: TestContext, transport?: SearchTransport) {
   assert.ok(origin);
   const boundary = transport ? await observeSearchTransport(t, origin, transport) : undefined;
   const engine = researchProvider();
-  const fixture = await nativeArtifactFixture(t, { dataDir: directory, evolve: { url: boundary?.url ?? origin, internalToken } }, engine.respond);
+  const fixture = await swarmArtifactFixture(t, { dataDir: directory, evolve: { url: boundary?.url ?? origin, internalToken } }, engine.respond);
   closeControl = fixture.api.stop;
   const readiness = await fixture.api.request("/api/evolve/status");
   assert.equal(readiness.status, 200);
