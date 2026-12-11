@@ -21,6 +21,7 @@ import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 
 import { SessionEnvironmentRow, selectionFrom } from "../src/views/SessionEnvironmentRow.js";
+import { SessionSettingsMenu } from "../src/views/Composer.js";
 
 test("a session environment value maps to inherit, managed, or one external id", () => {
   assert.deepEqual(selectionFrom(undefined), { mode: "inherit" });
@@ -49,4 +50,44 @@ test("the environment row is disabled while a run is in flight", async () => {
   } finally {
     if (view) await act(async () => view.unmount());
   }
+});
+
+const text = (node: React.ReactNode): string => {
+  if (typeof node === "string") return node;
+  if (Array.isArray(node)) return node.map(text).join("");
+  if (node && typeof node === "object" && "children" in node) {
+    return text((node as { children?: React.ReactNode }).children);
+  }
+  return "";
+};
+
+test("the menu disables the environment row for a main or reviewer run", async () => {
+  const client = {
+    request: async (path: string) => path.endsWith("/settings")
+      ? { effective: {}, overrides: {}, sources: {} }
+      : [],
+  };
+  const render = async (running: boolean, reviewerRunning: boolean) => {
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(React.createElement(SessionSettingsMenu, {
+        client: client as never,
+        experts: [],
+        reviewLevel: "quick",
+        reviewerRunning,
+        running,
+        sessionId: "session-1",
+      } as never));
+    });
+    const row = view.root.findAll((node) => node.type === "button"
+      && typeof node.props.className === "string"
+      && node.props.className.includes("session-menu-row")
+      && text(node.children).includes("科学环境"))[0]!;
+    const disabled = row.props.disabled;
+    await act(async () => view.unmount());
+    return disabled;
+  };
+  assert.equal(await render(true, false), true);
+  assert.equal(await render(false, true), true);
+  assert.equal(await render(false, false), false);
 });
