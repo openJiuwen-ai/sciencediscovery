@@ -35,7 +35,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        fixture: [standard, sdk, privileged]
+        # SDK-backed wire cases belong to standard; no cases declare fixture:sdk.
+        fixture: [standard, privileged]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -162,8 +163,6 @@ jobs:
               "SCIENCE_AGENT_TEST_MICROMAMBA=$SCIENCE_AGENT_TEST_MICROMAMBA" \
               "SCIENCE_AGENT_TEST_CONDA_CACHE=$SCIENCE_AGENT_TEST_CONDA_CACHE" \
               node test/support/tagged/shared.mjs run "${args[@]}" --fixture privileged
-          elif [[ "$ST_FIXTURE" == sdk ]]; then
-            node test/support/tagged/shared.mjs run "${args[@]}" --fixture sdk
           else
             node test/support/tagged/shared.mjs run "${args[@]}" \
               --fixture standard --fixture research --fixture literature --fixture governed
