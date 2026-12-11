@@ -178,20 +178,20 @@ test("a drag that runs past the floor comes back where the pointer is", async ()
 });
 
 test("a click with no drag does not overwrite the remembered width", async () => {
-  // 900 - 76 - 512 = 312. A press that never moves is not a width the user
+  // 900 - 84 - 512 = 304. A press that never moves is not a width the user
   // chose: writing the ceiling here would replace the 480 picked on a wider
   // window, and widening the window again could never give it back.
   const shell = installShell(900, SIDEBAR_MAX_WIDTH);
   try {
     const renderer = await mount();
-    assert.equal(latest?.width, 312);
+    assert.equal(latest?.width, 304);
     const handle = pointerHandle();
     await act(async () => {
       latest?.start({ clientX: 1000, currentTarget: handle, pointerId: 1 } as unknown as React.PointerEvent<HTMLElement>);
     });
     await act(async () => { handle.fire("pointerup", 1000); });
     assert.equal(shell.remembered(), SIDEBAR_MAX_WIDTH);
-    assert.equal(latest?.width, 312);
+    assert.equal(latest?.width, 304);
     await act(async () => { renderer.unmount(); });
   } finally {
     shell.restore();
@@ -226,19 +226,19 @@ test("an outward-then-back drag returns to where it started", async () => {
 });
 
 test("an outward drag at the ceiling keeps the width chosen on a wider window", async () => {
-  // Stored 480 renders 312 at 900px. The edge cannot move outward, so a +20px
+  // Stored 480 renders 304 at 900px. The edge cannot move outward, so a +20px
   // pointer move the user cannot see must not replace the 480 preference with
-  // 332; dragging back inward is a width they can see, and does write.
+  // 324; dragging back inward is a width they can see, and does write.
   const shell = installShell(900, SIDEBAR_MAX_WIDTH);
   try {
     const renderer = await mount();
-    assert.equal(latest?.width, 312);
+    assert.equal(latest?.width, 304);
     const outward = pointerHandle();
     await act(async () => {
       latest?.start({ clientX: 1000, currentTarget: outward, pointerId: 1 } as unknown as React.PointerEvent<HTMLElement>);
     });
     await act(async () => { outward.fire("pointermove", 1020); });
-    assert.equal(latest?.width, 312);
+    assert.equal(latest?.width, 304);
     await act(async () => { outward.fire("pointerup", 1020); });
     assert.equal(shell.remembered(), SIDEBAR_MAX_WIDTH);
     await shell.resizeTo(1440);
@@ -253,15 +253,15 @@ test("an inward drag from the clamped edge lowers the preference", async () => {
   const shell = installShell(900, SIDEBAR_MAX_WIDTH);
   try {
     const renderer = await mount();
-    assert.equal(latest?.width, 312);
+    assert.equal(latest?.width, 304);
     const inward = pointerHandle();
     await act(async () => {
       latest?.start({ clientX: 1000, currentTarget: inward, pointerId: 1 } as unknown as React.PointerEvent<HTMLElement>);
     });
     await act(async () => { inward.fire("pointermove", 980); });
-    assert.equal(latest?.width, 292);
+    assert.equal(latest?.width, 284);
     await act(async () => { inward.fire("pointerup", 980); });
-    assert.equal(shell.remembered(), 292);
+    assert.equal(shell.remembered(), 284);
     await act(async () => { renderer.unmount(); });
   } finally {
     shell.restore();
@@ -273,9 +273,9 @@ test("a narrow window clamps what is drawn and leaves the preference alone", asy
   try {
     const renderer = await mount();
     assert.equal(latest?.width, SIDEBAR_MAX_WIDTH);
-    // 900 - 76 - 512 = 312, so the column is drawn narrower...
+    // 900 - 84 - 512 = 304, so the column is drawn narrower...
     await shell.resizeTo(900);
-    assert.equal(latest?.width, 312);
+    assert.equal(latest?.width, 304);
     // ...but the resize is not a choice and must not overwrite the stored one.
     assert.equal(shell.remembered(), SIDEBAR_MAX_WIDTH);
     await shell.resizeTo(1800);
@@ -287,18 +287,18 @@ test("a narrow window clamps what is drawn and leaves the preference alone", asy
 });
 
 test("with the panel on screen the column stops where three columns fit", async () => {
-  // 1300 - 76 - 480 - 348 = 396. The drag may still ask for 480, and the
+  // 1300 - 84 - 480 - 348 = 388. The drag may still ask for 480, and the
   // render folds it back; closing the panel then gives the full width back.
   const shell = installShell(1300, SIDEBAR_MAX_WIDTH);
   try {
     panelOpen = true;
     const renderer = await mount();
-    assert.equal(latest?.width, 396);
+    assert.equal(latest?.width, 388);
     // A nudge past the window's ceiling does nothing at all — not even a write
     // of the ceiling in place of the remembered 480.
     await act(async () => { latest?.nudge(16); });
     assert.equal(shell.remembered(), SIDEBAR_MAX_WIDTH);
-    assert.equal(latest?.width, 396);
+    assert.equal(latest?.width, 388);
     // End is a request for the bound itself, so it is remembered as asked even
     // when this window can only draw part of the way there.
     await act(async () => { latest?.jumpTo(SIDEBAR_MAX_WIDTH); });
@@ -325,16 +325,16 @@ test("Enter and double-click put the default back", async () => {
 });
 
 test("a nudge is written only when the window can lay it out", async () => {
-  // 900 - 76 - 512 = 312, so a press from 312 has nowhere to go; storing the
+  // 900 - 84 - 512 = 304, so a press from 304 has nowhere to go; storing the
   // ceiling would replace the width the user chose on a larger window.
   const shell = installShell(900, SIDEBAR_MAX_WIDTH);
   try {
     const renderer = await mount();
-    assert.equal(latest?.width, 312);
+    assert.equal(latest?.width, 304);
     await act(async () => { latest?.nudge(16); });
     assert.equal(shell.remembered(), SIDEBAR_MAX_WIDTH);
     await act(async () => { latest?.nudge(-16); });
-    assert.equal(shell.remembered(), 296);
+    assert.equal(shell.remembered(), 288);
     await act(async () => { renderer.unmount(); });
   } finally {
     shell.restore();

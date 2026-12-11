@@ -539,10 +539,10 @@ test.describe("sidebar", () => {
     await page.getByRole("button", { name: "工作区面板" }).click();
     await expect(page.locator(".workspace-panel")).toBeVisible();
 
-    // 1300 - 76 - 480 - 348 = 396: the column stops where the panel's floor
+    // 1300 - 84 - 480 - 348 = 388: the column stops where the panel's floor
     // and the composer's floor still fit, and it does not fold itself away.
     await dragSidebar(page, 400);
-    expect(await sidebarWidth(page)).toBeLessThanOrEqual(396);
+    expect(await sidebarWidth(page)).toBeLessThanOrEqual(388);
     await expect(page.locator(".workspace-panel")).toBeVisible();
     await expect(page.locator(".app-shell")).not.toHaveClass(/sidebar-hidden/u);
 

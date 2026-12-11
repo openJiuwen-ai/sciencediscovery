@@ -826,7 +826,7 @@ test.describe("三栏的窄端", () => {
   // #1634 F4/F6/F7: the three-column row needs the middle one to hold the
   // widest composer footer this build draws (English's 273px, plus the 12px the
   // job measured it over, so a 348 column). The window needed for that now
-  // depends on the task column's width, which the user can drag: 1200 at the
+  // depends on the task column's width, which the user can drag: 1208 at the
   // default 296. Below the width the current column needs, `App` closes the
   // panel; below 1101 it cannot be on screen at all, so its control is not
   // offered.
@@ -853,10 +853,10 @@ test.describe("三栏的窄端", () => {
       await page.getByRole("button", { name: toggle }).click();
       await expect(page.locator(".workspace-panel")).toBeVisible();
 
-      await page.setViewportSize({ width: 1199, height: 800 });
+      await page.setViewportSize({ width: 1207, height: 800 });
       await expect(page.locator(".workspace-panel")).toBeVisible();
       await expect(page.locator(".sidebar")).toBeVisible();
-      // 1199 - 76 - 480 - 348 = 295: the column gives back exactly one pixel.
+      // 1207 - 84 - 480 - 348 = 295: the column gives back exactly one pixel.
       const column = await page.locator(".sidebar").boundingBox();
       expect(column).not.toBeNull();
       expect(column!.width).toBeLessThan(296);
@@ -873,7 +873,7 @@ test.describe("三栏的窄端", () => {
         ([key, value]) => localStorage.setItem(key, value),
         [LOCALE_KEY, locale === "en" ? "en" : "zh-CN"] as const,
       );
-      await page.setViewportSize({ width: 1199, height: 800 });
+      await page.setViewportSize({ width: 1207, height: 800 });
       await installMockApi(page, { sessions: [makeSessionWithTranscript()] });
       await page.goto("/");
       await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();
@@ -896,12 +896,12 @@ test.describe("三栏的窄端", () => {
       expect(sendBox!.x + sendBox!.width).toBeLessThanOrEqual(mainBox!.x + mainBox!.width + 1);
     });
 
-    test(`${locale}: at 1200 the three columns stand together`, async ({ page }) => {
+    test(`${locale}: at 1208 the three columns stand together`, async ({ page }) => {
       await page.addInitScript(
         ([key, value]) => localStorage.setItem(key, value),
         [LOCALE_KEY, locale === "en" ? "en" : "zh-CN"] as const,
       );
-      await page.setViewportSize({ width: 1200, height: 800 });
+      await page.setViewportSize({ width: 1208, height: 800 });
       await installMockApi(page, { sessions: [makeSessionWithTranscript()] });
       await page.goto("/");
       await page.locator(".side-session-name", { hasText: "晶体结构分析" }).click();

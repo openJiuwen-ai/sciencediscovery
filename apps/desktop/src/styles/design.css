@@ -3109,11 +3109,11 @@ body.is-resizing-sidebar .sidebar-splitter::after {
    conversation. The 6px is `.main-area`'s own left margin, PANEL_SHELL_GUTTER
    in `app/panel-width.ts`. */
 .app-shell {
-  --panel-fullscreen-inset: calc(var(--d-rail, 64px) + 6px);
+  --panel-fullscreen-inset: calc(var(--d-rail, 72px) + 6px);
 }
 
 .app-shell:not(.sidebar-hidden) {
-  --panel-fullscreen-inset: calc(var(--d-rail, 64px) + 6px + var(--d-sidebar, 296px));
+  --panel-fullscreen-inset: calc(var(--d-rail, 72px) + 6px + var(--d-sidebar, 296px));
 }
 
 /* Full screen is the same panel, stretched from the conversation column's left
