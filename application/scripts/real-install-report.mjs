@@ -1402,13 +1402,30 @@ const VERDICT_COLOR = {
   missing: "#94a3b8",
   "not-applicable": "#94a3b8",
 };
+// The label says only that no verdict was reached — never WHY, because the
+// sources of this verdict disagree about the reason and the note column already
+// states each one precisely:
+//
+//   - ① with no size row in the chain      -> 历史里没有 size.json，无从取预算
+//   - ① pieces with no per-component budget -> 解包后 .app 内的体积（无预算）
+//   - ② measured by the installer itself    -> 口径不同，不能直接比
+//   - ⑤ with a window but no e2e row       -> 没有 first-chat-e2e 行，取窗口值
+//
+// F20: this used to read 未测量 ("not measured"), which contradicted the row
+// it sat on — ② prints a real 58.4s next to it. Naming a reason in the label
+// would reintroduce the same defect in a subtler form: 「未判定（无预算）」 on
+// the ② row asserts a missing budget when the actual reason is a different
+// measuring span. The note column is where the reason belongs.
+//
+// `missing` stays 缺失: that verdict is for a value that was never obtained,
+// and it is the one the reader should act on by re-running the collection.
 const VERDICT_LABEL = {
   ok: "通过",
   regression: "回归预警",
   hang: "超时/超标",
   blocked: "被上游阻塞",
   skipped: "跳过（合理）",
-  "not-judged": "未测量",
+  "not-judged": "未判定",
   missing: "缺失",
   "not-applicable": "无需看护",
 };
