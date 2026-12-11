@@ -1416,6 +1416,140 @@ test("F19: a log with no start marker at all still reads its last duration line"
     "with no start markers there is nothing to split on, so the last duration line still wins");
 });
 
+// --- F28: the torn tail ------------------------------------------------------
+//
+// F19 split the log at `install start:` so an earlier install could not fill in
+// for the newest one. Review found the shape that defeats the split: a marker
+// cut off before its colon is not a boundary, so the reader sees no marker for
+// the newest install and falls back to reading the whole file — and the earlier
+// install's number comes back as this install's.
+//
+// The fix is not "recognise more marker spellings". Every write site appends
+// `$\r$\n` and nothing ever rewrites the file, so a write that was cut off can
+// only be the last line, and a log that does not end in a newline is exactly
+// that. The tail is refused outright, which is the only rule that holds for
+// every tear position — including a tear inside the timestamp, where the
+// fragment shows neither a whole marker nor half of one.
+//
+// The tests below pin both halves: the tears that used to leak an earlier
+// install's number, and the complete logs that must keep reading.
+
+const EARLIER_INSTALL = [
+  "[2026-12-01 01:00:00] install start: old-install-present=no",
+  "[2026-12-01 01:00:58] install duration: 99000 ms (onInit to section tail)",
+  "",
+].join("\r\n");
+
+test("F28: a start marker torn before its colon never lets an earlier install's number through", (t) => {
+  // The shape the review ran: an earlier install's 99,000 ms line plus a newer
+  // install whose marker lost its colon at end of file. Measured before the
+  // fix: `ms=99000, reason=null` — an install that is no longer on disk,
+  // reported as the one that is.
+  const dir = installDirWith(t, EARLIER_INSTALL + "[2026-12-11 01:00:00] install start");
+
+  const got = windowsInstallDuration(dir);
+  assert.equal(got.ms, null,
+    "99000 belongs to an install that is no longer on disk — a torn marker must not hand it to the newest install");
+  assert.equal(got.reason, "torn-log-tail",
+    "and the reason must name the torn tail, not fall through to a generic empty read");
+});
+
+test("F28: the tear position does not matter — every cut of the marker line is refused", (t) => {
+  // Recognising `install start` without its colon would fix only one of these.
+  // A tear inside the timestamp leaves a fragment that looks like neither a
+  // marker nor half of one, and it is still a line that could have been the
+  // newest install's marker. So the rule is the file's ending, not its content.
+  for (const tail of [
+    "[2026-12-11 01:00:00] install start",  // torn before the colon
+    "[2026-12-11 01:00:00] install st",     // torn mid-word
+    "[2026-12-11 01:00",                    // torn inside the timestamp
+    "[2026-12-11 01:00:00] install start: old-install-present=ye", // torn in the value
+  ]) {
+    const dir = installDirWith(t, EARLIER_INSTALL + tail);
+    const got = windowsInstallDuration(dir);
+    assert.equal(got.ms, null, `"${tail}" must not resolve to an earlier install's number`);
+    assert.equal(got.reason, "torn-log-tail", `"${tail}" must be named as a torn tail`);
+  }
+});
+
+test("F28: a torn tail is named as torn even when no duration line exists anywhere", (t) => {
+  // The reason is what the card prints, so it has to be right even where the
+  // number would be empty either way. A log with NO duration line anywhere and
+  // a torn tail could be called `no-duration-line` — the ms is null in both
+  // cases — but that reason's wording says this machine's install predates the
+  // instrumentation, which a reader cannot conclude from a log that was cut
+  // off mid-write. The tear is the thing that happened; it is what gets named.
+  //
+  // This is the assertion that catches gating the tear check on a duration line
+  // being present: the check must fire on the file's ending alone.
+  for (const [label, text] of [
+    ["only a torn marker", "[2026-12-11 01:00:00] install start"],
+    ["a complete marker-less install plus a torn tail",
+      "[2026-12-01 01:00:00] install start: old-install-present=no\r\n"
+      + "[2026-12-01 01:00:58] install section end: extraction+tail done\r\n"
+      + "[2026-12-11 01:00:00] install st"],
+  ]) {
+    const got = windowsInstallDuration(installDirWith(t, text));
+    assert.equal(got.ms, null, `${label}: there is no number to report`);
+    assert.equal(got.reason, "torn-log-tail",
+      `${label}: the tear is what happened and must be the reason — naming a missing line would send the reader to reinstall for nothing`);
+  }
+});
+
+test("F28: a torn tail costs the number even when a complete install precedes it", (t) => {
+  // The deliberate cost. A warmup line cut off by a power loss sits behind a
+  // fully written install, and the reader cannot tell that torn line apart from
+  // a torn marker. Reporting nothing is the honest answer; reporting 58412
+  // would require assuming the tear could not have been a marker, which is the
+  // assumption that produced the F28 defect.
+  const dir = installDirWith(t, [
+    "[2026-12-11 01:00:00] install start: old-install-present=yes",
+    "[2026-12-11 01:00:58] install duration: 58412 ms (onInit to section tail)",
+    "[2026-12-11 01:01:00] warmup sd-jw: bg-st",
+  ].join("\r\n"));
+
+  const got = windowsInstallDuration(dir);
+  assert.equal(got.ms, null, "a torn tail means the log cannot be trusted to bound an install");
+  assert.equal(got.reason, "torn-log-tail", "and the reason says so rather than naming a missing line");
+});
+
+test("F28: complete logs are untouched — the tear check must not cost a real number", (t) => {
+  // The other half of the same rule. Every write site ends its line with
+  // `$\r$\n`, so a log that ends in a newline is complete by construction and
+  // must read exactly as it did before this check existed. If this test goes
+  // red, the check is refusing healthy logs — which on a real machine would
+  // turn a measured ② into an empty one on every report.
+  for (const [text, ms, why] of [
+    [EARLIER_INSTALL + "[2026-12-11 01:00:00] install start: old-install-present=yes\r\n"
+      + "[2026-12-11 01:00:58] install duration: 58412 ms (onInit to section tail)\r\n",
+      58412, "the newest of two complete installs"],
+    [EARLIER_INSTALL + "[2026-12-11 01:00:00] install start: old-install-present=yes\r\n"
+      + "[2026-12-11 01:00:58] install section end: extraction+tail done\r\n",
+      null, "a complete newest install that wrote no duration line"],
+    ["[2026-12-01 01:00:58] install duration: 99000 ms (onInit to section tail)\r\n"
+      + "[2026-12-11 01:00:58] install duration: 58412 ms (onInit to section tail)\r\n",
+      58412, "a complete marker-less log"],
+    ["", null, "an empty log"],
+  ]) {
+    const got = windowsInstallDuration(installDirWith(t, text));
+    assert.equal(got.ms, ms, `${why} must read as it did before the tear check`);
+    assert.notEqual(got.reason, "torn-log-tail", `${why} is complete and must never be called torn`);
+  }
+});
+
+test("F28: ② names the torn tail instead of falling through to the generic empty read", (t) => {
+  // A new reason is only useful if the card says it. Without this the row would
+  // print 没有读到安装耗时, which reads as a broken feature and sends the reader
+  // to reinstall for a number that would in fact appear.
+  const rows = installRows(
+    { install: { installDurationMs: null, installDurationSource: null, installDurationReason: "torn-log-tail" } },
+    [],
+  );
+  assert.equal(rows[0].verdict, "missing", "an unread ② is still a missing row");
+  assert.match(rows[0].note, /最后一行没写完/,
+    "the card must name the torn tail, not hand the reader the generic fallback");
+});
+
 test("F13: ② carries the measured ms and says what the span is", (t) => {
   const rows = installRows({ install: { installDurationMs: 58412, installDurationReason: null } }, []);
   assert.equal(rows.length, 1, "② is still one row — a number replaces the gap, it does not add a row");

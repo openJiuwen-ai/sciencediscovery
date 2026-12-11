@@ -767,6 +767,19 @@ function windowsInstallFacts() {
  * A section with no duration line is `no-duration-line` — that install did not
  * produce a number — and never falls back to an earlier one.
  *
+ * One shape still beat that, and it is why the split alone was not enough
+ * (F28). A start marker cut off mid-line — `...] install start`, end of file —
+ * is not a boundary, because the regex needs the colon. The reader then saw no
+ * marker it could use for the newest install and fell back to reading the whole
+ * file, which is how an EARLIER install's number came back as this install's.
+ * Measured before this fix: a log carrying a 99,000 ms line plus a newer
+ * install whose marker lost its colon returned `ms=99000, reason=null`.
+ *
+ * Every write site appends `$\r$\n`, so a log whose last character is not a
+ * newline carries a write that was cut off — and because the file is append-only
+ * and never rewritten, the torn line can only be the LAST one. That makes a
+ * torn tail exactly detectable, and it is refused outright rather than parsed.
+ *
  * `reason` distinguishes the ways this can come back empty, because
  * "本机无此项" on its own reads as a broken feature when the truth is that
  * this machine's install predates the instrumentation.
@@ -779,6 +792,22 @@ export function windowsInstallDuration(installDir) {
     text = readFileSync(file, "utf8");
   } catch {
     return { ms: null, source: null, reason: "no-log" };
+  }
+  // A torn tail is refused BEFORE any number is attributed. Every write site
+  // appends `$\r$\n` and nothing ever rewrites the file, so a log whose last
+  // character is not a newline carries a write that was cut off — and that
+  // write can only be the last line. Refusing it is what keeps the guarantee
+  // literal: a marker torn before its colon would otherwise be invisible to
+  // the split below, the whole-file fallback would run, and an earlier
+  // install's number would come back as this install's.
+  //
+  // The cost is deliberate: a log whose last line was torn AFTER a complete
+  // install also loses its number. A warmup line cut off by a power loss
+  // takes ② down with it, and the reason names that case, because reporting
+  // an earlier install's 99,000 ms as this install's is worse than reporting
+  // nothing.
+  if (text.length > 0 && !/\n$/.test(text)) {
+    return { ms: null, source: null, reason: "torn-log-tail" };
   }
   // Every install that writes a duration line writes its start marker first
   // (`customInit`, `:235`), so the last start marker bounds the install on
@@ -1706,6 +1735,7 @@ export function installRows(data, automation) {
       "no-log": "安装目录下没有 logs\\install-diagnostics.log",
       "no-duration-line": "日志里没有 install duration 那一行——这台机器的安装早于打点功能，或安装器那一次没读到起点时间戳",
       unparseable: "日志里那一行的毫秒数读不出来",
+      "torn-log-tail": "日志最后一行没写完（掉电或进程被杀）——这一行可能正是本次安装的起点标记，所以不拿上一次安装的耗时顶替，重装一次即可拿到数",
     }[ins.installDurationReason] ?? "没有读到安装耗时";
     return [{
       component: "install",
