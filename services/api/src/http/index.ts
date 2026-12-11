@@ -874,9 +874,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   const teardownSessionKernels = async (
     sessionId: string,
     reason: string,
+    signal?: AbortSignal,
   ): Promise<{ count: number; reason: string } | undefined> => {
     try {
-      return await runnerClient.teardownKernels(sessionId, reason);
+      return await runnerClient.teardownKernels(sessionId, reason, signal);
     } catch (error) {
       runLog.warn("session_kernel_teardown_failed", {
         errorMessage: shortErrorMessage(error),
@@ -1277,8 +1278,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   const webBackends = webSettingsBackends(jiuwenSwarm);
   // The UI's language as JiuwenSwarm's; remembered so that each page load does not rewrite JiuwenSwarm's config.
   let jiuwenSwarmLanguage: "en" | "zh" | undefined;
-  const syncJiuwenSwarmWeb = async () => jiuwenSwarm
-    ? await syncWebSettingsToJiuwenSwarm(jiuwenSwarm, store.getWebSettings(), (provider) => store.getWebProviderApiKey(provider))
+  const syncJiuwenSwarmWeb = async (signal?: AbortSignal) => jiuwenSwarm
+    ? await syncWebSettingsToJiuwenSwarm(jiuwenSwarm, store.getWebSettings(), (provider) => store.getWebProviderApiKey(provider), signal)
     : { ok: true };
   // Up to 5 retries, 3s apart: with one JiuwenSwarm+adapter shared by every process that starts an API
   // server (scripts/with-jiuwenswarm.sh), a server that is closed well inside that 15s window — as a
@@ -1372,14 +1373,12 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       });
     }
   }).catch(() => undefined);
-  if (jiuwenSwarm) {
-    void ready.then(async () => {
-      for (let attempt = 0; attempt < WEB_SYNC_RETRY_DELAYS_MS.length && !jiuwenSwarmWebSyncAbort.signal.aborted; attempt += 1) {
-        if ((await syncJiuwenSwarmWeb()).ok) return;
-        await delay(WEB_SYNC_RETRY_DELAYS_MS[attempt]!, undefined, { signal: jiuwenSwarmWebSyncAbort.signal }).catch(() => undefined);
-      }
-    }).catch(() => undefined);
-  }
+  const swarmWebBootSync = jiuwenSwarm ? ready.then(async () => {
+    for (const retryDelay of WEB_SYNC_RETRY_DELAYS_MS) {
+      if (jiuwenSwarmWebSyncAbort.signal.aborted || (await syncJiuwenSwarmWeb(jiuwenSwarmWebSyncAbort.signal)).ok) return;
+      await delay(retryDelay, undefined, { signal: jiuwenSwarmWebSyncAbort.signal });
+    }
+  }).catch(() => undefined) : undefined;
 
   /**
    * Register or re-probe one execution machine.
@@ -3575,7 +3574,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         try {
           // The catalog is a plain HTTPS download, so it follows the global
           // default proxy rather than any single provider's policy.
-          sendJson(response, 200, await modelCatalog.refresh(store.resolveProxy("inherit")));
+          sendJson(response, 200, await modelCatalog.refresh(await store.resolveDefaultProxy()));
         } catch (error) {
           if (error instanceof ModelCatalogFetchError) {
             // The previously installed snapshot is still in place; say what
@@ -3934,12 +3933,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         // that residue is known, and the spend is what this sweep ends.
         await stopEvolveRunsForSessions(evolutionStore, evolveOrchestrator, impact.sessionIds,
           "the Project was deleted; this search was stopped");
-        const health = await runnerClient.health().catch(() => undefined);
-        if (health?.scientificEnvs?.available) {
-          for (const sessionId of impact.sessionIds) {
-            await runnerClient.teardownKernels(sessionId, "Project was deleted; persistent memory was lost");
-          }
-        }
+        const teardownDeadline = AbortSignal.timeout(5_000);
+        await Promise.all(impact.sessionIds.map(sessionId =>
+          teardownSessionKernels(sessionId, "Project was deleted; persistent memory was lost", teardownDeadline)));
         await store.deleteProject(projectMatch[1]!, body.confirmationId ?? "");
         exportPreviews.cancel(projectMatch[1]!);
         void Promise.all(impact.sessionIds.map(sid => ideaResearch.cleanup(projectMatch[1]!, sid))).catch(error => {
@@ -4134,9 +4130,20 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         if (isArchive) {
           await teardownSessionKernels(sessionArchiveMatch[1]!, "Session was archived; persistent memory was lost");
         }
-        const updated = isArchive
-          ? await store.archiveSession(sessionArchiveMatch[1]!)
-          : await store.restoreSession(sessionArchiveMatch[1]!);
+        const sessionId = sessionArchiveMatch[1]!;
+        if (!isArchive) conversationalConfiguration().cancelArchivedRequests(sessionId);
+        const updated = isArchive ? await store.archiveSession(sessionId) : await store.restoreSession(sessionId);
+        if (isArchive) {
+          // Archiving has already committed. Configuration cleanup must not
+          // turn that successful user action into a misleading HTTP 500.
+          try {
+            conversationalConfiguration().cancelArchivedRequests(sessionId);
+          } catch (error) {
+            runLog.warn("archive_configuration_cancel_failed", {
+              sessionId, errorMessage: shortErrorMessage(error),
+            });
+          }
+        }
         sendJson(response, 200, updated);
         return;
       }
@@ -5891,6 +5898,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
   const closed = new Promise<void>((resolveClose) => { resolveClosed = resolveClose; });
   const cleanup = () => cleanupPromise ??= (async () => {
     reviewerAuditCoordinator.close();
+    bootWorkAbort.abort();
+    jiuwenSwarmWebSyncAbort.abort();
     // Startup may still be opening stores when a short-lived test server is
     // closed. Wait for that work to settle before closing the store; otherwise
     // its async writers can access a data directory after the caller removes it.
@@ -5899,8 +5908,6 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     // the external waits, then drain". Aborting first is what keeps a companion
     // from starting its work while teardown is running: `catalogBootRefresh`
     // from opening gateway connections, the warm from creating a key file.
-    bootWorkAbort.abort();
-    jiuwenSwarmWebSyncAbort.abort();
     await catalogBootRefresh;
     // Then join what the abort cannot cancel: a key resolution or a seed that
     // had already started when the abort fired. Awaiting them is what keeps
@@ -5908,6 +5915,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     // caller removing the directory (#2365).
     await bootModelSecretKeyWarm;
     await sampleSessionSeed;
+    await swarmWebBootSync;
     await exportPreviews.close();
     await packageExports.close();
     // Deletions answer from the catalog and reclaim files afterwards; leaving
@@ -6048,9 +6056,6 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     void processConfigurationTimers().catch((error) => apiLog.warn("configuration_timer_failed", { errorMessage: shortErrorMessage(error) }));
   })().catch(() => undefined);
   server.once("close", () => { configurationClosed = true; clearInterval(configurationTimer); });
-  server.on("close", () => {
-    store.close();
-  });
   patchEphemeralCallback(server);
   return server;
 }

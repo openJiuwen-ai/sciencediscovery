@@ -43,6 +43,7 @@ export async function syncWebSettingsToJiuwenSwarm(
   config: Pick<JiuwenSwarmAgentConfig, "adapterToken" | "adapterUrl" | "fetch">,
   settings: WebSettings,
   key: (provider: WebKeyProvider) => string | undefined,
+  signal?: AbortSignal,
 ): Promise<{ ok: boolean; error?: string }> {
   // The adapter has received provider keys and can echo them in any failure.
   // Only application-owned diagnostics may cross into logs or public results.
@@ -58,6 +59,7 @@ export async function syncWebSettingsToJiuwenSwarm(
         ...(config.adapterToken ? { authorization: `Bearer ${config.adapterToken}` } : {}),
       },
       body: JSON.stringify({ values: jiuwenSwarmWebConfig(settings, key) }),
+      signal,
     });
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
@@ -65,6 +67,7 @@ export async function syncWebSettingsToJiuwenSwarm(
     }
     return { ok: true };
   } catch {
+    if (signal?.aborted) return { ok: false };
     return failed("Web settings synchronization failed");
   }
 }

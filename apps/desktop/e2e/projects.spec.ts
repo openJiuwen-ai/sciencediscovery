@@ -345,11 +345,13 @@ test("a Project name and its child Session names share one text guide, and é¡¹ç›
   });
   await page.goto("/");
 
-  const projectLabel = page.locator(".side-row.side-project .side-project-toggle .label").first();
+  const projectToggle = page.getByRole("button", { name: longProject, exact: true });
+  const projectLabel = projectToggle.locator(".label");
   await expect(projectLabel).toBeVisible();
-  if (!(await page.locator(".side-session-name").first().isVisible().catch(() => false))) {
-    await page.locator(".side-project-toggle").first().click();
+  if (await projectToggle.getAttribute("aria-expanded") === "false") {
+    await projectToggle.click();
   }
+  await expect(projectToggle).toHaveAttribute("aria-expanded", "true");
   const sessionLabel = page.locator(".side-session-name").first();
   await expect(sessionLabel).toBeVisible();
 
