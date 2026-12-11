@@ -153,6 +153,14 @@ test("paths outside the workspace ask, paths inside do not", () => {
   assertAsks(shell("rg KEY"), "directory-search");
   assertAllowed(shell("rg KEY notes.md"));
   assertAsks(shell("rg KEY credentials.json"), "sensitive-path");
+  // A clustered -e carries its pattern; the target file is still checked.
+  assertAsks(shell("grep -neTOKEN credentials.json"), "sensitive-path");
+  assertAsks(shell("grep -neTOKEN .env"), "sensitive-path");
+  assertAsks(shell("grep -nedaemon /etc/passwd"), "path-outside-workspace");
+  assertAsks(shell("grep -neroot /etc/passwd"), "path-outside-workspace");
+  // An exact long option wins over a prefix that is also a path-valued flag.
+  assertAllowed(shell("grep --exclude='*.log' -n KEY notes.md"));
+  assertAllowed(shell("grep --exclude '*.log' -n KEY notes.md"));
   // A filter pattern is not a path; a file operand still is.
   assertAllowed(shell("grep --include='*.py' -n KEY notes.md"));
   assertAllowed(shell("rg --glob='*.ts' KEY ."));
