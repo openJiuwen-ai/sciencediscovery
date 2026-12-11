@@ -543,9 +543,9 @@ test("an auto-approved sandbox network grant is keyed and survives a replay", ()
     type: "permission.auto_authorized",
   } as RunStreamEvent;
   const state = fold([event, event]);
-  assert.equal(state.autoAuthorizedNetworks.length, 1);
-  assert.deepEqual(state.autoAuthorizedNetworks[0]!.hosts, ["pubmed.ncbi.nlm.nih.gov:443"]);
-  assert.equal(state.autoAuthorizedNetworks[0]!.runnerId, "local");
+  assert.equal(state.autoAuthorizedActions.length, 1);
+  assert.deepEqual(state.autoAuthorizedActions[0]!.hosts, ["pubmed.ncbi.nlm.nih.gov:443"]);
+  assert.equal(state.autoAuthorizedActions[0]!.runnerId, "local");
   assert.equal(state.unknownEvents, 0, "the record is understood rather than counted as unknown");
 });
 

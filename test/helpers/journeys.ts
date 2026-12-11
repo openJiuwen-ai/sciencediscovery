@@ -457,7 +457,7 @@ export function selectModelForSession(page: Page, sessionId: string, modelId: st
 export async function createProjectAndSession(
   page: Page,
   input: {
-    approvalMode?: "always_allow" | "ask_for_dangerous";
+    approvalMode?: "always_allow" | "ask_for_dangerous" | "auto";
     model?: { apiToken: string; baseUrl: string; model: string; name: string; vision?: boolean; apiVariant?: ModelApiVariant;
       thinkingEffort?: ModelThinkingEffort; thinkingMode?: ModelThinkingMode };
     modelId?: string;
