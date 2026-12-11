@@ -329,7 +329,7 @@ Always dispatch the report-writer to produce outputs. If the user specified outp
    [required — conda env name, venv path, or uv environment identifier to execute under.]
 
    ### Format Expectation  *(optional — only if the user specified one)*
-   — file name, file format, file location, etc. that the user requested. Omit the section entirely if the user did not specify any.
+   — copy any user-requested file name, path, heading rule, and file format verbatim (never rename or add topic prefixes such as `<topic>_evidence_brief.md` when the user requested `evidence_brief.md`). Omit the section entirely if the user did not specify any.
 
    ### Constraints  *(optional — only if the user specified any)*
    — audience, length, language, etc. that the user requested. Omit the section entirely if the user did not specify any.
@@ -339,12 +339,13 @@ Always dispatch the report-writer to produce outputs. If the user specified outp
 
 **Requirements**:
 - The output files are produced by the report-writer, not by you
+- Do NOT invent, rename, or add prefixes to user-requested output filenames — forward the exact filename/path verbatim
 - Do NOT impose your own format or scope preferences — only forward what the user requested (or nothing, if the user requested nothing)
 
 #### Step 5.2 — Validate the Reports
 
 Run the validations on the report:
-   - **Match User's Requirements** - if user has specified required file name, file format
+   - **Match User's Requirements** — if the user specified an exact filename, path, or format, verify the declared artifact matches it verbatim before accepting
    - **Traceability** — every finding traces to a source role
    - **No new claims** — the report cites, formats, and synthesizes without introducing claims absent from the domain reports
    - **Contradictions surfaced** — inter-domain contradictions are listed verbatim, not silently resolved

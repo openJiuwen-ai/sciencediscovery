@@ -64,6 +64,7 @@ The team run is sound when:
 - [ ] Report: every finding traces to its source role; no new claims introduced; contradictions surfaced verbatim.
 - [ ] No new scope was injected by you across iterations; only revision guidance changed between data rounds.
 - [ ] report-writer did NOT re-run analysis, did NOT add claims, did NOT resolve contradictions on its own.
+- [ ] report-writer produced and declared the exact user-requested filename/path (never renamed or prefixed).
 - [ ] You never wrote code, evaluated results, or produced user-required outputs — all were delegated to the respective sub-agents / report-writer.
 
 ## Common Mistakes to Avoid
