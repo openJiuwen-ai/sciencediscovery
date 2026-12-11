@@ -134,13 +134,14 @@ export function validateMetrics(doc, entry, plan) {
 
 export function evaluateSuite(plan, documents, policy, baseline) {
   const expected = plan.entries.filter(e => biomniCase(e));
-  if (!expected.length && !['release', 'l5'].includes(plan.profile)) return undefined;
+  const realFiltered = Array.isArray(plan.realCaseFilter) && plan.realCaseFilter.length > 0;
+  if (!expected.length && (realFiltered || !['release', 'l5'].includes(plan.profile))) return undefined;
   const problems = [], results = [], caseStatuses = [], ids = expected.map(biomniCase);
-  // Manual re-runs may stamp biomniCaseFilter and keep only those cases; skip the full L5 set gate then.
+  // Manual re-runs may stamp biomniCaseFilter or realCaseFilter and keep only those cases; skip the full L5 set gate then.
   const filtered = Array.isArray(plan.biomniCaseFilter) && plan.biomniCaseFilter.length > 0;
   if (filtered) {
     if (canonical([...ids].sort()) !== canonical([...plan.biomniCaseFilter].sort())) problems.push('BIOMNI_CASE_FILTER_PLAN_MISMATCH');
-  } else if (canonical([...ids].sort()) !== canonical(l5Tasks.map(t => t.id).sort())) {
+  } else if (!realFiltered && canonical([...ids].sort()) !== canonical(l5Tasks.map(t => t.id).sort())) {
     problems.push('BIOMNI_L5_CASE_SET_REQUIRED');
   }
   if (!['candidate', 'compare', 'temporary'].includes(policy?.mode)) problems.push('INVALID_BASELINE_POLICY');
