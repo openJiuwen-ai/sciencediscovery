@@ -39,6 +39,24 @@ function blockScalar(block, key) {
 const guardJob = jobBlock(nightly, 'guard');
 const guardScript = blockScalar(guardJob, 'run');
 
+const publishGitcode = readFileSync(new URL('../.github/workflows/publish-gitcode.yml', import.meta.url), 'utf8');
+
+/** The job-level `name:` both workflows declare for one job id. */
+function jobName(workflow, job) {
+  const name = jobBlock(workflow, job).match(/^    name: (.+)$/m)?.[1];
+  assert.ok(name, `${job} has no job-level name`);
+  return name;
+}
+
+const PUBLISH_CALLER_JOB = jobName(nightly, 'publish-gitcode');
+const PUBLISH_CALLED_JOB = jobName(publishGitcode, 'publish-gitcode');
+// This caller/called pair has the same name on both sides, and the jobs API
+// lists it under the bare name (verified on package runs 48696359450 and
+// 48563611536). The composite form is the reusable-workflow shape when the
+// caller wraps the name, so the guard accepts it too and the tests pin both.
+const PUBLISH_JOB = PUBLISH_CALLER_JOB;
+const COMPOSITE_PUBLISH_JOB = `${PUBLISH_CALLER_JOB} / ${PUBLISH_CALLED_JOB}`;
+
 const dateStub = `#!/usr/bin/env bash
 set -euo pipefail
 today="\${STUB_TODAY:?}"
@@ -124,7 +142,6 @@ esac
 `;
 
 const RUN_ID = '48713149546';
-const UPLOAD_JOB = 'Upload packages to GitCode / Upload packages to GitCode';
 
 /** One job as the jobs API renders it, reduced to the fields the guard reads. */
 function job(name, conclusion) {
@@ -142,16 +159,16 @@ function ordinaryJobs(count, offset = 0) {
 // A real nightly run has 52 jobs, which arrives in one page at per_page=100;
 // these two 30-job pages still exercise --paginate and keep the publish job
 // (queued last) on a later page, so a single-page read cannot stand in.
-function publishedJobPages() {
+function publishedJobPages(uploadName = PUBLISH_JOB) {
   return [
     jobsPage(ordinaryJobs(30), 52),
-    jobsPage([...ordinaryJobs(21, 30), job(UPLOAD_JOB, 'success')], 52),
+    jobsPage([...ordinaryJobs(21, 30), job(uploadName, 'success')], 52),
   ];
 }
 
-function unpublishedJobPages(conclusion) {
+function unpublishedJobPages(conclusion, uploadName = PUBLISH_JOB) {
   return [
-    jobsPage([...ordinaryJobs(29), job(UPLOAD_JOB, conclusion)], 52),
+    jobsPage([...ordinaryJobs(29), job(uploadName, conclusion)], 52),
     jobsPage(ordinaryJobs(22, 29), 52),
   ];
 }
@@ -297,6 +314,20 @@ test('a successful dispatch that published suppresses the fallback, including a 
   assert.match(summary, /Boundary: 2026-11-19T16:00:00Z/);
 });
 
+test('the guard also accepts the composite reusable-workflow shape', (t) => {
+  // The current caller/called pair is listed bare; this keeps the contract's
+  // composite alternative covered instead of leaving it silently untested.
+  const { result, output, summary } = runGuard(t, {
+    event: 'schedule',
+    dispatch: 'success',
+    jobPages: publishedJobPages(COMPOSITE_PUBLISH_JOB),
+    now: '2026-11-19T20:00:00Z',
+  });
+  assert.equal(result.status, 0, `${result.error ?? ''}\n${result.stdout}\n${result.stderr}`);
+  assert.equal(output, 'run=false\n');
+  assert.match(summary, /Upload packages to GitCode: success/);
+});
+
 for (const conclusion of ['skipped', 'failure', 'cancelled']) {
   test(`a successful dispatch whose publish job is ${conclusion} leaves the fallback to build`, (t) => {
     const { result, output, summary, ghArgs } = runGuard(t, {
@@ -385,22 +416,15 @@ test('a workflow_dispatch always runs and never queries dispatch history', (t) =
 });
 
 test('the publish job name is pinned to the workflow declarations', () => {
-  // The guard's composite match is only as good as the names the two workflows
-  // actually declare. Read them instead of trusting a hand-written constant, so
-  // renaming either side reds this suite instead of silently making every run
-  // look inconclusive.
-  const nameOf = (workflow, job) => {
-    const name = jobBlock(workflow, job).match(/^    name: (.+)$/m)?.[1];
-    assert.ok(name, `${job} has no job-level name`);
-    return name;
-  };
-  const publishGitcode = readFileSync(new URL('../.github/workflows/publish-gitcode.yml', import.meta.url), 'utf8');
-  const caller = nameOf(nightly, 'publish-gitcode');
-  const called = nameOf(publishGitcode, 'publish-gitcode');
-  assert.equal(caller, 'Upload packages to GitCode');
-  assert.equal(called, 'Upload packages to GitCode');
-  // A reusable workflow renders as `<caller> / <called>` in the jobs API.
-  assert.equal(UPLOAD_JOB, `${caller} / ${called}`);
+  // The guard's match is only as good as the names the two workflows declare.
+  // These constants are read from those declarations at load time, so renaming
+  // either side reds this suite instead of silently making every run look
+  // inconclusive. The API lists this same-name pair bare; the composite form is
+  // the reusable-workflow alternative the guard also accepts.
+  assert.equal(PUBLISH_CALLER_JOB, 'Upload packages to GitCode');
+  assert.equal(PUBLISH_CALLED_JOB, 'Upload packages to GitCode');
+  assert.equal(PUBLISH_JOB, PUBLISH_CALLER_JOB);
+  assert.equal(COMPOSITE_PUBLISH_JOB, `${PUBLISH_CALLER_JOB} / ${PUBLISH_CALLED_JOB}`);
 });
 
 test('the guard header records the #2434 merge order and the unsigned-DMG residual', () => {

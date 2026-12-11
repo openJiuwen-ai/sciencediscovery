@@ -132,13 +132,13 @@ jobs:
               # Read every page: per_page=100 keeps a real nightly's 52 jobs
               # on one page, but --paginate covers a longer run, and the
               # publish job is queued last. Count matching lines rather than
-              # trusting one page's .jobs length. The name is the reusable
-              # workflow's composite form,
-              # "Upload packages to GitCode / Upload packages to GitCode"; the
-              # bare name is accepted too for a caller that does not wrap it.
-              # This job exists only after #2434, so a successful dispatch
-              # created before it has no matching job: inconclusive, not "did
-              # not publish", and today's suppression stays.
+              # trusting one page's .jobs length. The jobs API lists this
+              # same-name caller/called pair under the bare name
+              # "Upload packages to GitCode"; the composite reusable-workflow
+              # form is accepted too for a caller that wraps it. This job
+              # exists only after #2434, so a successful dispatch created
+              # before it has no matching job: inconclusive, not "did not
+              # publish", and today's suppression stays.
               jobs=$(gh api --paginate \
                 "repos/${GITHUB_REPOSITORY}/actions/runs/${dispatch}/jobs?per_page=100" \
                 --jq '.jobs[] | select(.name | test("^Upload packages to GitCode( / Upload packages to GitCode)?$")) | "\(.name)\t\(.conclusion)"')
