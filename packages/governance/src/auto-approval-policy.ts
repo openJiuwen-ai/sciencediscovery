@@ -273,14 +273,29 @@ function checkArguments(program: string, argv: string[]): AutoApprovalDecision |
     return ask("writes-or-runs", "This grep option runs another program.");
   }
   if (program === "sed") {
-    const inPlace = args.some((arg) => arg === "-i" || arg.startsWith("-i") || arg.startsWith("--in-place"));
-    // A script file named by -f (including a cluster such as -nf) can contain
-    // `w` (write) or `e` (execute), so it is never proven read-only.
-    const scriptFile = args.some((arg) => /^-[A-Za-z]*f/.test(arg) || arg === "--file" || arg.startsWith("--file="));
+    let inPlace = false;
+    let scriptFile = false;
+    let unknownLong = false;
+    for (const arg of args) {
+      if (arg.startsWith("--") && arg !== "--") {
+        const name = arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg;
+        const resolved = resolveLongOption(name, SED_LONG_OPTIONS);
+        // An ambiguous or unknown long option is not assumed safe.
+        if (!resolved) {
+          unknownLong = true;
+          break;
+        }
+        if (resolved === "--in-place") inPlace = true;
+        if (resolved === "--file") scriptFile = true;
+        continue;
+      }
+      if (/^-[A-Za-z]*i/.test(arg)) inPlace = true;
+      if (/^-[A-Za-z]*f/.test(arg)) scriptFile = true;
+    }
     const quiet = args.includes("-n") || args.includes("--quiet") || args.includes("--silent");
     // The script itself must be a print range; a `1p` token that is only an
     // input file name does not make `e …` or `w …` read-only.
-    if (inPlace || scriptFile || !quiet || !sedScriptIsPrint(args)) {
+    if (unknownLong || inPlace || scriptFile || !quiet || !sedScriptIsPrint(args)) {
       return ask("writes-or-runs", "Only a sed range that prints with -n is read-only.");
     }
   }
@@ -306,15 +321,23 @@ function sedScriptIsPrint(args: string[]): boolean {
   let scripts = 0;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
-    if (arg === "-e" || arg === "--expression") {
+    if (arg.startsWith("--") && arg !== "--") {
+      const equal = arg.indexOf("=");
+      const name = equal < 0 ? arg : arg.slice(0, equal);
+      const inline = equal < 0 ? undefined : arg.slice(equal + 1);
+      const resolved = resolveLongOption(name, ["--expression", "--file"]);
+      if (resolved === "--file") return false;
+      if (resolved === "--expression") {
+        scripts += 1;
+        script = inline ?? args[index + 1];
+        if (inline === undefined) index += 1;
+      }
+      continue;
+    }
+    if (arg === "-e") {
       scripts += 1;
       script = args[index + 1];
       index += 1;
-      continue;
-    }
-    if (arg.startsWith("--expression=")) {
-      scripts += 1;
-      script = arg.slice("--expression=".length);
       continue;
     }
     if (arg.startsWith("-e") && arg.length > 2) {
@@ -335,8 +358,27 @@ const PATH_PROGRAMS = new Set(["cat", "date", "df", "du", "file", "find", "grep"
 /** `--flag=value` options whose value is a file of patterns or ignore rules. */
 const PATH_VALUE_FLAGS = ["--exclude-from", "--file", "--ignore-file"];
 
-/** `--flag=value` options whose value is a name pattern, not a path. */
-const PATTERN_VALUE_FLAGS = ["--exclude", "--exclude-dir", "--glob", "--iglob", "--include"];
+/** `--flag` options whose value is a name pattern, not a path. */
+const PATTERN_FILTER_FLAGS = ["--exclude", "--exclude-dir", "--glob", "--iglob", "--include"];
+
+/** `--flag` options that carry the search pattern itself. */
+const REGEXP_FLAGS = ["--regexp", "--expression"];
+
+/** sed options that do not write, execute, or name a script by themselves. */
+const SED_LONG_OPTIONS = [
+  "--debug", "--expression", "--file", "--help", "--in-place", "--posix", "--quiet",
+  "--regexp-extended", "--sanitize", "--separate", "--silent", "--unbuffered", "--version", "--zero-terminated",
+];
+
+/**
+ * Resolve a long option by unambiguous prefix, as GNU tools do. `name` includes
+ * the leading `--`. Ambiguous or unknown names return `undefined`; callers
+ * decide whether that is safe or must ask.
+ */
+function resolveLongOption(name: string, options: readonly string[]): string | undefined {
+  const matches = options.filter((option) => option.startsWith(name));
+  return matches.length === 1 ? matches[0] : undefined;
+}
 
 /** `find` predicates whose value is a pattern or a bound, not a path. */
 const FIND_NON_PATH_PREDICATES = new Set([
@@ -452,19 +494,31 @@ function pathArguments(program: string, argv: string[]): string[] {
       skipNext = false;
       continue;
     }
-    if (arg.startsWith("--") && arg.includes("=")) {
-      if (PATTERN_VALUE_FLAGS.some((flag) => arg.startsWith(`${flag}=`))) continue;
-      if (PATH_VALUE_FLAGS.some((flag) => arg.startsWith(`${flag}=`))) {
-        paths.push(arg.slice(arg.indexOf("=") + 1));
+    if (arg.startsWith("--") && arg !== "--") {
+      const equal = arg.indexOf("=");
+      const name = equal < 0 ? arg : arg.slice(0, equal);
+      const inline = equal < 0 ? undefined : arg.slice(equal + 1);
+      const pathFlag = resolveLongOption(name, PATH_VALUE_FLAGS);
+      if (pathFlag) {
+        if (inline !== undefined) paths.push(inline);
+        else patternPending = false; // the next token is the file
         continue;
       }
-      if ((program === "grep" || program === "rg") && (arg.startsWith("--regexp=") || arg.startsWith("--expression="))) {
+      const regexpFlag = resolveLongOption(name, REGEXP_FLAGS);
+      if (regexpFlag) {
+        if (inline === undefined) skipNext = true;
         patternPending = false;
         continue;
       }
-      const value = arg.slice(arg.indexOf("=") + 1);
-      if (program === "sed" && arg.startsWith("--expression=")) continue;
-      if (isAbsoluteOnAnyPlatform(value) || value.startsWith("~") || /[*?[]/.test(value)) paths.push(value);
+      const filterFlag = resolveLongOption(name, PATTERN_FILTER_FLAGS);
+      if (filterFlag) {
+        if (inline === undefined) skipNext = true;
+        continue;
+      }
+      if (inline !== undefined
+        && (isAbsoluteOnAnyPlatform(inline) || inline.startsWith("~") || /[*?[]/.test(inline))) {
+        paths.push(inline);
+      }
       continue;
     }
     if (arg.startsWith("-")) {
@@ -472,18 +526,12 @@ function pathArguments(program: string, argv: string[]): string[] {
         skipNext = true;
         continue;
       }
-      if ((program === "grep" || program === "rg" || program === "sed")
-        && (arg === "-e" || arg === "--regexp" || arg === "--expression")) {
+      if ((program === "grep" || program === "rg" || program === "sed") && arg === "-e") {
         skipNext = true;
         patternPending = false;
         continue;
       }
-      if ((program === "grep" || program === "rg") && (arg === "--exclude-from" || arg === "--ignore-file")) {
-        // The next token is a file of patterns, so it is a path operand.
-        patternPending = false;
-        continue;
-      }
-      if ((program === "grep" || program === "rg" || program === "sed") && (arg === "-f" || arg === "--file")) {
+      if ((program === "grep" || program === "rg" || program === "sed") && arg === "-f") {
         // The next token is a file of patterns or a sed script, so it is a
         // path operand and must not be swallowed as a pattern.
         patternPending = false;
