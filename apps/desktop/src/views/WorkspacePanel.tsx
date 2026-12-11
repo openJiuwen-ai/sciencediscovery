@@ -19,6 +19,7 @@ import type { PreviewSlot, TabState, WorkspaceActions } from "../app/use-workspa
 import { artifactGroups, type ArtifactGroup } from "../app/artifact-groups.js";
 import { artifactHints, artifactName, artifactPath, versionsOf } from "../app/artifact-labels.js";
 import { buildFileTree, filterFileTree, type FileTreeNode } from "../app/file-tree.js";
+import { panelDocuments, panelIsCompact, type PanelGroup } from "../app/panel-compact.js";
 import { DOC_MIN_WIDTH, LIST_MIN_WIDTH, LIST_NUDGE_STEP, isListClosed, listWidth } from "../app/panel-split.js";
 import { usePanelSplit } from "../app/use-panel-split.js";
 import { fileFolder, fileName } from "../app/paths.js";
@@ -45,7 +46,7 @@ import { SubagentDetail } from "./SubagentDetail.js";
 import { ToolDetail } from "./ToolDetail.js";
 import { useTopmostEscapeWhileOpen, useTopmostKeys } from "./use-dialog-escape.js";
 
-export type PanelGroup = "artifacts" | "files" | "task";
+export type { PanelGroup } from "../app/panel-compact.js";
 
 interface Props {
   actions: WorkspaceActions;
@@ -575,8 +576,15 @@ export function WorkspacePanel({
     setFullscreen((value) => !value);
   };
 
-  const docs = tabs.tabs.filter((slot) => !slot.home && slot.source === (activeGroup === "files" ? "file" : "artifact"));
+  const docs = panelDocuments(tabs, activeGroup);
   const active = tabs.tabs.find((slot) => slot.id === tabs.activeTabId && docs.includes(slot));
+  // Nothing to read in this group: the panel is one list column, not a list
+  // beside an empty page. The reading width stays remembered — it comes back
+  // with the first document — and the conversation keeps the rest of the row.
+  const compact = !fullscreen && panelIsCompact(tabs, activeGroup, {
+    subagent: subagent !== undefined,
+    tool: tool !== undefined,
+  });
   // The list shows every Session's artifacts, grouped by the Session that made
   // them, with the open Session's group first. The versions of the artifact on
   // screen are the picker's business, and it is the newest version that has a
@@ -750,14 +758,7 @@ export function WorkspacePanel({
 
   const docArea = (
     <div className="panel-doc">
-      {docs.length === 0 ? (
-        <div className="doc-placeholder">
-          <span aria-hidden="true" className="mark">
-            <GroupIcon group={activeGroup} />
-          </span>
-          <span>{activeGroup === "artifacts" ? TEXT.workspace.unopenedArtifacts : TEXT.workspace.unopenedFiles}</span>
-        </div>
-      ) : (
+      {docs.length === 0 ? null : (
         <>
           {/* The strip and its actions share a row; the strips must not be the
               same element, or the tablist inherits the 46px height rule as a
@@ -906,25 +907,31 @@ export function WorkspacePanel({
   );
 
   return (
-    <aside className={`workspace-panel${fullscreen ? " is-fullscreen" : ""}`} data-guide="panel" ref={panelNode}>
-      <div
-        aria-label={TEXT.workspace.resize}
-        aria-orientation="vertical"
-        aria-valuemax={PANEL_MAX_WIDTH}
-        aria-valuemin={PANEL_MIN_WIDTH}
-        aria-valuenow={resize.width}
-        className="workspace-splitter"
-        onKeyDown={(event) => {
-          const grow = event.key === "ArrowLeft";
-          if (!grow && event.key !== "ArrowRight") return;
-          event.preventDefault();
-          const step = event.shiftKey ? PANEL_NUDGE_STRIDE : PANEL_NUDGE_STEP;
-          resize.nudge(grow ? step : -step);
-        }}
-        onPointerDown={resize.start}
-        role="separator"
-        tabIndex={0}
-      />
+    <aside className={`workspace-panel${compact ? " is-compact" : ""}${fullscreen ? " is-fullscreen" : ""}`} data-guide="panel" ref={panelNode}>
+      {/* Compact means the panel's width is the list's own, not a reading width
+          the reader could drag: the edge has nothing to divide here, and a
+          drag would either fight the content-driven width or bring back the
+          wide empty column this state exists to remove. */}
+      {compact ? null : (
+        <div
+          aria-label={TEXT.workspace.resize}
+          aria-orientation="vertical"
+          aria-valuemax={PANEL_MAX_WIDTH}
+          aria-valuemin={PANEL_MIN_WIDTH}
+          aria-valuenow={resize.width}
+          className="workspace-splitter"
+          onKeyDown={(event) => {
+            const grow = event.key === "ArrowLeft";
+            if (!grow && event.key !== "ArrowRight") return;
+            event.preventDefault();
+            const step = event.shiftKey ? PANEL_NUDGE_STRIDE : PANEL_NUDGE_STEP;
+            resize.nudge(grow ? step : -step);
+          }}
+          onPointerDown={resize.start}
+          role="separator"
+          tabIndex={0}
+        />
+      )}
       <header className={`panel-head${subagent === undefined && tool === undefined ? "" : " is-subagent"}`}>
         {/* A child's record and a tool's text are modes of the panel, not tabs
             beside 产物 and 工作区, so the way back has to be drawn here. The
@@ -969,9 +976,11 @@ export function WorkspacePanel({
                   value: activeGroup,
                   values: groups.map((entry) => entry.id),
                 }).tabProps(group.id)}
+                aria-label={group.label}
                 className={`panel-group-tab${activeGroup === group.id ? " is-active" : ""}`}
                 key={group.id}
                 onClick={() => onSelectGroup(group.id)}
+                title={group.label}
                 type="button"
               >
                 <GroupIcon group={group.id} />
@@ -1025,7 +1034,7 @@ export function WorkspacePanel({
             value: activeGroup,
             values: groups.map((group) => group.id),
           }).panelProps(activeGroup)}
-          className={`panel-body${panel.split.docClosed ? " is-doc-closed" : ""}${listClosed ? " is-list-closed" : ""}`}
+          className={`panel-body${compact || panel.split.docClosed ? " is-doc-closed" : ""}${!compact && listClosed ? " is-list-closed" : ""}`}
           ref={splitBody}
           style={{ "--panel-list-width": `${listPx}px` } as CSSProperties}
         >
@@ -1047,8 +1056,8 @@ export function WorkspacePanel({
                   query={artifactQuery}
                 />
               </div>
-              {splitter}
-              {docArea}
+              {compact ? null : splitter}
+              {compact ? null : docArea}
             </>
           ) : (
             <>
@@ -1068,8 +1077,8 @@ export function WorkspacePanel({
                   <TreeLevel actions={listActions} activePath={active?.path} node={shownTree} />
                 )}
               </div>
-              {splitter}
-              {docArea}
+              {compact ? null : splitter}
+              {compact ? null : docArea}
             </>
           )}
         </div>

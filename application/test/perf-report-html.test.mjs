@@ -48,6 +48,22 @@ function tmp() {
   return mkdtempSync(join(tmpdir(), "report-html-test."));
 }
 
+// Tag-stripped view of the report. Several assertions look for a PHRASE that
+// the renderer wraps in inline markup (不是 sits inside a <b>), so matching
+// against raw HTML fails on the tags between the words and would pass only
+// because the sentence happened to be unformatted.
+function stripTags(html) {
+  return html
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    // Component keys carry "->" (idle:enqueue->schedule) and the renderer
+    // escapes the ">", so an unescaped view is what the text assertions need.
+    .replace(/&gt;/g, ">")
+    .replace(/&lt;/g, "<")
+    .replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ");
+}
+
 const SIZE_OK = {
   machine: "ci-test", generatedAt: "t", kind: "size", installer: { mb: 554.2 },
   platform: "darwin", rows: [{ component: "installer", durationMs: 554.2, verdict: "ok", budget: 830, sessionKind: "size" }],
@@ -386,7 +402,10 @@ test("F29: the two-round smoke renders each ⑤ component ONCE — never duplica
     const chatCard = cards.find((s) => s.includes("⑤ 首对话"));
     assert.ok(chatCard, "the ⑤ card renders");
     const rowsHtml = chatCard.split("<tbody>")[1];
-    const runEnqueueRows = (rowsHtml.match(/<tr>\s*<td>run-enqueue<\/td>/g) || []).length;
+    // The component cell now carries a gloss div after the name, so the row
+    // no longer ends at `</td>` right after it. The assertion is about how
+    // many ROWS carry the component, not about the cell's inner markup.
+    const runEnqueueRows = (rowsHtml.match(/<tr>\s*<td>run-enqueue(?:<div class="row-gloss">.*?<\/div>)?<\/td>/g) || []).length;
     assert.equal(runEnqueueRows, 1, "F29: run-enqueue appears exactly ONCE in the ⑤ table (pooling both rounds used to double it)");
     // the ⑤ rows come from ONE session only — the warm round's own
     // measurements must not leak into the ⑤ table
@@ -487,7 +506,10 @@ test("F30: a warm-round api hang never vanishes — merged into ⑤ and counted 
     const chatCard = cards.find((s) => s.includes("⑤ 首对话"));
     assert.ok(chatCard, "the ⑤ card renders");
     const rowsHtml = chatCard.split("<tbody>")[1];
-    const runEnqueueRows = (rowsHtml.match(/<tr>\s*<td>run-enqueue<\/td>/g) || []).length;
+    // The component cell now carries a gloss div after the name, so the row
+    // no longer ends at `</td>` right after it. The assertion is about how
+    // many ROWS carry the component, not about the cell's inner markup.
+    const runEnqueueRows = (rowsHtml.match(/<tr>\s*<td>run-enqueue(?:<div class="row-gloss">.*?<\/div>)?<\/td>/g) || []).length;
     assert.equal(runEnqueueRows, 1, "merged: one row per component");
     assert.ok(chatCard.includes("超时/超标"), "the hang verdict wins the merge");
   } finally {
@@ -545,7 +567,10 @@ test("maintainer-round: the warm round's no-chat skipped never buries the first 
     const chatCard = cards.find((s) => s.includes("⑤ 首对话"));
     assert.ok(chatCard, "the ⑤ card renders");
     const rowsHtml = chatCard.split("<tbody>")[1];
-    const runEnqueueRows = (rowsHtml.match(/<tr>\s*<td>run-enqueue<\/td>/g) || []).length;
+    // The component cell now carries a gloss div after the name, so the row
+    // no longer ends at `</td>` right after it. The assertion is about how
+    // many ROWS carry the component, not about the cell's inner markup.
+    const runEnqueueRows = (rowsHtml.match(/<tr>\s*<td>run-enqueue(?:<div class="row-gloss">.*?<\/div>)?<\/td>/g) || []).length;
     assert.equal(runEnqueueRows, 1, "merged: one row per component");
     assert.ok(chatCard.includes("310"), "the first round's measured duration renders");
     assert.ok(chatCard.includes("first 轮判定（warm 轮 skipped）"), "the warm round's exemption is noted, not laundered into the verdict");
@@ -2666,5 +2691,396 @@ test("⑤'s curve draws no point for a run with no window row (never a segment a
     assert.ok(/>12\.0s?</.test(curve), "the real window point is still drawn");
   } finally {
     rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+// --- platform-suffixed file names -------------------------------------------------
+// A gate's file may be named after the metric it carries instead of after the
+// gate that produced it. A missing file reads as "not run" — never as an error
+// — so a name that fails to load is indistinguishable from a gate that never
+// ran. Each case below therefore pins rendered content, not just the exit code.
+
+const LINUX_SIZE = {
+  machine: "linux-x64", generatedAt: "t", kind: "size", installer: { mb: 512.4 },
+  platform: "linux", rows: [{ component: "installer", durationMs: 512.4, verdict: "ok", budget: 900, sessionKind: "size" }],
+  summary: { hang: 0, regression: 0, ok: 1 }, exitCode: 0,
+};
+const LINUX_INSTALL = {
+  machine: "linux-x64", generatedAt: "t", kind: "install", installer: "/x/ScienceDiscovery-linux-x86_64",
+  rows: [{ component: "install-extract", durationMs: 14320, verdict: "ok", budget: 180000, sessionKind: "install" }],
+  exitCode: 0,
+};
+const LINUX_UNINSTALL = {
+  machine: "linux-x64", generatedAt: "t", kind: "uninstall", app: "/tmp/extract",
+  rows: [
+    { component: "processes", durationMs: null, verdict: "ok", sessionKind: "uninstall", note: "" },
+    { component: "ports", durationMs: null, verdict: "ok", sessionKind: "uninstall", note: "extract-only path; serve not started by this gate" },
+    { component: "data-footprint", durationMs: null, verdict: "ok", sessionKind: "uninstall", note: "" },
+  ],
+  exitCode: 0,
+};
+
+test("platform-suffixed docs render their measured cards, not 未运行", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "perf-1-installer-size-linux.json"), JSON.stringify(LINUX_SIZE));
+    writeFileSync(join(dir, "perf-2-install-duration-linux.json"), JSON.stringify(LINUX_INSTALL));
+    writeFileSync(join(dir, "perf-6-uninstall-residue-linux.json"), JSON.stringify(LINUX_UNINSTALL));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    // The measured numbers must reach the page; a name that failed to load
+    // would leave these cards empty while still exiting 0.
+    // Durations >= 1000ms render as seconds (fmtMs), so pin the rendered form.
+    assert.ok(html.includes("512.4"), "the size measurement must be rendered");
+    assert.ok(html.includes("14.3s"), "the install measurement must be rendered");
+    assert.ok(html.includes("linux-x64"), "the machine tag must be rendered");
+    assert.ok(html.includes("install-extract"), "Linux's own component name must survive");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a mixed dir renders each metric once — the suffixed name wins", () => {
+  const dir = tmp();
+  try {
+    // A leftover legacy file beside the new one must not be rendered as a
+    // second copy of the same metric.
+    writeFileSync(join(dir, "perf-1-installer-size-linux.json"), JSON.stringify(LINUX_SIZE));
+    const legacy = { ...LINUX_SIZE, installer: { mb: 999.9 }, rows: [{ ...LINUX_SIZE.rows[0], durationMs: 999.9 }] };
+    writeFileSync(join(dir, "size.json"), JSON.stringify(legacy));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    assert.ok(html.includes("512.4"), "the suffixed doc must be the one rendered");
+    assert.ok(!html.includes("999.9"), "the legacy doc must not be rendered alongside it");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the residue scan-targets file feeds the smoke hand-off line", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "perf-6-uninstall-residue-linux.json"), JSON.stringify(LINUX_UNINSTALL));
+    writeFileSync(
+      join(dir, "perf-6-residue-scan-targets-linux.json"),
+      JSON.stringify({
+        machine: "linux-x64", generatedAt: "t", kind: "residue-scan-targets",
+        app: "/tmp/sd-linux-perf-abc/extract", appCopy: "/tmp/sd-linux-perf-abc/extract",
+        dataDir: "/tmp/sd-linux-perf-abc/payload-cache", rows: [], exitCode: 0,
+      }),
+    );
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    // The scope a clean residue verdict covers must be visible on the page.
+    assert.ok(html.includes("payload-cache"), "the scanned data dir must be shown");
+    assert.ok(html.includes("sd-linux-perf-abc"), "the scanned extract dir must be shown");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a legacy-only dir renders exactly as before — desktop platforms unchanged", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "size.json"), JSON.stringify(SIZE_OK));
+    writeFileSync(join(dir, "install.json"), JSON.stringify(INSTALL_OK));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    assert.ok(html.includes("554.2"), "the legacy size doc must still render");
+    assert.ok(html.includes("52.0s"), "the legacy install doc must still render");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("no doc under either name renders 未测完, never a green headline", () => {
+  const dir = tmp();
+  try {
+    // The regression guard for the silent-degradation hazard: an empty dir must
+    // still read as unmeasured rather than passing.
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    assert.ok(html.includes("未测完"), "an empty dir must name the unmeasured groups");
+    assert.ok(!html.includes("六指标全部通过"), "an empty dir must never claim a pass");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// --- the big metric's provenance (the ⑤ accounting block) ---------------------------
+// The window is a wall-clock span, NOT a sum of the column beneath it. A report
+// that shows the nine rows without saying so invites the reader to add them up,
+// and on a real run that sum is off by ~105%. These pin the three things that
+// make the claim checkable: the span's two endpoints, the partition that DOES
+// add up, and the nested segments that must never be added.
+
+test("⑤ explains the big metric is a span, not a sum of the rows", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(SESSIONS_E2E));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    // The two endpoints are named, so the number can be read back to the log.
+    assert.ok(html.includes("run-enqueue-enter"), "the window's start event is named");
+    assert.ok(html.includes("first-chat-run-end-mark"), "the window's end event is named");
+    assert.match(html, /墙钟跨度/, "it is described as a wall-clock span");
+    // Strip tags first: the sentence wraps 不是 in a <b>, so the raw HTML has
+    // tags between the words and a bare regex over it never matches.
+    assert.match(stripTags(html), /不是\s*下面各行相加/, "and explicitly NOT a sum of the rows below");
+    // The partition is what adds up: segments + named gaps, residual 0.
+    assert.match(html, /不相交分区/, "the disjoint partition is what reconciles");
+    assert.ok(stripTags(html).includes("idle:enqueue->schedule"), "the named gaps appear, not just segments");
+    assert.match(html, /余量 0ms/, "the residual stays visible");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("⑤ names which segments are nested and must not be added", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(SESSIONS_E2E));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    // The fixture nests skills-list inside agent-build; the report must say
+    // which outer segment contains it rather than leaving the row unexplained.
+    assert.ok(html.includes("⊂ agent-build"), "the containing segment is named");
+    assert.match(html, /不参与求和/, "and the nested row is marked as never added");
+    // The overage is computed from THIS run's rows, so the caveat is concrete.
+    assert.match(html, /多算/, "the double-count is quantified, not just warned about");
+    // 100 + 1500 + 3000 + 12000 = 16600 against a 12000 window: 4600 over,
+    // which is 38.3%. Both numbers are computed from THIS fixture's rows, so
+    // a rendering change that quietly alters the arithmetic turns these red.
+    assert.ok(html.includes("16.6s"), "the naive column sum is shown");
+    assert.ok(html.includes("38.3%"), "and the overage percentage follows from it");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an incomplete ledger renders no accounting block at all", () => {
+  // The existing contract: an incomplete sum is never published as a total.
+  // The new block must not weaken it — no partition table, no naive sum, no
+  // percentage, since none of them can be backed when the window is missing.
+  const dir = tmp();
+  try {
+    const broken = JSON.parse(JSON.stringify(SESSIONS_E2E));
+    broken.sessions[0].firstChat = {
+      windowMs: null, sumMs: null, residualMs: null, complete: false,
+      missing: ["window: first-chat-run-end-mark not in log"], parts: [], nested: [],
+    };
+    // A ledger is incomplete because the chat never terminated, so the window
+    // row is a hang naming the absent event — not a measured 12.0s. Without
+    // this the fixture claims a window it has no ledger for.
+    broken.sessions[0].rows = broken.sessions[0].rows.map((r) =>
+      r.component === "first-chat-e2e"
+        ? { ...r, durationMs: null, verdict: "hang", missing: "to event first-chat-run-end-mark (api) not in log" }
+        : r);
+    broken.sessions[0].summary = { hang: 1, regression: 0, ok: 3, blocked: 0, skipped: 0 };
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(broken));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    assert.ok(!html.includes("不相交分区"), "no partition claim without a window");
+    assert.ok(!html.includes("多算"), "no double-count arithmetic without a window");
+    assert.ok(!/各部分之和/.test(html), "no equality is printed when the ledger is incomplete");
+    assert.ok(html.includes("first-chat-run-end-mark"), "the missing event is named instead");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the glossary explains every component the report can show", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(SESSIONS_E2E));
+    writeFileSync(join(dir, "perf-1-installer-size-linux.json"), JSON.stringify(SIZE_OK));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    assert.ok(html.includes("指标释义"), "the glossary section renders");
+    // A component name in a card must have a definition beside it — a row
+    // whose meaning is only guessable from its identifier is not explained.
+    for (const name of ["run-enqueue", "agent-build", "first-byte", "first-chat-e2e", "installer"]) {
+      assert.ok(
+        html.includes(`<code>${name}</code>`),
+        `${name} must appear in the glossary, not only in a card`,
+      );
+    }
+    assert.match(html, /两个埋点事件之间的墙钟差/, "the glossary states what a row IS");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("every component row carries its own gloss, so the answer is where the number is", () => {
+  const dir = tmp();
+  try {
+    // SESSIONS_E2E carries skills-list ONLY inside the ledger's `nested`
+    // list, never as a row — so the ⑤ table has no skills-list row to gloss
+    // and an assertion about it fails for want of a row, not for want of a
+    // gloss. This test needs the row itself, so it builds its own fixture
+    // rather than widening the shared one (every other case depends on
+    // SESSIONS_E2E's exact row set, incl. the column-sum arithmetic).
+    const withNestedRow = JSON.parse(JSON.stringify(SESSIONS_E2E));
+    withNestedRow.sessions[0].rows.splice(2, 0, {
+      component: "skills-list", durationMs: 500, verdict: "ok", budget: 30000, sessionKind: "first",
+    });
+    withNestedRow.sessions[0].summary.ok += 1;
+    writeFileSync(join(dir, "sessions.json"), JSON.stringify(withNestedRow));
+    writeFileSync(join(dir, "perf-1-installer-size-linux.json"), JSON.stringify(SIZE_OK));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+
+    // The first pass put the glossary in a collapsed card at the bottom of the
+    // page. A reader looking at "agent-build 2.6s" never finds it there, and a
+    // gloss that must be hunted for is not an explanation. Each row now carries
+    // its own, and the fold is open.
+    const rows = html.match(/<td>[a-z0-9:>-]+<div class="row-gloss">/gi) || [];
+    assert.ok(rows.length > 0, "rows render an inline gloss, not only the bottom table");
+    assert.match(html, /<details class="card wide gloss" open>/, "the glossary fold is open by default");
+
+    // The gloss under a row must be that row's own meaning, not a shared
+    // blurb. The text asserted here is COMPONENT_GLOSS's — the per-component
+    // table rowHtml reads. FIRST_CHAT_PARTITION_GLOSS carries a NEARLY
+    // IDENTICAL wording for the same key ("构建 agent（内含两个 skills 段）"),
+    // and this assertion first pinned THAT one, so it failed against a
+    // renderer that was already correct. Two tables, one key, similar prose:
+    // a reader of this test has to know which table the row gloss comes from.
+    assert.match(
+      html,
+      /<td>agent-build<div class="row-gloss">构建 agent → 构建完成（内含 skills-list 与 skills-import）<\/div>/,
+      "agent-build's row explains agent-build",
+    );
+    assert.match(
+      html,
+      /<td>skills-list<div class="row-gloss">[^<]*嵌套在 agent-build 内[^<]*<\/div>/,
+      "skills-list's row says it is nested, so nobody adds it to the total",
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// W13: the gloss table was written from this PR's Linux single-file binary
+// alone, but this renderer is SHARED — perf-local-metrics.sh (mac) and
+// perf-local-metrics-win.ps1 (win) call the same script. Two wrong shapes
+// reached the other two platforms, and no gate could catch either: the gates
+// judge numbers, the renderer writes prose.
+//
+//   1. six components had NO gloss at all. perf-size-gate.mjs weighs mac/win
+//      installers by payload (backend / envs-template / python / micromamba),
+//      mac times the install with `ditto` (install-dit) and win with a silent
+//      NSIS run (install-nsis). On a real mac report the ① card showed a
+//      glossed `installer` row right above four bare ones, and the whole ②
+//      card held a single unglossed row.
+//   2. four glosses stated Linux implementation details as universal
+//      definitions. `ports` claimed "always ok", while mac sweeps lsof and
+//      CAN judge hang (perf-uninstall-check-mac.sh:150) — a report that
+//      printed "always ok" beside a 超时/超标 badge.
+//
+// The fixtures below are the real mac/win row shapes, ports deliberately
+// judged `hang` so the contradiction is reachable.
+const MAC_SIZE_ROWS = {
+  machine: "ci-test", generatedAt: "t", kind: "size", platform: "darwin",
+  installer: { mb: 505.1 },
+  rows: [
+    { component: "installer", durationMs: 505.1, verdict: "ok", budget: 830, sessionKind: "size" },
+    { component: "backend", durationMs: 560.6, verdict: "ok", budget: 1430, sessionKind: "size" },
+    { component: "envs-template", durationMs: 263.7, verdict: "ok", budget: 530, sessionKind: "size" },
+    { component: "python", durationMs: 78.8, verdict: "ok", budget: 95, sessionKind: "size" },
+    { component: "micromamba", durationMs: 13.8, verdict: "ok", budget: 22, sessionKind: "size" },
+  ],
+  summary: { hang: 0, regression: 0, ok: 5 }, exitCode: 0,
+};
+
+test("W13: a mac/win-shaped report glosses the six components that had none", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "size.json"), JSON.stringify(MAC_SIZE_ROWS));
+    writeFileSync(join(dir, "install.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", kind: "install", installer: "/x.dmg",
+      rows: [{ component: "install-dit", durationMs: 52000, verdict: "ok", budget: 180000, sessionKind: "install" }],
+      exitCode: 0,
+    }));
+    writeFileSync(join(dir, "uninstall.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", kind: "uninstall", app: "/gone.app", exitCode: 1,
+      rows: [
+        { component: "processes", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
+        { component: "ports", durationMs: null, verdict: "hang", sessionKind: "uninstall", note: "listener still owned" },
+        { component: "data-footprint", durationMs: null, verdict: "ok", sessionKind: "uninstall" },
+      ],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+
+    // Every component that has a row must carry a gloss under its own name.
+    // A bare row is the exact shape W13 left behind: a number whose meaning
+    // is only guessable from its identifier.
+    for (const name of ["backend", "envs-template", "python", "micromamba", "install-dit"]) {
+      assert.match(
+        html,
+        new RegExp(`<td>${name}<div class="row-gloss">[^<]+</div></td>`),
+        `${name} has a row, so it must carry its own gloss`,
+      );
+    }
+    // install-nsis is win-only, so no mac fixture has that row — but the
+    // glossary table at the bottom must still define it, or a win report
+    // falls back to a bare row.
+    assert.ok(html.includes("<code>install-nsis</code>"), "the glossary defines the win-only component");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("W13: no gloss states an implementation detail that another platform contradicts", () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "size.json"), JSON.stringify(MAC_SIZE_ROWS));
+    writeFileSync(join(dir, "uninstall.json"), JSON.stringify({
+      machine: "ci-test", generatedAt: "t", kind: "uninstall", app: "/gone.app", exitCode: 1,
+      rows: [
+        { component: "processes", durationMs: null, verdict: "hang", sessionKind: "uninstall", note: "leftover=2" },
+        { component: "ports", durationMs: null, verdict: "hang", sessionKind: "uninstall", note: "listener still owned" },
+        { component: "data-footprint", durationMs: null, verdict: "hang", sessionKind: "uninstall", note: "3 entries remain" },
+      ],
+    }));
+    const res = runReport(dir);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    const html = readFileSync(join(dir, "perf_report.html"), "utf8");
+    const glosses = [...html.matchAll(/<div class="row-gloss">([^<]*)<\/div>/g)].map((m) => m[1]);
+    assert.ok(glosses.length > 0, "the fixture renders glossed rows");
+
+    // Each of these was true of Linux and false elsewhere, so each became a
+    // false statement on mac/win. None may come back in a gloss.
+    for (const phrase of ["恒为 ok", "argv", "目录是否仍然存在", "单文件二进制"]) {
+      for (const gloss of glosses) {
+        assert.ok(!gloss.includes(phrase), `a gloss must not claim "${phrase}": ${gloss}`);
+      }
+    }
+
+    // The rows judged `hang` here are the contradiction's other half: the
+    // badge says 超时/超标. If a gloss ever again promises this row is always
+    // fine, these two would sit in one line.
+    assert.match(html, /<td>ports<div class="row-gloss">[^<]*监听端口占用/, "ports glosses what it counts");
+    assert.ok(!glosses.some((g) => g.includes("恒为 ok")), "no gloss promises a row is always ok");
+
+    // Losing the Linux-specific wording must not lose the Linux fact: that
+    // fact lives in the row's own `note`, written by the producing gate
+    // (perf-linux-binary-metrics.mjs). This fixture has no such note, so it
+    // must simply not claim one.
+    const linuxNote = "extract-only path; serve not started by this gate";
+    assert.ok(!html.includes(linuxNote), "the Linux note is the gate's to write, not the renderer's");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

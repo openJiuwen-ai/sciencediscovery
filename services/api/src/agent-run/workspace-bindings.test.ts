@@ -1346,6 +1346,8 @@ test("shell and direct-host approvals carry the structured description a client 
 
   const shell = requests.find((request) => request.action === "code");
   assert.equal(shell?.description?.kind, "shell", "a shell approval sends fields, not only an English sentence");
+  assert.equal(shell?.description?.kind === "shell" ? shell.description.command : undefined, "printf hello",
+    "the approval policy needs the command; the fixed workspace-code resource does not carry it");
   assert.equal(shell?.summary, "Run a shell script in the Session workspace", "the canonical English sentence is still sent");
   const direct = requests.find((request) => request.action === "direct_code");
   // The direct-host warning is several consequences long; a client that can

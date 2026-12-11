@@ -18,6 +18,13 @@
 //   *.log            any *.log in the dir is folded into a collapsible
 //                    evidence panel (perf-gate human report, gate stdout)
 //
+// Each of those may instead arrive under the platform-suffixed name that
+// names the file after the metric it carries rather than after the gate that
+// produced it — see GATE_FILE_NAMES. Both conventions load, suffixed first.
+// A missing file reads as "not run" either way, so a name that fails to load
+// looks exactly like a gate that never ran; that is why the candidates are
+// enumerated here rather than discovered.
+//
 // TREND HISTORY (sparkline data source — the reason this report has curves):
 //   1. trend.json in <json-dir> (CI: two-strike re-chains the previous
 //      runs' entries into it, capped at 30) — each entry's gate rows are
@@ -103,9 +110,28 @@ const jsonDir = resolve(positional[0]);
 if (!existsSync(jsonDir)) failUsage(`json dir not found: ${jsonDir}`);
 
 // --- load what is there (missing files read as not-run, never green) ------------
-function loadJson(name) {
-  const p = join(jsonDir, name);
-  if (!existsSync(p)) return null;
+// Candidate names per document, newest convention first. The suffixed name
+// names the file after the metric it carries; the legacy name after the gate
+// that produced it. The first name that exists wins — never both, or one
+// metric would be counted twice.
+const GATE_FILE_NAMES = {
+  size: ["perf-1-installer-size-linux.json", "size.json"],
+  install: ["perf-2-install-duration-linux.json", "install.json"],
+  sessions: ["perf-5-first-chat-linux.json", "sessions.json"],
+  uninstall: ["perf-6-uninstall-residue-linux.json", "uninstall.json"],
+  smokePaths: ["perf-6-residue-scan-targets-linux.json", "smoke-paths.json"],
+  trend: ["perf-history-linux.json", "trend.json"],
+};
+function resolveDocPath(names) {
+  for (const name of names) {
+    const p = join(jsonDir, name);
+    if (existsSync(p)) return p;
+  }
+  return null;
+}
+function loadJson(names) {
+  const p = resolveDocPath(Array.isArray(names) ? names : [names]);
+  if (!p) return null;
   try {
     return JSON.parse(readFileSync(p, "utf8"));
   } catch (e) {
@@ -114,11 +140,11 @@ function loadJson(name) {
     return { parseError: e.message, path: p, kind: "corrupt" };
   }
 }
-const sizeDoc = loadJson("size.json");
-const installDoc = loadJson("install.json");
-const sessionsDoc = loadJson("sessions.json");
-const uninstallDoc = loadJson("uninstall.json");
-const smokePaths = loadJson("smoke-paths.json");
+const sizeDoc = loadJson(GATE_FILE_NAMES.size);
+const installDoc = loadJson(GATE_FILE_NAMES.install);
+const sessionsDoc = loadJson(GATE_FILE_NAMES.sessions);
+const uninstallDoc = loadJson(GATE_FILE_NAMES.uninstall);
+const smokePaths = loadJson(GATE_FILE_NAMES.smokePaths);
 
 // fold *.log files (max 200KB each, evidence panels)
 const logFiles = [];
@@ -193,11 +219,99 @@ const API_DOMAIN_COMPONENTS = [
 // sections, and in ④ the wrong one.
 const CHAT_ONLY_COMPONENTS = [...API_DOMAIN_COMPONENTS, "first-chat-e2e"];
 
+// What each component MEASURES, in the report's own words. A row that says
+// "agent-build 2.6s" is a number without a claim: the reader cannot tell
+// whether it is a sum, a span or a sample, nor which product moment it
+// brackets. These entries name the two events the span is taken between, so
+// every number in the table can be read back to the log line that produced it.
+const COMPONENT_GLOSS = {
+  "shell-boot": "壳进程从加载模块到拉起技术栈",
+  "unpack": "首次运行解包运行时载荷（热启动会短路，刻意报缺失）",
+  "runner-ready": "runner 进程从 spawn 到健康",
+  "memory-graph-ready": "记忆图服务从 spawn 到健康",
+  "evolve-ready": "Evolve 服务从 spawn 到健康",
+  "api-ready": "技术栈 spawn API → 壳自己的 HEALTH-200 探针返回",
+  "jw-ready": "JiuwenSwarm 从 spawn 到 IS-UP",
+  "agent-ready": "壳从加载模块到 AGENT-READY",
+  "shell-ui": "AGENT-READY → loadUi-loadURL（UI 开始加载）",
+  "warmup-done": "AGENT-READY → 预热发起首个对话",
+  "run-enqueue": "API 接受提问 → 入队完成",
+  "run-schedule": "调度器接手 → 调度完成",
+  "agent-build": "构建 agent → 构建完成（内含 skills-list 与 skills-import）",
+  "skills-list": "列出技能清单（嵌套在 agent-build 内）",
+  "skills-import": "导入技能（嵌套在 agent-build 内）",
+  "model-dispatch": "模型网关发出请求 → 首个阶段完成（嵌套在 first-byte 内）",
+  "first-byte": "首个回答字节进入 → 该段完成（内含 model-dispatch）",
+  "recording-done": "录制收尾（嵌套在首字节之后的 tail 内）",
+  "first-chat-e2e": "★ 大指标：run-enqueue-enter → run 终态标记 的墙钟跨度（非各段相加）",
+  // The three gates below are SHARED: perf-size-gate.mjs weighs mac/win
+  // installers and this PR's Linux binary with the same renderer, and the
+  // install/residue gates differ per platform in what they actually sweep.
+  // So these entries name only WHAT is measured, never HOW — no "always ok",
+  // no argv, no "does the directory still exist". An implementation detail in
+  // a gloss becomes a false statement the moment that implementation changes,
+  // and on the other two platforms it already was one: mac's port sweep uses
+  // lsof and can judge `hang` (perf-uninstall-check-mac.sh:150), and win's
+  // data footprint counts ENTRIES under the install dir, where an install
+  // directory that survives EMPTY is not residue (perf-uninstall-check-win.ps1).
+  // Platform-specific facts stay in each row's own `note`, which the producing
+  // gate writes — Linux's ports row already carries
+  // "extract-only path; serve not started by this gate".
+  "installer": "安装包体积（MB）",
+  "backend": "后端载荷体积（MB）",
+  "envs-template": "环境模板体积（MB）",
+  "python": "Python 运行时体积（MB）",
+  "micromamba": "micromamba 体积（MB）",
+  "install-extract": "用户显式解包（`extract --to`）的墙钟耗时",
+  "install-dit": "macOS 用 `ditto` 拷入应用的墙钟耗时",
+  "install-nsis": "Windows 静默安装（NSIS）的墙钟耗时",
+  "processes": "残留进程数（卸载后仍指向安装位置或数据目录的进程）",
+  "ports": "监听端口占用（仍由本应用进程持有的监听套接字数）",
+  "data-footprint": "数据残留（安装位置或数据目录里还剩多少东西）",
+};
+
+// The first-chat window is NOT the sum of the eight segments, and a report
+// that lets it look like one is wrong in a way the numbers hide: on the
+// 2026-12-10 x64 run the nine rows add up to 10338ms against a 5048ms window,
+// so a reader who sums the column is off by 104.8%.
+//
+// What the window IS: the wall-clock span from run-enqueue-enter to the run's
+// terminal mark. What DOES add up is a disjoint partition of that span — four
+// instrumented segments, three explicitly named idle gaps between them, and
+// the tail after the first answer byte. `sumMs === windowMs` with residual 0
+// is the checkable form of that claim, and the gate fails the run when the
+// residual is not 0 (accountingVerdict).
+//
+// The four NESTED segments are measured and reported but never added: their
+// containment is exactly why the column cannot be summed.
+const FIRST_CHAT_PARTITION_GLOSS = {
+  "run-enqueue": "API 接受提问 → 入队完成",
+  "idle:enqueue->schedule": "间隙：入队完成 → 调度器接手",
+  "run-schedule": "调度器接手 → 调度完成",
+  "idle:schedule->build": "间隙：调度完成 → 开始构建 agent",
+  "agent-build": "构建 agent（内含两个 skills 段）",
+  "idle:build->first-byte": "间隙：构建完成 → 首个回答字节",
+  "first-byte": "首个回答字节（内含 model-dispatch）",
+  "tail:first-byte->run-end": "首字节之后到 run 终态：后续轮次 + 录制 + 收尾（内含 recording-done）",
+};
+const FIRST_CHAT_NESTED_GLOSS = {
+  "skills-list": "已含在 agent-build 内，不参与求和",
+  "skills-import": "已含在 agent-build 内，不参与求和",
+  "model-dispatch": "已含在 first-byte 内，不参与求和",
+  "recording-done": "已含在 tail 内，不参与求和",
+};
+
 function rowHtml(r, unit = "ms") {
   const val = unit === "MB" ? fmtMB(r.durationMs) : fmtMs(r.durationMs);
   const note = r.note || r.missing || (r.blockedBy ? `blocked by ${r.blockedBy}` : "");
+  // The gloss travels with the row. A reader looking at "agent-build 2.6s"
+  // should not have to scroll to a separate table to learn what it brackets,
+  // and a collapsed card at the bottom of the page is not a place anyone
+  // looks while reading a number. The component name's own markup is left
+  // exactly as it was — existing row-shape assertions match `<td>name</td>`.
+  const gloss = COMPONENT_GLOSS[r.component];
   return `<tr>
-  <td>${esc(r.component)}</td>
+  <td>${esc(r.component)}${gloss ? `<div class="row-gloss">${esc(gloss)}</div>` : ""}</td>
   <td>${val}</td>
   <td>${esc(r.budget ?? "—")}</td>
   <td>${verdictBadge(r.verdict)}</td>
@@ -232,14 +346,23 @@ function gateRowsFromDir(dir) {
   let sawRows = false;
   let machine = null;
   let generatedAt = null; // the run's own timestamp — the current run's x label
-  for (const [name, pick] of [
-    ["size.json", (d) => d.rows || []],
-    ["install.json", (d) => d.rows || []],
-    ["uninstall.json", (d) => d.rows || []],
-    ["sessions.json", (d) => (d.sessions || []).flatMap((s) => s.rows || [])],
+  for (const [names, pick] of [
+    [GATE_FILE_NAMES.size, (d) => d.rows || []],
+    [GATE_FILE_NAMES.install, (d) => d.rows || []],
+    [GATE_FILE_NAMES.uninstall, (d) => d.rows || []],
+    [GATE_FILE_NAMES.sessions, (d) => (d.sessions || []).flatMap((s) => s.rows || [])],
   ]) {
-    const p = join(dir, name);
-    if (!existsSync(p)) continue;
+    // Same candidate order as the current-run loader, so a history point and
+    // the current point of one metric can never come from two different files.
+    let p = null;
+    for (const name of names) {
+      const candidate = join(dir, name);
+      if (existsSync(candidate)) {
+        p = candidate;
+        break;
+      }
+    }
+    if (!p) continue;
     try {
       const doc = JSON.parse(readFileSync(p, "utf8"));
       if (!machine && typeof doc.machine === "string" && doc.machine) machine = doc.machine;
@@ -496,7 +619,7 @@ function bigChartSvg(series, opts = {}) {
 // trendSectionHtml (the note under the section title) and the card header.
 let currentMachineTag = null; // the CURRENT run's D3 machine tag, if any
 let machineFiltered = 0; // runs dropped from the curve chain (other machines)
-const trendDoc = loadJson("trend.json");
+const trendDoc = loadJson(GATE_FILE_NAMES.trend);
 const historyRuns = (() => {
   let runs = []; // { label, rows, machine? } — rows: flat gate rows of that run
   // F38: a malformed trend entry must degrade to "no history", never take
@@ -895,6 +1018,87 @@ const overallMeta = `hang ${overallHang} · regression ${overallRegression} · �
 // renders them too, with the card badge relaying worstRowVerdict — the
 // verdict layer judged those rows skipped, and 跳过（合理） is its own
 // label, never laundered into 未测量)
+// The accounting block for ⑤. Rendered only when the ledger is COMPLETE — an
+// incomplete sum compared against a window is the "looks measured, means
+// nothing" shape the verdict layer refuses, so an incomplete ledger prints no
+// equality at all (the row's own missing event is named instead).
+//
+// Two tables, because the two questions are different:
+//   ① 大指标从哪来 — the disjoint partition, whose sum IS the window.
+//   ② 哪些段不能相加 — the nested segments, measured but never added.
+// Plus the arithmetic that makes the caveat concrete: what summing the whole
+// column would have produced on THIS run.
+function accountingHtml(acct, apiRows) {
+  if (!acct || !acct.complete) return "";
+  const segs = acct.parts.filter((p) => p.kind === "segment");
+  const gaps = acct.parts.filter((p) => p.kind === "gap");
+  const segSum = segs.reduce((a, p) => a + p.ms, 0);
+  const gapSum = gaps.reduce((a, p) => a + p.ms, 0);
+  const partRow = (p) => `<tr class="${p.kind === "gap" ? "gap-row" : ""}">
+  <td>${esc(p.key)}</td>
+  <td>${p.kind === "gap" ? "间隙" : "分段"}</td>
+  <td class="num">${fmtMs(p.ms)}</td>
+  <td class="note">${esc(FIRST_CHAT_PARTITION_GLOSS[p.key] || "")}</td>
+</tr>`;
+  const nestedRow = (n) => `<tr>
+  <td>${esc(n.key)}</td>
+  <td class="num">${fmtMs(n.ms)}</td>
+  <td>⊂ ${esc(n.inside)}</td>
+  <td class="note">${esc(FIRST_CHAT_NESTED_GLOSS[n.key] || "已含在外层段内，不参与求和")}</td>
+</tr>`;
+  // What a reader gets if they add the whole column. Measured on this run,
+  // not a hypothetical — the overage is the whole point.
+  const columnSum = (apiRows || [])
+    .filter((r) => typeof r.durationMs === "number")
+    .reduce((a, r) => a + r.durationMs, 0);
+  const overPct = acct.windowMs ? ((columnSum - acct.windowMs) / acct.windowMs) * 100 : 0;
+  return `<div class="acct">
+  <h4>大指标 <code>first-chat-e2e</code> 是怎么来的</h4>
+  <p class="acct-lead">它<b>不是</b>下面各行相加，而是<b>一个墙钟跨度</b>：从 <code>run-enqueue-enter</code>（API 接受提问）
+  到 <code>first-chat-run-end-mark</code>（run 走到终态），两点相减。</p>
+  <p class="acct-lead">真正能相加的是这个跨度的<b>不相交分区</b>——${segs.length} 个埋点分段 + ${gaps.length} 个具名间隙，
+  各自占一段互不重叠的区间，合起来正好盖满整窗：</p>
+  <table class="acct-table">
+    <thead><tr><th>分区项</th><th>类型</th><th>耗时</th><th>含义</th></tr></thead>
+    <tbody>
+      ${acct.parts.map(partRow).join("")}
+      <tr class="sum-row">
+        <td><b>合计</b></td>
+        <td>分段 ${fmtMs(segSum)} + 间隙 ${fmtMs(gapSum)}</td>
+        <td class="num"><b>${fmtMs(acct.sumMs)}</b></td>
+        <td class="note">整窗 ${fmtMs(acct.windowMs)} · 余量 ${acct.residualMs}ms（0 即对得上）</td>
+      </tr>
+    </tbody>
+  </table>
+  <h4>为什么不能把 9 行直接加起来</h4>
+  <p class="acct-lead">那 ${(apiRows || []).length} 行里有一部分是<b>嵌套</b>的——外层段已经包含内层段，相加会重复计算：</p>
+  <table class="acct-table">
+    <thead><tr><th>嵌套段</th><th>耗时</th><th>被谁包含</th><th>说明</th></tr></thead>
+    <tbody>${acct.nested.map(nestedRow).join("")}</tbody>
+  </table>
+  <p class="acct-warn">本次若把整列直接相加 = <b>${fmtMs(columnSum)}</b>，而真实整窗只有 <b>${fmtMs(acct.windowMs)}</b>
+  —— 多算 <b>${fmtMs(columnSum - acct.windowMs)}</b>（${overPct.toFixed(1)}%）。</p>
+</div>`;
+}
+
+// The glossary: every component name that appears anywhere in the report,
+// with the two events its span is taken between. Rendered once, OPEN — the
+// reader who wants to know what a row means is usually reading a number at
+// the top of the page, and a collapsed card at the bottom is not where they
+// will look. Each row also carries its own gloss inline (see rowHtml), so
+// this table is the full reference, not the only place the answer exists.
+function glossaryHtml() {
+  const entry = ([name, text]) => `<tr><td><code>${esc(name)}</code></td><td>${esc(text)}</td></tr>`;
+  return `<details class="card wide gloss" open>
+  <summary><span class="title">指标释义：每一行测的是什么</span><span class="chev">▾</span></summary>
+  <p class="hint">每一行都是<b>两个埋点事件之间的墙钟差</b>，不是采样也不是累加。起点 / 终点事件写在释义里，可回查日志原文。</p>
+  <table>
+    <thead><tr><th>组件</th><th>测的是什么</th></tr></thead>
+    <tbody>${Object.entries(COMPONENT_GLOSS).map(entry).join("")}</tbody>
+  </table>
+</details>`;
+}
+
 function cardSection(c) {
   if (!c.judged && c.rows.length === 0) {
     return `<section class="card">
@@ -924,6 +1128,7 @@ function cardSection(c) {
     <thead><tr><th>组件</th><th>测量值</th><th>预算</th><th>判定</th><th>备注</th></tr></thead>
     <tbody>${rowsHtml}</tbody>
   </table>
+  ${c.accounting ? accountingHtml(c.accounting, c.rows) : ""}
 </section>`;
 }
 
@@ -1377,6 +1582,33 @@ const html = `<!DOCTYPE html>
   .trend-table td.num { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
   .delta-up { color: #dc2626; font-weight: 500; }
   .delta-down { color: #16a34a; font-weight: 500; }
+  /* ⑤ accounting: where the big metric comes from, and why the column is not a sum */
+  .acct { margin-top: 14px; padding-top: 12px; border-top: 1px dashed #cbd5e1; }
+  .acct h4 { font-size: 13px; font-weight: 600; margin: 12px 0 6px; color: #0f172a; }
+  .acct h4:first-child { margin-top: 0; }
+  .acct-lead { font-size: 12px; color: #475569; margin: 0 0 8px; line-height: 1.7; }
+  .acct-table { margin-bottom: 10px; }
+  .acct-table tr.gap-row td { color: #94a3b8; }
+  .acct-table tr.gap-row td.num { color: #94a3b8; }
+  .acct-table tr.sum-row td { background: #f8fafc; border-top: 2px solid #cbd5e1; }
+  .acct-warn {
+    font-size: 12px; margin: 8px 0 0; padding: 8px 10px; line-height: 1.7;
+    background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; color: #92400e;
+  }
+  /* the gloss under each component name: what the span is taken between */
+  .row-gloss { font-size: 11px; color: #64748b; line-height: 1.5; margin-top: 2px; }
+  .row-gloss::before { content: "↳ "; color: #cbd5e1; }
+  /* the glossary fold: every component name, with the events its span brackets */
+  details.card.gloss { padding: 0; overflow: hidden; }
+  details.card.gloss > summary {
+    list-style: none; cursor: pointer; display: flex; align-items: center; gap: 10px;
+    padding: 14px 18px; user-select: none;
+  }
+  details.card.gloss > summary::-webkit-details-marker { display: none; }
+  details.card.gloss > summary .chev { color: #64748b; font-size: 12px; margin-left: auto; transition: transform 0.15s ease; }
+  details.card.gloss:not([open]) > summary .chev { transform: rotate(-90deg); }
+  details.card.gloss > .hint { margin: 0 18px 8px; }
+  details.card.gloss > table { margin: 0 18px 14px; width: auto; }
   /* collapsible trend cards + expandable row detail charts */
   details.card.trend { padding: 0; overflow: hidden; }
   details.card.trend > summary {
@@ -1483,6 +1715,11 @@ const html = `<!DOCTYPE html>
   <div class="section-title">六指标卡片</div>
   <div class="grid">
 ${cardsHtml}
+  </div>
+
+  <div class="section-title">指标释义</div>
+  <div class="grid">
+${glossaryHtml()}
   </div>
 
   <div class="section-title">CI 体系总览</div>

@@ -3241,6 +3241,19 @@ button.upload-card:focus-visible {
   color: #191919;
 }
 
+/* Compact header: the active group keeps its name, the others are their icons
+   with the name as the tooltip and accessible label. That is what lets the
+   three groups fit in the list's own width instead of widening the panel to
+   the reading width it is trying not to use. */
+.workspace-panel.is-compact .panel-group-tab {
+  gap: 6px;
+  padding: 0 10px;
+}
+
+.workspace-panel.is-compact .panel-group-tab:not(.is-active) > span {
+  display: none;
+}
+
 .panel-head-actions {
   margin-left: auto;
   display: flex;
@@ -3930,21 +3943,6 @@ button.upload-card:focus-visible {
   gap: 10px;
   color: #a6a6a6;
   font-size: 13px;
-}
-
-.doc-placeholder .mark {
-  width: 54px;
-  height: 54px;
-  display: grid;
-  place-items: center;
-  border-radius: 15px;
-  background: #f5f5f5;
-  color: #b3b3b3;
-}
-
-.doc-placeholder .mark svg {
-  width: 24px;
-  height: 24px;
 }
 
 /* 任务 progress */

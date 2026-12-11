@@ -38,6 +38,7 @@
  */
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
+import { RIGHT_PANEL_STORAGE_KEY } from "../src/state/storage.js";
 import {
   CREATED_AT,
   TOKEN,
@@ -737,10 +738,14 @@ test.describe("子代理的运行记录", () => {
 test.describe("列表分隔条", () => {
   test("the divider is a separator the arrow keys resize, and the way back when the document closes", async ({ page }) => {
     await installMockApi(page, {
+      artifactContents: { "artifact-1-v1": "综述的内容" },
       artifacts: [output("artifact-1", 1, { title: "综述" })],
       sessions: [makeSessionWithTranscript()],
     });
     const panel = await openArtifacts(page);
+    // A divider needs two columns: open a document before reaching for it.
+    await panel.getByRole("button", { name: "综述" }).click();
+    await expect(panel.locator(".doc-body")).toBeVisible();
 
     const divider = panel.getByRole("separator", { name: "调整列表宽度" });
     const value = async () => Number(await divider.getAttribute("aria-valuenow"));
@@ -769,6 +774,51 @@ test.describe("列表分隔条", () => {
       "aria-valuenow",
       /^[1-9]\d*$/u,
     );
+  });
+
+  test("with nothing open the list has the panel, and the reading width comes back with a document", async ({ page }) => {
+    await installMockApi(page, {
+      artifactContents: { "artifact-1-v1": "综述的内容" },
+      artifacts: [output("artifact-1", 1, { title: "综述" })],
+      sessions: [makeSession()],
+    });
+    // The issue's own state is a panel the reader opened once and the app
+    // remembered: open it from the stored flag, so the journey does not race
+    // the bar control being replaced while boot settles.
+    await page.addInitScript(
+      ([key, value]) => localStorage.setItem(key, value),
+      [RIGHT_PANEL_STORAGE_KEY, "1"] as const,
+    );
+    await page.goto("/");
+    const panel = page.locator(".workspace-panel");
+    await expect(panel).toBeVisible();
+
+    // #1866: no document open is one list column — no half-panel placeholder,
+    // no divider against a column that is not there, no draggable edge for a
+    // width the content decides.
+    await expect(panel).toHaveClass(/is-compact/u);
+    const compact = (await panel.boundingBox())!.width;
+    expect(compact).toBeLessThanOrEqual(300);
+    await expect(panel.locator(".panel-doc")).toHaveCount(0);
+    await expect(panel.getByRole("separator", { name: "调整列表宽度" })).toHaveCount(0);
+    await expect(panel.getByRole("separator", { name: "调整面板宽度" })).toHaveCount(0);
+
+    // Opening a row brings back the remembered reading width and the two
+    // columns; the list did not spend that width while nothing was open.
+    await panel.getByRole("button", { name: "综述" }).click();
+    await expect(panel).not.toHaveClass(/is-compact/u);
+    await expect(panel.locator(".panel-doc")).toBeVisible();
+    const reading = (await panel.boundingBox())!.width;
+    expect(reading).toBeGreaterThan(compact + 100);
+    await expect(panel.locator(".doc-body")).toContainText("综述的内容");
+
+    // The group without the document goes compact again; the other group's
+    // open document and its width are still there on the way back.
+    await panel.getByRole("tab", { name: "工作区" }).click();
+    await expect(panel).toHaveClass(/is-compact/u);
+    await panel.getByRole("tab", { name: "产物" }).click();
+    await expect(panel).not.toHaveClass(/is-compact/u);
+    await expect(panel.locator(".doc-body")).toContainText("综述的内容");
   });
 });
 

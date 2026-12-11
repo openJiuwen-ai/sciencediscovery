@@ -21,7 +21,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import type { Subagent } from "../src/api/types.js";
-import { PANEL_MAX_WIDTH, PANEL_MIN_WIDTH } from "../src/app/panel-width.js";
+import { PANEL_COMPACT_WIDTH, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH } from "../src/app/panel-width.js";
 import type { PanelResize } from "../src/app/use-panel-width.js";
 import type { PreviewSlot, TabState, WorkspaceActions } from "../src/app/use-workspace.js";
 import { HOME_TAB_ID, initialTabState, placeDocument } from "../src/app/preview-tabs.js";
@@ -464,38 +464,79 @@ test("distinct artifact names get no folder column", () => {
 
 test("a document belongs to the group it was opened from", () => {
   // An artifact tab must not surface under 文件, nor a source file under 产物:
-  // the two lists are views of the same workspace, not one shared shelf.
+  // the two lists are views of the same workspace, not one shared shelf. The
+  // group without a document is compact, so it has no document column to fill.
   const artifactDoc: TabState = document({ source: "artifact", artifactId: "v1", label: "报告.md" });
   const artifacts = render(artifactDoc, { activeGroup: "artifacts" });
   assert.match(artifacts, /报告\.md/);
+  assert.doesNotMatch(artifacts, /workspace-panel is-compact/);
   const files = render(artifactDoc, { activeGroup: "files" });
-  assert.match(files, /还没有打开文件/);
+  assert.doesNotMatch(files, /报告\.md/);
+  assert.match(files, /workspace-panel is-compact/);
+  assert.doesNotMatch(files, /class="panel-doc"/);
 
   const fileDoc = document({ label: "notes.md" });
   const underArtifacts = render(fileDoc, { activeGroup: "artifacts" });
-  assert.match(underArtifacts, /还没有打开产物/);
+  assert.doesNotMatch(underArtifacts, /notes\.md/);
+  assert.match(underArtifacts, /workspace-panel is-compact/);
 });
 
-test("an unopened document says what the screen lacks, not what the session lacks", () => {
-  // The screenshot that prompted this: a full artifact list and a full file
-  // tree, and a document column claiming there were none of either. The lists
-  // answer "what exists"; the column answers "what is on screen", and those
-  // are different questions whenever nothing has been clicked yet.
+test("nothing open gives the list the panel, not a list beside an empty page", () => {
+  // The screenshot that prompted #1866: a full artifact list, a full file tree,
+  // and a document column claiming there were none of either — half the panel
+  // spent on a placeholder. The empty column is gone; the list has the panel.
   const artifacts = render(initialTabState(), {
     activeGroup: "artifacts",
     outputs: [artifactOutput("v1", "a1", "app/report.md", 1)] as never,
   });
-  assert.match(artifacts, /还没有打开产物/);
-  assert.doesNotMatch(artifacts, /这次会话还没有产物/);
+  assert.match(artifacts, /class="workspace-panel is-compact"/);
   assert.match(artifacts, /report\.md/);
+  assert.doesNotMatch(artifacts, /class="panel-doc"/);
+  assert.doesNotMatch(artifacts, /class="panel-splitter"/);
+  assert.doesNotMatch(artifacts, /class="workspace-splitter"/);
+  assert.match(artifacts, /class="panel-body is-doc-closed"/);
+  // The list is the panel, so it has no divider against a column that is not
+  // there.
+  assert.doesNotMatch(artifacts, /还没有打开产物/);
 
   const workspace = render(initialTabState(), {
     activeGroup: "files",
     files: [{ modifiedAt: "2026-01-01T00:00:00.000Z", path: "notes.md", size: 10 }],
   });
-  assert.match(workspace, /还没有打开文件/);
-  assert.doesNotMatch(workspace, /工作区里还没有文件/);
+  assert.match(workspace, /class="workspace-panel is-compact"/);
   assert.match(workspace, /notes\.md/);
+  assert.doesNotMatch(workspace, /class="panel-doc"/);
+  assert.doesNotMatch(workspace, /还没有打开文件/);
+});
+
+test("a group holding a tab that is not the active one is compact", () => {
+  // A group can keep its tab while the active tab id names the other group's
+  // tab. Nothing is on screen to read, so the old reading column would stand
+  // empty again; the panel is compact instead (#1866 review).
+  const file = document({ id: "file-1", source: "file" });
+  const artifact = document({ id: "artifact-1", artifactId: "a1", label: "报告.md", source: "artifact" });
+  const state: TabState = { activeTabId: artifact.id, tabs: [file, artifact] };
+  const markup = render(state, { activeGroup: "files" });
+  assert.match(markup, /workspace-panel is-compact/u);
+  assert.doesNotMatch(markup, /class="panel-doc"/u);
+  assert.doesNotMatch(markup, /class="panel-splitter"/u);
+});
+
+test("the compact width is the list's, not the reading panel's minimum", () => {
+  // The panel's floor is 480 because a reading column needs it; the compact
+  // state is not a reading column, so it is sized by the list and must not be
+  // clamped up to that floor. The shell publishes it; the panel reads it.
+  assert.equal(PANEL_COMPACT_WIDTH, 272, "compact is the 240 list plus its 16px sides");
+  assert.ok(PANEL_COMPACT_WIDTH < PANEL_MIN_WIDTH, "the compact panel stays below the reading minimum");
+
+  const compact = render(initialTabState(), {
+    activeGroup: "artifacts",
+    outputs: [artifactOutput("v1", "a1", "app/report.md", 1)] as never,
+  });
+  assert.match(compact, /workspace-panel is-compact/u);
+
+  const reading = render(document());
+  assert.doesNotMatch(reading, /workspace-panel is-compact/u, "an open document uses the reading width");
 });
 
 test("the artifact list shows every session's output, the open one first", () => {
@@ -842,7 +883,8 @@ test("a failed child keeps the reason beside its status", () => {
 });
 
 test("the list and the document are separated by a draggable divider", () => {
-  const markup = render(initialTabState());
+  // A divider needs two columns: with a document open, and only then.
+  const markup = render(document());
   assert.match(markup, /class="panel-splitter"/u);
   assert.match(markup, /aria-label="调整列表宽度"/u);
   assert.match(markup, /aria-orientation="vertical"/u);
@@ -868,7 +910,7 @@ test("a closed column shows a control at its edge that reads as a button", () =>
 });
 
 test("the panel's left edge is a separator that reports the width it is at", () => {
-  const markup = render(initialTabState(), { resize: { ...resize, width: 512 } });
+  const markup = render(document(), { resize: { ...resize, width: 512 } });
   assert.match(markup, /class="workspace-splitter"/);
   assert.match(markup, /role="separator"/);
   // A separator a keyboard cannot reach is a separator half the users cannot

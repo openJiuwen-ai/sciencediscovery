@@ -1020,6 +1020,11 @@ jobs:
     name: Binary release (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    permissions:
+      # T3.2 two-strike: gh run list/download of THIS workflow's previous
+      # perf-metrics artifact (the trend chain carrier). Read-only.
+      actions: read
+      contents: read
     env:
       # Vite inlines import.meta.env at build time; without it the bundled UI
       # resolves the accounts base URL to an empty string and sign-in calls the
@@ -1132,22 +1137,248 @@ jobs:
           if-no-files-found: ${{ needs.policy.outputs.profile == 'package' && 'error' || 'warn' }}
           retention-days: 7
 
-      # Linux board metrics (honest subset): single-file binary size + extract
-      # install duration + unpack residue. NOT Electron desktop sessions —
-      # electron-builder has no linux target; do not invent first/warm/chat.
-      # Artifact name matches board ingest: perf-metrics-<platform>-<sha>.
-      - name: Linux binary perf metrics (size + extract + residue)
-        if: success()
+      # Linux ships one executable rather than an Electron desktop installer,
+      # so there is no installer package to weigh and no install wizard to
+      # time. What the user actually experiences is the download size, the
+      # explicit unpack, and whether Ctrl-C leaves anything behind — this
+      # collector measures those three and files them in the D3 shape the
+      # trend chain and the report already ingest.
+      - name: Linux binary metrics collection (D4/D5/D7, ${{ matrix.arch }})
         env:
           SD_PERF_MACHINE: linux-${{ matrix.sea_dir }}
           SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
         run: |
           set -euo pipefail
-          BIN="$(ls -1 dist/binary-release/ScienceDiscovery-*-linux-${{ matrix.arch }} | head -1)"
-          test -x "$BIN"
-          node application/scripts/perf-linux-binary-metrics.mjs --binary "$BIN"
+          BINARY="$(ls dist/binary-release/ScienceDiscovery-*-linux-${{ matrix.arch }} | head -1)"
+          node application/scripts/perf-linux-binary-metrics.mjs --binary "$BINARY"
 
-      - name: Upload Linux perf-metrics
+      # ⑤ first chat: drive ONE real conversation through the packaged binary
+      # and judge the api domain's eight segments plus the end-to-end window.
+      #
+      # DAILY ONLY for now. The three D1 metrics above are second-scale file
+      # operations; this step launches the whole stack (payload unpack,
+      # gateway provisioning, a real agent run) and is the one part of the job
+      # measured in minutes. A PR that only touches application code should not
+      # pay for it before the numbers have ever been seen on real runners —
+      # the first daily runs are also what make the budgets honest, and a gate
+      # that fails on an uncalibrated budget teaches people to ignore it.
+      #
+      # The `release` profile is deliberately NOT in this condition. It is a
+      # separate tier from `daily` (tier-policy.mjs lists them separately),
+      # and the decision on record covers the daily tier only; widening the
+      # condition here would ship an unagreed gate into the release path.
+      # Release wants this at least as much as daily does, so it is a question
+      # to settle once real daily numbers exist — not a silent default.
+      #
+      # --hang-only: this runner has no baseline measured on ITS hardware, so
+      # only the absolute hang layer is judged here. Say what that means for
+      # the regression layer rather than crediting it to the chain: with
+      # --hang-only, judgeComponent rewrites every non-hang row to `ok`
+      # (lib/perf-verdict.mjs), and the chain only strikes on `regression`,
+      # so a ⑤ regression is reported `ok` and never escalated. On Linux the
+      # ⑤ regression band is NOT enforced — only the 180s hang line is.
+      # Closing that needs baselines measured on the CI machine itself
+      # (README-perf-budget.md's build-machine rule), which is its own change
+      # and not a silent default.
+      #
+      # The step name leads with the platform, for the same reason the two
+      # Linux steps above do: the Windows D7 ordering guard locates its own
+      # chain step with a prefix indexOf over this whole file, so a Linux step
+      # sharing a name prefix would be read in its place.
+      - name: Linux first-chat smoke + api gate (D2, ${{ matrix.arch }})
+        if: ${{ needs.policy.outputs.profile == 'daily' }}
+        env:
+          SD_PERF_MACHINE: linux-${{ matrix.sea_dir }}
+          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+        run: |
+          set -euo pipefail
+          BINARY="$(ls dist/binary-release/ScienceDiscovery-*-linux-${{ matrix.arch }} | head -1)"
+          bash application/scripts/perf-smoke-linux.sh "$BINARY" --hang-only
+
+      # T3.2 two-strike escalation (L-C3 noise rule): a single run over a
+      # regression line only warns; the SECOND consecutive run over the same
+      # line fails. The chain state is the previous run's perf-metrics
+      # artifact — downloaded here, compared, re-chained into this run's
+      # artifact below. A missing previous artifact (first run on the branch)
+      # or an unmeasured run just starts a fresh chain.
+      # PR events: runs match by the PR's head branch (GITHUB_HEAD_REF);
+      # branch pushes match GITHUB_REF_NAME.
+      #
+      # The step name leads with the platform on purpose: the Windows and
+      # macOS jobs name their chain step "Two-strike escalation + trend chain",
+      # and the Windows D7 ordering guard locates its own step with a prefix
+      # indexOf over this whole file. A Linux step that merely appended a
+      # suffix would still be the first prefix match, so the guard would read
+      # a step from another job.
+      - name: Linux two-strike escalation + trend chain (${{ matrix.arch }})
+        if: always() # chain the trend even when a gate red-ed this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+          SD_PERF_RUN_ID: ${{ github.run_id }}
+          SD_PERF_SHA: ${{ github.sha }}
+          SD_PERF_BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ ! -d "$SD_PERF_JSON_DIR" ]; then
+            echo "perf-metrics dir missing — collector never ran (build failed upstream?); no trend to chain"
+            exit 0
+          fi
+          BRANCH="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+          PREV_DIR=""
+          # Find the previous run that ACTUALLY carries a perf-metrics
+          # artifact for this architecture. Four traps handled here:
+          #  (1) the binary job runs under every profile including pr, so a
+          #      run with no artifact (docs-only, draft, skipped) must be
+          #      walked past, not treated as "fresh chain".
+          #  (2) package.yml reaches this same ci.yml through `uses:` and
+          #      uploads the SAME perf-metrics-linux-* artifact name, so a
+          #      Package run on this branch would be picked up as "the previous
+          #      run" and its chain read as this chain's history. package.yml is
+          #      simply not one of the workflow files queried below.
+          #  (3) matching by branch name alone lets two forks sharing a
+          #      head-branch name share one chain — and a fork branch called
+          #      `main` would match the base repo's own main runs. Filtered on
+          #      head_repository, compared against THIS run's own head repo
+          #      (not GITHUB_REPOSITORY): a fork PR's run lives in the base
+          #      repository while its head is the fork, so comparing against
+          #      the base name would drop every fork PR's chain.
+          #  (4) the candidates come from per-WORKFLOW run lists, one query per
+          #      workflow file that can RUN this job. ci.yml is reached by
+          #      package.yml, nightly.yml and release.yml through `uses:`, and a
+          #      reusable workflow's run is recorded under the CALLER — so
+          #      ci.yml's own list answers to CI, nightly.yml's to Nightly and
+          #      release.yml's to Release. Two earlier shapes were wrong:
+          #        - one global list filtered by name: the name filter runs
+          #          AFTER the page is cut, so unrelated workflows on the same
+          #          branch (Issue Source runs on every issue event — 24 of the
+          #          30 most recent `main` runs) fill a 30-run page and push
+          #          the Nightly run off it. The chain then restarts silently
+          #          and the series a future regression band needs never
+          #          accumulates.
+          #        - allowlisting "CI" only: ci.yml has no `push` trigger, so on
+          #          `main` no CI-named run can exist at all.
+          #      Querying each workflow file removes the flood at its source
+          #      instead of filtering after the fact — an Issue Source run
+          #      cannot appear in any of the three lists, so it cannot consume a
+          #      slot. The remaining bound is 100 runs PER WORKFLOW (Nightly is
+          #      a few per day), not 100 runs shared with every other workflow
+          #      on the branch.
+          #      Adding a new caller of ci.yml means adding its workflow file
+          #      here; a run reached through a caller that is not listed simply
+          #      does not chain.
+          #      The artifact probe below still walks past any listed run that
+          #      carries no such artifact (docs-only, draft, skipped).
+          # The architecture is part of the pattern: the two binaries are
+          # different machines and must not read each other's chain.
+          PREV_RUN_ID=""
+          if command -v gh >/dev/null 2>&1; then
+            # The REST list, not `gh run list`: it is the only one of the two
+            # that returns head_repository with the run list.
+            #
+            # `-f` under `-X GET` URL-encodes the branch. Interpolating it into
+            # the query string does not, and a branch name containing `#` or
+            # `%` then breaks the request outright.
+            #
+            # An unreadable head repository is a hard stop, not a fallback.
+            # Continuing without it would drop the fork guard and silently
+            # restore the behaviour this block exists to remove — a chain that
+            # reads another fork's history while reporting a clean verdict.
+            if ! HEAD_REPO="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+              --jq '.head_repository.full_name // ""' 2>/dev/null)" || [ -z "$HEAD_REPO" ]; then
+              echo "could not read this run's head repository — the trend chain cannot be scoped to this fork" >&2
+              exit 1
+            fi
+            # "<epoch> <id>" per candidate, merged across the three lists and
+            # sorted newest first. Merging by creation time is what makes the
+            # per-workflow queries equivalent to one ordered history: a Release
+            # run and a Nightly run on the same branch must be ranked against
+            # each other, not visited workflow by workflow.
+            #
+            # A list that cannot be read is a hard stop for the same reason the
+            # head-repository read is: dropping it would silently truncate the
+            # chain to the workflows that did answer, and a build could report a
+            # fresh chain while a usable previous run sits in the one that
+            # failed. An EMPTY list is not a failure — a branch with no Release
+            # runs yet answers with total_count 0.
+            CANDIDATES=""
+            for WORKFLOW in ci.yml nightly.yml release.yml; do
+              LIST="$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW}/runs" \
+                -f branch="${BRANCH}" -f status=completed -f per_page=100 \
+                --jq "[.workflow_runs[]
+                       | select(.id != ${GITHUB_RUN_ID})
+                       | select(.head_repository.full_name == \"${HEAD_REPO}\")
+                       | \"\(.created_at) \(.id)\"] | .[]" 2>/dev/null)" || {
+                echo "could not list completed ${WORKFLOW} runs for ${BRANCH} — the trend chain would be truncated" >&2
+                exit 1
+              }
+              CANDIDATES="${CANDIDATES}${LIST}"$'\n'
+            done
+            for RID in $(printf '%s' "$CANDIDATES" | LC_ALL=C sort -r | awk '{print $2}'); do
+              # Same rule as the two reads above: a probe that cannot answer is
+              # a hard stop, not a "this run has no artifact". Swallowing the
+              # failure here would let a rate limit or a 403 halfway through
+              # the walk end as a fresh chain, and the build would report a
+              # clean first-run verdict while a usable previous run sits
+              # further down the list. The exposure grows with the candidate
+              # count, which is now up to 300 rather than 30.
+              #
+              # gh's own stderr is left in the log on purpose: a hard stop that
+              # reds a build has to say whether it was a rate limit, a 403 or a
+              # 404, otherwise the next reader cannot tell a transient API
+              # failure from a real chain break.
+              if ! HAS_ARTIFACT="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RID}/artifacts?per_page=100" \
+                   --jq 'any(.artifacts[]; .name | startswith("perf-metrics-linux-${{ matrix.sea_dir }}"))')"; then
+                echo "could not read artifacts of run ${RID} — the trend chain would be truncated" >&2
+                exit 1
+              fi
+              if [ "$HAS_ARTIFACT" = "true" ]; then
+                PREV_RUN_ID="$RID"
+                break
+              fi
+            done
+          fi
+          if [ -n "$PREV_RUN_ID" ]; then
+            echo "previous run with perf-metrics artifact: ${PREV_RUN_ID} — fetching it"
+            mkdir -p /tmp/perf-prev
+            # name is sha-suffixed (not knowable here); match by pattern.
+            # gh extracts each artifact into <dest>/<artifact-name>/, so the
+            # chain file lands one level down — locate it explicitly.
+            #
+            # Same rule as the four reads above, and it matters more here: the
+            # probe has just proven this run carries the artifact, so a failed
+            # fetch is a fetch failure, not an absent artifact. Falling back to
+            # "fresh chain" would state something the probe already disproved,
+            # and a transient 5xx or rate limit at download time would quietly
+            # turn a chained verdict into a first-run one — losing both the real
+            # reason and gh's own error. gh's stderr stays in the log for the
+            # same reason it does above: a hard stop has to name the cause.
+            if ! gh run download -R "${GITHUB_REPOSITORY}" "${PREV_RUN_ID}" \
+                 -p "perf-metrics-linux-${{ matrix.sea_dir }}-*" -D /tmp/perf-prev; then
+              echo "could not fetch the chain from run ${PREV_RUN_ID} — refusing to report a fresh chain" >&2
+              exit 1
+            fi
+            # Either convention's carrier is enough to locate the dir —
+            # perf-two-strike.mjs picks between them itself.
+            TREND="$(find /tmp/perf-prev \( -name 'perf-history-linux.json' -o -name 'trend.json' \) -type f 2>/dev/null | head -1 || true)"
+            if [ -n "$TREND" ]; then
+              PREV_DIR="$(dirname "$TREND")"
+            else
+              # The download succeeded, so the artifact is present and this is a
+              # real answer rather than a masked failure: an older run uploaded
+              # the artifact before the gate wrote a chain file into it.
+              echo "previous run has no chain file (older than this gate) — fresh chain"
+            fi
+          else
+            echo "no previous completed run with a perf-metrics artifact on branch ${BRANCH} — fresh chain"
+          fi
+          node application/scripts/perf-two-strike.mjs \
+            --current "$SD_PERF_JSON_DIR" ${PREV_DIR:+--previous "$PREV_DIR"}
+
+      # D3 collection: the collector and the chain filed their JSON under
+      # perf-metrics/ — upload it always (failure evidence matters more than
+      # success).
+      - name: Upload perf metrics (D3)
         if: always()
         uses: actions/upload-artifact@v4
         with:

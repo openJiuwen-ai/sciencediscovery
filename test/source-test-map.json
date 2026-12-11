@@ -630,6 +630,40 @@
       ]
     },
     {
+      "source": "apps/desktop/src/app/panel-width.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/panel-width.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/app/panel-compact.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/panel-compact.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/tests/workspace-panel.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/e2e/panel-interactions.spec.ts",
+          "layer": "e2e",
+          "complexity": "C4"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/SystemSettingsDialog.tsx",
       "risk": "P1",
       "owner": "desktop",
@@ -1054,6 +1088,18 @@
       "tests": [
         {
           "source": "packages/feedback-worker/src/index.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "packages/governance/src/auto-approval-policy.ts",
+      "risk": "P1",
+      "owner": "governance",
+      "tests": [
+        {
+          "source": "packages/governance/src/auto-approval-policy.test.ts",
           "layer": "ut",
           "complexity": "C2"
         }

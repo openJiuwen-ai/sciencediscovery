@@ -19,6 +19,7 @@ import type {
   WorkbenchSearchResult,
 } from "../../src/api/types.js";
 import { GUIDE_STORAGE_KEY, LOCALE_STORAGE_KEY, RIGHT_PANEL_STORAGE_KEY, SIDEBAR_STORAGE_KEY } from "../../src/state/storage.js";
+import { PANEL_COMPACT_WIDTH } from "../../src/app/panel-width.js";
 
 const [language, scenario] = process.argv.slice(2);
 assert.ok(language === "zh-CN" || language === "en");
@@ -670,11 +671,26 @@ try {
     // #1634: the panel used to take the sidebar's place. Both columns are up on
     // the first render now, because the stored panel flag no longer suppresses
     // the task column.
-    const panel = () => root().findAllByProps({ className: "workspace-panel" }).length;
+    // The panel carries state classes (compact while no document is open), so
+    // the match is on the token rather than the whole class attribute.
+    const panel = () => root().findAll(
+      node => String(node.props.className).split(" ").includes("workspace-panel"),
+    ).length;
     assert.ok(!shellClasses().includes("sidebar-hidden"), "the sidebar is up with the panel open");
     assert.ok(!shellClasses().includes("workspace-hidden"), "the panel is up");
     assert.equal(root().findAllByProps({ className: "side-new" }).length, 1, "the session column is rendered");
     assert.equal(panel(), 1, "the panel is rendered");
+    // The shell publishes the rendered width, not the remembered reading width:
+    // surfaces outside the panel (the toast stack) read the same property.
+    const shell = root().findAll(
+      node => String(node.props.className).split(" ").includes("app-shell"),
+    )[0];
+    const shellStyle = shell?.props.style as Record<string, string> | undefined;
+    assert.equal(
+      shellStyle?.["--panel-width"],
+      `${PANEL_COMPACT_WIDTH}px`,
+      "the shell publishes the compact panel width",
+    );
     // Folding the sidebar leaves the panel open — the move that used to close it.
     await click(sidebarToggle(true));
     assert.ok(shellClasses().includes("sidebar-hidden"));
