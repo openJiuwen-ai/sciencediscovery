@@ -413,6 +413,8 @@ export const EN: Text = {
     confirm: "Confirm",
     cancel: "Cancel",
     export: "Export",
+    /** See the zh dictionary: the session menu entry that opens its workspace. */
+    revealWorkspace: "Open workspace folder",
   },
 
   projectFolders: {
@@ -1490,6 +1492,28 @@ export const EN: Text = {
         action: "Replay",
       },
     },
+    /** See the zh dictionary: where the app keeps its files, shown only from
+     *  what the shell reports (#2134). */
+    storage: {
+      heading: "Storage locations",
+      dataDir: "Data directory",
+      dataDirHint: "Sessions, projects and model configuration live here.",
+      logsDir: "Log directory",
+      // See the zh dictionary: this opens the shell/installer log folder only;
+      // service logs sit under <dataDir>/logs and stay behind 打开数据目录.
+      logsDirHint: "Diagnostic logs from the app shell and installer (shell.log and friends); service logs live in the logs folder inside the data directory, reachable with “Open data folder”.",
+      structure: "Each session's files live under projects/<project>/sessions/<session>/workspace.",
+      openData: "Open data folder",
+      openLogs: "Open logs folder",
+      unknown: "Unknown (no data directory is set)",
+      noShell: "Unknown (this page is not running in the desktop shell)",
+      unavailable: "Storage locations and the open buttons are available only in the desktop app.",
+      loading: "Reading storage locations…",
+      openFailed: "The folder could not be opened in the system file manager.",
+      dataMissing: "The data directory does not exist — it may have been moved or deleted.",
+      logsMissing: "The logs directory does not exist, so it cannot be opened yet.",
+      missingWorkspace: "This session has no workspace folder yet: it is created when the session first writes a file.",
+    },
     /** 设置 › 关于. Read-only: the values come from the installation's own
      *  version.json (through the shell) or, without a shell, from `/health`.
      *  Every row can be copied, and the summary line is the text to paste into
@@ -2191,6 +2215,7 @@ export const EN: Text = {
       },
       groups: {
         general: { label: "General", description: "Interface language and preferences for this device" },
+        storage: { label: "Storage", description: "Where data and logs live, openable in the system file manager" },
         about: { label: "About", description: "App version, build commit and build time" },
         memory: { label: "Scientific memory", description: "The memory service behind evidence and artifacts" },
         models: { label: "Models", description: "Profiles and provider credentials" },

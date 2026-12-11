@@ -27,6 +27,7 @@ import { SearchDialog, type SearchKindFilter } from "./SearchDialog.js";
 import { TEXT } from "../text.js";
 import { NewProjectDialog } from "./NewProjectDialog.js";
 import { RowMenu, type MenuState } from "./RowMenu.js";
+import { storageShellBridge } from "../app/storage-bridge.js";
 import { sessionTitle } from "../app/session-title.js";
 import { SidebarToggle } from "./SidebarToggle.js";
 
@@ -307,6 +308,27 @@ export function Sidebar({
   const editValue = (value: string) =>
     setRenaming((current) => (current === undefined ? current : { ...current, value }));
 
+  /** Open a Session's workspace folder in the OS file manager (#2134). The
+   *  shell derives the path from the ids and validates it against the live data
+   *  dir; the renderer never sees or sends a path. A Session that has not
+   *  written anything yet has no workspace directory (it is created on first
+   *  write), and that is reported rather than opening its parent as if it were
+   *  the workspace. */
+  const revealWorkspace = async (session: Session): Promise<void> => {
+    const bridge = storageShellBridge();
+    if (!bridge) return;
+    try {
+      const result = await bridge.revealSessionWorkspace(session.projectId, session.id);
+      if (!result.ok) {
+        actions.toast(result.missing === true
+          ? TEXT.settings.storage.missingWorkspace
+          : TEXT.settings.storage.openFailed);
+      }
+    } catch {
+      actions.toast(TEXT.settings.storage.openFailed);
+    }
+  };
+
   const renameField = (next: Renaming) => (
     <input
       autoFocus
@@ -324,6 +346,9 @@ export function Sidebar({
   const sessionRow = (session: Session) => {
     const active = session.id === activeSessionId;
     const editing = renaming?.kind === "session" && renaming.session.id === session.id;
+    /** A plain browser has no shell to open a folder with; the menu entry is
+     *  then disabled with a hint, and no IPC is attempted (#2134). */
+    const storageBridge = storageShellBridge();
     return (
       <div className={`side-row side-sub${active ? " is-active" : ""}`} key={session.id}>
         <button
@@ -397,6 +422,20 @@ export function Sidebar({
                       }] : []),
                     ],
                   }] : []),
+                  {
+                    // The folder this Session's files live in. Archiving and
+                    // export are commands on the record; this one takes the
+                    // user to the files the record produced.
+                    disabled: storageBridge === null,
+                    ...(storageBridge === null ? { hint: TEXT.settings.storage.unavailable } : {}),
+                    icon: (
+                      <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" viewBox="0 0 24 24" width="15">
+                        <path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />
+                      </svg>
+                    ),
+                    label: TEXT.menu.revealWorkspace,
+                    onSelect: () => void revealWorkspace(session),
+                  },
                   {
                     icon: "🗑",
                     label: TEXT.menu.delete,

@@ -187,6 +187,23 @@ const exportHistory = {
     ipcRenderer.invoke("sd-shell:export-history-forget", id),
 };
 
+/** Storage locations (issue #2134): where the live data/log directories are,
+ *  and how to open them or a session's workspace. The renderer never names a
+ *  path — `open` takes a kind and `revealSessionWorkspace` takes ids — so no
+ *  message from the page can ask the shell to open an arbitrary directory.
+ *  Absent in a plain browser, where both entrances render as unknown. */
+const storage = {
+  info: (): Promise<{ available: boolean; dataDir: string | null; logsDir: string | null }> =>
+    ipcRenderer.invoke("sd-shell:storage-locations-info"),
+  open: (kind: "data" | "logs"): Promise<{ ok: boolean; missing?: boolean; reason?: string }> =>
+    ipcRenderer.invoke("sd-shell:storage-locations-open", kind),
+  revealSessionWorkspace: (
+    projectId: string,
+    sessionId: string,
+  ): Promise<{ ok: boolean; missing?: boolean; reason?: string }> =>
+    ipcRenderer.invoke("sd-shell:session-workspace-reveal", { projectId, sessionId }),
+};
+
 contextBridge.exposeInMainWorld("sdShell", {
   tokenInjected: injected,
   projectFolders,
@@ -277,6 +294,8 @@ contextBridge.exposeInMainWorld("sdShell", {
   exportFile,
   /** Finished exports, kept across restarts (#1154). */
   exportHistory,
+  /** Storage locations and "open in the OS file manager" (#2134). */
+  storage,
   /** [mac-direct] 设置 › 连接 › 沙箱网络 reads/writes the installation-level opt-in for
    *  direct candidate execution. Only a darwin shell answers `available: true`
    * (Windows hard-sets the env flag it implies, a plain browser has no shell),

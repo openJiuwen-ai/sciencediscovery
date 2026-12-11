@@ -9,7 +9,7 @@ import { TEXT } from "../src/text.js";
 
 const GROUPS = TEXT.settings.system.groups;
 const CATEGORIES = [
-  { groups: ["general"], id: "system" as const },
+  { groups: ["general", "storage"], id: "system" as const },
   { groups: ["models", "usage", "skills", "mcp", "specialists", "idea-tree", "memory", "web"], id: "intelligence" as const },
   { groups: ["sandbox-network", "proxies", "remote"], id: "connection" as const },
   { groups: ["timeouts", "quotas", "session-management", "export-history"], id: "workspace" as const },
@@ -20,8 +20,8 @@ test("an empty query keeps the whole directory, in the order it already had", ()
   assert.equal(all.length, 4, "every category survives");
   assert.deepEqual(all.flatMap((category) => category.groups), CATEGORIES.flatMap((category) => category.groups));
   const groups = all.flatMap((category) => category.groups);
-  assert.equal(groups.length, 16, "all sixteen pages are reachable");
-  assert.equal(new Set(groups).size, 16, "and none is drawn twice");
+  assert.equal(groups.length, 17, "all seventeen pages are reachable");
+  assert.equal(new Set(groups).size, 17, "and none is drawn twice");
 });
 
 test("a query keeps matching pages, their category, and drops the rest", () => {
