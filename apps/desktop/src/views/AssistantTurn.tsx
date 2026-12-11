@@ -22,10 +22,12 @@ import { isRetryableRunFailure } from "../run-failure.js";
 import { RunFailureCard } from "./RunFailureCard.js";
 import { waitSeconds } from "../permission-summary.js";
 import { TEXT } from "../text.js";
-import { isTerminalRunStatus, LEAD_AGENT_ID } from "../run-stream/model.js";
+import { isTerminalRunStatus } from "../run-stream/model.js";
 import type { AssistantTurn as Turn, PermissionEntry, RunStreamState } from "../run-stream/model.js";
-import { pendingPermissions, permissionAskIndex, permissionMatchingKey, refusedPermissions, visiblePermissions } from "../run-stream/permission.js";
+import { permissionAskIndex, permissionMatchingKey, refusedPermissions, visiblePermissions } from "../run-stream/permission.js";
 import { subagentTask } from "../run-stream/subagent.js";
+import { LEAD_AGENT_ID } from "../run-stream/model.js";
+import { pendingPermissions } from "../run-stream/permission.js";
 import type {
   ComposerReference,
   PermissionDecision,
