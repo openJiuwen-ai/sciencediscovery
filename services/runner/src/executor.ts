@@ -734,11 +734,28 @@ async function rememberedCeiling(dataDir: string, workspaceRoot: string): Promis
   });
   // A file that cannot be read as a size is treated as none. The cost of that
   // is one admission without a remembered size, not a workspace that cannot run.
-  const ceiling = text === undefined ? undefined : (JSON.parse(text) as { ceiling?: unknown }).ceiling;
+  // That includes a file which is empty or cut short, which is what a write
+  // leaves behind when it does not finish.
+  let ceiling: unknown;
+  try {
+    ceiling = text === undefined ? undefined : (JSON.parse(text) as { ceiling?: unknown }).ceiling;
+  } catch {
+    ceiling = undefined;
+  }
   return typeof ceiling === "number" && Number.isSafeInteger(ceiling) && ceiling > 0 ? ceiling : undefined;
 }
 
-/** Remembers the size for a workspace, or forgets it when `ceiling` is `undefined`. */
+/**
+ * Remembers the size for a workspace, or forgets it when `ceiling` is
+ * `undefined`.
+ *
+ * The size is written in place, so a write that does not finish leaves a file
+ * which is empty or cut short. `rememberedCeiling` reads that as no remembered
+ * size, and the next execution writes the size whole again. Writing beside the
+ * file and renaming it over the earlier one would keep the earlier size, but
+ * Windows refuses that rename while the file is being read, as another
+ * execution of the same workspace reads it.
+ */
 async function rememberCeiling(dataDir: string, workspaceRoot: string, ceiling: number | undefined): Promise<void> {
   const file = await recoveryCeilingFile(dataDir, workspaceRoot);
   if (ceiling === undefined) {

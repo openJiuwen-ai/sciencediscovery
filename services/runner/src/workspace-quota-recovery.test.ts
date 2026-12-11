@@ -16,7 +16,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64", "sandbox:bubblewrap"] });
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { TestContext } from "node:test";
@@ -98,6 +98,20 @@ async function files(paths: { workspaceRoot: string }): Promise<string[]> {
   return names.toSorted();
 }
 
+/**
+ * Where the Runner remembered the size of a workspace, and what it remembered.
+ * It has that once the workspace has been over its quota.
+ */
+async function rememberedSize(paths: { dataDir: string; workspaceRoot: string }): Promise<{ file: string; ceiling: number }> {
+  const directory = join(paths.dataDir, "runner-runtime", "workspace-quota");
+  const [name, ...others] = await readdir(directory);
+  assert.ok(name, "the Runner has not remembered a size");
+  // A write which did not finish must not leave a second file beside it.
+  assert.deepEqual(others, []);
+  const file = join(directory, name);
+  return { file, ceiling: (JSON.parse(await readFile(file, "utf8")) as { ceiling: number }).ceiling };
+}
+
 test("a workspace within its quota is admitted with the quota as its limit", async (context) => {
   const paths = await fixture(context);
   await writeFile(join(paths.workspaceRoot, "note.txt"), "abc");
@@ -176,6 +190,26 @@ test("the remembered size does not rise when the workspace grows outside an exec
     /An earlier execution left the workspace larger than the 100000 bytes allowed there/u);
   await rm(join(paths.workspaceRoot, "extra.bin"));
   assert.equal((await shell(context, paths, "ls big.bin")).exitCode, 0);
+});
+
+test("a remembered size which cannot be read is treated as none", async (context) => {
+  const paths = await oversizedWorkspace(context);
+  await workspaceLimitFor(paths.dataDir, paths.workspaceRoot, QUOTA);
+  const { file } = await rememberedSize(paths);
+  // An empty file is what a write leaves when it stops before its content, and
+  // a cut-short one is what it leaves when it stops within it. Neither could be
+  // read, so no execution started in the workspace, not even the cleanup.
+  for (const content of ["", '{"ceiling":1000', "null"]) {
+    await writeFile(file, content);
+    // Admitted as if no size was remembered, with the current size as its limit.
+    assert.deepEqual(await workspaceLimitFor(paths.dataDir, paths.workspaceRoot, QUOTA),
+      { ceiling: OVERSIZED, recovery: true, whileRunning: OVERSIZED, paths: new Set(["big.bin"]) });
+    // The Runner has then written the size whole again.
+    assert.equal((await rememberedSize(paths)).ceiling, OVERSIZED);
+  }
+  // So an execution still runs there, including the one that cleans it up.
+  await writeFile(file, "");
+  assert.equal((await shell(context, paths, "rm -f big.bin")).exitCode, 0);
 });
 
 test("a recovery execution that is stopped keeps nothing it created", async (context) => {
