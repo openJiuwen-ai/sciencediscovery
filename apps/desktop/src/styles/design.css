@@ -816,6 +816,14 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 .message.user {
   justify-content: flex-end;
   padding-left: 96px;
+  /* The transcript's older sheet adds an 18px margin below every message on
+     top of the row gap. The design puts the assistant's answer close behind
+     the reader's question, so the two are not both kept here (#2391). */
+  margin-bottom: 0;
+}
+
+.message.user + .message.assistant {
+  margin-top: -18px;
 }
 
 /* Files sent with the question sit above its bubble in one right-aligned
@@ -838,7 +846,8 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   flex: 0 1 auto;
   width: fit-content;
   max-width: 560px;
-  padding: 12px 18px;
+  /* The design's single-line bubble is 53px tall (#2391). */
+  padding: 15px 18px;
   border-radius: 16px;
   background: #f2f2f2;
   color: #191919;
@@ -1756,7 +1765,10 @@ body.is-resizing-sidebar .sidebar-splitter::after {
  *  hover to be reachable by keyboard or touch. */
 .user-answer-tools {
   justify-content: flex-end;
-  margin: 0 2px 0 0;
+  /* Closer to the bubble than the turn's own 16px gap: the design puts the
+     assistant's line about 34px under the bubble, and this row sits between
+     the two (#2391). */
+  margin: -12px 2px 0 0;
 }
 
 .answer-tool-meta {
