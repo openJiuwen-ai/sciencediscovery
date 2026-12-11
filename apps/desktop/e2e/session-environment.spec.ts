@@ -1,3 +1,19 @@
+/**
+ * E2E-META
+ * Purpose: Drive the Session settings environment row through follow-global, managed and external choices.
+ * Steps:
+ *   1. Open 会话设置 on a Session and switch the 科学环境 row across the three choices.
+ *   2. Assert the row label and the PUT /api/sessions/:id/environment request.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none; model behavior is deterministic fixture data.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: none
+ * OtherExternal: none
+ * Credentials: none
+ * CostSideEffects: none
+ */
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
