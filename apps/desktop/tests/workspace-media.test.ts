@@ -18,6 +18,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { ApiRequestError } from "../src/api/client.js";
 import {
   MAX_WORKSPACE_READ_CACHE_BYTES,
+  resolveRelativeTo,
   resolveWorkspaceFileLink,
   resolveWorkspaceImageSource,
   settleWorkspaceRead,
@@ -33,14 +34,27 @@ const has = (path: string): boolean =>
 
 describe("an image destination in an answer (#1797)", () => {
   it("reads a relative image path as a workspace image", () => {
-    assert.deepEqual(resolveWorkspaceImageSource("figures/pillars.svg"), { kind: "workspace", path: "figures/pillars.svg" });
-    assert.deepEqual(resolveWorkspaceImageSource("./figures/plot%20one.png"), { kind: "workspace", path: "figures/plot one.png" });
+    assert.deepEqual(resolveWorkspaceImageSource("figures/pillars.svg"), {
+      kind: "workspace",
+      path: "figures/pillars.svg",
+      candidates: ["figures/pillars.svg"],
+    });
+    assert.deepEqual(resolveWorkspaceImageSource("./figures/plot%20one.png"), {
+      kind: "workspace",
+      path: "figures/plot one.png",
+      candidates: ["figures/plot one.png"],
+    });
     // react-markdown percent-encodes a non-ASCII name before the renderer sees it.
     assert.deepEqual(resolveWorkspaceImageSource("figures/%E6%9E%B6%E6%9E%84%E5%9B%BE.svg"), {
       kind: "workspace",
       path: "figures/架构图.svg",
+      candidates: ["figures/架构图.svg"],
     });
-    assert.deepEqual(resolveWorkspaceImageSource("plot.png?v=2#top"), { kind: "workspace", path: "plot.png" });
+    assert.deepEqual(resolveWorkspaceImageSource("plot.png?v=2#top"), {
+      kind: "workspace",
+      path: "plot.png",
+      candidates: ["plot.png"],
+    });
   });
 
   it("keeps an external image external", () => {
@@ -58,6 +72,31 @@ describe("an image destination in an answer (#1797)", () => {
     assert.equal(resolveWorkspaceImageSource("javascript:alert(1)").kind, "unsupported");
     assert.equal(resolveWorkspaceImageSource("gen_pillars.py").kind, "unsupported");
     assert.equal(resolveWorkspaceImageSource("data:image/png;base64,AAAA").kind, "unsupported");
+  });
+});
+
+describe("a relative image in a document (#2414)", () => {
+  it("resolves it from the document's own directory, then the workspace root", () => {
+    assert.equal(resolveRelativeTo("reports/x.md", "fig.png"), "reports/fig.png");
+    assert.equal(resolveRelativeTo("reports/x.md", "figures/a.png"), "reports/figures/a.png");
+    assert.equal(resolveRelativeTo("reports/x.md", "../fig.png"), "fig.png");
+    assert.equal(resolveRelativeTo("x.md", "figures/a.png"), "figures/a.png");
+    assert.deepEqual(resolveWorkspaceImageSource("fig.png", "reports/x.md"), {
+      kind: "workspace",
+      path: "reports/fig.png",
+      candidates: ["reports/fig.png", "fig.png"],
+    });
+    assert.deepEqual(resolveWorkspaceImageSource("figures/a.png", "reports/x.md"), {
+      kind: "workspace",
+      path: "reports/figures/a.png",
+      candidates: ["reports/figures/a.png", "figures/a.png"],
+    });
+  });
+
+  it("still refuses a destination that climbs above the workspace", () => {
+    assert.equal(resolveRelativeTo("reports/x.md", "../../outside.png"), undefined);
+    assert.equal(resolveWorkspaceImageSource("../../outside.png", "reports/x.md").kind, "unsupported");
+    assert.equal(resolveWorkspaceImageSource("figures/%2e%2e/%2e%2e/%2e%2e/outside.png", "reports/x.md").kind, "unsupported");
   });
 });
 

@@ -889,6 +889,7 @@ export function WorkspacePanel({
                 onExpand={setExpanded}
                 onReferenceClick={onReferenceClick}
                 slot={active}
+                workspaceMediaFor={actions.workspaceMediaFor}
               />
             ) : (
               <div className="artifact-canvas">
@@ -897,6 +898,7 @@ export function WorkspacePanel({
                   onExpand={setExpanded}
                   onReferenceClick={onReferenceClick}
                   slot={active}
+                  workspaceMediaFor={actions.workspaceMediaFor}
                 />
               </div>
             )}

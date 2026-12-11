@@ -123,6 +123,7 @@ import type { ReadableStorage } from "../state/storage.js";
 import { pendingPermissions, reconcilePermissions } from "../run-stream/permission.js";
 import { foldRunRecords, replayRun, type RunReplay } from "../run-stream/replay.js";
 import { TEXT } from "../text.js";
+import { MAX_WORKSPACE_IMAGE_BYTES, type WorkspaceMedia } from "./workspace-media.js";
 import { projectFolderBridge } from "./shell-bridge.js";
 import { inheritForSession, newSessionRequest } from "./approval-mode-preference.js";
 
@@ -316,6 +317,11 @@ export interface WorkspaceActions {
    *  is created by the first message, as it would be from an untouched draft. */
   selectProject: (projectId?: string) => void;
   openArtifact: (output: SessionArtifactOutput) => Promise<void>;
+  /** The authenticated media a preview's own Session can read. The panel's
+   *  artifact list reaches every Session's output, so a document opened from
+   *  another Session must read its images with that Session's listing and
+   *  client. `undefined` until that listing has been read. */
+  workspaceMediaFor: (sessionId?: string) => WorkspaceMedia | undefined;
   /** Open a workspace file by path. The listing's other fields are not needed:
    *  a turn's file list names a path and nothing else. */
   openFile: (file: Pick<WorkspaceFile, "path">) => Promise<void>;
@@ -566,6 +572,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const [replays, setReplays] = useState<RunReplay[]>([]);
   const [outputs, setOutputs] = useState<SessionArtifactOutput[]>([]);
   const [panelFiles, setPanelFiles] = useState<WorkspaceFile[]>([]);
+  /** The workspace listing each Session's previews read images from. The open
+   *  Session is refreshed with the panel; another Session's is read when a
+   *  document from its artifacts is opened. */
+  const [mediaListings, setMediaListings] = useState<Record<string, WorkspaceFile[]>>({});
   const [executionRuns, setExecutionRuns] = useState<ExecutionRun[]>([]);
   const [reviews, setReviews] = useState<ArtifactReviewRun[]>([]);
   const [reviewerTasks, setReviewerTasks] = useState<ReviewerAuditTask[]>([]);
@@ -651,6 +661,29 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   /** The workspace listing each Session last showed, so the panel is populated
    *  from the moment the Session opens rather than when `/files` answers. */
   const panelFilesBySession = useRef(new Map<string, WorkspaceFile[]>());
+  /** Sessions whose workspace listing is being read for a preview, so a tab
+   *  that is open while its Session is not does not ask again on every render. */
+  const mediaListingReads = useRef(new Set<string>());
+  useEffect(() => {
+    for (const tab of tabs.tabs) {
+      const target = tab.sessionId;
+      if (tab.home || target === undefined || target === sessionId) continue;
+      if (mediaListings[target] !== undefined || mediaListingReads.current.has(target)) continue;
+      mediaListingReads.current.add(target);
+      void listWorkspaceFiles(client, target).then(
+        (files) => {
+          mediaListingReads.current.delete(target);
+          rememberBounded(panelFilesBySession.current, target, files);
+          setMediaListings((current) => (current[target] === undefined ? { ...current, [target]: files } : current));
+        },
+        () => {
+          // A failed read leaves the document on its alt text; the next tab
+          // change asks again.
+          mediaListingReads.current.delete(target);
+        },
+      );
+    }
+  }, [client, mediaListings, sessionId, tabs.tabs]);
   /** Bumped every time the open session goes away. Reading a session's runs is
    *  a batch of requests, and one can still be in flight when another session
    *  is opened; only the batch belonging to the current epoch may be committed. */
@@ -1306,8 +1339,10 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       const changed = new Set(files.map((file) => file.path));
       for (const tab of tabsRef.current.tabs) {
         // `loading` means the reader's own click is still fetching this one;
-        // its answer is newer than this listing is.
+        // its answer is newer than this listing is. A tab opened from another
+        // Session's workspace belongs to that Session, not to this listing.
         if (tab.source !== "file" || tab.loading || !changed.has(tab.path)) continue;
+        if (tab.sessionId !== undefined && tab.sessionId !== target) continue;
         void readWorkspaceFile(client, target, tab.path)
           .then((document) => settleTab(tab.id, {
             ...documentPayload(document.bytes, tab.path, document.mediaType),
@@ -1365,6 +1400,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       panelListing.current = { files: files.value, sessionId: target };
       rememberBounded(panelFilesBySession.current, target, files.value);
       setPanelFiles(files.value);
+      setMediaListings((current) => (current[target] === files.value ? current : { ...current, [target]: files.value }));
       reloadOpenFiles(target, changedFiles(previous, files.value));
     },
     [client, publishArtifacts, reloadOpenFiles],
@@ -2418,6 +2454,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // reloads documents whose file actually moved.
         panelListing.current = { files: cachedFiles, sessionId: id };
         setPanelFiles(cachedFiles);
+        setMediaListings((current) => (current[id] === cachedFiles ? current : { ...current, [id]: cachedFiles }));
       }
       setLoadingSession(true);
       try {
@@ -3062,6 +3099,41 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     [client, openPreview],
   );
 
+  /** Open a file in the workspace of the Session a document belongs to, which
+   *  is not necessarily the Session open beside the panel. */
+  const openFileIn = useCallback(
+    (session: string, file: Pick<WorkspaceFile, "path">) =>
+      session === sessionRef.current
+        // The open Session's own files keep their existing tab identity.
+        ? openFile(file)
+        : openPreview(
+          { label: fileName(file.path), path: file.path, sessionId: session, source: "file" },
+          (target) => readWorkspaceFile(client, target, file.path),
+        ),
+    [client, openFile, openPreview],
+  );
+
+  /**
+   * The media a document preview reads its images from.
+   *
+   * The listing belongs to the Session that wrote the document, not the one in
+   * the conversation column: the artifact list reaches every Session's output.
+   * `undefined` while that listing has not been read, so the renderer keeps its
+   * alt text instead of claiming a file is missing.
+   */
+  const workspaceMediaFor = useCallback((target?: string): WorkspaceMedia | undefined => {
+    const session = target ?? sessionId;
+    if (session === undefined) return undefined;
+    const files = mediaListings[session];
+    if (files === undefined) return undefined;
+    const known = new Set(files.map((file) => file.path));
+    return {
+      has: (path) => known.has(path),
+      open: (path) => { void openFileIn(session, { path }); },
+      read: (path) => readWorkspaceFile(client, session, path, MAX_WORKSPACE_IMAGE_BYTES),
+    };
+  }, [client, mediaListings, openFileIn, sessionId]);
+
   /**
    * Open what one run did to a file: its lines before the run's first write
    * against its lines after the last.
@@ -3514,6 +3586,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       openFile,
       openFileDiff,
       openSession,
+      workspaceMediaFor,
       publishWorkspaceArtifact,
       renameProject: async (project, name) => {
         try {
@@ -3590,6 +3663,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       openFile,
       openFileDiff,
       openSession,
+      workspaceMediaFor,
       publishWorkspaceArtifact,
       refreshCatalog,
       refreshConfiguration,

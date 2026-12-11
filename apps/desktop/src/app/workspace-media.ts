@@ -55,11 +55,39 @@ export function workspaceFileFingerprint(file: { modifiedAt: string; path: strin
   return `${file.path}\u0000${file.size}\u0000${file.modifiedAt}`;
 }
 
-/** Where one image destination points. */
+/**
+ * Where one image destination points.
+ */
 export type WorkspaceImageSource =
   | { kind: "direct"; src: string }
-  | { kind: "workspace"; path: string }
+  /** `path` is the place to try first; `candidates` also carries the workspace
+   *  root spelling a path written relative to the workspace keeps working. */
+  | { kind: "workspace"; path: string; candidates: string[] }
   | { kind: "unsupported" };
+
+/**
+ * The workspace path a destination names when it is read from the directory
+ * holding `documentPath`.
+ *
+ * Markdown resolves a relative image against the document that writes it: a
+ * report in `reports/` that names `fig.png` means `reports/fig.png`. The result
+ * goes through `normalizeWorkspacePath`, and a destination that would climb
+ * above the workspace root (`../../outside.png`) is rejected just like any
+ * other workspace path.
+ */
+export function resolveRelativeTo(documentPath: string, source: string): string | undefined {
+  const segments = documentPath.replaceAll("\\", "/").split("/").slice(0, -1);
+  for (const segment of source.replaceAll("\\", "/").split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") {
+      if (segments.length === 0) return undefined;
+      segments.pop();
+      continue;
+    }
+    segments.push(segment);
+  }
+  return normalizeWorkspacePath(segments.join("/"));
+}
 
 /**
  * Classify an image destination before anything is read.
@@ -70,16 +98,30 @@ export type WorkspaceImageSource =
  * path and any other scheme name nothing this surface can show. `data:` and
  * `blob:` do not arrive here: react-markdown's URL transform has already
  * emptied them.
+ *
+ * When the destination comes from a document, `documentPath` makes its own
+ * directory the first reading and the workspace root the fallback: a report in
+ * `reports/` naming `fig.png` finds `reports/fig.png`, while a path already
+ * written from the workspace root (`figures/a.png`) keeps resolving there.
  */
-export function resolveWorkspaceImageSource(source: string): WorkspaceImageSource {
+export function resolveWorkspaceImageSource(source: string, documentPath?: string): WorkspaceImageSource {
   const value = source.trim();
   if (/^https?:\/\//i.test(value)) return { kind: "direct", src: value };
   if (/^[a-z][a-z\d+.-]*:/i.test(value)) return { kind: "unsupported" };
   const raw = value.split(/[?#]/, 1)[0]?.trim() ?? "";
   if (raw.startsWith("/") || raw.startsWith("~")) return { kind: "unsupported" };
-  const path = workspacePathOf(raw);
-  if (path === undefined) return { kind: "unsupported" };
-  return documentKind(path) === "image" ? { kind: "workspace", path } : { kind: "unsupported" };
+  const decoded = decodeWorkspacePath(raw);
+  const relative = documentPath === undefined || documentPath === ""
+    ? undefined
+    : resolveRelativeTo(documentPath, decoded);
+  const root = normalizeWorkspacePath(decoded);
+  const candidates: string[] = [];
+  for (const path of [relative, root]) {
+    if (path !== undefined && !candidates.includes(path)) candidates.push(path);
+  }
+  if (candidates.length === 0) return { kind: "unsupported" };
+  const path = candidates[0]!;
+  return documentKind(path) === "image" ? { kind: "workspace", path, candidates } : { kind: "unsupported" };
 }
 
 /**
@@ -115,13 +157,18 @@ export function resolveWorkspaceFileLink(
  * out either.
  */
 function workspacePathOf(value: string): string | undefined {
-  let decoded = value;
+  return normalizeWorkspacePath(decodeWorkspacePath(value));
+}
+
+/** Undo react-markdown's percent-encoding once; a stray `%` stays part of the
+ *  name. */
+function decodeWorkspacePath(value: string): string {
   try {
-    decoded = decodeURIComponent(value);
+    return decodeURIComponent(value);
   } catch {
     // A stray `%` is part of the name, not an encoding.
+    return value;
   }
-  return normalizeWorkspacePath(decoded);
 }
 
 /**
