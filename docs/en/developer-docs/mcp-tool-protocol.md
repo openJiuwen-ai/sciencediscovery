@@ -206,7 +206,7 @@ Failure is a structured Tool Result with code, bounded message, retryability, at
 
 ## 8. Permission and audit
 
-Session approval mode is `always_allow` or default `ask_for_dangerous`. Dangerous actions create independent requests:
+Session approval mode is `auto`, `always_allow`, or default `ask_for_dangerous`. Dangerous actions create independent requests:
 
 - `allow_once` authorizes only that action and creates no Grant.
 - `allow_matching` creates a Session Grant for normalized action/resource and atomically releases matching pending actions; later matches reuse it.
@@ -214,7 +214,7 @@ Session approval mode is `always_allow` or default `ask_for_dangerous`. Dangerou
 
 This record belongs to the native permission runtime (`packages/governance/src/permission-runtime.ts`). A JiuwenSwarm approval question reaches the store directly (`requestApproval` in `services/api/src/runs/index.ts`) and does not enter it, so on that backend whether the same capability is asked again is JiuwenSwarm's own rule rather than this one.
 
-`always_allow` authorizes directly without wildcard/once Grants. Every allow, deny, or existing-grant hit appends a single-use `PermissionAuthorization`; reusable/revocable capability belongs to `PermissionGrant`. ArtifactPlan/Job and McpInvocation reference the authorization. Legacy `permissionGrantId` is read-only compatibility.
+`always_allow` authorizes directly without wildcard/once Grants. `auto` evaluates each action with the deterministic policy in `packages/governance/src/auto-approval-policy.ts` before any Grant: a read-only action is allowed with a `source: "auto"` authorization carrying the policy `reason` and no card; every other action falls through to a Grant or a request. A high-risk match skips Grants and always asks, and Auto writes no Grant, so switching back to Ask does not inherit its decisions. Remote shell/Python requests ask rather than being judged against the local workspace. Every allow, deny, or existing-grant hit appends a single-use `PermissionAuthorization`; reusable/revocable capability belongs to `PermissionGrant`. ArtifactPlan/Job and McpInvocation reference the authorization. Legacy `permissionGrantId` is read-only compatibility.
 
 Human wait pauses the corresponding main/child run deadline (`beginExternalWait`). A decision answers the request it was made for; a refusal additionally stays in force for the turn until a later allow in that run starts it clean. Disconnect/run end cancels remaining pending requests. Switching to always-allow rotates the permission epoch and wakes each current pending action; a new turn starts with no refusals in force. Plans are only recorded progress; there is no plan approval API/gate.
 
@@ -243,7 +243,7 @@ Source Catalog exposes list/reload/detail/status/tools. Session invocation route
 
 Existing Session Invocation endpoints can query past Agent and Inspector calls.
 
-Decision values are `allow_once|allow_matching|deny`; mode values are `ask_for_dangerous|always_allow`. A short-lived historical `never_ask` value migrates to `always_allow`. Agent tools create/wait for jobs; HTTP is for audit, human authorization, and UI, not a one-step bypass of download/extract semantics.
+Decision values are `allow_once|allow_matching|deny`; mode values are `ask_for_dangerous|always_allow|auto`. A short-lived historical `never_ask` value migrates to `always_allow`. Agent tools create/wait for jobs; HTTP is for audit, human authorization, and UI, not a one-step bypass of download/extract semantics.
 
 ## 12. Test requirements
 

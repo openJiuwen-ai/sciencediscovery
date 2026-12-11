@@ -263,8 +263,9 @@ function updateTimelineSubagent(
     : entry);
 }
 
-function approvalModeLabelKey(mode: ApprovalMode): "timeline.approvalModeAlwaysAllow" | "timeline.approvalModeAsk" {
-  return mode === "always_allow" ? "timeline.approvalModeAlwaysAllow" : "timeline.approvalModeAsk";
+function approvalModeLabelKey(mode: ApprovalMode): "timeline.approvalModeAlwaysAllow" | "timeline.approvalModeAsk" | "timeline.approvalModeAuto" {
+  return mode === "always_allow" ? "timeline.approvalModeAlwaysAllow"
+    : mode === "auto" ? "timeline.approvalModeAuto" : "timeline.approvalModeAsk";
 }
 
 /** Close running thinking entries. Identity-carrying entries belong to a

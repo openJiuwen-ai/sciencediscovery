@@ -1110,6 +1110,7 @@ export function Composer({
   // there is no third "follow settings" state (#1204 owner decision).
   const mode = approvalMode ?? "ask_for_dangerous";
   const fullAccess = mode === "always_allow";
+  const autoMode = mode === "auto";
   /** The seed this surface may draw: only the one it created itself.
    *
    *  The shell drops a seed when the session changes, but as an effect, so the
@@ -1655,7 +1656,7 @@ export function Composer({
         <span className="composer-menu-anchor is-permission">
           <button
             aria-expanded={menu === "permission"}
-            aria-label={fullAccess ? TEXT.composer.permissionFull : TEXT.composer.permission}
+            aria-label={fullAccess ? TEXT.composer.permissionFull : autoMode ? TEXT.composer.permissionAuto : TEXT.composer.permission}
             className={`composer-permission${fullAccess ? " is-danger" : ""}`}
             onClick={(event) => {
               event.stopPropagation();
@@ -1666,7 +1667,7 @@ export function Composer({
           >
             <ShieldGlyph alert={fullAccess} />
             <span className="composer-permission-label">
-              {fullAccess ? TEXT.composer.permissionFull : TEXT.composer.permission}
+              {fullAccess ? TEXT.composer.permissionFull : autoMode ? TEXT.composer.permissionAuto : TEXT.composer.permission}
             </span>
           </button>
           {menu === "permission" ? (
