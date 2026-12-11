@@ -26,7 +26,7 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 
 import { RunnerReadiness } from "./readiness.js";
-import { sandboxNetworkCapability } from "./server.js";
+import { sandboxNetworkBanner, sandboxNetworkCapability } from "./server.js";
 
 const gateways = { socketPath: () => "/tmp/sd-capability-test.sock" };
 
@@ -53,4 +53,14 @@ test("readiness separates execution from network isolation", async () => {
   assert.equal(capability.ready, true, "the Python channel is what ready means");
   assert.equal(capability.sandboxUsable, false);
   assert.equal(capability.networkIsolation, "proxy-only");
+});
+
+test("the startup banner does not advertise a boundary the host cannot hold", async () => {
+  const direct = sandboxNetworkBanner(await sandboxNetworkCapability("none", gateways));
+  assert.match(direct, /domain-allowlist unavailable/);
+  assert.match(direct, /no network namespace or firewall/);
+  assert.doesNotMatch(direct, /domain-allowlist and open available/);
+
+  const seatbelt = sandboxNetworkBanner(await sandboxNetworkCapability("seatbelt", gateways));
+  assert.equal(seatbelt, ", domain-allowlist and open available");
 });
