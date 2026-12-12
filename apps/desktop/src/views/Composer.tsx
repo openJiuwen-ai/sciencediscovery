@@ -1777,7 +1777,7 @@ export function Composer({
         {running ? (
           <button
             aria-label={TEXT.composer.stop}
-            className="send-button-icon"
+            className="send-button-icon send-stop-button"
             onClick={onStop}
             title={TEXT.composer.stopHint}
             type="button"
