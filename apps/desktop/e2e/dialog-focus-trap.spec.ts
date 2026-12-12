@@ -127,3 +127,22 @@ test("deleting the last feedback record keeps the keyboard in the dialog", { tag
     return active !== null && active.closest(".feedback-dialog") !== null;
   })).toBe(true);
 });
+test("the new-project dialog opened from the composer chip returns the focus to the chip", async ({ page }) => {
+  // The chip's menu closes itself before it opens the dialog, so the menu row
+  // that acted as the opener is unmounted in the same commit. The chip stays,
+  // and is the fallback the dialog is given (F7).
+  await installMockApi(page, { sessions: [makeSession()] });
+  await page.goto("/");
+
+  const chip = page.getByRole("button", { name: "选择项目", exact: true });
+  await chip.click();
+  await page.getByRole("menuitem", { name: /新建项目/u }).click();
+
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel("项目名称")).toBeFocused();
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(chip).toBeFocused();
+});

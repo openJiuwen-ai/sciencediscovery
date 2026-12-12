@@ -31,6 +31,9 @@ interface Props {
    *  validates it; this component only carries the choice. */
   onSubmit: (name: string, externalRoot?: string) => void;
   projects: Project[];
+  /** Where the focus goes when the menu row that opened this is gone: the
+   *  composer chip stays mounted while the dialog is open. */
+  restoreFocus?: () => HTMLElement | null | undefined;
   title: string;
 }
 
@@ -44,7 +47,7 @@ interface Props {
  * dialog is accepted, and the folder is never inspected here: validation
  * belongs to the server, which also decides the readable refusal.
  */
-export function NewProjectDialog({ accept, onCancel, onSubmit, projects, title }: Props) {
+export function NewProjectDialog({ accept, onCancel, onSubmit, projects, restoreFocus, title }: Props) {
   const [name, setName] = useState("");
   const [externalRoot, setExternalRoot] = useState<string>();
   const [problem, setProblem] = useState<string>();
@@ -56,7 +59,7 @@ export function NewProjectDialog({ accept, onCancel, onSubmit, projects, title }
   // that opened it (#1745, #1853). Project creation moved from PromptDialog to
   // this component when the optional local folder arrived; the focus rules
   // follow the dialog, not the older component.
-  useRestoreFocus();
+  useRestoreFocus(restoreFocus);
   const panel = useRef<HTMLDivElement>(null);
   useDialogFocusTrap(panel);
 
@@ -81,6 +84,7 @@ export function NewProjectDialog({ accept, onCancel, onSubmit, projects, title }
     <div className="modal-backdrop" onPointerDown={onCancel}>
       <div
         aria-labelledby="new-project-title"
+        aria-modal="true"
         className="modal-panel modal-panel-narrow"
         onPointerDown={(event) => event.stopPropagation()}
         ref={panel}
