@@ -1832,3 +1832,47 @@ test("context recovery uses committed exit status once and never invokes legacy 
     assert.equal(lost.submissions(), 1);
   }
 });
+
+test("a running row whose writer lease expired is adopted after restart, never resubmitted (#2468 A6-02)", async (context) => {
+  const f = await fixture(context);
+  const id = "restart-running";
+  const record = { ...owner, ...identity, id, state: "running", queuedAt: "now",
+    accepted: true, provenance: "pending", dispatchPhase: "accepted", finalization: "pending",
+    originalExecutionContext: recoveryContext(id), expectedRunnerInstanceId: "original-ledger",
+    receipt: receipt(), observation: { status: "fresh", failureCount: 0 } };
+  f.db.prepare("INSERT INTO shell_executions VALUES (?, ?, ?, ?)").run(id, owner.sessionId, owner.agentId, JSON.stringify(record));
+  // The killed API's lease is still inside its 30s window at restart.
+  f.db.prepare("INSERT INTO shell_execution_leases VALUES (?, ?, ?)").run(id, "dead-api", Date.now() + 30_000);
+
+  const restarted = new ShellExecutions(f.db, f.versions, f.notices);
+  context.after(() => restarted.close());
+  let submissions = 0;
+  let finalizes = 0;
+  const terminal = recoveredTerminal(id, f);
+  const runner = {
+    health: async () => ({ runnerInstanceId: "original-ledger", runnerBootId: "boot-one", capabilities: { executionRecoveryVersion: 1 } }),
+    startShellExecution: async () => { submissions += 1; throw new Error("must not resubmit"); },
+    getShellExecution: async () => terminal,
+  } as unknown as RunnerClient;
+  restarted.configureRecovery({ runner: () => runner,
+    finalize: async (_context: unknown, result: ShellExecutionResult) => { finalizes += 1; return result; } });
+
+  // A live lease still belongs to a writer: recovery must not steal it.
+  await restarted.reconcilePending(undefined, true);
+  assert.equal((await restarted.get(id, owner)).state, "running", "a live lease is not stolen");
+  assert.equal(finalizes, 0);
+  assert.equal(submissions, 0);
+
+  // The old writer is gone; its lease expires. Nothing marked the row unknown,
+  // and the old selector would have left it running forever.
+  f.db.prepare("UPDATE shell_execution_leases SET expires = ? WHERE id = ?").run(Date.now() - 1, id);
+  await restarted.reconcilePending(undefined, true);
+
+  const settled = await restarted.get(id, owner);
+  assert.equal(settled.id, id, "the original execution ID is kept");
+  assert.equal(settled.state, "completed");
+  assert.equal(settled.provenance, "committed");
+  assert.equal(settled.result?.stdout, "done", "the original Runner result is adopted");
+  assert.equal(finalizes, 1, "exactly one committed result");
+  assert.equal(submissions, 0, "recovery never submits a replacement");
+});
