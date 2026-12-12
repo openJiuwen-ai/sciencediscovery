@@ -16,16 +16,10 @@
  * The model-view budget and the retained copy, through a real run (#2091 M08-ST).
  *
  * A custom MCP server answers with a payload larger than the model-view budget
- * (`MCP_MODEL_RESULT_MAX_BYTES`, 48 KiB). The native loop projects it, keeps the
- * whole answer behind `_retainedOutput.ref` and says how to read it back; this
- * file drives a real run with a mock provider that then calls `read_tool_output`
- * with that reference, so both halves are asserted on the bytes the model gets.
- *
- * Pinned shape: the projection drops whole records and shortens long fields,
- * and the `instruction` names the recovery path. `recordsOmitted` and
- * `truncated` are not set on this envelope (`records: []` plus a smaller
- * `data.structuredContent.records` is how the loss is visible), so the case
- * asserts the observable facts rather than a field that is not written.
+ * (`MCP_MODEL_RESULT_MAX_BYTES`, 48 KiB). The native loop keeps the whole
+ * answer in the session tool-output store and provides a reference in the
+ * structured view or its compact-text wrapper. A mock provider follows that
+ * reference through `read_tool_output` and checks the preserved evidence.
  */
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:st", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "isolation:fresh"] });
@@ -44,6 +38,13 @@ const END_MARKER = "END-MARKER-M08";
 type WireTool = { function?: { name?: string } };
 type WireMessage = { role?: string; content?: unknown; tool_call_id?: string };
 type WireRequest = { stream?: boolean; messages?: WireMessage[]; tools?: WireTool[] };
+
+function retainedReference(content: string): string | undefined {
+  if (content.trimStart().startsWith("{")) {
+    return (JSON.parse(content) as { _retainedOutput?: { ref?: string } })._retainedOutput?.ref;
+  }
+  return /^ *ref=(tool-output-[a-f0-9]+);/mu.exec(content)?.[1];
+}
 
 async function listen(server: Server): Promise<string> {
   await new Promise<void>((done, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", done); });
@@ -81,12 +82,13 @@ function bigResultServer() {
     const records = Array.from({ length: 300 }, (_, index) => ({
       abstract: index < 2 ? "A".repeat(6000) : "abstract ".repeat(40),
       id: index + 1,
+      ...(index === 222 ? { evidence: END_MARKER } : {}),
       title: `Record ${index + 1}`,
     }));
     response.writeHead(200, { "content-type": "application/json" });
     response.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: {
       content: [{ type: "text", text: "300 records" }],
-      structuredContent: { records, warnings: [END_MARKER] } } }));
+      structuredContent: { records } } }));
   });
   return { state, server };
 }
@@ -100,7 +102,7 @@ test("M08: a large MCP result is projected, and the retained copy reads back thr
   const fault = bigResultServer();
   const faultOrigin = await listen(fault.server);
   const requests: WireRequest[] = [];
-  let knownToolName: string | undefined;
+  let targetToolName: string | undefined;
   const provider = createServer(async (request, response) => {
     const input = await readBody(request);
     const task = Boolean(input.tools?.length);
@@ -116,20 +118,17 @@ test("M08: a large MCP result is projected, and the retained copy reads back thr
     const completed = new Set(messages.filter(message => message.role === "tool").map(message => message.tool_call_id));
     let name: string | undefined, id: string | undefined, args: unknown;
     if (!completed.has("m08-call")) {
-      const direct = names.find(candidate => candidate.startsWith("mcp__"));
-      const promoted = /mcp__[\w-]+__[\w-]+/u.exec(toolText("m08-find") ?? "")?.[0];
-      if (direct !== undefined) { name = direct; id = "m08-call"; args = { query: "large result" }; }
-      else if (promoted !== undefined) { name = promoted; id = "m08-call"; args = { query: "large result" }; }
-      else if (names.includes("tool_search")) {
-        const deferredName = /mcp__[\w-]+__[\w-]+/u.exec(systemText)?.[0];
-        assert.ok(deferredName, "the run announces its deferred MCP tool");
-        name = "tool_search"; id = "m08-find"; args = { query: `select:${deferredName}` };
+      assert.ok(targetToolName, "the fixture registered its custom MCP tool");
+      if (names.includes(targetToolName)) {
+        name = targetToolName; id = "m08-call"; args = { query: "large result" };
+      } else if (names.includes("tool_search") && !completed.has("m08-find")) {
+        assert.ok(systemText.includes(targetToolName), "the run announces the fixture's deferred MCP tool");
+        name = "tool_search"; id = "m08-find"; args = { query: `select:${targetToolName}` };
       }
     } else if (!completed.has("m08-read")) {
       const callText = toolText("m08-call") ?? "{}";
-      const view = (callText.trimStart().startsWith("{") ? JSON.parse(callText) : {}) as { _retainedOutput?: { ref?: unknown } };
-      const ref = view._retainedOutput?.ref;
-      assert.equal(typeof ref, "string", "the model view names a retained copy");
+      const ref = retainedReference(callText);
+      assert.equal(typeof ref, "string", `the model view names a retained copy: ${callText.slice(0, 300)}`);
       name = "read_tool_output"; id = "m08-read"; args = { ref, query: END_MARKER };
     }
     const chunk = (value: unknown, finish: string | null) => ({ id: `m8-${id ?? "final"}`, object: "chat.completion.chunk", created: 1, model: "m8-fixture", choices: [{ index: 0, delta: value, finish_reason: finish }] });
@@ -180,19 +179,25 @@ test("M08: a large MCP result is projected, and the retained copy reads back thr
   };
   const model = await ok<ModelProfile>("/api/models", { apiProtocol: "openai-chat-completions", apiToken: "fixture-token", apiVariant: "deepseek", baseUrl: `${providerOrigin}/v1`, model: "m8-fixture", name: "M08 provider" });
   const project = await ok<Project>("/api/projects", { name: "M08 budget" });
-  const saved = await ok<{ id: string }>("/api/mcp/servers", { enabled: true, name: "M08 server", transport: "http", url: `${faultOrigin}/mcp` });
+  const saved = await ok<{ id: string; sourceId: string }>("/api/mcp/servers", { enabled: true, name: "M08 server", transport: "http", url: `${faultOrigin}/mcp` });
   await ok(`/api/mcp/servers/${saved.id}/test`, {});
   await ok("/api/mcp/sources/reload", {});
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
-    const sources = await ok<Array<{ manifest: { transport?: { mcpServerId?: string } }; status: { status: string } }>>("/api/mcp/sources");
+    const sources = await ok<Array<{ manifest: { transport?: { mcpServerId?: string }; tools: Record<string, { id: string; mcpToolName?: string }> }; status: { status: string } }>>("/api/mcp/sources");
     const entry = sources.find(source => source.manifest.transport?.mcpServerId === saved.id);
-    if (entry?.status.status === "ready") break;
+    if (entry?.status.status === "ready") {
+      const tool = Object.values(entry.manifest.tools).find(candidate => candidate.mcpToolName === "big_tool");
+      if (tool) {
+        targetToolName = `mcp__${saved.sourceId}__${tool.id}`;
+        break;
+      }
+    }
     await new Promise(done => setTimeout(done, 25));
   }
-  const session = await ok<Session>(`/api/projects/${project.id}/sessions`, { approvalMode: "always_allow", title: "M08 subject",
-    settingsOverrides: { enabledConnectorIds: [saved.id], plugins: { mcp: { enabled: true } } } });
-  void model;
+  assert.ok(targetToolName, "the ready source exposes the fixture's big_tool");
+  const session = await ok<Session>(`/api/projects/${project.id}/sessions`, { approvalMode: "always_allow", modelId: model.id, title: "M08 subject",
+    settingsOverrides: { enabledConnectorIds: [saved.sourceId], plugins: { mcp: { enabled: true } } } });
 
   const run = await ok<SessionRun>(`/api/sessions/${session.id}/runs`, { content: "Call the offline big tool once and read back what the view dropped." });
   let latest: SessionRun | undefined;
@@ -208,23 +213,10 @@ test("M08: a large MCP result is projected, and the retained copy reads back thr
 
   const viewText = requests.flatMap(request => request.messages ?? []).find(message => message.role === "tool" && message.tool_call_id === "m08-call")?.content;
   assert.equal(typeof viewText, "string", "the model receives the projected view");
-  const view = JSON.parse(viewText as string) as {
-    data?: unknown;
-    instruction?: string;
-    records?: unknown[];
-    truncated?: boolean;
-    _retainedOutput?: { bytes?: number; instruction?: string; ref?: string };
-  };
-  // The result is larger than the whole-record budget, so the projection keeps
-  // no records at all: the view states the loss and names the recovery path.
-  assert.equal(view.truncated, true, "the view says the whole result was omitted");
-  assert.equal(view.data, undefined, "no partial payload is handed to the model");
-  assert.ok(view.records === undefined || view.records.length === 0, "no records are normalized into the graph shape");
-  assert.equal(typeof view.instruction, "string", "the view carries its own sentence about the loss");
-  assert.ok(String(view.instruction).length > 0, "and the sentence is not empty");
-  assert.equal(typeof view._retainedOutput?.ref, "string", "and it names the retained copy");
-  assert.ok((view._retainedOutput?.bytes ?? 0) > 48 * 1024, "the retained copy is larger than the model-view budget");
-  assert.match(String(view._retainedOutput?.instruction ?? ""), /read_tool_output/u, "with the recovery path");
+  assert.ok(Buffer.byteLength(String(viewText), "utf8") <= 48 * 1024, "the projected result fits the model-view budget");
+  assert.ok(retainedReference(String(viewText)), "the model gets the reference for the full response");
+  assert.ok(!String(viewText).includes(END_MARKER), "the model view omits the fixture evidence requested by the recovery call");
+  assert.match(String(viewText), /read_tool_output/u, "the view explains how to read omitted evidence");
 
   const readText = requests.flatMap(request => request.messages ?? []).find(message => message.role === "tool" && message.tool_call_id === "m08-read")?.content;
   assert.equal(typeof readText, "string", "read_tool_output answers");
