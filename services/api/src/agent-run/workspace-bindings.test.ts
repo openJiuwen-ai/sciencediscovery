@@ -1511,19 +1511,26 @@ test("a changed cwd re-asks shell approval instead of reusing it", async t => {
 test("a token is spent at the same boundary whichever route started the shell", async t => {
   const f = await networkReuseFixture(t);
   const binding = f.make();
-  // Issued by a managed run, so the token belongs to this binding rather than to
-  // one entry point: the consume call sits in prepareShell, behind both.
-  const first = await f.runManaged(binding, blockedCommand, { cwd: "retrieval" });
-  const token = (first.result as { networkPermission?: { authorizationId?: string } }).networkPermission?.authorizationId;
-  assert.ok(token);
-  f.cards.length = 0;
-
+  // The direction only a shared registry can produce: a ticket ISSUED by the
+  // ephemeral route has to be accepted by the managed route (review F1). A
+  // refusal assertion cannot tell "spent here" from "foreign to this route",
+  // because both answer with the same message.
+  const token = await blockedToken(f, binding);
   const managed = await f.runManaged(binding, blockedCommand, { cwd: "retrieval", token });
-  assert.equal((managed.result as { exitCode?: number }).exitCode, 0);
+  assert.equal((managed.result as { exitCode?: number }).exitCode, 0,
+    "the managed route must spend a ticket issued by the ephemeral route");
+  assert.deepEqual(f.cards.map(card => card.action), []);
 
-  // The same ticket is refused by the other route before it dispatches anything.
+  // The reverse: a ticket issued by the managed route is spent there, and the
+  // ephemeral route then refuses it before dispatching anything.
+  const first = await f.runManaged(binding, blockedCommand, { cwd: "retrieval" });
+  const other = (first.result as { networkPermission?: { authorizationId?: string } }).networkPermission?.authorizationId;
+  assert.ok(other);
+  f.cards.length = 0;
+  const again = await f.runManaged(binding, blockedCommand, { cwd: "retrieval", token: other });
+  assert.equal((again.result as { exitCode?: number }).exitCode, 0);
   const before = f.dispatched.length;
-  await assert.rejects(f.run(binding, blockedCommand, { cwd: "retrieval", token }), /Unknown, consumed or foreign/);
+  await assert.rejects(f.run(binding, blockedCommand, { cwd: "retrieval", token: other }), /Unknown, consumed or foreign/);
   assert.equal(f.dispatched.length, before, "a consumed ticket must not start an execution on the other route");
   assert.equal(f.cards.length, 0);
 });
