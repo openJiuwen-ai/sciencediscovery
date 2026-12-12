@@ -145,7 +145,8 @@ class StevinBridgeTests(unittest.IsolatedAsyncioTestCase):
             result = await stevin.stevin_status()
         self.assertTrue(result.isError)
         message = text_of(result)
-        self.assertEqual(message, "Stevin is not running at http://127.0.0.1:8620/mcp; start it with ./stevinctl mcp start")
+        self.assertEqual(message, "Stevin is not running at http://127.0.0.1:8620/mcp; start it with ./stevinctl start in Stevin's checkout, "
+                         "which starts its MCP server too")
         self.assertNotIn("Traceback", message)
         for word in CLASSIFIED:
             self.assertNotIn(word, message.lower(), word)

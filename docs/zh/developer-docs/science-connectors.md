@@ -126,16 +126,25 @@ Wiki 被声明为私有来源，结果缓存关闭。记录使用 `curated-recor
 该服务监听回环地址，并要求 Bearer 令牌。
 启用同样分两层：`extensions_config.json` 中 `mcpServers.stevin.enabled`（默认 `true`）只控制是否拉起桥接进程；
 会话数据源开关默认关闭（`enabledByDefault: false`），需在会话中启用 **Stevin** 后 Agent 才能调用。
-在 API 进程的环境中配置 `SCIENCE_AGENT_STEVIN_URL`（默认 `http://127.0.0.1:8620/mcp`，即 MCP 端点本身的地址，也就是 `./stevinctl mcp url` 输出的地址）
-和 `SCIENCE_AGENT_STEVIN_TOKEN`（在 Stevin 的检出目录中执行 `./stevinctl mcp token` 的输出）；
-请保留配置文件中的两个 `$…` 映射，因为 Node 用该 URL 校验文件地址，Python 用它发送请求。
-Stevin 的使用者用 `./stevinctl mcp start` 启动该服务。桥接服务自行声明工具，而不是镜像 Stevin 的 `tools/list`，
-因此 Stevin 未运行时来源仍为 `ready`，调用会返回一句 Agent 可以直接转述的话：
-`Stevin is not running at <url>; start it with ./stevinctl mcp start`。令牌缺失或错误时同样返回一句话，并指出需要设置的变量。
+连接同一台机器上的 Stevin 安装：
+
+1. 安装并启动 Stevin（见其 README 中的 [Trying it](https://github.com/ThinkFlowLab/stevin#trying-it)）。`./stevinctl start` 会连同其他服务一起启动其 MCP 服务 `stevin-mcp`。
+2. 在 Stevin 的齿轮（⚙）**Services** 标签页中勾选 **MCP**，再在其下方的 **MCP** 一节中勾选 ScienceDiscovery 可以访问的看板（或 **All boards**）；
+   如果允许它新建看板，再勾选 **New boards**。在此之前，所有工具都会被拒绝，或访问不到任何看板。
+3. 在同一节中，在运行 Stevin 的那台计算机上使用 **Copy address** 和 **Copy token**。在 Stevin 检出目录的终端中，
+   `./stevinctl mcp url` 和 `./stevinctl mcp token` 输出相同的内容。
+4. 在 API 进程的环境中（例如 `.env`）配置 `SCIENCE_AGENT_STEVIN_URL`（该地址，默认 `http://127.0.0.1:8620/mcp`）和
+   `SCIENCE_AGENT_STEVIN_TOKEN`（该令牌），然后重启 ScienceDiscovery。请保留配置文件中的两个 `$…` 映射，
+   因为 Node 用该 URL 校验文件地址，Python 用它发送请求。
+5. 在会话的数据源中启用 **Stevin**。
+
+桥接服务自行声明工具，而不是镜像 Stevin 的 `tools/list`，因此 Stevin 未运行时来源仍为 `ready`，调用会返回一句 Agent 可以直接转述的话：
+`Stevin is not running at <url>; start it with ./stevinctl start in Stevin's checkout, which starts its MCP server too`。
+令牌缺失或错误时同样返回一句话，指出需要设置的变量以及令牌在哪里。
 
 程序能访问什么，由 Stevin 的使用者在 Stevin 的设置中决定（齿轮中的 Services 标签页，MCP 一节）：是否开启 MCP 本身，
 逐个开放给程序的看板或全部看板（**All boards**），以及是否允许程序新建看板（**New boards**）。
-启动该服务会开启 MCP；如果此前没有开放任何看板，还会同时开启全部看板和新建看板。
+这个勾选项就是开关：启动 Stevin 的各项服务不会改变它。在终端中手动执行 `./stevinctl mcp start` 也会开启 MCP；如果此前没有开放任何看板，还会同时开启全部看板和新建看板。
 MCP 关闭时，所有工具都会被拒绝；未开放的看板与不存在的看板得到完全相同的回答；`page_list` 只列出已开放的看板；
 在尚不存在的看板上执行 `page_create` 或 `formalise` 需要开启 **New boards**。
 `stevin_status` 会说明 **All boards** 和 **New boards** 是否开启以及开放了多少个看板，但不列出看板名称。

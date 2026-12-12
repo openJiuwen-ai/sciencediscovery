@@ -128,7 +128,7 @@ try {
       { tool: 'mcp__stevin__page_read', arguments: { board: 'number-theory', page: '2' } },
       { text: 'You did not allow me to read the page.' },
       { tool: 'mcp__stevin__stevin_status', arguments: {} },
-      { text: 'Stevin is not running; start it with ./stevinctl mcp start.' },
+      { text: 'Stevin is not running; start it with ./stevinctl start in Stevin\'s checkout.' },
     ] });
 
     const reservation = createServer(), port = await listen(reservation);
@@ -221,7 +221,7 @@ try {
     await new Promise((done) => { stevin.close(done); stevin.closeAllConnections(); });
     stevin = undefined;
     await turn('Is Stevin running? Check its status.', 'allow_once');
-    const sentence = 'Stevin is not running at ' + stevinOrigin + '/mcp; start it with ./stevinctl mcp start';
+    const sentence = 'Stevin is not running at ' + stevinOrigin + "/mcp; start it with ./stevinctl start in Stevin's checkout, which starts its MCP server too";
     const invocation = (await invocations()).at(-1);
     assert.equal(invocation.toolId, 'stevin_status');
     assert.equal(invocation.status, 'failed');
