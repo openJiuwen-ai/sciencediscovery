@@ -48,6 +48,8 @@ import { SessionEnvironmentRow } from "./SessionEnvironmentRow.js";
 import { useFlyoutPlacement } from "./use-flyout-placement.js";
 import { Switch } from "./settings/rows.js";
 
+const stopIcon = new URL("../assets/icons/send-inactive.svg", import.meta.url).href;
+
 /** The category chip the welcome page puts in front of the input. */
 export interface ComposerTag {
   kind: LandingCategory;
@@ -1780,9 +1782,7 @@ export function Composer({
             title={TEXT.composer.stopHint}
             type="button"
           >
-            <svg fill="none" height="16" viewBox="0 0 24 24" width="16">
-              <rect fill="currentColor" height="10" rx="2" width="10" x="7" y="7" />
-            </svg>
+            <img alt="" aria-hidden="true" className="send-stop-icon" src={stopIcon} />
           </button>
         ) : null}
         <button
