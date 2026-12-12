@@ -108,7 +108,12 @@ function ProxyStatus({ test }: { test?: RowTest }) {
   }
   // One text node: `742ms`, the way the design writes it, not "742" beside "ms".
   if (test?.state === "ok") return <span className="proxy-status is-ok" role="status">{`${test.elapsedMs}ms`}</span>;
-  if (test?.state === "failed") return <span className="proxy-status is-failed" role="status" title={test.detail}>{text.statusFailed}</span>;
+  if (test?.state === "failed") {
+    return <span className="proxy-status is-failed" role="status">
+      <span>{text.statusFailed}</span>
+      {test.detail ? <span className="proxy-status-reason">{test.detail}</span> : null}
+    </span>;
+  }
   return <span className="proxy-status is-untested">{text.statusUntested}</span>;
 }
 
@@ -179,7 +184,9 @@ export function ProxySettings({ client, onConfirm }: { client: ApiClient; onConf
                     (issue #2425, PT-C1). */}
                 {server.kind === "custom_url" && server.url ? <span className="proxy-server-url">{server.url}</span> : null}
               </div>
-              <ProxyStatus test={rowTests[server.id]} />
+              {server.kind === "system"
+                ? <span className="proxy-status is-untested">{extra.systemTest}</span>
+                : <ProxyStatus test={rowTests[server.id]} />}
               <div className="proxy-row-actions">
                 <button className="proxy-icon-button" type="button" disabled={disabled} aria-label={`${name} · ${common.edit}`} title={common.edit} onClick={() => setEditing({ server })}><ProxyIcon kind="edit" /></button>
                 <button className="proxy-icon-button" type="button" disabled={disabled} aria-label={`${name} · ${common.remove}`} title={common.remove}

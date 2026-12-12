@@ -141,7 +141,18 @@ describe("the settings rows that keep their explanation painted", () => {
     assert.equal(byFile("SandboxDirectSettings.tsx").length, 5, "the sandbox block's visible rows changed");
     assert.equal(byFile("WebSearchSettings.tsx").length, 2, "the web-search block's visible rows changed");
     assert.equal(byFile("IdeaTreeOverrideDialog.tsx").length, 5, "the override card's visible rows changed");
-    assert.equal(visible.length, 12, `the always-visible allowance changed: ${visible.map((row) => row.tag).join(" ; ")}`);
+    // The network-proxy page (#2425) added three always-visible rows and the
+    // allowance is this list, so 12 became 15: the default policy row carries
+    // its scope sentence (`hint={extra.scope}`), the bypass row carries the
+    // address rule (`hint={text.noProxyHint}`), and each module row shows its
+    // module id (`hint={id}`). The server rows lost theirs — the address moved
+    // to the row's second line instead of a hint — which is the one row that
+    // left the hinted set below.
+    // 12 → 15 for the network-proxy page (#2425): the default policy row carries
+    // its scope sentence (`hint={extra.scope}`), the bypass row carries the
+    // address rule (`hint={text.noProxyHint}`), and each module row shows its
+    // module id (`hint={id}`).
+    assert.equal(visible.length, 15, `the always-visible allowance changed: ${visible.map((row) => row.tag).join(" ; ")}`);
   });
 
   it("leaves every other hinted row behind the mark", () => {
@@ -159,8 +170,11 @@ describe("the settings rows that keep their explanation painted", () => {
     // The external-environment dialog and details add three hidden hints
     // (interpreter path, installed packages and install authorization). The 12
     // above stay painted; the rest must not.
-    assert.equal(rows.length, 45, "a Row gained or lost a hint");
+    // The network-proxy page (#2425) paints three rows the merge base already
+    // hinted and drops the proxy-server row's hint, so 45 − 1 = 44 rows and
+    // 33 − 4 = 29 hidden.
+    assert.equal(rows.length, 44, "a Row gained or lost a hint");
     const hidden = rows.filter((row) => !VISIBLE(row.tag));
-    assert.equal(hidden.length, 33, "a hint escaped the mark without joining the allowance");
+    assert.equal(hidden.length, 29, "a hint escaped the mark without joining the allowance");
   });
 });
