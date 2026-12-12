@@ -547,20 +547,32 @@
    The cards keep their heading-free look, since the file list above them says
    what the turn wrote.
 
-   Cards, two to a line, not full-width rows: a row per file reads as a table of
-   contents and pushes the next answer down the page. The `min(100%, 320px)`
-   floor is what fixes the count — the transcript column is about 716px wide at
-   the default window, so two 320px cards and the gap fit and a third does not.
-   On a narrow window the same rule collapses to one column instead of squeezing
-   a name down to two characters. */
+   One card per line, as the design draws them: the cards are what the turn
+   handed over, and each stands on its own row whatever the column's width
+   (#2392). */
 .turn-artifacts {
   margin: 4px 0 18px;
   min-width: 0;
 }
+
+.turn-artifact-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.turn-artifact-footer > .turn-artifacts {
+  margin-bottom: 0;
+}
+
+.turn-artifact-footer > .turn-artifacts + .answer-tools {
+  margin: 0;
+}
 .turn-artifacts-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -568,10 +580,12 @@
 .turn-artifact {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   width: 100%;
   min-width: 0;
-  padding: 10px 12px;
+  /* The design's card is 83px tall: a 40px tile and 20px above and below it
+     (#2392). */
+  padding: 20px 16px;
   border: 1px solid var(--border);
   border-radius: var(--radius-m);
   background: var(--surface);
@@ -602,6 +616,14 @@
   background: var(--surface-soft);
   color: var(--text-secondary);
 }
+
+/* The file's mark on a card: the type-coloured badge at the design's 40px
+   (#2392). The tile above stays the size the turn's file rows use. */
+.turn-artifact .file-badge {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+}
 .turn-artifact-icon.is-report,
 .turn-artifact-icon.is-markdown { background: var(--primary-soft); color: var(--primary-strong); }
 .turn-artifact-icon.is-figure { background: var(--discovery-soft); color: var(--discovery-strong); }
@@ -620,8 +642,8 @@
 .turn-artifact-name {
   overflow: hidden;
   color: var(--text-strong);
-  font-size: 13px;
-  font-weight: 500;
+  font-size: 14px;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -639,6 +661,20 @@
   overflow: hidden;
   min-width: 0;
   text-overflow: ellipsis;
+}
+
+/* A card is a door into the panel, and the chevron at its far edge says so. */
+.turn-artifact-chev {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  margin-left: auto;
+  color: var(--text-faint);
+}
+
+.turn-artifact-chev svg {
+  width: 16px;
+  height: 16px;
 }
 .turn-artifact-badge {
   padding: 0 5px;
