@@ -85,6 +85,7 @@ Run knowledge discovery and evidence extraction, then integrate findings into a 
 - Chained-input references are complete (no sub-task depends on an output that hasn't been planned)
 - Independent sub-tasks are dispatched in parallel; chained sub-tasks wait for their upstream
 - The plan covers the full knowledge objective or explicitly excludes parts with rationale
+- Size search quotas by evidence coverage rather than inflating fixed per-branch source minimums (unless the user explicitly asks for a larger corpus, keep each search branch focused, typically 5–8 high-relevance authoritative sources, so downstream extraction and statistical grouping stay tractable)
 
 #### Step 2.2 — Dispatch literature-searcher
 
@@ -112,7 +113,7 @@ Run knowledge discovery and evidence extraction, then integrate findings into a 
    [academic_paper, preprint, report, clinical_study, etc.]
 
    ### Minimum Sources  *(optional)*
-   [number, default 5]
+   [number, default 5; keep focused on evidence coverage rather than inflating to large fixed quotas per branch]
 
    ### Scope Constraints  *(optional)*
    [additional inclusion/exclusion criteria]
@@ -216,7 +217,7 @@ Run computational analysis through an evaluate-and-revise loop, then finalize th
    [required — conda env name, venv path, or uv environment identifier to execute under.]
 
    ### Evaluation Criteria  *(optional)*
-   [dimensions that matter (correctness, methodology, robustness, etc.)]
+   [dimensions that matter (correctness, methodology, robustness, etc.); when grouping observations, require locking and spot-checking grouping keys on representative rows — separating distinct exposures/interventions and distinct time horizons such as 5-year vs 10-year risk — before writing the full script]
 
    ### Knowledge Summary  *(optional — include only if dual-domain)*
    [Knowledge Summary from Step 2]
@@ -350,6 +351,11 @@ Always dispatch the report-writer to produce outputs. If the user specified outp
 - Do NOT impose your own format or scope preferences — only forward what the user requested (or nothing, if the user requested nothing)
 
 #### Step 5.2 — Validate the Reports
+
+Keep review responsibilities strictly separated across stages:
+- **Scientific method & statistical correctness** belong to Step 3.2 (`result-evaluator`).
+- **Numeric/source consistency between the report and upstream artifacts** belongs to `report-writer` self-checks against `analysis_summary.md`, supporting tables, and `handoff.json`.
+- **Deliverable format & deterministic signoff** belong here in Step 5.2. When delegating to a custom reviewer or deterministic checker (`deliverable_check`), supply only the deliverable and explicit format/artifact rules — do **not** expand its scope with statistical recomputation, full literature re-verification, or extra research review requirements.
 
 Run the validations on the report:
    - **Match User's Requirements** — if the user specified an exact filename, path, or format, verify the declared artifact matches it verbatim before accepting
