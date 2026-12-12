@@ -210,7 +210,6 @@ body.is-resizing {
   background: #f5f5f5;
 }
 
-<<<<<<< HEAD
 /* The task column's splitter sits inside its own right edge: the column clips
    its overflow, so a handle hanging into the gutter would be clipped away.
    Six pixels is the whole hot zone; the line it draws on hover or focus is
