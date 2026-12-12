@@ -378,9 +378,9 @@
 .account-page-jump input,
 .account-page-nav button,
 .account-page-jump button {
-  height: 28px;
+  height: 34px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-m);
   background: var(--surface);
   color: var(--text);
   font: inherit;
