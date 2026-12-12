@@ -2330,6 +2330,12 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   background: #0f63d8;
 }
 
+.send-stop-icon {
+  display: block;
+  width: 32px;
+  height: 32px;
+}
+
 /* The send key while a run is going: the act is queueing, so the key says so
    in words — and the disc must widen to fit them. The icon rules above pin
    the key to a 32 px square; the queue state relaxes that into a pill so the

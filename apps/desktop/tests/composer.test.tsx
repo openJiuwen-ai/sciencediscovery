@@ -1522,6 +1522,7 @@ test("a send that can be pressed carries no blocked reason, and a run keeps its 
   // A run keeps two answers of its own: 停止 for the run, 排队 for the queue.
   const running = render(true);
   assert.match(running, new RegExp(`title="${TEXT.composer.stopHint}"`, "u"), "the run's own hint");
+  assert.match(running, /send-stop-icon[^>]*src="[^"]*send-inactive\.svg"/u, "the running stop button uses the supplied design asset");
   assert.match(running, new RegExp(`title="${TEXT.composer.queue}"`, "u"), "the queue's own word");
   assert.doesNotMatch(running, new RegExp(`title="${TEXT.composer.sendNoModel}"`, "u"));
 
