@@ -1185,28 +1185,31 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   margin: 0 0 10px;
 }
 
-.text ul {
+.text ul,
+.text ol {
   margin: 0 0 10px;
   padding-left: 22px;
 }
 
-/* The design puts the number in a 46px gutter of its own, without the list's
- *  own marker box. The number itself comes from the built-in `list-item`
- *  counter rather than a counter of our own: a counter we reset would renumber
- *  an ordered list whose author started it above 1 (`<ol start="5">`), and
- *  would ignore `reversed` and per-item `value` as well. */
-.text ol {
-  margin: 0 0 10px;
+/* The transcript's ordered list is the one the design redraws: the number sits
+ *  in a 46px gutter of its own instead of the list's marker box. A document
+ *  preview and a subagent reply keep the plain list above, so this stays
+ *  scoped to a message.
+ *  The number itself comes from the built-in `list-item` counter rather than a
+ *  counter of our own: a counter we reset would renumber an ordered list whose
+ *  author started it above 1 (`<ol start="5">`), and would ignore `reversed`
+ *  and per-item `value` as well. */
+.message .text ol {
   padding-left: 0;
   list-style: none;
 }
 
-.text ol > li {
+.message .text ol > li {
   position: relative;
   padding-left: 46px;
 }
 
-.text ol > li::before {
+.message .text ol > li::before {
   position: absolute;
   top: 0;
   left: 14px;
