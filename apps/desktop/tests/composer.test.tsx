@@ -680,12 +680,19 @@ test("the credits badge's box and its name spacing come from the stylesheet", ()
   assert.equal(declaration(group, "flex"), "1 1 auto");
   assert.equal(declaration(group, "min-width"), "0");
 
-  // Inside the group only the name may shrink, and it still ellipsises.
+  // Inside the group only the name may shrink, and it still ellipsises. It must
+  // not grow to fill the group: that pushes the badge to the tick, which is the
+  // defect this grouping fixes — a short name is what exposes it.
   const label = baseRules(design, ".model-option-label")[0]!;
   assert.equal(declaration(label, "min-width"), "0");
   assert.equal(declaration(label, "overflow"), "hidden");
   assert.equal(declaration(label, "text-overflow"), "ellipsis");
   assert.equal(declaration(label, "white-space"), "nowrap");
+  const inGroup = baseRules(design, ".model-option-text > .model-option-label");
+  assert.equal(inGroup.length, 1, "the group scopes the name's flex");
+  assert.equal(declaration(inGroup[0]!, "flex"), "0 1 auto",
+    "the name sizes to its content inside the group instead of growing");
+  assert.equal(declaration(label, "flex"), "1 1 auto", "the add row's label is not in a group");
 
   // The row keeps the 12px gap the icon and the tick need; the name-to-badge
   // distance is the group's gap now.

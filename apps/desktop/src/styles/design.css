@@ -2545,6 +2545,15 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   white-space: nowrap;
 }
 
+/* Inside the name-plus-badge group the name sizes to its content and only
+   shrinks when the row runs out of room. With `flex: 1 1 auto` here the name
+   would grow to fill the group and push the badge to its right edge, beside
+   the tick — the placement this grouping exists to remove (#2474). The add
+   row's label is not in a group and keeps the rule above. */
+.model-option-text > .model-option-label {
+  flex: 0 1 auto;
+}
+
 /* The marks are 16px artwork that already carries its own rounded tile, so
    the slot only has to be big enough for it to read at a glance. */
 .model-option-icon {
