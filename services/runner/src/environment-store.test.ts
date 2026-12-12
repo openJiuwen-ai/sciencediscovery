@@ -1266,6 +1266,7 @@ async function externalEnvironmentFixture(context: { after: (callback: () => Pro
     "#!/bin/sh",
     "case \"$*\" in",
     "  *\"import socks\"*) exit 1 ;;",
+    "  *\"fail-pip\"*) echo \"pip broke\" >&2; exit 1 ;;",
     `  *"-m pip"*) printf '%s\\n' "$*" >> ${JSON.stringify(resolve(root, "interpreter.log"))}; env >> ${JSON.stringify(resolve(root, "pip-env.log"))}; exit 0 ;;`,
     "  *\"print('ok')\"*) echo ok ;;",
     `  *) if [ -n "$SCIENCE_AGENT_RUNNER_TOKEN" ]; then env >> ${JSON.stringify(resolve(root, "inventory-env.log"))}; fi; printf '%s\\n' '${JSON.stringify({
@@ -1443,6 +1444,23 @@ test("an external install with an offline cache passes --no-index --find-links",
   const log = (await readFile(resolve(fixture.root, "interpreter.log"), "utf8")).trim();
   assert.match(log, new RegExp(`--no-index --find-links ${cache}`.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "u"));
   assert.doesNotMatch(log, /--index-url/u);
+});
+
+test("a failed external pip install records an audit entry with the error", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  await store.setExternalInstallAuthorization(environment.id, true);
+
+  await assert.rejects(
+    () => store.install(environment.id, ["fail-pip"], undefined, "pip"),
+    /pip broke/u,
+  );
+  const audit = store.getEnvironment(environment.id)?.external?.installAudit?.at(-1);
+  assert.deepEqual(audit?.packages, ["fail-pip"]);
+  assert.match(audit?.error ?? "", /pip broke/u);
+  assert.deepEqual(audit?.after, []);
 });
 
 test("a SOCKS-routed external install without PySocks is refused before pip runs", async (context) => {
