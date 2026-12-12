@@ -13,6 +13,7 @@ import { detectSeatbeltCapability } from "@sciencediscovery/sandbox-capability";
 import type { PermissionEpoch } from "@sciencediscovery/schema";
 
 import { executePython, executeShell, type ExecutorConfig } from "./executor.js";
+import type { EnvironmentStore } from "./environment-store.js";
 import { EgressGatewayRegistry } from "./egress-gateway.js";
 import { SessionEnvProfileStore } from "./session-env-profile.js";
 import { ShellSessionManager } from "./shell-session-manager.js";
@@ -480,6 +481,57 @@ test("macOS a user-site package survives the run_shell that installed it, and st
   } finally {
     await gateways.close();
     await rm(otherWorkspace, { force: true, recursive: true });
+  }
+});
+
+test("macOS Seatbelt writes an authorized external environment and refuses an unauthorized one", async (context) => {
+  if (process.platform !== "darwin" || !seatbeltUsable) {
+    assert.fail("Seatbelt is unavailable on this host");
+    return;
+  }
+  const prefix = await mkdtemp(join(dataDir, "external-macos-"));
+  const marker = join(prefix, "written.txt");
+  const interpreter = await realpath("/usr/bin/python3");
+  const gateways = new EgressGatewayRegistry(dataDir, undefined, async () => [
+    { address: "127.0.0.1", family: 4 },
+  ]);
+  const storeFor = (writable: boolean) => ({
+    capability: { available: true },
+    resolveRuntimeForRequest: () => ({
+      environment: { id: "external-macos-test", kind: "external" },
+      interpreterPath: interpreter,
+      prefixPath: prefix,
+      revision: { id: "external-rev-macos-test" },
+      writable,
+    }),
+  }) as unknown as EnvironmentStore;
+  const code = [
+    "from pathlib import Path",
+    "try:",
+    ` Path(${JSON.stringify(marker)}).write_text('ok'); print('write=ok')`,
+    "except OSError as error:",
+    " print(f'write=denied:{error.errno}')",
+  ].join("\n");
+  const run = async (writable: boolean) => await executePython(config(), {
+    agentId: "main",
+    code,
+    executionId: `macos-external-${writable ? "authorized" : "read-only"}`,
+    permissionEpoch: epoch(`macos-external-${writable ? "authorized" : "read-only"}`),
+    workspaceRoot,
+  }, undefined, storeFor(writable), undefined, gateways);
+  try {
+    const authorized = await run(true);
+    assert.equal(authorized.exitCode, 0, authorized.stderr);
+    assert.match(authorized.stdout, /write=ok/u);
+    assert.equal(await readFile(marker, "utf8"), "ok");
+    await rm(marker, { force: true });
+
+    const readOnly = await run(false);
+    assert.equal(readOnly.exitCode, 0, readOnly.stderr);
+    assert.match(readOnly.stdout, /write=denied/u);
+  } finally {
+    await gateways.close();
+    await rm(prefix, { force: true, recursive: true });
   }
 });
 

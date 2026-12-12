@@ -897,6 +897,14 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 .message.user {
   justify-content: flex-end;
   padding-left: 96px;
+  /* The transcript's older sheet adds an 18px margin below every message on
+     top of the row gap. The design puts the assistant's answer close behind
+     the reader's question, so the two are not both kept here (#2391). */
+  margin-bottom: 0;
+}
+
+.message.user + .message.assistant {
+  margin-top: -18px;
 }
 
 /* Files sent with the question sit above its bubble in one right-aligned
@@ -919,7 +927,8 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   flex: 0 1 auto;
   width: fit-content;
   max-width: 560px;
-  padding: 12px 18px;
+  /* The design's single-line bubble is 53px tall (#2391). */
+  padding: 15px 18px;
   border-radius: 16px;
   background: #f2f2f2;
   color: #191919;
@@ -1122,7 +1131,7 @@ button.upload-card:focus-visible {
 .assistant-head .role {
   margin: 0;
   color: #191919;
-  font-size: 15px;
+  font-size: 13px;
   font-weight: 600;
   letter-spacing: normal;
   line-height: 20px;
@@ -1187,11 +1196,11 @@ button.upload-card:focus-visible {
   word-break: break-word;
 }
 
-/* The transcript's prose is a step larger than a document preview's: it is
- *  read at arm's length, in a column, rather than scanned in a panel. */
+/* The transcript's prose: 14px on a 22px line, the design's size for the
+ *  conversation column (#2391). A document preview sets its own size. */
 .message .text {
-  font-size: 15px;
-  line-height: 24px;
+  font-size: 14px;
+  line-height: 22px;
 }
 
 .text > :first-child {
@@ -1210,6 +1219,31 @@ button.upload-card:focus-visible {
 .text ol {
   margin: 0 0 10px;
   padding-left: 22px;
+}
+
+/* The transcript's ordered list is the one the design redraws: the number sits
+ *  in a 46px gutter of its own instead of the list's marker box. A document
+ *  preview and a subagent reply keep the plain list above, so this stays
+ *  scoped to a message.
+ *  The number itself comes from the built-in `list-item` counter rather than a
+ *  counter of our own: a counter we reset would renumber an ordered list whose
+ *  author started it above 1 (`<ol start="5">`), and would ignore `reversed`
+ *  and per-item `value` as well. */
+.message .text ol {
+  padding-left: 0;
+  list-style: none;
+}
+
+.message .text ol > li {
+  position: relative;
+  padding-left: 46px;
+}
+
+.message .text ol > li::before {
+  position: absolute;
+  top: 0;
+  left: 14px;
+  content: counter(list-item) ".";
 }
 
 .text li {
@@ -1326,7 +1360,7 @@ button.upload-card:focus-visible {
   min-height: 24px;
   padding: 0;
   color: #9a9a9a;
-  font-size: 14.5px;
+  font-size: 13px;
   line-height: 22px;
   cursor: pointer;
   list-style: none;
@@ -1341,7 +1375,7 @@ button.upload-card:focus-visible {
   margin: 8px 0 10px;
   padding: 0;
   color: var(--muted-light);
-  font-size: 14.5px;
+  font-size: 13px;
   font-weight: 400;
   letter-spacing: normal;
   line-height: 22px;
@@ -1892,7 +1926,10 @@ button.upload-card:focus-visible {
  *  hover to be reachable by keyboard or touch. */
 .user-answer-tools {
   justify-content: flex-end;
-  margin: 0 2px 0 0;
+  /* Closer to the bubble than the turn's own 16px gap: the design puts the
+     assistant's line about 34px under the bubble, and this row sits between
+     the two (#2391). */
+  margin: -12px 2px 0 0;
 }
 
 .answer-tool-meta {

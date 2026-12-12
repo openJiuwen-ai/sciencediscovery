@@ -633,9 +633,15 @@ function RunStatusLine({
  *  `startedAt`/`finishedAt` are both in the run state. Drawn only where the
  *  fold is absent, so a folded run still prints the span exactly once. Runs
  *  with an answer place this above it; runs without one keep their status row. */
+function terminalSpan(status: SessionRunStatus | undefined, ms: number): string {
+  // A run that completed its answer names the outcome first, as the design
+  // does; the other outcomes keep the plain elapsed figure (#2391).
+  return status === "completed" ? TEXT.conversation.completedIn(ms) : TEXT.conversation.elapsed(ms);
+}
+
 function RunDuration({ run }: { run: RunStreamState }) {
   if (!run.terminal || run.startedAt === undefined || run.finishedAt === undefined) return null;
-  return <div className="run-duration">{TEXT.conversation.elapsed(run.finishedAt - run.startedAt)}</div>;
+  return <div className="run-duration">{terminalSpan(run.status, run.finishedAt - run.startedAt)}</div>;
 }
 
 /** The status words the folded line falls back on when a run has no measured
@@ -795,7 +801,7 @@ function foldLabel(
     };
   }
   if (run.startedAt !== undefined && run.finishedAt !== undefined) {
-    return { icon: "⏱", title: TEXT.conversation.elapsed(run.finishedAt - run.startedAt), working: false };
+    return { icon: "⏱", title: terminalSpan(run.status, run.finishedAt - run.startedAt), working: false };
   }
   return {
     icon: "💭",

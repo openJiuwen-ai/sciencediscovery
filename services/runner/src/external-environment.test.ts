@@ -184,7 +184,7 @@ test("probeExternalEnvironment refuses Linux without a bubblewrap path", async (
 
 test("probeExternalEnvironment rejects a platform this release does not support", async (context) => {
   const fixture = await makeEnvironment(context);
-  const result = await probeExternalEnvironment(fixture.interpreter, { platform: "darwin" });
+  const result = await probeExternalEnvironment(fixture.interpreter, { platform: "freebsd" });
   assert.equal(result.status, "invalid");
   assert.match(result.error ?? "", /not supported/);
 });
@@ -210,9 +210,9 @@ test("the prefix is the directory above bin/Scripts, not the interpreter's own d
   assert.equal(externalPrefixPath("/opt/conda/bin/python", "macos"), "/opt/conda");
 });
 
-test("Windows is enabled without a read-only promise; macOS stays refused", () => {
+test("macOS and Windows are enabled; macOS still promises read-only reuse", () => {
+  assert.deepEqual(externalEnvironmentSupport("darwin"), { readOnlyEnforced: true, supported: true });
   assert.deepEqual(externalEnvironmentSupport("win32"), { readOnlyEnforced: false, supported: true });
-  assert.equal(externalEnvironmentSupport("darwin").supported, false);
 });
 
 test("Windows path identity ignores case; POSIX paths stay case-sensitive", () => {

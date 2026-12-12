@@ -767,21 +767,13 @@ export interface RunnerHealth {
 /**
  * Which hosts this release can reuse an existing interpreter on.
  *
- * Linux mounts the environment read-only through bubblewrap and Windows runs it
- * directly (no sandbox, so read-only reuse cannot be enforced and the UI says
- * so). macOS is enabled by its own PR; until then the Runner refuses the
- * operation explicitly instead of silently falling back to the managed
- * environment.
+ * Linux mounts the environment read-only through bubblewrap, macOS through a
+ * Seatbelt profile that denies writes, and Windows runs it directly (no
+ * sandbox, so read-only reuse cannot be enforced and the UI says so).
  */
 export function externalEnvironmentSupport(platform: string): ExternalEnvironmentCapability {
   if (platform === "linux") return { readOnlyEnforced: true, supported: true };
-  if (platform === "darwin") {
-    return {
-      readOnlyEnforced: true,
-      reason: "External Python environments are not supported on macOS in this release",
-      supported: false,
-    };
-  }
+  if (platform === "darwin") return { readOnlyEnforced: true, supported: true };
   if (platform === "win32") {
     // There is no sandbox on Windows: the interpreter runs as the user, so a
     // read-only reuse cannot be enforced. Callers must surface that instead of

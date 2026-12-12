@@ -256,6 +256,16 @@ export interface RuntimeNotice {
   timers: number;
 }
 
+/** How the application started a turn on its own, when nobody typed it.
+ *
+ *  `auto_continue` and `auto_resume` are the evolve continuations: the client
+ *  carried a `--no-confirm` design past an automatic checkpoint card, or past
+ *  a turn that ended with no card at all. A request may declare one of these —
+ *  it never names a stored `kind` itself — and the server records the turn as
+ *  `auto_continue_notice`, so the transcript, the exports and the Session's
+ *  own research goal can tell it from something a person wrote. */
+export type ClientTurnOrigin = "auto_continue" | "auto_resume";
+
 export interface ChatMessage {
   /** Durable conversational-configuration card; independent of task runs. */
   configurationRequestId?: string;
@@ -263,7 +273,11 @@ export interface ChatMessage {
   content: string;
   createdAt: string;
   id: string;
-  kind?: "message" | "review_notice" | "reviewer_checkpoint" | "timeout_notice" | "wake_notice" | "configuration_notice";
+  /** `auto_continue_notice` is a turn the client sent to carry an unattended
+   *  evolve design forward. It holds the instruction the model reads, but it is
+   *  not something a person typed, so the transcript draws it as a client
+   *  notice rather than as the reader's own message. */
+  kind?: "message" | "review_notice" | "reviewer_checkpoint" | "timeout_notice" | "wake_notice" | "configuration_notice" | "auto_continue_notice";
   modelId?: string;
   modelName?: string;
   /** Canonical provider transcript for this assistant turn. It is replayed to
@@ -575,6 +589,12 @@ export interface SessionRun {
    *  because something else stopped it later — does not carry this: the field
    *  states why the run ended, not that a wait happened somewhere inside it. */
   endedOn?: SessionRunEndedOn;
+  /** The client's own automatic continuation that queued this run, when nobody
+   *  typed the turn. The scheduler rebuilds the request it executes from this
+   *  record, so without it the origin would be lost between queueing and the
+   *  write that marks the message; the transcript also reads it to know that
+   *  the question it leads with is not the reader's own. */
+  clientOrigin?: ClientTurnOrigin;
   annotationIds: string[];
   assistantMessageId?: string;
   createdAt: string;
@@ -871,6 +891,9 @@ export interface SessionThinkingControls {
 
 export interface SendMessageRequest {
   annotationIds?: string[];
+  /** Set only by the application, never by a person typing: the turn the client
+   *  sent on its own, and which ending sent it. See `ClientTurnOrigin`. */
+  clientOrigin?: ClientTurnOrigin;
   content: string;
   references?: ComposerReference[];
   /** Version-pinned skill libraries the application used to assemble this prompt. */

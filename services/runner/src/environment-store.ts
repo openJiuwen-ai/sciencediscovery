@@ -168,6 +168,10 @@ export interface EnvironmentStoreConfig {
   provisionerPath?: string;
   root: string;
   runnerVersion: string;
+  /** Resolved sandbox provider; capability follows the provider actually in use. */
+  sandboxProvider?: "bubblewrap" | "seatbelt" | "none";
+  /** macOS sandbox-exec; defaults to /usr/bin/sandbox-exec. */
+  seatbeltPath?: string;
 }
 
 export interface EnvironmentRuntime {
@@ -662,13 +666,18 @@ export class EnvironmentStore {
       return { ...externalEnvironmentSupport(this.platform), reason: "The Runner is still starting", supported: false };
     }
     const support = externalEnvironmentSupport(this.platform);
-    // Linux promises read-only reuse, which only bubblewrap can enforce on this
-    // release. Windows has no sandbox and says so up front; it does not need one.
+    // Linux promises read-only reuse through bubblewrap and macOS through
+    // Seatbelt; each needs its own sandbox executable. Windows has no sandbox
+    // and says so up front, so it does not need one.
     if (support.supported && support.readOnlyEnforced && !this.externalIsolationAvailable) {
       return {
         ...support,
         readOnlyEnforced: false,
-        reason: "External environments require a usable bubblewrap sandbox on this Runner",
+        reason: this.config.sandboxProvider === "none"
+          ? "External environments require a sandbox provider; this Runner uses direct execution"
+          : this.platform === "darwin"
+            ? "External environments require seatbelt (sandbox-exec) on this Runner"
+            : "External environments require a usable bubblewrap sandbox on this Runner",
         supported: false,
       };
     }
@@ -749,8 +758,15 @@ export class EnvironmentStore {
     await mkdir(this.revisionsRoot, { recursive: true });
     await mkdir(this.snapshotsRoot, { recursive: true });
     await mkdir(this.wheelsRoot, { recursive: true });
-    this.externalIsolationAvailable = this.platform === "linux"
-      && await this.commandAvailable(this.config.bwrapPath);
+    const provider = this.config.sandboxProvider
+      ?? (this.platform === "linux" ? "bubblewrap" : this.platform === "darwin" ? "seatbelt" : "none");
+    this.externalIsolationAvailable = provider === "none"
+      ? false
+      : this.platform === "linux"
+        ? provider === "bubblewrap" && await this.commandAvailable(this.config.bwrapPath)
+        : this.platform === "darwin"
+          ? provider === "seatbelt" && await this.commandAvailable(this.config.seatbeltPath ?? "/usr/bin/sandbox-exec")
+          : false;
     await this.loadExternalEnvironments();
     if (!this.config.enabled) return void (this.initialized = true);
     await mkdir(resolve(this.config.root, "provisioner", "pkgs"), { recursive: true });
@@ -880,6 +896,7 @@ export class EnvironmentStore {
     if (pending) return pending;
     const operation = probeExternalEnvironment(interpreterPath, {
       ...(this.config.bwrapPath ? { bwrapPath: this.config.bwrapPath } : {}),
+      ...(this.config.seatbeltPath ? { seatbeltPath: this.config.seatbeltPath } : {}),
       platform: this.platform,
     }).finally(() => {
       if (this.pendingExternalValidations.get(key) === operation) this.pendingExternalValidations.delete(key);

@@ -21,7 +21,7 @@ import {
   type ComponentProps,
   type CSSProperties,
 } from "react";
-import { appendEvolveDirection, isEvidenceSessionReadOnly, isEvolveRunLive, type EvolveAlgorithm, type EvolveDirectionInput } from "@sciencediscovery/schema";
+import { appendEvolveDirection, isEvidenceSessionReadOnly, isEvolveRunLive, type ClientTurnOrigin, type EvolveAlgorithm, type EvolveDirectionInput } from "@sciencediscovery/schema";
 
 import { ApiClient, ApiRequestError } from "./api/client.js";
 import { TOKEN_STORAGE_KEY } from "./state/storage.js";
@@ -1255,7 +1255,7 @@ export function App({ initialToken }: Props) {
     return startedPromise;
   };
 
-  const sendMessage = (content: string, command?: string, direction?: EvolveDirectionInput): boolean | Promise<boolean> => {
+  const sendMessage = (content: string, command?: string, direction?: EvolveDirectionInput, clientOrigin?: ClientTurnOrigin): boolean | Promise<boolean> => {
     if (isEvidenceSessionReadOnly(state.detail)) { actions.toast(TEXT.researchPackage.readOnly, "error"); return true; }
     // An archived Session is read-only on the server, and the composer alone is
     // not enough: a Session with no transcript opens on the welcome page, whose
@@ -1306,7 +1306,7 @@ export function App({ initialToken }: Props) {
     if (isIdeaTreeCommand(content)) {
       rememberAwaitingIdea();
     }
-    return sendAfterRefresh(content, undefined, undefined, () => actions.send(content));
+    return sendAfterRefresh(content, undefined, undefined, () => actions.send(content, clientOrigin));
   };
 
   /** The current `sendMessage`, read at press time. Holding it in a ref is
@@ -1321,6 +1321,17 @@ export function App({ initialToken }: Props) {
   const latestSend = useRef<(content: string) => void>(() => {});
   useEffect(() => {
     latestSend.current = sendMessage;
+  });
+  /** The client's own channel for a turn nobody typed: the evolve
+   *  auto-continuations. It is deliberately not `latestSend`, which is the
+   *  person's channel — what a person sends is stored as their message, and
+   *  what the client sends here is stored with its own marker. A press that
+   *  the reader made (a checkpoint's confirm, the stall notice's button, a
+   *  retry) therefore stays a normal user turn even though its sentence is a
+   *  template. */
+  const latestAutoSend = useRef<(text: string, origin: ClientTurnOrigin) => void>(() => {});
+  useEffect(() => {
+    latestAutoSend.current = (text, origin) => { void sendMessage(text, undefined, undefined, origin); };
   });
   const checkpointReply = useMemo<CheckpointReply>(() => ({
     busy: state.running,
@@ -1368,7 +1379,7 @@ export function App({ initialToken }: Props) {
     running: state.running,
     run: state.run,
     searchStarted,
-    send: (text) => latestSend.current(text),
+    sendAutoContinuation: (text, origin) => latestAutoSend.current(text, origin),
     sessionId: state.sessionId,
   });
 
@@ -2214,7 +2225,13 @@ export function App({ initialToken }: Props) {
                   // The failure card's 重试 re-sends the message through this
                   // app's one send entry, and says why it cannot when the
                   // composer could not send either (#1844).
-                  onRetryMessage={(text) => latestSend.current(text)}
+                  onRetryMessage={(text, origin) => {
+                    // A turn the client sent itself is retried on the client's
+                    // own channel: re-sending it as the reader's message would
+                    // put the impersonating bubble back.
+                    if (origin === undefined) latestSend.current(text);
+                    else latestAutoSend.current(text, origin);
+                  }}
                   retryBlockedReason={retryBlockedReason({
                     jwReady,
                     models: offeredModels,

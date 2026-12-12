@@ -1385,6 +1385,8 @@ export async function startRunnerServer(config = loadRunnerConfig()): Promise<Se
     provisionerPath: config.provisionerPath,
     root: resolve(config.dataDir, "scientific-envs"),
     runnerVersion: RUNNER_VERSION,
+    sandboxProvider: config.sandboxProvider,
+    ...(config.seatbeltPath ? { seatbeltPath: config.seatbeltPath } : {}),
   });
   await environmentStore.initialize();
   const readiness = new RunnerReadiness(

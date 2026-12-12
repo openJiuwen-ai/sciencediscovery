@@ -168,6 +168,7 @@ import type {
   ArtifactCandidate,
   AnalyzePaperVisionRequest,
   CancelRunResult,
+  ChatMessage,
   ConfirmSkillReviewDraftRequest,
   ComposerReference,
   MemoryGraphEdgeType,
@@ -1814,8 +1815,16 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         if (url.searchParams.get("scope") === "custom" && selectedIds.size === 0) return sendError(response, 400, "Select at least one Prompt for a custom conversation export");
         const format = url.searchParams.get("format");
         if (format !== "markdown" && format !== "pdf") return sendError(response, 400, "Unsupported conversation export format");
-        const visible = allMessages.filter((message) => !message.kind || message.kind === "message");
-        if (url.searchParams.get("scope") === "custom" && !visible.some((message) => selectedIds.has(message.id) && message.role === "user")) return sendError(response, 400, "No selected Prompt exists in this conversation");
+        // The transcript's own rows: what a person asked, and the turns the
+        // client sent itself to carry an unattended evolve design forward. A
+        // client continuation is not a Prompt — it is not selectable as one and
+        // must not become the Session's research goal — but dropping it here
+        // would leave the answer it produced attached to nothing, so it is
+        // exported under its own heading instead.
+        const visible = allMessages.filter((message) => !message.kind || message.kind === "message"
+          || message.kind === "auto_continue_notice");
+        if (url.searchParams.get("scope") === "custom" && !visible.some((message) => selectedIds.has(message.id)
+          && message.role === "user" && (!message.kind || message.kind === "message"))) return sendError(response, 400, "No selected Prompt exists in this conversation");
         let messages = visible;
         if (selectedIds.size) {
           const selectedIndexes = visible.flatMap((message, index) => selectedIds.has(message.id) ? [index] : []);
@@ -1827,10 +1836,13 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           }
           messages = visible.filter((_message, index) => included.has(index));
         }
-        const markdown = `# ${session.title}\n\n${messages.map((message) => `## ${message.role === "assistant" ? "Assistant" : "User"}\n\n_${message.createdAt}_\n\n${message.content}`).join("\n\n---\n\n")}\n`;
+        const heading = (message: ChatMessage) => message.kind === "auto_continue_notice"
+          ? "Client (auto-continue)"
+          : message.role === "assistant" ? "Assistant" : "User";
+        const markdown = `# ${session.title}\n\n${messages.map((message) => `## ${heading(message)}\n\n_${message.createdAt}_\n\n${message.content}`).join("\n\n---\n\n")}\n`;
         if (format === "pdf") {
           const escape = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
-          const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escape(session.title)}</title><style>@page{size:A4;margin:18mm}body{font:11pt/1.6 system-ui,sans-serif;color:#20252b}pre{white-space:pre-wrap;overflow-wrap:anywhere}h1,h2{break-after:avoid}article{break-inside:auto;border-bottom:1px solid #ddd;padding:12px 0}</style></head><body><h1>${escape(session.title)}</h1>${messages.map((message) => `<article><h2>${message.role === "assistant" ? "Assistant" : "User"}</h2><small>${escape(message.createdAt)}</small><pre>${escape(message.content)}</pre></article>`).join("")}<script>window.addEventListener('load',()=>window.print())</script></body></html>`;
+          const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escape(session.title)}</title><style>@page{size:A4;margin:18mm}body{font:11pt/1.6 system-ui,sans-serif;color:#20252b}pre{white-space:pre-wrap;overflow-wrap:anywhere}h1,h2{break-after:avoid}article{break-inside:auto;border-bottom:1px solid #ddd;padding:12px 0}</style></head><body><h1>${escape(session.title)}</h1>${messages.map((message) => `<article><h2>${escape(heading(message))}</h2><small>${escape(message.createdAt)}</small><pre>${escape(message.content)}</pre></article>`).join("")}<script>window.addEventListener('load',()=>window.print())</script></body></html>`;
           response.writeHead(200, { "cache-control": "no-store", "content-type": "text/html; charset=utf-8", "x-content-type-options": "nosniff" });
           response.end(html);
         } else {
