@@ -130,7 +130,6 @@ export function ProxySettings({ client, onConfirm }: { client: ApiClient; onConf
   });
   return <LoadGate loaded={loaded}>{settings => {
     const disabled = write.busy || loaded.loading;
-    const selected = settings.servers.find(server => `proxy:${server.id}` === settings.defaultPolicy);
     // Every route that has a proxy of its own is tested, one request each: the
     // API tests one configuration at a time, so the page asks it once per row
     // rather than inventing a batch route (issue #2425, PT-L1). Each answer
@@ -175,10 +174,7 @@ export function ProxySettings({ client, onConfirm }: { client: ApiClient; onConf
             const name = serverName(server, text);
             return <div className="proxy-server-row" key={server.id}>
               <div className="proxy-server-text">
-                <span className="proxy-server-name"><strong>{name}</strong>
-                  <span className="proxy-badge">{kindLabel(server.kind)}</span>
-                  {selected?.id === server.id ? <span className="proxy-badge is-current">{text.current}</span> : null}
-                </span>
+                <span className="proxy-server-name"><strong>{name}</strong></span>
                 {/* The address a custom route points at was only in a tooltip
                     before; the design shows it as the row's second line
                     (issue #2425, PT-C1). */}

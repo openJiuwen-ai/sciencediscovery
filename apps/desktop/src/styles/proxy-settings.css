@@ -54,8 +54,6 @@
 .proxy-server-row, .proxy-bypass-row { display: flex; align-items: center; gap: 12px; min-height: 68px; padding: 16px 0; }
 .proxy-server-name { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; flex: 1; }
 .proxy-server-name strong { font-size: 14px; font-weight: 400; overflow-wrap: anywhere; }
-.proxy-badge { padding: 1px 8px; background: #e6e6e6; border-radius: 2px; font-size: 12px; line-height: 18px; }
-.proxy-badge.is-current { color: #0066ff; background: #deebff; }
 .proxy-row-actions { display: flex; gap: 12px; margin-left: auto; flex-shrink: 0; }
 .proxy-bypass-row > span { min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
 .proxy-bypass-row > svg { flex-shrink: 0; }
@@ -100,7 +98,7 @@
 @keyframes proxy-status-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .proxy-status-spinner { animation: none; } }
 
-/* The route's name and badges on the first line, its address on the second
+/* The route's name on the first line, its address on the second
    (issue #2425, PT-C1). */
 .proxy-server-text { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; }
 .proxy-server-text > .proxy-server-name { flex: none; }
