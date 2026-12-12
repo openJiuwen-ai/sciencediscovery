@@ -3267,6 +3267,60 @@ test("a child that stopped on its turn budget says so even when it reports compl
   assert.equal(belowCeiling.subagent_stop_reason, "completed");
 });
 
+test("edit_file batches ordered corrections and leaves files unchanged on a failed edit", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "batch-edit-file-"));
+  try {
+    const tool = createWorkspaceTools(root, {
+      enabledConnectorIds: [],
+      executePython: async () => { throw new Error("not used"); },
+    }).find((candidate) => candidate.name === "edit_file");
+    assert.ok(tool);
+    assert.equal(tool.isConcurrencySafe, undefined);
+    const path = "analysis.py";
+    const original = "alpha = 1\nbeta = 2\nbeta = 2\n";
+    await writeFile(resolve(root, path), original);
+    const first = { path, old_text: "alpha = 1", new_text: "alpha = 10" };
+
+    await assert.rejects(() => tool.execute("missing", {
+      ...first, additional_edits: [{ old_text: "missing", new_text: "changed" }],
+    }), /Edit 2: old_text was not found/);
+    assert.equal(await readFile(resolve(root, path), "utf8"), original);
+
+    await assert.rejects(() => tool.execute("ambiguous", {
+      ...first, additional_edits: [{ old_text: "beta = 2", new_text: "beta = 20" }],
+    }), /Edit 2: old_text matched 2 times/);
+    assert.equal(await readFile(resolve(root, path), "utf8"), original);
+
+    for (const edit of [
+      { old_text: "beta = 2", new_text: "beta = 2" },
+      { old_text: "", new_text: "changed" },
+    ]) {
+      const result = await tool.execute("invalid", { ...first, additional_edits: [edit] });
+      assert.equal(result.isError, true);
+      assert.equal(await readFile(resolve(root, path), "utf8"), original);
+    }
+
+    const result = await tool.execute("batch", {
+      ...first,
+      additional_edits: [
+        { old_text: "alpha = 10", new_text: "alpha = 100" },
+        { old_text: "beta = 2", new_text: "beta = $1", replace_all: true },
+      ],
+    });
+    assert.equal(await readFile(resolve(root, path), "utf8"), "alpha = 100\nbeta = $1\nbeta = $1\n");
+    assert.deepEqual(result.details, { path, replacements: 4 });
+    assert.ok(Check(tool.parameters, first), "existing callers retain the same schema");
+    assert.equal(Check(tool.parameters, {
+      ...first, additional_edits: Array.from({ length: 50 }, () => ({ old_text: "a", new_text: "b" })),
+    }), false);
+    await assert.rejects(() => tool.execute("escape", {
+      ...first, path: "../outside.py", additional_edits: [{ old_text: "x", new_text: "y" }],
+    }), /escapes the workspace/);
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
 test("write_file and edit_file manage workspace scripts safely without run_shell", async () => {
   const root = await mkdtemp(resolve(tmpdir(), "write-edit-file-"));
   const outside = await mkdtemp(resolve(tmpdir(), "write-edit-outside-"));

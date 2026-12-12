@@ -13,7 +13,7 @@
 
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -473,6 +473,38 @@ test("a disclosure an earlier run paid for is not paid again in the same Session
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+test("Hyperbot exposes and executes batched workspace edits through the host catalog", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hb-batch-edit-"));
+  const unused = async () => { throw new Error("execution not used"); };
+  try {
+    await writeFile(join(dataDir, "report.md"), "# Draft\nCount: 2\n");
+    const tools = await prepareHyperbotTools({
+      config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
+      enabledConnectorIds: [], sessionId: "batch-edit", workspaceRoot: dataDir,
+      executeShell: unused, executePython: unused,
+    }, new AbortController().signal, () => {});
+    try {
+      const edit = tools.catalog.find((tool) => tool.name === "edit_file");
+      assert.ok(edit);
+      assert.match(JSON.stringify(edit.parameters), /additional_edits/);
+      assert.equal(edit.concurrencySafe, undefined, "same-file writes remain serialized");
+      const result = await tools.execute({
+        callId: "edit", modelToolCallId: "edit", name: "edit_file",
+        parameters: {
+          path: "report.md", old_text: "# Draft", new_text: "# Results",
+          additional_edits: [{ old_text: "Count: 2", new_text: "Count: 3" }],
+        },
+      });
+      assert.equal(result.ok, true);
+      assert.equal(await readFile(join(dataDir, "report.md"), "utf8"), "# Results\nCount: 3\n");
+    } finally {
+      await tools.dispose();
+    }
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("Hyperbot prompt drops SD skill catalog and specialist prose while keeping task.specialistId", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-hb-dedupe-"));
   const unused = async () => { throw new Error("this test only assembles tools"); };

@@ -1460,11 +1460,18 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     content: Type.String({ description: "Full UTF-8 text content to write to the file." }),
     path: Type.String({ minLength: 1, description: "Workspace-relative path of the file to create or overwrite." }),
   });
-  const editFileParameters = Type.Object({
+  const textReplacementParameters = Type.Object({
     new_text: Type.String({ description: "Replacement text." }),
     old_text: Type.String({ minLength: 1, description: "Exact existing text to replace. Must match once unless replace_all is true." }),
-    path: Type.String({ minLength: 1, description: "Workspace-relative path of the existing text file to edit." }),
     replace_all: Type.Optional(Type.Boolean({ description: "Replace every occurrence of old_text instead of requiring a unique match (default: false)." })),
+  });
+  const editFileParameters = Type.Object({
+    ...textReplacementParameters.properties,
+    path: Type.String({ minLength: 1, description: "Workspace-relative path of the existing text file to edit." }),
+    additional_edits: Type.Optional(Type.Array(textReplacementParameters, {
+      maxItems: 49,
+      description: "Further replacements in the same file, applied in order after old_text/new_text. All edits must succeed before the file is written. Batch known corrections here to avoid separate tool calls.",
+    })),
   });
   const writeWorkspaceFile: AgentTool<typeof writeFileParameters> = {
     description: "Create or overwrite a UTF-8 text file in the current writable workspace, creating parent directories if needed. Use write_file instead of run_shell (cat/echo/tee) to create scripts or text files; use edit_file for targeted changes to an existing file.",
@@ -1483,10 +1490,14 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     parameters: writeFileParameters,
   };
   const editWorkspaceFile: AgentTool<typeof editFileParameters> = {
-    description: "Make a targeted text replacement in an existing UTF-8 file in the current writable workspace without rewriting the whole file via run_shell. Provide enough surrounding context in old_text for a unique match, or set replace_all=true.",
+    description: "Edit an existing UTF-8 workspace file. Provide a unique old_text match or replace_all=true. Batch further corrections to this file in additional_edits; replacements run in order and the file is written only if all succeed. Use one call for known corrections rather than repeated edit-and-read turns.",
     execute: async (_toolCallId, params) => {
-      if (params.old_text === params.new_text) {
+      const edits = [params, ...(params.additional_edits ?? [])];
+      if (edits.some((edit) => edit.old_text === edit.new_text)) {
         return invalidToolArguments("Invalid edit_file arguments: old_text and new_text must differ.");
+      }
+      if (edits.some((edit) => edit.old_text.length === 0)) {
+        return invalidToolArguments("Invalid edit_file arguments: old_text must not be empty.");
       }
       const { fullPath, relativePath } = await resolveWritableWorkspacePath(workspaceRoot, params.path);
       let existing: string;
@@ -1498,18 +1509,21 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
         }
         throw error;
       }
-      const parts = existing.split(params.old_text);
-      const matchCount = parts.length - 1;
-      if (matchCount === 0) {
-        throw new Error(`old_text was not found in ${relativePath}. Read the file with read_file and provide exact existing text.`);
+      let updated = existing;
+      let replacements = 0;
+      for (const [index, edit] of edits.entries()) {
+        const parts = updated.split(edit.old_text);
+        const matchCount = parts.length - 1;
+        const prefix = edits.length > 1 ? `Edit ${index + 1}: ` : "";
+        if (matchCount === 0) {
+          throw new Error(`${prefix}old_text was not found in ${relativePath}. Read the file with read_file and provide exact existing text.`);
+        }
+        if (matchCount > 1 && !edit.replace_all) {
+          throw new Error(`${prefix}old_text matched ${matchCount} times in ${relativePath}. Include more surrounding context to make it unique, or pass replace_all=true.`);
+        }
+        updated = parts.join(edit.new_text);
+        replacements += matchCount;
       }
-      if (matchCount > 1 && !params.replace_all) {
-        throw new Error(`old_text matched ${matchCount} times in ${relativePath}. Include more surrounding context to make it unique, or pass replace_all=true.`);
-      }
-      const updated = params.replace_all
-        ? parts.join(params.new_text)
-        : `${parts[0]}${params.new_text}${parts.slice(1).join(params.old_text)}`;
-      const replacements = params.replace_all ? matchCount : 1;
       await writeFile(fullPath, updated, "utf8");
       return {
         content: [{ type: "text", text: `Edited ${relativePath} (${replacements} replacement${replacements === 1 ? "" : "s"}).` }],

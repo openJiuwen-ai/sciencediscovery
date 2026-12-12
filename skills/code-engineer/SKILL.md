@@ -72,12 +72,15 @@ This returns:
 ### Step 4: Write and Execute Analysis Code
 
 Based on the analysis objectives and data schema, write Python/R code to perform the analysis.
-Use `write_file` to create scripts, `edit_file` for targeted script updates, and `list_files` / `read_file` to inspect files or outputs. Reserve `run_shell` for running `execute.py`, scripts, tests, and environment checks rather than `cat`/`sed`/`ls`.
+Prefer `write_file` to create scripts, `edit_file` for targeted script updates, and `list_files` / `read_file` to inspect files or outputs. Short one-off shell inspections and immediately executed inline scripts in `run_shell` are fine when faster. For changes that require parsing or computing from file contents, use a transformation script in `run_shell` when simpler than many text replacements, then verify the result.
+When several corrections to one file are already known, batch them with `edit_file`'s `additional_edits` if available, then validate the resulting script once. Fix newly discovered correctness failures as needed; do not use a fixed edit or execution cap that prevents completing the analysis.
 
 For long-running Python jobs, use `python -u` (or `PYTHONUNBUFFERED=1`) when
 redirecting output to a log. Print meaningful progress with `flush=True` so
 progress is visible before the process exits. A quiet log alone does not prove
 that a job has stalled; inspect the running process before restarting it.
+
+Keep the last successful outputs and execution log while testing a revision: write rerun logs to a separate attempt file and replace the deliverable log only after a successful run. After the required analysis and checks pass, publish the required outputs before optional presentation or column-order changes. A real correctness issue still requires a fix, rerun, and updated publication.
 
 #### Execute Python Code
 
@@ -114,6 +117,7 @@ python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
 ### Step 5: Document and Return Results
 
 Structure your output per the Output Schema below. Ensure every result includes method justification, data traceability, assumptions, and code-level documentation.
+When the task requires declared artifacts, call `declare_artifact` for the verified deliverables while tool calls remain available and return their actual artifact/version IDs. If work is interrupted, report existing file paths, completed checks, and the specific unfinished step so a successor can repair or publish the existing work instead of rebuilding it.
 
 When results may be evaluated downstream (e.g., by the `result-evaluator` skill), present a **Result Package** that includes both structured data AND methodology documentation. The `--output-file` exports only tabular data; the agent must also provide the following in conversation:
 

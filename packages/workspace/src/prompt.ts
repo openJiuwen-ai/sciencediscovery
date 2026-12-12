@@ -48,7 +48,7 @@ export const ARTIFACT_DESCRIPTION_GUIDANCE = "When you declare one file with pat
 /** Platform rules shared by the default agent and selected Specialists. */
 const WORKSPACE_RULES = [
   { tools: [], text: "Use only the registered workspace tools." },
-  { tools: ["write_file", "edit_file"], text: "Prefer write_file and edit_file for creating or updating longer scripts and text files, and list_files / read_file for reading workspace files cleanly. Short one-off shell inspections or inline scripts that execute immediately in run_shell are fine when faster." },
+  { tools: ["write_file", "edit_file"], text: "Prefer write_file and edit_file for creating or updating longer scripts and text files, and list_files / read_file for reading workspace files cleanly. Batch known replacements in one file with edit_file additional_edits. For changes that require parsing or computing from file contents, use a transformation script in run_shell when simpler than many text replacements, then verify the result. Short one-off shell inspections or inline scripts that execute immediately in run_shell are fine when faster." },
   { tools: [], text: "State what you actually ran." },
   { tools: [], text: "Prefer paged reads (offset/limit) and incremental execution_logs cursors; avoid re-reading whole artifacts or pasting large tool stdout into later turns when a short excerpt or file path is enough." },
   { tools: ["declare_artifact"], text: "Before publishing a report, check that its actual text covers every requested subject, role and subquestion, or explicitly states a remaining gap. Mentioning a subject only in a different role does not satisfy that part of the request." },
