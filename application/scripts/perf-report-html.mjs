@@ -23,13 +23,13 @@
 //   *.log            any *.log in the dir is folded into a collapsible
 //                    evidence panel (perf-gate human report, gate stdout)
 //
-// Each of those may instead arrive under the platform-suffixed name that
-// names the file after the metric it carries rather than after the gate that
-// produced it — see lib/perf-metrics-files.mjs, which owns every name in the
-// chain. Both conventions load, suffixed first.
-// A missing file reads as "not run" either way, so a name that fails to load
-// looks exactly like a gate that never ran; that is why the candidates are
-// enumerated in the shared table rather than discovered here.
+// Each of those may instead arrive under the pre-rename name
+// (size.json / install.json / sessions.json / uninstall.json /
+// smoke-paths.json / trend.json). Both conventions load, new name first, and
+// every platform tag the shared table knows is tried. A missing file reads as
+// "not run" either way, so a name that fails to load looks exactly like a
+// gate that never ran; that is why the candidates are enumerated in
+// lib/perf-metrics-files.mjs rather than discovered here.
 //
 // TREND HISTORY (sparkline data source — the reason this report has curves):
 //   1. perf-history-<plat>.json in <json-dir> (CI: two-strike re-chains the
@@ -138,6 +138,12 @@ if (!existsSync(jsonDir)) failUsage(`json dir not found: ${jsonDir}`);
 // two-round merge and every fix inside it (F24/F27/F28/F29/F30) need no change.
 // A corrupt file still comes back as `{ parseError, path, kind: "corrupt" }`
 // (F19: a bad gate output is a "not run" with a reason, never a usable doc).
+//
+// There is deliberately no per-platform name list here. An earlier version of
+// this renderer hard-coded `perf-<id>-linux.json` beside each legacy name;
+// that list knew one platform, so the same metric was discoverable on Linux and
+// invisible on win/mac. `readMetricDoc` tries EVERY platform tag the shared
+// table knows, which is what makes a dir downloaded on any machine readable.
 const metricDocOf = (id) => readMetricDoc(jsonDir, id)?.doc ?? null;
 const sizeDoc = metricDocOf("1-installer-size");
 const installDoc = metricDocOf("2-install-duration");
@@ -162,13 +168,14 @@ const sessionMetricFile = (id) => readMetricDoc(jsonDir, id)?.file ?? metricFile
 //   4. "win" — only reachable on a dir with nothing in it and no machine tag.
 const platformTag = (() => {
   for (const id of METRIC_IDS) {
-    const m = /-(win|mac)\.json$/.exec(readMetricDoc(jsonDir, id)?.file ?? "");
+    const m = /-(win|mac|linux)\.json$/.exec(readMetricDoc(jsonDir, id)?.file ?? "");
     if (m) return m[1];
   }
   for (const doc of [sizeDoc, installDoc, uninstallDoc, sessionsDoc]) {
     const tag = String(doc?.machine ?? "").toLowerCase();
     if (tag.includes("win")) return "win";
     if (tag.includes("mac") || tag.includes("darwin") || tag.includes("osx")) return "mac";
+    if (tag.includes("linux")) return "linux";
   }
   try {
     return writerPlatform();
@@ -1146,13 +1153,20 @@ function accountingHtml(acct, apiRows) {
 </div>`;
 }
 
-// The glossary: every component name that appears anywhere in the report,
-// with the two events its span is taken between. Rendered once, OPEN — the
-// reader who wants to know what a row means is usually reading a number at
+// The COMPONENT glossary: every component name that appears anywhere in the
+// report, with the two events its span is taken between. Rendered once, OPEN —
+// the reader who wants to know what a row means is usually reading a number at
 // the top of the page, and a collapsed card at the bottom is not where they
 // will look. Each row also carries its own gloss inline (see rowHtml), so
 // this table is the full reference, not the only place the answer exists.
-function glossaryHtml() {
+//
+// Named for what it glosses, not just `glossaryHtml`: the METRIC-level
+// explainer imported from lib/perf-metric-glossary.mjs already owns that name
+// and answers a different question ("how is the card's big number derived" vs
+// "what two events does this row bracket"). Both render in the same document,
+// so two functions called `glossaryHtml` in one module was a duplicate
+// declaration — a SyntaxError, not a shadow.
+function componentGlossaryHtml() {
   const entry = ([name, text]) => `<tr><td><code>${esc(name)}</code></td><td>${esc(text)}</td></tr>`;
   return `<details class="card wide gloss" open>
   <summary><span class="title">指标释义：每一行测的是什么</span><span class="chev">▾</span></summary>
@@ -1814,7 +1828,7 @@ ${cardsHtml}
 
   <div class="section-title">指标释义</div>
   <div class="grid">
-${glossaryHtml()}
+${componentGlossaryHtml()}
   </div>
 
   <div class="section-title">CI 体系总览</div>

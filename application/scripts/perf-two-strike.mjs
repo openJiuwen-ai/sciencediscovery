@@ -62,6 +62,13 @@ import {
 // three files back into one session array). `gate` is the label written into
 // each history entry — it is a chain-internal name, not a file name, and it stays
 // stable so an old entry and a new entry remain comparable.
+//
+// The file names themselves come from the shared table, never from a list here.
+// A hard-coded per-platform list would know the platform it was written for
+// only: main's Linux chain shipped one that named `perf-*-linux.json` and
+// nothing else, so on a mac/win artifact dir the same chain read no gates at
+// all and appended an empty entry — which reads as "measured nothing" and
+// silently resets a two-strike streak.
 const SESSIONS_GATE = "sessions";
 const FLAT_GATE_METRICS = ["1-installer-size", "2-install-duration", "6-uninstall-residue"];
 const TREND_CAP = 30;
@@ -132,7 +139,6 @@ if (currentGates.length === 0) {
 // two-strike rule would silently stop firing right when it is being relied on.
 // Reading the legacy name keeps the chain unbroken across the rename.
 let prevTrend = null;
-let prevTrendName = null;
 if (previousDir) {
   const hit = readMetricDoc(previousDir, "history");
   if (hit && hit.doc.parseError) {
