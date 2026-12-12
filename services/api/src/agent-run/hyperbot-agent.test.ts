@@ -621,7 +621,7 @@ test("projects native tool activity into ScienceDiscovery across stream rotation
 test("Hyperbot sends one copy of a new subagent brief and keeps distinct continuation input", async (context) => {
   const brief = "Read the supplied file, preserve the source, and return its findings.";
   const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-brief-"));
-  const submissions: Array<{ input: string; externalId: string; budget: { maxModelCalls: number } }> = [];
+  const submissions: Array<{ input: string; externalId: string; budget: { maxModelCalls: number }; toolResultLimits?: { inlineLimit?: number; pageSize?: number } }> = [];
   let state = "queued";
   const server = createServer(async (request, response) => {
     if (request.url?.endsWith("/events")) {
@@ -671,10 +671,11 @@ test("Hyperbot sends one copy of a new subagent brief and keeps distinct continu
       history: [], prompt, runContract: brief });
     await run.execute();
   }
-  for (const { input, budget } of submissions) {
+  for (const { input, budget, toolResultLimits } of submissions) {
     assert.match(input, /<run_contract>/);
     assert.equal(input.split(brief).length, 2);
     assert.equal(budget.maxModelCalls, DEFAULT_SUBAGENT_MAX_TURNS);
+    assert.deepEqual(toolResultLimits, { inlineLimit: 24_576, pageSize: 12_000 });
   }
   assert.match(submissions[1]!.input, /^Report only the newly arrived result\./);
 });

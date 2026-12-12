@@ -470,6 +470,7 @@ class HyperbotAgent implements NativeAgentHandle {
       ...(tools && { toolCatalog: this.config.toolCatalog }),
       context: { revision, history, ...(protectedInstructions && { protectedInstructions }), ...(windowTokens && { windowTokens }) },
       ...(this.enforcedMaxModelTurns !== undefined ? { budget: { maxModelCalls: this.enforcedMaxModelTurns } } : {}),
+      toolResultLimits: { inlineLimit: 24_576, pageSize: 12_000 },
     };
     const execution = JSON.stringify(input);
     if (Buffer.byteLength(execution) > (windowTokens ? 2 * 1024 * 1024 : 192 * 1024)) throw new Error("This run exceeds Hyperbot's context size limit");

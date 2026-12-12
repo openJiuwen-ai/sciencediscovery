@@ -20,13 +20,13 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "02b67fd66dd9b8ff6619da7f317a0b737c277e3091952b70257abfd2ac377de5"
+          "content": "58866633e658479fd61109b7ec77ca37b468d8c76b9cfed45477148fb1fff89c"
         }
       ],
       "externalReferences": [
         {
           "type": "vcs",
-          "url": "https://github.com/ThinkFlowLab/hyperbot/tree/22a56821a07843cef603ead8b180d8ab563ead3a/packages/contracts"
+          "url": "https://github.com/ThinkFlowLab/hyperbot/tree/8d35a0793d2647a203e47b2a7d230c423eb18c92/packages/contracts"
         }
       ]
     },
@@ -46,7 +46,7 @@
       "externalReferences": [
         {
           "type": "vcs",
-          "url": "https://github.com/ThinkFlowLab/hyperbot/tree/22a56821a07843cef603ead8b180d8ab563ead3a/packages/sdk"
+          "url": "https://github.com/ThinkFlowLab/hyperbot/tree/8d35a0793d2647a203e47b2a7d230c423eb18c92/packages/sdk"
         }
       ]
     }
