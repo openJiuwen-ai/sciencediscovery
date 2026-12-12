@@ -15,6 +15,8 @@ pattern instead:
                  a real path -- same rule as the vendored puct runner,
                  probe A3)
       candidate  the evolve sandbox runner; -I semantics preserved
+      evaluator-support  DATA-ONLY (issue #2469): serves the readable
+                 evaluator_support.py staged below as a data file
   - candidates four: collect_all numpy/pandas/scipy/scikit-learn (the
     A1 probe contract; sklearn's compiled core needs binaries+datas)
   - pdfplumber collected (pdfminer.six chain) for the paper worker
@@ -146,6 +148,22 @@ datas += [(_vendor_dir, "sciencediscovery_evolve/vendor/puct")]
 # --- paper_worker.py: LOOSE FILE next to the exe (runpy file entry) ---
 _paper_worker = os.path.join(sd_repo_root, "services", "paper", "paper_worker.py")
 datas += [(_paper_worker, ".")]
+
+# --- evaluator_support.py: READABLE SOURCE as data (issue #2469) ---
+# The `evaluator-support` dispatcher entry hands this file out as a `.py`
+# (--copy-to <dir> / --print-path) and script_domain.py reads it from
+# `Path(__file__).with_name("evaluator_support.py")`, which frozen resolves to
+# the same _MEIPASS directory. The module itself is already collected into the
+# PYZ by the submodule sweep above, but a PYZ copy is bytecode that is not on
+# disk -- the skill needs the source text. Destination is the DIRECTORY
+# `sciencediscovery_evolve`, so this lands at
+# `_MEIPASS/sciencediscovery_evolve/evaluator_support.py`.
+_evaluator_support = os.path.join(
+    sd_repo_root, "services", "evolve", "src", "sciencediscovery_evolve", "evaluator_support.py"
+)
+if not os.path.isfile(_evaluator_support):
+    raise SystemExit(f"SD-D3: evaluator_support.py missing for freeze: {_evaluator_support}")
+datas += [(_evaluator_support, "sciencediscovery_evolve")]
 
 # --- mcp metadata: only `mcp` (the gateway MCP modules import it);
 # fastmcp is a jw-tree dependency, absent here by design (the first
