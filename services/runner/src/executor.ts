@@ -2350,6 +2350,19 @@ export async function executeDirectShell(
  * 的 resolveRuntime(undefined, "python") 默认一致）；环境内没有 m2-bash
  * 时报错并给出修复指引（重建/更新 starter 环境）。
  */
+/**
+ * The prefix a Windows shell starts from: the external environment keeps its
+ * own m2-bash when it has one, otherwise the managed base lends its shell while
+ * the external paths stay first in PATH. `undefined` means neither has one.
+ */
+export function externalShellPrefix(
+  externalPrefix: string,
+  managedPrefix: string | undefined,
+  hasExternalShell: boolean,
+): string | undefined {
+  return hasExternalShell ? externalPrefix : managedPrefix;
+}
+
 async function executeEnvironmentShell(
   config: ExecutorConfig,
   request: ShellExecutionRequest,
@@ -2367,7 +2380,28 @@ async function executeEnvironmentShell(
     }
     resolved = environmentStore.resolveRuntime(undefined, "python");
   }
-  const shellPath = environmentShellPath(resolved.prefixPath);
+  // An external environment is the user's own venv or conda prefix and usually
+  // has no m2-bash. The shell still has to start somewhere: borrow the managed
+  // environment's m2-bash and put the external environment's paths first, so
+  // `python` resolves to the user's interpreter while the session keeps a shell.
+  let shellPrefix = resolved.prefixPath;
+  if (resolved.environment?.kind === "external") {
+    const externalShell = environmentShellPath(resolved.prefixPath);
+    const available = await access(externalShell).then(() => true, () => false);
+    const managedPrefix = environmentStore?.capability.available
+      ? environmentStore.resolveRuntime(undefined, "python").prefixPath
+      : undefined;
+    const chosen = externalShellPrefix(resolved.prefixPath, managedPrefix, available);
+    if (!chosen) {
+      throw new Error(
+        "Shell execution with an external environment on Windows requires m2-bash. "
+        + `This environment does not contain one (expected at ${externalShell}), `
+        + "and the managed Python base is not installed; install it in System Settings or use Python execution.",
+      );
+    }
+    shellPrefix = chosen;
+  }
+  const shellPath = environmentShellPath(shellPrefix);
   try {
     await access(shellPath);
   } catch {
@@ -2381,6 +2415,7 @@ async function executeEnvironmentShell(
     executable: shellPath,
     pathEnv: [
       ...condaActivationPaths(resolved.prefixPath),
+      ...(shellPrefix === resolved.prefixPath ? [] : condaActivationPaths(shellPrefix)),
       process.env.PATH ?? "",
     ].filter(Boolean).join(delimiter),
   });

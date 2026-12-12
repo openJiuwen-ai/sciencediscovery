@@ -445,7 +445,7 @@ function activeDocName(): string | undefined {
 }
 /** Open the sidebar search, type the seeded query and pick the 产物 hit. */
 async function openArtifactSearchHit(): Promise<void> {
-  const entry = root().findAllByProps({ className: "side-head-button" })[0];
+  const entry = root().findAllByType("button").find(node => classNames(node.props.className).includes("side-search-entry"));
   assert.ok(entry, "the sidebar has no search entry");
   await click(entry);
   const input = root().findByProps({ className: "search-panel-input" });

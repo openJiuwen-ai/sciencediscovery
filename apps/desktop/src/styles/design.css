@@ -243,6 +243,8 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 
 .sidebar-splitter:focus-visible { outline: none; }
 
+.app-shell > .sidebar { gap: 0; }
+
 .side-head {
   display: flex;
   align-items: center;
@@ -302,6 +304,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   margin-top: 2px;
 }
 
+.side-new img,
 .side-new svg,
 .side-project-toggle svg {
   width: 16px;
@@ -1535,20 +1538,17 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   line-height: 18px;
 }
 
-/* ── a tool call's input and result ────────────────────────────────────────
-   The expanded card is the call's own small sheet: one rounded frame with a
-   quiet label and a gray code tile for the input and for each slice of the
-   result. The tiles are previews — the panel is where the full text is read —
-   so they are clipped to a few lines rather than scrolling inside a column
-   that is already narrow. */
+/* Expanded input/results continue the white transcript behind a left rule.
+   Long previews still open their complete text in the tool panel. */
 .tool-card > .tool-io-sections {
   display: flex;
   flex-direction: column;
   gap: 8px;
   margin-top: 6px;
-  padding: 12px 14px 14px;
-  border: 1px solid #ececec;
-  border-radius: 10px;
+  padding: 12px 0 14px 8px;
+  border: 0;
+  border-left: 2px solid #d0d0d0;
+  border-radius: 0;
   background: #fff;
 }
 
@@ -1638,6 +1638,18 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   line-height: 1.65;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* The inline preview uses the page surface; open/copy actions remain intact. */
+.tool-card .tool-io-code {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.tool-card .tool-io-code.is-openable:hover { background: transparent; }
+.tool-card .tool-io-code.is-clipped::after {
+  border-radius: 0;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0), #fff);
 }
 
 /* In the panel there is nothing to clip and nowhere further to go. */
@@ -6585,7 +6597,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 .landing-inner > .session-archived-banner { align-self: stretch; }
 
 /* The title row: 科研会话, then the two controls that belong to the column — the
-   搜索 magnifier and the collapse toggle. Eight pixels keeps them a pair rather
+   collapse toggle. Eight pixels keeps controls a pair rather
    than scattering them across the row. */
 .side-head { align-items: center; display: flex; gap: 8px; }
 .side-head .side-title { flex: 1 1 auto; min-width: 0; }

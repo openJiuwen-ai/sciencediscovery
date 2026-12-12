@@ -46,6 +46,8 @@ import {
   externalEnvironmentSnapshot,
   externalEnvironmentSnapshotRef,
   externalHostEnvironment,
+  externalPathKey,
+  externalPlatformName,
   probeExternalEnvironment,
 } from "./external-environment.js";
 
@@ -648,7 +650,9 @@ export class EnvironmentStore {
       return { ...externalEnvironmentSupport(this.platform), reason: "The Runner is still starting", supported: false };
     }
     const support = externalEnvironmentSupport(this.platform);
-    if (support.supported && !this.externalIsolationAvailable) {
+    // Linux promises read-only reuse, which only bubblewrap can enforce on this
+    // release. Windows has no sandbox and says so up front; it does not need one.
+    if (support.supported && support.readOnlyEnforced && !this.externalIsolationAvailable) {
       return {
         ...support,
         readOnlyEnforced: false,
@@ -859,7 +863,7 @@ export class EnvironmentStore {
 
   async validateExternal(interpreterPath: string): Promise<ExternalEnvironmentValidationResult> {
     this.assertExternalAvailable();
-    const key = interpreterPath.trim();
+    const key = externalPathKey(interpreterPath.trim(), externalPlatformName(this.platform));
     const pending = this.pendingExternalValidations.get(key);
     if (pending) return pending;
     const operation = probeExternalEnvironment(interpreterPath, {
@@ -896,8 +900,11 @@ export class EnvironmentStore {
     if (!validation.interpreterPath || !validation.pythonVersion || !validation.prefixPath) {
       throw new Error("External environment validation did not report an interpreter");
     }
-    if (this.externalEnvironments.some((environment) => environment.external?.interpreterPath === validation.interpreterPath)) {
-      throw new Error(`This interpreter is already registered: ${validation.interpreterPath}`);
+    const interpreterPath = validation.interpreterPath;
+    if (this.externalEnvironments.some((environment) => environment.external
+      && externalPathKey(environment.external.interpreterPath, environment.external.platform)
+        === externalPathKey(interpreterPath, validation.platform))) {
+      throw new Error(`This interpreter is already registered: ${interpreterPath}`);
     }
     const architecture = validation.architecture ?? process.arch;
     const packages = validation.packages ?? [];
@@ -1152,9 +1159,11 @@ export class EnvironmentStore {
       environment: structuredClone(environment),
       interpreterPath: details.interpreterPath,
       prefixPath: details.prefixPath,
-      // Authorized installs run outside the sandbox; execution always mounts
-      // the user's environment read-only so ordinary code cannot rewrite the
-      // interpreter that the next install executes on the host.
+      // Authorized installs run outside the sandbox. Where the platform can
+      // mount a prefix (Linux/macOS) execution mounts it read-only so ordinary
+      // code cannot rewrite the interpreter; the direct-execution provider
+      // (Windows) has no sandbox, so a session can write there — the capability
+      // reports readOnlyEnforced: false and settings say so.
       writable: false,
       revision: {
         channels: [],

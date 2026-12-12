@@ -21,14 +21,21 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
-import { environmentPrefixBindArguments } from "./executor.js";
+import { environmentPrefixBindArguments, externalShellPrefix } from "./executor.js";
 import {
   externalEnvironmentProvenanceId,
   externalEnvironmentRevisionId,
+  externalInterpreterCandidate,
+  externalInterpreterCandidates,
+  externalPrefixPath,
+  externalPathKey,
   probeExternalEnvironment,
   RECOMMENDED_PYTHON,
   resolveExternalInterpreter,
+  WINDOWS_MAX_PATH,
+  windowsPathExceedsLimit,
 } from "./external-environment.js";
+import { externalEnvironmentSupport } from "@sciencediscovery/schema";
 
 function fakeInterpreter(version: string, options: { exitCode?: number; hang?: boolean } = {}): string {
   const body = options.hang
@@ -177,11 +184,45 @@ test("probeExternalEnvironment refuses Linux without a bubblewrap path", async (
 
 test("probeExternalEnvironment rejects a platform this release does not support", async (context) => {
   const fixture = await makeEnvironment(context);
-  for (const platform of ["darwin", "win32"]) {
-    const result = await probeExternalEnvironment(fixture.interpreter, { platform });
-    assert.equal(result.status, "invalid");
-    assert.match(result.error ?? "", /not supported/);
-  }
+  const result = await probeExternalEnvironment(fixture.interpreter, { platform: "darwin" });
+  assert.equal(result.status, "invalid");
+  assert.match(result.error ?? "", /not supported/);
+});
+
+test("externalInterpreterCandidates follows each platform's environment layout", () => {
+  assert.deepEqual(externalInterpreterCandidates("/opt/venv", "linux"), ["/opt/venv/bin/python"]);
+  assert.deepEqual(externalInterpreterCandidates("/opt/venv", "macos"), ["/opt/venv/bin/python"]);
+  assert.deepEqual(externalInterpreterCandidates("C:\\envs\\sci", "windows"),
+    ["C:\\envs\\sci\\python.exe", "C:\\envs\\sci\\Scripts\\python.exe"]);
+  assert.equal(externalInterpreterCandidate("C:\\envs\\sci", "windows"), "C:\\envs\\sci\\python.exe");
+});
+
+test("a Windows shell borrows the managed m2-bash only when the external prefix has none", () => {
+  assert.equal(externalShellPrefix("C:\\envs\\sci", "C:\\managed", true), "C:\\envs\\sci");
+  assert.equal(externalShellPrefix("C:\\envs\\sci", "C:\\managed", false), "C:\\managed");
+  assert.equal(externalShellPrefix("C:\\envs\\sci", undefined, false), undefined);
+});
+
+test("the prefix is the directory above bin/Scripts, not the interpreter's own directory", () => {
+  assert.equal(externalPrefixPath("C:\\envs\\sci\\Scripts\\python.exe", "windows"), "C:\\envs\\sci");
+  assert.equal(externalPrefixPath("C:\\envs\\sci\\python.exe", "windows"), "C:\\envs\\sci");
+  assert.equal(externalPrefixPath("/opt/venv/bin/python", "linux"), "/opt/venv");
+  assert.equal(externalPrefixPath("/opt/conda/bin/python", "macos"), "/opt/conda");
+});
+
+test("Windows is enabled without a read-only promise; macOS stays refused", () => {
+  assert.deepEqual(externalEnvironmentSupport("win32"), { readOnlyEnforced: false, supported: true });
+  assert.equal(externalEnvironmentSupport("darwin").supported, false);
+});
+
+test("Windows path identity ignores case; POSIX paths stay case-sensitive", () => {
+  assert.equal(externalPathKey("C:\\Envs\\Sci\\python.exe", "windows"), "c:\\envs\\sci\\python.exe");
+  assert.equal(externalPathKey("/opt/Venv/bin/python", "linux"), "/opt/Venv/bin/python");
+});
+
+test("the Windows path budget is reported before a long path is probed", () => {
+  assert.equal(windowsPathExceedsLimit(`C:\\${"a".repeat(WINDOWS_MAX_PATH - 40)}`), false);
+  assert.equal(windowsPathExceedsLimit(`C:\\${"a".repeat(WINDOWS_MAX_PATH)}`), true);
 });
 
 test("provenance id is stable for one interpreter and changes with its version or packages", () => {

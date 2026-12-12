@@ -1,9 +1,9 @@
 /**
  * E2E-META
- * Purpose: Drive 搜索 from the column's title row: the dialog it opens, the kinds it filters by, and the keys that walk it.
+ * Purpose: Drive 搜索 from the sidebar Search row: the dialog it opens, the kinds it filters by, and the keys that walk it.
  * Steps:
  *   1. Open the Desktop browser entry with the deterministic API fixture holding a search answer.
- *   2. Open the dialog from the magnifier and from Ctrl+K, then narrow it by kind and by the arrow keys.
+ *   2. Open the dialog from the labelled Search row and from Ctrl+K, then narrow it by kind and by the arrow keys.
  *   3. Open a hit with Enter and check that the Session it names is the one the app reads.
  * Environment: Isolated Desktop Vite app with deterministic local API mocks.
  * Type: mocked
@@ -30,7 +30,7 @@
 // limitations under the License.
 
 /**
- * 搜索 is a dialog the column's title row opens, not a row the list carries.
+ * 搜索 is a dialog the sidebar Search row opens, not a row the list carries.
  *
  * Every case below goes through the page rather than through React state: the
  * magnifier and Ctrl+K have to reach the same dialog, the arrow keys have to
@@ -101,13 +101,13 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
-test("the title row's magnifier opens 搜索, and 全部 groups the hits newest first", async ({ page }) => {
+test("the labelled sidebar Search row opens 搜索, and 全部 groups the hits newest first", async ({ page }) => {
   await installMockApi(page, seed());
   await page.goto("/");
 
   // The magnifier lives on the title row, beside 收起侧栏, and nothing in the
   // column is a search row any more.
-  const magnifier = page.locator(".side-head .side-head-button");
+  const magnifier = page.locator(".side-search-entry");
   await expect(magnifier).toBeVisible();
   await magnifier.click();
 
@@ -137,7 +137,7 @@ test("Ctrl+K opens the same dialog, the arrows walk it, and Enter opens the hit"
   await page.goto("/");
   // The shortcut is bound by the column, so the column has to be on the page
   // before the key means anything — the same moment the magnifier appears.
-  await expect(page.locator(".side-head .side-head-button")).toBeVisible();
+  await expect(page.locator(".side-search-entry")).toBeVisible();
 
   await page.keyboard.press("Control+k");
   const dialog = page.locator(".search-panel");
@@ -169,7 +169,7 @@ test("a kind shows only its own hits, and the answer withholds its count", async
   await installMockApi(page, { ...seed(), search: { hasMore: true, results: HITS, total: 9 } });
   await page.goto("/");
 
-  await page.locator(".side-head .side-head-button").click();
+  await page.locator(".side-search-entry").click();
   await page.locator(".search-panel-input").fill("晶");
   await expect(page.locator(".search-hit")).toHaveCount(HITS.length);
 
@@ -208,7 +208,7 @@ test("a hit for an archived Session is not drawn", async ({ page }) => {
   });
   await page.goto("/");
 
-  await page.locator(".side-head .side-head-button").click();
+  await page.locator(".side-search-entry").click();
   await page.locator(".search-panel-input").fill("晶");
   await expect(page.locator(".search-hit")).toHaveCount(1);
   await expect(page.locator(".search-hit-label")).toHaveText("晶体结构分析");
@@ -226,7 +226,7 @@ test("Escape closes from the footer's kinds, and the magnifier takes the focus b
   await installMockApi(page, seed());
   await page.goto("/");
 
-  const magnifier = page.locator(".side-head .side-head-button");
+  const magnifier = page.locator(".side-search-entry");
   const dialog = page.locator(".search-panel");
   await magnifier.click();
   await page.locator(".search-panel-input").fill("晶");
@@ -269,7 +269,7 @@ test("an archived hit disappears when its listing lands after the answer", async
   });
   await page.goto("/");
 
-  await page.locator(".side-head .side-head-button").click();
+  await page.locator(".side-search-entry").click();
   await page.locator(".search-panel-input").fill("晶");
   await expect(page.locator(".search-hit")).toHaveCount(2);
 
@@ -283,7 +283,7 @@ test("a click on the overlay closes 搜索, and the magnifier keeps the focus", 
   await installMockApi(page, seed());
   await page.goto("/");
 
-  const magnifier = page.locator(".side-head .side-head-button");
+  const magnifier = page.locator(".side-search-entry");
   await magnifier.click();
   const dialog = page.locator(".search-panel");
   await expect(dialog).toBeVisible();
@@ -373,7 +373,7 @@ test("a term that only lives in an artifact body is found with its line, and ope
   });
   await page.goto("/");
 
-  await page.locator(".side-head .side-head-button").click();
+  await page.locator(".side-search-entry").click();
   await page.locator(".search-panel-input").fill("membrane");
 
   // The body hit shows the line it matched, under its own name.

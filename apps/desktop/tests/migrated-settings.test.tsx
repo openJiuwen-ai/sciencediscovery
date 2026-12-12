@@ -56,6 +56,14 @@ function button(view: ReactTestRenderer, label: string) {
     || item.children.some(child => typeof child !== "string" && child.type === "strong" && child.children.includes(label)));
   assert.ok(node, `Missing button: ${label}`); return node;
 }
+function cardLabel(view: ReactTestRenderer, name: string): string {
+  const card = view.root.findAllByType("button").find(node => node.findAllByType("strong").some(strong => strong.children.includes(name)));
+  assert.ok(card, `Missing card: ${name}`);
+  const small = card.findAllByType("small")[0];
+  assert.ok(small, `Missing card label: ${name}`);
+  return small.children.map(child => typeof child === "string" ? child : "").join("");
+}
+
 async function mount(element: React.ReactElement): Promise<ReactTestRenderer> {
   let view: ReactTestRenderer | undefined;
   await act(async () => { view = create(element); }); assert.ok(view); return view;
@@ -737,6 +745,60 @@ test("an external environment names its authorization and installs only after co
       await handler(form, "onSubmit", { preventDefault() {} });
     });
     assert.deepEqual(writes(client)[1]?.body, { manager: "pip", packages: ["pandas"] });
+  } finally { await close(view); }
+});
+
+test("a Runner without read-only enforcement says so in the note and on the card", async () => {
+  const external: Environment = {
+    ...environment("venv"),
+    currentRevisionId: "external-rev-1",
+    external: {
+      architecture: "x86_64", inputPath: "C:\\envs\\venv", installAuthorized: false,
+      interpreterPath: "C:\\envs\\venv\\Scripts\\python.exe", platform: "windows",
+      prefixPath: "C:\\envs\\venv", provenanceId: "provenance", pythonVersion: "3.12.1",
+      validation: { checkedAt: "", packages: [], status: "valid" },
+    },
+    kind: "external",
+  };
+  const client = new Client(call => {
+    if (call.path === "/api/runners") return [];
+    if (call.path.endsWith("environment-setup")) return { ...setup, external: { readOnlyEnforced: false, supported: true } };
+    if (call.path.endsWith("environment-revisions")) return [];
+    if (call.path.endsWith("environments")) return [external];
+    throw new Error(`Unexpected ${call.path}`);
+  });
+  const view = await mount(<RunnerEnvironmentPane client={client} runnerId="local" onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.migrated.environments;
+  try {
+    assert.ok(markup(view).includes(text.externalUnenforcedNote));
+    assert.equal(cardLabel(view, "venv"), `PYTHON · ${text.externalUnenforced}`);
+  } finally { await close(view); }
+});
+
+test("a Runner that enforces read-only shows neither the note nor the unenforced label", async () => {
+  const external: Environment = {
+    ...environment("venv"),
+    currentRevisionId: "external-rev-1",
+    external: {
+      architecture: "x86_64", inputPath: "/venvs/venv", installAuthorized: false,
+      interpreterPath: "/venvs/venv/bin/python", platform: "linux",
+      prefixPath: "/venvs/venv", provenanceId: "provenance", pythonVersion: "3.12.1",
+      validation: { checkedAt: "", packages: [], status: "valid" },
+    },
+    kind: "external",
+  };
+  const client = new Client(call => {
+    if (call.path === "/api/runners") return [];
+    if (call.path.endsWith("environment-setup")) return { ...setup, external: { readOnlyEnforced: true, supported: true } };
+    if (call.path.endsWith("environment-revisions")) return [];
+    if (call.path.endsWith("environments")) return [external];
+    throw new Error(`Unexpected ${call.path}`);
+  });
+  const view = await mount(<RunnerEnvironmentPane client={client} runnerId="local" onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.migrated.environments;
+  try {
+    assert.ok(!markup(view).includes(text.externalUnenforcedNote));
+    assert.equal(cardLabel(view, "venv"), `PYTHON · ${text.externalReadOnly}`);
   } finally { await close(view); }
 });
 
