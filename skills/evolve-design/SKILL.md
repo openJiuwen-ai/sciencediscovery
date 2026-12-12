@@ -404,15 +404,15 @@ the candidate as a Python module when the user confirmed a JSON baseline.
 - **Only another model can judge it** → `llm_judge`. For prose and explanations, anything whose
   quality is a reading. The most gameable and the only non-deterministic mode; ask once whether it
   could be a `custom_script` instead.
-  Start with `gateShards: 4`, `rolloutShards: 4`, and `samplesPerCandidate: 1`;
-  each shard is another paid grading, not a dataset partition. For new cards use
-  `dispersion: "stddev"` and `varianceThreshold: 0.2` (population standard
-  deviation on normalized 0-1 scores). The proposal tool supplies these defaults.
-  Probe must still show that the rubric distinguishes the baseline from damaged
-  text. If unstable, inspect the individual grades and make the rubric more
-  mechanical before changing its tolerance. Stored cards without `dispersion`
-  use max-minus-min: adding gradings can widen that range and does not cure it.
-  Do not repeatedly increase shard counts or loosen thresholds just to pass.
+  Start with `gateShards: 4` and `rolloutShards: 4`; each shard is another paid
+  grading, not a dataset partition. `create_evolve_run` supplies
+  `samplesPerCandidate: 1`, `dispersion: "stddev"`, and `varianceThreshold: 0.2`
+  (population standard deviation on normalized 0-1 scores) automatically — do
+  not pass those three as tool arguments. The probe must still show that the
+  rubric distinguishes the baseline from damaged text. If a probe is unstable,
+  inspect the individual grades in the refusal and make the rubric's anchors
+  more mechanical (or use a coarser `scaleMax`); do not repeatedly increase
+  `gateShards` just to pass, as adding gradings does not fix an ambiguous rubric.
 
 **Score on a gradient, not a cliff.** For hard limits prefer "stop and score what you have" over
 "violation scores zero": zeroing lands every failure on the same 0 and leaves nothing to climb.

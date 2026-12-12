@@ -277,6 +277,13 @@ def test_zero_threshold_is_respected_and_empty_shards_do_not_crash() -> None:
     assert not built.evaluate("candidate", (0, 1, 2, 3))[0]
     assert not built.evaluate("candidate", ())[0]
 
+    null_card = copy.deepcopy(CARD)
+    null_card["criteria"][0]["measure"]["varianceThreshold"] = None
+    null_built, _ = domain([4.5, 5.4, 4.5, 4.5], null_card)
+    assert null_built.evaluate("candidate", (0, 1, 2, 3))[0]
+    too_wide, _ = domain([4.5, 6.5, 4.5, 4.5], null_card)
+    assert not too_wide.evaluate("candidate", (0, 1, 2, 3))[0]
+
 
 def test_concurrent_candidates_share_a_grading_limit_and_keep_seed_order() -> None:
     lock = threading.Lock()

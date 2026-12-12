@@ -229,4 +229,14 @@ test("the create tool advertises the same expansion and worker bounds the schema
     { max: 8, min: 1 },
     "workers are bounded where the tool is described, so an impossible request is refused before the engine",
   );
+  const split = (properties.split as unknown as {
+    anyOf?: Array<{ properties?: Record<string, { maximum?: number; minimum?: number }> }>;
+    properties?: Record<string, { maximum?: number; minimum?: number }>;
+  });
+  const splitProps = split.properties ?? split.anyOf?.find((branch) => branch.properties)?.properties;
+  assert.deepEqual(
+    { max: splitProps?.gateShards?.maximum, min: splitProps?.gateShards?.minimum },
+    { max: 64, min: 4 },
+    "gateShards allows the 4-grading floor for llm_judge while proposal/preflight enforce 8 for deterministic modes",
+  );
 });

@@ -396,12 +396,12 @@ def run_probe(spec: RunSpec) -> Dict[str, Any]:
                 "the scoring is unstable on its own terms: the same starting point was "
                 f"graded several times and the scores spread wider than the threshold ({why}). "
                 "The search ranks candidates by comparing scores, and it cannot rank "
-                "anything when the noise is larger than the differences. Two ways out: "
-                "make the rubric more mechanical and inspect the individual grades, "
-                "or explicitly choose dispersion=stddev with a calibrated threshold. "
-                "Do not increase the number of gradings to cure a range failure: "
-                "more samples can widen max-minus-min. Start with 4-6 gate gradings "
-                "and samplesPerCandidate=1, then probe again."
+                "anything when the noise is larger than the differences. "
+                "The proposal tool fixes dispersion=stddev with a 0.2 threshold and "
+                "samplesPerCandidate=1, so more gradings do not tighten the check: "
+                "inspect the individual grades in the message and make the rubric's "
+                "anchors more mechanical (explicit counts, observable criteria, or a "
+                "coarser scaleMax), then probe again."
             )
         # The starting point really failing is a different and worse problem:
         # every score in the search is expressed relative to it. Named, because

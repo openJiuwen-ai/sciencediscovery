@@ -520,7 +520,8 @@ def probe_samples_use_the_median(journey, steps):
     journey.answer = respond
     body = probe_reply(journey, spec, 200)
     assert body == {'baseline': 0.55, 'flat': False, 'label': 'content replaced with empty phrases', 'worsened': 0.2}
-    assert observed == [(draft, seed) for draft in (True, False) for seed in grades]
+    assert sorted(observed[:len(grades)]) == [(True, seed) for seed in sorted(grades)]
+    assert sorted(observed[len(grades):]) == [(False, seed) for seed in sorted(grades)]
     steps.append({'expected': 'Independent grading repeats contribute to the normalized median', 'actual': body})
 
 
@@ -528,11 +529,17 @@ def probe_spread_has_an_explicit_diagnostic(journey, steps):
     spec = judged_probe_spec(journey, 'probe-unstable-grader')
     spec['scorecard']['criteria'][0]['measure']['varianceThreshold'] = 0.1
     grades = iter(['2', '6', '9'])
-    journey.answer = lambda _body: next(grades)
+    grade_lock = threading.Lock()
+
+    def next_grade(_body):
+        with grade_lock:
+            return next(grades)
+
+    journey.answer = next_grade
     result = probe_reply(journey, spec, 400)['detail']
     assert result['code'] == 'probe_failed'
     assert 'scoring is unstable on its own terms' in result['message']
-    assert 'spread across 3 gradings' in result['message']
+    assert 'range across 3 gradings' in result['message']
     assert len(journey.calls) == 3
     assert all(spec['baseline_code'] in grading_prompt(call) for call in journey.calls)
     steps.append({'expected': 'Excessive variance names a grading failure before evaluating the damaged copy', 'actual': result})

@@ -698,7 +698,7 @@ for(const algorithm of ['puct','openevolve'])for(const cause of ['budget','user'
   }
 }));
 
-for(const [marker,diagnostic] of [['OWNED_MISSING',/only 0 usable grades/],['OWNED_SPREAD',/spread across .*undecidable/],['OWNED_CONSISTENT',null]])test('R2-CPY-002 '+marker+' actual independent HTTP judge preserves measurement validity',{timeout:300000},()=>journey('R2-CPY-002',async steps=>{
+for(const [marker,diagnostic] of [['OWNED_MISSING',/only 0 usable grades/],['OWNED_SPREAD',/the (?:range|stddev) across .*undecidable/],['OWNED_CONSISTENT',null]])test('R2-CPY-002 '+marker+' actual independent HTTP judge preserves measurement validity',{timeout:300000},()=>journey('R2-CPY-002',async steps=>{
   const rubric='Check the owned source faithfully. SOURCE MATERIAL: OWNED_SOURCE: a bounded fixture reports one qualitative observation. Never invent a measurement.';
   evolveRaw=true;
   try{
@@ -718,7 +718,7 @@ for(const [marker,diagnostic] of [['OWNED_MISSING',/only 0 usable grades/],['OWN
         assert.ok(!(await json(`/api/sessions/${task.session.id}/artifacts`)).some(item=>item.originMeta?.evolveRunId===run.id));
         if(marker==='OWNED_SPREAD'){
           const details=[];for(const event of events.filter(item=>item.codeHash)) {const response=await fetch(origin+`/api/evolve/runs/${run.id}/candidates/${encodeURIComponent(event.codeHash)}`,{headers:{authorization:`Bearer ${token}`}});if(response.ok)details.push(await response.json());}
-          assert.match(JSON.stringify({events,details}),/undecidable/);assert.match(JSON.stringify({events,details}),/gradings/);assert.match(JSON.stringify({events,details}),/spread/);
+          assert.match(JSON.stringify({events,details}),/undecidable/);assert.match(JSON.stringify({events,details}),/gradings/);assert.match(JSON.stringify({events,details}),/spread|range|stddev/);
         }
       }else{assert.equal(run.status,'succeeded',JSON.stringify({run,events}));assert.ok(evaluated.some(item=>item.gateScore===.8),JSON.stringify(evaluated));}
       const usage=await json(`/api/sessions/${task.session.id}/usage`);assert.equal(usage.totals.costUsd,null,JSON.stringify(usage));

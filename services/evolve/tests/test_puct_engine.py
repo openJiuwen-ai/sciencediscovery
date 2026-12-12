@@ -1671,3 +1671,24 @@ def test_stddev_judged_search_can_expand_after_one_baseline_outlier() -> None:
     assert harness.of("search_finished")[0]["status"] == "succeeded"
     assert len(harness.of("expanded")) == 1
     assert harness.of("expanded")[0]["valid"]
+
+
+def test_stddev_judged_search_regrades_a_noisy_baseline_once_before_failing() -> None:
+    card = json.loads(json.dumps(JUDGED_CARD))
+    card["criteria"][0]["measure"].update(dispersion="stddev", varianceThreshold=0.2)
+
+    # First 4-grading seed sample has pstdev ~0.44 (> 0.2), second settles at 6,
+    # and the expansion grades at 7.
+    recovered = JudgeHarness(marks=[1, 9, 1, 9, 6, 6, 6, 6] + [7] * 16)
+    recovered.run(judged_spec(expansions=1, scorecard=card))
+    assert recovered.of("search_finished")[0]["status"] == "succeeded"
+    assert len(recovered.of("expanded")) == 1
+    assert recovered.of("expanded")[0]["valid"]
+
+    # Two consecutive undecidable seed samples still abort as an unstable judge.
+    still_unstable = JudgeHarness(marks=[1, 9, 1, 9, 1, 9, 1, 9])
+    still_unstable.run(judged_spec(expansions=1, scorecard=card))
+    assert still_unstable.of("search_finished")[0]["status"] == "failed"
+    messages = " ".join(event.get("message", "") for event in still_unstable.of("log"))
+    assert "baseline judge is unstable" in messages
+    assert still_unstable.of("expanded") == []
