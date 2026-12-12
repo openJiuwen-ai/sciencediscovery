@@ -25,10 +25,13 @@ import { QuotaSettings } from "../src/views/settings/QuotaSettings.js";
 import { WebSearchSettings } from "../src/views/settings/WebSearchSettings.js";
 import { EnvironmentSources, RunnerEnvironmentPane } from "../src/views/settings/EnvironmentSettings.js";
 import { RuntimeSettings } from "../src/views/settings/RuntimeSettings.js";
+import { ListSelect } from "../src/views/settings/ListSelect.js";
 import { ProxySettings } from "../src/views/settings/ProxySettings.js";
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from "./support/dom-renderer.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
+// Proxy component tests use only the in-memory renderer and are platform independent.
+const { test: proxyTest } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:windows", "arch:amd64", "arch:arm64"] });
 Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: { addEventListener() {}, documentElement: { lang: "" }, removeEventListener() {} } });
 Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
 
@@ -69,9 +72,21 @@ async function mount(element: React.ReactElement): Promise<ReactTestRenderer> {
   await act(async () => { view = create(element); }); assert.ok(view); return view;
 }
 async function close(view: ReactTestRenderer) { await act(async () => view.unmount()); }
-/** The visible option texts of one select, in rendered order. */
-function optionLabels(view: ReactTestRenderer, label: string) {
-  return view.root.findByProps({ "aria-label": label }).findAllByType("option").map(node => node.children.join(""));
+/** The visible option texts of one select, in rendered order.
+ *
+ *  The settings pages draw two different controls: the proxy page uses the
+ *  app's ListSelect (options are props), the environment page still uses the
+ *  shared native <select> (options are <option> children). A helper that reads
+ *  only one of them silently returns undefined for the other's cases. */
+function optionLabels(view: ReactTestRenderer, label: string): string[] | undefined {
+  const custom = view.root.findAllByType(ListSelect).find(node => node.props.label === label);
+  if (custom) return custom.props.choices.map((choice: { label: string }) => choice.label);
+  const native = view.root.findAll(node => node.props["aria-label"] === label);
+  for (const select of native) {
+    const options = select.findAllByType("option");
+    if (options.length) return options.map(node => node.children.join(""));
+  }
+  return undefined;
 }
 function rowTitles(view: ReactTestRenderer) {
   return view.root.findAllByType("strong").map(node => node.children.join(""));
@@ -587,17 +602,17 @@ test("Runner APIs encode identifiers and preserve installation contracts", async
   ]);
 });
 
-test("proxy defaults preserve bypass settings and Swarm has no misleading Web proxy selector", async () => {
+proxyTest("proxy defaults preserve bypass settings and Swarm has no misleading Web proxy selector", async () => {
   const client = proxyClient(); const view = await mount(<ProxySettings client={client} onConfirm={noConfirm} />);
   try {
     assert.ok(markup(view).includes(TEXT.settings.system.migrated.proxy.swarmNote));
     assert.equal(view.root.findAllByProps({ "aria-label": TEXT.settings.system.migrated.proxy.web }).length, 0);
-    await act(async () => { handler(view.root.findByProps({ "aria-label": TEXT.settings.system.proxies.default }), "onChange", { target: { value: "proxy:environment" } }); });
+    await act(async () => { handler(view.root.findAllByType(ListSelect).find(node => node.props.label === TEXT.settings.system.proxies.default)!, "onChange", "proxy:environment"); });
     assert.deepEqual(writes(client)[0]?.body, { defaultPolicy: "proxy:environment" });
   } finally { await close(view); }
 });
 
-test("proxy editing keeps saved credentials out of the draft, preserves them unchanged and displays deletion failures", async () => {
+proxyTest("proxy editing keeps saved credentials out of the draft, preserves them unchanged and displays deletion failures", async () => {
   const settings = proxy(); let confirmation: ConfirmRequest | undefined;
   const client = new Client(call => {
     if (call.method === "DELETE") throw new Error("PROXY_RESOURCE_IN_USE");
@@ -609,11 +624,19 @@ test("proxy editing keeps saved credentials out of the draft, preserves them unc
   });
   const view = await mount(<ProxySettings client={client} onConfirm={request => { confirmation = request; }} />);
   try {
-    assert.ok(settings.servers[1]?.url); assert.ok(!markup(view).includes(settings.servers[1].url));
-    await act(async () => { const edits = view.root.findAllByType("button").filter(node => node.children.includes(TEXT.settings.system.migrated.common.edit)); assert.ok(edits[1]); handler(edits[1], "onClick"); });
+    // The row carries the address on its own line (issue #2425, PT-C1) without
+    // the stored userinfo (review F14).
+    const storedUrl = settings.servers[1]!.url!;
+    const parsedUrl = new URL(storedUrl);
+    assert.ok(markup(view).includes(`${parsedUrl.protocol}//${parsedUrl.host}`));
+    assert.ok(!markup(view).includes(parsedUrl.username), "the proxy username is not painted");
+    assert.ok(!markup(view).includes(parsedUrl.password), "the proxy password is not painted");
+    assert.ok(markup(view).includes(TEXT.settings.system.proxies.credentialsSet));
+    await act(async () => { const edits = view.root.findAllByType("button").filter(node => node.props.title === TEXT.settings.system.migrated.common.edit); assert.ok(edits[1]); handler(edits[1], "onClick"); });
     const urlInput = view.root.findByProps({ "aria-label": TEXT.settings.system.proxies.url });
+    // The draft starts empty (the stored credentials stay on the server); the row
+    // behind it is the only place the saved address is shown (PT-C1).
     assert.equal(urlInput.props.value, "");
-    assert.ok(!markup(view).includes(settings.servers[1].url));
     assert.equal(urlInput.props.type, "text");
     await act(async () => { const form = view.root.findAllByType("form").at(-1); assert.ok(form); handler(form, "onSubmit", { preventDefault() {} }); });
     assert.deepEqual(writes(client)[0]?.body, { name: "Custom", kind: "custom_url" });
@@ -624,7 +647,7 @@ test("proxy editing keeps saved credentials out of the draft, preserves them unc
   } finally { await close(view); }
 });
 
-test("MCP proxy overrides deduplicate server IDs and preserve other policies", async () => {
+proxyTest("MCP proxy overrides deduplicate server IDs and preserve other policies", async () => {
   const settings = proxy();
   const client = new Client(call => {
     if (call.path === "/api/proxy/settings") return settings;
@@ -635,9 +658,9 @@ test("MCP proxy overrides deduplicate server IDs and preserve other policies", a
   });
   const view = await mount(<ProxySettings client={client} onConfirm={noConfirm} />);
   try {
-    const selectors = view.root.findAllByType("select").filter(node => String(node.props["aria-label"]).startsWith(TEXT.settings.system.migrated.proxy.mcp));
+    const selectors = view.root.findAllByType(ListSelect).filter(node => String(node.props.label).startsWith(TEXT.settings.system.migrated.proxy.mcp));
     assert.equal(selectors.length, 1); const selector = selectors[0]; assert.ok(selector);
-    await act(async () => { handler(selector, "onChange", { target: { value: "proxy:environment" } }); });
+    await act(async () => { handler(selector, "onChange", "proxy:environment"); });
     assert.deepEqual(writes(client)[0]?.body, { policies: { other: "none", shared: "proxy:environment" } });
   } finally { await close(view); }
 });
@@ -843,7 +866,7 @@ test("install-source presets follow the interface language instead of component 
   } finally { setLanguage("zh-CN"); }
 });
 
-test("the seeded proxy route is localized only while its stored name and kind still match", async () => {
+proxyTest("the seeded proxy route is localized only while its stored name and kind still match", async () => {
   const proxies = () => TEXT.settings.system.proxies;
   try {
     const seededZh = await proxyLabels(proxy());
@@ -886,30 +909,62 @@ test("the seeded proxy route is localized only while its stored name and kind st
   } finally { setLanguage("zh-CN"); }
 });
 
-test("proxy connectivity uses the selected route and bypass list without reporting a settings save", async () => {
+proxyTest("every proxy row reports its own connection state, and one test moves nothing else", async () => {
   const settings = proxy(); settings.defaultPolicy = "proxy:custom";
   const client = new Client(call => {
     if (call.path === "/api/proxy/settings") return settings;
     if (call.path === "/api/web/settings") return web();
     if (call.path === "/api/mcp/sources") return [];
     if (call.path === "/api/mcp/proxy-policies") return { policies: {} };
-    if (call.path === "/api/proxy/test") return { ok: false, message: "Download source unreachable", elapsedMs: 5, target: "https://example.test" };
+    if (call.path === "/api/proxy/test") {
+      const body = call.body as { mode: string };
+      return body.mode === "environment"
+        ? { ok: true, message: "Reached the download source", elapsedMs: 742, target: "https://example.test" }
+        : { ok: false, message: "Download source unreachable", elapsedMs: 5, target: "https://example.test" };
+    }
     throw new Error(`Unexpected ${call.path}`);
   });
   const view = await mount(<ProxySettings client={client} onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.proxies;
   try {
+    // Nothing has run yet: every row says so, in the row itself (PT-L1/PT-T1).
+    assert.equal(markup(view).match(new RegExp(text.statusUntested, "g"))?.length, 2);
     await act(async () => { handler(button(view, TEXT.settings.system.migrated.proxy.test), "onClick"); });
-    assert.deepEqual(writes(client)[0]?.body, { mode: "url", url: settings.servers[1]?.url, noProxy: "localhost" });
+    // One request per route that has a proxy of its own, each naming that route.
+    assert.deepEqual(writes(client).map(call => call.body), [
+      { mode: "environment", noProxy: "localhost" },
+      { mode: "url", url: settings.servers[1]?.url, noProxy: "localhost" },
+    ]);
+    // The success shows only how long it took; the failure keeps its reason on
+    // that row's own status, not in a line that pushes the sections down.
+    assert.match(markup(view), /742ms/);
+    assert.equal(markup(view).match(new RegExp(text.statusFailed, "g"))?.length, 1);
     assert.match(markup(view), /Download source unreachable/);
+    assert.equal(markup(view).match(new RegExp(text.statusUntested, "g")) ?? null, null);
+    // A save note is no longer left between the sections (PT-C3).
     assert.ok(!markup(view).includes(TEXT.settings.system.migrated.common.saved));
-    assert.ok(!markup(view).includes(settings.servers[1]?.url ?? "missing"));
   } finally { await close(view); }
 });
 
-test("proxy bypass edits are explicit and keep the current default policy", async () => {
+proxyTest("the default policy lists the built-in routes before the custom ones and marks them", async () => {
+  const view = await mount(<ProxySettings client={proxyClient()} onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.proxies;
+  try {
+    const select = view.root.findAllByType(ListSelect).find(node => node.props.label === text.default);
+    assert.ok(select);
+    const choices = select.props.choices as { badge?: string; value: string }[];
+    // PD-T1: the built-ins come first; PX-V3: they carry the 内置 badge.
+    assert.deepEqual(choices.map(choice => choice.value), ["none", "proxy:environment", "proxy:custom"]);
+    assert.equal(choices[1]?.badge, text.builtIn);
+    assert.equal(choices[2]?.badge, undefined);
+  } finally { await close(view); }
+});
+
+proxyTest("proxy bypass edits are explicit and keep the current default policy", async () => {
   const client = proxyClient(); const view = await mount(<ProxySettings client={client} onConfirm={noConfirm} />);
   try {
-    await act(async () => { handler(view.root.findByProps({ "aria-label": TEXT.settings.system.migrated.proxy.noProxy }), "onChange", { target: { value: " .example.test " } }); });
+    await act(async () => { handler(view.root.findByProps({ "aria-label": `localhost · ${TEXT.settings.system.migrated.common.edit}` }), "onClick"); });
+    await act(async () => { handler(view.root.findAllByType("input").find(node => node.props["aria-label"] === TEXT.settings.system.migrated.proxy.noProxy)!, "onChange", { target: { value: " .example.test " } }); });
     assert.equal(writes(client).length, 0);
     await act(async () => { handler(view.root.findByType("form"), "onSubmit", { preventDefault() {} }); });
     assert.deepEqual(writes(client)[0]?.body, { defaultPolicy: "none", noProxy: ".example.test" });
@@ -1167,5 +1222,44 @@ test("shared package sources remain available when the Runner catalog fails", as
     assert.match(markup(view), /Runner catalog unavailable/);
     assert.ok(markup(view).includes(TEXT.settings.system.migrated.environments.sources));
     assert.equal(view.root.findByProps({ "aria-label": TEXT.settings.system.migrated.environments.pip }).props.value, "upstream");
+  } finally { await close(view); }
+});
+
+proxyTest("proxy bypass add, cancel, failed save and delete preserve other addresses", async () => {
+  const settings = proxy(); settings.noProxy = "localhost,.example.test";
+  let fail = false;
+  const client = new Client(call => {
+    if (call.path === "/api/proxy/settings") {
+      if (call.method === "PUT") {
+        if (fail) throw new Error("BYPASS_SAVE_FAILED");
+        Object.assign(settings, call.body);
+      }
+      return { ...settings };
+    }
+    if (call.path === "/api/web/settings") return web();
+    if (call.path === "/api/mcp/sources") return [];
+    if (call.path === "/api/mcp/proxy-policies") return { policies: {} };
+    return {};
+  });
+  const view = await mount(<ProxySettings client={client} onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.migrated.proxy;
+  const common = TEXT.settings.system.migrated.common;
+  try {
+    await act(async () => { handler(button(view, text.addBypass), "onClick"); });
+    await act(async () => { handler(button(view, common.cancel), "onClick"); });
+    assert.equal(writes(client).length, 0);
+    await act(async () => { handler(button(view, text.addBypass), "onClick"); });
+    await act(async () => { handler(view.root.findAllByType("input").find(node => node.props["aria-label"] === text.noProxy)!, "onChange", { target: { value: " new.example.test " } }); });
+    fail = true;
+    await act(async () => { handler(view.root.findByType("form"), "onSubmit", { preventDefault() {} }); });
+    assert.equal(view.root.findByType("form").findByProps({ role: "alert" }).children.join(""), "BYPASS_SAVE_FAILED");
+    assert.equal(view.root.findAllByType("input").find(node => node.props["aria-label"] === text.noProxy)!.props.value, " new.example.test ");
+    fail = false;
+    await act(async () => { handler(view.root.findByType("form"), "onSubmit", { preventDefault() {} }); });
+    assert.equal(settings.noProxy, "localhost,.example.test,new.example.test");
+    assert.equal(view.root.findAllByType("form").length, 0);
+    await act(async () => { handler(view.root.findByProps({ "aria-label": `.example.test · ${common.remove}` }), "onClick"); });
+    assert.equal(settings.noProxy, "localhost,new.example.test");
+    assert.equal(settings.defaultPolicy, "none");
   } finally { await close(view); }
 });

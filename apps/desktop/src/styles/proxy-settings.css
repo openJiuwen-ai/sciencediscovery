@@ -1,0 +1,112 @@
+/* Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+.settings-group-detail.is-proxy-page {
+  --proxy-content-width: 1200px;
+  padding: 40px 24px 48px;
+}
+.config-panel.is-nav-collapsed .settings-group-detail.is-proxy-page {
+  --proxy-content-width: 1400px;
+  padding-inline: 48px;
+}
+.is-proxy-page > .settings-detail-header, .is-proxy-page > .proxy-settings {
+  width: 100%; max-width: var(--proxy-content-width); margin-inline: auto;
+}
+.is-proxy-page .settings-detail-header { margin-bottom: 32px; }
+.proxy-settings > .settings-detail-meta:empty { display: none; }
+.is-proxy-page .settings-detail-header h3 { font-size: 24px; line-height: 32px; }
+.is-proxy-page .settings-detail-header p { margin-top: 8px; font-size: 14px; line-height: 22px; }
+.proxy-settings > .settings-section { margin: 0 0 32px; padding: 0; border: 0; }
+.proxy-settings > .settings-section > h3,
+.proxy-settings > .settings-section > .settings-list-heading h3 {
+  margin: 0; font-size: 16px; line-height: 24px; font-weight: 600;
+}
+.proxy-settings > .settings-section > h3 { margin-bottom: 8px; }
+.proxy-settings .settings-list-heading {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 12px; margin: 0 0 16px;
+}
+.proxy-settings .settings-list-heading > .row-inline-control { flex-wrap: wrap; gap: 16px; }
+/* The design's grey panel: rgb(250,250,250) = var(--surface-subtle), no border,
+   6 px corners measured from the 2x design crop (issue #2425, PX-V1). */
+.proxy-card { padding-inline: 16px; border-radius: 6px; background: var(--surface-subtle); }
+.proxy-settings .proxy-card > .settings-row {
+  min-height: 80px; margin: 0; padding: 16px 0; border: 0; border-radius: 0; background: transparent;
+}
+.proxy-settings .proxy-card > .settings-row + .settings-row,
+.proxy-server-row + .proxy-server-row,
+.proxy-bypass-row + .proxy-bypass-row { border-top: 1px solid #ededed; }
+.proxy-settings .proxy-card .row-title strong { font-size: 14px; font-weight: 400; line-height: 22px; }
+.proxy-settings .proxy-card .row-title small { margin-top: 8px; font-size: 14px; line-height: 22px; }
+.proxy-settings .proxy-card .row-control { flex: 0 1 280px; width: 280px; min-width: 0; }
+.proxy-settings .list-select { width: 100%; min-width: 0; }
+.proxy-settings .list-select-trigger { min-height: 32px; height: 32px; padding: 0 12px; border-radius: 6px; font-size: 14px; }
+.proxy-server-row, .proxy-bypass-row { display: flex; align-items: center; gap: 12px; min-height: 68px; padding: 16px 0; }
+.proxy-server-name { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; flex: 1; }
+.proxy-server-name strong { font-size: 14px; font-weight: 400; overflow-wrap: anywhere; }
+.proxy-row-actions { display: flex; gap: 12px; margin-left: auto; flex-shrink: 0; }
+.proxy-bypass-row > span { min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
+.proxy-bypass-row > svg { flex-shrink: 0; }
+.proxy-text-button, .proxy-icon-button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border: 0; background: transparent; color: #191919; font: inherit; font-size: 14px; cursor: pointer;
+}
+.proxy-text-button { min-height: 24px; padding: 0; }
+.proxy-icon-button { width: 24px; height: 28px; padding: 0; border-radius: 4px; }
+.proxy-text-button:hover:not(:disabled), .proxy-icon-button:hover:not(:disabled) { color: #0066ff; background: #eef3ff; }
+.proxy-text-button:focus-visible, .proxy-icon-button:focus-visible { outline: 2px solid #1677ff; outline-offset: 3px; }
+.proxy-text-button:disabled, .proxy-icon-button:disabled { opacity: .4; cursor: default; }
+.proxy-settings > .settings-section > .settings-note,
+.proxy-section-note { margin: 8px 0 16px; color: #808080; font-size: 14px; line-height: 22px; overflow-wrap: anywhere; }
+.proxy-settings .proxy-card > .settings-note, .proxy-settings .proxy-card > .settings-empty { padding-block: 16px; margin: 0; }
+@media (max-width: 900px) {
+  .settings-group-detail.is-proxy-page { padding-inline: 24px; }
+  .proxy-settings .proxy-card > .settings-row { flex-wrap: wrap; gap: 12px; }
+  .proxy-settings .proxy-card .row-control { flex-basis: 100%; width: 100%; }
+  .proxy-settings .proxy-card .row-title { flex-basis: 100%; }
+}
+
+/* Each route reports its own result, drawn before its action icons, so running
+   a test no longer pushes the sections below it down (issue #2425, PT-L1). */
+.proxy-status { flex-shrink: 0; font-size: 13px; line-height: 20px; }
+/* Decision (UI owner, 2026-12-13): design values win —
+   https://github.com/openJiuwen-ai/sciencediscovery/issues/2425#issuecomment-7655298350
+   The four state colours are the design's: #8c8c8c untested = 3.22:1, #0f9d58
+   success = 3.36:1, #d93026 failure = 4.57:1, #808080 secondary grey = 3.78:1
+   on the #fafafa panel. Three are below WCAG AA 4.5:1 and that gap is accepted;
+   restoring the AA values (#666666, #157d4c, #c23b3b) is rejected. */
+.proxy-status.is-untested { color: #8c8c8c; }
+.proxy-status.is-testing { display: inline-flex; align-items: center; gap: 6px; color: #8c8c8c; }
+.proxy-status.is-ok { color: #0f9d58; }
+.proxy-status.is-failed { color: #d93026; display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.proxy-status-reason { font-size: 12px; line-height: 18px; overflow-wrap: anywhere; max-width: 32ch; }
+.proxy-status-spinner {
+  width: 12px; height: 12px; border: 1.5px solid currentColor;
+  border-right-color: transparent; border-radius: 50%;
+  animation: proxy-status-spin .8s linear infinite;
+}
+@keyframes proxy-status-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .proxy-status-spinner { animation: none; } }
+
+/* The route's name on the first line, its address on the second
+   (issue #2425, PT-C1). */
+.proxy-server-text { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; }
+.proxy-server-text > .proxy-server-name { flex: none; }
+.proxy-server-url { color: #808080; font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
+
+/* The design's controls on this page are 30 CSS px tall (issue #2425, PX-V3).
+   Both dimensions: the rule above sets `min-height: 32px` at the same
+   specificity, and a bare `height` there would stay clamped at 32. */
+.proxy-settings .list-select-trigger { height: 30px; min-height: 30px; }

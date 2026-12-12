@@ -2522,7 +2522,7 @@ export const EN: Text = {
           `“${name}” can no longer be dispatched to. Results already produced are unaffected.`,
       },
       proxies: {
-        defaultHeading: "Global default",
+        defaultHeading: "Global settings",
         default: "Default policy",
         defaultHint: "Used by modules without a separate proxy policy.",
         serversHeading: "Proxy servers",
@@ -2537,6 +2537,7 @@ export const EN: Text = {
         // "name · kind" caption only while these two strings agree.
         environmentName: "Environment variables",
         url: "Proxy URL",
+        credentialsSet: "Credentials set",
         urlHint: "For example http://proxy.example.test:8080",
         urlStored: "Saved; leave blank to keep",
         noUrl: "No URL",
@@ -2548,6 +2549,12 @@ export const EN: Text = {
         mcpEmpty: "No MCP servers yet.",
         inherit: "Inherit global default",
         none: "Do not use a proxy",
+        // The design marks the built-in routes in the policy list and names the
+        // four connection states on each row (issue #2425, PX-V3/PT-T1).
+        builtIn: "Built-in",
+        statusUntested: "Not tested",
+        statusTesting: "Testing connection",
+        statusFailed: "Connection failed",
         environmentConfigured: "Configured",
         environmentUnconfigured: "Not configured",
         environmentInvalid: "Invalid",
@@ -2706,6 +2713,7 @@ export const EN: Text = {
         },
         proxy: {
           noProxy: "Bypass proxy",
+          addBypass: "Add website",
           noProxyHint: "Separate hosts or domains with commas, e.g. localhost,.example.com. Leave blank to use the backend's NO_PROXY.",
           scope: "Proxy settings apply on the backend host.",
           swarmNote: "JiuwenSwarm search and webpage reading use separate network settings and are unaffected here.",
