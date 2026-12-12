@@ -72,9 +72,21 @@ async function mount(element: React.ReactElement): Promise<ReactTestRenderer> {
   await act(async () => { view = create(element); }); assert.ok(view); return view;
 }
 async function close(view: ReactTestRenderer) { await act(async () => view.unmount()); }
-/** The visible option texts of one select, in rendered order. */
-function optionLabels(view: ReactTestRenderer, label: string) {
-  return view.root.findAllByType(ListSelect).find(node => node.props.label === label)?.props.choices.map((choice: { label: string }) => choice.label);
+/** The visible option texts of one select, in rendered order.
+ *
+ *  The settings pages draw two different controls: the proxy page uses the
+ *  app's ListSelect (options are props), the environment page still uses the
+ *  shared native <select> (options are <option> children). A helper that reads
+ *  only one of them silently returns undefined for the other's cases. */
+function optionLabels(view: ReactTestRenderer, label: string): string[] | undefined {
+  const custom = view.root.findAllByType(ListSelect).find(node => node.props.label === label);
+  if (custom) return custom.props.choices.map((choice: { label: string }) => choice.label);
+  const native = view.root.findAll(node => node.props["aria-label"] === label);
+  for (const select of native) {
+    const options = select.findAllByType("option");
+    if (options.length) return options.map(node => node.children.join(""));
+  }
+  return undefined;
 }
 function rowTitles(view: ReactTestRenderer) {
   return view.root.findAllByType("strong").map(node => node.children.join(""));

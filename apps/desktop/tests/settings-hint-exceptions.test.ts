@@ -146,7 +146,13 @@ describe("the settings rows that keep their explanation painted", () => {
     // outcome line (a note under the row), which carries neither `hint=` nor
     // `hintVisible`, so the row is no longer part of this allowance at all.
     assert.equal(byFile("UpdateCheckRow.tsx").length, 0, "the update-check row went back to a visible hint");
-    assert.equal(visible.length, 7, `the always-visible allowance changed: ${visible.map((row) => row.tag).join(" ; ")}`);
+    // Net for the network-proxy page (#2425): the merge base already had all
+    // three of these rows hinted, so this page only flips them from behind the
+    // mark to painted — the default policy row (`hint={extra.scope}`), the
+    // bypass row (`hint={text.noProxyHint}`) and each module row (`hint={id}`).
+    // The merge base's 7 always-visible rows become 10; no row was added or
+    // removed here.
+    assert.equal(visible.length, 10, `the always-visible allowance changed: ${visible.map((row) => row.tag).join(" ; ")}`);
   });
 
   it("leaves every other hinted row behind the mark", () => {
@@ -159,8 +165,11 @@ describe("the settings rows that keep their explanation painted", () => {
     // IdeaTreeOverrideDialog (5 rows) and IdeaTreeSettings (7 rows) moved to the
     // dedicated Idea Tree form layout in #1688, leaving 37 `<Row hint=...>` tags:
     // 7 always-visible above and 30 behind the "!" affordance.
-    assert.equal(rows.length, 37, "a Row gained or lost a hint");
+    // The network-proxy page (#2425) paints three rows the merge base already
+    // hinted and drops the proxy-server row's hint: 37 − 1 = 36 rows, and
+    // 30 − 3 painted − 1 dropped = 26 hidden.
+    assert.equal(rows.length, 36, "a Row gained or lost a hint");
     const hidden = rows.filter((row) => !VISIBLE(row.tag));
-    assert.equal(hidden.length, 30, "a hint escaped the mark without joining the allowance");
+    assert.equal(hidden.length, 26, "a hint escaped the mark without joining the allowance");
   });
 });
