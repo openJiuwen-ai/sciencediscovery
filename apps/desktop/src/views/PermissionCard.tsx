@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import type { PermissionDecision, PermissionRequest } from "../api/types.js";
-import { formatPermissionRequest, waitSeconds } from "../permission-summary.js";
+import { formatPermissionRequest } from "../permission-summary.js";
 import { formatStamp, TEXT } from "../text.js";
 
 /** The three answers, in the order the server ranks them: least to most.
@@ -98,21 +98,7 @@ export function PermissionCard({
           {formatPermissionRequest(request)}
         </h4>
         <code>{request.resource}</code>
-        {/* How long this answer is waited for, stated where the question is
-            asked. The value is the run's own limit, not the current setting:
-            settings activate on the next run, so today's value would describe a
-            wait this request never had. Absent means the request predates the
-            field and no limit can be claimed. */}
-        {request.waitTimeoutMs === undefined ? null : (
-          <p className="permission-wait">
-            {expired
-              ? TEXT.permission.expiredNote
-              : request.waitTimeoutMs === 0
-                ? TEXT.permission.waitUnlimited
-                : TEXT.permission.waitLimited(waitSeconds(request.waitTimeoutMs))}
-          </p>
-        )}
-        {expired && request.waitTimeoutMs === undefined ? (
+        {expired ? (
           <p className="permission-wait">{TEXT.permission.expiredNote}</p>
         ) : null}
       </div>

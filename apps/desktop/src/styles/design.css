@@ -1925,7 +1925,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   grid-column: 1 / -1;
   grid-row: 2;
   margin: 0;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 400;
   line-height: 20px;
   color: #191919;
@@ -1971,16 +1971,16 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 .permission-details {
   grid-column: 1;
   grid-row: 1;
+  align-self: start;
   min-width: 0;
   font-size: 12px;
   color: #6b6b6b;
 }
 
-.permission-details summary { cursor: pointer; }
+.permission-details summary { margin: 0; cursor: pointer; }
 .permission-details dl { margin: 8px 0 0; }
 
-/* How long this question is waited for, stated under the resource. It takes a
-   full row of the wrapping body so it never sits beside the eyebrow. */
+/* Expired requests retain an explanation below their summary. */
 .permission-wait {
   grid-column: 1 / -1;
   margin: 0;
