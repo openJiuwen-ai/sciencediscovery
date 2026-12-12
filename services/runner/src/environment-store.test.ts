@@ -1538,6 +1538,25 @@ test("macOS requires seatbelt (sandbox-exec) before advertising external environ
   assert.deepEqual(store.externalCapability, { readOnlyEnforced: true, supported: true });
 });
 
+test("a store using the direct-execution provider does not advertise external environments", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const seatbelt = resolve(fixture.root, "sandbox-exec");
+  await writeFile(seatbelt, "#!/bin/sh\n");
+  await chmod(seatbelt, 0o755);
+  const store = new EnvironmentStore({
+    allowedChannels: ["conda-forge"],
+    enabled: true,
+    platform: "darwin",
+    root: fixture.storeRoot,
+    runnerVersion: "test",
+    sandboxProvider: "none",
+    seatbeltPath: seatbelt,
+  });
+  await store.initialize();
+  assert.equal(store.externalCapability.supported, false);
+  assert.match(store.externalCapability.reason ?? "", /sandbox provider|direct execution/u);
+});
+
 test("an external environment below the recommended Python is saved with a warning", async (context) => {
   const fixture = await externalEnvironmentFixture(context, "3.11.9");
   const store = externalStore(fixture.storeRoot);
