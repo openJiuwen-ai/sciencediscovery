@@ -419,5 +419,5 @@ test("workspaceRulesForTool leaves out rules already in the fixed prompt", () =>
   const leaving = workspaceRulesForTool("timer_create", new Set(["run_shell"]));
   assert.ok(leaving.some((rule) => rule.includes("not shell sleep")));
   assert.ok(leaving.every((rule) => !rule.includes("can notify you in a later turn")));
-  assert.ok(workspaceRulesForTool("write_file").some((rule) => rule.includes("edit_file for targeted changes")));
+  assert.ok(workspaceRulesForTool("write_file").some((rule) => rule.includes("edit_file for creating or updating")));
 });
