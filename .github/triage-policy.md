@@ -69,6 +69,7 @@ Schedule in normal backlog order or batch opportunistically. Assign `priority:P2
 2. **Insufficient information**:
    - Triage based on the strongest concrete symptom available and state **Observed facts**, **Inference**, **Confidence (high / medium / low)**, and **Missing info** in the triage comment.
    - If impact cannot be inferred at all, assign a provisional **`priority:P2`**, explicitly mark it as *provisional / low confidence pending reproduction or impact details*, and do **not** fabricate severity or default to `P0`.
+   - Prefix every statement that cites a repository rule or an implementation default with `policy:` or `default:` as defined in §6.3.
 3. **CI / Nightly / Real-E2E failures**:
    - Classify the failure evidence (`runUrl`, `commit`, `testCase`) into: **product defect**, **stale test/assertion**, **infra/environment flake**, or **undetermined**.
    - A deterministic failure that keeps `Gate / merge-gate` or release publishing red is **`priority:P0`** even if the root cause is a stale test assertion.
@@ -103,3 +104,42 @@ Assign 1 (at most 2 for true cross-cutting issues) based on where the failing be
 - The two dimensions are **independent**: if only one has clear evidence, set that one and **leave the other empty** (never guess or invent an `unknown` label).
 - `author_association` (`MEMBER`/`COLLABORATOR`) alone does **not** prove `source:manual-test`; a bot-relayed issue with `<!-- dept-bot-write:... -->` gets `channel:bot-relay` rather than `bot`.
 - Preserve earliest verifiable discovery source: later reproduction in CI or manual testing does not overwrite `source:user-feedback`.
+
+---
+
+## 6. Policy vs Implementation Defaults (策略与实现参数)
+
+This section is the single source of truth for **how each triage parameter is attributed**. It answers one question: is this parameter a repository rule, or a choice an implementation made?
+
+- `policy:` — a repository rule that every triage (human or automated) MUST follow. Changing it requires a policy change and, when the value is executable, the matching field in [`.github/labels.json`](./labels.json) `triagePolicy` or [`config.json`](../.agents/skills/sciencediscovery-issue-triage/config.json).
+- `default:` — an implementation choice with **no authoritative repository value**. An implementation MAY choose another value, but its output MUST state the value it actually used and MUST NOT present it as a repository rule.
+
+This section registers provenance; it does not duplicate executable values. The authoritative executable values remain in `labels.json` `triagePolicy` (enforced by `apply-triage.mjs`) and the triage skill's `config.json`, and the triage-comment fields remain §3.2.
+
+### 6.1 Policy parameters (mandatory)
+
+| Parameter | Attribution | Source of truth |
+| --- | --- | --- |
+| Unassigned open issues only; never touch closed issues or pull requests | `policy:` | §1.1; `triagePolicy.unassignedOnly` |
+| Never overwrite human-applied dimensions | `policy:` | §1.2; `triagePolicy.neverOverwriteHumanLabels` |
+| Human-only gates are never auto-applied: `bot-develop`, `bot:ignore`, `confirmed`, `ready`, `duplicate`, `invalid`, `wontfix`, `good first issue`, `help wanted`, `release/*` | `policy:` | §1.3; `triagePolicy.humanOnlyLabels` |
+| Dimension count and order: exactly one `priority:*`; `area:*` 1 (at most 2, §4); at most one `source:*` and one `channel:*`; determine `priority`, then `area`, then `source`/`channel`, then clear `needs-triage` | `policy:` | §1.4, §2, §4, §5; `config.json` `priorityPolicy.targetCount`; `triagePolicy.clearOnTriageComplete`; skill workflow |
+| `rfc` issues get `area:*` and evidenced `channel:*` only | `policy:` | §1.4; `triagePolicy.rfcTriageDimensions` |
+| Evidence rules: `source:*` and `channel:*` are independent, at most one each; leave unknown evidence empty; never invent `unknown` | `policy:` | §5; `triagePolicy.leaveUnknownEmpty` |
+| Insufficient-impact fallback: provisional `priority:P2`, explicitly marked provisional / low confidence | `policy:` | §3.2; `config.json` `priorityPolicy.defaultWhenNoImpactEvidence` |
+| Triage comment fields: **Observed facts**, **Inference**, **Confidence**, **Missing info** | `policy:` | §3.2 |
+
+### 6.2 Implementation defaults (tunable, must be declared)
+
+| Parameter | Attribution | Registered value / status |
+| --- | --- | --- |
+| Secondary-area threshold: add a second `area:*` only when the secondary area reaches **≥25% of changed lines and ≥2 files** | `default:` | **This repository has no authoritative value.** An automated triage implementation chose 25% / ≥2 files on 2026-12-12; it is an implementation choice, **not a repository rule**. It does not change §4's 1–2 `area:*` cap. |
+| Path weighting algorithm (how changed lines/files are attributed when a change spans several mapped paths) | `default:` | No algorithm is defined in this repository. Implementers must state the weighting they used and must not cite this table as a rule. |
+| Conflict resolution order when several candidate `area:*` values compete | `default:` | No repository order is defined beyond §4. Implementers choose and must state their order (for example failing-behavior boundary first, then release impact). |
+| Confidence cutoff for a borderline `source:*` / `channel:*` label | `default:` | No numeric cutoff exists. Implementers choose and must state it. |
+
+An implementation that uses a different value for any `default:` row is compliant, provided its output records the actual value. Registering a value here does not make it a rule; only a `policy:` row (or its executable field) binds.
+
+### 6.3 Output requirement
+
+Every automated triage output that cites a parameter MUST prefix that statement with `policy:` or `default:`, and every `default:` statement MUST say it is an implementation choice, not a repository rule. The triage helper's `formatDecisionNote()` renders and validates these prefixes; an entry without an attribution is rejected rather than silently published. Put the prefixed statements in the §3.2 **Inference** / **Confidence** part of the comment; keep **Observed facts** as raw evidence and use **Missing info** for values no one has established.
