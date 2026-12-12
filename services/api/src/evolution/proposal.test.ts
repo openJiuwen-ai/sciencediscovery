@@ -619,7 +619,7 @@ test("new judged runs freeze explicit stddev semantics before probing", async ()
     mode: "llm_judge", rubric: "Accurate and concise",
     split: { ...SPLIT, gateShards: 4, rolloutShards: 4 },
   }), d);
-  assert.equal(result.run?.id, "run-1", result.refusedBecause);
+  assert.equal(result.run?.id, "run-1", result.refusedBecause ?? "");
   assert.ok(probed);
   assert.ok(started);
   const measure = started.scorecard.criteria[0]?.measure;
@@ -629,6 +629,53 @@ test("new judged runs freeze explicit stddev semantics before probing", async ()
   assert.equal(measure.varianceThreshold, 0.2);
   assert.equal(measure.samplesPerCandidate, 1);
   assert.deepEqual(probed.scorecard, started.scorecard);
+});
+
+test("create_evolve_run tool schema accepts 4 judged gate shards while deterministic modes still require 8", async () => {
+  const { createEvolveTools } = await import("@sciencediscovery/evolve");
+  const { Value } = await import("typebox/value");
+  const { deps: d } = deps({
+    orchestrator: {
+      probe: async () => ({ baseline: 0.4, flat: false, label: "empty text", worsened: 0.1 }),
+      sandboxCapability: async () => ({ available: true, backend: "bwrap" }),
+      start: async () => ({ id: "run-judged-4", status: "running" }),
+    } as never,
+  });
+  const tool = createEvolveTools({
+    approvalMode: "always_allow",
+    createEvolveRun: (input) => startProposedRun(input, d),
+    getEvolveBudget: async () => ({
+      maxSeconds: 7_200, model: "m", perCallCeiling: { openevolve: 128_000, puct: 96_000 },
+      thinking: { effective: "disabled" }, totalTokenCap: 600_000,
+    }),
+    getEvolveRun: async () => ({
+      baselineScore: null, bestScore: null, bestTestScore: null,
+      candidates: 0, id: "run-judged-4", status: "running", tokens: 0,
+    }),
+  }).find((entry) => entry.name === "create_evolve_run")!;
+
+  const judgedArgs = {
+    expansions: 4,
+    howScored: "Blind rubric grading",
+    mode: "llm_judge" as const,
+    rubric: "Accurate and concise",
+    split: { ...SPLIT, gateShards: 4, rolloutShards: 4 },
+    startingPointText: "Initial draft.",
+    statement: "Improve the draft",
+    workers: 1,
+  };
+  assert.equal(Value.Check(tool.parameters, judgedArgs), true);
+  assert.equal(Value.Check(tool.parameters, { ...judgedArgs, split: { ...judgedArgs.split, gateShards: 3 } }), false);
+
+  const executed = await tool.execute("call-1", judgedArgs as never, new AbortController().signal);
+  assert.match((executed.content[0] as { text: string }).text, /run-judged-4/);
+
+  const scriptedFour = await startProposedRun(proposal({
+    evaluatorSource: 'import os\nos.environ["SCIENCE_AGENT_SHARDS"]\nos.environ["SCIENCE_AGENT_RESULT"]',
+    mode: "custom_script",
+    split: { ...SPLIT, gateShards: 4, rolloutShards: 4 },
+  }), d);
+  assert.match(scriptedFour.refusedBecause ?? "", /held-out shards|at least 8/);
 });
 
 test("a run that learned nothing says so, rather than reporting a status", async () => {

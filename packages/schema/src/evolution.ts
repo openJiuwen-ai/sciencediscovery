@@ -223,7 +223,9 @@ export type EvolveScoring =
     split: EvolveSplit;
     /** Dispersion of normalized grades. Omitted means range for stored cards. */
     dispersion?: "range" | "stddev";
-    /** Maximum range or population standard deviation, selected by dispersion. */
+    /** Maximum range or population standard deviation, selected by dispersion.
+     *  An explicit `0` means zero tolerance (all gradings must agree); omitted
+     *  or `null` in stored cards defaults to `0.15` in the sidecar. */
     varianceThreshold: number;
   };
 

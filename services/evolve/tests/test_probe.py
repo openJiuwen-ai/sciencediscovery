@@ -164,10 +164,12 @@ def test_a_judge_that_cannot_agree_with_itself_is_not_a_broken_starting_point(
     message = str(caught.value)
     assert "unstable on its own terms" in message
     assert "does not run" not in message
-    # And it names the two things that would actually help.
+    # And it names the lever the caller actually controls instead of asking for
+    # more repetitions or unreachable proposal fields.
     assert "rubric" in message and "gradings" in message
-    assert "Do not increase" in message
+    assert "more gradings do not" in message
     assert "dispersion=stddev" in message
+    assert "explicitly choose" not in message
     assert "or raise the number" not in message
 
 

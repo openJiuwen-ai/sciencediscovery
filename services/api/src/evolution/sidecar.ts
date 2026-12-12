@@ -102,6 +102,11 @@ export interface EvolveSidecarOptions {
   internalToken: string;
   url: string;
   connection?: () => Promise<{ url: string; internalToken: string }>;
+  /** Optional injected transport for hermetic unit tests; when unset, `probe()`
+   *  uses `undici`'s `fetch` with a per-call `Agent` carrying the probe deadlines. */
+  fetch?: typeof globalThis.fetch;
+  /** How long `probe()` waits for a started reply body to finish; `PROBE_BODY_TIMEOUT_MS` when unset. */
+  probeBodyTimeoutMs?: number;
   /** How long `probe()` waits for the sidecar's answer; `PROBE_TIMEOUT_MS` when
    *  unset. A deployment whose judge is known to be slower can raise it, and a
    *  test can lower it to exercise the wait without sitting through it. */
@@ -189,30 +194,36 @@ export class EvolveSidecarClient {
   async probe(spec: EvolveRunSpec): Promise<EvolveRunProbe> {
     const { url, internalToken } = await this.connection();
     const timeoutMs = this.options.probeTimeoutMs ?? PROBE_TIMEOUT_MS;
+    const bodyTimeoutMs = this.options.probeBodyTimeoutMs ?? PROBE_BODY_TIMEOUT_MS;
+    const requestInit = {
+      body: JSON.stringify(this.body(spec)),
+      headers: { authorization: `Bearer ${internalToken}`, "content-type": "application/json" },
+      method: "POST",
+    } as const;
     // `fetch` gives up on response headers after 300 seconds, and none of its
     // standard options changes that; the dispatcher is what carries the wait.
     // `headersTimeout` is the whole budget, because the sidecar sends nothing
     // until the probe is over. One dispatcher per call, closed with it: probes
     // are rare, and a pool kept between them would hold a socket open for a
     // service that may be restarted in between.
-    const dispatcher = new Agent({ bodyTimeout: PROBE_BODY_TIMEOUT_MS, headersTimeout: timeoutMs });
-    let response: UndiciResponse;
+    const dispatcher = this.options.fetch
+      ? undefined
+      : new Agent({ bodyTimeout: bodyTimeoutMs, headersTimeout: timeoutMs });
+    let response: Pick<Response, "json" | "ok" | "status" | "text"> | UndiciResponse;
     try {
       // Node's global fetch and the `undici` package can run different internal
       // dispatcher contracts (e.g. Node 22/24's built-in undici vs undici@8.x),
-      // so `probe()` must use `undici`'s own `fetch` alongside its `Agent`.
-      response = await undiciFetch(`${url}/probe`, {
-        body: JSON.stringify(this.body(spec)),
-        dispatcher,
-        headers: { authorization: `Bearer ${internalToken}`, "content-type": "application/json" },
-        method: "POST",
-      });
+      // so `probe()` uses `undici`'s own `fetch` alongside its `Agent` unless a
+      // test injected a custom transport.
+      response = this.options.fetch
+        ? await this.options.fetch(`${url}/probe`, requestInit)
+        : await undiciFetch(`${url}/probe`, { ...requestInit, dispatcher });
     } catch (error) {
       // Nothing answered, so nothing was decided about this design. Said as an
       // incident with its cause: through `proposal.ts` it reaches the agent as
       // "the discrimination probe could not be taken: …", which is true, where
       // "fetch failed" had it re-checking a scorecard that was never the problem.
-      void dispatcher.close();
+      void dispatcher?.close();
       throw new EvolveSidecarError(probeIncident(error, timeoutMs), 504);
     }
     try {
@@ -229,16 +240,20 @@ export class EvolveSidecarClient {
           response.status,
         );
       }
-      return await response.json() as EvolveRunProbe;
+      try {
+        return await response.json() as EvolveRunProbe;
+      } catch (error) {
+        throw new EvolveSidecarError(probeIncident(error, timeoutMs), 504);
+      }
     } finally {
-      void dispatcher.close();
+      void dispatcher?.close();
     }
   }
 
   async health(): Promise<{ engine?: string; status: string } | undefined> {
     try {
       const { url } = await this.connection();
-      const response = await fetch(`${url}/health`);
+      const response = await (this.options.fetch ?? fetch)(`${url}/health`);
       if (!response.ok) return undefined;
       return await response.json() as { engine?: string; status: string };
     } catch {
@@ -255,7 +270,7 @@ export class EvolveSidecarClient {
    */
   async *stream(spec: EvolveRunSpec, signal?: AbortSignal, warn?: EvolveSidecarWarning): AsyncGenerator<EvolveEventRecord> {
     const { url, internalToken } = await this.connection();
-    const response = await fetch(`${url}/runs`, {
+    const response = await (this.options.fetch ?? fetch)(`${url}/runs`, {
       body: JSON.stringify(this.body(spec)),
       headers: { authorization: `Bearer ${internalToken}`, "content-type": "application/json" },
       method: "POST",
@@ -290,7 +305,7 @@ export class EvolveSidecarClient {
   async stop(searchId: string, why?: EvolveStopReason): Promise<boolean> {
     try {
       const { url, internalToken } = await this.connection();
-      const response = await fetch(`${url}/runs/${encodeURIComponent(searchId)}/stop`, {
+      const response = await (this.options.fetch ?? fetch)(`${url}/runs/${encodeURIComponent(searchId)}/stop`, {
         body: JSON.stringify(why ?? {}),
         headers: { authorization: `Bearer ${internalToken}`, "content-type": "application/json" },
         method: "POST",

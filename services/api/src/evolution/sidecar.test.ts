@@ -217,6 +217,47 @@ test("a probe nobody answers is reported as the service falling silent, with the
   } finally { held?.end(); server.closeAllConnections(); await new Promise<void>(done => server.close(() => done())); }
 });
 
+test("a probe whose reply stalls or drops after response headers is mapped to a mid-reply incident", async () => {
+  const { createServer } = await import("node:http");
+  const { EvolveSidecarClient, EvolveSidecarError } = await import("./sidecar.js");
+  let mode: "stall" | "drop" = "stall";
+  let held: import("node:http").ServerResponse | undefined;
+  const server = createServer((request, response) => {
+    request.resume();
+    response.writeHead(200, { "content-type": "application/json" });
+    response.write('{"baseline":');
+    if (mode === "drop") {
+      response.destroy();
+      return;
+    }
+    held = response;
+  });
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  try {
+    const client = new EvolveSidecarClient({
+      internalToken: randomUUID(),
+      probeBodyTimeoutMs: 150,
+      probeTimeoutMs: 2_000,
+      url: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+    });
+    const spec = { algorithm: "puct", expansions: 1, scorecardHash: "fixture", searchId: "fixture" };
+    await assert.rejects(client.probe(spec), error => {
+      assert(error instanceof EvolveSidecarError);
+      assert.equal(error.message, "the Evolve service stopped answering mid-reply");
+      assert.equal(error.status, 504);
+      return true;
+    });
+    held?.destroy();
+    mode = "drop";
+    await assert.rejects(client.probe(spec), error => {
+      assert(error instanceof EvolveSidecarError);
+      assert.match(error.message, /^the Evolve service could not be reached \(.+\)$/);
+      assert.equal(error.status, 504);
+      return true;
+    });
+  } finally { held?.destroy(); server.closeAllConnections(); await new Promise<void>(done => server.close(() => done())); }
+});
+
 test("a sidecar that cannot be reached is an incident too, and it names the socket's reason", async () => {
   const { createServer } = await import("node:http");
   const { EvolveSidecarClient, EvolveSidecarError } = await import("./sidecar.js");

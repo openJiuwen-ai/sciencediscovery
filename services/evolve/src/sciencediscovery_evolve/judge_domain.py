@@ -93,12 +93,15 @@ def judge_domain(
     makes repeated gradings independent rather than the same call three times.
     ``None`` means the judge did not answer, which is different from a low
     score and is carried through as such. ``concurrency`` bounds all in-flight
-    gradings across candidate evaluations sharing this domain. Replies keep
-    seed order regardless of completion order.
+    gradings across candidate evaluations sharing this domain; when
+    ``concurrency > 1``, ``grade`` is called from a shared thread pool and must
+    be thread-safe. Replies keep seed order regardless of completion order.
 
     Legacy scorecards use the range; new cards can opt into population standard
     deviation with ``dispersion: "stddev"``. Both operate on normalized scores,
-    but their thresholds have different meanings.
+    but their thresholds have different meanings; an explicit ``0`` means zero
+    tolerance, while an omitted or ``null`` ``varianceThreshold`` defaults to
+    ``0.15``.
     """
     reference: MutableMapping[str, float] = {} if baseline is None else baseline
     criteria = list(scorecard.get("criteria") or [])
@@ -107,7 +110,8 @@ def judge_domain(
     criterion = criteria[0]
     measure = criterion.get("measure") or {}
     scale = measure.get("scale") or {"max": 10, "min": 0}
-    variance_threshold = float(measure.get("varianceThreshold", 0.15))
+    raw_threshold = measure.get("varianceThreshold")
+    variance_threshold = 0.15 if raw_threshold is None else float(raw_threshold)
     dispersion = measure.get("dispersion", "range")
     if dispersion not in ("range", "stddev"):
         raise JudgeUnavailable(f"unsupported judge dispersion: {dispersion}")
@@ -135,6 +139,9 @@ def judge_domain(
             replies = [ask(seed) for seed in seeds]
         gradings = [_normalise(value, scale) for value in replies if value is not None]
 
+        # A stored single-shard card with `samplesPerCandidate: 1` intentionally
+        # accepts one grading (where dispersion is 0.0 and cannot fail spread);
+        # production proposals enforce at least four judged gate shards.
         if len(gradings) < max(1, min(MIN_GRADINGS, len(shards) * samples)):
             if should_stop is not None and should_stop():
                 # A stop interrupted the grading. Nothing about the candidate was
