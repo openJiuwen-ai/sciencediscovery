@@ -62,6 +62,20 @@ Always read the matching form under `.github/ISSUE_TEMPLATE/` before creating
 an issue, and use its title prefix and required body sections. `config.yml`
 is chooser configuration, not a form.
 
+For `bug` or `feature` issues, include the
+`### Target Completion Date (完成时间)` section in `YYYY-MM-DD` format only when
+an explicit target date is provided by the user/operator. Do **not** derive or
+invent a completion date from `priority:*` labels in the agent; leave the
+section omitted and let the `Default Issue Completion Date` workflow perform a
+one-shot default fill once a `priority:*` label is applied (skipped for `rfc`
+issues, and never overwrites an existing date).
+
+```markdown
+### Target Completion Date (完成时间)
+
+YYYY-MM-DD
+```
+
 `gh issue create` does not render a YAML issue form. The web form applies the
 template's labels and issue type, but through the API `--label` and `--type`
 require push access and are silently dropped without it. Pass them only when
@@ -82,7 +96,9 @@ gh issue comment <n> --repo openJiuwen-ai/sciencediscovery --body-file .tmp/comm
 ```
 
 Read the issue back after create or edit and confirm the number, the English
-title, and that the body is the text you wrote.
+title, that any `### Target Completion Date (完成时间)` section present has a
+valid `YYYY-MM-DD` date (leaving it omitted for `rfc` issues or when no
+explicit date was provided), and that the body is the text you wrote.
 
 To put a screenshot in the body, reference a local image in the Markdown and
 pass the same path to `--attach`. `gh` rewrites the reference to a

@@ -1,0 +1,172 @@
+# Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# One-shot fill for `### Target Completion Date (完成时间)` based on issue priority
+# when the field is missing, blank, or `_No response_`.
+#
+# Policy (mirrors `.github/labels.json` -> `triagePolicy` & `migrations`;
+# parity is pinned by `.ci/issue-completion-date.test.mjs`):
+# - `priority:P0` -> created_at + 1 day (UTC+8)
+# - `priority:P1` -> created_at + 2 days (UTC+8)
+# - `priority:P2` -> created_at + 3 days (UTC+8)
+# - Legacy transition labels (`bug/P0..P3`, `priority/major`, `priority:P3`) are
+#   mapped to the corresponding canonical priority (`priority:P0..P2`) until
+#   Phase 2 retirement completes.
+# - No priority label yet -> leave empty until a `priority:P*` label is applied.
+# - `rfc` issues -> skipped per `.github/triage-policy.md`.
+# - One-shot only: once any Target Completion Date is present (human-entered or
+#   previously auto-populated), the workflow never rewrites the body on later
+#   label changes.
+
+name: Default Issue Completion Date
+
+on:
+  issues:
+    types: [opened, labeled]
+
+permissions:
+  issues: write
+
+concurrency:
+  group: issue-completion-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  ensure-completion-date:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const issueNumber = context.payload.issue.number;
+            const { data: issue } = await github.rest.issues.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issueNumber,
+            });
+            const body = issue.body || '';
+            const heading = '### Target Completion Date (完成时间)';
+
+            const SLA_DAYS = {
+              'priority:P0': 1,
+              'priority:P1': 2,
+              'priority:P2': 3,
+            };
+            const LEGACY_PRIORITY = {
+              'bug/p0': 'priority:P0',
+              'bug/p1': 'priority:P1',
+              'priority/major': 'priority:P1',
+              'bug/p2': 'priority:P2',
+              'bug/p3': 'priority:P2',
+              'priority:p3': 'priority:P2',
+            };
+            const SKIP_TYPES = new Set(['rfc']);
+
+            const labelNames = (issue.labels ?? []).map((label) =>
+              typeof label === 'string' ? label : label?.name || '',
+            );
+            const lowerLabels = labelNames.map((n) => n.toLowerCase());
+
+            if (lowerLabels.some((n) => SKIP_TYPES.has(n))) {
+              core.info(`#${issue.number} carries a skipped type label (rfc); skipping.`);
+              return;
+            }
+
+            // Resolve canonical priority (pick highest urgency / fewest days if multiple exist).
+            const matchedPriorities = [];
+            for (const name of labelNames) {
+              const canonical = Object.keys(SLA_DAYS).find(
+                (key) => key.toLowerCase() === name.toLowerCase(),
+              );
+              if (canonical) {
+                matchedPriorities.push(canonical);
+              } else if (LEGACY_PRIORITY[name.toLowerCase()]) {
+                matchedPriorities.push(LEGACY_PRIORITY[name.toLowerCase()]);
+              }
+            }
+
+            if (matchedPriorities.length === 0) {
+              core.info(`#${issue.number} has no priority label yet; waiting for priority:* label.`);
+              return;
+            }
+
+            matchedPriorities.sort((a, b) => SLA_DAYS[a] - SLA_DAYS[b]);
+            const priority = matchedPriorities[0];
+            const days = SLA_DAYS[priority];
+
+            // Compute created_at + days in UTC+8 (Asia/Shanghai).
+            // Adding a fixed +8h offset before slicing ISO UTC is exact only because
+            // Asia/Shanghai has no daylight saving time (DST); do not replace this with
+            // a DST-aware timezone conversion, which could shift due dates by a day.
+            const created = new Date(issue.created_at);
+            const due = new Date(created.getTime() + (8 + days * 24) * 3600 * 1000);
+            const dueStr = due.toISOString().slice(0, 10);
+            const renderedValue = `${dueStr} <!-- auto-completion-date:${priority} -->`;
+
+            // Match the heading with optional trailing horizontal spaces (`[^\S\r\n]*`)
+            // and either a newline + next line (`\r?\n+([^\r\n]*)`) or a same-line value
+            // (`([^\r\n]+)`), so both bare headings at EOF and same-line human values
+            // (e.g. `### Target Completion Date (完成时间) 2026-12-31`) are handled safely.
+            const headingSectionRe =
+              /(###\s*Target Completion Date \(完成时间\))[^\S\r\n]*(?:\r?\n+([^\r\n]*)|([^\r\n]+))?/;
+            const existingMatch = body.match(headingSectionRe);
+
+            if (existingMatch) {
+              const matchedHeading = existingMatch[1];
+              const rawValue = existingMatch[2] ?? existingMatch[3] ?? '';
+              const existingLine = rawValue.trim();
+
+              if (existingLine.startsWith('#')) {
+                // Blank value followed immediately by another Markdown heading:
+                // insert the date before the next heading without overwriting it.
+                const newBody = body.replace(
+                  headingSectionRe,
+                  `${matchedHeading}\n\n${renderedValue}\n\n${rawValue}`,
+                );
+                await github.rest.issues.update({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issue.number,
+                  body: newBody,
+                });
+                core.info(`#${issue.number} filled blank Target Completion Date before next heading: ${dueStr} (${priority}).`);
+                return;
+              }
+
+              if (existingLine !== '' && existingLine !== '_No response_') {
+                core.info(`#${issue.number} already has a Target Completion Date; skipping (one-shot fill).`);
+                return;
+              }
+
+              const newBody = body.replace(headingSectionRe, `${matchedHeading}\n\n${renderedValue}`);
+              await github.rest.issues.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issue.number,
+                body: newBody,
+              });
+              core.info(`#${issue.number} updated Target Completion Date to ${dueStr} (${priority}).`);
+              return;
+            }
+
+            const section = `${heading}\n\n${renderedValue}`;
+            const newBody = body.trimEnd() ? `${body.trimEnd()}\n\n${section}` : section;
+
+            await github.rest.issues.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issue.number,
+              body: newBody,
+            });
+            core.info(`#${issue.number} set default Target Completion Date to ${dueStr} (${priority}).`);
