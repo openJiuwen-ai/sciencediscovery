@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { appendFile, copyFile, mkdir, mkdtemp, readFile, readdir, rm, rmdir, symlink, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, rmdir, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
@@ -29,6 +29,13 @@ async function stage(t: TestContext) {
     copyFile(repositoryPath("application/scripts/nsh-syntax-check.mjs"), script),
     copyFile(repositoryPath("application/build/nsh-syntax-check-stub.nsi"), stub),
     copyFile(repositoryPath("application/build/installer.nsh"), installer),
+    // installer.nsh stages installer inputs from ${BUILD_RESOURCES_DIR}\extra
+    // in more than one macro (install_prewarm_sentinel.ps1 in customInit,
+    // install_file_warmup.ps1 in customInstall), so stage the whole product
+    // directory instead of the one file a single failing run happened to
+    // name: a future File input in that directory must not silently
+    // re-break this fixture.
+    cp(repositoryPath("application/build/extra"), join(build, "extra"), { recursive: true }),
   ]);
   const deps = repositoryPath("application/node_modules");
   if (existsSync(deps)) await symlink(deps, join(root, "node_modules"), "junction");

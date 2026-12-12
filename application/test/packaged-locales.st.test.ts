@@ -34,6 +34,12 @@ async function stage(t: TestContext, packs?: readonly string[] | "all") {
     copyFile(join(source, "electron.exe"), join(input, "electron.exe")),
     copyFile(new URL("../electron-builder.yml", import.meta.url), join(root, "electron-builder.yml")),
     copyFile(new URL("../scripts/after-pack-trim-locales.cjs", import.meta.url), join(root, "scripts", "after-pack-trim-locales.cjs")),
+    // electron-builder resolves the config's afterSign hook when it loads the
+    // config, so a build dies with "Cannot find module ...after-sign-refreeze.cjs"
+    // before packaging when only the afterPack hook is staged. The hook itself
+    // requires Node core modules only and no-ops on non-darwin packagers, so
+    // staging it cannot perturb these Windows locale assertions.
+    copyFile(new URL("../scripts/after-sign-refreeze.cjs", import.meta.url), join(root, "scripts", "after-sign-refreeze.cjs")),
     writeFile(join(root, "dist", "main.cjs"), "module.exports = {};\n"),
     writeFile(join(root, "package.json"), JSON.stringify({
       name: "owned-locale-shell", version: "1.0.0", author: "Local integration test",

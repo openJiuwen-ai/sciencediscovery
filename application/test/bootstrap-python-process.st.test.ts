@@ -49,6 +49,15 @@ async function prepare(t: TestContext, includeCaches = false) {
   ].join("; ")], root);
   const base = JSON.parse(baseInfo.stdout) as { base: string; version: string };
   await mkdir(bundled, { recursive: true });
+  // The packaged rail refuses a payload without a manifest
+  // (verifyFrozenPayload(..., { requireManifest: true }) in bootstrap.ts),
+  // and every case here boots through that rail. This venv fixture ships no
+  // frozen onedirs at all — resolveEntry only maps the `jw`/`services` roots
+  // onto the frozen trees, which a venv payload never creates — so the
+  // manifest that describes it verbatim is the empty one: schema version 1,
+  // no onedirs, no files. A populated manifest would fail as `missing`.
+  await writeFile(join(resources, "frozen-manifest.json"),
+    `${JSON.stringify({ schemaVersion: 1, onedirs: {}, files: [] }, null, 2)}\n`);
   const files = await readdir(base.base, { withFileTypes: true });
   await Promise.all(files.filter(item => item.isFile() && /^(pythonw?\.exe|python3.*\.dll|vcruntime.*\.dll)$/iu.test(item.name))
     .map(item => copyFile(join(base.base, item.name), join(bundled, item.name))));
