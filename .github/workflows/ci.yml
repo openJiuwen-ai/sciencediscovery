@@ -1328,6 +1328,41 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      # Render the guard report from whatever the gates actually filed. The
+      # JSON above is the machine contract; this is the same six metrics as one
+      # self-contained page a reader can open without downloading an artifact
+      # and running a script.
+      #
+      # Written OUTSIDE perf-metrics/ on purpose: that dir is uploaded whole
+      # as the D3 artifact and re-downloaded by the next run's trend chain, so
+      # a report written into it would ship twice and ride along in every
+      # later chain download. A sibling dir keeps each artifact holding one
+      # kind of thing.
+      #
+      # continue-on-error: a packaging job that failed upstream never created
+      # perf-metrics/, and the renderer exits 2 on a missing dir. This step
+      # must not be the reason a job that already failed reports a new cause —
+      # a red job's evidence is the JSON upload above, not a renderer error.
+      # The mkdir is required, not tidy: the renderer writeFileSyncs straight
+      # to --out and exits 2 on a missing parent, so without it this step would
+      # be swallowed by continue-on-error and never produce a report at all.
+      - name: Render the perf guard report
+        if: always()
+        continue-on-error: true
+        run: |
+          mkdir -p perf-report
+          node application/scripts/perf-report-html.mjs perf-metrics \
+            --out perf-report/perf_report_linux-${{ matrix.sea_dir }}.html
+
+      - name: Upload the perf guard report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-report-linux-${{ matrix.sea_dir }}-${{ github.sha }}
+          path: perf-report/perf_report_linux-${{ matrix.sea_dir }}.html
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Stage Runner SEA for the Windows desktop package
         run: |
           mkdir -p "dist/windows-runner-sea/linux-${{ matrix.sea_dir }}"
@@ -1965,6 +2000,41 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      # Render the guard report from whatever the gates actually filed. The
+      # JSON above is the machine contract; this is the same six metrics as one
+      # self-contained page a reader can open without downloading an artifact
+      # and running a script.
+      #
+      # Written OUTSIDE perf-metrics/ on purpose: that dir is uploaded whole
+      # as the D3 artifact and re-downloaded by the next run's trend chain, so
+      # a report written into it would ship twice and ride along in every
+      # later chain download. A sibling dir keeps each artifact holding one
+      # kind of thing.
+      #
+      # continue-on-error: a packaging job that failed upstream never created
+      # perf-metrics/, and the renderer exits 2 on a missing dir. This step
+      # must not be the reason a job that already failed reports a new cause —
+      # a red job's evidence is the JSON upload above, not a renderer error.
+      # The mkdir is required, not tidy: the renderer writeFileSyncs straight
+      # to --out and exits 2 on a missing parent, so without it this step would
+      # be swallowed by continue-on-error and never produce a report at all.
+      - name: Render the perf guard report
+        if: always()
+        continue-on-error: true
+        run: |
+          New-Item -ItemType Directory -Force -Path perf-report | Out-Null
+          node application/scripts/perf-report-html.mjs perf-metrics `
+            --out perf-report/perf_report_windows-x64.html
+
+      - name: Upload the perf guard report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-report-windows-x64-${{ github.sha }}
+          path: perf-report/perf_report_windows-x64.html
+          if-no-files-found: warn
+          retention-days: 14
+
       # Re-raise the smoke verdict. The smoke step runs with
       # continue-on-error (so a red smoke cannot suppress the installer
       # upload above), and continue-on-error marks a failing step as
@@ -2224,6 +2294,41 @@ jobs:
         with:
           name: perf-metrics-macos-arm64-${{ github.sha }}
           path: perf-metrics/
+          if-no-files-found: warn
+          retention-days: 14
+
+      # Render the guard report from whatever the gates actually filed. The
+      # JSON above is the machine contract; this is the same six metrics as one
+      # self-contained page a reader can open without downloading an artifact
+      # and running a script.
+      #
+      # Written OUTSIDE perf-metrics/ on purpose: that dir is uploaded whole
+      # as the D3 artifact and re-downloaded by the next run's trend chain, so
+      # a report written into it would ship twice and ride along in every
+      # later chain download. A sibling dir keeps each artifact holding one
+      # kind of thing.
+      #
+      # continue-on-error: a packaging job that failed upstream never created
+      # perf-metrics/, and the renderer exits 2 on a missing dir. This step
+      # must not be the reason a job that already failed reports a new cause —
+      # a red job's evidence is the JSON upload above, not a renderer error.
+      # The mkdir is required, not tidy: the renderer writeFileSyncs straight
+      # to --out and exits 2 on a missing parent, so without it this step would
+      # be swallowed by continue-on-error and never produce a report at all.
+      - name: Render the perf guard report
+        if: always()
+        continue-on-error: true
+        run: |
+          mkdir -p perf-report
+          node application/scripts/perf-report-html.mjs perf-metrics \
+            --out perf-report/perf_report_macos-arm64.html
+
+      - name: Upload the perf guard report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-report-macos-arm64-${{ github.sha }}
+          path: perf-report/perf_report_macos-arm64.html
           if-no-files-found: warn
           retention-days: 14
 
