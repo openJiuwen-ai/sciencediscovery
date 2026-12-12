@@ -34,7 +34,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import {
-  completeChatRequest, InvalidModelResponseError, ModelStreamTruncatedError, type ChatCompletionRequest,
+  completeChatRequest, InvalidModelResponseError, ModelStreamTruncatedError, type ChatCompletionRequest, type ModelWireDiagnostics,
 } from "@sciencediscovery/model";
 
 import { resolveProxyForUrl } from "@sciencediscovery/data-source";
@@ -167,6 +167,15 @@ export async function handleEvolveCompletion(
   const startedAt = new Date().toISOString();
 
   let upstream: Response;
+  let wire: ModelWireDiagnostics | undefined;
+  const wireLogFields = () => ({
+    wireStatus: wire?.httpStatus,
+    wireError: wire?.error?.classification,
+    wireAttempts: wire?.attempts,
+    wireFinishReason: wire?.finishReason,
+    hasReasoning: wire?.hasReasoning,
+    upstreamRequestId: wire?.upstreamRequestId?.split(apiToken).join("[redacted]"),
+  });
   // Timed, and logged at both ends, because a search that produces nothing
   // looks identical from outside whether the provider is slow, the proxy is
   // queueing, or the reply came back empty — and those need opposite fixes.
@@ -181,7 +190,12 @@ export async function handleEvolveCompletion(
     const controller = new AbortController();
     response.on("close", () => { if (!response.writableEnded) controller.abort(); });
     upstream = await completeChatRequest({ ...model, ...grant.thinking, ...stageThinking, apiToken, proxy: resolveProxyForUrl(deps.store.resolveProxy(model.proxyPolicy), model.baseUrl) }, body,
-      AbortSignal.any([controller.signal, grant.controller.signal, AbortSignal.timeout(CALL_CEILING_MS)]), deps.fetchImpl, undefined, true, MAX_EVENT_STREAM_BYTES);
+      AbortSignal.any([controller.signal, grant.controller.signal, AbortSignal.timeout(CALL_CEILING_MS)]), deps.fetchImpl, undefined, true, MAX_EVENT_STREAM_BYTES, {
+        // The evolve goal reserved a smaller completion budget on the strength
+        // of this explicit setting. A compatibility retry must keep it.
+        preserveThinkingControl: body.thinking?.type === "disabled" && body.max_tokens !== undefined,
+        onWireDiagnostics: (diagnostics) => { wire = diagnostics; },
+      });
   } catch (error) {
     inFlight.delete(began);
     const invalidResponse = error instanceof InvalidModelResponseError;
@@ -192,6 +206,7 @@ export async function handleEvolveCompletion(
     // (#1669 review F5, option A).
     const truncatedStream = error instanceof ModelStreamTruncatedError;
     apiLog.warn(invalidResponse ? "evolve_llm_invalid_response" : "evolve_llm_unreachable", {
+      ...wireLogFields(),
       elapsedMs: Date.now() - began,
       reason: error instanceof Error ? error.message.split(apiToken).join("[redacted]") : "Unknown model failure", runId,
     });
@@ -220,7 +235,9 @@ export async function handleEvolveCompletion(
     // whose name looks like a credential, and it redacted these — which left
     // the log unable to answer the one question it was added for. These are
     // counts of output, not secrets.
+    ...wireLogFields(),
     completionCount: spend.outputTokens ?? -1,
+    reasoningCount: spend.reasoningTokens ?? -1,
     contentChars: typeof content === "string" ? content.length : -1,
     elapsedMs: Date.now() - began,
     // The pair that separates "the model thought and said nothing" from "the

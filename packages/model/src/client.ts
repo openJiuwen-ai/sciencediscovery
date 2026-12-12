@@ -288,6 +288,8 @@ export interface ModelClientPolicy {
   fetchImpl?: typeof fetch;
   /** Auxiliary completions may normalize a provider JSON response to a stream request. */
   acceptJsonResponse?: boolean;
+  /** The caller's token budget depends on the explicit thinking control reaching the provider. */
+  preserveThinkingControl?: boolean;
   maxRetries: number;
   maxTokens: number;
   requestTimeoutMs: number;
@@ -405,7 +407,7 @@ export function modelEndpointIdentity(endpoint: ModelEndpoint): string {
   try { return new URL(endpoint.baseUrl).origin; } catch { return "invalid"; }
 }
 
-const UPSTREAM_REQUEST_ID_HEADERS = ["x-request-id", "request-id", "openai-request-id", "x-oneapi-request-id", "x-amzn-requestid"] as const;
+const UPSTREAM_REQUEST_ID_HEADERS = ["x-request-id", "request-id", "openai-request-id", "x-oneapi-request-id", "x-amzn-requestid", "cf-ray"] as const;
 
 function upstreamRequestIdOf(headers: Record<string, string | string[] | undefined>): string | undefined {
   for (const key of UPSTREAM_REQUEST_ID_HEADERS) {
@@ -1082,9 +1084,10 @@ function rejectedFieldsFallback(request: ThinkingControlRequest, status: number 
   return { fallback, fields };
 }
 
-function withoutKnownRejectedFields(endpoint: ModelEndpoint, request: ThinkingControlRequest): ThinkingControlRequest {
-  const fields = rejectedFieldsByEndpoint.get(rejectedFieldEndpointKey(endpoint));
-  return (fields?.size ? withoutFields(request, [...fields]) : undefined) ?? request;
+function withoutKnownRejectedFields(endpoint: ModelEndpoint, request: ThinkingControlRequest, preserveThinkingControl: boolean): ThinkingControlRequest {
+  const known = rejectedFieldsByEndpoint.get(rejectedFieldEndpointKey(endpoint));
+  const fields = [...(known ?? [])].filter(field => !preserveThinkingControl || !thinkingControlFields.includes(field));
+  return (fields.length ? withoutFields(request, fields) : undefined) ?? request;
 }
 
 function rememberRejectedFields(endpoint: ModelEndpoint, fields: Iterable<string>): void {
@@ -1170,7 +1173,8 @@ async function streamOpenAiTurn(
   recorder: ModelWireRecorder,
 ): Promise<ModelTurn> {
   const variant = endpointVariant(endpoint);
-  let request = withoutKnownRejectedFields(endpoint, createModelRequest(endpoint, systemPrompt, history, tools, policy, true));
+  const preserveThinkingControl = policy.preserveThinkingControl === true;
+  let request = withoutKnownRejectedFields(endpoint, createModelRequest(endpoint, systemPrompt, history, tools, policy, true), preserveThinkingControl);
   // A provider may report unknown fields one 400 at a time, so each 400 strips
   // only the fields it names and the request is reissued. The memory is written
   // once such a request actually succeeds: a fallback that itself fails (429,
@@ -1185,7 +1189,7 @@ async function streamOpenAiTurn(
     } catch (error) {
       lastError = error;
       const retry = retryWithoutRejectedFields(request, error);
-      if (!retry) throw error;
+      if (!retry || (preserveThinkingControl && [...retry.fields].some(field => thinkingControlFields.includes(field)))) throw error;
       for (const field of retry.fields) rejectedHere.add(field);
       recorder.retry("provider_http");
       request = retry.fallback;

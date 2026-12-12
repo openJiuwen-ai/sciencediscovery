@@ -335,11 +335,10 @@ def is_permanent_quota(detail: str) -> bool:
 OUTPUT_RESERVATION_TOKENS = 32768
 
 class IdeaTreeEngine:
-    # Retry budget for the model transport, shared by 429 and 5xx: one retry
-    # after the first attempt. The protocol-compatibility suite pins exactly
-    # two upstream calls on a persistent provider failure, so enlarging this
-    # needs that suite updated in the same change.
     MAX_ATTEMPTS = 2
+    # A bad gateway can persist past the first short backoff while the upstream
+    # is recovering. Give this status two chances, within the same stage call.
+    BAD_GATEWAY_ATTEMPTS = 3
     # Longest single backoff wait. A provider may ask for more, but the wait
     # must stay bounded and pause/cancel must stay responsive.
     MAX_RETRY_AFTER_SECONDS = 60.0
@@ -386,8 +385,8 @@ class IdeaTreeEngine:
     def retry_delay(self, error: urllib.error.HTTPError, attempt: int) -> float:
         """Backoff before retrying `attempt` (0-based). Honors the provider's
         Retry-After delay when it is a plain number of seconds, capped so the
-        wait stays bounded; otherwise the fixed backoff the Agent client uses
-        (500ms, doubling, capped at 4s)."""
+        wait stays bounded. Bad-gateway retries start at two seconds; the other
+        transient responses keep the original 500ms backoff."""
         headers = getattr(error, 'headers', None) or {}
         try:
             after = float(headers.get('Retry-After'))
@@ -395,7 +394,8 @@ class IdeaTreeEngine:
             after = None
         if after is not None and math.isfinite(after):
             return max(0.0, min(after, self.MAX_RETRY_AFTER_SECONDS))
-        return min(4.0, 0.5 * 2 ** attempt)
+        base_delay = 2.0 if error.code == 502 else 0.5
+        return min(4.0, base_delay * 2 ** attempt)
 
     def wait_for_retry(self, delay: float) -> None:
         """Wait out a retry delay in short slices, so pause/cancel lands
@@ -416,27 +416,27 @@ class IdeaTreeEngine:
         fields = dict(messages=[dict(role='system', content=system), dict(role='user', content=json.dumps(payload, ensure_ascii=False))])
         body = json.dumps(fields).encode()
         request = urllib.request.Request(self.endpoint['url'], data=body, headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + self.endpoint['token']})
-        for attempt in range(self.MAX_ATTEMPTS):
+        for attempt in range(self.BAD_GATEWAY_ATTEMPTS):
+            self.check_stop()
             try:
                 with urllib.request.urlopen(request, timeout=1230) as response:
                     result = json.load(response)
                 usage = result.get('usage')
                 return result['choices'][0]['message']['content'], usage.get('total_tokens') if isinstance(usage, dict) else None
             except urllib.error.HTTPError as error:
-                detail = error.read(1000).decode(errors='replace')
                 try:
-                    if error.code == 429 and is_permanent_quota(detail):
-                        raise RuntimeError(f"Model HTTP 429: permanent quota error, not retried: {detail}") from error
-                    if (error.code == 429 or error.code >= 500) and attempt + 1 < self.MAX_ATTEMPTS:
-                        self.wait_for_retry(self.retry_delay(error, attempt))
-                        continue
-                    if error.code == 429:
-                        raise RuntimeError(f"Model HTTP 429: retry budget exhausted after {self.MAX_ATTEMPTS} attempts: {detail}") from error
-                    raise RuntimeError(f"Model HTTP {error.code}: {detail}") from error
+                    detail = error.read(1000).decode(errors='replace')
                 finally:
                     error.close()
-            except (urllib.error.URLError, TimeoutError):
-                raise
+                if error.code == 429 and is_permanent_quota(detail):
+                    raise RuntimeError(f"Model HTTP 429: permanent quota error, not retried: {detail}") from error
+                if error.code == 429 or error.code >= 500:
+                    limit = self.BAD_GATEWAY_ATTEMPTS if error.code == 502 else self.MAX_ATTEMPTS
+                    if attempt + 1 < limit:
+                        self.wait_for_retry(self.retry_delay(error, attempt))
+                        continue
+                    raise RuntimeError(f"Model HTTP {error.code}: retry budget exhausted after {attempt + 1} attempts: {detail}") from error
+                raise RuntimeError(f"Model HTTP {error.code}: {detail}") from error
 
     async def await_model_call(self, call):
         """Wait for one model call, but not past a queued pause/end.

@@ -95,6 +95,7 @@ class CompletionUsage:
     total: int
     completion: int
     capped: bool
+    reasoning: Optional[int] = None
 
 
 def completion_for(
@@ -347,12 +348,15 @@ def completion_for(
             usage = usage if isinstance(usage, dict) else {}
             completion = usage.get("completion_tokens")
             total = usage.get("total_tokens")
+            details = usage.get("completion_tokens_details")
+            reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
             valid = lambda value: (isinstance(value, (int, float)) and not isinstance(value, bool)
                                    and 0 <= value <= 2**53 - 1 and int(value) == value and (isinstance(value, int) or math.isfinite(value)))
             if valid(total) and valid(completion) and total >= completion:
                 try:
                     report(CompletionUsage(total=int(total), completion=int(completion),
-                                           capped=completion >= max_tokens - 2))
+                                           capped=completion >= max_tokens - 2,
+                                           reasoning=int(reasoning) if valid(reasoning) and reasoning <= completion else None))
                 except Exception:  # Accounting is best effort; retain the already-paid answer.
                     log.warning("completion usage could not be recorded")
         return _first_text(body), False

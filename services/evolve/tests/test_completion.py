@@ -267,18 +267,25 @@ def test_structural_422_after_truncation_reports_the_second_body(monkeypatch):
     assert "model_stream_truncated" not in failures[0]
 
 
-def test_capped_empty_completion_is_charged_once_without_retry(monkeypatch):
+@pytest.mark.parametrize("reported_reasoning", [None, 15999])
+def test_capped_empty_completion_is_charged_once_without_retry(monkeypatch, reported_reasoning):
     import io
     calls, usage = [], []
 
     def respond(*args, **kwargs):
         calls.append(1)
-        return io.BytesIO(b'{"choices":[{"message":{"content":null},"finish_reason":"length"}],"usage":{"completion_tokens":16000,"total_tokens":16010}}')
+        response_usage = dict(completion_tokens=16000, total_tokens=16010)
+        if reported_reasoning is not None:
+            response_usage["completion_tokens_details"] = dict(reasoning_tokens=reported_reasoning)
+        return io.BytesIO(json.dumps(dict(
+            choices=[dict(message=dict(content=None), finish_reason="length")], usage=response_usage,
+        )).encode())
 
     monkeypatch.setattr("urllib.request.urlopen", respond)
     assert completion_for("http://synthetic.test", "token", on_usage=usage.append)("hello") == ""
     assert len(calls) == 1
     assert len(usage) == 1 and usage[0].capped and usage[0].total == 16010
+    assert usage[0].reasoning == reported_reasoning
 
 
 def test_stop_after_failure_prevents_retry(monkeypatch):

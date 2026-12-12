@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import type { RuntimeMessage } from "@sciencediscovery/runtime-core";
-import { classifyModelWireError, createModelRequest, normalizeUsage, proxyDispatcher, resolveModelClientPolicy, streamModelTurn, modelWireDiagnosticsOf, ModelResponseSizeError, ModelRequestError, ModelJsonResponse, type ModelEndpoint } from "./client.js";
+import { classifyModelWireError, createModelRequest, normalizeUsage, proxyDispatcher, resolveModelClientPolicy, streamModelTurn, modelWireDiagnosticsOf, ModelResponseSizeError, ModelRequestError, ModelJsonResponse, type ModelEndpoint, type ModelStreamCallbacks } from "./client.js";
 import { request } from "undici";
 import { Readable } from "node:stream";
 
@@ -76,6 +76,7 @@ export async function completeChatRequest(
   maxResponseBytes = 4 * 1024 * 1024,
   streamUpstream = false,
   maxEventStreamBytes = maxResponseBytes,
+  streamControls?: Pick<ModelStreamCallbacks, "onWireDiagnostics"> & { preserveThinkingControl?: boolean },
 ): Promise<Response> {
   const unsupported = Object.keys(body).filter(k => !["messages", "model", "max_tokens", "temperature", "top_p", "thinking", "tools", "stream"].includes(k));
   if (unsupported.length) throw new Error(`Unsupported model parameters: ${unsupported.join(", ")}`);
@@ -97,13 +98,15 @@ export async function completeChatRequest(
         maxTokens: body.max_tokens ?? resolveModelClientPolicy().maxTokens,
         maxRetries: 0, requestTimeoutMs: 20 * 60_000, maxResponseBytes, maxEventStreamBytes, fetchImpl, acceptJsonResponse: true,
         temperature: body.temperature, topP: body.top_p, thinking: body.thinking,
-      }, signal);
+        preserveThinkingControl: streamControls?.preserveThinkingControl,
+      }, signal, { onWireDiagnostics: streamControls?.onWireDiagnostics });
       if (!turn.completionObserved) throw new ModelStreamTruncatedError("Model stream ended without a completion marker");
       const usage = turn.usage;
       const completion = JSON.stringify({ choices: [{ message: turn.assistantMessage,
         finish_reason: turn.truncated ? "length" : turn.toolCalls.length ? "tool_calls" : "stop" }],
         ...(usage ? { usage: { prompt_tokens: usage.inputTokens, completion_tokens: usage.outputTokens,
           total_tokens: usage.totalTokens, cache_read_input_tokens: usage.cacheReadTokens,
+          ...(usage.reasoningTokens == null ? {} : { completion_tokens_details: { reasoning_tokens: usage.reasoningTokens } }),
           cache_creation_input_tokens: usage.cacheWriteTokens } } : {}) });
       if (maxEventStreamBytes > maxResponseBytes && Buffer.byteLength(completion) > maxResponseBytes) {
         throw new InvalidModelResponseError(`Model completion exceeds the byte limit (${maxResponseBytes} bytes)`);

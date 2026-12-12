@@ -287,6 +287,8 @@ does. Set one only for a reason you can give in a line:
 > **Checkpoint 3** (`step: 3`). Show the shape in the card: what one unit is, how much is held
 > out, how many expansions with how many workers, and roughly what that costs in time and model
 > calls.
+> Keep the parent Run's thinking mode and effort unless the user asked to change them. Omit those
+> fields from both tools when inheriting, so the budget preview and the search use the same settings.
 > Call `get_evolve_budget` first and read the money line off it — the per-call token ceiling you
 > will actually get, times the expansion count, against the run's total token cap. Call it rather
 > than guessing: the ceiling depends on whether this endpoint can turn thinking off at all, and

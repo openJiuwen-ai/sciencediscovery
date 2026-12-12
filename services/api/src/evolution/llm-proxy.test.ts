@@ -111,7 +111,7 @@ test("a run token buys exactly one run's completions and nothing else", async ()
       });
       return new Response(JSON.stringify({
         choices: [{ message: { content: "```python\nprint(1)\n```" } }],
-        usage: { completion_tokens: 40, prompt_tokens: 100, total_tokens: 140 },
+        usage: { completion_tokens: 40, completion_tokens_details: { reasoning_tokens: 12 }, prompt_tokens: 100, total_tokens: 140 },
       }), { headers: { "content-type": "application/json" }, status: 200 });
     }) as never,
     store,
@@ -121,6 +121,7 @@ test("a run token buys exactly one run's completions and nothing else", async ()
   const token = tokens.issue("run-1", "s1", "model-1");
   const ok = await completion(origin, "run-1", token);
   assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).usage.completion_tokens_details.reasoning_tokens, 12);
 
   // The same token is worthless for any other run.
   assert.equal((await completion(origin, "run-2", token)).status, 401);
@@ -406,6 +407,42 @@ test("the caller's thinking setting reaches the provider, unlike its model", asy
   // The model is still not the caller's to choose: one changes how the chosen
   // model answers, the other changes who is billed.
   assert.equal(seen[0]?.model, "glm-5.2");
+});
+
+test("an explicit quiet token budget keeps thinking off even when the gateway rejects the field", async () => {
+  const tokens = new RunTokenRegistry();
+  const model = { ...MODEL, model: "deepseek-v4.1-flash-1017", apiVariant: "deepseek", baseUrl: "https://quiet-budget.test/v1" };
+  const { store } = fakeStore({ model });
+  const seen: Array<Record<string, unknown>> = [];
+  const { origin } = await mount({
+    fetchImpl: (async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      seen.push(body);
+      return body.thinking
+        ? Response.json({ error: { message: "Unknown parameter: thinking" } }, { status: 400 })
+        : Response.json({ choices: [{ message: { content: "candidate" } }] });
+    }) as never,
+    store,
+    tokens,
+  });
+  const ask = (maxTokens?: number) => fetch(`${origin}/internal/evolve-llm/run-1/v1/chat/completions`, {
+    body: JSON.stringify({ messages: [{ content: "improve this program", role: "user" }],
+      thinking: { type: "disabled" }, max_tokens: maxTokens }),
+    headers: { authorization: `Bearer ${tokens.issue("run-1", "s1", model.id)}`, "content-type": "application/json" },
+    method: "POST",
+  });
+
+  // A completion without a budget-dependent setting may fall back and cache
+  // the rejection. A search must still send its explicit setting by design.
+  assert.equal((await ask()).status, 200);
+  assert.equal(seen.length, 2);
+  assert.equal(seen[1]?.thinking, undefined);
+  const response = await ask(16_000);
+  assert.equal(response.status, 400);
+  assert.match(JSON.stringify(await response.json()), /Unknown parameter: thinking/);
+  assert.equal(seen.length, 3);
+  assert.deepEqual(seen[2]?.thinking, { type: "disabled" });
+  assert.equal(seen[2]?.max_tokens, 16_000);
 });
 
 test("a caller that says nothing about thinking has nothing added", async () => {
