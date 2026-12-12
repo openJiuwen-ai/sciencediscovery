@@ -174,6 +174,7 @@ Self-check before delivery:
 - **Contradiction preservation**: all contradictions surfaced verbatim — none resolved, merged, or dropped
 - **No invention**: no claims beyond input Domain Summaries — Recommendations derive from findings only
 - **Format compliance**: follows user format or default template; single-domain annotations present when applicable; Verdict included
+- **Pre-declare filename & heading check**: before calling `declare_artifact`, verify the output filename/path matches the requested name verbatim and all required ATX headings (e.g., exact `## Methods`, `## Results`, `## References` outside code fences) are present so downstream delivery audit passes on the first try without re-audit.
 
 ### Step 3: Document Results
 

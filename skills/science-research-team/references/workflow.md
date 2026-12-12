@@ -170,6 +170,8 @@ Run knowledge discovery and evidence extraction, then integrate findings into a 
 
 #### Step 2.4 — Integrate the Knowledge Summary
 
+Keep the summary concise and pointer-based: stitch sub-agent findings into `knowledge_summary.md` by referencing workspace data paths (`literature_sources.json`, `evidence.json`) rather than copying raw tables or long abstracts, so downstream handoffs stay fast.
+
 Stitch sub-agent outputs into a single Knowledge Summary(see summary format below) according to the following rules:
    1. **Schema rule** — all required sections present, no placeholder text
    2. **Content rule** — addresses the scoped objective, no off-topic content, no new claims outside the knowledge domain, provenance for every finding
@@ -352,10 +354,11 @@ Run the validations on the report:
    - **Contradictions surfaced** — inter-domain contradictions are listed verbatim, not silently resolved
 
    **On failure** — ask for re-emit (max 1 retry).
+- Do NOT edit or rewrite `report-writer`'s deliverable yourself once format/delivery validation passes (`ok: true`) — post-audit edits invalidate the audit and force a redundant re-audit round.
 
 ### Step 6 — Final delivery
 
-Deliver whatever the report-writer produced to the user, with:
+Keep the final reply concise (do not paste the entire report body into chat). Deliver whatever the report-writer produced to the user, with:
    - Which domains ran, which round finalized each
    - Any unresolved issues
    - The iteration trail (`accepted` / iteration cap / format error / kick-back retry)
