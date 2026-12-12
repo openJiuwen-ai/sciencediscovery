@@ -1096,20 +1096,52 @@ jobs:
       # ⑤ first chat: drive ONE real conversation through the packaged binary
       # and judge the api domain's eight segments plus the end-to-end window.
       #
-      # DAILY ONLY for now. The three D1 metrics above are second-scale file
-      # operations; this step launches the whole stack (payload unpack,
-      # gateway provisioning, a real agent run) and is the one part of the job
-      # measured in minutes. A PR that only touches application code should not
-      # pay for it before the numbers have ever been seen on real runners —
-      # the first daily runs are also what make the budgets honest, and a gate
-      # that fails on an uncalibrated budget teaches people to ignore it.
+      # DAILY AND PACKAGE, PROPOSED on PR #2475 — the package half is a new
+      # tier call awaiting a maintainer's sign-off. The three D1 metrics above
+      # are second-scale file operations; this step launches the whole stack
+      # (payload unpack, gateway provisioning, a real agent run) and is the one
+      # part of the job measured in minutes. A PR that only touches application
+      # code should not pay for it before the numbers have ever been seen on
+      # real runners — the first daily runs are also what make the budgets
+      # honest, and a gate that fails on an uncalibrated budget teaches people
+      # to ignore it.
+      #
+      # `package` is in this condition because a packaging run is the tier
+      # that produces the artifact people actually download, and its
+      # perf-metrics are the ones a release reads. With `package` excluded, a
+      # package run shipped Linux binaries whose ⑤ window was never measured
+      # on that run at all: on run 48940230413 both Linux arches skipped this
+      # step, so the artifacts carried perf-1/2/6 and no perf-5, while macOS
+      # in the same run did carry perf-5-first-chat-mac.json — macOS runs its
+      # smoke inside build-mac-from-scratch.sh, which is not profile-gated.
+      # The trend chain's final gates line read `1-installer-size,
+      # 2-install-duration, 6-uninstall-residue` with no 5-first-chat.
+      #
+      # Widening to `package` is a NEW tier call, not an implementation of
+      # #2377's daily-only one, and it is not this PR's to make: the
+      # `needs-human` label on #2475 is that call still being open. What
+      # whoever takes it has to weigh is the cost, named here so the comment
+      # does not read as a fait accompli: a first chat that never terminates
+      # reds `binary`, which skips windows-desktop (needs [policy, l1, binary])
+      # and fails the gate job reported as `package-gate`, so that dispatch
+      # builds no Windows installer and publishes nothing. The Linux binaries
+      # survive — both upload steps run ahead of this one — and a re-dispatch
+      # recovers the rest. Against that: only a manual `package` dispatch pays
+      # it (profile is forced to `pr` for pull_request and `merge` for
+      # merge_group), --hang-only ignores the regression band so this cannot
+      # red on an uncalibrated budget, and without it a package run could be
+      # green AND carry no first-chat record, with nothing to notice.
+      #
+      # This widens WHICH TIERS RUN the step, not WHAT the step judges. The
+      # arguments, the budgets and the verdict logic are untouched.
       #
       # The `release` profile is deliberately NOT in this condition. It is a
-      # separate tier from `daily` (tier-policy.mjs lists them separately),
-      # and the decision on record covers the daily tier only; widening the
-      # condition here would ship an unagreed gate into the release path.
-      # Release wants this at least as much as daily does, so it is a question
-      # to settle once real daily numbers exist — not a silent default.
+      # separate tier from `daily` and `package` (tier-policy.mjs lists them
+      # separately); it was excluded from #2377's daily-only scope and is not
+      # part of the `package` proposal either, so widening here would ship an
+      # unagreed gate into the release path. Release wants this at least as
+      # much as they do, so it is a question to settle once real daily and
+      # package numbers exist — not a silent default.
       #
       # --hang-only: this runner has no baseline measured on ITS hardware, so
       # only the absolute hang layer is judged here. Say what that means for
@@ -1127,7 +1159,7 @@ jobs:
       # chain step with a prefix indexOf over this whole file, so a Linux step
       # sharing a name prefix would be read in its place.
       - name: Linux first-chat smoke + api gate (D2, ${{ matrix.arch }})
-        if: ${{ needs.policy.outputs.profile == 'daily' }}
+        if: ${{ needs.policy.outputs.profile == 'daily' || needs.policy.outputs.profile == 'package' }}
         env:
           SD_PERF_MACHINE: linux-${{ matrix.sea_dir }}
           SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
