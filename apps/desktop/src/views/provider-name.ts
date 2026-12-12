@@ -59,6 +59,22 @@ export function modelLabel(name: string): string {
 }
 
 /**
+ * The provider record a profile points at, when there still is one.
+ *
+ * `providerId` is optional on a profile, and the record it names can be gone;
+ * both cases answer `undefined`, which is what every caller treats as "no
+ * current provider name to show".
+ */
+export function modelProviderOf<T extends { id: string }>(
+  model: { providerId?: string },
+  providers: readonly T[] = [],
+): T | undefined {
+  return model.providerId === undefined
+    ? undefined
+    : providers.find((candidate) => candidate.id === model.providerId);
+}
+
+/**
  * How a model is named wherever the provider has to be visible too: the
  * composer's pill and menu rows, and the settings page.
  *
@@ -75,8 +91,6 @@ export function modelDisplayName(
   providers: readonly { id: string; name: string }[] = [],
 ): string {
   const stored = providerName(model.name);
-  const provider = model.providerId === undefined
-    ? undefined
-    : providers.find((candidate) => candidate.id === model.providerId);
+  const provider = modelProviderOf(model, providers);
   return provider === undefined ? stored : `${providerName(provider.name)}${LABEL_SEPARATOR}${modelLabel(stored)}`;
 }

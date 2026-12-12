@@ -61,10 +61,36 @@ export function isManagedCreditsBase(providerBaseUrl: string | undefined, accoun
  * gateway URL identifies it too; otherwise a renamed (or duplicated) provider
  * would stop receiving the rotated account token and fail with 401 forever.
  */
-export function isCreditsProvider(provider: { name?: string; baseUrl?: string } | undefined): boolean {
+export function isCreditsProvider(
+  provider: { name?: string; baseUrl?: string } | undefined,
+  accountsBase = accountsBaseUrl(),
+): boolean {
   if (!provider) return false;
   if (provider.name === CREDITS_PROVIDER_NAME) return true;
-  return isManagedCreditsBase(provider.baseUrl);
+  return isManagedCreditsBase(provider.baseUrl, accountsBase);
+}
+
+/**
+ * True for a model profile the signed-in account's credits pay for.
+ *
+ * The provider record answers it when the row still points at one, but a
+ * profile does not have to carry a `providerId`: a standalone profile — one the
+ * service wrote without a provider half, or one whose provider record is gone —
+ * mirrors the gateway URL in its own `baseUrl` (`ModelProfile.baseUrl`), and
+ * that URL is then the only evidence left (#2474). Either half is enough.
+ *
+ * Neither half matches a model name or version, so a provider the user renamed
+ * and a gateway that lists whatever it likes both stay recognised.
+ *
+ * `accountsBase` is the account service this build talks to; the default is the
+ * build's own, and passing it lets a test state which gateway it means.
+ */
+export function isCreditsModel(
+  model: { baseUrl?: string },
+  provider: { name?: string; baseUrl?: string } | undefined,
+  accountsBase = accountsBaseUrl(),
+): boolean {
+  return isManagedCreditsBase(model.baseUrl, accountsBase) || isCreditsProvider(provider, accountsBase);
 }
 
 function preferredModel(ids: string[]): string | undefined {
