@@ -1159,9 +1159,11 @@ export class EnvironmentStore {
       environment: structuredClone(environment),
       interpreterPath: details.interpreterPath,
       prefixPath: details.prefixPath,
-      // Authorized installs run outside the sandbox; execution always mounts
-      // the user's environment read-only so ordinary code cannot rewrite the
-      // interpreter that the next install executes on the host.
+      // Authorized installs run outside the sandbox. Where the platform can
+      // mount a prefix (Linux/macOS) execution mounts it read-only so ordinary
+      // code cannot rewrite the interpreter; the direct-execution provider
+      // (Windows) has no sandbox, so a session can write there — the capability
+      // reports readOnlyEnforced: false and settings say so.
       writable: false,
       revision: {
         channels: [],

@@ -79,17 +79,44 @@ function platformPaths(platform: ExternalEnvironmentPlatform): ExternalPlatformP
 }
 
 /**
- * Where an environment root keeps its interpreter. Windows uses `python.exe`
- * at the root, POSIX environments use `bin/python`.
+ * Where an environment root keeps its interpreter, in probe order.
+ *
+ * Windows has two layouts: conda puts `python.exe` at the root, while
+ * `python -m venv` (and uv) puts it under `Scripts\`; the root itself must
+ * also be accepted. POSIX environments use `bin/python`.
  */
+export function externalInterpreterCandidates(
+  environmentRoot: string,
+  platform: ExternalEnvironmentPlatform,
+): string[] {
+  const paths = platformPaths(platform);
+  return platform === "windows"
+    ? [paths.resolve(environmentRoot, "python.exe"), paths.resolve(environmentRoot, "Scripts", "python.exe")]
+    : [paths.resolve(environmentRoot, "bin", "python")];
+}
+
+/** The primary interpreter location for the platform (the first candidate). */
 export function externalInterpreterCandidate(
   environmentRoot: string,
   platform: ExternalEnvironmentPlatform,
 ): string {
+  return externalInterpreterCandidates(environmentRoot, platform)[0]!;
+}
+
+/**
+ * The environment root for an interpreter path. A venv keeps `pyvenv.cfg` and
+ * `conda-meta` one level above `bin`/`Scripts`, never inside it.
+ */
+export function externalPrefixPath(
+  interpreterPath: string,
+  platform: ExternalEnvironmentPlatform,
+): string {
   const paths = platformPaths(platform);
-  return platform === "windows"
-    ? paths.resolve(environmentRoot, "python.exe")
-    : paths.resolve(environmentRoot, "bin", "python");
+  const directory = paths.dirname(interpreterPath);
+  if (platform === "windows") {
+    return paths.basename(directory).toLowerCase() === "scripts" ? paths.dirname(directory) : directory;
+  }
+  return paths.basename(directory) === "bin" ? paths.dirname(directory) : directory;
 }
 
 /** True when Windows would refuse the path without long-path support. */
@@ -173,16 +200,25 @@ export async function resolveExternalInterpreter(
   const inputStats = await stat(interpreterPath).catch(() => undefined);
   if (!inputStats) throw new Error(`Interpreter path does not exist: ${inputPath}`);
   if (inputStats.isDirectory()) {
-    const candidate = externalInterpreterCandidate(interpreterPath, platformName);
-    const candidateStats = await stat(candidate).catch(() => undefined);
-    if (!candidateStats) {
+    let found: string | undefined;
+    for (const candidate of externalInterpreterCandidates(interpreterPath, platformName)) {
+      const candidateStats = await stat(candidate).catch(() => undefined);
+      if (candidateStats?.isFile()) { found = candidate; break; }
+    }
+    if (!found) {
       throw new Error(
         platformName === "windows"
           ? `This directory has no python.exe; choose the environment root or its python.exe: ${interpreterPath}`
           : `This directory has no bin/python; choose the environment root or its bin/python: ${interpreterPath}`,
       );
     }
-    interpreterPath = candidate;
+    interpreterPath = found;
+  }
+  if (platformName === "windows" && windowsPathExceedsLimit(interpreterPath)) {
+    throw new Error(
+      `The interpreter path is ${interpreterPath.length} characters, over the Windows limit of ${WINDOWS_MAX_PATH}; `
+      + "move the environment to a shorter directory",
+    );
   }
   const interpreterStats = await stat(interpreterPath);
   if (!interpreterStats.isFile()) {
@@ -200,10 +236,7 @@ export async function resolveExternalInterpreter(
     }
   }
 
-  const directory = paths.dirname(interpreterPath);
-  const prefixPath = platformName === "windows"
-    ? paths.dirname(interpreterPath)
-    : paths.basename(directory) === "bin" ? paths.dirname(directory) : directory;
+  const prefixPath = externalPrefixPath(interpreterPath, platformName);
   const isConda = await pathExists(paths.resolve(prefixPath, "conda-meta"));
   const isVenv = await pathExists(paths.resolve(prefixPath, "pyvenv.cfg"));
   if (!isConda && !isVenv) {

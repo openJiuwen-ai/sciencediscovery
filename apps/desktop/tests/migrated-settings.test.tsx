@@ -740,6 +740,62 @@ test("an external environment names its authorization and installs only after co
   } finally { await close(view); }
 });
 
+test("a Runner without read-only enforcement says so in the note and on the card", async () => {
+  const external: Environment = {
+    ...environment("venv"),
+    currentRevisionId: "external-rev-1",
+    external: {
+      architecture: "x86_64", inputPath: "C:\\envs\\venv", installAuthorized: false,
+      interpreterPath: "C:\\envs\\venv\\Scripts\\python.exe", platform: "windows",
+      prefixPath: "C:\\envs\\venv", provenanceId: "provenance", pythonVersion: "3.12.1",
+      validation: { checkedAt: "", packages: [], status: "valid" },
+    },
+    kind: "external",
+  };
+  const client = new Client(call => {
+    if (call.path === "/api/runners") return [];
+    if (call.path.endsWith("environment-setup")) return { ...setup, external: { readOnlyEnforced: false, supported: true } };
+    if (call.path.endsWith("environment-revisions")) return [];
+    if (call.path.endsWith("environments")) return [external];
+    throw new Error(`Unexpected ${call.path}`);
+  });
+  const view = await mount(<RunnerEnvironmentPane client={client} runnerId="local" onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.migrated.environments;
+  try {
+    assert.ok(markup(view).includes(text.externalUnenforcedNote));
+    assert.ok(markup(view).includes(text.externalUnenforced));
+    assert.ok(!markup(view).includes(text.externalReadOnly));
+  } finally { await close(view); }
+});
+
+test("a Runner that enforces read-only shows neither the note nor the unenforced label", async () => {
+  const external: Environment = {
+    ...environment("venv"),
+    currentRevisionId: "external-rev-1",
+    external: {
+      architecture: "x86_64", inputPath: "/venvs/venv", installAuthorized: false,
+      interpreterPath: "/venvs/venv/bin/python", platform: "linux",
+      prefixPath: "/venvs/venv", provenanceId: "provenance", pythonVersion: "3.12.1",
+      validation: { checkedAt: "", packages: [], status: "valid" },
+    },
+    kind: "external",
+  };
+  const client = new Client(call => {
+    if (call.path === "/api/runners") return [];
+    if (call.path.endsWith("environment-setup")) return { ...setup, external: { readOnlyEnforced: true, supported: true } };
+    if (call.path.endsWith("environment-revisions")) return [];
+    if (call.path.endsWith("environments")) return [external];
+    throw new Error(`Unexpected ${call.path}`);
+  });
+  const view = await mount(<RunnerEnvironmentPane client={client} runnerId="local" onConfirm={noConfirm} />);
+  const text = TEXT.settings.system.migrated.environments;
+  try {
+    assert.ok(!markup(view).includes(text.externalUnenforcedNote));
+    assert.ok(!markup(view).includes(text.externalUnenforced));
+    assert.ok(markup(view).includes(text.externalReadOnly));
+  } finally { await close(view); }
+});
+
 test("package source selections save quietly, reject unsupported presets and report failures", async () => {
   let refuseWrite = false;
   const client = new Client(call => {
