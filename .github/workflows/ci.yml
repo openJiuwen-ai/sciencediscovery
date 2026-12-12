@@ -2111,6 +2111,35 @@ jobs:
             bash application/scripts/build-mac-from-scratch.sh
           fi
 
+      # Publication sits BEFORE the residue sweep on purpose: build + verify
+      # (inside the step above, which also runs the perf smoke, the size and
+      # the install gates) are what decide whether this installer is
+      # trustworthy, so once they passed the artifacts are uploaded and a D7
+      # failure still reds the job without discarding a verified installer
+      # (#2396, the macOS twin of #2234). Deliberately no `if: always()`:
+      # that would also upload when the build or the verification failed,
+      # publishing an unverified .app under the release-facing name.
+      - name: Upload the macOS installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-macos-arm64-${{ github.sha }}
+          path: |
+            application/release/ScienceDiscovery-*-mac-arm64.dmg
+            application/release/ScienceDiscovery-*-mac-arm64.zip
+            application/release/latest-mac.yml
+            application/release/ScienceDiscovery-*-mac-arm64.zip.blockmap
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload the macOS uninstaller (signed mode evidence, F4)
+        if: ${{ needs.policy.outputs.macos_signed == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-macos-uninstaller-${{ github.sha }}
+          path: application/scripts/uninstall-mac.command
+          if-no-files-found: error
+          retention-days: 7
+
       # D7 (S6): uninstall-residue sweep — the smoke persisted its throwaway
       # .app/dataDir paths into perf-metrics/perf-6-residue-scan-targets-mac.json
       # (its EXIT trap wipes the dirs themselves first). Residue is judged BY
@@ -2226,27 +2255,6 @@ jobs:
           path: perf-metrics/
           if-no-files-found: warn
           retention-days: 14
-
-      - name: Upload the macOS installer
-        uses: actions/upload-artifact@v4
-        with:
-          name: package-macos-arm64-${{ github.sha }}
-          path: |
-            application/release/ScienceDiscovery-*-mac-arm64.dmg
-            application/release/ScienceDiscovery-*-mac-arm64.zip
-            application/release/latest-mac.yml
-            application/release/ScienceDiscovery-*-mac-arm64.zip.blockmap
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Upload the macOS uninstaller (signed mode evidence, F4)
-        if: ${{ needs.policy.outputs.macos_signed == 'true' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: package-macos-uninstaller-${{ github.sha }}
-          path: application/scripts/uninstall-mac.command
-          if-no-files-found: error
-          retention-days: 7
 
       # P3-2 first-collection: the runner's own measured first-run log, one
       # artifact per run. Baselines are refreshed from release-run logs on
