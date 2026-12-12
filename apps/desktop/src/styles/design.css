@@ -1987,35 +1987,54 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 /* ── permission ───────────────────────────────────────────────────────────────── */
 
 .permission-card {
-  display: block;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px 16px;
   margin: 10px 0 0;
-  padding: 14px 16px;
+  padding: 16px 24px 28px;
   border: 1px solid #ececec;
-  border-radius: 14px;
-  background: #fff;
-  box-shadow: 0 8px 28px rgba(25, 25, 25, 0.06);
+  border-radius: 24px 24px 0 0;
+  background: #fcfcfc;
 }
 
 .permission-head,
 .permission-body {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  display: contents;
 }
 
 .permission-eyebrow {
+  grid-column: 1;
+  grid-row: 1;
   color: #191919;
-  font-size: 14px;
-  font-weight: 500;
+  display: flex;
+  align-items: center;
+  min-height: 24px;
+  font-size: 12px;
+  font-weight: 600;
+  list-style: none;
 }
 
+.permission-eyebrow::-webkit-details-marker { display: none; }
+.permission-eyebrow::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  margin-left: 12px;
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  transform: rotate(45deg);
+}
+.permission-details[open] > .permission-eyebrow::after { transform: rotate(225deg); }
+
 .permission-card h4 {
-  margin: 6px 0 0;
-  font-size: 13px;
+  grid-column: 1 / -1;
+  grid-row: 2;
+  margin: 0;
+  font-size: 12px;
   font-weight: 400;
   line-height: 20px;
-  color: #4d4d4d;
+  color: #191919;
 }
 
 .permission-card > code,
@@ -2025,18 +2044,26 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 
 .permission-actions {
   display: flex;
+  grid-column: 2;
+  grid-row: 1;
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-self: start;
   gap: 8px;
-  margin-left: auto;
 }
 
 .permission-actions button {
-  height: 28px;
-  padding: 0 14px;
-  border: 1px solid #dcdcdc;
-  border-radius: 12px;
-  background: #fff;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 18px;
+  border: 1px solid #777;
+  border-radius: 999px;
+  background: transparent;
   color: #191919;
   font-size: 12px;
+  font-weight: 400;
+  line-height: 20px;
 }
 
 .permission-actions button:hover {
@@ -2044,18 +2071,25 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 }
 
 .permission-actions .danger-button {
-  color: #b3b3b3;
+  color: #191919;
 }
 
 .permission-details {
-  display: none;
+  grid-column: 1;
+  grid-row: 1;
+  align-self: start;
+  min-width: 0;
+  font-size: 12px;
+  color: #6b6b6b;
 }
 
-/* How long this question is waited for, stated under the resource. It takes a
-   full row of the wrapping body so it never sits beside the eyebrow. */
+.permission-details summary { margin: 0; cursor: pointer; }
+.permission-details dl { margin: 8px 0 0; }
+
+/* Expired requests retain an explanation below their summary. */
 .permission-wait {
-  flex: 1 0 100%;
-  margin: 6px 0 0;
+  grid-column: 1 / -1;
+  margin: 0;
   color: #8c8c8c;
   font-size: 12px;
   line-height: 18px;
@@ -2087,6 +2121,12 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 
 .permission-actions button:disabled:hover {
   background: #fff;
+}
+
+@media (max-width: 600px) {
+  .permission-card { grid-template-columns: minmax(0, 1fr); }
+  .permission-actions { grid-column: 1; grid-row: 2; justify-content: flex-start; }
+  .permission-card h4 { grid-column: 1; grid-row: 3; }
 }
 
 /* ── composer ───────────────────────────────────────────────────────────── */
@@ -2342,7 +2382,13 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   max-width: calc(100% - 48px);
 }
 
+.permission-seat:empty { display: none; }
+.permission-seat:not(:empty) { margin: 0 24px -16px; }
+.permission-seat .permission-card { margin-top: 0; }
+.permission-seat .permission-card + .permission-card { margin-top: 8px; }
+
 .composer-seat .composer {
+  z-index: 1;
   width: auto;
   max-width: none;
   min-height: 130px;

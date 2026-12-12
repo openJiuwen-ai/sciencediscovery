@@ -276,7 +276,7 @@ function permission(props: Partial<Parameters<typeof PermissionCard>[0]> = {}): 
 describe("a pending authorization offers exactly three answers", () => {
   it("shows the ask, the resource and all three buttons", () => {
     const html = permission();
-    assert.match(html, new RegExp(TEXT.permission.required));
+    assert.match(html, new RegExp(TEXT.permission.authorizationTitle));
     assert.match(html, /运行一段代码/);
     assert.match(html, /python:run/);
     for (const label of [TEXT.permission.allowOnce, TEXT.permission.allowMatching, TEXT.permission.deny]) {

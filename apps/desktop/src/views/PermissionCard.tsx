@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import type { PermissionDecision, PermissionRequest } from "../api/types.js";
-import { formatPermissionRequest, waitSeconds } from "../permission-summary.js";
+import { formatPermissionRequest } from "../permission-summary.js";
 import { formatStamp, TEXT } from "../text.js";
 
 /** The three answers, in the order the server ranks them: least to most.
@@ -65,35 +65,11 @@ export function PermissionCard({
   return (
     <article className={expired ? "permission-card permission-card-expired" : "permission-card"}>
       <div className="permission-body">
-        <span className="permission-eyebrow">
-          {expired ? TEXT.permission.expiredEyebrow : TEXT.permission.required}
-        </span>
-        {/* The sentence comes from the request's structured description, composed
-            in the language in force; a direct-host command keeps its newlines. */}
-        <h4 style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>
-          {asked === undefined ? null : <span className="permission-count">{asked}</span>}
-          {formatPermissionRequest(request)}
-        </h4>
-        <code>{request.resource}</code>
-        {/* How long this answer is waited for, stated where the question is
-            asked. The value is the run's own limit, not the current setting:
-            settings activate on the next run, so today's value would describe a
-            wait this request never had. Absent means the request predates the
-            field and no limit can be claimed. */}
-        {request.waitTimeoutMs === undefined ? null : (
-          <p className="permission-wait">
-            {expired
-              ? TEXT.permission.expiredNote
-              : request.waitTimeoutMs === 0
-                ? TEXT.permission.waitUnlimited
-                : TEXT.permission.waitLimited(waitSeconds(request.waitTimeoutMs))}
-          </p>
-        )}
-        {expired && request.waitTimeoutMs === undefined ? (
-          <p className="permission-wait">{TEXT.permission.expiredNote}</p>
-        ) : null}
         <details className="permission-details">
-          <summary>{TEXT.permission.details}</summary>
+          <summary className="permission-eyebrow" title={TEXT.permission.details}>
+            {expired ? TEXT.permission.expiredEyebrow : TEXT.permission.authorizationTitle}
+            {expired ? null : <span> (1)</span>}
+          </summary>
           <dl>
             <dt>{TEXT.permission.action}</dt>
             <dd>
@@ -115,6 +91,16 @@ export function PermissionCard({
             )}
           </dl>
         </details>
+        {/* The sentence comes from the request's structured description, composed
+            in the language in force; a direct-host command keeps its newlines. */}
+        <h4 style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>
+          {asked === undefined ? null : <span className="permission-count">{asked}</span>}
+          {formatPermissionRequest(request)}
+        </h4>
+        <code>{request.resource}</code>
+        {expired ? (
+          <p className="permission-wait">{TEXT.permission.expiredNote}</p>
+        ) : null}
       </div>
       <div className="permission-actions">
         {DECISIONS.map((entry) => (

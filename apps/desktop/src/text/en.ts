@@ -1340,6 +1340,7 @@ export const EN: Text = {
 
   permission: {
     required: "Permission required",
+    authorizationTitle: "Operation authorization",
     allowOnce: "Allow once",
     allowMatching: "Allow this kind",
     deny: "Deny",
