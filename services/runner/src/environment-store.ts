@@ -110,9 +110,13 @@ const RETRYABLE_NETWORK_CODES = new Set([
 const PERMANENT_PROVISIONING_FAILURE = /PackagesNotFoundError|nothing provides|UnsatisfiableError|dependency conflict|package conflict|No space left on device|ENOSPC|Permission denied|EACCES|Read-only file system|EROFS|ChecksumMismatchError|CondaVerificationError/iu;
 /** A package-channel transcript that means the network, not the request, failed. */
 // libmamba/curl phrases observed from the pinned 2.8.1 create path. The
-// `Transfer finalized, status:` shape is how libmamba reports an HTTP 5xx, and
-// curl reports transport failures through `Download error (<code>)`.
-const NETWORK_PROVISIONING_FAILURE = /HTTP\s+(?:000|408|429|5\d\d)|Transfer finalized,\s*status:\s*(?:408|429|5\d\d)|Download error \((?:6|7|28|35|56)\)|UND_ERR_[A-Z_]+|ECONNRESET|ECONNABORTED|ETIMEDOUT|EPIPE|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN|SocketTimeout|ConnectTimeout|ReadTimeout|Connection (?:failed|refused|timed out|reset|aborted)|Could not connect to server|Failed to connect to|Timeout was reached|Temporary failure in name resolution|Network is unreachable|RemoteDisconnected|IncompleteRead|Max retries exceeded|Failed to establish a new connection|TLS handshake timeout|SSL connection timeout|Could not resolve host|Failed to download/iu;
+// `Transfer finalized, status:` shape is how libmamba reports an HTTP status,
+// and curl reports transport failures through `Download error (<code>)`.
+//
+// A mirror answers 403 when it rate-limits or refuses an egress (TUNA does
+// this to overseas cloud IPs). A fresh attempt can clear that, while leaving
+// 403 out makes one blip fail the whole shard. Solver/disk stay permanent.
+const NETWORK_PROVISIONING_FAILURE = /HTTP\s+(?:000|403|408|429|5\d\d)|Transfer finalized,\s*status:\s*(?:403|408|429|5\d\d)|Download error \((?:6|7|28|35|56)\)|UND_ERR_[A-Z_]+|ECONNRESET|ECONNABORTED|ETIMEDOUT|EPIPE|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN|SocketTimeout|ConnectTimeout|ReadTimeout|Connection (?:failed|refused|timed out|reset|aborted)|Could not connect to server|Failed to connect to|Timeout was reached|Temporary failure in name resolution|Network is unreachable|RemoteDisconnected|IncompleteRead|Max retries exceeded|Failed to establish a new connection|TLS handshake timeout|SSL connection timeout|Could not resolve host|Failed to download/iu;
 const BUILT_IN_CONDA_CHANNELS = new Set<string>(
   ENVIRONMENT_PACKAGE_SOURCE_PRESETS.flatMap((preset) => [...preset.condaChannels]),
 );

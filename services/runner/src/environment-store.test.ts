@@ -741,6 +741,12 @@ test("the starter bootstrap retries the other network shapes emitted by pinned m
   const failures = [
     ["HTTP 503", new Error("critical libmamba Multiple errors occurred:\n"
       + "  Transfer finalized, status: 503 [http://127.0.0.1:8765/conda-forge/noarch/repodata.json] 17 bytes")],
+    // A mirror that refuses an egress answers 403 with no 5xx in the transcript:
+    // observed on a hosted runner fetching TUNA conda-forge (run 48936440082),
+    // where the single attempt failed the whole shard before any model call.
+    ["HTTP 403 from a mirror", new Error("critical libmamba Multiple errors occurred:\n"
+      + "  Transfer finalized, status: 403 [http://127.0.0.1:8765/conda-forge/linux-64/repodata.json] 6315 bytes\n"
+      + "  Subdir http://127.0.0.1:8765/conda-forge/linux-64 not loaded!\n (1)")],
     ["curl timeout", new Error("curl (28) Timeout was reached: Connection timed out after 60001 milliseconds\n"
       + "Download error (28) Operation timed out after 60001 milliseconds")],
     ["DNS lookup", new Error("curl (6) Could not resolve host: no-such-host.invalid\n"

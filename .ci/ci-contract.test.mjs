@@ -90,10 +90,13 @@ test("coverage source-map preparation does not run an unfiltered command without
 });
 
 const tsinghuaCondaChannel = "https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge";
-for (const { name, group, githubActions, channels, expectedChannels, absoluteRuntime } of [
+const ustcCondaChannel = "https://mirrors.ustc.edu.cn/anaconda/cloud/conda-forge";
+for (const { name, group, githubActions, channels, unreachable, expectedChannels, absoluteRuntime } of [
   { name: "mocked with a relative runtime path", group: "mocked", githubActions: "true", expectedChannels: "" },
   { name: "mocked with an absolute runtime path", group: "mocked", githubActions: "true", expectedChannels: "", absoluteRuntime: true },
   { name: "real in GitHub Actions", group: "real", githubActions: "true", expectedChannels: tsinghuaCondaChannel },
+  { name: "real in GitHub Actions when TUNA refuses the probe", group: "real", githubActions: "true",
+    unreachable: tsinghuaCondaChannel, expectedChannels: ustcCondaChannel },
   { name: "real in GitHub Actions with an explicit Conda source", group: "real", githubActions: "true", channels: "conda-forge", expectedChannels: "conda-forge" },
   { name: "real outside GitHub Actions", group: "real", githubActions: "", expectedChannels: "" },
 ]) {
@@ -123,7 +126,20 @@ printf started > "$SCIENCE_DISCOVERY_DATA_DIR/started.txt"
 printf '%s' "$SCIENCE_DISCOVERY_DATA_DIR" > "$PROBE_STACK"
 printf '%s' "\${SCIENCE_AGENT_SCIENTIFIC_CHANNELS:-}" > "$PROBE_CONDA_CHANNELS"
 exec sleep 30`);
-    await executable("bin/curl", 'test -f "$PROBE_STACK"');
+    // The launcher probes each Conda source with a ranged repodata request
+    // before starting the stack, then polls health. PROBE_CONDA_UNREACHABLE
+    // names a source that must fail the probe; any other reads as reachable.
+    await executable("bin/curl", `
+for argument in "$@"; do
+  case "$argument" in
+    */repodata.json.zst)
+      for refused in \${PROBE_CONDA_UNREACHABLE:-}; do
+        case "$argument" in *"$refused"*) exit 22 ;; esac
+      done
+      exit 0 ;;
+  esac
+done
+test -f "$PROBE_STACK"`);
     await executable("bin/ss", "exit 0");
     await executable(".e2e/node_modules/.bin/playwright", `
 test "$1" = test
@@ -144,6 +160,7 @@ fs.writeFileSync(process.env.PROBE_BROWSER, JSON.stringify({
         CI_E2E_BACKEND: "legacy", CI_E2E_FIXTURE: "standard", CI_E2E_PREPARED: "1", CI_E2E_PREPARE_ONLY: "0",
         E2E_STARTUP_COMMAND: "", CI_E2E_BROWSERS_DIR: "", CI_E2E_STACK_TIMEOUT_SECONDS: "5",
         GITHUB_ACTIONS: githubActions, SCIENCE_AGENT_SCIENTIFIC_CHANNELS: channels ?? "",
+        PROBE_CONDA_UNREACHABLE: unreachable ?? "",
         CI_ALLOW_REAL: "1", E2E_LLM_BASE_URL: "http://127.0.0.1", E2E_LLM_MODEL: "test-model", E2E_LLM_TOKEN: "test-token",
         CI_RUNTIME_DIR: runtime, CI_RESULTS_DIR: ".tmp/results with spaces",
         PROBE_STACK: join(root, "stack-data.txt"), PROBE_BROWSER: join(root, "browser-data.json"),

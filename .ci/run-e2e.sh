@@ -90,6 +90,32 @@ if [[ "$fixture" != standard && "$group" != mocked ]]; then echo 'Offline fixtur
 started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 swarm_lock_fd=""
 
+# The Conda sources this launcher may choose, in the order it prefers them.
+# A domestic mirror first (the egress is usually in China), then the second
+# domestic mirror, then the official channel as the last resort. Each is a
+# whole channel URL, so the value is also accepted by the operator whitelist.
+conda_source_candidates() {
+  node -e 'const p=require("./config/external-urls.json").package_source_presets;for(const id of ["tsinghua","ustc"])for(const c of p[id].conda_channels)console.log(c);console.log("conda-forge")'
+}
+
+# First candidate whose linux-64 repodata answers, using a 1 KiB range so a
+# probe costs nothing next to the 60 MiB index the real create would fetch.
+# A mirror that refuses this egress (403) or is slow loses to the next one,
+# which is the point: the choice is made by reachability, not by CI platform.
+reachable_conda_channel() {
+  local candidate
+  while IFS= read -r candidate; do
+    [[ -n "$candidate" ]] || continue
+    if curl --silent --fail --location --max-time 20 --range 0-1023 \
+        --output /dev/null "${candidate%/}/linux-64/repodata.json.zst"; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done < <(conda_source_candidates)
+  printf 'BLOCKED: no configured Conda source answered; set SCIENCE_AGENT_SCIENTIFIC_CHANNELS explicitly.\n' >&2
+  return 2
+}
+
 release_swarm_lock() {
   if [[ -n "${swarm_lock_fd:-}" ]]; then
     flock -u "$swarm_lock_fd" 2>/dev/null || true
@@ -501,9 +527,15 @@ fi
 
 # Give journey provenance checks the exact invocation used by this launcher.
 if [[ "$group" == real ]]; then
-  # Runner provisions its Python base before the fixture can save API package settings.
+  # Runner provisions its Python base before the fixture can save API package
+  # settings, so this launcher must pick a Conda channel up front. Which mirror
+  # answers follows the runner's egress, not whether this is GitHub Actions: a
+  # hosted runner is usually outside China and TUNA answers it with 403, while a
+  # self-hosted one often wants a domestic mirror. Probing a 1 KiB range request
+  # and taking the first source that answers turns a refusal into the next
+  # source instead of a shard that dies before the first model call.
   if [[ "${GITHUB_ACTIONS:-}" == true && -z "${SCIENCE_AGENT_SCIENTIFIC_CHANNELS:-}" ]]; then
-    SCIENCE_AGENT_SCIENTIFIC_CHANNELS=$(node -p 'require("./config/external-urls.json").package_source_presets.tsinghua.conda_channels.join(",")') || exit 2
+    SCIENCE_AGENT_SCIENTIFIC_CHANNELS=$(reachable_conda_channel) || exit 2
     export SCIENCE_AGENT_SCIENTIFIC_CHANNELS
   fi
   # Isolated real-test API only. Other Node children and normal product startup
