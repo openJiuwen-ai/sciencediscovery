@@ -1321,8 +1321,8 @@ export const EN: Text = {
   permission: {
     required: "Permission required",
     allowOnce: "Allow once",
-    allowMatching: "Allow matching actions in this session",
-    deny: "Skip (deny permission)",
+    allowMatching: "Allow this kind",
+    deny: "Deny",
     details: "Details",
     action: "Action",
     resource: "Resource",
