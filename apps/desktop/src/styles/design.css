@@ -1190,24 +1190,27 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   padding-left: 22px;
 }
 
+/* The design puts the number in a 46px gutter of its own, without the list's
+ *  own marker box. The number itself comes from the built-in `list-item`
+ *  counter rather than a counter of our own: a counter we reset would renumber
+ *  an ordered list whose author started it above 1 (`<ol start="5">`), and
+ *  would ignore `reversed` and per-item `value` as well. */
 .text ol {
   margin: 0 0 10px;
   padding-left: 0;
   list-style: none;
-  counter-reset: transcript-list;
 }
 
 .text ol > li {
   position: relative;
   padding-left: 46px;
-  counter-increment: transcript-list;
 }
 
 .text ol > li::before {
   position: absolute;
   top: 0;
   left: 14px;
-  content: counter(transcript-list) ".";
+  content: counter(list-item) ".";
 }
 
 .text li {

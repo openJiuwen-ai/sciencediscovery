@@ -105,11 +105,15 @@ test("ordered answer lists keep the number beside the design's text column (#240
   assert.equal(declaration(list, "padding-left"), "0");
   assert.equal(declaration(list, "list-style"), "none");
 
+  // A counter of our own would renumber a list the author started above 1
+  // (`<ol start="5">`), and would ignore `reversed` and per-item `value`.
+  assert.equal(declaration(list, "counter-reset"), undefined);
+
   const item = declarations(design, ".text ol > li");
   assert.equal(declaration(item, "padding-left"), "46px");
-  assert.equal(declaration(item, "counter-increment"), "transcript-list");
+  assert.equal(declaration(item, "counter-increment"), undefined);
 
   const marker = declarations(design, ".text ol > li::before");
   assert.equal(declaration(marker, "left"), "14px");
-  assert.equal(declaration(marker, "content"), 'counter(transcript-list) "."');
+  assert.equal(declaration(marker, "content"), 'counter(list-item) "."');
 });
