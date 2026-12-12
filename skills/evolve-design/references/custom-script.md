@@ -75,9 +75,11 @@ Probe first, in one call that is allowed to fail:
 `python -c "import importlib.util; print(importlib.util.find_spec('sciencediscovery_evolve') is not None)"`.
 If it prints `True`, copy the file from the installed package:
 `python -c "import shutil, sciencediscovery_evolve.evaluator_support as s; shutil.copy(s.__file__, '.')"`.
-In the packaged app the package is not importable, so use the frozen services launcher instead. It
-ships at `<install>/resources/envs-template/frozen/sd-services/sd-services/sd-services.exe` on
-Windows (bare `sd-services` on macOS); the dev rail keeps it at
+In the packaged app the package is not importable, so use the frozen services launcher instead. On
+Windows it is `<install>\resources\envs-template\frozen\sd-services\sd-services\sd-services.exe`
+(install root = the folder holding `ScienceDiscovery.exe`); on macOS
+`<install>/ScienceDiscovery.app/Contents/Resources/envs-template/frozen/sd-services/sd-services/sd-services`
+(bare launcher, no `.exe`). The dev rail keeps it at
 `<dataDir>/frozen/sd-services/sd-services/sd-services(.exe)` or
 `<repo>/.tmp-freeze-dist/sd-services/sd-services.exe`. With a reachable launcher,
 `<services-exe> evaluator-support --copy-to .` writes a byte-identical `./evaluator_support.py`, and
