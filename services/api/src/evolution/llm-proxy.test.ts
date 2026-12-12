@@ -121,7 +121,8 @@ test("a run token buys exactly one run's completions and nothing else", async ()
   const token = tokens.issue("run-1", "s1", "model-1");
   const ok = await completion(origin, "run-1", token);
   assert.equal(ok.status, 200);
-  assert.equal((await ok.json()).usage.completion_tokens_details.reasoning_tokens, 12);
+  const body = await ok.json() as { usage: { completion_tokens_details: { reasoning_tokens: number } } };
+  assert.equal(body.usage.completion_tokens_details.reasoning_tokens, 12);
 
   // The same token is worthless for any other run.
   assert.equal((await completion(origin, "run-2", token)).status, 401);

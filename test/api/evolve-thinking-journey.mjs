@@ -246,9 +246,16 @@ try {
     const current = { name: 'capped', algorithm: 'openevolve', kind: 'capped', calls: 0 };
     const { session } = await submit(current); const done = await settled(session);
     assert.equal(done.status, 'failed', JSON.stringify(done)); assert.equal(current.calls, 4);
-    const events = await api(`/api/evolve/runs/${done.id}/events`); assert.match(JSON.stringify(events), /hidden thinking/);
+    const events = await api(`/api/evolve/runs/${done.id}/events`);
+    const expansions = events.filter(({ event }) => event.type === 'expanded');
+    assert.equal(expansions.length, 4);
+    for (const { event } of expansions) {
+      assert.equal(event.valid, false);
+      assert.match(event.error, /no candidate code.*128000 output tokens.*per-call ceiling of 128000/);
+      assert.doesNotMatch(event.error, /reasoning tokens/);
+    }
     assert.equal(done.tokens, 4 * (128000 + 10));
-    return `${done.id}: failed with capped-thinking explanation; ${done.tokens} tokens, no repeated empty completion`;
+    return `${done.id}: failed at the model output ceiling; ${done.tokens} tokens, no repeated empty completion`;
   });
   await step('4. Stop an active model stream and recover', 'Public stop cancels upstream and settles stopped; fresh search succeeds', async () => {
     const current = { name: 'cancel', algorithm: 'puct', kind: 'cancel', calls: 0, closed: false };
