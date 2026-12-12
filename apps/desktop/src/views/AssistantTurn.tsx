@@ -26,6 +26,8 @@ import { isTerminalRunStatus } from "../run-stream/model.js";
 import type { AssistantTurn as Turn, AutoAuthorizedAction, PermissionEntry, RunStreamState } from "../run-stream/model.js";
 import { permissionAskIndex, permissionMatchingKey, refusedPermissions, visiblePermissions } from "../run-stream/permission.js";
 import { subagentTask } from "../run-stream/subagent.js";
+import { LEAD_AGENT_ID } from "../run-stream/model.js";
+import { pendingPermissions } from "../run-stream/permission.js";
 import type {
   ComposerReference,
   PermissionDecision,
@@ -764,6 +766,38 @@ function runningActivity(run: RunStreamState): string | undefined {
   return undefined;
 }
 
+/** The newest plan step the model marked in progress, if any. It is real
+ *  backend state (`plan.updated`), not an inferred stage. */
+function planActivity(run: RunStreamState): string | undefined {
+  // Defensive as well as the reducer's filter: a cached or older state must
+  // never attribute a subagent's step to the lead run.
+  if (run.plan?.agentId !== LEAD_AGENT_ID) return undefined;
+  const step = run.plan.items.find((item) => item.status === "in_progress")?.step.trim();
+  return step ? TEXT.conversation.workingPlan(step) : undefined;
+}
+
+/** The server's newest model turn (`agent.phase`). This is the fallback that
+ *  keeps a long model-only stretch moving: without it the line repeats one
+ *  sentence for the entire run (#1630). */
+function turnActivity(run: RunStreamState): string | undefined {
+  return run.phaseTurn === undefined ? undefined : TEXT.conversation.turnStage(run.phaseTurn);
+}
+
+/** Whether any delegated child is still running. A child pauses the parent
+ *  idle deadline (`beginExternalWait`) and a reopen cannot see its substream
+ *  progress, so the parent budget is not a valid quiet/overdue bound then. An
+ *  ordinary tool does not pause that deadline and keeps the note. */
+function hasRunningSubagent(run: RunStreamState): boolean {
+  return run.turns.some((turn) =>
+    turn.subagents.some((entry) => entry.subagent.status === "running"));
+}
+
+/** Whether an ordinary tool is still marked running. */
+function hasRunningTool(run: RunStreamState): boolean {
+  return run.turns.some((turn) =>
+    turn.tools.some((tool) => tool.trace.status === "running"));
+}
+
 /** The one line that stands in for everything a run did. `working` marks the
  *  lines whose icon is a turning ring rather than a still glyph: a live run
  *  that is thinking, not one that is waiting. `elapsed` is the live clock,
@@ -785,12 +819,20 @@ function foldLabel(
         ? blockedReasonLabel(run.blockedReason) ?? statusLabel(run.status)
         : undefined;
     if (waiting !== undefined) return { icon: "💭", title: waiting, working: false };
+    // Precedence is what the person is actually waiting on: a running tool,
+    // then a delegated child, then the model's own plan step, then the turn.
+    // The turn rides along on the first three so a tool-using stretch still
+    // shows that the run advanced between model calls.
+    const activity = runningActivity(run) ?? planActivity(run);
+    const turn = turnActivity(run);
     return {
       elapsed: run.startedAt === undefined
         ? undefined
         : TEXT.conversation.elapsedNow(Math.max(0, now - run.startedAt)),
       icon: "💭",
-      title: runningActivity(run) ?? TEXT.conversation.thinkingNow,
+      title: activity === undefined
+        ? turn ?? TEXT.conversation.thinkingNow
+        : turn === undefined ? activity : `${activity} · ${turn}`,
       working: true,
     };
   }
@@ -844,6 +886,86 @@ function RunFoldSummary({ run }: { run: RunStreamState }) {
       <span className="collapse-meta" {...collapseHint()} />
       <span aria-hidden="true" className="collapse-chev">›</span>
     </>
+  );
+}
+
+/** How long the transcript waits without a progress event before saying so.
+ *  Short turns never see this; a run that has gone quiet for half a minute is
+ *  the first moment "slow" deserves a different sentence from "working". */
+const PROGRESS_STALL_HINT_MS = 30_000;
+
+/**
+ * The elapsed-vs-expected line under a live run (#1630).
+ *
+ * Two real facts, and nothing else: how long since the last event the server
+ * actually reported, and how much of the run's own idle bound is left. The
+ * bound comes from `run.started` (`idleTimeoutMs`), so an overdue line says the
+ * server *may* have stopped the turn — it never claims a timeout that has not
+ * been reported. A record with no bound (or `0`, the server's "disabled" value)
+ * shows only the progress age, never invented budget wording.
+ *
+ * It draws nothing while the run is queued, blocked, or terminal: in the first
+ * two the wait is expected and about something else, and in the last the
+ * status line already tells the story.
+ */
+function RunProgressNote({ run }: { run: RunStreamState }) {
+  const now = useRunClock(!run.terminal);
+  if (
+    run.terminal
+    || isTerminalRunStatus(run.status)
+    || run.status !== "running"
+    || run.lastProgressAt === undefined
+  ) return null;
+  // The parent idle deadline is paused for a child run and for external/runner
+  // waits (`beginExternalWait`). A reopen also replays only the main run
+  // stream, so a still-working child's substream progress is invisible here.
+  // Showing the parent budget during a delegation would call a healthy long
+  // child overdue; the stage line stays, and the child's own timeout notice
+  // reports a hung child. A running tool does not pause that deadline, but its
+  // substream is also absent from the replay: until a genuinely live frame
+  // arrives, the only evidence is an old `tool.started`, which cannot prove the
+  // tool is silent. Suppress the note until then; a silent tool after a stale
+  // reopen has no pre-warning, and the server timeout notice covers it.
+  if (hasRunningSubagent(run)) return null;
+  // An approval wait pauses the same deadline and leaves the status `running`;
+  // the card is the whole state until the user answers. Calling that quiet
+  // stretch overdue would contradict a card that is still actionable.
+  if (pendingPermissions(run.permissions).length > 0) return null;
+  if (hasRunningTool(run) && run.lastProgressWasLive !== true) return null;
+  const since = Math.max(0, now - run.lastProgressAt);
+  const budget = run.idleTimeoutMs !== undefined && run.idleTimeoutMs > 0
+    ? run.idleTimeoutMs
+    : undefined;
+  if (budget === undefined ? since < PROGRESS_STALL_HINT_MS : since < Math.min(PROGRESS_STALL_HINT_MS, budget)) {
+    return null;
+  }
+  let announcement: string;
+  let overdue = false;
+  let text: string;
+  if (budget === undefined) {
+    announcement = TEXT.conversation.progressSlowAnnouncement;
+    text = TEXT.conversation.progressWaitingNoBudget(since);
+  } else if (since >= budget) {
+    overdue = true;
+    announcement = TEXT.conversation.progressOverdueAnnouncement;
+    text = TEXT.conversation.progressOverdue(since, budget);
+  } else {
+    announcement = TEXT.conversation.progressSlowAnnouncement;
+    text = TEXT.conversation.progressWaiting(since, budget - since, budget);
+  }
+  return (
+    <div
+      className={`status-strip run-progress-note${overdue ? " is-stalled" : ""}`}
+      data-overdue={overdue ? "true" : undefined}
+      role="status"
+    >
+      {/* The visible sentence ticks every second, but a screen reader should
+          hear only the state change. aria-hidden keeps the changing seconds out
+          of the live region; the sr-only sentence changes only on the slow →
+          overdue transition. */}
+      <span className="run-progress-visible" aria-hidden="true">{text}</span>
+      <span className="sr-only run-progress-announcement">{announcement}</span>
+    </div>
   );
 }
 
@@ -1063,7 +1185,11 @@ export const AssistantTurns = memo(function AssistantTurns({
         </div>
         <div className="body">
           {fold ? (
-            <details className="msg-collapse run-fold">
+            <details
+              className="msg-collapse run-fold"
+              data-progress-at={run.lastProgressAt}
+              data-progress-live={run.lastProgressWasLive === true ? "true" : undefined}
+            >
               <summary>
                 <RunFoldSummary run={run} />
               </summary>
@@ -1081,6 +1207,7 @@ export const AssistantTurns = memo(function AssistantTurns({
               </div>
             </details>
           ) : <RunDuration run={run} />}
+          <RunProgressNote run={run} />
           {continued}
           {stalled}
           {shown === undefined ? null : (

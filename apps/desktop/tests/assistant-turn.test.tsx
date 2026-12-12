@@ -580,6 +580,333 @@ describe("a running turn shows how long it has been going and what it is on", ()
   });
 });
 
+describe("a long live turn shows the real stage and its real budget (#1630)", () => {
+  const answered = {
+    responses: [{ content: "the answer", responseId: "a", settled: true, truncated: false }],
+    thinking: "a thought",
+    turn: 1,
+  };
+
+  it("names the server's model turn when no tool, child, or plan is running", () => {
+    // The reported 20-minute /idea-tree preparation is exactly this stretch:
+    // the server published agent.phase on every turn, and the transcript used
+    // to throw them away. The title now changes between model-only turns.
+    const third = render({ phaseTurn: 3, status: "running", turns: [turn(answered)] });
+    assert.match(third, /title="第 3 轮"/u);
+    assert.doesNotMatch(third, /正在规划下一步/u);
+    const fourth = render({ phaseTurn: 4, status: "running", turns: [turn(answered)] });
+    assert.match(fourth, /title="第 4 轮"/u);
+    assert.notEqual(third.match(/title="([^"]+)"/u)?.[1], fourth.match(/title="([^"]+)"/u)?.[1]);
+  });
+
+  it("prefers a running tool, then a plan step, and keeps the turn visible", () => {
+    const plan = {
+      agentId: "main",
+      items: [
+        { status: "completed", step: "load the cohort" },
+        { status: "in_progress", step: "fit the survival model" },
+      ],
+      toolCallId: "call-1",
+      turn: 4,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    } as const;
+    const planned = render({ phaseTurn: 4, plan, status: "running", turns: [turn(answered)] });
+    assert.match(planned, /title="正在执行计划：fit the survival model · 第 4 轮"/u);
+
+    const tool = render({
+      phaseTurn: 4,
+      plan,
+      status: "running",
+      turns: [turn({
+        tools: [{ after: -1, id: "c1", trace: { id: "c1", name: "run_shell", status: "running" } }],
+      })],
+    });
+    assert.match(tool, /title="正在运行 run_shell · 第 4 轮"/u);
+    assert.doesNotMatch(tool, /正在执行计划/u);
+  });
+
+  it("never names a subagent's plan as the lead stage", () => {
+    // plan.updated from a child shares the run stream. If a cached or older
+    // state still holds it, the live line must not attribute the child's work
+    // to the lead run.
+    const childPlan = {
+      agentId: "subagent:abc",
+      items: [{ status: "in_progress", step: "child thread work" }],
+      toolCallId: "call-child",
+      turn: 5,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    } as const;
+    const html = render({ phaseTurn: 5, plan: childPlan, status: "running", turns: [turn(answered)] });
+    assert.doesNotMatch(html, /child thread work/u);
+    assert.match(html, /title="第 5 轮"/u);
+  });
+
+  it("keeps the parent budget note while a tool is running", () => {
+    // An ordinary tool does not pause the parent idle deadline, so a silent
+    // tool is exactly the case the note is for.
+    const toolTurn = turn({
+      tools: [{ after: -1, id: "c1", trace: { id: "c1", name: "run_shell", status: "running" } }],
+    });
+    const stale = {
+      idleTimeoutMs: 240_000,
+      lastProgressAt: Date.now() - 300_000,
+      lastProgressWasLive: true,
+      phaseTurn: 5,
+      status: "running" as const,
+      turns: [toolTurn],
+    };
+    const overdue = render(stale);
+    assert.match(overdue, /data-overdue="true"/u);
+    assert.match(overdue, /data-progress-live="true"/u);
+    assert.match(overdue, /正在运行 run_shell/u);
+    assert.match(overdue, /可能已停止这一轮/u);
+
+    // A tool younger than the budget shows the hint, not an overdue claim.
+    const within = render({ ...stale, lastProgressAt: Date.now() - 45_000 });
+    assert.match(within, /run-progress-note/u);
+    assert.doesNotMatch(within, /data-overdue/u);
+    assert.match(within, /已 45 秒没有新进展/u);
+  });
+
+  it("suppresses the budget for a replay-only running tool", () => {
+    // A reopen replays the tool start but not the tool substream. The old
+    // start cannot prove the tool is silent, so the note must wait for a live
+    // frame; a silent tool is covered by the server timeout notice instead.
+    const tool = render({
+      idleTimeoutMs: 240_000,
+      lastProgressAt: Date.now() - 300_000,
+      lastProgressWasLive: false,
+      phaseTurn: 5,
+      status: "running",
+      turns: [turn({
+        tools: [{ after: -1, id: "c1", trace: { id: "c1", name: "run_shell", status: "running" } }],
+      })],
+    });
+    assert.doesNotMatch(tool, /run-progress-note/u);
+    assert.doesNotMatch(tool, /data-progress-live/u);
+    assert.match(tool, /正在运行 run_shell/u);
+  });
+
+  it("suppresses the budget while a permission request is pending and restores it after the answer", () => {
+    // The server pauses the run's idle deadline around waitForDecision; the run
+    // stays `running` and permission.required stamps the clock when the card
+    // appears. An overdue claim above a still-actionable approval card would be
+    // false, so the note waits for the answer just like it waits for a child.
+    const permission = {
+      request: {
+        action: "shell" as const,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        id: "perm-1",
+        resource: "shell:ls",
+        state: "pending" as const,
+        summary: "PERMISSION-SUMMARY",
+      },
+    };
+    const stale = {
+      idleTimeoutMs: 240_000,
+      lastProgressAt: Date.now() - 300_000,
+      permissions: [permission],
+      phaseTurn: 5,
+      status: "running" as const,
+      turns: [turn({ thinking: "waiting for the answer", turn: 1 })],
+    };
+
+    const overdue = render(stale);
+    assert.doesNotMatch(overdue, /run-progress-note/u);
+    assert.match(overdue, /PERMISSION-SUMMARY/u);
+    // Suppressing the budget note must not hide what the run is doing: the
+    // stage line and the thinking fold stay above and below the approval card.
+    assert.match(overdue, /第 5 轮/u);
+    assert.match(overdue, /waiting for the answer/u);
+
+    const within = render({ ...stale, lastProgressAt: Date.now() - 45_000 });
+    assert.doesNotMatch(within, /run-progress-note/u);
+    assert.match(within, /PERMISSION-SUMMARY/u);
+
+    // permission.resolved removes the pause, so the parent budget is the right
+    // bound again: 300 s is overdue and 45 s is only slow.
+    const answered = {
+      ...stale,
+      permissions: [{
+        request: {
+          ...permission.request,
+          decidedAt: "2026-01-01T00:01:00.000Z",
+          decision: "allowed" as const,
+          state: "allowed" as const,
+        },
+      }],
+    };
+    const resolvedOverdue = render(answered);
+    assert.match(resolvedOverdue, /data-overdue="true"/u);
+    assert.match(resolvedOverdue, /第 5 轮/u);
+    assert.match(resolvedOverdue, /waiting for the answer/u);
+
+    const resolvedSlow = render({ ...answered, lastProgressAt: Date.now() - 45_000 });
+    assert.match(resolvedSlow, /run-progress-note/u);
+    assert.doesNotMatch(resolvedSlow, /data-overdue/u);
+    assert.match(resolvedSlow, /已 45 秒没有新进展/u);
+  });
+
+  it("hides the parent budget while a child runs, and restores it after the child completes", () => {
+    // A child pauses the parent idle deadline and its substream progress is not
+    // replayed, so a running delegation must not be called overdue. Once the
+    // child is completed, the parent budget is the right bound again.
+    const stale = {
+      idleTimeoutMs: 240_000,
+      lastProgressAt: Date.now() - 300_000,
+      phaseTurn: 5,
+      status: "running" as const,
+    };
+    const running = render({
+      ...stale,
+      turns: [turn({ subagents: [{ after: -1, subagent: child({ status: "running" }) }] })],
+    });
+    assert.doesNotMatch(running, /run-progress-note/u);
+    assert.match(running, /子代理正在处理/u);
+
+    const completed = render({
+      ...stale,
+      turns: [turn({ subagents: [{ after: -1, subagent: child({ status: "completed" }) }] })],
+    });
+    assert.match(completed, /data-overdue="true"/u);
+  });
+
+  it("keeps the live announcement stable while the visible seconds tick", async (context) => {
+    const now = Date.parse("2026-01-01T00:00:00.000Z");
+    context.mock.timers.enable({ apis: ["setInterval", "Date"], now });
+    const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const previousAct = Object.getOwnPropertyDescriptor(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      writable: true,
+      value: { clearInterval: (id: number) => clearInterval(id), setInterval: (callback: () => void, ms: number) => setInterval(callback, ms) },
+    });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
+
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(
+        <AssistantTurns
+          client={client}
+          onDecide={() => Promise.resolve()}
+          run={{
+            ...emptyRunStream(),
+            idleTimeoutMs: 240_000,
+            lastProgressAt: now - 30_000,
+            modelName: "m",
+            runId: "r1",
+            status: "running",
+            turns: [turn(answered)],
+          }}
+          sessionId="s1"
+        />,
+      );
+    });
+    try {
+      const visible = () => view.root.findByProps({ className: "run-progress-visible" }).children.join("");
+      const announcement = () => view.root
+        .findByProps({ className: "sr-only run-progress-announcement" })
+        .children.join("");
+      assert.equal(visible(), "已 30 秒没有新进展 · 服务端空闲上限 4 分 0 秒（还剩 3 分 30 秒）");
+      const first = announcement();
+      assert.equal(first, "本轮已有一段时间没有新进展；服务端可能仍在工作。");
+      await act(async () => context.mock.timers.tick(1_000));
+      assert.equal(visible(), "已 31 秒没有新进展 · 服务端空闲上限 4 分 0 秒（还剩 3 分 29 秒）");
+      assert.equal(announcement(), first, "the live region must not re-announce every second");
+    } finally {
+      await act(async () => view.unmount());
+      context.mock.timers.reset();
+      restoreGlobal("window", previousWindow);
+      restoreGlobal("IS_REACT_ACT_ENVIRONMENT", previousAct);
+    }
+  });
+
+  it("says how long the live turn has been quiet and how much budget is left", () => {
+    const html = render({
+      idleTimeoutMs: 240_000,
+      lastProgressAt: Date.now() - 45_000,
+      status: "running",
+      turns: [turn(answered)],
+    });
+    assert.match(html, /role="status"/u);
+    assert.match(html, /class="status-strip run-progress-note"/u);
+    assert.match(html, /class="run-progress-visible" aria-hidden="true">已 45 秒没有新进展/u);
+    assert.match(html, /服务端空闲上限 4 分 0 秒/u);
+    assert.match(html, /还剩 3 分 15 秒/u);
+    assert.doesNotMatch(html, /data-overdue/u);
+    // The ticking sentence is visual only; the live region announces the
+    // state without the seconds changing every tick.
+    assert.match(html, /class="sr-only run-progress-announcement">本轮已有一段时间没有新进展/u);
+  });
+
+  it("says an exceeded bound may have stopped the turn, without claiming it did", () => {
+    const html = render({
+      idleTimeoutMs: 240_000,
+      lastProgressAt: Date.now() - 300_000,
+      status: "running",
+      turns: [turn(answered)],
+    });
+    assert.match(html, /data-overdue="true"/u);
+    assert.match(html, /已 5 分 0 秒没有新进展/u);
+    assert.match(html, /超过服务端 4 分 0 秒 的空闲上限/u);
+    assert.match(html, /可能已停止这一轮/u);
+    assert.match(html, /尚未收到超时通知/u);
+    assert.match(html, /class="sr-only run-progress-announcement">本轮已超过服务端空闲上限/u);
+  });
+
+  it("draws no budget warning while queued, blocked, or terminal", () => {
+    const quiet = { idleTimeoutMs: 240_000, lastProgressAt: Date.now() - 300_000, turns: [turn(answered)] };
+    for (const state of [
+      { ...quiet, status: "queued" as const },
+      { ...quiet, status: "blocked" as const },
+      { ...quiet, status: "failed" as const, terminal: true },
+      { ...quiet, status: "completed" as const, terminal: true },
+    ]) {
+      assert.doesNotMatch(render(state), /run-progress-note/u, state.status);
+    }
+  });
+
+  it("never invents a budget for an unknown or disabled bound", () => {
+    for (const idleTimeoutMs of [undefined, 0]) {
+      const html = render({
+        idleTimeoutMs,
+        lastProgressAt: Date.now() - 45_000,
+        status: "running",
+        turns: [turn(answered)],
+      });
+      assert.match(html, /已 45 秒没有新进展/u);
+      assert.doesNotMatch(html, /空闲上限/u);
+      assert.doesNotMatch(html, /还剩/u);
+      assert.doesNotMatch(html, /data-overdue/u);
+    }
+  });
+
+  it("renders the same facts in English when the reader switched language", () => {
+    setLanguage("en");
+    try {
+      const waiting = render({
+        idleTimeoutMs: 240_000,
+        lastProgressAt: Date.now() - 45_000,
+        status: "running",
+        turns: [turn(answered)],
+      });
+      assert.match(waiting, /No progress for 45s/u);
+      assert.match(waiting, /server idle limit 4m 0s/u);
+      assert.match(waiting, /3m 15s left/u);
+      const overdue = render({
+        idleTimeoutMs: 240_000,
+        lastProgressAt: Date.now() - 300_000,
+        status: "running",
+        turns: [turn(answered)],
+      });
+      assert.match(overdue, /the server may have stopped this turn/u);
+      assert.match(overdue, /no timeout notice received yet/u);
+    } finally {
+      setLanguage("zh-CN");
+    }
+  });
+});
+
 describe("a stopped run ends on a hairline, not a notice", () => {
   it("draws the divider for a cancelled run, and not the server's wording", () => {
     // Every stopped run is cancelled for the same reason, in the server's own

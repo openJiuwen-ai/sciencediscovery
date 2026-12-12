@@ -21,6 +21,10 @@ import { TEXT } from "../text.js";
  * reconnect sends as `?after=`, so a frame without one must never advance it.
  */
 export interface SseFrame {
+  /** How old the stored record was when the server wrote this frame, in ms.
+   *  The client subtracts it from its own clock, so a replay of a quiet run
+   *  keeps the record's real age instead of looking like fresh progress. */
+  ageMs?: number;
   data: string;
   id?: number;
 }
@@ -214,12 +218,23 @@ function frameCursor(raw: string): number | undefined {
 
 function parseFrame(raw: string): SseFrame | undefined {
   const data: string[] = [];
+  let ageMs: number | undefined;
   let id: number | undefined;
   for (const line of raw.split("\n")) {
     if (line.startsWith(":")) continue;
     if (line.startsWith("id:")) {
       const parsed = Number(line.slice(3).trim());
       if (Number.isFinite(parsed)) id = parsed;
+      continue;
+    }
+    if (line.startsWith("age:")) {
+      // The API's own field: the stored record's age at write time. An empty,
+      // negative or non-numeric value is ignored rather than trusted — Number("")
+      // is 0, which would otherwise pass as a live frame.
+      const raw = line.slice(4).trim();
+      if (raw === "") continue;
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed >= 0) ageMs = parsed;
       continue;
     }
     if (line.startsWith("data:")) {
@@ -230,7 +245,11 @@ function parseFrame(raw: string): SseFrame | undefined {
     // `event:`, `retry:` and unknown fields are not used by this API.
   }
   if (data.length === 0) return undefined;
-  return id === undefined ? { data: data.join("\n") } : { data: data.join("\n"), id };
+  return {
+    data: data.join("\n"),
+    ...(id === undefined ? {} : { id }),
+    ...(ageMs === undefined ? {} : { ageMs }),
+  };
 }
 
 /** Called for every event with the cursor that came with it, if any. Callers
@@ -238,7 +257,12 @@ function parseFrame(raw: string): SseFrame | undefined {
  *
  *  `event` is `null` for a frame whose payload could not be read: there is
  *  nothing to fold in, but the cursor it carried still has to move. */
-export type RunEventHandler = (event: RunStreamEvent | null, sequence?: number) => void;
+export type RunEventHandler = (
+  event: RunStreamEvent | null,
+  sequence?: number,
+  /** The stored record's age, when the server sent it. */
+  ageMs?: number,
+) => void;
 
 /** What a stream reports about itself while it runs. */
 export interface StreamOptions {
@@ -288,12 +312,12 @@ async function pump(
           // all the same: a reconnect asks for `?after=`, and a cursor left
           // behind would fetch this same unreadable frame again, forever.
           skipped += 1;
-          onEvent(null, frame.id);
+          onEvent(null, frame.id, frame.ageMs);
           continue;
         }
         // A handler's own exception is this app's bug, not a bad frame: it is
         // deliberately left to reach the caller's error path.
-        onEvent(event, frame.id);
+        onEvent(event, frame.id, frame.ageMs);
       }
       // Frames the decoder gave up on while they were still arriving are the
       // same class of loss as the ones above: counted, cursor handed over.

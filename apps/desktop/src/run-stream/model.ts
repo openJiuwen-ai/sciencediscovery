@@ -17,6 +17,7 @@ import type {
   ComposerReference,
   PermissionAction,
   PermissionRequest,
+  PlanSnapshot,
   SessionRunBlockedReason,
   SessionRunEndedOn,
   SessionRunStatus,
@@ -24,6 +25,25 @@ import type {
   ToolTrace,
   WorkspaceFile,
 } from "../api/types.js";
+
+/** Frames whose stored age is at most this are still considered live. The
+ *  server writes `age:` at frame-write time; a live frame is normally a few
+ *  milliseconds old, while a replay of an old record is minutes old. */
+export const LIVE_PROGRESS_AGE_MS = 5_000;
+
+/** Whether a progress frame is live rather than a replay of an old record.
+ *  A missing age is a live frame from a writer that did not send one. */
+export function isLiveProgressAge(ageMs: number | undefined): boolean {
+  return ageMs === undefined || ageMs <= LIVE_PROGRESS_AGE_MS;
+}
+
+/** The lead Agent's plan-store id.
+ *
+ *  The service creates the main run's plan store as `"main"` and a subagent's
+ *  under `"subagent:<id>"`; both publish `plan.updated` on the same run stream.
+ *  The live fold line describes the run itself, so only the lead snapshot may
+ *  become its plan stage. `apps/web` already relies on the same id. */
+export const LEAD_AGENT_ID = "main";
 
 /** One model invoke attempt's visible text. A turn can hold several: the model
  *  may be re-invoked after a tool call, and each attempt gets its own
@@ -143,6 +163,46 @@ export interface RunStreamState {
   /** `run.completed.message.content` — the persisted answer, which outranks
    *  anything assembled from deltas. */
   finalContent?: string;
+  /**
+   * The server's effective no-progress bound for this run (#1630).
+   *
+   * Published on `run.started`, where `0` means the bound is disabled and an
+   * absent value means the record predates the field. The live transcript uses
+   * it as the real "expected" side of elapsed-vs-expected; it never turns it
+   * into an ETA or a percentage.
+   */
+  idleTimeoutMs?: number;
+  /**
+   * When this client last received a real progress event for the live run.
+   *
+   * Deliberately not set by `reduceRunStream`: a replay would then claim the
+   * moment of replay as progress. `use-workspace` stamps it only on the live
+   * stream, and only for events that report model/tool work rather than a
+   * status or title refresh.
+   */
+  lastProgressAt?: number;
+  /**
+   * Whether the last progress frame was live rather than replayed.
+   *
+   * A reopen replays the main stream but not tool/subagent substreams, so all
+   * it can show for a still-working tool is the old `tool.started` frame. The
+   * parent-budget note must wait for a genuinely live frame before it claims a
+   * quiet tool is overdue. Absent means the record predates the field.
+   */
+  lastProgressWasLive?: boolean;
+  /**
+   * The newest `plan.updated` snapshot for the run's lead Agent. Its
+   * in-progress item is one of the real stages the live line can name (#1630).
+   * A subagent's plan snapshot shares the stream but never becomes this.
+   */
+  plan?: PlanSnapshot;
+  /**
+   * The newest model turn the server announced with `agent.phase` (#1630).
+   *
+   * The reducer keeps it so a model-only stretch can say 第 N 轮 instead of
+   * repeating the same planning sentence for the whole run.
+   */
+  phaseTurn?: number;
   /**
    * When the run ended, and when it began — epoch milliseconds, taken from the
    * `SessionRun` snapshots the `run.queued` and `run.status` events carry. Their

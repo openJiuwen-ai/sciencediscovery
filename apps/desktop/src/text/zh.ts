@@ -981,6 +981,29 @@ export const ZH = {
      *  clock at all is indistinguishable from a stuck one, so the line keeps
      *  counting until the final span replaces it. */
     elapsedNow: (ms: number) => `已用 ${runSpan(ms)}`,
+    /** The newest plan step the model marked in progress (`plan.updated`).
+     *  The step text is the model's own wording; only the frame is ours. */
+    workingPlan: (step: string) => `正在执行计划：${step}`,
+    /** The server's newest model turn (`agent.phase`), the stage a model-only
+     *  stretch can name when no tool, child, or plan step is running (#1630). */
+    turnStage: (turn: number) => `第 ${turn} 轮`,
+    /** #1630: the live turn has gone quiet, but the server's own idle bound has
+     *  not been reached. Both numbers are real; there is no ETA here. */
+    progressWaiting: (idleMs: number, remainingMs: number, budgetMs: number) =>
+      `已 ${runSpan(idleMs)}没有新进展 · 服务端空闲上限 ${runSpan(budgetMs)}（还剩 ${runSpan(remainingMs)}）`,
+    /** The same fact when the record carries no usable bound (`0` or absent):
+     *  say only what was observed, never invent a budget. */
+    progressWaitingNoBudget: (idleMs: number) => `已 ${runSpan(idleMs)}没有新进展`,
+    /** #1630: past the server's own bound. It may have stopped the run, but
+     *  the client must not claim that before the timeout notice arrives. */
+    progressOverdue: (idleMs: number, budgetMs: number) =>
+      `已 ${runSpan(idleMs)}没有新进展，超过服务端 ${runSpan(budgetMs)} 的空闲上限；服务端可能已停止这一轮（尚未收到超时通知）。`,
+    /** Screen-reader announcement for the slow state. Deliberately free of
+     *  the ticking seconds: the visible line updates every second, but the
+     *  live region must announce only the transition into this state. */
+    progressSlowAnnouncement: "本轮已有一段时间没有新进展；服务端可能仍在工作。",
+    /** The same for the transition past the server's bound. */
+    progressOverdueAnnouncement: "本轮已超过服务端空闲上限；服务端可能已停止这一轮（尚未收到超时通知）。",
     expand: "▸ 展开",
     collapse: "▼ 收起",
     running: "生成中",

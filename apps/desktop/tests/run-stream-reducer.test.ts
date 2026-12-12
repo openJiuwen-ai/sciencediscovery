@@ -17,8 +17,15 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 
 import type { RunStreamEvent, Subagent, SubagentStep } from "../src/api/types.js";
-import { closeRunStream, reduceRunStream } from "../src/run-stream/reducer.js";
-import { emptyRunStream, hasVisibleAnswer, thinkingSteps, type RunStreamState } from "../src/run-stream/model.js";
+import { closeRunStream, isLiveProgressEvent, reduceRunStream } from "../src/run-stream/reducer.js";
+import {
+  emptyRunStream,
+  hasVisibleAnswer,
+  isLiveProgressAge,
+  LIVE_PROGRESS_AGE_MS,
+  thinkingSteps,
+  type RunStreamState,
+} from "../src/run-stream/model.js";
 import { mergeSubagentSteps, mergedSubagentSteps } from "../src/run-stream/subagent.js";
 
 /** Fold a script of events, which is what both a live stream and a replay are. */
@@ -228,6 +235,145 @@ test("run.started names the model and supplies the run id", () => {
   assert.equal(state.modelName, "gpt-4o-mini");
   assert.equal(state.runId, "run-1");
   assert.equal(state.status, "running");
+});
+
+test("run.started keeps the server's real idle bound, including 0", () => {
+  // #1630: the transcript shows how much of the server's own no-progress
+  // budget is left. It has to read the value the executor was given, including
+  // 0 (disabled), and must treat an older record's absent field as unknown.
+  const bounded = fold([
+    { idleTimeoutMs: 240_000, model: { id: "m", name: "m" }, runId: "run-1", settings: {} as never, type: "run.started" },
+  ]);
+  assert.equal(bounded.idleTimeoutMs, 240_000);
+  const disabled = fold([
+    { idleTimeoutMs: 0, model: { id: "m", name: "m" }, runId: "run-1", settings: {} as never, type: "run.started" },
+  ]);
+  assert.equal(disabled.idleTimeoutMs, 0);
+  const legacy = fold([
+    { model: { id: "m", name: "m" }, runId: "run-1", settings: {} as never, type: "run.started" } as RunStreamEvent,
+  ]);
+  assert.equal(legacy.idleTimeoutMs, undefined);
+});
+
+test("agent.phase advances the live stage without counting as unknown", () => {
+  const state = fold([
+    { phase: "thinking", turn: 1, type: "agent.phase" } as RunStreamEvent,
+    { phase: "thinking", turn: 2, type: "agent.phase" } as RunStreamEvent,
+    { phase: "thinking", turn: 3, type: "agent.phase" } as RunStreamEvent,
+  ]);
+  assert.equal(state.phaseTurn, 3);
+  assert.equal(state.unknownEvents, 0);
+});
+
+test("plan.updated keeps the newest snapshot without counting as unknown", () => {
+  const first = {
+    agentId: "main",
+    items: [{ status: "in_progress", step: "collect the data" }],
+    toolCallId: "call-1",
+    turn: 1,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  } as const;
+  const second = {
+    agentId: "main",
+    items: [
+      { status: "completed", step: "collect the data" },
+      { status: "in_progress", step: "fit the model" },
+    ],
+    toolCallId: "call-2",
+    turn: 2,
+    updatedAt: "2026-01-01T00:01:00.000Z",
+  } as const;
+  const state = fold([
+    { plan: first, type: "plan.updated" } as RunStreamEvent,
+    { plan: second, type: "plan.updated" } as RunStreamEvent,
+  ]);
+  assert.equal(state.plan?.items[1]?.step, "fit the model");
+  assert.equal(state.unknownEvents, 0);
+});
+
+test("a subagent's plan.updated never replaces the lead Agent's plan", () => {
+  // Both the main run and its children publish plan.updated on the same run
+  // stream. The live line is about the lead run, so a child's step must not
+  // survive there after the child has stopped.
+  const lead = {
+    agentId: "main",
+    items: [{ status: "in_progress", step: "lead analysis" }],
+    toolCallId: "call-lead",
+    turn: 5,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  } as const;
+  const child = {
+    agentId: "subagent:abc",
+    items: [{ status: "in_progress", step: "child thread work" }],
+    toolCallId: "call-child",
+    turn: 5,
+    updatedAt: "2026-01-01T00:01:00.000Z",
+  } as const;
+  const state = fold([
+    { plan: lead, type: "plan.updated" } as RunStreamEvent,
+    { plan: child, type: "plan.updated" } as RunStreamEvent,
+  ]);
+  assert.equal(state.plan?.agentId, "main");
+  assert.equal(state.plan?.items[0]?.step, "lead analysis");
+});
+
+test("an empty lead plan clears the plan stage", () => {
+  // The service sends a whole-snapshot replacement; an empty one means the
+  // lead has no plan any more. apps/web deletes the agent's entry here, so the
+  // live line must fall back to the turn instead of keeping a stale step.
+  const state = fold([
+    {
+      plan: { agentId: "main", items: [{ status: "in_progress", step: "old step" }], toolCallId: "c1", turn: 1, updatedAt: "2026-01-01T00:00:00.000Z" },
+      type: "plan.updated",
+    } as RunStreamEvent,
+    {
+      plan: { agentId: "main", items: [], toolCallId: "c2", turn: 2, updatedAt: "2026-01-01T00:01:00.000Z" },
+      type: "plan.updated",
+    } as RunStreamEvent,
+  ]);
+  assert.equal(state.plan, undefined);
+});
+
+test("only a recent progress frame counts as live", () => {
+  // A live frame is normally milliseconds old; a replayed record can be
+  // minutes old. This is what lets a replayed running tool wait for real
+  // substream progress instead of being called overdue.
+  assert.equal(isLiveProgressAge(undefined), true);
+  assert.equal(isLiveProgressAge(0), true);
+  assert.equal(isLiveProgressAge(LIVE_PROGRESS_AGE_MS), true);
+  assert.equal(isLiveProgressAge(LIVE_PROGRESS_AGE_MS + 1), false);
+  assert.equal(isLiveProgressAge(20 * 60_000), false);
+});
+
+test("replaying progress events never invents a live last-progress timestamp", () => {
+  // The clock belongs to the live stream. A replay that set it would tell the
+  // reader a five-minute-old run had just reported progress.
+  const state = fold([
+    { phase: "thinking", turn: 1, type: "agent.phase" } as RunStreamEvent,
+    delta("working", undefined),
+    { plan: { agentId: "main", items: [], toolCallId: "c", turn: 1, updatedAt: "2026-01-01T00:00:00.000Z" }, type: "plan.updated" } as RunStreamEvent,
+  ]);
+  assert.equal(state.lastProgressAt, undefined);
+});
+
+test("only work events move the live progress clock", () => {
+  // A status snapshot or a title refresh can arrive while the agent is stuck;
+  // neither is evidence that work happened.
+  for (const type of ["run.queued", "session.updated", "run.history.truncated"]) {
+    assert.equal(isLiveProgressEvent({ type } as RunStreamEvent), false, type);
+  }
+  for (const status of ["completed", "cancelled", "failed", "interrupted"] as const) {
+    assert.equal(isLiveProgressEvent({ status, type: "run.status" } as RunStreamEvent), false, status);
+  }
+  for (const type of ["agent.phase", "assistant.delta", "tool.started", "plan.updated", "subagent.step"]) {
+    assert.equal(isLiveProgressEvent({ type } as RunStreamEvent), true, type);
+  }
+  // A resumed run is running again; without this stamp the clock would still
+  // count the whole permission wait and warn about a stall that is over.
+  for (const status of ["running", "blocked"] as const) {
+    assert.equal(isLiveProgressEvent({ status, type: "run.status" } as RunStreamEvent), true, status);
+  }
+  assert.equal(isLiveProgressEvent(null), false);
 });
 
 test("run.queued is where the run id first appears, since the POST returns none", () => {

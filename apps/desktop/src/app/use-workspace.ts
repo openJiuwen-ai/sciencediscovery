@@ -117,8 +117,8 @@ import type {
   WorkbenchSearchResult,
   WorkspaceFile,
 } from "../api/types.js";
-import { closeRunStream, reduceRunStream } from "../run-stream/reducer.js";
-import { emptyRunStream, isTerminalRunStatus, type RunStreamState } from "../run-stream/model.js";
+import { closeRunStream, isLiveProgressEvent, reduceRunStream } from "../run-stream/reducer.js";
+import { emptyRunStream, isLiveProgressAge, isTerminalRunStatus, type RunStreamState } from "../run-stream/model.js";
 import { modelForNewConversation, readRememberedModel, writeRememberedModel } from "./session-model-memory.js";
 import type { ReadableStorage } from "../state/storage.js";
 import { pendingPermissions, reconcilePermissions } from "../run-stream/permission.js";
@@ -1751,7 +1751,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
    *  screen and must not be folded into the one that is. */
   const applyEvent = useCallback(
     (target: string, queuedWire = false): RunEventHandler =>
-      (event, sequence) => {
+      (event, sequence, ageMs) => {
         if (sessionRef.current !== target) return;
         // A queued run's snapshots travel on this stream as ordinary events,
         // and folding one into the live run state would stamp its runId and
@@ -1787,7 +1787,30 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         // carries only the session-scoped notices (the rename below) and the
         // queue signalling above.
         if (queuedWire && event !== null && event.type !== "session.updated") return;
-        updateRun((current) => reduceRunStream(current, event, sequence));
+        // Stamp the live clock here, never inside the reducer: a replay folds
+        // the same events much later, and "no progress for N seconds" must
+        // describe the real age of the last progress event. The server writes
+        // that age on the frame (`age:`), so opening a run that has been quiet
+        // for twenty minutes shows the overdue state immediately instead of
+        // treating the replay itself as fresh progress. A frame without an age
+        // is a live frame from a writer that did not send one.
+        updateRun((current) => {
+          const next = reduceRunStream(current, event, sequence);
+          if (!isLiveProgressEvent(event)) return next;
+          const observedAt = ageMs === undefined
+            ? Date.now()
+            : Date.now() - Math.max(0, ageMs);
+          // Never let an older replayed frame move the clock backwards past a
+          // newer frame that already arrived.
+          return {
+            ...next,
+            lastProgressAt: Math.max(next.lastProgressAt ?? 0, observedAt),
+            // A replayed tool start says nothing about whether the tool is
+            // still working: its substream is not replayed. Only a genuinely
+            // live frame may make the parent-budget note trustworthy.
+            lastProgressWasLive: isLiveProgressAge(ageMs),
+          };
+        });
         // The first message names its Session, and the name is what puts the
         // row in the sidebar. The service publishes that rename on this stream,
         // ahead of the run's own events, so the row appears with the message
@@ -1872,13 +1895,13 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       }
       try {
         const receive = applyEvent(target);
-        await subscribeRunEvents(client, target, runId, 0, (event, sequence) => {
+        await subscribeRunEvents(client, target, runId, 0, (event, sequence, ageMs) => {
           if (view !== viewEpoch.current || controller.signal.aborted) return;
           if (event?.type === "run.status" && isTerminalRunStatus(event.status)) {
             sawTerminal = true;
             outcome = "completed";
           }
-          receive(event, sequence);
+          receive(event, sequence, ageMs);
         }, controller.signal, {
           // One low-key notice for the whole stream, and only when something
           // was actually missing: the run went on, so this is not an error.
