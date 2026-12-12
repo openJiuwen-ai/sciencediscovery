@@ -52,15 +52,51 @@ export function requiredArgumentsOf(
   return required;
 }
 
+/** A value a rejection may quote back. Bounded and scalar only: a whole
+ *  argument object (or a long command) must never be copied into telemetry or
+ *  the transcript just because the field it sat in was wrong. */
+function rejectedValue(value: unknown): unknown {
+  if (typeof value === "number" || typeof value === "boolean") return value;
+  if (typeof value === "string") return value.length <= 64 ? value : `${value.slice(0, 61)}…`;
+  if (value === null) return null;
+  return Array.isArray(value) ? "[array]" : typeof value;
+}
+
+export interface InvalidToolArgumentsDetail {
+  /** Where the call stopped. Validation is the argument contract; permission is
+   *  a human (or policy) refusal. Both are before dispatch. */
+  phase?: "validation" | "permission";
+  /** False for every rejection that never reached an executor. Kept explicit so
+   *  a reader cannot mistake "rejected" for "ran and failed". */
+  dispatched?: boolean;
+  retryable?: boolean;
+  /** The argument that was refused, and the bound it violated. */
+  field?: string;
+  received?: unknown;
+  constraint?: string;
+  code?: string;
+}
+
 /**
  * The result a tool returns when its arguments cannot be used.
  *
  * It carries the same shape as the registry's answer to unparseable
  * arguments: a machine-readable code, and the retryable flag that tells the
- * model the call can be re-issued.
+ * model the call can be re-issued. A rejection also says where it stopped and
+ * that nothing ran (#2468 A8): a call refused before dispatch is not a
+ * command failure, and it never created the file it was about to create.
  */
-export function invalidToolArguments(message: string): AgentToolResult {
-  const details = { ok: false, error: { attempts: 1, code: "INVALID_TOOL_ARGUMENTS", retryable: true,
-    message: message.slice(0, 1_000) } };
+export function invalidToolArguments(message: string, detail: InvalidToolArgumentsDetail = {}): AgentToolResult {
+  const details = { ok: false, error: {
+    attempts: 1,
+    code: detail.code ?? "INVALID_TOOL_ARGUMENTS",
+    phase: detail.phase ?? "validation",
+    dispatched: detail.dispatched ?? false,
+    retryable: detail.retryable ?? true,
+    message: message.slice(0, 1_000),
+    ...(detail.field !== undefined ? { field: detail.field } : {}),
+    ...(detail.received !== undefined ? { received: rejectedValue(detail.received) } : {}),
+    ...(detail.constraint !== undefined ? { constraint: detail.constraint } : {}),
+  } };
   return { content: [{ type: "text", text: JSON.stringify(details) }], details, isError: true };
 }

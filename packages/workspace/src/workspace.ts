@@ -2143,7 +2143,9 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       }, { description: "Explicit NEW continuation attempt from execution_status evidence. Same token/request returns the existing attempt, including unknown; change token only for an intentional new attempt. Runner rechecks all prerequisites; ordinary permissions still apply." })),
       network_authorization_id: Type.Optional(Type.String({ description: "One-use token returned by request_sandbox_network for this Runner, Agent and run. Use it exactly once in a new execution; never reuse a consumed, failed, or older-run token." })),
       background: Type.Optional(Type.Boolean({ description: "Return after acceptance without waiting (unless wait_ms > 0 is also given). Only use when you have independent non-shell work (e.g. subagent tasks or file reads) to run concurrently; workspace run_shell calls serialize on one write lock." })),
-      wait_ms: Type.Optional(Type.Integer({ minimum: 0, maximum: MAX_SHELL_FOREGROUND_WAIT_MS, description: `Wait budget (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS} ms in foreground, max ${MAX_SHELL_FOREGROUND_WAIT_MS} ms), not a process timeout.` })),
+      wait_ms: Type.Optional(Type.Union([Type.Integer(), Type.String({ maxLength: 32 })], {
+        description: `Wait budget (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS} ms in foreground, max ${MAX_SHELL_FOREGROUND_WAIT_MS} ms), not a process timeout. Accepts an integer or a numeric string (for example "30000") within 0..${MAX_SHELL_FOREGROUND_WAIT_MS}; anything outside that range is rejected before dispatch with the field, the received value and the 0..${MAX_SHELL_FOREGROUND_WAIT_MS} bound.`,
+      })),
       arguments: Type.Optional(Type.Array(Type.String({ maxLength: 512 }), { maxItems: 32, description: "Arguments passed to command or scriptPath, each quoted as one word." })),
       command: Type.Optional(Type.String({ maxLength: 20_000, minLength: 1 })),
       environment_id: Type.Optional(Type.String({ minLength: 1 })),
@@ -2155,6 +2157,25 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       description: "Execute exactly one of command or scriptPath in a fresh Runner Shell. Prefer list_files / read_file for inspecting workspace files and write_file / edit_file for creating or editing longer scripts; reserve run_shell for executing code, tests, and quick one-off commands. Choose runner_id and environment_id from their catalogs; environments use the latest state and mount read-only under isolation. cwd is workspace-relative; Skill scripts may use $SCIENCEDISCOVERY_SKILLS_DIR. Shell/interpreter state does not persist. On Linux and macOS background child processes are stopped when the command ends. Same-workspace shell calls serialize on a write lock: use background: true only when running independent non-shell work concurrently (never end with & or poll with sleep/tail/sed in run_shell). Use environment tools for dependency changes. The target check_runner capability is authoritative for platform, sandbox, Shell and utilities. Windows direct-execution Runners use managed Bash without profiles and guarantee cat, grep, head, sed, tail and wc; do not assume others. Respect network/filesystem policy: request_sandbox_network authorizes exact hosts using a one-use token for one NEW execution on the same Runner. Never reuse consumed/rejected tokens or silently substitute web_search for blocked retrieval. Inspect uncertain outcomes before retrying. Output is bounded; use read_tool_output for retained output."
         + (options.shellExecutions ? ` Foreground execution waits up to wait_ms (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS}, max ${MAX_SHELL_FOREGROUND_WAIT_MS}); background=true returns after acceptance unless wait_ms > 0. A wait deadline does not stop the command. Retain executionId and use execution_status(execution_id=...) / execution_logs / execution_cancel; do not resubmit a running or unknown command.` : ""),
       execute: async (toolCallId, params, signal, onProgress) => {
+        // #2468 A8: the wait bound is enforced here, not by the schema. The
+        // schema used to reject an out-of-range wait_ms before this function
+        // ran, so the model got the runtime's generic "arguments invalid"
+        // sentence instead of the field, the received value and the bound.
+        // Accepting the value here means the rejection is ours to explain.
+        let waitMs: number | undefined;
+        if (params.wait_ms !== undefined) {
+          const raw = params.wait_ms;
+          const numeric = typeof raw === "string" ? (/^-?\d+$/u.test(raw.trim()) ? Number(raw) : Number.NaN) : raw;
+          if (!Number.isInteger(numeric) || numeric < 0 || numeric > MAX_SHELL_FOREGROUND_WAIT_MS) {
+            return invalidToolArguments(
+              `Invalid run_shell arguments: wait_ms=${JSON.stringify(raw)} is outside the allowed 0..${MAX_SHELL_FOREGROUND_WAIT_MS} integer range. `
+              + "No command was dispatched and no file was written. "
+              + `Retry with wait_ms between 0 and ${MAX_SHELL_FOREGROUND_WAIT_MS} (for example wait_ms=${MAX_SHELL_FOREGROUND_WAIT_MS}); background=true returns after acceptance instead.`,
+              { constraint: `0..${MAX_SHELL_FOREGROUND_WAIT_MS}`, field: "wait_ms", received: raw },
+            );
+          }
+          waitMs = numeric;
+        }
         if (Boolean(params.command) === Boolean(params.scriptPath)) {
           // Same contract as missing required task fields: a call that cannot
           // run must return retryable INVALID_TOOL_ARGUMENTS, not a deep throw
@@ -2163,6 +2184,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
             "Invalid run_shell arguments: provide exactly one of command or scriptPath. "
             + "Python and R run through run_shell (there is no run_python or run_r tool). "
             + "Example: command=\"python -c 'print(1)'\" or scriptPath=\"analysis.py\".",
+            { constraint: "exactly one of command or scriptPath", field: "command/scriptPath" },
           );
         }
         const command = [params.command?.trim() ?? "", ...(params.command ? params.arguments ?? [] : []).map(shellQuote)].join(" ").trim();
@@ -2197,11 +2219,11 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
             ...(params.recovery_context ? { recoveryContext: params.recovery_context as import("@sciencediscovery/schema").RecoveryContext } : {}),
             environmentId: params.environment_id, cwd, ...(params.network_authorization_id !== undefined ? { networkAuthorizationId: params.network_authorization_id } : {}),
           }, signal, toolCallId, params.runner_id);
-          const explicitWaitMs = params.wait_ms !== undefined ? Math.max(0, params.wait_ms) : undefined;
+          const explicitWaitMs = waitMs !== undefined ? Math.max(0, waitMs) : undefined;
           if (!params.background || (explicitWaitMs !== undefined && explicitWaitMs > 0)) {
-            const waitMs = explicitWaitMs ?? DEFAULT_SHELL_FOREGROUND_WAIT_MS;
-            const deadline = Date.now() + waitMs;
-            let remainingMs = waitMs;
+            const waitBudgetMs = explicitWaitMs ?? DEFAULT_SHELL_FOREGROUND_WAIT_MS;
+            const deadline = Date.now() + waitBudgetMs;
+            let remainingMs = waitBudgetMs;
             let cursor = 0;
             do {
               signal?.throwIfAborted();

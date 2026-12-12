@@ -389,6 +389,63 @@ test("run_shell missing or dual command/scriptPath returns retryable INVALID_TOO
   assert.equal(executed, 0, "invalid argument shapes never reach the shell");
 });
 
+for (const wait of [0, 30_000, 90_000, -1, 30_001, 60_000, "90000"]) {
+  test(`run_shell wait_ms=${JSON.stringify(wait)} is answered before dispatch, with the bound (#2468 A8)`, async () => {
+    let started = 0;
+    let markerWrites = 0;
+    const execution = { id: "execution", state: "completed" } as import("@sciencediscovery/schema").AgentShellExecution;
+    const tools = createWorkspaceTools(process.cwd(), {
+      enabledConnectorIds: [],
+      executePython: async () => { throw new Error("legacy tool must not run"); },
+      executeShell: async () => { throw new Error("managed path only"); },
+      shellExecutions: {
+        start: async (code) => {
+          started += 1;
+          if (code.includes("marker")) markerWrites += 1;
+          return execution;
+        },
+        wait: async () => execution, get: async () => execution, list: () => [execution],
+        logs: async () => ({ chunks: [], nextCursor: 0 }), cancel: async () => execution,
+      },
+    });
+    const tool = tools.find((candidate) => candidate.name === "run_shell");
+    assert.ok(tool);
+
+    const legal = wait === 0 || wait === 30_000;
+    const result = await tool.execute("shell-wait", { command: "printf 'x' >> marker.txt", wait_ms: wait } as never);
+    const details = result.details as { error: Record<string, unknown> };
+    if (legal) {
+      assert.equal(result.isError, false, "a value inside the bound runs normally");
+      assert.equal(started, 1);
+      assert.equal(markerWrites, 1);
+      return;
+    }
+    assert.equal(result.isError, true);
+    assert.equal(details.error["code"], "INVALID_TOOL_ARGUMENTS");
+    assert.equal(details.error["phase"], "validation");
+    assert.equal(details.error["dispatched"], false, "nothing reached the Runner");
+    assert.equal(details.error["field"], "wait_ms");
+    assert.equal(details.error["received"], wait);
+    assert.equal(details.error["constraint"], "0..30000");
+    assert.match(String(details.error["message"]), /0\.\.30000/u);
+    assert.match(String(details.error["message"]), /No command was dispatched and no file was written/u);
+    assert.equal(started, 0, "an out-of-range wait never dispatches");
+    assert.equal(markerWrites, 0, "and writes no marker");
+  });
+}
+
+test("run_shell's schema still names the 0..30000 bound the execute path enforces (#2468 A8)", () => {
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("legacy tool must not run"); },
+    executeShell: async () => { throw new Error("not used"); },
+  });
+  const tool = tools.find((candidate) => candidate.name === "run_shell");
+  assert.ok(tool);
+  const wait = (tool.parameters as { properties: { wait_ms: { description?: string } } }).properties.wait_ms;
+  assert.match(wait.description ?? "", /0\.\.30000/u, "the model still sees the contract in the schema");
+});
+
 for (const selection of [
   { name: "legacy local default", localRunnerAllowed: undefined, ids: [] },
   { name: "local and remote", localRunnerAllowed: true, ids: ["runner-1"] },
