@@ -2,6 +2,8 @@
 """Pinned upstream RACE/FACT runner. Never treat missing evaluation as a pass."""
 import argparse
 import contextlib
+import copy
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
 import math
@@ -17,10 +19,104 @@ from source_reader import read_source
 
 UPSTREAM_COMMIT = "852f4022d1f98fb707222e395405136e8f0e8d52"
 DIMS = ("comprehensiveness", "insight", "instruction_following", "readability")
+DEFAULT_FACT_WORKERS = 4
+MAX_FACT_WORKERS = 8
 
 
 def write(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+
+
+class JudgeRecorder:
+    """Keep concurrent calls and retries paired with deterministic evidence IDs."""
+    def __init__(self, output, result):
+        self.output, self.result = output, result
+        self.lock = threading.Lock()
+        self.local = threading.local()
+        self.calls = {}
+        self.serial = 0
+
+    @contextlib.contextmanager
+    def fact_group(self, index):
+        self.local.group, self.local.attempt = index, 0
+        try:
+            yield
+        finally:
+            del self.local.group, self.local.attempt
+
+    def client(self, original_client):
+        recorder = self
+        class RecordedClient(original_client):
+            def _post(self, payload):
+                response = super()._post(payload)
+                write(recorder.output / f"judge-response-{recorder.local.evidence_id}.json", response)
+                recorder.local.usage = response.get("usage")
+                return response
+
+            def generate(self, user_prompt, system_prompt="", **kwargs):
+                with recorder.lock:
+                    if hasattr(recorder.local, "group"):
+                        recorder.local.attempt += 1
+                        key = (1, recorder.local.group, recorder.local.attempt)
+                        evidence_id = f"fact-{recorder.local.group + 1:04d}-{recorder.local.attempt:02d}"
+                    else:
+                        recorder.serial += 1
+                        key = (0, recorder.serial, 0)
+                        evidence_id = str(recorder.serial)
+                recorder.local.evidence_id, recorder.local.usage = evidence_id, None
+                started = time.monotonic()
+                print(f"Judge call {evidence_id}: {self.model}", flush=True)
+                write(recorder.output / f"judge-input-{evidence_id}.json",
+                      {"model": self.model, "prompt": user_prompt, "system": system_prompt})
+                record = {"evidence_id": evidence_id, "model": self.model}
+                try:
+                    answer = super().generate(user_prompt, system_prompt, **kwargs)
+                    record["answer"] = answer
+                    return answer
+                except Exception as error:
+                    record["error_type"] = type(error).__name__
+                    raise
+                finally:
+                    record.update(seconds=time.monotonic() - started, usage=recorder.local.usage)
+                    write(recorder.output / f"judge-output-{evidence_id}.json", record)
+                    with recorder.lock:
+                        recorder.calls[key] = record
+                        recorder.result["judge_calls"] = [
+                            {k: v for k, v in recorder.calls[key].items() if k != "answer"}
+                            for key in sorted(recorder.calls)]
+                        write(recorder.output / "scorecard.json", recorder.result)
+        return RecordedClient
+
+
+def validate_fact_groups(source, task_id, api_key, source_reader, validate, lang, output,
+                         *, workers=DEFAULT_FACT_WORKERS, deadline=None, call_scope=None):
+    if type(workers) is not int or not 1 <= workers <= MAX_FACT_WORKERS:
+        raise ValueError(f"FACT workers must be between 1 and {MAX_FACT_WORKERS}")
+    groups = source["citations_deduped"]
+
+    def check(index, url, original):
+        # Workers never mutate the source being serialized by the coordinator.
+        group = copy.deepcopy(original)
+        with call_scope(index) if call_scope else contextlib.nullcontext():
+            try:
+                if not url.startswith(("https://", "http://")):
+                    raise ValueError("Invalid citation URL")
+                group["source_read"] = {}
+                group["url_content"] = read_source(url, api_key, provider=source_reader, deadline=deadline,
+                                                   cache={}, diagnostic=group["source_read"])
+                group["article_id"] = task_id
+                verdict = validate((url, group), lang)
+                group.update(validate_res=verdict["validate_res"], validate_error=verdict["error"])
+            except Exception as error:
+                group.update(validate_res=[], validate_error=type(error).__name__)
+        return url, group
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(check, index, url, group) for index, (url, group) in enumerate(groups.items())]
+        for future in as_completed(futures):
+            url, group = future.result()
+            groups[url] = group
+            write(output / "validated.json", source)
 
 
 def fact_metrics(groups):
@@ -101,6 +197,7 @@ def preflight(upstream, mode, *, source_reader=None):
 
 
 def evaluate(args, result):
+    result["fact_workers"] = getattr(args, "fact_workers", DEFAULT_FACT_WORKERS)
     result["race"] = {"status": "running"}
     result["fact"] = {"status": "pending"} if args.mode == "full" else {"status": "skipped", "reason": "FACT disabled by race-only configuration"}
     result["scoring_contract"] = CONTRACT_VERSION
@@ -129,70 +226,42 @@ def evaluate(args, result):
     write(args.output / "criteria.json", criteria)
     write(args.output / "reference.json", reference)
     original_client = api.AIClient
-    calls = []
-    class RecordedClient(original_client):
-        def _post(self, payload):
-            response = super()._post(payload)
-            write(args.output / f"judge-response-{len(calls)+1}.json", response)
-            self.last_usage = response.get("usage")
-            return response
-        def generate(self, user_prompt, system_prompt="", **kwargs):
-            number = len(calls) + 1
-            started = time.monotonic()
-            print(f"Judge call {number}: {self.model}", flush=True)
-            write(args.output / f"judge-input-{number}.json", {"model": self.model, "prompt": user_prompt, "system": system_prompt})
-            answer = super().generate(user_prompt, system_prompt, **kwargs)
-            record = {"model": self.model, "seconds": time.monotonic() - started,
-                      "usage": getattr(self, "last_usage", None), "answer": answer}
-            calls.append(record)
-            write(args.output / f"judge-output-{number}.json", record)
-            result["judge_calls"] = [{k: v for k, v in c.items() if k != "answer"} for c in calls]
-            write(args.output / "scorecard.json", result)
-            return answer
+    recorder = JudgeRecorder(args.output, result)
+    RecordedClient = recorder.client(original_client)
     api.AIClient = RecordedClient
-    # Imported FACT call_model uses api.AIClient dynamically, retaining official prompts.
-    clean = ArticleCleaner(RecordedClient(model=api.CLEAN_Model)).clean_single(source, language=task["language"])
-    if not clean or clean.get("error"):
-        raise ValueError("RACE cleaning failed")
-    write(args.output / "cleaned.json", clean)
-    race = process_single_item(task, {task["prompt"]: clean}, {task["prompt"]: reference},
-                               {task["prompt"]: criteria}, ContractClient(RecordedClient(model=api.Model), criteria,
-                                   extract_json_from_markdown, lambda name, value: write(args.output / name, value)),
-                               threading.Lock(), tqdm(total=1), 1, task["language"])
-    if race.get("error"):
-        raise ValueError("RACE evaluation failed; inspect judge artifacts")
-    validate_race(json.loads((args.output / "race-normalized.json").read_text()), criteria)
-    result["race"] = {**race, "status": "completed"}
-    write(args.output / "scorecard.json", result)
-    if args.mode != "full":
-        return
-    result["fact"] = {"status": "running"}
-    from utils import extract, deduplicate, validate
-    lang = {task["id"]: task["language"]}
-    extract.run([source], str(args.output / "extracted.jsonl"), lang)
-    if not isinstance(source.get("citations"), list):
-        raise ValueError("FACT extraction failed")
-    deduplicate.run([source], str(args.output / "deduplicated.jsonl"), lang)
-    groups = source.get("citations_deduped")
-    if not isinstance(groups, dict):
-        raise ValueError("FACT deduplication failed")
-    source_cache = {}
-    for url, group in groups.items():
-        # Same Jina request/content format as upstream, with a finite timeout.
-        # A fetch error is unknown, never a successful citation or a fabricated zero.
-        try:
-            if not url.startswith(("https://", "http://")):
-                raise ValueError("Invalid citation URL")
-            group["source_read"] = {}
-            group["url_content"] = read_source(url, api.READ_API_KEY, provider=source_reader, deadline=getattr(args, "deadline", None),
-                                               cache=source_cache, diagnostic=group["source_read"])
-            group["article_id"] = task["id"]
-            verdict = validate.validate((url, group), lang)
-            group.update(validate_res=verdict["validate_res"], validate_error=verdict["error"])
-        except Exception as error:
-            group.update(validate_res=[], validate_error=type(error).__name__)
-        write(args.output / "validated.json", source)
-    result["fact"] = {"status": "completed", **fact_metrics(groups)}
+    try:
+        # Imported FACT call_model uses api.AIClient dynamically, retaining official prompts.
+        clean = ArticleCleaner(RecordedClient(model=api.CLEAN_Model)).clean_single(source, language=task["language"])
+        if not clean or clean.get("error"):
+            raise ValueError("RACE cleaning failed")
+        write(args.output / "cleaned.json", clean)
+        race = process_single_item(task, {task["prompt"]: clean}, {task["prompt"]: reference},
+                                   {task["prompt"]: criteria}, ContractClient(RecordedClient(model=api.Model), criteria,
+                                       extract_json_from_markdown, lambda name, value: write(args.output / name, value)),
+                                   threading.Lock(), tqdm(total=1), 1, task["language"])
+        if race.get("error"):
+            raise ValueError("RACE evaluation failed; inspect judge artifacts")
+        validate_race(json.loads((args.output / "race-normalized.json").read_text()), criteria)
+        result["race"] = {**race, "status": "completed"}
+        write(args.output / "scorecard.json", result)
+        if args.mode != "full":
+            return
+        result["fact"] = {"status": "running"}
+        from utils import extract, deduplicate, validate
+        lang = {task["id"]: task["language"]}
+        extract.run([source], str(args.output / "extracted.jsonl"), lang)
+        if not isinstance(source.get("citations"), list):
+            raise ValueError("FACT extraction failed")
+        deduplicate.run([source], str(args.output / "deduplicated.jsonl"), lang)
+        groups = source.get("citations_deduped")
+        if not isinstance(groups, dict):
+            raise ValueError("FACT deduplication failed")
+        validate_fact_groups(source, task["id"], api.READ_API_KEY, source_reader, validate.validate, lang, args.output,
+                             workers=getattr(args, "fact_workers", DEFAULT_FACT_WORKERS),
+                             deadline=getattr(args, "deadline", None), call_scope=recorder.fact_group)
+        result["fact"] = {"status": "completed", **fact_metrics(groups)}
+    finally:
+        api.AIClient = original_client
 
 
 def main():
@@ -201,12 +270,17 @@ def main():
     parser.add_argument("--input", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--mode", choices=["race", "full"], default="full")
+    parser.add_argument("--fact-workers", type=int,
+                        default=os.environ.get("E2E_DRB_FACT_WORKERS", str(DEFAULT_FACT_WORKERS)),
+                        help=f"Concurrent FACT source groups (1-{MAX_FACT_WORKERS}, default {DEFAULT_FACT_WORKERS})")
     parser.add_argument("--preflight", action="store_true")
     parser.add_argument("--budget-ms", type=float, help="Overall evaluator budget; the parent also enforces a hard process deadline")
     parser.add_argument("--min-race", type=float, default=40)
     parser.add_argument("--min-fact", type=float, default=70)
     parser.add_argument("--min-coverage", type=float, default=80)
     args = parser.parse_args()
+    if not 1 <= args.fact_workers <= MAX_FACT_WORKERS:
+        parser.error(f"--fact-workers must be between 1 and {MAX_FACT_WORKERS}")
     if args.budget_ms is not None and (not math.isfinite(args.budget_ms) or args.budget_ms <= 0):
         parser.error("--budget-ms must be positive and finite")
     args.upstream = args.upstream.resolve()

@@ -36,6 +36,7 @@ function scoreFields(doc) {
     "citation_accuracy", "verification_coverage", "effective_citations", "duration_seconds"]) {
     if (doc?.[key] === null || (typeof doc?.[key] === "number" && Number.isFinite(doc[key]))) out[key] = doc[key];
   }
+  if (Number.isSafeInteger(doc?.fact_workers) && doc.fact_workers >= 1 && doc.fact_workers <= 8) out.fact_workers = doc.fact_workers;
   for (const key of ["race", "fact"]) if (doc?.[key] && typeof doc[key] === "object") out[key] = scoreFields(doc[key]);
   return out;
 }

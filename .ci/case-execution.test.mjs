@@ -357,7 +357,7 @@ test('DRB projection keeps compact child timing and usage metrics without raw st
   ]);
   save(join(raw, '.ci-results/e2e-real/e2e/test-results/drb/benchmark-metrics.json'), {
     schema_version: 1, case_id: 59,
-    evaluation: { status: 'failed', duration_seconds: 1673.3345 },
+    evaluation: { status: 'failed', duration_seconds: 1673.3345, fact_workers: 4 },
     children: compacted,
   });
   await prepareRealE2EResults(raw);
@@ -365,6 +365,7 @@ test('DRB projection keeps compact child timing and usage metrics without raw st
   assert.doesNotMatch(text, /PRIVATE_FIXTURE|steps|prompt|structuredResult/);
   const doc = JSON.parse(text);
   assert.equal(doc.evaluation.duration_seconds, 1673.3345);
+  assert.equal(doc.evaluation.fact_workers, 4);
   assert.deepEqual(doc.children, [{
     id: 'child-1',
     status: 'completed',
