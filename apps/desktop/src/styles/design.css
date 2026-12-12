@@ -4416,7 +4416,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   right: 4px;
   height: 26px;
   padding: 0 8px;
-  border-radius: 6px;
+  border-radius: 8px;
   color: #777;
   font-size: 12px;
 }
@@ -4509,7 +4509,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   width: 24px;
   height: 24px;
   padding: 0;
-  border-radius: var(--radius-xs);
+  border-radius: 8px;
   color: var(--muted);
   cursor: pointer;
   transition: background .15s ease, color .15s ease;
@@ -4731,7 +4731,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   right: 6px;
   height: 24px;
   padding: 0 8px;
-  border-radius: var(--radius-xs);
+  border-radius: 8px;
   color: var(--muted);
 }
 
@@ -5935,7 +5935,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   height: 34px;
   padding: 0 10px;
   border: 1px solid #e2e2e2;
-  border-radius: 8px;
+  border-radius: 12px;
   background: #fff;
   color: #6b6b6b;
   font-size: 12.5px;
@@ -5977,7 +5977,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   height: 30px;
   display: grid;
   place-items: center;
-  border-radius: 6px;
+  border-radius: 8px;
   color: #777;
 }
 
