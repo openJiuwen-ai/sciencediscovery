@@ -645,6 +645,13 @@ export const ZH = {
     clearCommand: "移除指令",
     modelSelect: "选择模型",
     addCustomModel: "添加自定义模型",
+    /** #2474: the outline badge a row carries when the signed-in account's
+     *  credits pay for that model. */
+    creditsModel: "积分",
+    /** The same fact in the row's accessible name: the badge is a two-character
+     *  word in a grey box, which is nothing to a screen reader on its own. */
+    creditsModelRow: (name: string) => `${name}，积分模型`,
+    creditsModelHint: "这个模型使用华为账号积分计费",
     pillLocked: "这一轮跑完才能切换模型",
     stopHint: "关闭页面或刷新不会停止运行，必须在这里显式停止。",
     uploadFile: "上传文件",

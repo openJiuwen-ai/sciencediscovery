@@ -637,6 +637,13 @@ export const EN: Text = {
     clearCommand: "Remove command",
     modelSelect: "Choose a model",
     addCustomModel: "Add a custom model",
+    /** #2474: the outline badge a row carries when the signed-in account's
+     *  credits pay for that model. */
+    creditsModel: "Credits",
+    /** The same fact in the row's accessible name: the badge is a short word in
+     *  a grey box, which is nothing to a screen reader on its own. */
+    creditsModelRow: (name: string) => `${name}, credits model`,
+    creditsModelHint: "This model is billed to your HUAWEI account credits",
     pillLocked: "You can switch models when this run finishes",
     stopHint: "Closing the page or reloading will not stop the run. Stop it here explicitly.",
     uploadFile: "Upload files",

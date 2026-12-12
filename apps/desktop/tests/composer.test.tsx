@@ -21,12 +21,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import type { Attachment } from "../src/app/attachments.js";
 import type { ComposerDraft } from "../src/app/draft-store.js";
+import { CREDITS_PROVIDER_NAME } from "../src/auth/credits-model.js";
 import { setLanguage, TEXT } from "../src/text.js";
 import { EN } from "../src/text/en.js";
 import { Composer, ExpertFlyout, ModelMenu, PermissionFlyout, SessionSettingsMenu } from "../src/views/Composer.js";
 import { filterExperts } from "../src/views/expert-catalog.js";
 import { modelBrand } from "../src/views/model-brand.js";
 import { modelLabel } from "../src/views/provider-name.js";
+import { baseRules, declaration, resolve, stylesheet } from "./support/css-contrast.js";
 import { act, create } from "./support/dom-renderer.js";
 
 /** The dropdown only exists while open, and a static render never runs effects,
@@ -579,6 +581,154 @@ test("the model menu names every row's provider, visibly and accessibly", () => 
   assert.equal(markup.split('aria-current="true"').length - 1, 1);
   // Adding one is not a model: it comes after the hairline.
   assert.match(markup, /class="model-menu-divider"[\s\S]*添加自定义模型/u);
+});
+
+test("the credits model's row carries the 「积分」 badge and the others do not", () => {
+  // #2474: the menu has to say which row spends the signed-in account's
+  // credits. Two providers serve the same model name here; only the account
+  // gateway's row is badged, and the profile with no provider half at all is
+  // still told apart by the provider record it points at.
+  const models = [
+    { id: "m1", model: "deepseek-v4.1-flash-1017", name: "华为账号积分 · deepseek-v4.1-flash-1017", providerId: "credits" },
+    { id: "m2", model: "DeepSeek-V4.1-Flash-1017", name: "自定义网关 · DeepSeek-V4.1-Flash-1017", providerId: "custom" },
+    { id: "m3", model: "kimi-k3", name: "月之暗面 · Kimi-K3", providerId: "moonshot" },
+  ] as never;
+  const markup = renderToStaticMarkup(
+    <ModelMenu
+      models={models}
+      onAdd={() => {}}
+      onSelect={() => {}}
+      providers={[
+        { id: "credits", name: CREDITS_PROVIDER_NAME, presetId: "custom" } as never,
+        { id: "custom", name: "自定义网关", presetId: "custom" } as never,
+        { id: "moonshot", name: "月之暗面", presetId: "moonshot" } as never,
+      ]}
+      selectedId="m1"
+    />,
+  );
+  // One row's own markup: the chunk after its opening tag, up to its close.
+  const row = (needle: string) =>
+    markup.split("<button ").slice(1)
+      .map((chunk) => chunk.slice(0, chunk.indexOf("</button>")))
+      .find((chunk) => chunk.includes(needle)) ?? "";
+  // One badge in the whole menu, on the credits row only.
+  assert.equal(markup.split('class="model-option-badge"').length - 1, 1);
+  // The name and the badge share one text group, so the row's own 12px gap
+  // separates that group from the tick instead of pushing the badge away from
+  // the name (#2474 follow-up).
+  assert.match(row("华为账号积分"),
+    /<span class="model-option-text"><span class="model-option-label">华为账号积分 · deepseek-v4\.1-flash-1017<\/span><span [^>]*class="model-option-badge"[^>]*>积分<\/span><\/span>/u,
+    "the badge follows the model name inside the row's text group");
+  assert.match(row("华为账号积分"), /class="model-option-badge"[\s\S]*class="model-option-check"/u,
+    "and before the tick of the row in use");
+  // A row with no badge keeps the same group with only its name in it, so the
+  // group's 6px gap has nothing to separate and no extra space appears.
+  assert.match(row("自定义网关"),
+    /<span class="model-option-text"><span class="model-option-label">自定义网关 · DeepSeek-V4\.1-Flash-1017<\/span><\/span>/u,
+    "a plain row's text group holds only its name");
+  // The badge is grey type in a grey box, not an emoji or a colour-only dot.
+  assert.match(markup, /title="这个模型使用华为账号积分计费"/u);
+  // A screen reader cannot see the box, so the row's own name says it.
+  assert.match(markup, /aria-label="华为账号积分 · deepseek-v4\.1-flash-1017，积分模型"/u);
+  // The custom gateway and the other provider's rows keep the plain name.
+  assert.match(markup, /aria-label="自定义网关 · DeepSeek-V4\.1-Flash-1017"/u);
+  assert.match(markup, /aria-label="月之暗面 · Kimi-K3"/u);
+  assert.doesNotMatch(row("自定义网关"), /model-option-badge/u);
+  assert.doesNotMatch(row("月之暗面"), /model-option-badge/u);
+  // The row in use is still ticked once, and the badge does not replace it.
+  assert.equal(markup.split('class="model-option-check"').length - 1, 1);
+});
+
+test("the credits badge's box and its name spacing come from the stylesheet", () => {
+  // #2474 follow-up: the frame's corners have to be visibly rounded, the word
+  // has to sit centred in both axes, and the name-to-badge distance has to be
+  // one letter wide rather than the row's 12px gap. Read from the shipped
+  // sheets, not from a copy of the values in this file.
+  const design = stylesheet(import.meta.url, "design.css");
+  const tokens = stylesheet(import.meta.url, "tokens.css");
+
+  const badgeRules = baseRules(design, ".model-option-badge");
+  assert.equal(badgeRules.length, 1, "one base rule paints the badge");
+  const badge = badgeRules[0]!;
+  // The text is centred by the flex box, not by padding/line-height arithmetic.
+  assert.equal(declaration(badge, "display"), "inline-flex");
+  assert.equal(declaration(badge, "align-items"), "center");
+  assert.equal(declaration(badge, "justify-content"), "center");
+  // The badge is a flex item, so it is centred with align-self, not a baseline
+  // hack that would move its centre off the model name's.
+  assert.equal(declaration(badge, "align-self"), "center");
+  assert.equal(declaration(badge, "vertical-align"), undefined);
+  // A fixed height the glyphs are centred inside, whatever the line box is.
+  assert.equal(declaration(badge, "height"), "18px");
+  assert.equal(declaration(badge, "box-sizing"), "border-box");
+  assert.equal(declaration(badge, "line-height"), "1");
+  assert.equal(declaration(badge, "padding"), "0 6px");
+  // The name truncates on a narrow menu; the badge keeps its whole box.
+  assert.equal(declaration(badge, "flex"), "0 0 auto");
+  assert.equal(declaration(badge, "white-space"), "nowrap");
+  assert.equal(declaration(badge, "font-size"), "11px");
+  // 6px of radius, named through tokens.css so the value cannot drift silently.
+  assert.equal(resolve(declaration(badge, "border-radius") ?? "", tokens), "6px");
+
+  // Name and badge are one group: 6px apart, centred on each other's axis.
+  const groupRules = baseRules(design, ".model-option-text");
+  assert.equal(groupRules.length, 1, "one base rule lays out the text group");
+  const group = groupRules[0]!;
+  assert.equal(declaration(group, "display"), "flex");
+  assert.equal(declaration(group, "align-items"), "center");
+  assert.equal(declaration(group, "gap"), "6px", "one letter width between the name and the badge");
+  assert.equal(declaration(group, "flex"), "1 1 auto");
+  assert.equal(declaration(group, "min-width"), "0");
+
+  // Inside the group only the name may shrink, and it still ellipsises. It must
+  // not grow to fill the group: that pushes the badge to the tick, which is the
+  // defect this grouping fixes — a short name is what exposes it.
+  const label = baseRules(design, ".model-option-label")[0]!;
+  assert.equal(declaration(label, "min-width"), "0");
+  assert.equal(declaration(label, "overflow"), "hidden");
+  assert.equal(declaration(label, "text-overflow"), "ellipsis");
+  assert.equal(declaration(label, "white-space"), "nowrap");
+  const inGroup = baseRules(design, ".model-option-text > .model-option-label");
+  assert.equal(inGroup.length, 1, "the group scopes the name's flex");
+  assert.equal(declaration(inGroup[0]!, "flex"), "0 1 auto",
+    "the name sizes to its content inside the group instead of growing");
+  assert.equal(declaration(label, "flex"), "1 1 auto", "the add row's label is not in a group");
+
+  // The row keeps the 12px gap the icon and the tick need; the name-to-badge
+  // distance is the group's gap now.
+  assert.equal(declaration(baseRules(design, ".model-option")[0]!, "gap"), "12px");
+});
+
+test("the credits badge speaks English on an English surface", () => {
+  setLanguage("en");
+  try {
+    const markup = renderToStaticMarkup(
+      <ModelMenu
+        models={[
+          { id: "m1", model: "deepseek-v4.1-flash-1017", name: "HUAWEI account credits · deepseek-v4.1-flash-1017", providerId: "credits" },
+          { id: "m2", model: "kimi-k3", name: "Custom gateway · Kimi-K3", providerId: "custom" },
+        ] as never}
+        onAdd={() => {}}
+        onSelect={() => {}}
+        providers={[
+          { id: "credits", name: CREDITS_PROVIDER_NAME } as never,
+          { id: "custom", name: "Custom gateway" } as never,
+        ]}
+      />,
+    );
+    assert.equal(markup.split('class="model-option-badge"').length - 1, 1);
+    assert.match(markup, /class="model-option-badge"[^>]*>Credits<\/span>/u);
+    // The provider keeps the name it was created with (a stored first-launch
+    // label is not translated on the way out); only the badge's own words are.
+    assert.match(markup, /aria-label="华为账号积分 · deepseek-v4\.1-flash-1017, credits model"/u);
+    assert.match(markup, /title="This model is billed to your HUAWEI account credits"/u);
+    const customRow = markup.split("<button ").slice(1)
+      .map((chunk) => chunk.slice(0, chunk.indexOf("</button>")))
+      .find((chunk) => chunk.includes("Kimi-K3")) ?? "";
+    assert.doesNotMatch(customRow, /model-option-badge/u);
+  } finally {
+    setLanguage("zh-CN");
+  }
 });
 
 test("a row's mark comes from its provider, then from its name", () => {

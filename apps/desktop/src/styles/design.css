@@ -2524,12 +2524,34 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   background: #f5f5f5;
 }
 
+/* The name and its badge are one group, so the row's 12px gap separates the
+   group from the tick and the icon — not the badge from the name. The name is
+   the part that truncates on a narrow menu; the badge never shrinks and never
+   wraps. A row without a badge is the same group holding only its name, and a
+   gap with a single item adds no space (#2474). */
+.model-option-text {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .model-option-label {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Inside the name-plus-badge group the name sizes to its content and only
+   shrinks when the row runs out of room. With `flex: 1 1 auto` here the name
+   would grow to fill the group and push the badge to its right edge, beside
+   the tick — the placement this grouping exists to remove (#2474). The add
+   row's label is not in a group and keeps the rule above. */
+.model-option-text > .model-option-label {
+  flex: 0 1 auto;
 }
 
 /* The marks are 16px artwork that already carries its own rounded tile, so
@@ -2560,6 +2582,34 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   place-items: center;
   flex: 0 0 auto;
   color: #191919;
+}
+
+/* The one row the signed-in account's credits pay for (#2474): an outline, not
+   a chip — no fill, so it sits on the row's own surface and on the hover grey
+   without repainting either. It must not shrink: on a narrow menu the model
+   name is the part that truncates, and a clipped 「积分」 would say nothing.
+   Both greys are existing tokens: --text-faint draws the frame, because
+   --border-soft (1.2:1 on white) reads as no frame at all, and --text-hint is
+   the type, because --text-faint at 11px (3.4:1) is below the AA floor the rest
+   of the shell keeps. */
+.model-option-badge {
+  /* A flex box of a fixed height: the word is centred in both axes by the box
+     itself, and the badge's centre is the model name's (align-self, not a
+     baseline offset). 6px is --radius-xs, visible at this size. */
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--text-faint);
+  border-radius: var(--radius-xs);
+  color: var(--text-hint);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
 }
 
 .model-menu-divider {
