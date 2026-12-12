@@ -231,6 +231,18 @@
     StrCpy $8 "yes"
   ${EndIf}
   CreateDirectory "$INSTDIR\logs"
+  ; [W38-3] Bounded rotation for install-diagnostics.log. The stock flow
+  ; wiped $INSTDIR\logs on every update (the old-version uninstaller ran
+  ; first), which was an implicit reset. With the W38 same-root inplace
+  ; upgrade the logs dir SURVIVES upgrades (W38 pre-cleans only
+  ; $INSTDIR\resources — logs is a sibling), so the file would grow
+  ; unboundedly across versions. Rotate before opening: keep exactly one
+  ; previous generation (.1). Rename on a missing target is a no-op error
+  ; we swallow (ClearErrors right after), same fail-open discipline as the
+  ; log writes themselves.
+  IfFileExists "$INSTDIR\logs\install-diagnostics.log" 0 +3
+    Delete "$INSTDIR\logs\install-diagnostics.log.1"
+    Rename "$INSTDIR\logs\install-diagnostics.log" "$INSTDIR\logs\install-diagnostics.log.1"
   ClearErrors
   FileOpen $9 "$INSTDIR\logs\install-diagnostics.log" a
   ${IfNot} ${Errors}
@@ -603,10 +615,14 @@ FunctionEnd
 !macro customInstall
 
   ; End marker — a log with "start" but no "end" means the install
-  ; died between .onInit and the section tail (old-version removal,
-  ; extraction, or staging move). The closing banner DetailPrint is
+  ; died between .onInit and the section tail (W38 pre-clean, extraction,
+  ; or staging move). The closing banner DetailPrint is
   ; gone (release form) — only the log write remains.
   ; Same $INSTDIR\logs as the start marker (see customInit).
+  ; [W38] With the inplace upgrade this log now SURVIVES updates (the
+  ; same-root path no longer runs the old uninstaller, and pre-clean
+  ; targets $INSTDIR\resources only) — the start marker's bounded
+  ; rotation (customInit) keeps it from growing unboundedly.
   CreateDirectory "$INSTDIR\logs"
   ClearErrors
   FileOpen $9 "$INSTDIR\logs\install-diagnostics.log" a

@@ -34,6 +34,9 @@ import { Group, Row } from "./rows.js";
  * [mac-direct] The installation-level sandbox opt-in used to live here; it
  * moved to the 沙箱网络 group (设置 › 连接) in the same PR — see
  * SandboxDirectSettings. 通用 keeps only the browser-level preferences.
+ *
+ * The manual update check used to be the third group here. It now sits on
+ * 设置 › 关于, beside the version it is about.
  */
 export function GeneralSettings({ onShowGuide }: { onShowGuide: () => void }) {
   const language = useLanguage();

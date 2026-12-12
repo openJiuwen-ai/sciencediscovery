@@ -13,7 +13,7 @@
 // assertion that repeats a constant cannot catch that constant changing.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { installRootCollision } from "../src/wizard-data-dir.ts";
@@ -950,4 +950,215 @@ test("W39 probe 5: inflight marker semantics are pinned in the probe source", ()
     "the probe must write the inflight marker before the pass starts");
   assert.ok(/rmSync\(inflightPath, \{ force: true \}\)/.test(probeSrc),
     "the probe must remove the inflight marker in its finally block (a leaked marker parks the L4 gate for its bounded wait only — fail-open, but the marker must not leak on success)");
+});
+
+// ---------------------------------------------------------------------------
+// problems W38: same-root upgrade must not run the old uninstaller first.
+// The patch below carries the gate; these tests pin its shape. Style note:
+// the app-builder patch is a build INPUT (read as a file, like the nsh), so
+// its assertions live here next to the installer.nsh ones they couple to.
+// ---------------------------------------------------------------------------
+
+const appBuilderPatch = read("patches/app-builder-lib@26.15.3.patch");
+
+/** The patched installSection.nsh template, reconstructed from the patch's
+ * added lines. Contract tests assert against the PATCH (what ships in the
+ * repo), not against node_modules (recreated on every install). */
+function patchedInstallSection(): string {
+  const fileHeader = "diff --git a/templates/nsis/installSection.nsh";
+  const start = appBuilderPatch.indexOf(fileHeader);
+  assert.ok(start >= 0, "installSection.nsh section missing from the app-builder patch");
+  const next = appBuilderPatch.indexOf("\ndiff --git ", start + 1);
+  const section = next < 0 ? appBuilderPatch.slice(start) : appBuilderPatch.slice(start, next);
+  // '+' lines are the patched content (strip the leading '+' only).
+  return section.split("\n").filter(l => l.startsWith("+")).map(l => l.slice(1)).join("\n");
+}
+
+/** Where pnpm links the installed package. The templates are read back from
+ * here rather than reconstructed from the patch, because a patch on disk
+ * proves only what the repo intends to apply — not what the build compiles. */
+function installedAppBuilderTemplate(): string | undefined {
+  const pnpmStore = join(winDesktopDir, "node_modules/.pnpm");
+  const candidates = [join(winDesktopDir, "node_modules/app-builder-lib/templates/nsis/installSection.nsh")];
+  if (existsSync(pnpmStore)) {
+    // pnpm's store layout: the real package sits under .pnpm/<pkg@version>/.
+    for (const dir of readdirSync(pnpmStore)) {
+      if (dir.startsWith("app-builder-lib@")) {
+        candidates.push(join(pnpmStore, dir, "node_modules/app-builder-lib/templates/nsis/installSection.nsh"));
+      }
+    }
+  }
+  return candidates.find((p) => existsSync(p));
+}
+
+test("W38 gate reaches the INSTALLED template, not just the patch file", (t) => {
+  // F20: the pin in pnpm-workspace.yaml + pnpm-lock.yaml fails a version bump
+  // or a stale lockfile, but not the deliberate case — drop the
+  // patchedDependencies entry, regenerate the lockfile, and `pnpm install`
+  // succeeds with an UNPATCHED app-builder-lib. Every other test in this
+  // section still passes, because they reconstruct the template from the
+  // patch instead of reading what the build will actually compile. So does
+  // nsh-syntax-check.mjs: its stub includes multiUser.nsh and installer.nsh,
+  // never installSection.nsh.
+  //
+  // Reading the installed copy closes that hole. It is skipped, loudly, when
+  // node_modules is absent — this file is otherwise static and must keep
+  // running on a bare checkout.
+  const installed = installedAppBuilderTemplate();
+  if (!installed) {
+    t.skip("app-builder-lib is not installed; run pnpm install to assert the patch reached it");
+    return;
+  }
+  const template = readFileSync(installed, "utf8");
+  assert.match(template, /sdInplaceUpgrade/,
+    `the installed app-builder-lib template carries no W38 gate: ${installed}\n`
+    + "The patch did not apply — check that application/pnpm-workspace.yaml still "
+    + "registers app-builder-lib in patchedDependencies and that the lockfile hash matches it.");
+  // Both halves of the W38 promise, read from the copy makensis compiles:
+  // the gate that decides, and the skip of the old uninstaller it decides on.
+  assert.match(template, /Var \/GLOBAL sdInplaceUpgrade/,
+    "the installed template declares no sdInplaceUpgrade variable");
+  assert.match(template, /SD_INPLACE_UPGRADE|sdInplaceUpgrade/,
+    "the installed template's install section does not consult the gate");
+});
+
+test("W38 same-root gate exists: sdInplaceUpgrade is computed from registry InstallLocation", () => {
+  // The gate variable is the ONE decision everything else reads. It must be
+  // computed from the key electron-builder WRITES (INSTALL_REGISTRY_KEY),
+  // not the uninstall key, and must require BOTH a matching
+  // InstallLocation and an existing UninstallString (old version present).
+  const t = patchedInstallSection();
+  const m = [
+    'Var /GLOBAL sdInplaceUpgrade',
+    'StrCpy $sdInplaceUpgrade "0"',
+    'ReadRegStr $R8 SHCTX "${INSTALL_REGISTRY_KEY}" "InstallLocation"',
+    'ReadRegStr $R9 SHCTX "${UNINSTALL_REGISTRY_KEY}" "UninstallString"',
+    '${If} $R8 == "$INSTDIR"',
+    '${AndIf} $R9 != ""',
+    'StrCpy $sdInplaceUpgrade "1"',
+  ];
+  for (const line of m) {
+    assert.ok(t.includes(line), `gate line missing from patched template: ${line}`);
+  }
+  const decl = (t.match(/Var \/GLOBAL sdInplaceUpgrade/g) ?? []).length;
+  assert.equal(decl, 1, "sdInplaceUpgrade must be declared exactly once");
+});
+
+test("W38 handshake gate: same-root skips uninstallOldVersion, different-root keeps it verbatim", () => {
+  // The stock calls must SURVIVE inside the ${Else} branch (different-root /
+  // disabled-switch builds keep the old behavior), and the same-root branch
+  // must contain the resources pre-clean. Order matters: gate → pre-clean.
+  const t = patchedInstallSection();
+  const gate = t.indexOf('${If} $sdInplaceUpgrade == "1"');
+  const skip = t.indexOf("skipping old-uninstaller handshake");
+  const preclean = t.indexOf('RMDir /r "$INSTDIR\\resources"');
+  const stockCall = t.indexOf("!insertmacro uninstallOldVersion SHELL_CONTEXT");
+  assert.ok(gate >= 0, "the ${If} same-root branch is missing");
+  assert.ok(skip > gate, "the skip DetailPrint must be inside the same-root branch");
+  assert.ok(preclean > gate && preclean > skip,
+    "the resources pre-clean must come after the gate decision");
+  assert.ok(stockCall > gate,
+    "the stock uninstallOldVersion call must survive (different-root branch) — "
+    + "W38 REMOVES the handshake only for same-root upgrades, never wholesale");
+  // The pre-clean must be FileExists-gated (idempotent re-runs) and must NOT
+  // touch anything outside $INSTDIR\resources.
+  assert.ok(/IfFileExists "\$INSTDIR\\resources\\\*\. \*"/.test(t.replace(/\s+/g, " ")) || t.includes('IfFileExists "$INSTDIR\\resources\\*.*"'),
+    "the pre-clean must be guarded by IfFileExists (idempotency)");
+});
+
+test("W38 logs rotation: install-diagnostics.log survives upgrades with one kept generation", () => {
+  // With the ⓪ uninstall-first flow gone, $INSTDIR\logs is no longer wiped
+  // on every update — the log would grow unboundedly across versions
+  // without bounded rotation (risk 5 of design/D1 §4.3).
+  const init = /!macro customInit([\s\S]*?)!macroend/.exec(installerNsh);
+  assert.ok(init, "customInit macro not found");
+  const body = init![1];
+  const codeOnly = body.split("\n").filter(l => !l.trim().startsWith(";")).join("\n");
+  const rotate = codeOnly.indexOf('Delete "$INSTDIR\\logs\\install-diagnostics.log.1"');
+  const rename = codeOnly.indexOf('Rename "$INSTDIR\\logs\\install-diagnostics.log" "$INSTDIR\\logs\\install-diagnostics.log.1"');
+  const open = codeOnly.indexOf('FileOpen $9 "$INSTDIR\\logs\\install-diagnostics.log" a');
+  assert.ok(rotate >= 0 && rename >= 0,
+    "customInit must rotate install-diagnostics.log (Delete .1 then Rename to .1)");
+  assert.ok(open > rename,
+    "the rotation must run BEFORE the FileOpen that writes the start marker");
+  // Only ONE generation kept — no .2/.3 chain (bounded, not a tail).
+  assert.ok(!body.includes("install-diagnostics.log.2"),
+    "rotation keeps exactly one previous generation (.1), not a chain");
+});
+
+test("W38 escape hatch: main-exe missing after the extract chain wipes the tree and aborts", () => {
+  // Risk 3 of design/D1 §4.3: after pre-clean, a half-written tree would
+  // hard-fail frozen-verify on first launch ("reinstall" UX). The hatch
+  // turns that into a clean abort: fail marker → wipe → non-zero exit.
+  const t = patchedInstallSection();
+  const hatch = t.indexOf("${If} $sdInplaceUpgrade == \"1\"\n${AndIfNot} ${FileExists} \"$INSTDIR\\${APP_EXECUTABLE_FILENAME}\"");
+  assert.ok(hatch >= 0,
+    "the escape-hatch gate (same-root AND main exe missing) is missing");
+  assert.ok(t.includes("[W38-FAIL]"),
+    "the fail marker line is missing — the diagnostics log must record WHY the tree was wiped");
+  assert.ok(/SetErrorLevel 3/.test(t),
+    "silent installs (quitAndInstall) must get a non-zero exit code (SetErrorLevel 3)");
+  // The hatch runs AFTER the pre-clean gate (both read the same variable —
+  // the hatch is meaningless on a flow that never skipped the handshake),
+  // and BEFORE the phase-③ bar collapse (the tail that follows a
+  // successful extract). Stock anchors (installApplicationFiles /
+  // registryAddInstallInfo) are hunk CONTEXT lines, not + lines, so the
+  // order is pinned against the W38 blocks themselves.
+  const gate = t.indexOf('${If} $sdInplaceUpgrade == "1"');
+  const collapse = t.indexOf("# Phase ③: collapse the bar");
+  assert.ok(gate >= 0 && hatch > gate,
+    "the hatch must come after the same-root gate — a fresh/different-root install never wipes");
+  assert.ok(collapse < 0 || hatch < collapse,
+    "the hatch must come before the phase-③ tail collapse — a failed install "
+    + "aborts before the success tail runs");
+});
+
+test("W38 rollback switch: SD_DISABLE_INPLACE_UPGRADE restores the stock handshake", () => {
+  // Emergency lever: defining SD_DISABLE_INPLACE_UPGRADE at compile time
+  // must short-circuit the gate to 0, which sends BOTH the handshake gate
+  // and the marquee back to stock behavior. The switch wraps the gate
+  // computation itself, so the pre-clean can never run in a disabled build.
+  const t = patchedInstallSection();
+  const ifndef = t.indexOf("!ifndef SD_DISABLE_INPLACE_UPGRADE");
+  const gate = t.indexOf("ReadRegStr $R8 SHCTX");
+  const endif = t.indexOf("!endif", ifndef);
+  assert.ok(ifndef >= 0 && gate > ifndef && gate < endif,
+    "the gate computation must sit INSIDE !ifndef SD_DISABLE_INPLACE_UPGRADE");
+});
+
+test("W38 marquee coupling: same-root upgrades get the fresh-install bar, not the ⓪ marquee", () => {
+  // The marquee branch announces the old-uninstaller removal phase; with the
+  // handshake skipped the marquee would scroll forever with nothing behind
+  // it. The branch must additionally require the gate to be 0.
+  const t = patchedInstallSection();
+  const marqueeIf = t.indexOf('${If} $9 != ""');
+  assert.ok(marqueeIf >= 0, "the marquee ReadRegStr/If pair was not found");
+  const andIf = t.indexOf('${AndIf} $sdInplaceUpgrade == "0"', marqueeIf);
+  assert.ok(andIf >= 0 && andIf - marqueeIf < 400,
+    "the marquee branch must carry ${AndIf} $sdInplaceUpgrade == \"0\" right after its ${If} — "
+    + "otherwise a same-root upgrade starts a marquee for a phase that never runs");
+});
+
+test("W38 logs structural exemption: pre-clean path never touches $INSTDIR\\logs", () => {
+  // $INSTDIR\logs (shell.log + install diagnostics) is the ONLY run-time
+  // writable thing inside the install root; the pre-clean deletes
+  // $INSTDIR\resources, a SIBLING of logs. The patch must not contain any
+  // RMDir/Delete that targets logs (guard shape, risk 6 of design/D1 §4.3).
+  const t = patchedInstallSection();
+  const deleters = [...t.matchAll(/(RMDir|Delete)\b[^\n]*/g)].map(m => m[0]);
+  for (const d of deleters) {
+    assert.ok(!d.includes("logs"),
+      `a delete instruction targets the logs path: ${d} — logs must survive the pre-clean`);
+  }
+});
+
+test("W38 installer.nsh contract: diagnostics rotation and patch pin live in the same repo state", () => {
+  // Cross-file coupling: installer.nsh's rotation only makes sense BECAUSE
+  // the patch stops wiping logs; the patch's gate only makes sense BECAUSE
+  // installer.nsh's customInit keeps feeding the diagnostics markers. If
+  // someone reverts one without the other, this fails.
+  assert.ok(installerNsh.includes("install-diagnostics.log.1"),
+    "installer.nsh lost the W38 rotation while the patch still ships the inplace gate");
+  assert.ok(appBuilderPatch.includes("sdInplaceUpgrade"),
+    "the app-builder patch lost the W38 gate while installer.nsh still ships the rotation");
 });

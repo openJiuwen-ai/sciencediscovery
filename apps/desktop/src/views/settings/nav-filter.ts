@@ -15,11 +15,13 @@
 /**
  * Which settings pages a query keeps, and which category each one belongs to.
  *
- * The directory is 16 pages in four categories, so a reader who knows the name
- * of the page they want has to walk a tree to find it (#1814). This module is
- * the rule behind the box above that tree: a page matches when the query is in
- * its label or its description, a category survives only with at least one
- * matching page, and the order the tree already has is never rearranged.
+ * The directory is a tree of pages grouped into categories, so a reader who
+ * knows the name of the page they want otherwise has to walk it to find them
+ * (#1814). This module is the rule behind the box above that tree: a page
+ * matches when the query is in its label or its description, a category
+ * survives only with at least one matching page, and the order the tree
+ * already has is never rearranged. A page with an empty description (About)
+ * is matched by its label alone.
  */
 
 export interface SettingsGroupText {

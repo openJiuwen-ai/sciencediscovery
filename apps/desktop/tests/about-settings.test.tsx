@@ -25,7 +25,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { WorkspaceActions, WorkspaceState } from "../src/app/use-workspace.js";
 import { EN } from "../src/text/en.js";
 import { ZH } from "../src/text/zh.js";
-import { TEXT } from "../src/text.js";
+import { setLanguage, TEXT } from "../src/text.js";
 import { SystemSettingsDialog } from "../src/views/SystemSettingsDialog.js";
 import { subscribeFeedbackOpen, type FeedbackSeed } from "../src/feedback/open.js";
 import { OfflineScreen } from "../src/views/OfflineScreen.js";
@@ -42,6 +42,8 @@ const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigat
 
 afterEach(() => {
   delete (globalThis as { window?: unknown }).window;
+  // A case may switch the language; the next one starts from Chinese.
+  setLanguage("zh-CN");
   if (navigatorDescriptor !== undefined) {
     Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
   }
@@ -62,12 +64,12 @@ async function flush(): Promise<void> {
   });
 }
 
-test("设置 › 关于 is one click away in the system category", () => {
-  const markup = renderToStaticMarkup(
+function dialog(group: "about" | "general"): string {
+  return renderToStaticMarkup(
     <SystemSettingsDialog
       actions={{} as unknown as WorkspaceActions}
       client={new StubClient().asClient()}
-      group="about"
+      group={group}
       onClose={() => undefined}
       onGroupChange={() => undefined}
       onShowGuide={() => undefined}
@@ -75,74 +77,197 @@ test("设置 › 关于 is one click away in the system category", () => {
       state={{} as unknown as WorkspaceState}
     />,
   );
+}
 
-  // The directory entry carries the About description, and the pane is the
-  // About page (its hook has not resolved in static markup, so the loading
-  // frame is what proves the switch ran).
-  assert.ok(markup.includes(`title="${TEXT.settings.system.groups.about.description}"`));
-  assert.ok(markup.includes(TEXT.settings.system.groups.about.label));
+/** How many times a word is written on the page, counting text only. */
+function occurrences(markup: string, word: string): number {
+  return markup.split(word).length - 1;
+}
+
+test("D4: 设置 › 关于 is one click away at the bottom of the menu, and the menu says it once", () => {
+  const markup = dialog("about");
+  const menu = markup.slice(0, markup.indexOf("settings-main"));
+
+  // The page is still the last thing in the menu, under everything else: no
+  // entry of the menu comes after it.
+  assert.ok(menu.includes(`id="settings-nav-option-about"`), "the 关于 entry is missing from the menu");
+  const entries = [...menu.matchAll(/id="settings-nav-option-([a-z-]+)"/gu)].map((match) => match[1]);
+  assert.equal(entries.at(-1), "about", `关于 is not the last page of the menu: ${entries.join(", ")}`);
+  assert.equal(entries.length, 17, "the menu does not list all seventeen pages");
+  // Design D4: the category heading that repeated the page's name is gone, so
+  // the word is written once in the menu instead of twice.
+  assert.equal(occurrences(menu, ">关于</strong>"), 1, "the menu writes 关于 more than once");
+  assert.equal(occurrences(menu, ">关于<"), 1, "the menu writes 关于 more than once");
+  // No category heading is left above it: the entry follows a category border
+  // directly, the way a page of another category follows its heading.
+  assert.ok(!menu.includes(`aria-controls="settings-category-about"`),
+    "the 关于 category still has a fold button of its own");
+  // The entry's sentence is gone with it, so hovering the entry shows no
+  // tooltip — there is nothing left for it to describe.
+  const entry = menu.match(/<button[^>]*id="settings-nav-option-about"[^>]*>/u)?.[0] ?? "";
+  assert.ok(entry !== "", "the 关于 entry is missing from the menu");
+  assert.equal(/\btitle="/u.test(entry), false, "the 关于 entry still has a tooltip");
+  // The other entries keep theirs.
+  const general = menu.match(/<button[^>]*id="settings-nav-option-general"[^>]*>/u)?.[0] ?? "";
+  assert.ok(general.includes(`title="${TEXT.settings.system.groups.general.description}"`),
+    "the 通用 entry lost its tooltip");
+
+  // The pane is the About page: its hook has not resolved in static markup, so
+  // the loading frame is what proves the switch ran.
   assert.ok(markup.includes(t().loading));
 });
 
-test("the shell's identity fills every row, with a real commit link and UTC text", () => {
+test("D4: the About page is the version line and nothing else", () => {
   const markup = renderToStaticMarkup(
-    <AboutSettingsView identity={FULL} loading={false} source="shell" />,
+    <AboutSettingsView identity={FULL} loading={false} />,
   );
 
-  assert.ok(markup.includes(t().heading));
-  assert.ok(markup.includes(t().appVersion));
-  assert.ok(markup.includes("0.4.0"));
-  assert.ok(markup.includes(t().repoCommit));
-  assert.ok(markup.includes("44d09cd6"), "the commit is shortened for display");
-  assert.ok(
-    markup.includes(`href="https://github.com/openJiuwen-ai/sciencediscovery/commit/${SHA}"`),
-    "the short SHA is not clickable",
-  );
-  assert.ok(markup.includes(BUILT_AT), "the UTC build time is not quoted verbatim");
-  assert.ok(markup.includes("本地时区"), "the build time is not also shown in local time");
-  assert.ok(markup.includes(t().platform));
-  assert.ok(markup.includes("win32"));
-  assert.ok(markup.includes(t().copySummary));
-  assert.ok(markup.includes(t().shellSource));
+  // What stays (design D4): the running version and the button that asks
+  // whether a newer one exists.
+  const update = TEXT.settings.about.update;
+  assert.ok(markup.includes(TEXT.settings.about.currentVersion), "the line is not labelled 当前版本");
+  assert.ok(markup.includes("v0.4.0"), "the version is not shown with a leading v");
+  assert.ok(markup.includes(`>${update.action}</button>`), "the check button is missing");
+
+  // What goes (the three red boxes): the sentence saying where the values come
+  // from, and the whole build-identity group — its heading, the button that
+  // copied the one-line summary, and the four rows with their copy buttons.
+  // Their words are written out here: they are no longer in the dictionary.
+  for (const removed of ["构建身份", "版本号", "构建提交", "构建时间", "平台", "复制版本信息", ">复制<"]) {
+    assert.equal(markup.includes(removed), false, `the page still writes ${removed}`);
+  }
+  assert.equal(markup.includes(">0.4.0<"), false, "a second, bare version number is still drawn");
+  assert.equal(markup.includes(SHA.slice(0, 8)), false, "the commit is still on the page");
+  assert.equal(markup.includes(BUILT_AT), false, "the build time is still on the page");
+  assert.equal(markup.includes("win32"), false, "the platform is still on the page");
+  assert.equal(markup.includes("/commit/"), false, "the commit link is still on the page");
+  assert.equal(markup.includes("about-copy"), false, "a copy control is still on the page");
+  assert.equal(markup.includes("about-value"), false, "a build-identity value cell is still on the page");
+
+  // The page is one row: nothing but the version line sits in the pane.
+  assert.equal(occurrences(markup, 'class="settings-row'), 1, "the page has more than one row");
+  assert.equal(markup.includes("<section"), false, "the page still has a group of its own");
 });
 
-test("a payload whose commit is unknown paints text, never a dead GitHub link", () => {
-  const markup = renderToStaticMarkup(
-    <AboutSettingsView identity={{ appVersion: "0.4.0", repoCommit: "unknown" }} loading={false} source="shell" />,
+test("D4: no data source adds a line to the page", () => {
+  // The line that named the source (the shell's version.json, or /health) is
+  // gone for every source, and so is the warning for a page with no source.
+  // What each source contributes is the version it knows, or the word for
+  // "unknown" when it knows nothing.
+  const shell = renderToStaticMarkup(<AboutSettingsView identity={FULL} loading={false} />);
+  const health = renderToStaticMarkup(
+    <AboutSettingsView identity={{ ...FULL, platform: "linux" }} loading={false} />,
   );
+  const none = renderToStaticMarkup(<AboutSettingsView identity={null} loading={false} />);
 
-  assert.ok(!markup.includes("/commit/"), "an unknown commit was linked");
-  assert.ok(markup.includes(t().unknown));
-  assert.ok(!markup.includes("0.0.0"), "the bundle constant leaked into the About page");
+  assert.ok(shell.includes("v0.4.0"));
+  assert.ok(health.includes("v0.4.0"), "/health's build is not shown");
+  assert.ok(none.includes(t().unknown), "a page with no source does not say the version is unknown");
+  assert.ok(!none.includes("0.0.0"), "the bundle constant leaked into the About page");
+  for (const [name, markup] of [["shell", shell], ["health", health], ["none", none]] as const) {
+    assert.equal(occurrences(markup, 'class="settings-row'), 1, `the ${name} page has more than one row`);
+    assert.equal(markup.includes("settings-hint"), false, `the ${name} page still carries a note`);
+    assert.equal(markup.includes("is-warn"), false, `the ${name} page still carries a warning`);
+  }
 });
 
-test("without a shell identity the page says so instead of inventing a version", () => {
-  const markup = renderToStaticMarkup(
-    <AboutSettingsView identity={null} loading={false} source="none" />,
-  );
+test("D4: the English page is the same one line", () => {
+  // Design D4 holds in both languages: the same page, the same removals.
+  setLanguage("en");
+  const page = renderToStaticMarkup(<AboutSettingsView identity={FULL} loading={false} />);
+  const update = EN.settings.about.update;
+  assert.ok(page.includes(EN.settings.about.currentVersion), "the line is not labelled Current version");
+  assert.ok(page.includes(">v0.4.0<"), "the version is not shown");
+  assert.equal(occurrences(page, 'class="settings-row'), 1, "the page has more than one row");
+  for (const removed of ["Build identity", "Build commit", "Build time", "Platform", "Copy version information"]) {
+    assert.equal(page.includes(removed), false, `the page still writes ${removed}`);
+  }
 
-  assert.ok(markup.includes(t().noShell), "the explicit no-shell sentence is missing");
-  assert.ok(markup.includes(t().unknown));
-  assert.ok(!markup.includes("0.0.0"));
-  // There is nothing to copy, so the summary control is disabled rather than
-  // producing a line full of placeholders.
-  assert.match(markup, /<button[^>]*disabled=""[^>]*>[^<]*复制版本信息/);
+  const markup = dialog("about");
+  const menu = markup.slice(0, markup.indexOf("settings-main"));
+  assert.equal(occurrences(menu, ">About<"), 1, "the menu writes About more than once");
+  const header = markup.match(/<header class="settings-detail-header">(.*?)<\/header>/u)?.[1] ?? "";
+  assert.equal(header.includes("<p"), false, "the pane's header still has a sentence under the title");
+  const entry = menu.match(/<button[^>]*id="settings-nav-option-about"[^>]*>/u)?.[0] ?? "";
+  assert.ok(entry !== "", "the About entry is missing from the menu");
+  assert.equal(/\btitle="/u.test(entry), false, "the About entry still has a tooltip");
 });
 
-test("/health's build is shown when no shell hosts the page, and names that source", () => {
-  const markup = renderToStaticMarkup(
-    <AboutSettingsView identity={{ ...FULL, platform: "linux" }} loading={false} source="health" />,
-  );
-
-  assert.ok(markup.includes(t().healthSource), "the reader is not told where the values came from");
-  assert.ok(markup.includes("0.4.0"));
-  assert.ok(markup.includes("linux"));
+test("D4: the About page has no sentence under its heading", () => {
+  // The pane's header used to repeat the menu entry's description under the
+  // title. The title now stands on its own.
+  const markup = dialog("about");
+  const header = markup.match(/<header class="settings-detail-header">(.*?)<\/header>/u)?.[1] ?? "";
+  assert.ok(header !== "", "the pane's header was not found");
+  assert.equal((header.match(/<h3>/gu) ?? []).length, 1, "the pane does not have exactly one title");
+  assert.equal(header.includes("<p"), false, "the pane's header still has a sentence under the title");
 });
 
-test("the loading frame does not render unknown values as if they were answers", () => {
-  const markup = renderToStaticMarkup(<AboutSettingsView identity={null} loading source="none" />);
+test("D4: the loading frame is the only thing drawn while the version is read", () => {
+  const markup = renderToStaticMarkup(<AboutSettingsView identity={null} loading />);
   assert.ok(markup.includes(t().loading));
-  assert.ok(!markup.includes(t().noShell));
+  assert.equal(markup.includes(t().unknown), false, "unknown values are shown before anything was read");
+});
+
+test("D2 place 6: the version and the check button share the first line of the page", () => {
+  // The manual check moved here from 通用. The line is the first thing on the
+  // page: 当前版本 and the version on the left, 检查更新 on the right.
+  // The version carries a leading "v", the way the update card writes it.
+  const update = TEXT.settings.about.update;
+  const markup = renderToStaticMarkup(
+    <AboutSettingsView identity={FULL} loading={false} />,
+  );
+
+  const label = markup.indexOf(TEXT.settings.about.currentVersion);
+  const version = markup.indexOf("v0.4.0");
+  const button = markup.indexOf(`>${update.action}</button>`);
+  assert.ok(label >= 0, "the line is not labelled 当前版本");
+  assert.ok(version >= 0, "the version is not shown with a leading v");
+  assert.ok(button >= 0, "the check button is missing from the 关于 page");
+
+  // One line: label and version are in the row's title cell, the button is in
+  // its control cell, and nothing closes the row between them.
+  const titleCell = markup.lastIndexOf("row-title", label);
+  const controlCell = markup.lastIndexOf("row-control", button);
+  assert.ok(titleCell >= 0 && titleCell < label, "当前版本 is not in a row's title cell");
+  // The version is printed after the label, not in the control slot.
+  const versionCell = markup.lastIndexOf("row-after", version);
+  assert.ok(versionCell >= 0 && versionCell < version, "the version is not in the label cell");
+  assert.ok(controlCell > versionCell, "the button is not in the row's control cell");
+  assert.equal(markup.slice(titleCell, controlCell).includes("settings-row"), false,
+    "the version and the button ended up in two different rows");
+  assert.equal(markup.slice(titleCell, controlCell).includes("row-hint"), false,
+    "the line must not carry a \"!\" mark");
+});
+
+test("D2 place 6: the update check is no longer on 通用", () => {
+  // Moving the row here means it is gone from where it was. Leaving a second
+  // copy would give the user two buttons for one check.
+  const markup = dialog("general");
+  const update = TEXT.settings.about.update;
+  assert.equal(markup.includes(`>${update.action}</button>`), false,
+    "通用 must not offer the update check any more");
+  assert.ok(markup.includes(TEXT.settings.system.groups.general.description),
+    "the page itself is still there");
+});
+
+test("D2 place 5: without the shell the reason stays and the button cannot be pressed", () => {
+  // A plain browser (apps/web, a dev server) has nothing to check with. The
+  // design keeps the button on the page but grey, and states the cause once,
+  // under the version row. Unlike the result of a check, this line does not
+  // go away: it is a standing fact, and hiding it would leave a grey button
+  // with no explanation. The row decides this from the shell bridge alone, so
+  // the case makes sure no shell is in reach.
+  delete (globalThis as { window?: unknown }).window;
+  const markup = renderToStaticMarkup(<AboutSettingsView identity={FULL} loading={false} />);
+  const update = TEXT.settings.about.update;
+  assert.equal(markup.split(update.unavailable).length - 1, 1, "the reason is not printed exactly once");
+  const button = markup.match(/<button[^>]*about-update-button[^>]*>/u)?.[0] ?? "";
+  assert.match(button, /\bdisabled=""/u, "the button can be pressed with nothing behind it");
+  // The line is drawn like a failed check (design D5): red, with a dot. It
+  // used to be muted with a "!" of its own.
+  assert.match(markup, /about-update-result is-bad/u, "the reason is not drawn like a failed check");
+  assert.equal(markup.includes("about-update-result is-neutral"), false, "the reason is still drawn in the muted tone");
 });
 
 test("the page asks the shell first, then the authenticated /health build", async () => {
@@ -156,7 +281,6 @@ test("the page asks the shell first, then the authenticated /health build", asyn
   await flush();
   const shellText = JSON.stringify(shellRendered.toJSON());
   assert.ok(shellText.includes("0.4.0-shell"));
-  assert.ok(shellText.includes(t().shellSource));
   assert.equal(shellClient.calls.length, 0, "/health was asked even though the shell answered");
 
   delete (globalThis as { window?: unknown }).window;
@@ -167,7 +291,6 @@ test("the page asks the shell first, then the authenticated /health build", asyn
   await flush();
   const healthText = JSON.stringify(healthRendered.toJSON());
   assert.ok(healthText.includes("0.4.0-health"));
-  assert.ok(healthText.includes(t().healthSource));
   assert.equal(healthClient.calls[0]?.path, "/api/health");
 
   const noneClient = new StubClient().reply({});
@@ -175,48 +298,7 @@ test("the page asks the shell first, then the authenticated /health build", asyn
     React.createElement(AboutSettings, { client: noneClient.asClient() }),
   ));
   await flush();
-  assert.ok(JSON.stringify(noneRendered.toJSON()).includes(t().noShell));
-});
-
-test("each row and the summary line copy their own text", async () => {
-  const written = stubClipboard();
-  const renderer = await act(async () => create(
-    React.createElement(AboutSettingsView, { identity: FULL, loading: false, source: "shell" }),
-  ));
-  const buttons = renderer.root.findAllByType("button");
-  const byLabel = (label: string) => {
-    const button = buttons.find((candidate) => candidate.props["aria-label"] === label);
-    assert.ok(button, `no copy control named "${label}"`);
-    return button;
-  };
-
-  await act(async () => { byLabel(t().copyRow(t().appVersion)).props.onClick(); });
-  await flush();
-  assert.deepEqual(written, ["0.4.0"]);
-
-  await act(async () => { byLabel(t().copyRow(t().repoCommit)).props.onClick(); });
-  await flush();
-  assert.deepEqual(written.at(-1), "44d09cd6");
-
-  await act(async () => { byLabel(t().copyRow(t().builtAt)).props.onClick(); });
-  await flush();
-  assert.ok(String(written.at(-1)).includes(BUILT_AT), "the build-time row copied something else");
-
-  await act(async () => { byLabel(t().copyRow(t().platform)).props.onClick(); });
-  await flush();
-  assert.deepEqual(written.at(-1), "win32");
-
-  const summary = renderer.root.findAllByType("button")
-    .find((candidate) => candidate.children.includes(t().copySummary));
-  assert.ok(summary, "the one-click version summary is missing");
-  await act(async () => { summary.props.onClick(); });
-  await flush();
-  assert.equal(
-    written.at(-1),
-    `ScienceDiscovery 0.4.0 (win32) · commit 44d09cd6 · built ${BUILT_AT}`,
-  );
-  // The control confirms the copy in place.
-  assert.ok(JSON.stringify(renderer.toJSON()).includes(t().copied));
+  assert.ok(JSON.stringify(noneRendered.toJSON()).includes(t().unknown));
 });
 
 test("both dictionaries carry the About page's whole key set", () => {
@@ -224,18 +306,33 @@ test("both dictionaries carry the About page's whole key set", () => {
   const en = EN.settings.about as Record<string, unknown>;
   assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort());
 
-  const required = [
-    "heading", "appVersion", "appVersionHint", "repoCommit", "repoCommitHint", "builtAt",
-    "builtAtHint", "platform", "platformHint", "copy", "copyRow", "copied", "copyFailed",
-    "copySummary", "unknown", "noShell", "healthSource", "shellSource", "loading", "builtAtValue",
-  ];
+  // Design D4 removed the build-identity group and the line naming the source,
+  // so none of their words is part of the page any more.
+  const required = ["currentVersion", "update", "unknown", "loading"];
   for (const key of required) {
     assert.ok(key in zh, `zh is missing settings.about.${key}`);
     assert.ok(key in en, `en is missing settings.about.${key}`);
   }
-  assert.ok(zh.noShell !== en.noShell, "the no-shell sentence was not translated");
+  for (const key of [
+    "heading", "appVersion", "appVersionHint", "repoCommit", "repoCommitHint", "builtAt",
+    "builtAtHint", "platform", "platformHint", "copy", "copyRow", "copied", "copyFailed",
+    "copySummary", "noShell", "healthSource", "shellSource", "builtAtValue",
+  ]) {
+    assert.equal(key in zh, false, `zh still carries settings.about.${key}, which nothing shows`);
+    assert.equal(key in en, false, `en still carries settings.about.${key}, which nothing shows`);
+  }
   assert.equal(ZH.settings.system.groups.about.label, "关于");
   assert.equal(EN.settings.system.groups.about.label, "About");
+});
+
+test("D4: neither language has a sentence under the About title", () => {
+  // The description is what the menu showed as the entry's tooltip and the
+  // pane repeated under its title. With the sentence gone from the page, the
+  // entry no longer carries it either.
+  for (const dictionary of [ZH, EN]) {
+    assert.equal(dictionary.settings.system.groups.about.description, "",
+      "the About entry still carries a description");
+  }
 });
 
 test("the offline screen's feedback diagnostic carries appVersion and the short commit", async () => {

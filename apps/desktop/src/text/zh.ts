@@ -17,6 +17,16 @@ import type { FileKind } from "../app/turn-files.js";
 
 const RUNNER_EXEC_TIMEOUT_TITLE = "工具执行超时";
 
+/** A version as it is printed to the user: with a leading "v", the way the
+ *  update card writes it. The release feed carries the bare number, so the
+ *  mark is added here — once, whatever the feed wrote. Only a number gets
+ *  one: the About page passes its "unknown" word when it has no version, and
+ *  a "v" in front of a word reads as a typo. Exported through text.ts for the
+ *  one row that prints the running version. */
+export function withV(version: string): string {
+  return /^v?\d/u.test(version) ? `v${version.replace(/^v/u, "")}` : version;
+}
+
 /** The runner-execution timeout advice, shared by the run-failure card and by
  *  a runner diagnostic that arrives inside a tool result (#1382). */
 function runnerExecTimeout(seconds: number): string {
@@ -1551,31 +1561,37 @@ export const ZH = {
         action: "重新查看",
       },
     },
-    /** 设置 › 关于. Read-only: the values come from the installation's own
-     *  version.json (through the shell) or, without a shell, from `/health`.
-     *  Every row can be copied, and the summary line is the text to paste into
-     *  an Issue. Missing fields say 未知 — never 0.0.0 or an empty row. */
+    /** 设置 › 关于. The version comes from the installation's own version.json
+     *  (through the shell) or, without a shell, from `/health`. A missing
+     *  version says 未知 — never 0.0.0 or an empty row.
+     *
+     *  The page is that one line, and it carries the manual update check: it is
+     *  the page that says which version is running, so "is there a newer one"
+     *  belongs beside it. */
     about: {
-      heading: "构建身份",
-      appVersion: "版本号",
-      appVersionHint: "安装包声明的应用版本，与 Release note 一致。",
-      repoCommit: "构建提交",
-      repoCommitHint: "打包时所在的 Git 提交；完整 SHA 可以点开 GitHub。",
-      builtAt: "构建时间",
-      builtAtHint: "打包机写入 version.json 的 UTC 时间，同时按本机时区显示。",
-      platform: "平台",
-      platformHint: "安装包面向的系统平台。",
-      copy: "复制",
-      copyRow: (label: string) => `复制${label}`,
-      copied: "已复制",
-      copyFailed: "复制失败",
-      copySummary: "复制版本信息",
+      /** The line of the page: the running version, and the button that asks
+       *  whether a newer one exists. */
+      currentVersion: "当前版本",
+      update: {
+        action: "检查更新",
+        checking: "检查中…",
+        // 没有连接桌面程序（用浏览器打开设置页）时，这一行只有一句说明。
+        unavailable: "没有连接到桌面程序，无法检查更新",
+        // 每种结果一句话，说清是什么情况、接下来该做什么。
+        // 「已是最新版本」不重复版本号：版本号显示在同一行的左边。
+        upToDate: (_current: string) => "已是最新版本",
+        available: (version: string) => `发现新版本 ${withV(version)}，左下角已显示提示`,
+        busy: "正在下载或等待安装，请稍候",
+        // 失败分五类，因为对策完全不同：网络问题让用户重试；发布页缺少
+        // 文件让用户别白试——「断网」与「代理不可用」程序分不出来，两种都写上。
+        networkFailed: "无法连接更新服务器：网络已断开，或代理不可用。请检查网络后重试",
+        timeout: "更新服务器没有及时响应：请稍后重试",
+        feedMissing: "发布页缺少更新文件：非本机网络问题，请联系发布者重新上传安装包",
+        unknown: "更新服务器返回了无法识别的内容：请稍后重试，仍不行请联系发布者",
+        inactive: "当前运行的是开发版，没有可用的更新来源",
+      },
       unknown: "未知",
-      noShell: "未知（当前页面不经过桌面端 shell）",
-      healthSource: "当前页面不经过桌面端 shell；以下构建信息来自本地服务 /health。",
-      shellSource: "来自桌面端安装包的 resources/version.json。",
       loading: "正在读取构建信息…",
-      builtAtValue: (local: string, utc: string) => `${local}（本地时区） · ${utc}（UTC）`,
     },
     loading: "正在读取…",
     retry: "重试",
@@ -2259,10 +2275,13 @@ export const ZH = {
         intelligence: "智能",
         connection: "连接",
         workspace: "工作区",
+        // 最下面一个分类在这里没有名字。它只有一项，而这一项已经叫「关于」，
+        // 所以菜单直接画这一项，不在它上面再写一遍分类名。
       },
       groups: {
         general: { label: "通用", description: "界面语言与这台设备上的偏好" },
-        about: { label: "关于", description: "应用版本、构建提交与构建时间" },
+        // 「关于」没有说明句：这一页只有一行，这一行的名字已经说清楚了。
+        about: { label: "关于", description: "" },
         memory: { label: "科学记忆", description: "证据与产物的记忆服务" },
         models: { label: "模型", description: "模型档案与服务商凭据" },
         usage: { label: "模型用量", description: "当前服务记录的模型 Token 用量" },

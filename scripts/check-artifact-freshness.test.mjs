@@ -1,0 +1,270 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * scripts/check-artifact-freshness.mjs — the two directions that matter.
+ *
+ * A freshness gate is only useful if it is quiet when the tree is current and
+ * loud when it is not. Both halves are tested, because either one alone is a
+ * gate that gets deleted: a check that always fires is noise, and a check that
+ * never fires is the bug it was written for (see the script's header — three
+ * separate stale-artifact releases in one cycle).
+ */
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createTest } from "../test/support/tagged/compat.mjs";
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
+
+const SCRIPT = new URL("./check-artifact-freshness.mjs", import.meta.url);
+
+/** A workspace root holding the script plus whatever packages the case needs. */
+async function fixture(t) {
+  const root = await mkdtemp(join(tmpdir(), "science-freshness-"));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  await mkdir(join(root, "scripts"), { recursive: true });
+  await writeFile(join(root, "scripts", "check-artifact-freshness.mjs"), await readFile(SCRIPT));
+  return root;
+}
+
+/** One package with a src/ file and a dist/ file, at the given mtimes.
+ *
+ *  The manifest and tsconfig get `sourceAt` as well: they are inputs to the
+ *  same compile, and in a real checkout git stamps them at checkout time just
+ *  like src/. Leaving them at "now" would make every case look stale by
+ *  accident, which is the fixture lying rather than the script misfiring. */
+async function pkg(root, group, name, { sourceAt, artifactAt }) {
+  const dir = join(root, group, name);
+  await mkdir(join(dir, "src"), { recursive: true });
+  await mkdir(join(dir, "dist"), { recursive: true });
+  const manifest = join(dir, "package.json");
+  const tsconfig = join(dir, "tsconfig.json");
+  await writeFile(manifest, JSON.stringify({ name, main: "dist/index.js" }));
+  await writeFile(tsconfig, "{}");
+  const source = join(dir, "src", "index.ts");
+  const artifact = join(dir, "dist", "index.js");
+  await writeFile(source, "export const a = 1;\n");
+  await writeFile(artifact, "export const a = 1;\n");
+  for (const file of [source, manifest, tsconfig]) await utimes(file, sourceAt, sourceAt);
+  await utimes(artifact, artifactAt, artifactAt);
+  return { dir, source, artifact };
+}
+
+function run(root) {
+  return spawnSync(process.execPath, [join(root, "scripts", "check-artifact-freshness.mjs"), "--root", root], {
+    encoding: "utf8",
+  });
+}
+
+const OLD = new Date("2026-12-05T05:00:00Z");
+const NEW = new Date("2026-12-08T09:00:00Z");
+
+test("a dist built after its source passes", async (t) => {
+  const root = await fixture(t);
+  await pkg(root, "apps", "desktop", { sourceAt: OLD, artifactAt: NEW });
+  const result = run(root);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /artifact freshness: OK/);
+});
+
+test("a dist older than its source fails and names both", async (t) => {
+  const root = await fixture(t);
+  await pkg(root, "apps", "desktop", { sourceAt: NEW, artifactAt: OLD });
+  const result = run(root);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /STALE BUILD OUTPUT/);
+  // Both halves of the evidence, so the reader can see WHICH source moved.
+  assert.match(result.stderr, /apps\/desktop/);
+  assert.match(result.stderr, /dist\/ predates its source/);
+});
+
+test("the same timestamps are not reported as stale", async (t) => {
+  const root = await fixture(t);
+  // A checkout that writes src and dist in the same instant must not trip the
+  // gate — strict '>' rather than '>=' is what keeps this quiet.
+  await pkg(root, "packages", "model", { sourceAt: NEW, artifactAt: NEW });
+  const result = run(root);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("a package with no dist is left to ensure-workspace-dist", async (t) => {
+  const root = await fixture(t);
+  const dir = join(root, "packages", "model");
+  await mkdir(join(dir, "src"), { recursive: true });
+  await writeFile(join(dir, "package.json"), JSON.stringify({ name: "model", main: "dist/index.js" }));
+  await writeFile(join(dir, "src", "index.ts"), "export const a = 1;\n");
+  const result = run(root);
+  // Missing, not stale: silence here, because building it is a different job.
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("staged binaries in dist are not evidence of staleness", async (t) => {
+  const root = await fixture(t);
+  const built = await pkg(root, "services", "runner", { sourceAt: OLD, artifactAt: NEW });
+  // `sea/` is a cross-platform binary staged by a separate build, and
+  // build-info.json is written by a release step — neither is tsc output, so
+  // an old mtime on them must not fail a tree whose compiler output is current.
+  await mkdir(join(built.dir, "dist", "sea", "linux-x64"), { recursive: true });
+  const sea = join(built.dir, "dist", "sea", "linux-x64", "runner");
+  await writeFile(sea, "binary\n");
+  await utimes(sea, OLD, OLD);
+  const info = join(built.dir, "dist", "build-info.json");
+  await writeFile(info, "{}\n");
+  await utimes(info, OLD, OLD);
+  const result = run(root);
+  assert.equal(result.status, 0, `staged binaries must not trip the gate: ${result.stderr}`);
+});
+
+test("--json reports the finding as data", async (t) => {
+  const root = await fixture(t);
+  await pkg(root, "apps", "desktop", { sourceAt: NEW, artifactAt: OLD });
+  const result = spawnSync(
+    process.execPath,
+    [join(root, "scripts", "check-artifact-freshness.mjs"), "--root", root, "--json"],
+    { encoding: "utf8" },
+  );
+  assert.equal(result.status, 1);
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(parsed.findings.length, 1);
+  assert.equal(parsed.findings[0].label, "apps/desktop");
+  assert.equal(parsed.findings[0].reason, "dist/ predates its source");
+  assert.ok(parsed.findings[0].sourceMtime > parsed.findings[0].artifactMtime);
+});
+
+/** A mistyped root must never be reported as a clean tree: "OK" is the one
+ *  answer this gate must not give by accident, because it is the answer the
+ *  caller acts on. */
+test("a root that does not exist is a usage error, not a pass", async (t) => {
+  const root = await fixture(t);
+  const missing = join(root, "no-such-directory");
+  const result = spawnSync(
+    process.execPath,
+    [join(root, "scripts", "check-artifact-freshness.mjs"), "--root", missing],
+    { encoding: "utf8" },
+  );
+  assert.equal(result.status, 2, "2 is the usage/IO exit code");
+  assert.match(result.stderr, /not a directory/);
+  assert.ok(!result.stdout.includes("OK"), "silence is what a caller would read as fresh");
+});
+
+test("a root that is a file is rejected the same way", async (t) => {
+  const root = await fixture(t);
+  const asFile = join(root, "package.json");
+  await writeFile(asFile, "{}\n");
+  const result = spawnSync(
+    process.execPath,
+    [join(root, "scripts", "check-artifact-freshness.mjs"), "--root", asFile],
+    { encoding: "utf8" },
+  );
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /not a directory/);
+});
+
+/** The packaging script caches its build per HEAD, and `tsc` is incremental:
+ *  it will not rewrite an output whose input it considers unchanged. So a stale
+ *  verdict can legitimately survive the rebuild that was meant to clear it. The
+ *  signature is what keeps that from rebuilding forever: an unchanged tree must
+ *  keep its token, and only a tree that has actually changed may get a new one. */
+test("--signature tracks which packages are stale, and stays put on an unchanged tree", async (t) => {
+  const root = await fixture(t);
+  await pkg(root, "apps", "desktop", { sourceAt: NEW, artifactAt: OLD });
+
+  const signature = (rootDir) => spawnSync(
+    process.execPath,
+    [join(rootDir, "scripts", "check-artifact-freshness.mjs"), "--root", rootDir, "--signature"],
+    { encoding: "utf8" },
+  );
+
+  const first = signature(root);
+  assert.equal(first.status, 1);
+  const token = first.stdout.trim();
+  assert.match(token, /^[0-9a-f]{16}$/);
+
+  // The same tree, written again at the same instants: the token must not
+  // move, or every invocation of the packaging script would see a "new"
+  // staleness.
+  await pkg(root, "apps", "desktop", { sourceAt: NEW, artifactAt: OLD });
+  assert.equal(signature(root).stdout.trim(), token, "same shape must yield the same token");
+
+  // A second package joins the stale set: now the tree genuinely differs and
+  // the caller must be told to rebuild.
+  await pkg(root, "services", "api", { sourceAt: NEW, artifactAt: OLD });
+  assert.notEqual(signature(root).stdout.trim(), token, "a different stale set must change the token");
+
+  // A clean tree has its own stable token.
+  const clean = await fixture(t);
+  await pkg(clean, "apps", "desktop", { sourceAt: OLD, artifactAt: NEW });
+  const cleanRun = signature(clean);
+  assert.equal(cleanRun.status, 0);
+  assert.match(cleanRun.stdout.trim(), /^[0-9a-f]{16}$/);
+});
+
+test("--signature changes when a stale dist/ is replaced by an older copy", async (t) => {
+  // The case the signature exists to catch: HEAD unchanged, the package
+  // already in the stale set, and its dist/ swapped for a copy from another
+  // checkout or a backup. Which package is stale and why has not moved, so a
+  // token built from that alone says "nothing changed" and the rebuild that
+  // the swap calls for is skipped.
+  const root = await fixture(t);
+  const built = await pkg(root, "apps", "desktop", { sourceAt: NEW, artifactAt: OLD });
+  const signature = () => spawnSync(
+    process.execPath,
+    [join(root, "scripts", "check-artifact-freshness.mjs"), "--root", root, "--signature"],
+    { encoding: "utf8" },
+  );
+
+  const before = signature().stdout.trim();
+  // The same package, now holding an even older build.
+  const OLDER = new Date("2026-11-01T00:00:00Z");
+  await utimes(built.artifact, OLDER, OLDER);
+  const after = signature().stdout.trim();
+  assert.notEqual(after, before, "an older copy of the same stale dist/ must change the token");
+
+  // Re-reading an unchanged tree must not: a rebuild that rewrote nothing
+  // reports the same times, and the token has to say so.
+  assert.equal(signature().stdout.trim(), after, "an unchanged tree keeps its token");
+});
+
+test("a malformed package manifest is a usage problem, not a stale artifact", async (t) => {
+  // Exit 2 is the documented code for "the check could not be run". A
+  // manifest that does not parse used to escape as an uncaught exception,
+  // which the packaging script reads as "stale, rebuild" — a rebuild that
+  // cannot fix a broken file.
+  const root = await fixture(t);
+  await pkg(root, "apps", "desktop", { sourceAt: OLD, artifactAt: NEW });
+  const brokenDir = join(root, "packages", "odd");
+  await mkdir(brokenDir, { recursive: true });
+  await writeFile(join(brokenDir, "package.json"), "{ not json");
+  const result = run(root);
+  assert.equal(result.status, 2, `exit code, stderr was: ${result.stderr}`);
+  assert.match(result.stderr, /packages[\\/]odd/, "names the file that could not be read");
+});
+
+test("a dist/ with no compiler output is reported as such, and fails", async (t) => {
+  // Static assets alone are not a build. A dist/ holding only them is the
+  // shape of an interrupted or partial build, and it was reported as "empty",
+  // which sends the reader looking for a directory that is not empty.
+  const root = await fixture(t);
+  const built = await pkg(root, "apps", "desktop", { sourceAt: OLD, artifactAt: NEW });
+  await rm(built.artifact);
+  const stylesheet = join(root, "apps", "desktop", "dist", "styles.css");
+  await writeFile(stylesheet, "body { margin: 0 }\n");
+  await utimes(stylesheet, NEW, NEW);
+  const result = run(root);
+  assert.equal(result.status, 1, "a package with nothing compiled must not pass");
+  assert.match(result.stderr, /no compiler output/, "and says what is wrong with it");
+  assert.doesNotMatch(result.stderr, /dist\/ is empty/, "not as being empty, which it is not");
+});

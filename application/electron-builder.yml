@@ -209,11 +209,32 @@ dmg:
 # electron-updater in the shell (B4-3). Changing owner/repo after release
 # strands every installed updater.
 #
+# W43 — how far that rule actually reaches, verified against
+# electron-updater@6.8.12 rather than assumed:
+#
+#  * `app-update.yml` is written INTO the artifact at build time
+#    (PublishManager.onAfterPack) and read at runtime
+#    (AppUpdater.loadUpdateConfig → app.appUpdateConfigPath). The address is
+#    frozen into each installed build, not looked up per launch.
+#  * THEREFORE IT CANNOT BE ROTATED AFTER RELEASE. `setFeedURL()` still works
+#    at runtime, but the address has to come from somewhere the client can
+#    read — a config file, a server — and no such channel exists here. Adding
+#    one is a security decision as much as an engineering one: see the
+#    publisherName note in docs/self-hosted-update-feed.md.
+#  * WHAT IS POSSIBLE: choosing the address AT BUILD TIME. That is
+#    `node scripts/build-win.mjs --feed <url>`, which swaps this block for a
+#    generic one. See docs/self-hosted-update-feed.md — including why an
+#    `extends`-based sibling config cannot do it.
+#
 # Review F2: the update source MUST point at the OFFICIAL org repo — a
 # personal fork here would mean every installed client checks for updates
-# against (and executes code served by) an individual account. Overridable
-# for local experiments via the build env (GH_OWNER/GH_REPO-style envs are
-# NOT honored by this block; build-mac.sh documents the override path).
+# against (and executes code served by) an individual account.
+#
+# W43 note on env macros: this block deliberately does NOT read the feed URL
+# from `${env.*}`. electron-builder's macro expander throws on an unset
+# variable (macroExpander.js → ERR_ELECTRON_BUILDER_ENV_NOT_DEFINED, regex
+# charset [_a-zA-Z./*+] has no shell-style `:-` default), so an env-driven
+# URL would break every ordinary build unless every caller set it.
 publish:
   - provider: github
     owner: openJiuwen-ai

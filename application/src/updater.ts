@@ -1,6 +1,6 @@
 // Auto-update (B4-3, D4 §5 — inherits the Windows-side F11 conservative
 // policy, mac carrier differences live inside electron-updater itself):
-// check at startup (delayed past the cold start) + every 6h; PROMPT ONLY —
+// check after startup (10 min past the cold start) + every 6h; PROMPT ONLY —
 // the user confirms the download (cancellable); install goes through the
 // drain gate (running tasks finished, stack stopped); NEVER a silent
 // background upgrade. The update-source URL is frozen by the publish
@@ -12,18 +12,28 @@
 // stays a thin IO layer behind setupAutoUpdate().
 
 import type { App } from "electron";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 /** Policy constants (F11: conservative). Pure. */
 export const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000; // every 6h
-export const UPDATE_FIRST_CHECK_DELAY_MS = 30_000; // past the cold start
-/** How long the "update available" prompt stays valid before it auto-expires
- * (the user ignored it — the next periodic check re-prompts anyway). */
-export const UPDATE_PROMPT_TTL_MS = 60 * 60 * 1000; // 1h
+/** First check, delayed well past the cold start. The startup window is
+ *  already busy with the backend's first-boot provisioning (frozen-payload
+ *  verify, stack spawn, catalog refresh), and an update check competing for
+ *  bandwidth and sockets there is user-visible. 30s was too early: it landed
+ *  inside that window rather than after it. Ten minutes puts the check after
+ *  a first start has settled, and costs nothing in practice — a user who
+ *  opens the app and leaves it running still gets a prompt within one
+ *  session, and the 6h interval covers everyone else. */
+export const UPDATE_FIRST_CHECK_DELAY_MS = 10 * 60 * 1000; // 10 min, past the cold start
 
+/** The check schedule. There is deliberately no "prompt expires" setting:
+ *  the card stays until the user acts on it or closes it. An earlier field
+ *  claimed the prompt expired after an hour, but nothing ever read it — the
+ *  setting described a behaviour that did not exist (design D2, place 4). */
 export interface UpdatePolicy {
   intervalMs: number;
   firstDelayMs: number;
-  promptTtlMs: number;
 }
 
 /** The effective policy. Pure. */
@@ -31,7 +41,6 @@ export function updatePolicy(): UpdatePolicy {
   return {
     intervalMs: UPDATE_CHECK_INTERVAL_MS,
     firstDelayMs: UPDATE_FIRST_CHECK_DELAY_MS,
-    promptTtlMs: UPDATE_PROMPT_TTL_MS,
   };
 }
 
@@ -75,6 +84,206 @@ export function drainGateVerdict(stackState: "none" | "running" | "stopping"): D
   return { ok: true };
 }
 
+/** [W42] Outcome of a manual「检查更新」, rendered beside the button.
+ *
+ *  "up-to-date" and "available" are the two halves of the old "checked": the
+ *  probe reached the feed and answered, and WHICH answer it gave is the whole
+ *  point of pressing the button. Reporting a found update as "check complete,
+ *  the card will tell you" made the most useful outcome the vaguest one.
+ *
+ *  "error" carries a CAUSE rather than a message string. The reason is that
+ *  the three failures users actually hit have nothing in common and lead to
+ *  opposite advice: an unreachable feed is the user's network, a missing
+ *  `latest.yml` is a broken release, and an unarmed updater is a dev build.
+ *  Collapsing them into one sentence ("check failed, check your network")
+ *  sent everyone to debug the one thing that is usually fine — measured on
+ *  the v0.4.2 release, whose GitHub release had no assets at all, so every
+ *  client reported a network problem while the network was fine. Pure. */
+export type CheckResult =
+  | { kind: "up-to-date"; current: string }
+  | { kind: "available"; version: string }
+  | { kind: "busy" }
+  | { kind: "error"; reason: CheckFailureReason; detail?: string };
+
+/** One step of a manual check, for the settings row to narrate.
+ *
+ *  A check is not one request. electron-updater's GitHubProvider first fetches
+ *  the release list (`releases.atom`) to resolve a tag, then fetches that
+ *  release's `latest.yml`, then (if a version is offered) the blockmap. On a
+ *  slow or proxied link that is several seconds of nothing on screen, which
+ *  reads as a hang — the row showed "检查中…" in two places and told the user
+ *  nothing else.
+ *
+ *  These steps are emitted from the HTTP layer itself, so they describe
+ *  requests that really went out. A fabricated script ("connecting… verifying…")
+ *  would be worse than silence: it would claim work that is not happening.
+ *  `step` is a closed union precisely so the wording cannot drift from what
+ *  the shell actually does. */
+export type CheckStep =
+  /** Asking the release list for the newest published version. */
+  | "resolve-release"
+  /** Fetching `latest.yml` (the update manifest) for that release. */
+  | "fetch-manifest"
+  /** Fetching the blockmap / installer — only on a check that finds a version. */
+  | "fetch-artifact"
+  /** Waiting on something we cannot attribute to a known URL. Honest default. */
+  | "waiting";
+
+/** Map a request URL onto the step it represents. Pure.
+ *
+ *  The URL is the only thing the HTTP layer knows, so this is where the
+ *  shell's knowledge of the feed's shape lives. The three patterns are the
+ *  three requests GitHubProvider actually makes, verified against
+ *  electron-updater@6.8.12 by instrumenting its httpExecutor and reading the
+ *  URLs off the wire (see docs: the probe printed
+ *  `/owner/repo/releases.atom` for the release-list fetch).
+ *
+ *  Unrecognised URLs fall through to "waiting" rather than to a guess. A
+ *  generic provider, a mirror, or a future electron-updater version could
+ *  request anything; naming it wrongly would be the same class of bug as
+ *  blaming the network for a missing file. */
+export function checkStepForUrl(url: string): CheckStep {
+  if (/\/releases\.atom(?:\?|$)/i.test(url)) return "resolve-release";
+  if (/latest[\w.-]*\.ya?ml(?:\?|$)/i.test(url)) return "fetch-manifest";
+  if (/\.(?:blockmap|exe|dmg|zip|AppImage)(?:\?|$)/i.test(url)) return "fetch-artifact";
+  // GitHub resolves a tag through HTML pages before it ever reaches the
+  // artifact: `/releases/latest` redirects to `/releases/tag/<tag>`, and both
+  // are followed as ordinary requests. Measured on the real feed, these two
+  // were 2 of the 4 requests a single check makes. Without this branch they
+  // fell through to "waiting" and the row visibly stepped BACK from
+  // "reading latest.yml" to "connecting…" — a progress line that goes
+  // backwards reads as a retry, which is worse than saying nothing.
+  if (/\/releases\/(?:latest|tag\/)/i.test(url)) return "resolve-release";
+  return "waiting";
+}
+
+/** Why a manual check failed, in the terms the user has to act on. */
+export type CheckFailureReason =
+  /** The feed answered but the file the updater needs is not there: the
+   *  release exists without `latest.yml` / the blockmap, or the tag has no
+   *  assets at all. Nothing the user can fix; re-checking will not help. */
+  | "feed-missing"
+  /** No usable connection: DNS, TLS, proxy, offline, timeout. */
+  | "network"
+  /** The updater is not armed at all — a dev build, or a build whose publish
+   *  configuration was stripped. The button should not have offered itself. */
+  | "inactive"
+  /** The probe outlived the wait budget without answering. */
+  | "timeout"
+  /** Anything else, including a malformed feed. Kept separate so an
+   *  unclassified failure is reported honestly rather than mislabelled. */
+  | "unknown";
+
+/** Map an electron-updater rejection onto the reason the user needs.
+ *
+ *  The classification reads the error `code` when electron-updater set one
+ *  (it prefixes its own with `ERR_UPDATER_`) and falls back to the syscall
+ *  codes Node sets on socket failures. Both are checked because a 404 inside
+ *  `GitHubProvider` is rewritten into `ERR_UPDATER_CHANNEL_FILE_NOT_FOUND`,
+ *  while a refused connection reaches us as a bare `ECONNREFUSED` with no
+ *  `ERR_UPDATER_` code at all. Pure. */
+export function classifyCheckFailure(error: unknown): CheckFailureReason {
+  const record = (error ?? {}) as { code?: unknown; name?: unknown; message?: unknown };
+  const code = typeof record.code === "string" ? record.code : "";
+  const message = typeof record.message === "string" ? record.message : String(error ?? "");
+
+  // Release-side defects: the feed URL resolved, the artifact did not.
+  // ERR_UPDATER_CHANNEL_FILE_NOT_FOUND is the one this repo actually hits —
+  // a release whose assets were never uploaded (v0.4.2), or a tag the client
+  // guesses and the upstream does not have.
+  if (
+    code === "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND"
+    || code === "ERR_UPDATER_LATEST_VERSION_NOT_FOUND"
+    || code === "ERR_UPDATER_NO_PUBLISHED_VERSIONS"
+    || code === "ERR_UPDATER_RELEASE_NOT_FOUND"
+    || code === "ERR_UPDATER_ASSET_NOT_FOUND"
+    || code === "ERR_UPDATER_BLOCKMAP_FILE_NOT_FOUND"
+  ) {
+    return "feed-missing";
+  }
+
+  // A malformed feed is a publisher bug too, but it is NOT "the file is
+  // missing" and no re-release of the same file fixes it.
+  if (code === "ERR_UPDATER_INVALID_RELEASE_FEED" || code === "ERR_UPDATER_INVALID_UPDATE_INFO") {
+    return "unknown";
+  }
+
+  // Transport failures. `fetch failed` is what Electron's net stack surfaces
+  // when the request never left the machine (no route, proxy refused, DNS);
+  // the syscall codes cover the same ground reached through a different path.
+  const transport = new Set([
+    "ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT",
+    "EPIPE", "EHOSTUNREACH", "ENETUNREACH", "CERT_HAS_EXPIRED",
+    "ERR_TLS_CERT_ALTNAME_INVALID", "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+    "SELF_SIGNED_CERT_IN_CHAIN",
+  ]);
+  if (transport.has(code)) return "network";
+  if (/fetch failed|net::ERR_|getaddrinfo|socket hang up/i.test(message)) return "network";
+  // The updater's own timeout wording; a 5xx is also "try again later" from
+  // the user's point of view, but that is a server problem we must not blame
+  // on their connection, so only timeouts land here.
+  if (/timed? ?out/i.test(message)) return "timeout";
+
+  return "unknown";
+}
+
+/** What the settings page should say for a manual-check result. Pure.
+ *  `null` means "nothing to say yet" (no click in this session).
+ *
+ *  The sentence names the cause, because the cause decides what the user
+ *  does next: retry (network), wait (busy), stop looking (feed broken), or
+ *  nothing at all because the answer is already the good news. */
+export function checkResultMessage(
+  result: CheckResult | null,
+  locale: "zh-CN" | "en",
+): string | null {
+  if (result === null) return null;
+  const zh = locale === "zh-CN";
+  switch (result.kind) {
+    case "up-to-date":
+      return zh
+        ? `已是最新版本（当前 ${result.current}）`
+        : `You are on the latest version (${result.current})`;
+    case "available":
+      return zh
+        ? `发现新版本 ${result.version}，左下角已显示提示`
+        : `Version ${result.version} is available — see the card in the bottom-left corner`;
+    case "busy":
+      return zh ? "正在下载或等待安装，请稍候" : "A download or a pending install is in progress";
+    case "error":
+      return checkFailureMessage(result.reason, locale);
+  }
+}
+
+/** The failure sentence alone. Split out so the SPA's mirror of this wording
+ *  (apps/desktop text/zh.ts, text/en.ts) and this one can be checked against
+ *  the same list of reasons. Pure. */
+export function checkFailureMessage(reason: CheckFailureReason, locale: "zh-CN" | "en"): string {
+  const zh = locale === "zh-CN";
+  switch (reason) {
+    case "inactive":
+      return zh
+        ? "此版本未启用自动更新（开发版），无法检查新版本"
+        : "This build has no update channel (development build), so there is nothing to check against";
+    case "feed-missing":
+      return zh
+        ? "更新源不可用：发布页缺少更新信息（latest.yml）。这不是你的网络问题，请联系发布者重新上传安装包"
+        : "The update feed is unavailable: the release has no latest.yml. This is not a network problem on your side — ask the publisher to re-upload the installer";
+    case "network":
+      return zh
+        ? "检查失败：无法连接更新服务器（网络或代理问题），请联网后重试"
+        : "Check failed: could not reach the update server (network or proxy). Reconnect and try again";
+    case "timeout":
+      return zh
+        ? "检查超时：更新服务器没有及时响应，请稍后重试"
+        : "The check timed out — the update server did not answer in time. Try again later";
+    default:
+      return zh
+        ? "检查失败：更新服务器返回了无法识别的内容，请稍后重试或联系发布者"
+        : "Check failed: the update server returned something unusable. Try again later, or contact the publisher";
+  }
+}
+
 /** The user-facing drain-gate message. Pure. */
 export function drainGateMessage(verdict: DrainVerdict): string | null {
   if (verdict.ok) return null;
@@ -82,6 +291,94 @@ export function drainGateMessage(verdict: DrainVerdict): string | null {
     return "The backend is still running. Finish or stop the running tasks first — the update installs only after the backend has fully stopped.";
   }
   return "The backend is still shutting down. The update will continue once it has fully stopped.";
+}
+
+/** [W41] Phase of the update journey the ready card reflects. Pure.
+ *  "idle"      — nothing found (or dismissed by the user);
+ *  "available" — a newer version exists, the card offers 「开始更新」;
+ *  "downloading"— the user clicked; progress is reported separately;
+ *  "ready"     — the package is on disk, the card offers 「重启并安装」.
+ *  The card is the only surface: no modal, no OS notification. */
+export type UpdatePhase = "idle" | "available" | "downloading" | "ready";
+
+/** What the ready card should render for a given phase. Pure.
+ *  `progress` is 0–100 while downloading (null when unknown — electron-updater
+ *  reports bytes without a total early in the transfer). */
+export interface UpdateCardModel {
+  visible: boolean;
+  title: string;
+  /** Version the card is about; empty when nothing is offered. */
+  version: string;
+  actionLabel: string;
+  /** Accessible name for the close button. Carried here because the overlay
+   *  has no dictionary of its own — same reason the copy above lives in the
+   *  model (an English aria-label on a Chinese card reads wrong aloud). */
+  dismissLabel: string;
+  /** True while the action button is inert (transfer in flight). */
+  busy: boolean;
+  /** Design D2 place 3: true while an install is in progress — the backend
+   *  is stopping and the app is about to quit. An install has no measurable
+   *  progress, so the renderer shows a moving bar that says "working"
+   *  without a percentage. Distinct from `busy` because a download is busy
+   *  too, and the two look different. */
+  installing: boolean;
+  progress: number | null;
+}
+
+export function updateCardModel(
+  phase: UpdatePhase,
+  version: string,
+  progress: number | null,
+  locale: "zh-CN" | "en",
+  /** F12: true once the install has begun — the backend is stopping and the
+   *  app is about to quit. The button goes inert and says so, because a
+   *  ready-looking button is what invites a second click. */
+  installing = false,
+): UpdateCardModel {
+  const zh = locale === "zh-CN";
+  if (phase === "idle") {
+    return {
+      visible: false, title: "", version: "", actionLabel: "",
+      dismissLabel: "", busy: false, installing: false, progress: null,
+    };
+  }
+  if (phase === "available") {
+    return {
+      visible: true,
+      title: zh ? "新版本已就绪" : "New version available",
+      version,
+      actionLabel: zh ? "开始更新" : "Start update",
+      dismissLabel: zh ? "关闭" : "Close",
+      busy: false,
+      installing: false,
+      progress: null,
+    };
+  }
+  if (phase === "downloading") {
+    const suffix = progress === null ? "" : ` ${Math.floor(progress)}%`;
+    return {
+      visible: true,
+      title: zh ? `正在下载${suffix}` : `Downloading${suffix}`,
+      version,
+      actionLabel: zh ? "下载中…" : "Downloading…",
+      dismissLabel: zh ? "关闭" : "Close",
+      busy: true,
+      installing: false,
+      progress,
+    };
+  }
+  return {
+    visible: true,
+    title: zh ? "更新已下载，可以安装" : "Update downloaded",
+    version,
+    actionLabel: installing
+      ? (zh ? "正在安装…" : "Installing…")
+      : (zh ? "重启并安装" : "Restart and install"),
+    dismissLabel: zh ? "关闭" : "Close",
+    busy: installing,
+    installing: phase === "ready" && installing,
+    progress: null,
+  };
 }
 
 /** Compute the next check delay. Pure.
@@ -98,6 +395,58 @@ export function nextCheckDelayMs(hasCheckedAlready: boolean, policy: UpdatePolic
  * carrier difference is electron-updater's own business, D4 §5). */
 export function updateEnabled(isPackaged: boolean): boolean {
   return isPackaged;
+}
+
+/** The userData-relative file that remembers which update versions the user
+ *  closed the card on. One version per line. Sits beside the `locale` file,
+ *  same best-effort rules as direct-execution.ts. */
+export const UPDATE_DISMISSED_FILE = "update-dismissed";
+
+/** Pure parse: file contents → the remembered versions. Blank and malformed
+ *  lines are dropped, so a hand-edited file can never produce a bogus skip. */
+export function parseDismissedVersions(raw: string | null): Set<string> {
+  const out = new Set<string>();
+  for (const line of (raw ?? "").split(/\r?\n/)) {
+    const version = line.trim();
+    if (version !== "") out.add(version);
+  }
+  return out;
+}
+
+/** Pure render: the remembered versions → what the file holds. */
+export function renderDismissedVersions(versions: Iterable<string>): string {
+  return [...versions].join("\n");
+}
+
+/** Where the update code keeps "the user closed this version" between
+ *  sessions. Read at startup, written whenever the set changes. A store that
+ *  is not given means "remember for this session only". */
+export interface DismissStore {
+  read(): Set<string>;
+  write(versions: Set<string>): void;
+}
+
+/** The on-disk store, for the packaged app. Best-effort on both sides: an
+ *  unreadable file reads as "nothing dismissed" and a failed write leaves
+ *  the old file in place — neither may break an update check. */
+export function fileDismissStore(userDataDir: string): DismissStore {
+  const file = join(userDataDir, UPDATE_DISMISSED_FILE);
+  return {
+    read() {
+      try {
+        return parseDismissedVersions(readFileSync(file, "utf8"));
+      } catch {
+        return new Set();
+      }
+    },
+    write(versions) {
+      try {
+        writeFileSync(file, renderDismissedVersions(versions), "utf8");
+      } catch {
+        // best effort: the next session simply forgets the dismissal
+      }
+    },
+  };
 }
 
 /** Read the app's stack state for the drain gate from main.ts-owned data.
@@ -119,6 +468,13 @@ export interface AutoUpdaterLike {
   autoInstallOnAppQuit: boolean;
   // allowPrerelease / channel left default: the release feed is stable-only
   // (electron-builder.yml releaseType draft + latest channel).
+  /** [W45] The HTTP layer every provider request goes through. Present on a
+   *  real electron-updater; optional here so the fakes in the test suite do
+   *  not have to model it, and so a future major version dropping it
+   *  degrades to "no narration" instead of crashing the updater. */
+  httpExecutor?: {
+    createRequest: (options: unknown, callback: (...args: unknown[]) => void) => unknown;
+  };
 }
 
 /** Wiring options for setupAutoUpdate (the thin IO layer). */
@@ -127,10 +483,13 @@ export interface SetupOptions {
   autoUpdater: AutoUpdaterLike;
   /** Main-process logger (goes to the shell log). */
   log: (line: string) => void;
-  /** Prompt the user; resolves true when they confirmed the download. */
-  prompt: (version: string) => Promise<boolean>;
-  /** Notify the user of progress / completion / errors (fire-and-forget). */
-  notify: (kind: "downloading" | "ready" | "error" | "drain-blocked", detail: string) => void;
+  /** [W41] Push the card state to the renderer (fire-and-forget). Replaces
+   *  the old modal `prompt`: the card IS the prompt, and it never blocks.
+   *  Called on every phase change and on every progress tick. */
+  onCard: (model: UpdateCardModel) => void;
+  /** [W41] Locale used for the card copy. Read per call so a locale change
+   *  takes effect on the next phase transition. */
+  locale: () => "zh-CN" | "en";
   /** Facts for the drain gate, supplied by main.ts. */
   stackFacts: () => { hasHandle: boolean; stopInFlight: boolean };
   /** Stop the stack (drain gate passes only when it resolves). */
@@ -156,16 +515,58 @@ export interface SetupOptions {
    *  visible install for a PENDING (gate-blocked) update. Pure plumbing:
    *  main.ts holds the reference; the updater never imports main. */
   registerDrainRetry?: (retry: () => void) => void;
+  /** [W41] Receives the card's action hook: the renderer calls it when the
+   *  user clicks the card button. Behaviour depends on the current phase —
+   *  "available" starts the download, "ready" runs the drain gate and
+   *  installs. Same plumbing pattern as registerDrainRetry. */
+  registerCardAction?: (action: () => void) => void;
+  /** [W41] Receives the dismiss hook: the card's close button drops the
+   *  current offer so the next periodic check re-offers it without the card
+   *  reappearing the instant the user closed it. */
+  registerCardDismiss?: (dismiss: () => void) => void;
+  /** Design D2 place 1: where "the user closed this version" is kept between
+   *  sessions. Without one the record lasts for this session only, which is
+   *  what the tests that do not care about restarts want. */
+  dismissStore?: DismissStore;
+  /** [W41] Receives a repaint hook: re-emits the CURRENT card model with the
+   *  locale `locale()` returns right now. main.ts calls it when the SPA
+   *  reports a different language, so a card on screen switches copy instead
+   *  of waiting for the next phase transition to catch up. */
+  registerCardRepaint?: (repaint: () => void) => void;
+  /** [W42] Receives a hook the settings page calls for「检查更新」. A manual
+   *  check runs the same path as the periodic one, so the outcome is
+   *  identical — the card appears if a newer version exists. Provided as a
+   *  hook rather than a return value so the caller stays decoupled from the
+   *  closure that owns the timers. */
+  registerCheckNow?: (checkNow: () => void) => void;
+  /** [W42] Outcome of a manual check, for the settings page to render next
+   *  to the button. The periodic path never calls this: silence is the
+   *  correct behaviour for a background probe, and the opposite for a
+   *  button someone just clicked. */
+  onCheckResult?: (result: CheckResult) => void;
+  /** [W45] Progress of a manual check, for the settings row to narrate while
+   *  it runs. Separate from onCheckResult because these are interim, not
+   *  verdicts: the row keeps showing the last step until the verdict lands.
+   *
+   *  Only a manual check reports here. The periodic probe is silent by
+   *  design (F11), and narrating a background probe would be noise nobody
+   *  asked for in a place nobody is looking. */
+  onCheckProgress?: (step: CheckStep) => void;
 }
 
 /**
- * Wire the F11 conservative update flow. Thin IO.
+ * Wire the [W41] card-driven update flow. Thin IO.
  *
  * Flow: (startup + interval) → checkForUpdates → [update-available] →
- * prompt (NOT auto-download) → downloadUpdate → [update-downloaded] →
- * drain gate → stopStack → quitAndInstall(false, true).
- * The non-silent quitAndInstall keeps the user's eyes on the restart —
- * "never silent" applies to the whole journey, not just the download.
+ * card "available" (NO download yet) → user clicks → downloadUpdate →
+ * [download-progress] ticks → [update-downloaded] → card "ready" →
+ * user clicks → drain gate → stopStack → quitAndInstall(false, true).
+ *
+ * Differences from the F11 modal flow this replaces: nothing is modal, and
+ * the install never happens on its own. The card holds the decision at both
+ * ends (start the transfer, start the install), which is strictly less
+ * intrusive than a dialog that interrupts and an install that restarts the
+ * app mid-use.
  */
 export function setupAutoUpdate(opts: SetupOptions): void {
   const { app, autoUpdater, log } = opts;
@@ -174,22 +575,53 @@ export function setupAutoUpdate(opts: SetupOptions): void {
   const policy = updatePolicy();
 
   // F11: never silent — both automatic knobs OFF. The only path to install
-  // is the user confirming the prompt, then the drain gate, then an
-  // explicit (visible) quitAndInstall.
+  // is the user clicking the card, then the drain gate, then an explicit
+  // (visible) quitAndInstall.
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
 
   let checkTimer: ReturnType<typeof setTimeoutImpl> | null = null;
   let hasCheckedAlready = false;
-  let promptedVersion: string | null = null;
-  let promptExpiresAt = 0;
   let downloadInFlight = false;
   // F8: a downloaded update that the drain gate blocked stays pending —
   // "blocked" must mean "install after the backend stops", not "never".
-  // The onDrainBlocked hook offers the user that path; stopStackThenInstall
-  // is the single door to the visible install for both gate-pass and
-  // gate-blocked-then-drained paths.
   let pendingInstall = false;
+  /** True from the moment an install begins (the stop starts) until the app
+   *  quits. F12: the drain gate reads the stack facts at click time, and the
+   *  first stop clears the handle on entry, so a later click would find
+   *  "nothing running", pass the gate and start a SECOND stop — which finds
+   *  nothing left to stop and resolves at once, installing while the first
+   *  stop is still tearing the backend down. One install per session. */
+  let installing = false;
+
+  // [W41] Card state. `phase` is the single source the renderer paints;
+  // `offeredVersion` survives a dismiss so the next check can re-offer
+  // without the card resurrecting immediately.
+  let phase: UpdatePhase = "idle";
+  let offeredVersion = "";
+  let downloadProgress: number | null = null;
+  /** Versions the user closed the card on. A re-check skips these so the
+   *  card does not pop back within the same session; a NEW version still
+   *  shows. */
+  const dismissedVersions = opts.dismissStore ? opts.dismissStore.read() : new Set<string>();
+  /** Keep the session set and the on-disk record saying the same thing. */
+  const rememberDismissed = (versions: Set<string>): void => {
+    if (opts.dismissStore) opts.dismissStore.write(versions);
+  };
+
+  const pushCard = (): void => {
+    opts.onCard(updateCardModel(phase, offeredVersion, downloadProgress, opts.locale(), installing));
+  };
+
+  const setPhase = (next: UpdatePhase): void => {
+    phase = next;
+    if (next !== "downloading") downloadProgress = null;
+    pushCard();
+  };
+
+  // Initial paint: the renderer may attach after setup runs, so main.ts
+  // re-sends the current model when the page finishes loading.
+  pushCard();
 
   const scheduleNext = (): void => {
     const delay = nextCheckDelayMs(hasCheckedAlready, policy);
@@ -197,6 +629,12 @@ export function setupAutoUpdate(opts: SetupOptions): void {
   };
 
   const stopStackThenInstall = (): void => {
+    if (installing) return;
+    installing = true;
+    // The card must say so the moment the stop starts, not when the app
+    // quits: stopping the backend takes seconds, and a button that still
+    // looks idle through them is what invites the second click.
+    pushCard();
     void opts.stopStack().then(() => {
       // Non-silent install: visible restart, per "never silent". The drain
       // gate already passed (or the user just chose to stop the backend);
@@ -204,8 +642,83 @@ export function setupAutoUpdate(opts: SetupOptions): void {
       // so the swap cannot race a live python worker.
       pendingInstall = false;
       autoUpdater.quitAndInstall(false, true);
+    }).catch((err: unknown) => {
+      // The stop failed, so nothing installs. Put the card back the way it
+      // was: left busy, the button would read "installing" over an install
+      // that is not happening, and every later click would return at the
+      // guard above. The backend is still up, so the gate is consulted
+      // again on the next click.
+      installing = false;
+      // The pending flag goes with it. It was set when the gate blocked the
+      // card, and it means "an install is waiting for the backend to stop".
+      // Nothing is waiting now that the stop failed, so leaving it set
+      // would answer every later check "busy" until the app restarts.
+      pendingInstall = false;
+      log(`update install aborted: ${String(err)}`);
+      setPhase("ready");
     });
   };
+
+  /** [W41] The one action the card's button drives, branched on phase.
+   *  "available" → start the transfer; "ready" → gate + install. */
+  const runCardAction = (): void => {
+    if (phase === "available") {
+      if (downloadInFlight) return;
+      downloadInFlight = true;
+      setPhase("downloading");
+      autoUpdater.downloadUpdate().catch(err => {
+        downloadInFlight = false;
+        log(`update download failed: ${String(err)}`);
+        // Fall back to offering it again rather than leaving a dead card.
+        setPhase("available");
+      });
+      return;
+    }
+    if (phase === "ready") {
+      const facts = opts.stackFacts();
+      const verdict = drainGateVerdict(stackStateFrom(facts.hasHandle, facts.stopInFlight));
+      if (!verdict.ok) {
+        const msg = drainGateMessage(verdict)!;
+        log(`update ready but drain gate blocked: ${verdict.reason}`);
+        pendingInstall = true;
+        opts.onDrainBlocked?.(msg);
+        return;
+      }
+      log("update: user clicked install — stopping the backend, then installing");
+      stopStackThenInstall();
+      return;
+    }
+    // idle / downloading: the button is inert; ignore stray clicks.
+  };
+  opts.registerCardAction?.(runCardAction);
+
+  // [W41] Closing the card drops the current offer: the version is
+  // remembered as dismissed so the next 6h check does not resurrect it.
+  // Design D2 place 1: this now answers a DOWNLOADED card too. It used to
+  // answer only "available", so the × on a ready card did nothing at all.
+  // Closing a ready card keeps the installer electron-updater cached — the
+  // record is "do not show this version unprompted", not "throw it away".
+  opts.registerCardDismiss?.(() => {
+    if (installing) return;
+    if ((phase === "available" || phase === "ready") && offeredVersion) {
+      const downloaded = phase === "ready";
+      dismissedVersions.add(offeredVersion);
+      rememberDismissed(dismissedVersions);
+      log(downloaded
+        ? `update ${offeredVersion}: downloaded card dismissed — the installer is kept; the periodic check skips this version, a manual check offers it again`
+        : `update ${offeredVersion}: card dismissed — the periodic check skips this version; a manual check offers it again`);
+      offeredVersion = "";
+      setPhase("idle");
+    }
+  });
+
+  // [W41] Repaint on demand: a locale switch re-renders the visible card
+  // with the new copy (the model carries the strings, so a repaint is just
+  // a new model — no renderer-side dictionary).
+  opts.registerCardRepaint?.(() => {
+    if (phase === "idle") return;
+    pushCard();
+  });
 
   // F8: the drain-blocked dialog's "stop and install" lands here — a
   // pending install exists (the gate blocked it), so rerun the same
@@ -223,50 +736,166 @@ export function setupAutoUpdate(opts: SetupOptions): void {
   // "暂不安装" click froze update checks for the whole session.
   opts.registerDrainDismiss?.(() => {
     if (!pendingInstall) return;
-    log("update: user dismissed the drain-blocked dialog — pending install dropped, periodic checks resume");
+    log("update: user dismissed the drain-blocked dialog — periodic checks resume");
     pendingInstall = false;
     opts.onDrainDismissed?.();
   });
 
+  // [W45] Narration for a manual check. `narrating` is what makes the same
+  // instrumented HTTP layer silent during the periodic probe: the hook is
+  // installed once at setup (re-wrapping a method on every click would stack
+  // wrappers and multiply callbacks), and the flag decides whether its
+  // observations are reported.
+  let narrating = false;
+  let lastStep: CheckStep | null = null;
+  /** A check only moves forward, so a step never regresses on screen.
+   *
+   *  Real feeds do not arrive in a tidy order: a redirect chain, a retried
+   *  request, or a provider that warms a second host can produce a request
+   *  belonging to an earlier phase AFTER a later one. Showing that literally
+   *  makes the line go "reading latest.yml" → "connecting…", which a reader
+   *  interprets as a retry or a failure — the exact opposite of the calm
+   *  "it is working through the steps" the narration exists to convey. So an
+   *  earlier step is dropped rather than displayed; the placeholder only ever
+   *  appears before the first real request for the same reason. */
+  const stepOrder: Record<CheckStep, number> = {
+    waiting: 0, "resolve-release": 1, "fetch-manifest": 2, "fetch-artifact": 3,
+  };
+  const narrate = (step: CheckStep): void => {
+    if (!narrating || step === lastStep) return;
+    if (lastStep !== null && stepOrder[step] < stepOrder[lastStep]) return;
+    lastStep = step;
+    opts.onCheckProgress?.(step);
+  };
+
+  // Instrument the one place every provider request passes through. The URL
+  // is read off `options` rather than assumed: electron-updater's GitHub and
+  // generic providers both hand {protocol, hostname, path} to createRequest,
+  // but a custom provider could pass `href`/`url`, so all three are checked.
+  // Anything unparseable is left alone — a thrown error here would break the
+  // update path itself, which is far worse than a missing progress line.
+  const executor = autoUpdater.httpExecutor;
+  if (executor && typeof executor.createRequest === "function") {
+    const original = executor.createRequest.bind(executor);
+    executor.createRequest = (options: unknown, callback: (...args: unknown[]) => void) => {
+      try {
+        const o = (options ?? {}) as {
+          href?: unknown; url?: unknown; protocol?: unknown; hostname?: unknown; path?: unknown;
+        };
+        const absolute = typeof o.href === "string" ? o.href : typeof o.url === "string" ? o.url : null;
+        const url = absolute ?? `${typeof o.protocol === "string" ? o.protocol : ""}//`
+          + `${typeof o.hostname === "string" ? o.hostname : ""}${typeof o.path === "string" ? o.path : ""}`;
+        narrate(checkStepForUrl(url));
+      } catch { /* narration must never break the request */ }
+      return original(options, callback);
+    };
+  }
+
   const runCheck = (): void => {
     hasCheckedAlready = true;
     if (downloadInFlight || pendingInstall) { scheduleNext(); return; }
-    autoUpdater.checkForUpdates().catch(err => {
+    // Wrapped for the same reason as the manual check below: a
+    // checkForUpdates() that throws before returning a promise must still
+    // count as a failed check, not as an exception out of a timer callback.
+    void Promise.resolve().then(() => autoUpdater.checkForUpdates()).catch(err => {
       // A failed check is normal offline behaviour — log, never nag.
       log(`update check failed: ${String(err)}`);
     });
     scheduleNext();
   };
 
+  // [W42] Manual check, driven by the settings page's「检查更新」button.
+  //
+  // Three deliberate differences from runCheck:
+  //  - It does NOT touch the periodic schedule. Resetting the 6h timer on a
+  //    click would let a user who pokes the button repeatedly starve the
+  //    automatic path; the two are independent triggers of the same probe.
+  //  - It ignores `dismissedVersions`. A dismiss is "not now" for the card,
+  //    not "never ask again" — a user who then asks explicitly should see
+  //    the answer, otherwise the button looks broken.
+  //  - It reports back, because a button needs an outcome. The periodic path
+  //    stays silent by design (F11: never nag); this one answers the click
+  //    with the current version or the failure, and the card still appears
+  //    through update-available exactly as before.
+  //
+  // It still refuses to start a SECOND transfer or to drop a pending
+  // install: those are real states, not scheduling opinions.
+  opts.registerCheckNow?.(() => {
+    if (downloadInFlight || pendingInstall) {
+      log("update: manual check ignored — a transfer or a pending install is in flight");
+      opts.onCheckResult?.({ kind: "busy" });
+      return;
+    }
+    log(`update: manual check requested (current ${app.getVersion()})`);
+    hasCheckedAlready = true;
+    // Clear the dismissals so this explicit ask can surface the offer again.
+    dismissedVersions.clear();
+    rememberDismissed(dismissedVersions);
+    // Start narrating from the first request, not from the click: a step
+    // emitted before any request went out would be a claim, not an
+    // observation. `waiting` covers the gap until the first URL arrives.
+    narrating = true;
+    lastStep = null;
+    narrate("waiting");
+    // The call sits inside the chain rather than in front of it. As written
+    // before, a checkForUpdates() that threw before returning a promise left
+    // no promise to catch, so the click threw and `narrating` stayed true —
+    // after which every background probe narrated itself into a place nobody
+    // is looking. Wrapping the call turns both outcomes into a rejection.
+    void Promise.resolve().then(() => autoUpdater.checkForUpdates()).then((result) => {
+      narrating = false;
+      // electron-updater resolves with UpdateCheckResult|null. A null means
+      // the updater is inactive (isUpdaterActive() returned false: not a
+      // packaged build), which is a different thing from "no update".
+      if (result == null) {
+        opts.onCheckResult?.({ kind: "error", reason: "inactive" });
+        return;
+      }
+      // The resolution carries the verdict — doCheckForUpdates() emits
+      // update-available/update-not-available BEFORE it resolves, so the card
+      // is already handled by its own listener. What the button must report
+      // is which of the two happened; the old code reported "checked" for
+      // both, which told a user with an available update nothing.
+      const verdict = result as { isUpdateAvailable?: unknown; updateInfo?: { version?: unknown } };
+      const version = typeof verdict.updateInfo?.version === "string" ? verdict.updateInfo.version : "";
+      if (verdict.isUpdateAvailable === true && version !== "") {
+        opts.onCheckResult?.({ kind: "available", version });
+        return;
+      }
+      opts.onCheckResult?.({ kind: "up-to-date", current: app.getVersion() });
+    }).catch((err: unknown) => {
+      narrating = false;
+      // The reason, not the raw error: main.ts stores this and the settings
+      // page turns it into a sentence that tells the user what to do. The
+      // error text itself stays in the log, where it helps a bug report.
+      log(`update: manual check failed: ${String(err)}`);
+      opts.onCheckResult?.({ kind: "error", reason: classifyCheckFailure(err), detail: String(err) });
+    });
+  });
+
   autoUpdater.on("update-available", (info: unknown) => {
     const version = (info as { version?: string } | undefined)?.version ?? null;
     if (!version) return;
     if (!shouldPromptForUpdate(app.getVersion(), version)) return;
-    // Respect a still-valid earlier prompt for the same version (the
-    // interval re-fired while the user is still deciding).
-    const samePending = promptedVersion === version && Date.now() < promptExpiresAt;
-    if (samePending) return;
-    promptedVersion = version;
-    promptExpiresAt = Date.now() + policy.promptTtlMs;
-    void opts.prompt(version).then(confirmed => {
-      promptExpiresAt = 0;
-      if (!confirmed) {
-        log(`update ${version}: declined — will re-offer on the next check`);
-        return;
-      }
-      if (downloadInFlight || pendingInstall) return;
-      downloadInFlight = true;
-      opts.notify("downloading", version);
-      autoUpdater.downloadUpdate().catch(err => {
-        downloadInFlight = false;
-        opts.notify("error", String(err));
-      });
-    });
+    // The user closed this exact version earlier this session.
+    if (dismissedVersions.has(version)) return;
+    // Already offering / transferring / holding this one — do not restart.
+    if (offeredVersion === version && phase !== "idle") return;
+    log(`update ${version}: available — card shown, no download until the user clicks`);
+    offeredVersion = version;
+    setPhase("available");
   });
 
   autoUpdater.on("update-not-available", () => {
-    // Quiet: no notification for "you are up to date" (F11: prompt only
-    // when there is something to decide).
+    // Quiet: nothing to offer means nothing on screen (F11 spirit).
+  });
+
+  // [W41] Byte-level progress for the card's "Downloading 42%" title.
+  autoUpdater.on("download-progress", (progress: unknown) => {
+    const p = progress as { percent?: number } | undefined;
+    if (phase !== "downloading") return;
+    downloadProgress = typeof p?.percent === "number" ? p.percent : null;
+    pushCard();
   });
 
   // F14: the real electron-updater event is "update-downloaded" (exports
@@ -277,24 +906,9 @@ export function setupAutoUpdate(opts: SetupOptions): void {
   // asserts the exact UpdaterEvents set.
   autoUpdater.on("update-downloaded", () => {
     downloadInFlight = false;
-    // Drain gate BEFORE install (F19 inheritance).
-    const facts = opts.stackFacts();
-    const verdict = drainGateVerdict(stackStateFrom(facts.hasHandle, facts.stopInFlight));
-    if (!verdict.ok) {
-      const msg = drainGateMessage(verdict)!;
-      log(`update ready but drain gate blocked: ${verdict.reason}`);
-      pendingInstall = true;
-      opts.notify("drain-blocked", msg);
-      // F8: "blocked" must not be a dead end. The hook (main.ts) offers
-      // "stop the backend and install now". F15: if the user DISMISSES
-      // that offer, onDrainDismissed drops the pending install so the
-      // periodic checks (and re-prompts) resume instead of silently
-      // freezing for the rest of the session.
-      opts.onDrainBlocked?.(msg);
-      return;
-    }
-    opts.notify("ready", app.getVersion());
-    stopStackThenInstall();
+    if (offeredVersion) dismissedVersions.delete(offeredVersion);
+    log("update downloaded: card switched to install-ready (install waits for the click)");
+    setPhase("ready");
   });
 
   autoUpdater.on("error", (err: unknown) => {
@@ -305,8 +919,9 @@ export function setupAutoUpdate(opts: SetupOptions): void {
     if (checkTimer !== null) clearTimeoutImpl(checkTimer);
   });
 
-  // Startup check delayed past the cold start (bandwidth contention with
-  // the backend's first-boot provisioning would be user-visible).
+  // Startup check delayed well past the cold start (bandwidth contention with
+  // the backend's first-boot provisioning would be user-visible, and a probe
+  // landing inside that window measured no better than one landing after it).
   scheduleNext();
-  log(`auto-update armed (first check in ${Math.round(policy.firstDelayMs / 1000)}s, then every ${Math.round(policy.intervalMs / 3_600_000)}h; prompts only, never silent)`);
+  log(`auto-update armed (first check in ${Math.round(policy.firstDelayMs / 60_000)}min, then every ${Math.round(policy.intervalMs / 3_600_000)}h; card-driven, nothing downloads or installs on its own)`);
 }

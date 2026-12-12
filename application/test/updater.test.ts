@@ -1,4 +1,4 @@
-// Tests for src/updater.ts (B4-3, D4 §5 — F11 conservative policy).
+// Tests for src/updater.ts (B4-3, D4 §5 — F11 conservative policy, W41 card).
 // All pure-decision coverage; the electron-updater wiring (setupAutoUpdate)
 // is exercised through a fake AutoUpdaterLike at the flow level.
 
@@ -7,26 +7,38 @@ import assert from "node:assert/strict";
 import {
   UPDATE_CHECK_INTERVAL_MS,
   UPDATE_FIRST_CHECK_DELAY_MS,
+  checkFailureMessage,
+  checkResultMessage,
+  checkStepForUrl,
+  classifyCheckFailure,
   drainGateMessage,
   drainGateVerdict,
   nextCheckDelayMs,
   shouldPromptForUpdate,
   stackStateFrom,
+  updateCardModel,
   updateEnabled,
   updatePolicy,
   setupAutoUpdate,
   type AutoUpdaterLike,
+  type CheckResult,
+  type DismissStore,
+  type UpdateCardModel,
 } from "../src/updater.ts";
 
 // --- policy constants ---------------------------------------------------------
 
-test("policy: 6h interval, 30s first delay, 1h prompt ttl", () => {
+test("policy: 6h interval, 10min first delay, and no prompt expiry", () => {
   assert.equal(UPDATE_CHECK_INTERVAL_MS, 6 * 60 * 60 * 1000);
-  assert.equal(UPDATE_FIRST_CHECK_DELAY_MS, 30_000);
+  assert.equal(UPDATE_FIRST_CHECK_DELAY_MS, 10 * 60 * 1000);
   const p = updatePolicy();
   assert.equal(p.intervalMs, UPDATE_CHECK_INTERVAL_MS);
   assert.equal(p.firstDelayMs, UPDATE_FIRST_CHECK_DELAY_MS);
-  assert.equal(p.promptTtlMs, 60 * 60 * 1000);
+  // Design D2 place 4. The policy used to carry a "prompt ttl" of one hour
+  // that nothing ever read: the card never expired, so the setting described
+  // behaviour that did not exist. A card stays until the user acts on it.
+  assert.equal("promptTtlMs" in p, false, "the policy carries no prompt expiry");
+  assert.deepEqual(Object.keys(p).sort(), ["firstDelayMs", "intervalMs"]);
 });
 
 // --- shouldPromptForUpdate ----------------------------------------------------
@@ -97,6 +109,108 @@ test("updateEnabled: packaged only — dev never hits the feed", () => {
   assert.equal(updateEnabled(true), true);
 });
 
+// --- [W41] updateCardModel (pure) ---------------------------------------------
+
+test("card model: idle paints nothing", () => {
+  const m = updateCardModel("idle", "", null, "zh-CN");
+  assert.equal(m.visible, false);
+  assert.equal(m.title, "");
+  assert.equal(m.version, "");
+  assert.equal(m.actionLabel, "");
+  assert.equal(m.dismissLabel, "", "a hidden card has no close label to read out");
+  assert.equal(m.busy, false);
+  assert.equal(m.progress, null);
+});
+
+test("card model: available offers 「开始更新」 and is not busy", () => {
+  const zh = updateCardModel("available", "0.4.1", null, "zh-CN");
+  assert.equal(zh.visible, true);
+  assert.equal(zh.title, "新版本已就绪");
+  assert.equal(zh.actionLabel, "开始更新");
+  assert.equal(zh.dismissLabel, "关闭");
+  assert.equal(zh.version, "0.4.1");
+  assert.equal(zh.busy, false);
+  assert.equal(zh.progress, null, "no progress before the transfer starts");
+
+  const en = updateCardModel("available", "0.4.1", null, "en");
+  assert.equal(en.title, "New version available");
+  assert.equal(en.actionLabel, "Start update");
+  assert.equal(en.dismissLabel, "Close");
+  // Copy is per-locale, never a mixed string.
+  assert.ok(!/[\u4e00-\u9fa5]/.test(en.title + en.actionLabel + en.dismissLabel), "en copy must carry no CJK");
+});
+
+test("card model: the close label follows the locale like the visible copy", () => {
+  // An English aria-label on a Chinese card reads wrong aloud, so the label
+  // travels in the model with the rest of the copy.
+  const phases = ["available", "downloading", "ready"] as const;
+  for (const phase of phases) {
+    assert.equal(updateCardModel(phase, "0.4.1", 50, "zh-CN").dismissLabel, "关闭", `${phase} zh label`);
+    assert.equal(updateCardModel(phase, "0.4.1", 50, "en").dismissLabel, "Close", `${phase} en label`);
+  }
+});
+
+test("card model: downloading shows a percentage, button inert, close hidden", () => {
+  const zh = updateCardModel("downloading", "0.4.1", 42.7, "zh-CN");
+  assert.equal(zh.visible, true);
+  assert.equal(zh.title, "正在下载 42%", "floored, not rounded");
+  assert.equal(zh.busy, true);
+  assert.equal(zh.progress, 42.7, "raw percent kept for the bar width");
+  const en = updateCardModel("downloading", "0.4.1", 42.7, "en");
+  assert.equal(en.title, "Downloading 42%");
+  assert.equal(en.actionLabel, "Downloading…");
+  assert.equal(en.busy, true);
+});
+
+test("card model: downloading with an unknown total drops the percentage", () => {
+  const zh = updateCardModel("downloading", "0.4.1", null, "zh-CN");
+  assert.equal(zh.title, "正在下载", "no dangling space or NaN");
+  assert.equal(zh.progress, null);
+  assert.equal(zh.busy, true);
+});
+
+test("card model: ready offers 「重启并安装」", () => {
+  const zh = updateCardModel("ready", "0.4.1", 100, "zh-CN");
+  assert.equal(zh.visible, true);
+  assert.equal(zh.title, "更新已下载，可以安装");
+  assert.equal(zh.actionLabel, "重启并安装");
+  assert.equal(zh.busy, false);
+  assert.equal(zh.progress, null, "a finished transfer shows no bar");
+  const en = updateCardModel("ready", "0.4.1", 100, "en");
+  assert.equal(en.actionLabel, "Restart and install");
+});
+
+test("card model: an install in progress is busy and says so in both languages", () => {
+  // F12: the button must not keep reading as an offer once the install has
+  // begun — that is what invites the second click the guard now ignores.
+  const zh = updateCardModel("ready", "0.4.1", 100, "zh-CN", true);
+  assert.equal(zh.visible, true);
+  assert.equal(zh.busy, true, "the button is inert while installing");
+  assert.equal(zh.actionLabel, "正在安装…");
+  assert.equal(zh.version, "0.4.1", "the version stays on the card");
+  const en = updateCardModel("ready", "0.4.1", 100, "en", true);
+  assert.equal(en.busy, true);
+  assert.equal(en.actionLabel, "Installing…");
+  // The flag only has meaning for a ready card; elsewhere it changes nothing.
+  assert.equal(updateCardModel("available", "0.4.1", null, "zh-CN", true).busy, false);
+});
+
+test("card model: an install in progress is marked, and nothing else is", () => {
+  // Design D2 place 3. "Installing" has no measurable progress, so the card
+  // shows a moving bar that says "working" without claiming a percentage.
+  // The renderer needs to tell it apart from a download (busy with a known
+  // percentage) and from a ready card (busy false), hence a flag of its own.
+  const installing = updateCardModel("ready", "0.4.1", 100, "zh-CN", true);
+  assert.equal(installing.installing, true, "the install state is marked");
+  assert.equal(installing.progress, null, "an install claims no percentage");
+  assert.equal(updateCardModel("ready", "0.4.1", 100, "zh-CN", false).installing, false);
+  assert.equal(updateCardModel("available", "0.4.1", null, "zh-CN", false).installing, false);
+  // The flag only has meaning for a ready card; elsewhere it changes nothing.
+  assert.equal(updateCardModel("downloading", "0.4.1", 40, "zh-CN", true).installing, false);
+  assert.equal(updateCardModel("downloading", "0.4.1", 40, "zh-CN", true).progress, 40);
+  assert.equal(updateCardModel("idle", "", null, "zh-CN", true).installing, false);
+});
+
 // --- setupAutoUpdate flow (fake updater, injected timers) ----------------------
 
 interface ScheduledFn { fn: () => void; delay: number }
@@ -118,17 +232,37 @@ function makeFakeUpdater(): AutoUpdaterLike & {
     downloads: 0,
     installs: [] as { silent?: boolean; forceRunAfter?: boolean }[],
     lastDownload: undefined as unknown,
+    /** The version a check reports, or null for "the updater is inactive"
+     *  (a development build). Set by `reportOnCheck`. */
+    available: null as null | string,
   };
   const updater = {
     autoDownload: true, // deliberately true: setup must force it false
     autoInstallOnAppQuit: true,
+    // [W45] A stub HTTP layer so setupAutoUpdate has something to instrument.
+    // It records what createRequest was called with, which is exactly what the
+    // narration reads; the real executor is not needed to prove the wrapping.
+    httpExecutor: {
+      createRequest(options: unknown, _callback: unknown) { return options; },
+    },
     on(event: string, listener: (...a: unknown[]) => void) {
       const list = events.get(event) ?? [];
       list.push(listener);
       events.set(event, list);
       return updater;
     },
-    async checkForUpdates() { state.checks++; return null; },
+    /** Makes the next check report this version the way the real updater
+     *  does: it emits update-available BEFORE resolving. */
+    reportOnCheck(version: string) { state.available = version; },
+    async checkForUpdates() {
+      state.checks++;
+      const version = state.available;
+      if (version !== null) {
+        for (const l of events.get("update-available") ?? []) l({ version });
+        return { isUpdateAvailable: true, updateInfo: { version } };
+      }
+      return null;
+    },
     async downloadUpdate() { state.downloads++; return state.lastDownload; },
     quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean) {
       state.installs.push({ silent: isSilent, forceRunAfter: isForceRunAfter });
@@ -145,18 +279,27 @@ function makeFakeUpdater(): AutoUpdaterLike & {
 }
 
 function makeSetupHarness(opts?: {
-  promptAnswer?: boolean;
+  locale?: "zh-CN" | "en";
   stackFacts?: () => { hasHandle: boolean; stopInFlight: boolean };
   stopStack?: () => Promise<void>;
+  dismissStore?: DismissStore;
 }) {
   const updater = makeFakeUpdater();
   const timers: ScheduledFn[] = [];
   const logs: string[] = [];
-  const notifications: { kind: string; detail: string }[] = [];
+  /** [W41] Every card model pushed to the renderer, in order. */
+  const cards: UpdateCardModel[] = [];
   const drainBlockedMessages: string[] = [];
   const drainDismissedEvents: number[] = [];
+  /** [W45] Every progress step the manual check narrated, in order. */
+  const progressSteps: string[] = [];
   let retryHook: (() => void) | null = null;
   let dismissHook: (() => void) | null = null;
+  let cardAction: (() => void) | null = null;
+  let cardDismiss: (() => void) | null = null;
+  let cardRepaint: (() => void) | null = null;
+  let checkNowHook: (() => void) | null = null;
+  let locale: "zh-CN" | "en" = opts?.locale ?? "zh-CN";
   const app = {
     getVersion: () => "0.3.0",
     on: (_e: string, _l: () => void) => {},
@@ -165,26 +308,39 @@ function makeSetupHarness(opts?: {
   const harness = {
     updater,
     timers,
-    notifications,
     logs,
+    cards,
     drainBlockedMessages,
     drainDismissedEvents,
+    progressSteps,
     get stopCalls() { return stopCalls; },
+    /** The card currently on screen (last push). */
+    get card(): UpdateCardModel { return cards[cards.length - 1]; },
     fire(event: string, ...args: unknown[]) {
       for (const l of updater.events.get(event) ?? []) l(...args);
     },
     runTimers() { for (const t of timers.splice(0)) t.fn(); },
+    /** Simulates the user clicking the card's action button (「开始更新」 /
+     *  「重启并安装」) — the overlay calls this over IPC. */
+    clickCard() { cardAction?.(); },
+    /** Simulates the user clicking the card's × close button. */
+    clickCardClose() { cardDismiss?.(); },
+    /** Simulates the SPA reporting a different language (repaint hook). */
+    switchLocale(next: "zh-CN" | "en") { locale = next; cardRepaint?.(); },
     /** Simulates the user clicking "stop and install" in the F8 dialog. */
     clickDrainRetry() { retryHook?.(); },
     /** Simulates the user clicking "not now" in the F15 drain dialog. */
     clickDrainDismiss() { dismissHook?.(); },
+    /** Simulates the user clicking「检查更新」on the settings page, then lets
+     *  the check settle. Resolves once the result has been reported. */
+    async checkNow() { checkNowHook?.(); await flush(2); },
   };
   setupAutoUpdate({
     app,
     autoUpdater: updater,
     log: line => logs.push(line),
-    prompt: async () => opts?.promptAnswer ?? true,
-    notify: (kind, detail) => notifications.push({ kind, detail }),
+    onCard: model => cards.push(model),
+    locale: () => locale,
     stackFacts: opts?.stackFacts ?? (() => ({ hasHandle: false, stopInFlight: false })),
     stopStack: opts?.stopStack ?? (async () => { stopCalls++; }),
     setTimeout: ((fn: () => void, delay: number) => {
@@ -195,9 +351,193 @@ function makeSetupHarness(opts?: {
     onDrainDismissed: () => drainDismissedEvents.push(1),
     registerDrainRetry: retry => { retryHook = retry; },
     registerDrainDismiss: dismiss => { dismissHook = dismiss; },
+    registerCardAction: action => { cardAction = action; },
+    registerCardDismiss: dismiss => { cardDismiss = dismiss; },
+    registerCardRepaint: repaint => { cardRepaint = repaint; },
+    registerCheckNow: checkNow => { checkNowHook = checkNow; },
+    dismissStore: opts?.dismissStore,
+    onCheckProgress: step => progressSteps.push(step),
   });
   return harness;
 }
+
+/** Let the fake updater's promises and the stopStack chains settle. */
+async function flush(times = 1): Promise<void> {
+  for (let i = 0; i < times; i += 1) await new Promise(r => setImmediate(r));
+}
+
+/** Drive one provider request through the instrumented HTTP layer the way
+ *  electron-updater's providers do. Returns what createRequest received, so a
+ *  case can also prove the original was still called — instrumentation that
+ *  swallowed the request it narrates would break updates entirely. */
+function providerRequest(updater: ReturnType<typeof makeFakeUpdater>, url: string): unknown {
+  return updater.httpExecutor!.createRequest({ protocol: "https:", hostname: "", path: url }, () => {});
+}
+
+/** A setup wired only for narration: records steps, exposes checkNow. */
+function narrationHarness() {
+  const updater = makeFakeUpdater();
+  const steps: string[] = [];
+  let hook: (() => void) | null = null;
+  setupAutoUpdate({
+    app: { getVersion: () => "0.4.2", on: () => {} } as unknown as Parameters<typeof setupAutoUpdate>[0]["app"],
+    autoUpdater: updater,
+    log: () => {},
+    onCard: () => {},
+    locale: () => "zh-CN",
+    stackFacts: () => ({ hasHandle: false, stopInFlight: false }),
+    stopStack: async () => {},
+    setTimeout: (() => 0) as unknown as typeof setTimeout,
+    registerCheckNow: fn => { hook = fn; },
+    onCheckProgress: step => steps.push(step),
+  });
+  return { updater, steps, click: () => hook?.(), request: (url: string) => providerRequest(updater, url) };
+}
+
+test("checkNow: a manual check narrates the requests it actually makes", async () => {
+  const h = narrationHarness();
+  h.click();
+  // The click opens with a placeholder because no URL is known yet. A step
+  // emitted before any request went out would be a claim, not a report.
+  assert.deepEqual(h.steps, ["waiting"], "the click opens with an honest placeholder");
+
+  h.request("https://github.com/o/r/releases.atom");
+  h.request("https://github.com/o/r/releases/download/v0.4.3/latest.yml");
+  assert.deepEqual(h.steps, ["waiting", "resolve-release", "fetch-manifest"],
+    "each real request names its step, in the order they go out");
+
+  // The same URL must not re-emit: the row would flicker between identical
+  // sentences for no reason the reader can see.
+  h.request("https://github.com/o/r/releases/download/v0.4.3/latest.yml");
+  assert.equal(h.steps.length, 3, "the same step twice is not news");
+});
+
+test("checkNow: narration stops when the verdict lands", async () => {
+  const h = narrationHarness();
+  h.click();
+  h.request("https://github.com/o/r/releases.atom");
+  await flush(2);
+  // A later periodic check or a download reuses the same instrumented layer;
+  // it must stay silent, because narration belongs to the click that asked.
+  h.request("https://github.com/o/r/releases.atom");
+  assert.deepEqual(h.steps, ["waiting", "resolve-release"],
+    "after the verdict, further requests are not narrated");
+});
+
+test("the periodic check never narrates, though it shares the HTTP layer", async () => {
+  const h = narrationHarness();
+  // setupAutoUpdate schedules the first periodic check; run it.
+  await flush(2);
+  h.updater.setChecks(0);
+  await h.updater.checkForUpdates();
+  h.request("https://github.com/o/r/releases.atom");
+  assert.deepEqual(h.steps, [],
+    "a background probe is silent by design (F11); narrating it would be noise in a place nobody is looking");
+});
+
+test("checkNow: a check that throws before returning a promise does not leave narration on", async () => {
+  // electron-updater's checkForUpdates() is declared async, so the chain in
+  // the click handler has a promise to attach to. The declaration is not a
+  // guarantee to build on: anything that throws on the way to the first await
+  // inside it still rejects the promise, but a build where the call itself
+  // throws leaves the handler with no promise at all. The flag that makes the
+  // shared HTTP layer speak must not depend on which of the two happened.
+  const results: string[] = [];
+  const verdicts: { kind: string }[] = [];
+  let clickHook: (() => void) | null = null;
+  // A harness wired to record the verdict, with an updater whose check throws
+  // instead of returning anything.
+  const throwing = makeFakeUpdater();
+  (throwing as unknown as { checkForUpdates: () => unknown }).checkForUpdates = () => {
+    throw new Error("Cannot read properties of undefined (reading 'provider')");
+  };
+  setupAutoUpdate({
+    app: { getVersion: () => "0.4.2", on: () => {} } as unknown as Parameters<typeof setupAutoUpdate>[0]["app"],
+    autoUpdater: throwing,
+    log: () => {},
+    onCard: () => {},
+    locale: () => "zh-CN",
+    stackFacts: () => ({ hasHandle: false, stopInFlight: false }),
+    stopStack: async () => {},
+    setTimeout: (() => 0) as unknown as typeof setTimeout,
+    registerCheckNow: fn => { clickHook = fn; },
+    onCheckProgress: step => results.push(step),
+    onCheckResult: r => { verdicts.push(r); },
+  });
+  await flush(2);
+  assert.doesNotThrow(() => clickHook?.(),
+    "the click must survive a check that throws before returning a promise");
+  await flush(2);
+  // The button that asked is told the check failed.
+  assert.deepEqual(verdicts.map(v => v.kind), ["error"],
+    "a failed check reports a failure to the click that asked for it");
+  // A later background probe shares the HTTP layer; it must stay silent.
+  throwing.httpExecutor!.createRequest({ protocol: "https:", hostname: "", path: "https://github.com/o/r/releases.atom" }, () => {});
+  assert.deepEqual(results, ["waiting"],
+    "narration ended with the failed click; the background request is not narrated");
+});
+
+test("the periodic check survives a check that throws before returning a promise", async () => {
+  // The periodic probe runs from a timer callback. An exception out of it
+  // would not just lose one probe: nothing would reschedule the next one, so
+  // automatic checks would stop for the rest of the session.
+  const updater = makeFakeUpdater();
+  const logs: string[] = [];
+  const timers: { fn: () => void; delay: number }[] = [];
+  let calls = 0;
+  (updater as unknown as { checkForUpdates: () => unknown }).checkForUpdates = () => {
+    calls++;
+    throw new Error("Cannot read properties of undefined (reading 'provider')");
+  };
+  setupAutoUpdate({
+    app: { getVersion: () => "0.4.2", on: () => {} } as unknown as Parameters<typeof setupAutoUpdate>[0]["app"],
+    autoUpdater: updater,
+    log: line => logs.push(line),
+    onCard: () => {},
+    locale: () => "zh-CN",
+    stackFacts: () => ({ hasHandle: false, stopInFlight: false }),
+    stopStack: async () => {},
+    setTimeout: ((fn: () => void, delay: number) => { timers.push({ fn, delay }); return 0; }) as unknown as typeof setTimeout,
+  });
+  await flush(2);
+  // The fake timer only records; the first probe is fired by hand, the way
+  // the real timer would.
+  assert.equal(timers.length, 1, "the first periodic check is scheduled");
+  assert.doesNotThrow(() => timers[0].fn(), "a failed check does not throw out of the timer callback");
+  await flush(2);
+  assert.equal(calls, 1, "the first periodic check ran");
+  assert.ok(logs.some(line => line.startsWith("update check failed:")),
+    "the failure is logged as a failed check");
+  // The next scheduled probe runs too, and fails the same calm way.
+  assert.equal(timers.length, 2, "a further probe was scheduled after the failure");
+  assert.doesNotThrow(() => timers[1].fn());
+  await flush(2);
+  assert.equal(calls, 2, "the next probe still runs after a failed one");
+});
+
+test("checkStepForUrl: only the three real provider requests are named, the rest stay honest", () => {
+  // URLs taken off the wire by instrumenting electron-updater@6.8.12's
+  // httpExecutor; the first is the one it actually requested against v0.4.2.
+  assert.equal(checkStepForUrl("https://github.com/o/r/releases.atom"), "resolve-release");
+  assert.equal(checkStepForUrl("https://github.com/o/r/releases/download/v0.4.3/latest.yml"), "fetch-manifest");
+  assert.equal(checkStepForUrl("https://github.com/o/r/releases/download/v0.4.3/setup.exe.blockmap"), "fetch-artifact");
+  assert.equal(checkStepForUrl("https://github.com/o/r/releases/download/v0.4.3/App-0.4.3.exe"), "fetch-artifact");
+  // A mirror, a self-hosted API or a future electron-updater version could ask
+  // for anything; naming it wrongly is the same class of bug as blaming the
+  // network for a missing file, so unknown URLs stay unnamed.
+  assert.equal(checkStepForUrl("https://example.com/api/v3/repos/o/r/releases"), "waiting");
+  assert.equal(checkStepForUrl(""), "waiting");
+});
+
+test("the HTTP instrumentation still calls through to the original request", () => {
+  const h = narrationHarness();
+  h.click();
+  const passed = h.request("https://github.com/o/r/releases.atom");
+  // The stub echoes its options; if the wrapper swallowed the call this would
+  // be undefined and every real update would silently stop working.
+  assert.deepEqual(passed, { protocol: "https:", hostname: "", path: "https://github.com/o/r/releases.atom" },
+    "instrumentation must not consume the request it narrates");
+});
 
 test("flow: knobs forced off, first check scheduled after cold-start delay", () => {
   const h = makeSetupHarness();
@@ -208,36 +548,353 @@ test("flow: knobs forced off, first check scheduled after cold-start delay", () 
   assert.equal(h.timers[0].delay, UPDATE_FIRST_CHECK_DELAY_MS);
 });
 
-test("flow: timer fires checkForUpdates, then reschedules on the interval", () => {
+test("flow: timer fires checkForUpdates, then reschedules on the interval", async () => {
   const h = makeSetupHarness();
   h.runTimers();
+  // The check is requested one tick after the timer fires (see runCheck), so
+  // the count is read once that tick has passed.
+  await flush();
   assert.equal(h.updater.checks, 1);
   assert.equal(h.timers.length, 1);
   assert.equal(h.timers[0].delay, UPDATE_CHECK_INTERVAL_MS);
 });
 
-test("flow: declined prompt downloads nothing, re-offers on next check", async () => {
-  const h = makeSetupHarness({ promptAnswer: false });
-  h.fire("update-available", { version: "0.3.1" });
-  await new Promise(r => setImmediate(r)); // let the prompt promise resolve
-  assert.equal(h.updater.downloads, 0, "declined → no download");
-  h.fire("update-available", { version: "0.3.1" }); // re-offer next interval
-  await new Promise(r => setImmediate(r));
-  assert.equal(h.updater.downloads, 0);
+// --- [W41] card-driven flow --------------------------------------------------
+// The card replaces the modal prompt: discovery paints the card and NOTHING
+// is downloaded until the user clicks; the install waits for a second click.
+// Both decisions are the user's, and neither is modal.
+
+test("flow (W41): startup paints an invisible card (idle)", () => {
+  const h = makeSetupHarness();
+  assert.equal(h.cards.length, 1, "one initial paint so the renderer has state");
+  assert.equal(h.card.visible, false, "nothing offered → card hidden");
 });
 
-test("flow: confirmed prompt downloads, drain gate passes, installs non-silent", async () => {
+test("flow (W41): update-available paints the card and downloads NOTHING", () => {
   const h = makeSetupHarness();
   h.fire("update-available", { version: "0.3.1" });
-  await new Promise(r => setImmediate(r)); // let the prompt promise resolve
-  assert.equal(h.updater.downloads, 1, "confirmed → exactly one download");
-  assert.ok(h.notifications.some(n => n.kind === "downloading"));
+  assert.equal(h.updater.downloads, 0, "discovery must never start the transfer");
+  assert.equal(h.card.visible, true);
+  assert.equal(h.card.title, "新版本已就绪");
+  assert.equal(h.card.actionLabel, "开始更新");
+  assert.equal(h.card.version, "0.3.1");
+  assert.equal(h.card.busy, false);
+});
+
+test("flow (W41): clicking the card starts exactly one download", () => {
+  const h = makeSetupHarness();
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  assert.equal(h.updater.downloads, 1);
+  assert.equal(h.card.busy, true, "card flips to downloading immediately");
+  assert.equal(h.card.title, "正在下载", "no percentage until the first progress tick");
+  // A second click while the transfer runs must not start another one.
+  h.clickCard();
+  assert.equal(h.updater.downloads, 1);
+});
+
+test("flow (W41): download-progress ticks update the card percentage", () => {
+  const h = makeSetupHarness();
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("download-progress", { percent: 12.4 });
+  assert.equal(h.card.title, "正在下载 12%");
+  assert.equal(h.card.progress, 12.4);
+  h.fire("download-progress", { percent: 87.9 });
+  assert.equal(h.card.title, "正在下载 87%");
+  assert.equal(h.card.progress, 87.9);
+  assert.equal(h.updater.downloads, 1, "progress ticks never re-download");
+});
+
+test("flow (W41): update-downloaded flips the card to ready and installs NOTHING", () => {
+  const h = makeSetupHarness();
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
   h.fire("update-downloaded");
-  await new Promise(r => setImmediate(r)); // let the stopStack .then chain run
-  assert.equal(h.stopCalls, 1, "stack stopped through the drain gate");
+  assert.equal(h.updater.installs.length, 0, "no install without a second click");
+  assert.equal(h.stopCalls, 0, "backend untouched");
+  assert.equal(h.card.title, "更新已下载，可以安装");
+  assert.equal(h.card.actionLabel, "重启并安装");
+  assert.equal(h.card.busy, false);
+});
+
+test("flow (W41): clicking ready runs the drain gate, stops the stack, installs visibly", async () => {
+  const h = makeSetupHarness();
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard();
+  await flush(2); // stopStack promise + quitAndInstall
+  assert.equal(h.stopCalls, 1, "the backend is stopped before the swap");
   assert.equal(h.updater.installs.length, 1);
   assert.equal(h.updater.installs[0].silent, false, "never a silent install");
   assert.equal(h.updater.installs[0].forceRunAfter, true);
+});
+
+test("flow (W41): a second click on a ready card never jumps ahead of the stop in flight", async () => {
+  // F12. The drain gate reads the stack facts at click time, and main.ts's
+  // stopStack clears the handle on entry — so once the stop begins, a later
+  // click reads "nothing running", passes the gate and starts a second stop,
+  // which finds nothing left to stop and resolves at once. That installs
+  // while the first stop is still tearing the backend down. The fake below
+  // mirrors main.ts exactly (handle cleared on entry, stop flag raised for
+  // the duration) and holds the stop open to keep that window open.
+  let stack: { stop: () => Promise<void> } | null = null;
+  let stopInFlight = false;
+  let finishStop: () => void = () => {};
+  const stopping = new Promise<void>(resolve => { finishStop = resolve; });
+  stack = { stop: () => stopping };
+  let stopCalls = 0;
+  const h = makeSetupHarness({
+    stackFacts: () => ({ hasHandle: stack !== null, stopInFlight }),
+    stopStack: async () => {
+      const s = stack;
+      if (!s) return; // the second call: nothing left to stop
+      stack = null;
+      stopInFlight = true;
+      try { stopCalls++; await s.stop(); } finally { stopInFlight = false; }
+    },
+  });
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  assert.equal(h.card.busy, false, "a ready card offers the install until it is clicked");
+  h.clickCard(); // gate blocks: the backend is running
+  assert.equal(h.drainBlockedMessages.length, 1);
+  h.clickDrainRetry(); // "stop and install": the stop starts and stays in flight
+  assert.equal(stopCalls, 1, "the stop starts with the retry click");
+  assert.equal(h.card.busy, true, "the card is busy from the moment the stop starts");
+  h.clickCard(); // reads "nothing running" now — must not start a second stop
+  h.clickCard();
+  await flush(2);
+  assert.equal(stopCalls, 1, "the backend is stopped once, not once per click");
+  assert.equal(h.updater.installs.length, 0, "nothing installs while the stop is in flight");
+  finishStop();
+  await flush(3);
+  assert.equal(h.updater.installs.length, 1, "the install happens once, after the stop resolves");
+  assert.equal(h.updater.installs[0].silent, false);
+});
+
+test("flow (W52): a stop that fails puts the ready card back, and the install can be retried", async () => {
+  // F31. The card turns busy the moment the stop starts, so a second click
+  // cannot jump ahead of it. When the stop fails nothing installs, and the
+  // card has to stop being busy, or the button reads "installing" forever
+  // over an install that is not happening.
+  let attempts = 0;
+  const h = makeSetupHarness({
+    // The backend is running throughout: the gate blocks the card, and each
+    // attempt to install goes through the "stop and install" dialog.
+    stackFacts: () => ({ hasHandle: true, stopInFlight: false }),
+    stopStack: async () => {
+      attempts++;
+      if (attempts === 1) throw new Error("the backend would not stop");
+    },
+  });
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard(); // gate blocks: the backend is running
+  assert.equal(h.drainBlockedMessages.length, 1);
+  h.clickDrainRetry(); // "stop and install": the stop fails
+  await flush(2);
+  assert.equal(h.updater.installs.length, 0, "nothing installs when the stop failed");
+  assert.equal(h.card.busy, false, "the card is no longer busy after a failed stop");
+  assert.match(h.logs.join("\n"), /update install aborted/, "the failure is written to the log");
+  h.clickCard(); // the gate blocks again, since the backend is still running
+  assert.equal(h.drainBlockedMessages.length, 2, "the card answers a click again");
+  h.clickDrainRetry(); // the second attempt stops the backend and installs
+  await flush(3);
+  assert.equal(attempts, 2, "a click after the failure starts a new attempt");
+  assert.equal(h.updater.installs.length, 1, "the retried install happens once");
+});
+
+test("flow (W19): a failed stop drops the pending install, so the periodic check is not answered as busy", async () => {
+  // A gate-blocked install sets `pendingInstall`. The user then chooses
+  // "stop and install" and the stop FAILS. The card goes back to ready,
+  // which reads as "you can still act" — so the pending flag must go with
+  // it, or the next periodic check (and the manual one) answers "busy"
+  // until the app restarts.
+  const h = makeSetupHarness({
+    stackFacts: () => ({ hasHandle: true, stopInFlight: false }),
+    stopStack: async () => { throw new Error("the backend would not stop"); },
+  });
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard(); // gate blocks: the backend is running
+  assert.equal(h.drainBlockedMessages.length, 1);
+  h.clickDrainRetry(); // "stop and install": the stop fails
+  await flush(2);
+  assert.equal(h.updater.installs.length, 0, "nothing installs when the stop failed");
+  h.runTimers(); // the next periodic check is due
+  await flush(2);
+  assert.equal(h.updater.checks, 1, "the pending flag is gone: the periodic check runs");
+});
+
+test("flow (W19): closing the card after a failed stop drops the pending install", async () => {
+  // The same flag, watched through the other door: after the failed stop
+  // the user gives up on this attempt and closes the ready card. A manual
+  // check must still answer, which it does only because the flag was
+  // dropped when the stop failed (closing the card does not touch it).
+  const h = makeSetupHarness({
+    stackFacts: () => ({ hasHandle: true, stopInFlight: false }),
+    stopStack: async () => { throw new Error("the backend would not stop"); },
+  });
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard(); // gate blocks
+  h.clickDrainRetry(); // the stop fails
+  await flush(2);
+  h.clickCardClose();
+  assert.equal(h.card.visible, false, "the card goes away");
+  h.updater.reportOnCheck(null);
+  await h.checkNow();
+  assert.ok(!h.logs.some(l => l.includes("manual check ignored")),
+    "the manual check runs instead of being refused as busy");
+});
+
+test("flow (W41): clicking the card while idle does nothing", () => {
+  const h = makeSetupHarness();
+  h.clickCard();
+  assert.equal(h.updater.downloads, 0);
+  assert.equal(h.updater.installs.length, 0);
+});
+
+test("flow (W41): closing the card drops the offer and stops re-offering it", () => {
+  const h = makeSetupHarness();
+  h.fire("update-available", { version: "0.3.1" });
+  assert.equal(h.card.visible, true);
+  h.clickCardClose();
+  assert.equal(h.card.visible, false, "card gone");
+  assert.equal(h.updater.downloads, 0, "closing never downloads");
+  // The same version is not re-offered this session (no nag loop).
+  h.fire("update-available", { version: "0.3.1" });
+  assert.equal(h.card.visible, false, "dismissed version stays dismissed");
+  // A NEWER version still shows: dismissal is per-version, not a mute.
+  h.fire("update-available", { version: "0.3.2" });
+  assert.equal(h.card.visible, true);
+  assert.equal(h.card.version, "0.3.2");
+});
+
+// --- design D2, place 1: closing a DOWNLOADED card -----------------------------
+// The close handler used to answer only the "available" phase, so on a ready
+// card the × did nothing at all. The user's decision: close means "put the
+// card away and keep what was downloaded", so a later manual check installs
+// without downloading again.
+
+test("flow (D2-1): closing a ready card hides it and keeps the downloaded update", async () => {
+  const h = makeSetupHarness();
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard(); // starts the download
+  h.fire("update-downloaded");
+  assert.equal(h.card.title, "更新已下载，可以安装", "the card holds a downloaded update");
+  h.clickCardClose();
+  assert.equal(h.card.visible, false, "the card goes away");
+  assert.equal(h.updater.downloads, 1, "closing a ready card starts no new download");
+  // Closing installs nothing: a stray click on the card's action must not
+  // stop the backend or install.
+  h.clickCard();
+  await flush(2);
+  assert.equal(h.updater.installs.length, 0, "closing never installs");
+  assert.equal(h.stopCalls, 0, "the backend is untouched");
+});
+
+test("flow (D2-1): a ready card closed once stays closed after a restart", async () => {
+  // "The user closed this version" is kept on disk, so a restart does not
+  // bring the card back on the first periodic check. The installer that
+  // electron-updater cached is not touched: a manual check offers the version
+  // again and picks the cached file up.
+  const store = new MemoryDismissStore();
+  const first = makeSetupHarness({ dismissStore: store });
+  first.fire("update-available", { version: "0.3.1" });
+  first.clickCard();
+  first.fire("update-downloaded");
+  first.clickCardClose();
+  assert.equal(first.card.visible, false);
+
+  // A new session, reading the same on-disk record.
+  const second = makeSetupHarness({ dismissStore: store });
+  second.fire("update-available", { version: "0.3.1" });
+  assert.equal(second.card.visible, false, "the card must not come back after a restart");
+
+  // The explicit ask is the one path that offers it again, and it needs no
+  // new download because the cached installer is still there.
+  second.updater.reportOnCheck("0.3.1");
+  await second.checkNow();
+  assert.equal(second.card.visible, true, "a manual check brings the card back");
+  assert.equal(second.updater.downloads, 0, "the cached installer is reused");
+});
+
+test("flow (D2-1): a manual check in the same session brings a closed ready card back", async () => {
+  const h = makeSetupHarness({ dismissStore: new MemoryDismissStore() });
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCardClose();
+  assert.equal(h.card.visible, false);
+  h.updater.reportOnCheck("0.3.1");
+  await h.checkNow();
+  assert.equal(h.card.visible, true, "the manual check answers the click with the card");
+  assert.equal(h.card.title, "新版本已就绪", "the card is offered again from the top");
+  // The user clicks: the download is requested again (the second call of
+  // this session), and electron-updater answers it from its cache.
+  h.clickCard();
+  assert.equal(h.updater.downloads, 2, "one download request per click; the cache answers the second");
+});
+
+/** An in-memory stand-in for the on-disk dismiss record, shared between
+ *  harnesses to model "the next app session reads what this one wrote". */
+class MemoryDismissStore {
+  versions = new Set<string>();
+  read(): Set<string> { return new Set(this.versions); }
+  write(versions: Set<string>): void { this.versions = new Set(versions); }
+}
+
+test("flow (W15): the dismiss log says what a dismiss does — the periodic check skips this version", () => {
+  const h = makeSetupHarness();
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCardClose();
+  const line = h.logs.find(l => l.includes("card dismissed"));
+  assert.ok(line, "the dismiss is logged");
+  // The version IS skipped by the next periodic check (the case above proves
+  // it), and only a manual check brings it back. The log used to promise the
+  // opposite ("will re-offer on the next check").
+  assert.doesNotMatch(line!, /re-offer on the next check/, "the log must not promise a re-offer that does not happen");
+  assert.match(line!, /manual check/, "the log names the one path that does re-offer it");
+});
+
+test("flow (W41): engine copy follows the reported locale and repaints on a switch", () => {
+  const h = makeSetupHarness({ locale: "en" });
+  h.fire("update-available", { version: "0.3.1" });
+  assert.equal(h.card.title, "New version available");
+  assert.equal(h.card.actionLabel, "Start update");
+  // The SPA reports zh-CN: the card on screen switches copy without waiting
+  // for the next phase transition.
+  h.switchLocale("zh-CN");
+  assert.equal(h.card.title, "新版本已就绪");
+  assert.equal(h.card.actionLabel, "开始更新");
+  assert.equal(h.card.version, "0.3.1", "a repaint keeps the offer");
+});
+
+test("flow (W41): a repaint while idle pushes nothing (no phantom card)", () => {
+  const h = makeSetupHarness();
+  const before = h.cards.length;
+  h.switchLocale("en");
+  assert.equal(h.cards.length, before, "idle repaint is a no-op");
+  assert.equal(h.card.visible, false);
+});
+
+test("flow (W41): a failed download falls back to offering it again", async () => {
+  const h = makeSetupHarness();
+  (h.updater as unknown as { downloadUpdate: () => Promise<unknown> }).downloadUpdate =
+    async () => { throw new Error("network down"); };
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard();
+  await flush(1);
+  assert.equal(h.card.title, "新版本已就绪", "card returns to the offer, not a dead state");
+  assert.equal(h.card.busy, false);
+  assert.ok(h.logs.some(l => l.includes("update download failed")));
 });
 
 // --- F14: pin the REAL electron-updater event names --------------------------------
@@ -271,11 +928,14 @@ test("flow: running stack blocks install at the drain gate", async () => {
     stackFacts: () => ({ hasHandle: true, stopInFlight: false }),
   });
   h.fire("update-available", { version: "0.3.1" });
-  await new Promise(r => setImmediate(r));
-  h.fire("update-downloaded");
+  h.clickCard();               // start the transfer
+  h.fire("update-downloaded"); // card is ready
+  h.clickCard();               // user asks to install → gate blocks
+  await flush(1);
   assert.equal(h.updater.installs.length, 0, "install must NOT run over a live stack");
   assert.equal(h.stopCalls, 0);
-  assert.ok(h.notifications.some(n => n.kind === "drain-blocked"));
+  assert.equal(h.drainBlockedMessages.length, 1, "the drain dialog is offered");
+  assert.equal(h.card.actionLabel, "重启并安装", "card stays ready — the user can retry");
 });
 
 test("flow (F8): blocked install goes pending, drain-retry stops the stack and installs", async () => {
@@ -283,14 +943,15 @@ test("flow (F8): blocked install goes pending, drain-retry stops the stack and i
     stackFacts: () => ({ hasHandle: true, stopInFlight: false }),
   });
   h.fire("update-available", { version: "0.3.1" });
-  await new Promise(r => setImmediate(r));
+  h.clickCard();
   h.fire("update-downloaded");
+  h.clickCard();
+  await flush(1);
   assert.equal(h.updater.installs.length, 0);
   assert.equal(h.drainBlockedMessages.length, 1, "onDrainBlocked wired the dialog");
   // User clicks "stop and install" in the F8 dialog.
   h.clickDrainRetry();
-  await new Promise(r => setImmediate(r));
-  await new Promise(r => setImmediate(r)); // stopStack promise + quitAndInstall
+  await flush(2); // stopStack promise + quitAndInstall
   assert.equal(h.stopCalls, 1, "retry stops the backend first");
   assert.equal(h.updater.installs.length, 1, "then installs");
   assert.equal(h.updater.installs[0].silent, false, "still a visible install");
@@ -300,8 +961,7 @@ test("flow (F8): blocked install goes pending, drain-retry stops the stack and i
 test("flow (F8): drain-retry with nothing pending is a no-op", async () => {
   const h = makeSetupHarness();
   h.clickDrainRetry(); // stale dialog click, no download ever completed
-  await new Promise(r => setImmediate(r));
-  await new Promise(r => setImmediate(r));
+  await flush(2);
   assert.equal(h.stopCalls, 0, "must not stop the backend for nothing");
   assert.equal(h.updater.installs.length, 0, "must not install anything");
 });
@@ -311,8 +971,9 @@ test("flow (F8): pending install suppresses the next periodic check (no duplicat
     stackFacts: () => ({ hasHandle: true, stopInFlight: false }),
   });
   h.fire("update-available", { version: "0.3.1" });
-  await new Promise(r => setImmediate(r));
-  h.fire("update-downloaded"); // blocked → pendingInstall
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard(); // gate blocks → pendingInstall
   h.runTimers(); // next periodic check fires while the install is pending
   assert.equal(h.updater.checks, 0, "check skipped while an install is pending");
   assert.equal(h.updater.downloads, 1, "no duplicate download");
@@ -323,16 +984,19 @@ test("flow (F15): dismissing the drain dialog drops the pending install — peri
     stackFacts: () => ({ hasHandle: true, stopInFlight: false }),
   });
   h.fire("update-available", { version: "0.3.1" });
-  await new Promise(r => setImmediate(r));
-  h.fire("update-downloaded"); // blocked → pendingInstall
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard(); // gate blocks → pendingInstall
   // While pending, the next check is suppressed (F8's no-duplicate rule).
   h.runTimers();
+  await flush();
   assert.equal(h.updater.checks, 0);
   // User clicks 暂不安装.
   h.clickDrainDismiss();
   assert.equal(h.drainDismissedEvents.length, 1, "onDrainDismissed fired");
-  // Now the next periodic check runs again (re-offers the update).
+  // Now the next periodic check runs again.
   h.runTimers();
+  await flush();
   assert.equal(h.updater.checks, 1, "checks resume after dismissal");
   assert.equal(h.updater.installs.length, 0, "dismissal must never install");
 });
@@ -340,25 +1004,31 @@ test("flow (F15): dismissing the drain dialog drops the pending install — peri
 test("flow (F15): dismissal with nothing pending is a no-op", async () => {
   const h = makeSetupHarness();
   h.clickDrainDismiss(); // stale dialog click, nothing ever downloaded
-  await new Promise(r => setImmediate(r));
+  await flush(1);
   assert.equal(h.drainDismissedEvents.length, 0, "no pending install → no event");
   assert.equal(h.stopCalls, 0);
   assert.equal(h.updater.installs.length, 0);
 });
 
-test("flow (F15): after dismissal the update re-downloads on the next confirm (no zombie pending)", async () => {
+test("flow (F15): after dismissal the card still installs once the backend stops", async () => {
+  // The package is on disk; dismissal only drops the PENDING install. The
+  // card stays ready, so a later click (now that the backend is down) still
+  // installs — no re-download, no zombie pendingInstall.
+  let stackDown = false;
   const h = makeSetupHarness({
-    stackFacts: () => ({ hasHandle: true, stopInFlight: false }),
+    stackFacts: () => ({ hasHandle: !stackDown, stopInFlight: false }),
   });
   h.fire("update-available", { version: "0.3.1" });
-  await new Promise(r => setImmediate(r));
-  assert.equal(h.updater.downloads, 1);
-  h.fire("update-downloaded"); // blocked → pending
-  h.clickDrainDismiss();       // dropped
-  // Next cycle: prompt again, user confirms → a fresh download is allowed.
-  h.fire("update-available", { version: "0.3.1" });
-  await new Promise(r => setImmediate(r));
-  assert.equal(h.updater.downloads, 2, "re-confirm re-downloads — no zombie pendingInstall");
+  h.clickCard();
+  h.fire("update-downloaded");
+  h.clickCard();            // blocked
+  h.clickDrainDismiss();    // dropped
+  await flush(1);
+  assert.equal(h.updater.downloads, 1, "nothing re-downloads");
+  stackDown = true;         // the user stopped the backend in the meantime
+  h.clickCard();
+  await flush(2);
+  assert.equal(h.updater.installs.length, 1, "the on-disk package installs on the next click");
 });
 
 test("flow (F8): retry resolves stopStack only after the tree is gone, then installs", async () => {
@@ -368,13 +1038,14 @@ test("flow (F8): retry resolves stopStack only after the tree is gone, then inst
     stopStack: () => new Promise<void>(resolve => { resolveStop = resolve; }),
   });
   h.fire("update-available", { version: "0.3.1" });
-  await new Promise(r => setImmediate(r));
+  h.clickCard();
   h.fire("update-downloaded");
+  h.clickCard();
   h.clickDrainRetry();
-  await new Promise(r => setImmediate(r));
+  await flush(1);
   assert.equal(h.updater.installs.length, 0, "install must wait for stopStack to resolve");
   resolveStop?.();
-  await new Promise(r => setImmediate(r));
+  await flush(1);
   assert.equal(h.updater.installs.length, 1, "installs once the tree is confirmed gone");
 });
 
@@ -386,23 +1057,34 @@ test("flow (F9): externalStackAlive counts as a handle for the drain gate", asyn
     stackFacts: () => ({ hasHandle: true, stopInFlight: false }),
   });
   h.fire("update-available", { version: "0.3.1" });
-  await new Promise(r => setImmediate(r));
+  h.clickCard();
   h.fire("update-downloaded");
+  h.clickCard();
+  await flush(1);
   assert.equal(h.updater.installs.length, 0);
   assert.equal(h.drainBlockedMessages.length, 1);
   // main.ts stopStack handles both handle and external stacks; after it
   // resolves the retry installs.
   h.clickDrainRetry();
-  await new Promise(r => setImmediate(r));
-  await new Promise(r => setImmediate(r));
+  await flush(2);
   assert.equal(h.updater.installs.length, 1);
 });
 
-test("flow: same-version feed glitch never prompts", async () => {
+test("flow: same-version feed glitch never paints the card", () => {
   const h = makeSetupHarness();
   h.fire("update-available", { version: "0.3.0" });
-  await new Promise(r => setImmediate(r));
+  assert.equal(h.card.visible, false);
   assert.equal(h.updater.downloads, 0);
+});
+
+test("flow: a repeated update-available for the same version does not restart the card", () => {
+  const h = makeSetupHarness();
+  h.fire("update-available", { version: "0.3.1" });
+  h.clickCard(); // downloading
+  const before = h.cards.length;
+  h.fire("update-available", { version: "0.3.1" }); // feed glitch mid-transfer
+  assert.equal(h.cards.length, before, "no repaint, no phase reset");
+  assert.equal(h.updater.downloads, 1);
 });
 
 test("flow: check errors are logged, never thrown, schedule continues", async () => {
@@ -411,7 +1093,148 @@ test("flow: check errors are logged, never thrown, schedule continues", async ()
   (h.updater as unknown as { checkForUpdates: () => Promise<unknown> }).checkForUpdates =
     async () => { throw new Error("offline"); };
   h.runTimers();
-  await new Promise(r => setImmediate(r)); // let the rejection reach the .catch
+  await flush(1); // let the rejection reach the .catch
   assert.ok(h.logs.some(l => l.includes("update check failed")));
   assert.equal(h.timers.length, 1, "next check still scheduled");
+  assert.equal(h.card.visible, false, "an offline check paints nothing");
+});
+
+// --- W45: a manual check answers with the verdict, not with "done" ------------
+//
+// The settings button used to report every success as "checked" and every
+// failure as "check the network". Both collapsed the information the user
+// pressed the button for. These cases pin the mapping from what
+// electron-updater actually returns or throws onto the reason the UI renders.
+
+test("classify: a missing channel file is a broken release, not a bad network", () => {
+  // ERR_UPDATER_CHANNEL_FILE_NOT_FOUND is what GitHubProvider raises when the
+  // tag exists but its assets do not — exactly the v0.4.2 release, whose
+  // latest.yml was never uploaded. Every client reported a network problem.
+  const absent = Object.assign(new Error("Cannot find latest.yml in the latest release artifacts"), {
+    code: "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND",
+  });
+  assert.equal(classifyCheckFailure(absent), "feed-missing");
+});
+
+test("classify: the other release-side codes also land on feed-missing", () => {
+  for (const code of [
+    "ERR_UPDATER_LATEST_VERSION_NOT_FOUND",
+    "ERR_UPDATER_NO_PUBLISHED_VERSIONS",
+    "ERR_UPDATER_RELEASE_NOT_FOUND",
+    "ERR_UPDATER_ASSET_NOT_FOUND",
+    "ERR_UPDATER_BLOCKMAP_FILE_NOT_FOUND",
+  ]) {
+    assert.equal(classifyCheckFailure(Object.assign(new Error(code), { code })), "feed-missing", code);
+  }
+});
+
+test("classify: transport failures are the network", () => {
+  for (const code of ["ENOTFOUND", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EAI_AGAIN", "CERT_HAS_EXPIRED"]) {
+    assert.equal(classifyCheckFailure(Object.assign(new Error(code), { code })), "network", code);
+  }
+  // Electron's net stack reports a request that never left as "fetch failed",
+  // with no syscall code attached at all.
+  assert.equal(classifyCheckFailure(new Error("net::ERR_INTERNET_DISCONNECTED")), "network");
+  assert.equal(classifyCheckFailure(new TypeError("fetch failed")), "network");
+});
+
+test("classify: a timeout is not blamed on the connection", () => {
+  assert.equal(classifyCheckFailure(new Error("request timed out")), "timeout");
+  assert.equal(classifyCheckFailure(new Error("ETIMEDOUT in prose only")), "timeout");
+});
+
+test("classify: a malformed feed is unknown, not missing", () => {
+  // No re-upload of the same file fixes a parse error, and telling the user
+  // "the release has no latest.yml" would be a false statement.
+  assert.equal(
+    classifyCheckFailure(Object.assign(new Error("Cannot parse releases feed"), { code: "ERR_UPDATER_INVALID_RELEASE_FEED" })),
+    "unknown",
+  );
+});
+
+test("classify: an unrecognised error is reported as unknown, never guessed", () => {
+  assert.equal(classifyCheckFailure(new Error("something new")), "unknown");
+  assert.equal(classifyCheckFailure(undefined), "unknown");
+  assert.equal(classifyCheckFailure("a string"), "unknown");
+});
+
+test("message: every failure reason has its own sentence in both languages", () => {
+  const reasons = ["inactive", "feed-missing", "network", "timeout", "unknown"] as const;
+  for (const locale of ["zh-CN", "en"] as const) {
+    const sentences = reasons.map(r => checkFailureMessage(r, locale));
+    for (const sentence of sentences) assert.ok(sentence.length > 0, `${locale} has a gap`);
+    assert.equal(new Set(sentences).size, reasons.length,
+      `${locale}: two reasons must not share a sentence, or the distinction is invisible`);
+  }
+});
+
+test("message: up-to-date and available are distinguishable, and name the version", () => {
+  const upToDate = checkResultMessage({ kind: "up-to-date", current: "0.4.2" }, "zh-CN")!;
+  const available = checkResultMessage({ kind: "available", version: "0.4.3" }, "zh-CN")!;
+  assert.notEqual(upToDate, available, "finding an update is not the same news as finding none");
+  assert.match(upToDate, /0\.4\.2/);
+  assert.match(available, /0\.4\.3/);
+  assert.equal(checkResultMessage(null, "zh-CN"), null, "no click, nothing to say");
+});
+
+/** Drive the registered checkNow hook with a specific updater behaviour. */
+function checkNowHarness(check: () => Promise<unknown>) {
+  const updater = makeFakeUpdater();
+  updater.checkForUpdates = check as unknown as () => Promise<unknown>;
+  const results: CheckResult[] = [];
+  let hook: (() => void) | null = null;
+  setupAutoUpdate({
+    app: { getVersion: () => "0.4.2", on: () => {} } as unknown as Parameters<typeof setupAutoUpdate>[0]["app"],
+    autoUpdater: updater,
+    log: () => {},
+    onCard: () => {},
+    locale: () => "zh-CN",
+    stackFacts: () => ({ hasHandle: false, stopInFlight: false }),
+    stopStack: async () => {},
+    setTimeout: (() => 0) as unknown as typeof setTimeout,
+    registerCheckNow: (fn) => { hook = fn; },
+    onCheckResult: (result) => results.push(result),
+  });
+  return { results, click: () => hook?.() };
+}
+
+test("checkNow: an available update is reported with its version", async () => {
+  const h = checkNowHarness(async () => ({
+    isUpdateAvailable: true,
+    updateInfo: { version: "0.4.3" },
+  }));
+  h.click();
+  await flush(2);
+  assert.deepEqual(h.results, [{ kind: "available", version: "0.4.3" }],
+    "the button must say WHICH version, not just that the check finished");
+});
+
+test("checkNow: no update is reported as up-to-date with the running version", async () => {
+  const h = checkNowHarness(async () => ({ isUpdateAvailable: false, updateInfo: { version: "0.4.2" } }));
+  h.click();
+  await flush(2);
+  assert.deepEqual(h.results, [{ kind: "up-to-date", current: "0.4.2" }]);
+});
+
+test("checkNow: an inactive updater is reported as inactive, not as a failed connection", async () => {
+  const h = checkNowHarness(async () => null);
+  h.click();
+  await flush(2);
+  assert.equal(h.results.length, 1);
+  assert.equal(h.results[0].kind, "error");
+  if (h.results[0].kind === "error") assert.equal(h.results[0].reason, "inactive");
+});
+
+test("checkNow: a 404 on the feed surfaces as feed-missing, with the error kept for the log", async () => {
+  const h = checkNowHarness(async () => {
+    throw Object.assign(new Error("Cannot find latest.yml"), { code: "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND" });
+  });
+  h.click();
+  await flush(2);
+  const [result] = h.results;
+  assert.equal(result.kind, "error");
+  if (result.kind === "error") {
+    assert.equal(result.reason, "feed-missing");
+    assert.match(result.detail ?? "", /latest\.yml/, "the raw error survives for a bug report");
+  }
 });

@@ -42,6 +42,7 @@ import {
 import { failureDetail } from "./lib/freeze-build-guards.mjs";
 import { makeJwSrcFilter } from "./lib/jw-src-filter.mjs";
 import { matchJwVenvSweep, isDeadVenvScript, JW_VENV_SWEEP_NESTED, codexVendorDirs, leftoverCodexVendorDirs } from "./lib/payload-slim.mjs";
+import { pycSuffixForVersion, pycSuffixFrom, uncompilablePycFiles } from "./lib/pyc-path.mjs";
 import { payloadCompileEnv, pycBudgetVerdict, regionsBelowRatio, PYC_MIN_RATIO } from "./lib/pyc-budget.mjs";
 import { stagedPatchTag, patchVerifyCommand, patchVerifyFailureDetail } from "./lib/patch-consistency.mjs";
 import { parseAssemblePlatform, assembleDialect, finderAnchorLevel, sitePackagesDepth } from "./lib/assemble-platform.mjs";
@@ -1238,18 +1239,103 @@ const compileEnv = payloadCompileEnv(process.env, { warn: say });
 const compileAll = (pythonExe, target, exclude) =>
   execFileSync(pythonExe, ["-m", "compileall", "-q", "--invalidation-mode", "checked-hash",
     ...(exclude ? ["-x", exclude] : []), target], { env: compileEnv, windowsHide: true, stdio: "pipe", maxBuffer: 64 * 1024 * 1024 });
+
+/** A `compileall -x` pattern covering the .py files whose bytecode cannot be
+ *  written, or null when every file fits.
+ *
+ *  Which files those are is decided by lib/pyc-path.mjs, where each rule and
+ *  its exact boundary is under test (test/pyc-path.test.mjs). Two of those
+ *  rules matter for what this build leaves out:
+ *   - the full-path limit is Windows' alone. The same tree on macOS has no
+ *     such ceiling, so a build there must not leave files out for that reason;
+ *   - the bytecode suffix is read from the interpreter (pycSuffix below)
+ *     rather than derived from the version, so an unusual build (free-threaded,
+ *     debug) is measured with the name it really writes.
+ *
+ *  Why one bad file takes down the whole tree: `compileall` exits 1 if ANY
+ *  file fails. The 0.4.2 build died with "bytecode precompile FAILED for
+ *  jiuwenswarm venv" on 13 files out of 30,400 — `FileNotFoundError` from a
+ *  262-character temp path while the shipped tree stayed under 260. The src
+ *  target (the parent of that same tree) has 31 over-long files out of 34,478;
+ *  the 13 are a subset of the 31, since site-packages lives inside the payload.
+ *  That failure is fatal by design (a silent skip ships a multi-minute
+ *  first-run compile in the field), so the fix must be to not request
+ *  impossible work rather than to swallow the error.
+ *
+ *  The affected files are skill/tool assets under `.../skills/<name>/scripts/`
+ *  plus deep SDK model trees (lark_oapi, anthropic types); nothing imports them
+ *  as modules — they are read as files — so shipping them without bytecode
+ *  costs nothing at runtime.
+ *
+ *  The pattern is per FILE, not per directory. 7 of the 8 affected
+ *  directories also hold short-named neighbours that compile fine (~190 files
+ *  in the payload target), and a directory exclusion would drop those too.
+ *  `compile_file` applies `-x` as `rx.search(fullname)` against the SOURCE
+ *  path (not the directory), so anchoring `^...$` on that exact path is the
+ *  only precise form — a `[/\\]name$` suffix match was tried first and
+ *  excluded nothing, because `search` still has to find the pattern somewhere
+ *  in the full path and the files live many levels below the directory being
+ *  named.
+ *
+ *  Length is load-bearing: the assembled alternation is passed as a single
+ *  command line argument. Measured worst case here is ~9.5 KB for the payload
+ *  target, inside the 32,767 Windows limit but not by orders of magnitude, so
+ *  the size is asserted rather than assumed. */
+function uncompilablePattern(target) {
+  const overlong = uncompilablePycFiles(target, {
+    family: dialect.family,
+    suffix: pycSuffix,
+    list: (directory) => readdirSync(directory, { withFileTypes: true }),
+  });
+  if (overlong.length === 0) return null;
+  const limit = dialect.family === "win32" ? "the Windows path limit" : "the file-name limit";
+  say(`skipping bytecode for ${overlong.length} file(s) whose .pyc would exceed ${limit}`);
+  // Separators first, then escape what is still a regex metacharacter. Doing
+  // it the other way round turns `\` into `\\` and then splits that into two
+  // empty separator classes, which silently matches nothing.
+  const asPattern = (path) => path.replaceAll("\\", "\u0000").replaceAll("/", "\u0000")
+    .split("\u0000").map((segment) => segment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[/\\\\]");
+  const pattern = `^(?:${overlong.map(asPattern).join("|")})$`;
+  if (pattern.length > 30000) {
+    fail(`compileall exclusion pattern is ${pattern.length} characters for ${target}; `
+      + `that will not survive a Windows command line (32,767 limit). `
+      + `The payload has grown past what a single -x can name — switch this target to a short --out path (lesson L29) instead of extending the pattern.`);
+  }
+  return pattern;
+}
+
 const basePythonExe = join(out, "python", ...dialect.bundledBasePythonPath.split("/"));
 const jwVenvPython = join(jwPayload, ".venv", dialect.venvBin, dialect.venvPythonName);
+
+/** The bytecode suffix the bundled interpreter writes, read from the
+ *  interpreter itself.
+ *
+ *  `pycSuffixFrom` asks it for the name it would give a compiled file, so the
+ *  answer holds for any build. When the interpreter cannot be run the suffix
+ *  falls back to the one a normal build of that version uses, and the build
+ *  log says so, because the fallback is a guess about a file name. */
+const pycSuffix = (() => {
+  const fromInterpreter = pycSuffixFrom(jwVenvPython, execFileSync);
+  const fallback = pycSuffixForVersion(`3.${PYTHON_MINOR}`);
+  if (fromInterpreter) return fromInterpreter;
+  say(`warning: could not read the bytecode suffix from the interpreter; assuming ${fallback}`);
+  return fallback;
+})();
+
 // sd-services venv interpreter as staged in the payload (envs-template):
 // the A1b+ probe collection's --env services run uses it. Same dialect
 // resolution as jwVenvPython above.
 const sdServicesVenvPython = join(out, "envs-template", "sd-services", dialect.venvBin, dialect.venvPythonName);
+const jwSitePackages = join(jwPayload, ".venv", ...dialect.sitePackages(PYTHON_MINOR).split("/"));
 const compileTargets = [
   { label: "python stdlib", python: basePythonExe, path: join(out, "python", ...dialect.stdlibCompileTarget(PYTHON_MINOR)) },
   ...VENV_NAMES.map(name => ({ label: `venv ${name}`, python: basePythonExe, path: join(out, "envs-template", name, ...dialect.sitePackages(PYTHON_MINOR).split("/")) })),
   // jw's venv compiles with ITS OWN interpreter (site-packages + the editable
   // src mount both resolve through it; the base python failed on this pair).
-  { label: "jiuwenswarm venv", python: jwVenvPython, path: join(jwPayload, ".venv", ...dialect.sitePackages(PYTHON_MINOR).split("/")) },
+  // `exclude` is computed, not literal: the deep skill/asset trees inside
+  // site-packages are what pushed the 0.4.2 build over the Windows path
+  // limit. See uncompilablePattern above.
+  { label: "jiuwenswarm venv", python: jwVenvPython, path: jwSitePackages, exclude: uncompilablePattern(jwSitePackages) },
   // Lesson: compiling the WHOLE src tree also compiles tests/**, which
   // resurrects the very __pycache__ the post-copy sweep removed (~40 dirs of
   // dead weight that shipped in every installer). -x skips path
@@ -1263,7 +1349,12 @@ const compileTargets = [
   // silently invalidating the manifest we just wrote. The frozen onedirs
   // need NO precompile anyway (bytecode lives in the PYZ archives; the
   // comment above this section says exactly that) — keep compileall out.
-  { label: "jiuwenswarm src", python: jwVenvPython, path: jwPayload, exclude: "[/\\\\](?:tests|frozen)[/\\\\]" },
+  // The computed over-long exclusions are appended for the same reason as the
+  // venv target above: the src mount carries the same deep skill trees.
+  { label: "jiuwenswarm src", python: jwVenvPython, path: jwPayload, exclude: [
+    "[/\\\\](?:tests|frozen)[/\\\\]",
+    uncompilablePattern(jwPayload),
+  ].filter(Boolean).join("|") },
 ];
 for (const { label, python, path: target, exclude } of compileTargets) {
   if (!existsSync(target)) continue;

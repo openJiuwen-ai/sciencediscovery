@@ -24,6 +24,15 @@ import type { PermissionDescriptionRenderers } from "@sciencediscovery/schema";
 
 import type { Text } from "./zh.js";
 
+/** A version as it is printed to the user: with a leading "v", the way the
+ *  update card writes it. The release feed carries the bare number, so the
+ *  mark is added here — once, whatever the feed wrote. Only a number gets
+ *  one: the About page passes its "unknown" word when it has no version, and
+ *  a "v" in front of a word reads as a typo. */
+function withV(version: string): string {
+  return /^v?\d/u.test(version) ? `v${version.replace(/^v/u, "")}` : version;
+}
+
 /** in the Session workspace / in subagent X. */
 function permissionScope(subagentId: string | undefined): string {
   return subagentId ? `in subagent ${subagentId}` : "in the Session workspace";
@@ -1510,31 +1519,41 @@ export const EN: Text = {
         action: "Replay",
       },
     },
-    /** 设置 › 关于. Read-only: the values come from the installation's own
-     *  version.json (through the shell) or, without a shell, from `/health`.
-     *  Every row can be copied, and the summary line is the text to paste into
-     *  an Issue. Missing fields say Unknown — never 0.0.0 or an empty row. */
+    /** 设置 › 关于. The version comes from the installation's own version.json
+     *  (through the shell) or, without a shell, from `/health`. A missing
+     *  version says Unknown — never 0.0.0 or an empty row.
+     *
+     *  The page is that one line, and it carries the manual update check: it is
+     *  the page that says which version is running, so "is there a newer one"
+     *  belongs beside it. */
     about: {
-      heading: "Build identity",
-      appVersion: "Version",
-      appVersionHint: "The application version the installer declares, matching the release note.",
-      repoCommit: "Build commit",
-      repoCommitHint: "The Git commit this payload was built from; the full SHA opens on GitHub.",
-      builtAt: "Build time",
-      builtAtHint: "The UTC time written into version.json by the build machine, also shown in this device's time zone.",
-      platform: "Platform",
-      platformHint: "The system platform this payload targets.",
-      copy: "Copy",
-      copyRow: (label: string) => `Copy ${label}`,
-      copied: "Copied",
-      copyFailed: "Copy failed",
-      copySummary: "Copy version information",
+      /** The line of the page: the running version, and the button that asks
+       *  whether a newer one exists. */
+      currentVersion: "Current version",
+      update: {
+        action: "Check for updates",
+        checking: "Checking…",
+        // Without the desktop app (settings opened in a browser) the line is
+        // only this one sentence.
+        unavailable: "The desktop app is not connected, so there is nothing to check with",
+        // One sentence per outcome: what happened, and what to do about it.
+        // The up-to-date line does not repeat the version: it is shown on the
+        // same line, to the left of the button.
+        upToDate: (_current: string) => "You are on the latest version",
+        available: (version: string) => `Version ${withV(version)} is available — see the card in the bottom-left corner`,
+        busy: "A download or a pending install is already in progress",
+        // Five kinds of failure, because what to do next differs: a network
+        // problem is worth another try; a release with no files is not. Being
+        // offline and having no working proxy look the same to the app, so
+        // the network line names both.
+        networkFailed: "Could not reach the update server: the network is down, or the proxy is not working. Check the connection and try again",
+        timeout: "The update server did not answer in time. Try again later",
+        feedMissing: "The release page has no update file: this is not a problem with this computer's network. Ask the publisher to upload the installer again",
+        unknown: "The update server returned something the app could not read. Try again later; if it keeps happening, contact the publisher",
+        inactive: "This is a development build, so there is no update source to check",
+      },
       unknown: "Unknown",
-      noShell: "Unknown (this page is not running inside the desktop shell)",
-      healthSource: "This page is not running inside the desktop shell; the build information below comes from the local /health service.",
-      shellSource: "From the desktop package's resources/version.json.",
       loading: "Reading build information…",
-      builtAtValue: (local: string, utc: string) => `${local} (local time) · ${utc} (UTC)`,
     },
     loading: "Loading…",
     retry: "Retry",
@@ -2222,10 +2241,14 @@ export const EN: Text = {
         intelligence: "Intelligence",
         connection: "Connection",
         workspace: "Workspace",
+        // The last category has no entry here. It holds one page that is
+        // already called About, so the menu draws that page's line without a
+        // heading above it instead of writing the word twice.
       },
       groups: {
         general: { label: "General", description: "Interface language and preferences for this device" },
-        about: { label: "About", description: "App version, build commit and build time" },
+        // 关于 has no sentence: the page is one line, whose label says it all.
+        about: { label: "About", description: "" },
         memory: { label: "Scientific memory", description: "The memory service behind evidence and artifacts" },
         models: { label: "Models", description: "Profiles and provider credentials" },
         usage: { label: "Model usage", description: "Model tokens recorded by the connected service" },

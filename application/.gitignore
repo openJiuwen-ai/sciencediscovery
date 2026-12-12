@@ -8,3 +8,15 @@ release/
 build/release*/
 build/resources/
 build/.deploy-tmp/
+# PyInstaller work tree from the freeze line (D3): hundreds of MB of .toc,
+# .pyz and intermediate binaries, regenerated on every freeze build. It sits
+# under build/ because that is where the packaging chain expects it, and the
+# !build/ above means nothing excludes it by default — so an unqualified
+# `git add -A` stages ~456 MB of build output. Ignored by path, not by pattern,
+# to avoid catching anything the resources dir legitimately carries.
+build/freeze-work/
+# Working directory of the update-feed probe (scripts/probe-update-feed.mjs).
+# The probe removes it when it finishes, but a run killed from the outside
+# cannot — and it sits inside the checkout, where a broad `git add` would
+# stage a copy of the app under test.
+.probe-tmp/

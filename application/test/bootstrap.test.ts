@@ -13,7 +13,7 @@ import {
   precompileTargets, readPayloadBytecodeManifest, rewriteEditablePth, rewritePyvenvHome, stampPath, treeHasPycache,
 } from "../src/bootstrap.ts";
 import { resolveRepoRoot } from "../src/config.ts";
-import { pythonMinorFromPyvenvCfg, venvLayoutFor } from "../src/shell-platform.ts";
+import { CURRENT_SHELL_PLATFORM, pythonMinorFromPyvenvCfg, venvLayoutFor } from "../src/shell-platform.ts";
 
 // Platform-aware fixtures: the tests below exercise the CURRENT host's
 // payload layout, so they are meaningful on both win32 (Windows dev/test
@@ -1308,7 +1308,12 @@ test("W39 gate: parks on a live probe marker until the stamp lands", async (t) =
   // On win32 the stamp rides the install tree (W39-L3); spell both the
   // same way frozenVerifyStampPath does.
   const { frozenVerifyStampPath } = await import("../src/bootstrap.ts");
-  const stampPath = frozenVerifyStampPath(dataDir, { resourcesPath: resources, platform: process.platform === "win32" ? "win32" : "darwin" });
+  // bootstrapPackaged takes the host platform by default, and on a Linux
+  // host that default is win32. Deriving the fixture's platform from
+  // process.platform spelled it "darwin" there, so the marker went to
+  // dataDir/envs while the gate looked under resources — the two gate
+  // tests below failed on Linux only (PR #1685 review 6297445820).
+  const stampPath = frozenVerifyStampPath(dataDir, { resourcesPath: resources, platform: CURRENT_SHELL_PLATFORM });
   const inflightPath = `${stampPath}.inflight`;
   await mkdir(dirname(stampPath), { recursive: true });
   await writeFile(inflightPath, "{}", "utf8");
@@ -1334,7 +1339,8 @@ test("W39 gate: fail-open after 10s on a stuck marker (probe died mid-pass)", as
   await writeManifest(resources, { py: 4, pyc: 4 });
   const dataDir = join(root, "data");
   const { frozenVerifyStampPath } = await import("../src/bootstrap.ts");
-  const stampPath = frozenVerifyStampPath(dataDir, { resourcesPath: resources, platform: process.platform === "win32" ? "win32" : "darwin" });
+  // Same platform as bootstrapPackaged's default — see the live-marker test above.
+  const stampPath = frozenVerifyStampPath(dataDir, { resourcesPath: resources, platform: CURRENT_SHELL_PLATFORM });
   await mkdir(dirname(stampPath), { recursive: true });
   await writeFile(`${stampPath}.inflight`, "{}", "utf8");
   const lines: string[] = [];

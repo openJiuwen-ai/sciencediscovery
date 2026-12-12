@@ -38,9 +38,13 @@
 #   全程输出同步 tee 到日志文件（开头会打印路径），中断后凭日志定位续跑阶段。
 #
 # 已知坑（脚本已内置处理，新增坑请补在这里）：
-#   1. WorkBuddy 会话内的 node 有 safe-delete shim，assemble/electron-builder 的
-#      批量删除会被拦截 —— 脚本自动带 CODEBUDDY_SAFE_DELETE_ENABLED=0 前缀。
-#      在普通终端跑也无副作用。
+#   1. WorkBuddy 会话内的 node 有 safe-delete shim，**任何**超过 50 个文件的
+#      批量删除都会被拦截并硬失败 —— 不只是 assemble/electron-builder。
+#      `vite build` 每次清空 outDir 也算（apps/web/dist/assets 实测 88 个），
+#      所以 code 阶段的 `pnpm build` 一样会挂。
+#      脚本在开头统一 export CODEBUDDY_SAFE_DELETE_ENABLED=0，对本脚本启动的
+#      每一个 pnpm 都生效（在普通终端跑也无副作用）。不逐条加前缀：那样每
+#      新增一处 pnpm 调用都要记得加，漏一处就是一次 40 分钟后的硬失败。
 #   2. assemble 要求所有 venv 同 Python 版本；sd-services 与 jw venv 都由 uv
 #      按 .python-version=3.12 解析，天然一致。若你机器默认装了解释器冲突版本，
 #      用 uv python pin 固定，别手动改 pyvenv.cfg。
@@ -62,6 +66,19 @@
 #      （精确值由预检按实测数据算出）就会在跑完 40 分钟后以 FileNotFoundError 失败。
 #      预检会提前拦截并提示；解法是把仓库放到短目录（如 D:\sdpkg）。
 #      git 的 core.longpaths 对此无效（它只管 git 检出，不管 Python 写文件）。
+#   9. 产物比源码旧 ≠ 产物缺失，这一条害死过两次发布。code 阶段的 stamp 只认 HEAD，
+#      所以「HEAD 没变但 dist 是上一轮/另一个 checkout 留下的」会静默复用：
+#      2026-12-08 出的包里设置页没有「检查更新」按钮（apps/desktop/dist 停在
+#      12-05），2026-12-09 的包里自定义模型测试连接返回 "Not found"
+#      （services/api/dist 同样停在 12-05，缺 /api/providers/test-connection）。
+#      两次 build 都退出 0、安装包照出，只是内容是旧的。
+#      scripts/check-artifact-freshness.mjs 专管这件事：code 的短路面命中时先查，
+#      陈旧就作废 stamp 重建；dist 阶段再查一次，陈旧就直接失败（确认要出当前
+#      内容时显式加 --allow-stale）。注意 tsc 是增量的，重建后 mtime 可能还是旧
+#      的（输入未变它不重写文件），所以用 --signature 判断是否真的需要再重建，
+#      否则会每轮都全量重建一次却什么也改变不了。签名记录「哪些包因何陈旧」
+#      和两侧的时间戳：没重写任何文件的重建得到同一个签名，而换入更旧的产物
+#      会得到不同的签名。
 #
 # 版本号备忘：产物名 = artifactName 模板（electron-builder.yml），其中 ${version} 直接
 # 展开 application/package.json 的 version（含 rc 连字符形式，如 0.5.0-rc1）。
@@ -69,6 +86,13 @@
 #
 # 产物：<壳目录>/release/ScienceDiscovery-<version>-win-x64-setup.exe
 set -euo pipefail
+
+# 坑 1：WorkBuddy 会话内的 node 带 safe-delete shim，单轮超过 50 个文件的批量
+# 删除会被拦截并硬失败。pnpm install 在已有 node_modules 上会清理并重新链接
+# 依赖（一次依赖变更就可能删掉 node_modules/.pnpm 下大批目录），vite build
+# 每次清空 outDir 也算，assemble 与 electron-builder 更是。统一在这里关闭，
+# 对本脚本启动的所有子进程生效；在普通终端里这个变量没有作用。
+export CODEBUDDY_SAFE_DELETE_ENABLED=0
 
 # --------------------------------------------------------------------------
 # 配置
@@ -95,10 +119,11 @@ die()  { printf '\033[1;31m[pkg]\033[0m %s\n' "$*" >&2; exit 1; }
 need_cmd() { command -v "$1" >/dev/null 2>&1 || die "缺少命令: $1"; }
 
 # --------------------------------------------------------------------------
-# 参数解析：./package.sh [code|data|sea|dist|check|all] [--force] [--detach]
+# 参数解析：./package.sh [code|data|sea|dist|check|all] [--force] [--detach] [--allow-stale]
 STAGES=(code data sea dist)
 START_AT="code"
 DETACH=0
+ALLOW_STALE=0
 if [[ $# -ge 1 && ! "$1" =~ ^-- ]]; then
   case "$1" in
     check|all) START_AT="$1" ;;
@@ -111,6 +136,7 @@ for arg in "$@"; do
   case "$arg" in
     --force) FORCE=1 ;;
     --detach) DETACH=1 ;;
+    --allow-stale) ALLOW_STALE=1 ;;
   esac
 done
 
@@ -228,6 +254,56 @@ do_check() {
 }
 
 # --------------------------------------------------------------------------
+# gate_artifact_freshness —— 产物比源码旧就返回 1，并打印两侧的时间戳
+#
+# 与 `ensure-workspace-dist.mjs` 分工：那个只处理 dist **缺失**，这个处理
+# dist **过期**。后者安静得多 —— build 退出 0、安装包照出，只是装的是上一个
+# 版本的行为。2026-12-08/09 一个发布周期内踩了三次，两次进了用户手里：
+#
+#   - apps/desktop/dist 停在 12-05，而 W42（12-07）的「检查更新」按钮根本没进包。
+#     设置页那一行退回「当前环境不支持」的兜底提示，看起来像 shell 的 bug；
+#   - services/api/dist 同样是 12-05，/api/providers/test-connection（0e39bf4db）
+#     不存在，自定义模型「测试连接」只拿到兜底 404，界面上是 "Not found"。
+#
+# 两次都是 code 阶段的 stamp 短路跳过了 pnpm build，复用了上一轮的
+# build/resources/。判定规则、为什么用 mtime 而不是 hash、为什么只统计编译器
+# 产物，全部写在 scripts/check-artifact-freshness.mjs 的文件头里。
+#
+# `--signature` 是这套判断能收敛的关键。tsc 是增量的：产物已经比源码新时它
+# 不重写文件，mtime 原地不动。所以「有陈旧产物」这个布尔值在 rebuild 之后
+# 可能依然是真，那样每轮都会重建一次。签名记「哪些包因为什么原因陈旧」以及
+# 两侧的时间戳，没重写任何文件的 rebuild 前后相同 —— 该跳过；换入更旧的
+# 产物则时间戳变了 —— 该重建。
+artifact_signature() {
+  local checker="$REPO/scripts/check-artifact-freshness.mjs"
+  [[ -f "$checker" ]] || { echo "no-checker"; return 0; }
+  node "$checker" --root "$REPO" --signature 2>/dev/null || true
+}
+
+# 返回 0 = 干净，1 = 有陈旧产物（报告已打到 stderr），2 = 检查本身没能运行。
+# 后者不能当成「陈旧」：检查读不了的文件，重建也修不好，照「陈旧」处理只会在
+# 每一轮里重建、失败、再重建。
+gate_artifact_freshness() {
+  local checker="$REPO/scripts/check-artifact-freshness.mjs"
+  if [[ ! -f "$checker" ]]; then
+    # SD_REPO 指向任意 checkout 是支持的用法，老 checkout 里没有这个检查
+    # 不应该让出包失败。
+    warn "产物新鲜度: 跳过（$checker 不存在，该 checkout 还没有这个检查）"
+    return 0
+  fi
+  local out rc=0
+  # 退出码在 `||` 右侧取：`if ...; fi` 之后再读 $? 得到的是整个 if 的状态（0），
+  # 检查的退出码已经丢了。
+  out="$(node "$checker" --root "$REPO" 2>&1)" || rc=$?
+  if [[ $rc -eq 0 ]]; then
+    log "产物新鲜度: OK（各 dist 均不早于 src）"
+    return 0
+  fi
+  printf '%s\n' "$out" >&2
+  return "$rc"
+}
+
+# --------------------------------------------------------------------------
 # code —— 同步代码并全量构建
 do_code() {
   local fp; fp="$(head_fp)"
@@ -237,7 +313,28 @@ do_code() {
            packages/executor/dist/runner-bundle.js; do
     [[ -e "$REPO/$f" ]] || { warn "构建产物缺失: $f（code stamp 作废，重建）"; rm -f "$STAMPS/code"; break; }
   done
-  if stage_done code "$fp"; then log "== code: 跳过（HEAD $fp 已构建） =="; return 0; fi
+  if stage_done code "$fp"; then
+    # stamp 只认 HEAD，不认产物内容。HEAD 相同、dist 却被上一轮或另一个
+    # checkout 留下来（或手工 cp 过）时，短路面会跳过 build 直接出包 —— 这正是
+    # 上面那两次「产物陈旧进用户手里」的入口。
+    if gate_artifact_freshness; then
+      log "== code: 跳过（HEAD $fp 已构建） =="; return 0
+    elif [[ $? -eq 2 ]]; then
+      die "产物新鲜度检查没能运行（见上）。检查读不了的文件，重建也修不好。"
+    fi
+    local sig_now sig_built
+    sig_now="$(artifact_signature)"
+    sig_built="$(cat "$STAMPS/code-freshness" 2>/dev/null || echo none)"
+    if [[ -n "$sig_now" && "$sig_now" == "$sig_built" ]]; then
+      # 上一轮已经为同一个陈旧形态重建过，tsc 判定输入未变、没重写产物。
+      # 再重建一次得到的是同样的树，只会白白多花 2-4 分钟。
+      warn "code stamp 保留：产物陈旧形态与上次构建后一致（$sig_now），tsc 判定输入未变。"
+      warn "  若怀疑产物内容有问题，删掉 $STAMPS/code 和 $STAMPS/code-freshness 后重跑，或直接 --force。"
+      log "== code: 跳过（HEAD $fp 已构建，产物陈旧形态未变） =="; return 0
+    fi
+    warn "code stamp 作废：产物比源码旧（时间戳见上），本轮重新 install + build"
+    rm -f "$STAMPS/code"
+  fi
   log "== code: git 同步 =="
   git -C "$REPO" fetch origin
   local st; st="$(git -C "$REPO" status -sb | head -1)"
@@ -253,6 +350,11 @@ do_code() {
   log "== code: pnpm install（根仓库） =="
   pnpm -C "$REPO" install --frozen-lockfile
   log "== code: pnpm build（全 workspace，约 2-4 分钟） =="
+  # 坑 1 的完整形态：shim 拦的不只是 assemble 的批量删除。vite build 每次都会
+  # 清空 outDir（apps/web/dist/assets 实测 88 个文件），超过每轮 50 个的额度就
+  # SAFE_DELETE_BULK_CONFIRM_REQUIRED 硬失败。之前的几次出包没撞上，是因为
+  # dist/assets 恰好没到 50 —— 于是这条路径一直没被测到，直到 0.4.2。
+  # 开关在脚本开头统一 export，这里不需要再逐条加前缀。
   pnpm -C "$REPO" build
   # 构建后同样复核产物（pnpm build rc=0 但产物空时不能让 stamp 盖章）
   for f in services/api/dist/server.js services/runner/dist/server.js \
@@ -260,6 +362,15 @@ do_code() {
            packages/executor/dist/runner-bundle.js; do
     [[ -e "$REPO/$f" ]] || die "构建产物缺失: $f（pnpm build 退出 0 但未产出）"
   done
+  # 记下这一轮 build 之后的陈旧形态。tsc 增量的前提下，某些包的 mtime 可能
+  # 依旧早于 src（它认为输入没变、没重写）；下次进来看到同一个签名就不再重建。
+  mkdir -p "$STAMPS"
+  artifact_signature > "$STAMPS/code-freshness"
+  if ! gate_artifact_freshness; then
+    warn "构建后仍有产物比源码旧（见上）。tsc 增量的正常结果：这些包的输入未变、"
+    warn "产物内容是最新的，只是 mtime 没刷新。之后若这些包的内容确实变了，"
+    warn "重跑即可自动重建（签名会变）；强制刷新 mtime 用 --force。"
+  fi
   mark_done code "$fp"
 }
 
@@ -418,8 +529,11 @@ detach_build() {
   log_win="$(cygpath -w "$log")"
   wrapper="$STAMPS/package-dist-$(basename "$REPO").cmd"
   tn="SD-pkg-$(basename "$REPO")-$START_AT"
-  # --force 必须透传，否则计划任务里 stamp 生效会静默产出旧包
+  # --force 必须透传，否则计划任务里 stamp 生效会静默产出旧包；
+  # --allow-stale 同理，否则放行开关在后台进程里丢失，出包在日志里直接失败。
+  extra=""
   [[ $FORCE -eq 1 ]] && extra="--force"
+  [[ $ALLOW_STALE -eq 1 ]] && extra="${extra:+$extra }--allow-stale"
   cat > "$wrapper" <<EOF
 @echo off
 cd /d $repo_win
@@ -437,13 +551,120 @@ EOF
 }
 
 # --------------------------------------------------------------------------
+# gate_update_feed —— Windows 侧的发布资产门禁（对齐 build-mac.sh 的 5f）
+#
+# macOS 从 #1217 起就在 5f 里硬校验 update feed：缺 latest-mac.yml、缺
+# .zip.blockmap、yml 版本对不上、yml 没列出本次 zip，任何一条都直接 die。
+# Windows 侧此前没有对应门禁，于是 44d09cd6 把 CI 的上传路径从「整个
+# release/ 目录」收窄为「只传 setup.exe」时，这个退化没有任何东西拦得住：
+# electron-updater 在客户端拉 latest.yml 会 404，checkForUpdates() 被 reject，
+# updater.ts 只写一行 log（"update check failed"），卡片永远不出现 —— 用户
+# 侧表现为「自动升级不存在」，且不弹任何错误。#1873 报的就是这个。
+#
+# 门禁与 mac 保持同一形状，包括 blockmap 的命名契约：
+# electron-builder 26.x 给 NSIS 产的是 <carrier>.exe.blockmap（追加），而
+# electron-updater 的 Provider.getBlockMapFiles() 请求 `${installerUrl}.blockmap`。
+# 所以只有 <carrier>.exe.blockmap 是可取的；同名旧命名的残留必须判失败。
+gate_update_feed() {
+  local carrier="$1"
+  local dir; dir="$(dirname "$carrier")"
+  local name; name="$(basename "$carrier")"
+  local yml="$dir/latest.yml"
+
+  [[ -f "$yml" ]] || die "update feed: 缺 latest.yml（NSIS target 没写更新信息 —— electron-builder.yml 的 publish 段还在吗？）"
+
+  local blockmap="$carrier.blockmap"
+  [[ -f "$blockmap" ]] || die "update feed: 缺 $name.blockmap（差分下载数据没有写出来；重跑 electron-builder 的 NSIS target 再回来）"
+
+  # F11：feed 必须描述本次构建。过期 yml 会把错版本推给所有用户。
+  local yml_version; yml_version="$(sed -n 's/^version: *//p' "$yml" | head -1)"
+  local exe_version; exe_version="$(printf '%s' "$name" | sed -n 's/^ScienceDiscovery-\(.*\)-win-x64-setup\.exe$/\1/p')"
+  [[ -n "$exe_version" ]] || die "update feed: 无法从 '$name' 解出版本号（artifactName 模板变了？）"
+  [[ "$yml_version" = "$exe_version" ]] \
+    || die "update feed: latest.yml 版本 '$yml_version' != 本次构建 $exe_version —— 过期更新信息"
+
+  # yml 必须点名本次的 carrier，否则客户端会去下一个装不存在的文件。
+  grep -q "url: $name" "$yml" \
+    || die "update feed: latest.yml 没有列出本次安装包 '$name' —— 过期更新信息"
+
+  echo ""
+  echo "=== release asset manifest（Windows，跟 mac 一样人工上传） ==="
+  printf '  %-52s %12s bytes\n' "$name" "$(stat -c %s "$carrier" 2>/dev/null || stat -f %z "$carrier")"
+  printf '  %-52s %12s bytes\n' "$name.blockmap" "$(stat -c %s "$blockmap" 2>/dev/null || stat -f %z "$blockmap")"
+  printf '  %-52s %12s bytes\n' "latest.yml" "$(stat -c %s "$yml" 2>/dev/null || stat -f %z "$yml")"
+  echo "======================================================================="
+  echo "三件套必须一起上传到同一个 GitHub Release；只传 exe 等于没有自动升级："
+  echo "  gh release upload v<version> \\"
+  echo "    '$name' '$name.blockmap' 'latest.yml' --clobber"
+  echo "(更新源由 electron-builder.yml 的 publish 段冻结 —— D4 §5 iron rule)"
+}
+
+# --------------------------------------------------------------------------
+# build_version / this_build_installer —— 本次构建的安装包叫什么名字
+#
+# electron-builder 按 electron-builder.yml 的 artifactName 把安装包命名为
+# ScienceDiscovery-<version>-win-x64-setup.exe，version 取自壳目录的
+# package.json。release/ 是普通目录，上一版的安装包经常还留在里面：
+# 早先这里用 `ls ScienceDiscovery-*-win-x64-setup.exe | head -1` 找安装包，
+# 名称排序后取第一个，目录里同时有 0.4.0 和 0.4.3 时取到的是 0.4.0 ——
+# 出包已经成功，脚本却拿旧包去核对新的 latest.yml，以「版本不一致」收场。
+# 所以按版本号把文件名拼出来。版本号读不到时由 do_dist 中止：猜一个版本号
+# 去找安装包，和取第一个没有区别。
+# 两个函数都只做计算、不检查文件、不调用 die，所以放在 $(...) 里也安全。
+# （会 die 的检查不能放进 $(...)：命令替换在子进程里运行，die 只能结束那个
+# 子进程，调用它的那一行照常往下走。）
+build_version() {
+  sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$WIN_DESKTOP/package.json" | head -1
+}
+this_build_installer() {
+  printf '%s\n' "$WIN_DESKTOP/release/ScienceDiscovery-$1-win-x64-setup.exe"
+}
+
+# --------------------------------------------------------------------------
 # dist —— shell 打包 + payload 组装 + NSIS 安装包
 do_dist() {
   local fp; fp="$(head_fp)"
-  # 首次出包 release/ 为空时 ls 返回 2，set -e 会在赋值处直接终止 —— 必须吞掉退出码
+  # 本次构建的版本号。读不到就中止：猜一个版本号去找安装包，和按通配符
+  # 取第一个没有区别。判断写在赋值之后（不放进 $(...)），所以版本号为空
+  # 时这一行能真正终止脚本。
+  local version
+  version="$(build_version)"
+  [[ -n "$version" ]] || die "读不到 $WIN_DESKTOP/package.json 的 version，无法确定本次构建的安装包文件名"
+  # 首次出包时 release/ 里还没有本次构建的安装包：此时为空，走下面的重新出包
   local exe=""
-  exe=$(ls -1 "$WIN_DESKTOP"/release/ScienceDiscovery-*-win-x64-setup.exe 2>/dev/null | head -1) || true
+  if [[ -f "$(this_build_installer "$version")" ]]; then exe="$(this_build_installer "$version")"; fi
+  # 最后一道防线：dist 是唯一真正把产物装进安装包的阶段，所以它自己也检查
+  # 一次。`bash package-sd-windows.sh dist` 是常用入口（CI 走的也是这个），
+  # 那条路径完全绕过 do_code 的 stamp 判断 —— 上游 job 自己 `pnpm build` 过
+  # 就没问题，但如果那一步因为缓存或手改而陈旧，这里能拦住。
+  # 这道检查放在「跳过」判断之前，跳过与重新出包两条路都要过。stamp 只认
+  # HEAD：同一个 HEAD 下 code 阶段重新构建之后，dist 的 stamp 仍然有效，
+  # 直接返回的是上一轮的安装包，装进去的是重新构建之前的旧界面。
+  # 陈旧就失败，不只是告警：这个阶段产出的就是发布出去的安装包，告警写进
+  # 几百页日志里没人会看。确认要出的就是当前内容时，显式加 --allow-stale。
+  # --force 只是忽略阶段缓存，它不放过陈旧的产物。
+  # 退出码先存进变量再判断：`if ! gate; then` 里的 $? 只剩 0 和 1，
+  # 「检查没能运行」会被当成「陈旧」。
+  local freshness
+  gate_artifact_freshness && freshness=0 || freshness=$?
+  if [[ $freshness -eq 2 ]]; then
+    die "产物新鲜度检查没能运行（见上）。检查读不了的文件，重建也修不好。"
+  elif [[ $freshness -ne 0 ]]; then
+    if [[ $ALLOW_STALE -eq 1 ]]; then
+      warn "产物比源码旧（见上），按 --allow-stale 继续出包。这个包会带上旧行为，"
+      warn "例如设置页缺「检查更新」、自定义模型测试连接返回 404。"
+    else
+      die "产物比源码旧（见上）。这个包会带上旧行为，例如设置页缺「检查更新」、自定义模型测试连接返回 404。先跑 code 阶段重建；确认要出的就是当前内容，加 --allow-stale。"
+    fi
+  fi
   if stage_done dist "$fp" && [[ -n "$exe" ]]; then
+    # The stamp says this HEAD already produced an installer. It does not say
+    # the release is still shippable: release/ is a plain directory, so the
+    # feed files can be deleted, renamed, or left behind by a hand-run
+    # electron-builder between two invocations. Gate the short-circuit too —
+    # otherwise the fast path (the one local releases actually take, since
+    # --force is not passed) is the one path with no check at all (#1873).
+    gate_update_feed "$exe"
     log "== dist: 跳过（HEAD $fp 已出包: $(basename "$exe")） =="; return 0
   fi
   clean_orphans
@@ -451,11 +672,12 @@ do_dist() {
   pnpm -C "$WIN_DESKTOP" install --frozen-lockfile
 
   log "== dist: shell 打包、payload 组装和自检、NSIS 安装包 =="
-  CODEBUDDY_SAFE_DELETE_ENABLED=0 pnpm -C "$WIN_DESKTOP" dist --publish never
+  pnpm -C "$WIN_DESKTOP" dist --publish never
 
   local exe2=""
-  exe2=$(ls -1 "$WIN_DESKTOP"/release/ScienceDiscovery-*-win-x64-setup.exe 2>/dev/null | head -1) || true
-  [[ -n "$exe2" ]] || die "未找到安装包产物"
+  if [[ -f "$(this_build_installer "$version")" ]]; then exe2="$(this_build_installer "$version")"; fi
+  [[ -n "$exe2" ]] || die "未找到安装包产物 $(this_build_installer "$version")（electron-builder 的 NSIS target 没有写出来；release/ 里其他版本的安装包不算本次产物）"
+  gate_update_feed "$exe2"
   log "出包完成: $exe2 ($(du -h "$exe2" | cut -f1))"
   mark_done dist "$fp"
 }

@@ -62,17 +62,28 @@ export type SettingsGroup =
   | "session-management"
   | "export-history";
 
-type CategoryId = "system" | "intelligence" | "connection" | "workspace";
+type CategoryId = "system" | "intelligence" | "connection" | "workspace" | "about";
 
 const CATEGORIES: { groups: SettingsGroup[]; id: CategoryId }[] = [
-  { groups: ["general", "about"], id: "system" },
+  { groups: ["general"], id: "system" },
   // 科学记忆 is how the agent remembers what it read and made, so it sits with
   // the intelligence settings and after 专家, the last thing that is given to
   // the agent rather than the environment it runs in.
   { groups: ["models", "usage", "skills", "mcp", "specialists", "idea-tree", "memory", "web"], id: "intelligence" },
   { groups: ["sandbox-network", "proxies", "remote"], id: "connection" },
   { groups: ["timeouts", "quotas", "session-management", "export-history"], id: "workspace" },
+  // 关于 is a page the reader opens once, not one they work in, so it stands
+  // alone at the bottom of the menu. Its category has no name of its own: the
+  // page already is called 关于, and a heading saying the same word above it
+  // would write it twice (design D4). The menu draws the page's line alone.
+  { groups: ["about"], id: "about" },
 ];
+
+/** The name of a category, or undefined for one that is drawn without a
+ *  heading — a category whose single page already carries the word. */
+function categoryName(id: CategoryId): string | undefined {
+  return (TEXT.settings.system.categories as Partial<Record<CategoryId, string>>)[id];
+}
 
 function categoryOf(group: SettingsGroup): CategoryId {
   return CATEGORIES.find((category) => category.groups.includes(group))?.id ?? "system";
@@ -406,42 +417,52 @@ export function SystemSettingsDialog({
               // A hit opens its own category: a collapsed one would hide the
               // page the query just found.
               const open = filtering ? true : collapsed[entry.id] !== true;
+              // A category without a name has nothing to fold around, so it
+              // gets neither the heading nor the fold button: only its pages.
+              const name = categoryName(entry.id);
               return (
                 <section className="settings-tree-category" key={entry.id}>
-                  <div className="settings-tree-heading">
-                    <button
-                      aria-controls={`settings-category-${entry.id}`}
-                      aria-expanded={open}
-                      onClick={() => {
-                        // While filtering, `open` is forced true for the
-                        // category's matches: writing it back would fold a
-                        // category the reader never saw unfold (#1814 review F1).
-                        if (filtering) return;
-                        setCollapsed((current) => ({ ...current, [entry.id]: open }));
-                      }}
-                      type="button"
-                    >
-                      <span aria-hidden="true">{open ? "▾" : "▸"}</span>
-                      <strong>{TEXT.settings.system.categories[entry.id]}</strong>
-                    </button>
-                  </div>
+                  {name === undefined ? null : (
+                    <div className="settings-tree-heading">
+                      <button
+                        aria-controls={`settings-category-${entry.id}`}
+                        aria-expanded={open}
+                        onClick={() => {
+                          // While filtering, `open` is forced true for the
+                          // category's matches: writing it back would fold a
+                          // category the reader never saw unfold (#1814 review F1).
+                          if (filtering) return;
+                          setCollapsed((current) => ({ ...current, [entry.id]: open }));
+                        }}
+                        type="button"
+                      >
+                        <span aria-hidden="true">{open ? "▾" : "▸"}</span>
+                        <strong>{name}</strong>
+                      </button>
+                    </div>
+                  )}
                   <ul hidden={!open} id={`settings-category-${entry.id}`}>
-                    {entry.groups.map((item) => (
-                      <li key={item}>
-                        <button
-                          aria-current={group === item ? "page" : undefined}
-                          aria-selected={filtering ? navMatches[navActive] === item : undefined}
-                          className={[group === item ? "active" : "", navMatches[navActive] === item ? "is-nav-active" : ""].filter(Boolean).join(" ") || undefined}
-                          id={`settings-nav-option-${item}`}
-                          onClick={() => onGroupChange(item)}
-                          role={filtering ? "option" : undefined}
-                          title={TEXT.settings.system.groups[item].description}
-                          type="button"
-                        >
-                          <strong>{TEXT.settings.system.groups[item].label}</strong>
-                        </button>
-                      </li>
-                    ))}
+                    {entry.groups.map((item) => {
+                      // The entry's sentence is its tooltip. An entry without
+                      // one has nothing to say on hover, and no empty tooltip.
+                      const description = TEXT.settings.system.groups[item].description;
+                      return (
+                        <li key={item}>
+                          <button
+                            aria-current={group === item ? "page" : undefined}
+                            aria-selected={filtering ? navMatches[navActive] === item : undefined}
+                            className={[group === item ? "active" : "", navMatches[navActive] === item ? "is-nav-active" : ""].filter(Boolean).join(" ") || undefined}
+                            id={`settings-nav-option-${item}`}
+                            onClick={() => onGroupChange(item)}
+                            role={filtering ? "option" : undefined}
+                            title={description === "" ? undefined : description}
+                            type="button"
+                          >
+                            <strong>{TEXT.settings.system.groups[item].label}</strong>
+                          </button>
+                        </li>
+                      );
+                    })}
                   </ul>
                 </section>
               );
@@ -463,7 +484,10 @@ export function SystemSettingsDialog({
               <header className="settings-detail-header">
                 <div>
                   <h3>{meta.label}</h3>
-                  <p>{meta.description}</p>
+                  {/* A page whose entry has no sentence (关于, design D4) has
+                      nothing to write under its title, and draws no empty
+                      line there. */}
+                  {meta.description === "" ? null : <p>{meta.description}</p>}
                 </div>
                 {group === "models" ? (
                   <button className="pill-button is-dark" onClick={() => setAddingModel(true)} type="button">
