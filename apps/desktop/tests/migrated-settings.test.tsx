@@ -628,8 +628,9 @@ proxyTest("proxy editing keeps saved credentials out of the draft, preserves the
     assert.ok(settings.servers[1]?.url); assert.ok(markup(view).includes(settings.servers[1].url));
     await act(async () => { const edits = view.root.findAllByType("button").filter(node => node.props.title === TEXT.settings.system.migrated.common.edit); assert.ok(edits[1]); handler(edits[1], "onClick"); });
     const urlInput = view.root.findByProps({ "aria-label": TEXT.settings.system.proxies.url });
+    // The draft starts empty (the stored credentials stay on the server); the row
+    // behind it is the only place the saved address is shown (PT-C1).
     assert.equal(urlInput.props.value, "");
-    assert.ok(!markup(view).includes(settings.servers[1].url));
     assert.equal(urlInput.props.type, "text");
     await act(async () => { const form = view.root.findAllByType("form").at(-1); assert.ok(form); handler(form, "onSubmit", { preventDefault() {} }); });
     assert.deepEqual(writes(client)[0]?.body, { name: "Custom", kind: "custom_url" });

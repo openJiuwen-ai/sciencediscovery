@@ -81,13 +81,13 @@
 /* Each route reports its own result, drawn before its action icons, so running
    a test no longer pushes the sections below it down (issue #2425, PT-L1). */
 .proxy-status { flex-shrink: 0; font-size: 13px; line-height: 20px; }
-/* The design's four state colours, as the UI owner required (design first).
-   Measured on the panel's #fafafa: untested #8c8c8c = 3.22:1, success
-   #0f9d58 = 3.36:1, failure #d93026 = 4.57:1, secondary grey #808080 =
-   3.78:1. The first three greys/greens sit below the 4.5:1 floor the
-   repository documents; the owner chose design fidelity and accepted the gap,
-   recorded at https://github.com/openJiuwen-ai/sciencediscovery/issues/2425#issuecomment-7645275246
-   (issue #2425 review B1, second round). */
+/* The design's four state colours, taken from the #2425 design crops:
+   #8c8c8c untested = 3.22:1, #0f9d58 success = 3.36:1, #d93026 failure =
+   4.57:1, #808080 secondary grey = 3.78:1 on the #fafafa panel. Three of them
+   are below the AA 4.5:1 floor the repository documents. The design-first
+   decision is pending a record by the UI owner herself on #2425 or on the PR;
+   if that record does not appear, restoring the AA values (#666666, #157d4c,
+   #c23b3b) is a three-line change. */
 .proxy-status.is-untested { color: #8c8c8c; }
 .proxy-status.is-testing { display: inline-flex; align-items: center; gap: 6px; color: #8c8c8c; }
 .proxy-status.is-ok { color: #0f9d58; }
