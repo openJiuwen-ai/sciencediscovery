@@ -1104,10 +1104,29 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   margin: 0 0 10px;
 }
 
-.text ul,
-.text ol {
+.text ul {
   margin: 0 0 10px;
   padding-left: 22px;
+}
+
+.text ol {
+  margin: 0 0 10px;
+  padding-left: 0;
+  list-style: none;
+  counter-reset: transcript-list;
+}
+
+.text ol > li {
+  position: relative;
+  padding-left: 46px;
+  counter-increment: transcript-list;
+}
+
+.text ol > li::before {
+  position: absolute;
+  top: 0;
+  left: 14px;
+  content: counter(transcript-list) ".";
 }
 
 .text li {
