@@ -12,6 +12,7 @@ import type { TestContext } from "node:test";
 
 import { RefStore, VersionStore } from "@sciencediscovery/cas";
 import { RunnerClient } from "@sciencediscovery/executor";
+import { createWorkspaceTools } from "@sciencediscovery/workspace";
 import type { AgentShellExecution, ManagedExecution, ShellExecutionRequest, ShellExecutionResult } from "@sciencediscovery/schema";
 import { AgentNotifications } from "./agent-notifications.js";
 import { NotificationDispatcher } from "./notification-dispatch.js";
@@ -78,6 +79,35 @@ test("historical shell executions are never reconciled after restoration", async
   assert.equal("historical" in record, false);
 });
 
+test("workspace execution_status wait budgets reach the real waiting service", async (context) => {
+  const f = await fixture(context);
+  const execution: AgentShellExecution = { ...owner, ...identity, id: "completed", state: "completed",
+    queuedAt: "2026-10-20T10:00:00.000Z", finishedAt: "2026-10-20T10:01:00.000Z",
+    accepted: true, provenance: "committed", result: f.result };
+  await f.service.restoreHistorical(execution);
+  const unused = async (): Promise<never> => { throw new Error("No process should be started or cancelled"); };
+  const tools = createWorkspaceTools(f.versions.dataDir, {
+    enabledConnectorIds: [], executePython: unused,
+    shellExecutions: {
+      start: unused,
+      wait: (id, ms, signal) => f.service.wait(id, owner, ms, signal),
+      list: () => f.service.list(owner),
+      get: (id) => f.service.get(id, owner),
+      logs: unused, cancel: unused,
+    },
+  });
+  const status = tools.find((tool) => tool.name === "execution_status");
+  assert.ok(status);
+  for (const parameters of [{ execution_id: execution.id }, { execution_id: execution.id, wait_ms: 300_000 }]) {
+    const result = await status.execute("status", parameters, AbortSignal.timeout(1000));
+    assert.notEqual(result.isError, true);
+    assert.match(JSON.stringify(result.content), /completed/);
+  }
+  for (const ms of [-1, 0.5, NaN, Infinity, 300_001]) {
+    await assert.rejects(f.service.wait(execution.id, owner, ms), /wait_ms must be between 0 and 300000/);
+  }
+});
+
 test("accepted background work outlives waiting and publishes a notice only after provenance", async (context) => {
   const f = await fixture(context);
   const finish = deferred<void>(); const observed = deferred<void>(); const publish = deferred<void>();
@@ -94,8 +124,12 @@ test("accepted background work outlives waiting and publishes a notice only afte
   });
   assert.equal(job.accepted, true); assert.equal(submitted, 1);
   assert.equal((await f.service.wait(job.id, owner, 2)).state, "running");
-  const stoppedWait = new AbortController(); stoppedWait.abort();
-  assert.equal((await f.service.wait(job.id, owner, 1000, stoppedWait.signal)).state, "running");
+  for (const ms of [60_000, 120_000, 300_000]) {
+    const stoppedWait = new AbortController();
+    const waiting = f.service.wait(job.id, owner, ms, stoppedWait.signal);
+    stoppedWait.abort();
+    assert.equal((await waiting).state, "running", "aborting a long wait leaves the execution running");
+  }
   assert.equal(cancelled, 0);
   assert.equal((await f.service.logs(job.id, owner, () => runner)).chunks[0]!.text, "progress");
   assert.equal(logs, 1);
@@ -104,8 +138,11 @@ test("accepted background work outlives waiting and publishes a notice only afte
   finish.resolve(); await observed.promise;
   assert.equal((await f.service.get(job.id, owner)).state, "running");
   assert.deepEqual(f.notices.unread(owner), []);
+  const completionDeadline = AbortSignal.timeout(1000);
+  const longWait = f.service.wait(job.id, owner, 300_000, completionDeadline);
   publish.resolve();
-  const result = await f.service.wait(job.id, owner, 1000);
+  const result = await longWait;
+  assert.equal(completionDeadline.aborted, false, "completion releases the long wait before its deadline");
   assert.equal(result.state, "completed"); assert.equal(result.provenance, "committed");
   assert.equal(result.result?.stdout, "done");
   assert.deepEqual(result.result?.workspaceVersion, {

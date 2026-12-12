@@ -4,6 +4,12 @@
 import type { ExecutionRecovery, RecoveryContext } from "./recovery.js";
 import type { ShellExecutionResult } from "./environment.js";
 
+/** Observation budgets only; expiry never terminates the underlying command. */
+export const DEFAULT_SHELL_FOREGROUND_WAIT_MS = 30_000;
+export const MAX_SHELL_FOREGROUND_WAIT_MS = 120_000;
+export const DEFAULT_EXECUTION_STATUS_WAIT_MS = 60_000;
+export const MAX_EXECUTION_STATUS_WAIT_MS = 300_000;
+
 export interface ExecutionOwner { sessionId: string; agentId: string }
 
 /** Stable acceptance identity, persisted with the Runner's execution ledger. */

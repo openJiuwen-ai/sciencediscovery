@@ -25,6 +25,10 @@ import { invalidToolArguments, missingRequiredArguments } from "@sciencediscover
 import type { SandboxKind, WorkspaceTransfer, WorkspaceTransferInput } from "@sciencediscovery/schema";
 import {
   executionOutcome,
+  DEFAULT_SHELL_FOREGROUND_WAIT_MS,
+  MAX_SHELL_FOREGROUND_WAIT_MS,
+  DEFAULT_EXECUTION_STATUS_WAIT_MS,
+  MAX_EXECUTION_STATUS_WAIT_MS,
   SANDBOX_SKILL_EXTENSIONS_ROOT,
   SANDBOX_SKILL_PACKAGES_ROOT,
   SKILL_EXTENSIONS_WORKSPACE_PATH,
@@ -2045,7 +2049,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       }, { description: "Explicit NEW continuation attempt from execution_status evidence. Same token/request returns the existing attempt, including unknown; change token only for an intentional new attempt. Runner rechecks all prerequisites; ordinary permissions still apply." })),
       network_authorization_id: Type.Optional(Type.String({ description: "One-use token returned by request_sandbox_network for this Runner, Agent and run. Use it exactly once in a new execution; never reuse a consumed, failed, or older-run token." })),
       background: Type.Optional(Type.Boolean({ description: "Return after acceptance without waiting for completion." })),
-      wait_ms: Type.Optional(Type.Integer({ minimum: 0, maximum: 120_000, description: "Foreground wait budget (default 30000 ms, max 120000 ms), not a process timeout." })),
+      wait_ms: Type.Optional(Type.Integer({ minimum: 0, maximum: MAX_SHELL_FOREGROUND_WAIT_MS, description: `Foreground wait budget (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS} ms, max ${MAX_SHELL_FOREGROUND_WAIT_MS} ms), not a process timeout.` })),
       arguments: Type.Optional(Type.Array(Type.String({ maxLength: 512 }), { maxItems: 32, description: "Arguments passed to command or scriptPath, each quoted as one word." })),
       command: Type.Optional(Type.String({ maxLength: 20_000, minLength: 1 })),
       environment_id: Type.Optional(Type.String({ minLength: 1 })),
@@ -2055,7 +2059,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     });
     const runShell: AgentTool<typeof shellParameters> = {
       description: "Execute exactly one of command or scriptPath in a fresh Runner Shell. Prefer list_files / read_file for inspecting workspace files and write_file / edit_file for creating or editing longer scripts; reserve run_shell for executing code, tests, and quick one-off commands. Choose runner_id and environment_id from their catalogs; environments use the latest state and mount read-only under isolation. cwd is workspace-relative; Skill scripts may use $SCIENCEDISCOVERY_SKILLS_DIR. Shell/interpreter state does not persist. On Linux and macOS background child processes are stopped when the command ends. Use background: true for a long task instead of ending the command with &. Use environment tools for dependency changes. The target check_runner capability is authoritative for platform, sandbox, Shell and utilities. Windows direct-execution Runners use managed Bash without profiles and guarantee cat, grep, head, sed, tail and wc; do not assume others. Respect network/filesystem policy: request_sandbox_network authorizes exact hosts using a one-use token for one NEW execution on the same Runner. Never reuse consumed/rejected tokens or silently substitute web_search for blocked retrieval. Inspect uncertain outcomes before retrying. Output is bounded; use read_tool_output for retained output."
-        + (options.shellExecutions ? " Foreground execution waits up to wait_ms (default 30000, max 120000); background=true returns after acceptance. A wait deadline does not stop the command. Retain the returned Execution ID and use execution_status/logs/cancel; do not resubmit a running or unknown command." : ""),
+        + (options.shellExecutions ? ` Foreground execution waits up to wait_ms (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS}, max ${MAX_SHELL_FOREGROUND_WAIT_MS}); background=true returns after acceptance. A wait deadline does not stop the command. Retain the returned Execution ID and use execution_status/logs/cancel; do not resubmit a running or unknown command.` : ""),
       execute: async (toolCallId, params, signal, onProgress) => {
         if (Boolean(params.command) === Boolean(params.scriptPath)) {
           // Same contract as missing required task fields: a call that cannot
@@ -2100,7 +2104,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
             environmentId: params.environment_id, cwd, ...(params.network_authorization_id !== undefined ? { networkAuthorizationId: params.network_authorization_id } : {}),
           }, signal, toolCallId, params.runner_id);
           if (!params.background) {
-            const waitMs = Math.max(0, params.wait_ms ?? 30_000);
+            const waitMs = Math.max(0, params.wait_ms ?? DEFAULT_SHELL_FOREGROUND_WAIT_MS);
             const deadline = Date.now() + waitMs;
             let remainingMs = waitMs;
             let cursor = 0;
@@ -2188,11 +2192,11 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     const manager = options.shellExecutions;
     const statusParameters = Type.Object({
       execution_id: Type.Optional(Type.String({ minLength: 1 })),
-      wait_ms: Type.Optional(Type.Integer({ minimum: 0, maximum: 300_000, description: "Wait budget in ms (default 60000 when execution_id is given, max 300000; pass 0 for a non-blocking check)." })),
+      wait_ms: Type.Optional(Type.Integer({ minimum: 0, maximum: MAX_EXECUTION_STATUS_WAIT_MS, description: `Wait budget in ms (default ${DEFAULT_EXECUTION_STATUS_WAIT_MS} when execution_id is given, max ${MAX_EXECUTION_STATUS_WAIT_MS}; pass 0 for a non-blocking check).` })),
     });
     const statusTool: AgentTool<typeof statusParameters> = {
       name: "execution_status", label: "Execution status",
-      description: "List this Agent's executions, or inspect one by execution_id. Optional wait_ms (default 60000 ms for execution_id, up to 300000 ms) waits without cancelling the command. "
+      description: `List this Agent's executions, or inspect one by execution_id. Optional wait_ms (default ${DEFAULT_EXECUTION_STATUS_WAIT_MS} ms for execution_id, up to ${MAX_EXECUTION_STATUS_WAIT_MS} ms) waits without cancelling the command. `
         + "For long-running commands, pass a large wait_ms (60000-300000 ms, backing off on repeated checks) or do available independent work instead of tight 20-30s polling or peeking with execution_logs. "
         + "No Shell is started and no Workspace write lock is taken. Inspection re-synchronizes the original Runner execution when recovery context is available. "
         + "Read observation.status/lastError and finalization separately from process state. Unknown is not proof of failure: never replay it. "
@@ -2201,7 +2205,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       execute: async (_id, params, signal) => {
         if (params.wait_ms !== undefined && !params.execution_id) throw new Error("wait_ms requires execution_id");
         const value = params.execution_id
-          ? await manager.wait(params.execution_id, params.wait_ms ?? 60_000, signal)
+          ? await manager.wait(params.execution_id, params.wait_ms ?? DEFAULT_EXECUTION_STATUS_WAIT_MS, signal)
           : manager.list();
         if (Array.isArray(value)) {
           const executions = value.map((execution) => shellExecutionStatusView(execution));

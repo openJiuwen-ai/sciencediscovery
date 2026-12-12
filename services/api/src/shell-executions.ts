@@ -6,7 +6,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { VersionStore, type AgentStateRef } from "@sciencediscovery/cas";
 import type { ShellExecutionContext } from "@sciencediscovery/provenance";
 import type { RunnerClient } from "@sciencediscovery/executor";
-import { assertRecoveryContext, executionOutcome, projectExecutionRecovery, unknownRecovery, type RecoveryContext } from "@sciencediscovery/schema";
+import { assertRecoveryContext, executionOutcome, MAX_EXECUTION_STATUS_WAIT_MS, projectExecutionRecovery, unknownRecovery, type RecoveryContext } from "@sciencediscovery/schema";
 import { shortErrorMessage, type OperationalLogger } from "@sciencediscovery/operational-logging";
 import type { AgentShellExecution, ExecutionOutcome, ExecutionOwner, ExecutionRun, ManagedExecution, ShellExecutionResult } from "@sciencediscovery/schema";
 import type { AgentNotifications } from "./agent-notifications.js";
@@ -1074,7 +1074,9 @@ export class ShellExecutions {
    */
   async wait(id: string, owner: ExecutionOwner, waitMs: number, signal?: AbortSignal, runner?: RunnerResolver): Promise<AgentShellExecution> {
     const execution = this.record(id, owner);
-    if (!Number.isSafeInteger(waitMs) || waitMs < 0 || waitMs > 30_000) throw new Error("wait_ms must be between 0 and 30000");
+    if (!Number.isSafeInteger(waitMs) || waitMs < 0 || waitMs > MAX_EXECUTION_STATUS_WAIT_MS) {
+      throw new Error(`wait_ms must be between 0 and ${MAX_EXECUTION_STATUS_WAIT_MS}`);
+    }
     if (runner && reconcilable(execution)) {
       let reconciliation = this.reconciling.get(id);
       if (!reconciliation && !this.active.has(id)) {
