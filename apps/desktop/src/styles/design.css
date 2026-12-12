@@ -3240,6 +3240,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   border-radius: 8px;
   color: #4d4d4d;
   font-size: 13px;
+  line-height: 16px;
   white-space: nowrap;
 }
 
