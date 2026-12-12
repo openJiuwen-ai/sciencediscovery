@@ -731,17 +731,17 @@ test.describe("AgentRun/RequestExecution 组件化用户场景 E2E", () => {
       await page.locator(".composer textarea").fill("Delegate a task with a very small turn limit.");
       await page.getByRole("button", { name: "Run analysis" }).click();
 
-      const card = page.locator(".subagent-card").first();
-      await expect(card).toBeVisible({ timeout: 30000 });
-
-      // 截断终态:卡片进入 timed_out 且给出 maxTurns 原因
-      await expect(card).toHaveClass(/timed_out/, { timeout: 90000 });
+      // 两轮工具调用可能在首次渲染前结束，直接检查用户能看到的终态摘要。
+      const record = page.locator("details.process-agent-record.timed_out");
+      const summary = record.locator(":scope > summary");
+      await expect(summary).toBeVisible({ timeout: 90000 });
       await expect(page.getByRole("button", { name: "Run analysis" })).toBeVisible({ timeout: 90000 });
-      // 终态记录折叠卡片本体,但摘要行保留终止原因,用户无需展开即可读。
-      const record = page.locator("details.process-record.timed_out").first();
-      await expect(record.locator(":scope > summary")).toContainText(/Looping inspection/i);
-      await expect(record.locator(":scope > summary")).toContainText(/timed out/i);
-      await expect(record.locator(":scope > summary")).toContainText(/maxTurns/i);
+      await expect(record).toHaveJSProperty("open", false);
+      await expect(summary).toContainText(/Looping inspection/i);
+      await expect(summary).toContainText(/timed out/i);
+      await expect(summary).toContainText(/maxTurns/i);
+      await summary.click();
+      await expect(record.locator(".subagent-card.timed_out")).toBeVisible();
       await screenshot(page, "s5-01-maxturns-truncated-card");
 
       // 父运行收到截断结果后正常收尾
