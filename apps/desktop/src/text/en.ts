@@ -2537,6 +2537,7 @@ export const EN: Text = {
         // "name · kind" caption only while these two strings agree.
         environmentName: "Environment variables",
         url: "Proxy URL",
+        credentialsSet: "Credentials set",
         urlHint: "For example http://proxy.example.test:8080",
         urlStored: "Saved; leave blank to keep",
         noUrl: "No URL",

@@ -2572,6 +2572,7 @@ export const ZH = {
         // "name · kind" caption only while these two strings agree.
         environmentName: "环境变量",
         url: "代理地址",
+        credentialsSet: "已配置凭据",
         urlHint: "例如 http://proxy.example.test:8080",
         urlStored: "已保存，留空不更改",
         noUrl: "没有地址",

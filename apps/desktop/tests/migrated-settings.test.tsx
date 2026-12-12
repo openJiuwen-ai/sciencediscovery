@@ -624,8 +624,14 @@ proxyTest("proxy editing keeps saved credentials out of the draft, preserves the
   });
   const view = await mount(<ProxySettings client={client} onConfirm={request => { confirmation = request; }} />);
   try {
-    // The row now carries the address on its own line (issue #2425, PT-C1).
-    assert.ok(settings.servers[1]?.url); assert.ok(markup(view).includes(settings.servers[1].url));
+    // The row carries the address on its own line (issue #2425, PT-C1) without
+    // the stored userinfo (review F14).
+    const storedUrl = settings.servers[1]!.url!;
+    const parsedUrl = new URL(storedUrl);
+    assert.ok(markup(view).includes(`${parsedUrl.protocol}//${parsedUrl.host}`));
+    assert.ok(!markup(view).includes(parsedUrl.username), "the proxy username is not painted");
+    assert.ok(!markup(view).includes(parsedUrl.password), "the proxy password is not painted");
+    assert.ok(markup(view).includes(TEXT.settings.system.proxies.credentialsSet));
     await act(async () => { const edits = view.root.findAllByType("button").filter(node => node.props.title === TEXT.settings.system.migrated.common.edit); assert.ok(edits[1]); handler(edits[1], "onClick"); });
     const urlInput = view.root.findByProps({ "aria-label": TEXT.settings.system.proxies.url });
     // The draft starts empty (the stored credentials stay on the server); the row
