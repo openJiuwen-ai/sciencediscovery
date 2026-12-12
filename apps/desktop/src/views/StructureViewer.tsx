@@ -478,7 +478,7 @@ const OPENING_DIRECTION = Vec3.create(0, 0, -1);
 
 /**
  * Put the camera back where the file opened: the scene framed from Mol*'s
- * default direction.
+ * default direction, whichever way the model is facing now.
  *
  * `camera.reset()` on its own is Mol*'s "reset zoom": it re-fits the visible
  * scene but re-uses the direction the model was last turned to (it asks the
@@ -487,13 +487,18 @@ const OPENING_DIRECTION = Vec3.create(0, 0, -1);
  * opening snapshot restores the angle as well, which is what the button
  * promises. The redraw is the plugin's own: a reset is a camera transition, and
  * the canvas draws every frame of it.
+ *
+ * `getInvariantFocus`, not `getFocus`: `getFocus`'s `dir` only picks which of
+ * two opposite directions agrees with the current one (`Vec3.matchDirection`),
+ * so once the model has been turned past 90 degrees it would frame the scene
+ * from the far side. The invariant one places the camera along `dir` itself.
  */
 function resetView(plugin: PluginUIContext): void {
   try {
     const canvas = plugin.canvas3d;
     const scene = canvas?.boundingSphereVisible;
     const opening = canvas && scene && scene.radius > 0
-      ? canvas.camera.getFocus(scene.center, scene.radius, OPENING_UP, OPENING_DIRECTION)
+      ? canvas.camera.getInvariantFocus(scene.center, scene.radius, OPENING_UP, OPENING_DIRECTION)
       : undefined;
     plugin.managers.camera.reset(opening);
   } catch {

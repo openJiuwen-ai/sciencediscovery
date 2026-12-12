@@ -53,6 +53,25 @@ const PDB = [
 ].join("\n");
 
 /**
+ * Five atoms of alanine, deliberately lopsided.
+ *
+ * `PDB` above is symmetric about the z axis — both atoms sit at the same y and
+ * z — so it looks the same from either side and a camera left on the far side
+ * of the model would still pass a frame comparison. The reset case needs a
+ * structure whose two sides differ, or it cannot tell the opening view from its
+ * mirror (#2465).
+ */
+const ASYMMETRIC_PDB = [
+  "ATOM      1  N   ALA A   1      11.104  13.207   8.783  1.00 20.00           N",
+  "ATOM      2  CA  ALA A   1      12.560  13.600   8.783  1.00 20.00           C",
+  "ATOM      3  C   ALA A   1      13.100  12.300   9.500  1.00 20.00           C",
+  "ATOM      4  O   ALA A   1      12.500  11.300   9.900  1.00 20.00           O",
+  "ATOM      5  CB  ALA A   1      13.000  15.000   8.100  1.00 20.00           C",
+  "END",
+  "",
+].join("\n");
+
+/**
  * Mol* refuses a WebGL context that comes with a "major performance caveat",
  * which is exactly what a headless browser without a GPU offers. SwiftShader is
  * the software rasteriser the browser ships for this, and asking for it by name
@@ -62,8 +81,8 @@ const PDB = [
  */
 test.use({ launchOptions: { args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] } });
 
-function file(path: string): JsonRecord {
-  return { modifiedAt: "2026-10-01T09:30:00.000Z", path, size: PDB.length };
+function file(path: string, content: string = PDB): JsonRecord {
+  return { modifiedAt: "2026-10-01T09:30:00.000Z", path, size: content.length };
 }
 
 /** The labels this spec drives, per interface language. */
@@ -190,13 +209,13 @@ async function settledFrame(page: Page, viewer: Locator, canvas: Locator): Promi
 
 test("the reset button puts the model back where it opened, without opening full screen", async ({ page }) => {
   await installMockApi(page, {
-    fileContents: { "crystal.pdb": PDB },
-    files: [file("crystal.pdb")],
+    fileContents: { "alanine.pdb": ASYMMETRIC_PDB },
+    files: [file("alanine.pdb", ASYMMETRIC_PDB)],
     sessions: [makeSessionWithTranscript()],
   });
-  const panel = await openFile(page, "crystal.pdb");
+  const panel = await openFile(page, "alanine.pdb");
 
-  const viewer = panel.getByRole("group", { name: "crystal.pdb 的三维结构" });
+  const viewer = panel.getByRole("group", { name: "alanine.pdb 的三维结构" });
   const reset = viewer.getByRole("button", { name: "还原初始位置" });
   await expect(reset).toBeVisible({ timeout: 30_000 });
 
@@ -209,14 +228,20 @@ test("the reset button puts the model back where it opened, without opening full
   // camera transition: wait for a frame instead of guessing how long one takes.
   const opening = await settledFrame(page, viewer, canvas);
 
-  // Turn the model the way a reader does: a left-button drag across it.
+  // Turn the model the way a reader does: a left-button drag across it. The
+  // distance has to leave the view direction past 90 degrees, because that is
+  // where the camera crosses to the far side of the model — the case a reset
+  // that only re-frames the scene gets wrong. Mol*'s trackball turns a few
+  // degrees per pixel, so a sixth of this canvas is well past the crossing and
+  // still short of a full turn; the cap keeps a wider box from spinning further.
   const box = await canvas.boundingBox();
   assert.ok(box !== null, "the canvas has no box");
+  const drag = Math.min(40, Math.round(box.width * 0.16));
   const startX = box.x + box.width / 2;
   const startY = box.y + box.height / 2;
   await page.mouse.move(startX, startY);
   await page.mouse.down();
-  await page.mouse.move(startX + 70, startY + 25, { steps: 12 });
+  await page.mouse.move(startX + drag, startY + Math.round(drag / 3), { steps: 12 });
   await page.mouse.up();
   await expect
     .poll(async () => (await modelFrame(page, viewer)).equals(opening), { message: "the drag did not turn the model, so the reset below would prove nothing" })
