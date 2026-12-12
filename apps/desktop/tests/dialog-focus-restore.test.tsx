@@ -162,6 +162,17 @@ test("the two portalled dialogs ask the hook for the focus back", () => {
   }
 });
 
+test("the new-project dialog keeps the focus rules it inherited from the prompt", () => {
+  // #2142 moved project creation from PromptDialog to NewProjectDialog when the
+  // optional local folder arrived. The focus rules travel with the dialog, not
+  // with the older component: without the trap and the restore, Escape left the
+  // focus on <body> — the merge-queue e2e case caught exactly that.
+  const source = readFileSync(new URL("../src/views/NewProjectDialog.tsx", import.meta.url), "utf8");
+  assert.match(source, /useRestoreFocus\(\);/u, "it gives the focus back to the opener");
+  assert.match(source, /useDialogFocusTrap\(panel\)/u, "it keeps Tab inside");
+  assert.match(source, /tabIndex=\{-1\}/u, "its panel can take the focus itself");
+});
+
 test("the confirmation announces itself as a modal dialog named by its title", async () => {
   // #1863: the other fourteen dialogs carry aria-modal; these two only had
   // role="dialog", so assistive technology had no reason to treat the page
