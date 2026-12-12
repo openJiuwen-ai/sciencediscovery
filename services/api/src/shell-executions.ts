@@ -240,6 +240,12 @@ const assertOwner = (execution: Record, value: ManagedExecution) => {
 };
 /** The API lost track of the outcome; the Runner that owns this Execution ID may still know it. */
 const reconcilable = (execution: Record) => execution.state === "unknown" && execution.provenance === "unconfirmed";
+/** Nonterminal work whose writer is gone: the row still says queued/running, but
+ *  the lease that would keep a live writer authoritative has expired. A restart
+ *  that saw the old writer's lease still live used to leave such a row
+ *  `running` forever, because only `unknown` rows were selected afterwards
+ *  (#2468 A6-02). Adoption still goes through `reconcile`, which never submits. */
+const abandoned = (execution: Record, leased: boolean) => !terminal(execution.state) && !leased;
 
 /** Tracks accepted work independently of an Agent turn. It never replays commands. */
 export class ShellExecutions {
@@ -328,6 +334,12 @@ export class ShellExecutions {
     catch { /* database may already be closed during API shutdown */ }
   }
 
+  /** Whether some writer still holds a live lease on this execution. */
+  private leaseLive(id: string): boolean {
+    try { return Boolean(this.db.prepare("SELECT 1 FROM shell_execution_leases WHERE id = ? AND expires > ?").get(id, Date.now())); }
+    catch { return true; }
+  }
+
   private heartbeat(id: string): ReturnType<typeof setInterval> {
     const timer = setInterval(() => {
       try { this.db.prepare("UPDATE shell_execution_leases SET expires = ? WHERE id = ? AND owner = ?")
@@ -372,13 +384,17 @@ export class ShellExecutions {
   private async scanPending(runnerId?: string, force = false): Promise<void> {
     if (this.closed || !this.recovery) return;
     const rows = this.db.prepare(`SELECT record FROM shell_executions
-      WHERE json_extract(record, '$.provenance') != 'committed' AND json_extract(record, '$.state') = 'unknown'
+      WHERE json_extract(record, '$.provenance') != 'committed'
+      AND (json_extract(record, '$.state') = 'unknown'
+        OR (json_extract(record, '$.state') IN ('queued', 'running')
+          AND NOT EXISTS (SELECT 1 FROM shell_execution_leases l
+            WHERE l.id = json_extract(record, '$.id') AND l.expires > ?)))
       AND (json_type(record, '$.originalExecutionContext') = 'object' OR json_type(record, '$.recoveryContext.permissionEpoch') = 'object')
       AND (? IS NULL OR json_extract(record, '$.runnerId') = ?)
       AND (? OR coalesce(json_extract(record, '$.observation.lastError.retryable'), 1) != 0)
       AND (? OR coalesce(json_extract(record, '$.observation.nextRetryAt'), '') <= ?)
       ORDER BY coalesce(json_extract(record, '$.observation.nextRetryAt'), ''), rowid LIMIT 100`)
-      .all(runnerId ?? null, runnerId ?? null, Number(force || Boolean(runnerId)), Number(force || Boolean(runnerId)), new Date().toISOString());
+      .all(Date.now(), runnerId ?? null, runnerId ?? null, Number(force || Boolean(runnerId)), Number(force || Boolean(runnerId)), new Date().toISOString());
     const due = rows.map(row => readRecord(String(row.record))).filter(record => !record.historical && !this.active.has(record.id));
     for (let offset = 0; offset < Math.min(due.length, 100); offset += 4) {
       await Promise.all(due.slice(offset, offset + 4).map(record => this.reconcile(record.id, record).catch(() => undefined)));
@@ -1077,7 +1093,7 @@ export class ShellExecutions {
     if (!Number.isSafeInteger(waitMs) || waitMs < 0 || waitMs > MAX_EXECUTION_STATUS_WAIT_MS) {
       throw new Error(`wait_ms must be between 0 and ${MAX_EXECUTION_STATUS_WAIT_MS}`);
     }
-    if (runner && reconcilable(execution)) {
+    if (runner && (reconcilable(execution) || abandoned(execution, this.leaseLive(id)))) {
       let reconciliation = this.reconciling.get(id);
       if (!reconciliation && !this.active.has(id)) {
         reconciliation = this.reconcile(id, owner, this.recovery, runner, signal)
