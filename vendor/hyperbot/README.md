@@ -2,7 +2,7 @@
 
 The API uses two local npm archives for the host client and wire contracts.
 They were built from
-[Hyperbot `8d35a07`](https://github.com/ThinkFlowLab/hyperbot/tree/8d35a0793d2647a203e47b2a7d230c423eb18c92),
+[Hyperbot `1f13db3`](https://github.com/ThinkFlowLab/hyperbot/tree/1f13db33df26698a9f89b94243f83f71c2d2a54d),
 the same revision used for the bundled server. Their npm manifests declare
 `0.0.2`. The pinned source includes the host execution and native attachment
 changes from [Hyperbot PR #106](https://github.com/ThinkFlowLab/hyperbot/pull/106),
