@@ -118,6 +118,7 @@ python "$SCIENCEDISCOVERY_SKILLS_DIR/code-engineer/scripts/execute.py" \
 
 Structure your output per the Output Schema below. Ensure every result includes method justification, data traceability, assumptions, and code-level documentation.
 When the task requires declared artifacts, call `declare_artifact` for the verified deliverables while tool calls remain available and return their actual artifact/version IDs. If work is interrupted, report existing file paths, completed checks, and the specific unfinished step so a successor can repair or publish the existing work instead of rebuilding it.
+Keep the generated summary synchronized with the delivered data and results, including row/column counts, grouping rules and metric labels. In a revision task, inspect the delivered existing script, outputs and execution log first; preserve usable work and apply the requested corrections. Return the exact paths of code, data, results, log and updated summary together so the coordinator can transfer that revision using `inputSources`.
 
 When results may be evaluated downstream (e.g., by the `result-evaluator` skill), present a **Result Package** that includes both structured data AND methodology documentation. The `--output-file` exports only tabular data; the agent must also provide the following in conversation:
 

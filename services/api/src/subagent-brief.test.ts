@@ -83,6 +83,7 @@ test("delegated prompt preserves execution details and gives the brief acceptanc
   };
   const prompt = formatSubagentExecutionPrompt({
     description: "CSV analysis", prompt: "Read data/table.csv and count its rows.", brief,
+    inputSources: [{ subagentId: "previous", paths: ["data/table.csv"] }],
   }, { inputPaths: ["data/table.csv"], manifestPath: "handoff.json", privateWorkspacePath: "subagents/child", workspaceId: "child" });
   assert.match(prompt, /brief defines acceptance criteria and takes precedence over conflicting task instructions/);
   assert.match(prompt, /Brief version: 2/);
@@ -90,6 +91,7 @@ test("delegated prompt preserves execution details and gives the brief acceptanc
   assert.match(prompt, /Output requirements:\n1. output\/summary.json/);
   assert.match(prompt, /Input snapshots visible inside your workspace:\ndata\/table.csv/);
   assert.match(prompt, /parent Workspace is not mounted or readable/);
+  assert.match(prompt, /not automatically verified/);
   assert.match(prompt, /single JSON object that satisfies this JSON Schema/);
   assert.equal(validateSubagentStructuredResult(brief, '{"rows":3}').resultValidation?.status, "passed");
   const invalid = validateSubagentStructuredResult(brief, '{"rows":"three"}');

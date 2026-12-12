@@ -298,6 +298,7 @@ import {
 import {
   normalizePersistedSubagent,
   normalizeSubagentInputPaths,
+  normalizeSubagentInputSources,
 } from "./store/subagents.js";
 import {
   assertValidStreamId,
@@ -5633,9 +5634,11 @@ export class SessionStore {
     const validSpecialistId = specialistId && this.getSpecialist(specialistId) ? specialistId : undefined;
     const brief = normalizeSubagentBrief(input.brief, input.brief ? { version: 1 } : {});
     const inputPaths = normalizeSubagentInputPaths(input.inputPaths);
+    const inputSources = normalizeSubagentInputSources(input.inputSources);
     const now = new Date().toISOString();
     const normalizedInput = structuredClone(input);
     delete normalizedInput.specialistId;
+    delete normalizedInput.inputSources;
     const subagent: Subagent = {
       createdAt: now,
       id: randomUUID(),
@@ -5644,6 +5647,7 @@ export class SessionStore {
         ...(brief ? { brief } : {}),
         description,
         ...(inputPaths ? { inputPaths } : {}),
+        ...(inputSources?.length ? { inputSources } : {}),
         prompt,
         ...(validSpecialistId ? { specialistId: validSpecialistId } : {}),
         subagentType: input.subagentType?.trim() || "general-purpose",

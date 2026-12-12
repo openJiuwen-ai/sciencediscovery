@@ -3267,6 +3267,25 @@ test("a child that stopped on its turn budget says so even when it reports compl
   assert.equal(belowCeiling.subagent_stop_reason, "completed");
 });
 
+test("task forwards retained file sources and reports the child's workspace identity", async () => {
+  const inputSources = [{ subagentId: "previous-analysis", paths: ["analysis.py", "results.json", "summary.md"] }];
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [], executePython: async () => { throw new Error("unused"); },
+    runSubagent: async (input): Promise<Subagent> => {
+      assert.deepEqual(input.inputSources, inputSources);
+      return { id: "successor", sessionId: "session", parentTurnId: "run", createdAt: new Date().toISOString(),
+        input, status: "completed", steps: [], maxTurns: 10, turnCount: 2, timeoutSeconds: 60,
+        handoff: { workspaceId: "retained-workspace", inputPaths: [], manifestPath: "handoff.json", privateWorkspacePath: "subagents/successor" } };
+    },
+  });
+  const task = tools.find(tool => tool.name === "task");
+  assert.ok(task);
+  const result = await task.execute("recover", { description: "Repair and publish", prompt: "Reuse the delivered files.", inputSources });
+  const summary = JSON.parse((result.content[0] as { text: string }).text);
+  assert.equal(summary.workspace_id, "retained-workspace");
+  assert.match(task.description, /inputSources/);
+});
+
 test("edit_file batches ordered corrections and leaves files unchanged on a failed edit", async () => {
   const root = await mkdtemp(resolve(tmpdir(), "batch-edit-file-"));
   try {

@@ -40,6 +40,8 @@ export interface SubagentInput {
   brief?: SubagentBrief;
   description: string;
   inputPaths?: string[];
+  /** Explicit files from finished tasks in this Session, copied from one committed snapshot per source. */
+  inputSources?: Array<{ subagentId: string; paths: string[] }>;
   maxTurns?: number;
   prompt: string;
   specialistId?: string;

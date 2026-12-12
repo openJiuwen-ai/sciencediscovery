@@ -19,7 +19,8 @@ import type { Subagent, SubagentBrief, SubagentInput, WorkspaceFile, WorkspaceFi
 
 import { validateSubagentOutputValue } from "../subagent-brief.js";
 import { SessionStore } from "../store.js";
-import { committedWorkspaceSnapshot, isExternalWorkspaceRoot, workspaceSnapshotFiles, VersionStore, withWorkspaceMutation } from "@sciencediscovery/cas";
+import { normalizeSubagentInputSources } from "../store/subagents.js";
+import { committedWorkspaceSnapshot, isExternalWorkspaceRoot, workspaceSnapshotFiles, VersionStore, withWorkspaceMutation, type AgentStateRef } from "@sciencediscovery/cas";
 
 /** Session-workspace prefix holding each subagent's private handoff scratch space. */
 export const SUBAGENT_PRIVATE_WORKSPACE_PREFIX = "subagents/";
@@ -110,7 +111,10 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
   if (await isExternalWorkspaceRoot(store.dataDir, workspaceRoot)) {
     throw new Error("Subagent handoff is not available for a Project whose workspace is a local folder: the folder is not versioned, so input files cannot be captured. Use a managed Project.");
   }
-  const sourceSnapshot = await committedWorkspaceSnapshot(versions, workspaceRoot);
+  const inputSources = normalizeSubagentInputSources(input?.inputSources) ?? [];
+  const sourceSnapshot = inputSources.length && !input?.inputPaths?.length
+    ? await versions.putRecord("WorkspaceTree", { entries: [] })
+    : await committedWorkspaceSnapshot(versions, workspaceRoot);
   const sourceFiles = await workspaceSnapshotFiles(versions, sourceSnapshot);
   // The observation carries the file's own mtime, like every other registration
   // path (`papers.ts`, `recorder.ts`): a clock read after the committed snapshot
@@ -140,8 +144,53 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
           revisionId: revision.id, fileId: revision.fileId, origin: revision.origin, recordedAt: revision.createdAt,
         } } : {}) };
     });
-  const selected = selectSubagentHandoffInputs(availableParentInputFiles, input);
+  const selected = inputSources.length && !input?.inputPaths?.length
+    ? { files: [], skippedInputPaths: [] }
+    : selectSubagentHandoffInputs(availableParentInputFiles, input);
   const parentInputFiles = selected.files;
+  const files: Array<{ file: WorkspaceFile; sourceRoot: string; sourceWorkspaceId: string;
+    sourceSnapshot: AgentStateRef; sourceSubagentId?: string }> = parentInputFiles.map(file =>
+      ({ file, sourceRoot: workspaceRoot, sourceWorkspaceId, sourceSnapshot }));
+  const sourceSnapshots: Array<{ subagentId: string; workspaceId: string; snapshotId: string; paths: string[] }> = [];
+  const destinations = new Set(parentInputFiles.flatMap(file => [file.path, `inputs/${file.path}`]));
+  for (const source of inputSources) {
+    const assertSettled = () => {
+      const previous = store.getSubagent(sessionId, source.subagentId);
+      if (!previous || previous.id === subagentId || !previous.handoff?.workspaceId) {
+        throw new Error("Input source must be an existing independent subagent in this Session");
+      }
+      if (!["completed", "failed", "cancelled", "timed_out"].includes(previous.status)
+        || store.shellExecutions.list({ sessionId, agentId: `subagent:${previous.id}` }).some(execution =>
+          ["queued", "running", "unknown"].includes(execution.state) || execution.finalization === "pending")) {
+        throw new Error("Input source still has running or unconfirmed work; inspect it before handing off files");
+      }
+    };
+    assertSettled();
+    const sourceRoot = store.agentWorkspacePath(sessionId, source.subagentId);
+    const workspaceId = store.workspaceIdentity(sessionId, `subagent:${source.subagentId}`).id;
+    const snapshot = await committedWorkspaceSnapshot(versions, sourceRoot);
+    assertSettled();
+    const snapshotFiles = await workspaceSnapshotFiles(versions, snapshot);
+    const paths = source.paths.map(normalizeSubagentInputPath);
+    for (const path of paths) {
+      if (path === "handoff.json" || path.startsWith("subagents/") || path.startsWith("tracks/")) {
+        throw new Error(`Input source path is reserved: ${path}`);
+      }
+      const captured = snapshotFiles.find(file => file.path === path);
+      if (!captured) throw new Error(`Required input source file is absent: ${source.subagentId}/${path}`);
+      if ([path, `inputs/${path}`].some(target => destinations.has(target))) {
+        throw new Error(`Input sources overlap at ${path}; choose one version of each file`);
+      }
+      destinations.add(path); destinations.add(`inputs/${path}`);
+      const revision = store.getWorkspaceFileProvenance(sessionId, `subagents/${source.subagentId}/${path}`)?.currentRevision;
+      files.push({ sourceRoot, sourceWorkspaceId: workspaceId, sourceSnapshot: snapshot, sourceSubagentId: source.subagentId,
+        file: { path, size: captured.content.size, modifiedAt: new Date().toISOString(),
+          ...(revision?.contentHash === captured.content.digest.slice(7) ? { provenance: {
+            revisionId: revision.id, fileId: revision.fileId, origin: revision.origin, recordedAt: revision.createdAt,
+          } } : {}) } });
+    }
+    sourceSnapshots.push({ subagentId: source.subagentId, workspaceId, snapshotId: snapshot.digest, paths });
+  }
   await store.createAgentWorkspace(sessionId, subagentId);
   const owner = { sessionId, agentId: "main" };
   const inputPaths: string[] = [];
@@ -149,16 +198,19 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
   let copiedBytes = 0;
   let copiedFiles = 0;
   const provenanceInputs: WorkspaceFileRevisionInput[] = [];
-  for (const file of parentInputFiles) {
+  for (const { file, sourceRoot, sourceWorkspaceId, sourceSnapshot, sourceSubagentId } of files) {
     if (copiedFiles >= MAX_SUBAGENT_HANDOFF_FILES) {
+      if (sourceSubagentId) throw new Error("Required input source exceeds the handoff file limit");
       skippedInputPaths.push({ path: file.path, reason: "handoff file count limit exceeded", size: file.size });
       continue;
     }
     if (file.size > MAX_SUBAGENT_HANDOFF_FILE_BYTES) {
+      if (sourceSubagentId) throw new Error(`Required input source file exceeds the size limit: ${file.path}`);
       skippedInputPaths.push({ path: file.path, reason: "handoff single file size limit exceeded", size: file.size });
       continue;
     }
     if (copiedBytes + file.size > MAX_SUBAGENT_HANDOFF_TOTAL_BYTES) {
+      if (sourceSubagentId) throw new Error("Required input source exceeds the total handoff size limit");
       skippedInputPaths.push({ path: file.path, reason: "handoff total size limit exceeded", size: file.size });
       continue;
     }
@@ -174,7 +226,7 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
         // child tools never receive a capability to browse the parent's root.
         resolve: (id) => {
           store.assertSessionWritable(sessionId);
-          if (id === sourceWorkspaceId) return { id, root: workspaceRoot };
+          if (id === sourceWorkspaceId) return { id, root: sourceRoot };
           if (id === workspaceId) return { id, root: childRoot };
           throw new Error("Workspace is outside this handoff");
         },
@@ -189,6 +241,7 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
           modifiedAt: info.mtime.toISOString(),
           origin: "system",
           originMeta: { kind: "subagent-handoff-copy", sourcePath: file.path, sourceWorkspaceId,
+            ...(sourceSubagentId ? { sourceSubagentId } : {}),
             workspaceId, transferId: result.id, sha256: copied.sha256, sourceSnapshotId },
           ...(file.provenance ? { parentRevisionId: file.provenance.revisionId } : {}),
           path: `${privateWorkspacePath}/${copied.targetPath}`,
@@ -202,6 +255,7 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
       copiedBytes += file.size;
       copiedFiles += 1;
     } catch (error) {
+      if (sourceSubagentId) throw error;
       skippedInputPaths.push({
         path: file.path,
         reason: error instanceof Error ? `handoff copy failed: ${error.message}` : "handoff copy failed",
@@ -214,6 +268,7 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
     createdAt: new Date().toISOString(),
     inputPaths,
     parentInputPaths: parentInputFiles.map((file) => file.path),
+    ...(sourceSnapshots.length ? { sourceSnapshots } : {}),
     privateWorkspacePath,
     workspaceId,
     ...(skippedInputPaths.length ? { skippedInputPaths } : {}),
@@ -259,6 +314,9 @@ export function formatSubagentExecutionPrompt(input: SubagentInput, handoff: Non
     `Workspace ID: ${handoff.workspaceId ?? "legacy-private-workspace"}`,
     "Code execution starts in your independent writable Workspace. The parent Workspace is not mounted or readable. Use relative paths for delivered inputs and your outputs; request explicit file delivery when an input is missing.",
     "Handoff manifest visible inside your workspace: handoff.json",
+    input.inputSources?.length
+      ? "handoff.json records the committed snapshot for each source task. Reuse these retained files and complete only the requested repair, validation or publication. Files from an interrupted or failed task are not automatically verified; report any remaining gaps. Use matching data, code and generated summaries from the accepted revision rather than stale parent summaries."
+      : "",
     handoff.inputPaths.length
       ? `Input snapshots visible inside your workspace:\n${handoff.inputPaths.join("\n")}`
       : "No parent workspace input files were selected for this subagent.",

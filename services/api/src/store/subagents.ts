@@ -62,12 +62,15 @@ export function normalizePersistedSubagent(value: unknown): Subagent | undefined
   } catch {
     brief = undefined;
   }
+  let inputSources: SubagentInput["inputSources"];
+  try { inputSources = normalizeSubagentInputSources(rawInput?.inputSources); } catch { inputSources = undefined; }
   const input: SubagentInput = {
     ...(brief ? { brief } : {}),
     description,
     ...(Array.isArray(rawInput?.inputPaths)
       ? { inputPaths: rawInput.inputPaths.filter((item): item is string => typeof item === "string") }
       : {}),
+    ...(inputSources?.length ? { inputSources } : {}),
     prompt,
     ...(specialistId ? { specialistId } : {}),
     subagentType: typeof rawInput?.subagentType === "string" ? rawInput.subagentType : "general-purpose",
@@ -195,4 +198,23 @@ export function normalizeSubagentInputPaths(value: unknown): string[] | undefine
   }))];
   if (paths.length > 50) throw new Error("Subagent handoff supports at most 50 input paths");
   return paths.length ? paths : undefined;
+}
+
+export function normalizeSubagentInputSources(value: unknown): SubagentInput["inputSources"] {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.length > 8) throw new Error("Subagent input sources must contain at most 8 tasks");
+  let count = 0;
+  const ids = new Set<string>();
+  return value.map((source) => {
+    if (!isRecord(source) || typeof source.subagentId !== "string" || !source.subagentId.trim()
+      || source.subagentId.length > 128) throw new Error("Subagent input source requires a task ID");
+    const subagentId = source.subagentId.trim();
+    if (ids.has(subagentId)) throw new Error("Duplicate subagent input source");
+    ids.add(subagentId);
+    const paths = normalizeSubagentInputPaths(source.paths);
+    if (!paths?.length) throw new Error("Subagent input source requires explicit file paths");
+    count += paths.length;
+    if (count > 50) throw new Error("Subagent input sources support at most 50 files");
+    return { subagentId, paths };
+  });
 }

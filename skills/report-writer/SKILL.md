@@ -93,6 +93,7 @@ pip install [python package] -i https://pypi.tuna.tsinghua.edu.cn/simple
 ### Step 1: Read and Validate Domain Summaries
 
 1. Read the Domain Summary files at the paths provided in the input
+   - When revised analysis files are supplied, check that the analysis summary's row/column counts, group counts, metric labels and paths agree with the accompanying generated summary and tables. Read `handoff.json` for source snapshot provenance when available. If versions conflict, report the exact conflicting files and request a corrected handoff before drafting; do not choose whichever number seems plausible or rerun the analysis yourself.
 2. Determine which domains are active:
 
 | Scenario | Available inputs | Sections affected |

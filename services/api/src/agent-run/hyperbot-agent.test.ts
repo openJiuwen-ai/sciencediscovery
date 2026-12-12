@@ -473,6 +473,28 @@ test("a disclosure an earlier run paid for is not paid again in the same Session
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+test("Hyperbot forwards retained subagent file sources through its task host tool", async (context) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hb-source-handoff-"));
+  context.after(() => rm(dataDir, { recursive: true, force: true }));
+  const inputSources = [{ subagentId: "analysis-round-2", paths: ["analysis.py", "results.json", "summary.md"] }];
+  const unused = async () => { throw new Error("execution unused"); };
+  const tools = await prepareHyperbotTools({
+    config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
+    enabledConnectorIds: [], sessionId: "handoff", workspaceRoot: dataDir,
+    executeShell: unused, executePython: unused,
+    runSubagent: async input => {
+      assert.deepEqual(input.inputSources, inputSources);
+      return { id: "writer", sessionId: "handoff", parentTurnId: "run", createdAt: new Date().toISOString(),
+        input, status: "completed", steps: [], maxTurns: 10, turnCount: 2, timeoutSeconds: 60 };
+    },
+  }, new AbortController().signal, () => {});
+  try {
+    const result = await tools.execute({ callId: "handoff", modelToolCallId: "handoff", name: "task",
+      parameters: { description: "Write report", prompt: "Use the accepted revision.", inputSources } });
+    assert.equal(result.ok, true);
+  } finally { await tools.dispose(); }
+});
+
 test("Hyperbot exposes and executes batched workspace edits through the host catalog", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-hb-batch-edit-"));
   const unused = async () => { throw new Error("execution not used"); };

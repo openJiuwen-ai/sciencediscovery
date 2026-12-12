@@ -2752,6 +2752,10 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
         maxLength: 2_000,
         minLength: 1,
       }), { maxItems: 50 })),
+      inputSources: Type.Optional(Type.Array(Type.Object({
+        subagentId: Type.String({ minLength: 1, maxLength: 128 }),
+        paths: Type.Array(Type.String({ minLength: 1, maxLength: 2_000 }), { minItems: 1, maxItems: 50 }),
+      }), { maxItems: 8, description: "Files from finished tasks in this Session. Each source is copied from one committed workspace snapshot. Reuse retained scripts/results after an interruption; for reports select the accepted revision's data, code and generated summary together. Parent files require explicit inputPaths when inputSources is non-empty. Copied files are unverified until checked." })),
       max_turns: Type.Optional(Type.Integer({
         default: DEFAULT_SUBAGENT_MAX_TURNS,
         description: "Model-turn budget; independent of the wall-clock timeout.",
@@ -2785,6 +2789,7 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
       description: [
         "Run one focused subagent task and wait for its terminal result. Supply description and prompt. Independent calls may run concurrently; nested delegation is disabled by default.",
         `The child workspace is isolated: deliver parent inputs via inputPaths. For long deliverables, request declare_artifact plus a concise handoff with artifact ID/version, findings and gaps. Read returned artifacts with ${projectArtifactReadTool} or copy them with workspace_transfer; child paths are not parent-local files, and an undeclared path is not an artifact reference. Request full inline output only when the user needs it.`,
+        "Use inputSources to hand retained files from finished tasks to a successor without rebuilding completed work. For revised analyses, deliver the accepted task's matching data, code and generated summary together; do not mix them with an earlier parent summary.",
       ].join(" "),
       execute: async (toolCallId, params, signal) => {
         // A call without its instructions never starts a subagent. It is
@@ -2796,6 +2801,7 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
           ...(params.brief ? { brief: params.brief } : {}),
           description: params.description,
           ...(params.inputPaths ? { inputPaths: params.inputPaths } : {}),
+          ...(params.inputSources ? { inputSources: params.inputSources } : {}),
           ...(params.max_turns === undefined ? {} : { maxTurns: params.max_turns }),
           prompt: params.prompt,
           ...(params.specialistId ? { specialistId: params.specialistId } : {}),
@@ -2809,6 +2815,7 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
           .filter((artifact) => !artifact.deletedAt && artifact.originMeta?.subagentId === subagent.id)
           .map((artifact) => ({ artifact_id: artifact.id, name: artifact.name, version: artifact.currentVersion }));
         const summary = { ...await summarizeSubagentResult(subagent, options.saveSubagentResult), artifacts,
+          ...(subagent.handoff?.workspaceId ? { workspace_id: subagent.handoff.workspaceId } : {}),
           artifact_read_hint: `Use ${projectArtifactReadTool} with artifact_id and version. Child workspace paths are not parent-local paths.` };
         return { content: [{ type: "text", text: JSON.stringify(summary) }], details: { subagent, summary } };
       },
