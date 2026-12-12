@@ -62,6 +62,41 @@ const detail = {
   },
 };
 
+/**
+ * One model call with a wall clock: the input was captured at 10:00:00, the
+ * thinking channel produced the first output at 10:00:01, the reply text began
+ * at 10:00:02 and the call completed at 10:00:03. Neither the reply entry nor
+ * the request row carries an `endTime` of its own — the completion timestamp
+ * is the request's end, exactly as the service records it.
+ */
+const timedEntry = {
+  id: "entry-a1", agentId: "main:s", kind: "output", eventType: "model.completed",
+  label: "model.completed", timestamp: "2026-12-04T10:00:03.000Z", turn: 1, contextId: "context:one",
+};
+
+const timedIndex = {
+  schemaVersion: 1, sessionId: "s", capturedAt: "2026-12-04T10:05:00.000Z",
+  agents: [{ id: "main:s", label: "Main" }],
+  entries: [
+    { id: "context:one", agentId: "main:s", kind: "input", eventType: "context.captured", label: "model.input", timestamp: "2026-12-04T10:00:00.000Z", turn: 1, contextId: "context:one" },
+    { id: "entry-think", agentId: "main:s", kind: "output", eventType: "assistant.thinking.delta", label: "assistant.thinking.delta", timestamp: "2026-12-04T10:00:01.000Z", endTime: "2026-12-04T10:00:01.500Z", turn: 1, contextId: "context:one" },
+    { id: "entry-text", agentId: "main:s", kind: "output", eventType: "assistant.delta", label: "assistant.delta", timestamp: "2026-12-04T10:00:02.000Z", endTime: "2026-12-04T10:00:02.500Z", turn: 1, contextId: "context:one" },
+    timedEntry,
+    { id: "entry-t1", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "bash", timestamp: "2026-12-04T10:00:03.000Z", turn: 1, contextId: "context:one", callId: "c1" },
+    { id: "entry-t2", agentId: "main:s", kind: "tool", eventType: "tool.completed", label: "bash", timestamp: "2026-12-04T10:00:04.000Z", endTime: "2026-12-04T10:00:05.000Z", turn: 1, contextId: "context:one", callId: "c1", resultPreview: "ok" },
+  ],
+  warnings: [],
+};
+
+const timedInputs = {
+  schemaVersion: 1, sessionId: "s",
+  requests: [{
+    id: "context:one", agentId: "main:s", turn: 1, first: true,
+    systemPrompt: "You are a careful scientist.", toolCount: 2, messageCount: 4,
+    rows: [{ kind: "user", text: "question one", position: 0 }],
+  }],
+};
+
 function client(): StubClient {
   return new StubClient()
     .reply(index)
@@ -94,6 +129,30 @@ function searchInput(renderer: ReactTestRenderer) {
 
 function requestDots(renderer: ReactTestRenderer) {
   return renderer.root.findAll((node) => node.props?.className === "trajectory-request-dot");
+}
+
+/** The duration cell of the first row of one kind: its text and hover title. */
+function timeCell(renderer: ReactTestRenderer, kind: string): { text: string; title: string | undefined } {
+  const row = rows(renderer, kind)[0];
+  assert.ok(row !== undefined, `a ${kind} row is drawn`);
+  const cell = row.findAll((node) => node.props?.className === "trajectory-time")[0];
+  assert.ok(cell !== undefined, `the ${kind} row has a duration cell`);
+  return { text: cell.children.join(""), title: cell.props.title };
+}
+
+/** One value of the inspector's definition list, by its term. */
+function field(renderer: ReactTestRenderer, term: string): string | undefined {
+  const termNode = renderer.root.findAll((node) => node.type === "dt" && node.children.join("") === term);
+  if (termNode.length === 0) return undefined;
+  const value = termNode[0]!.parent!.findAll((node) => node.type === "dd")[0];
+  return value?.children.join("");
+}
+
+/** A span as the ledger prints it, in milliseconds, so two of them can be added. */
+function millisecondsOf(text: string | undefined): number {
+  const match = /^([\d.]+) (ms|s)$/u.exec(text ?? "");
+  assert.ok(match, `"${text}" is a duration, not a clock`);
+  return match[2] === "s" ? Number(match[1]) * 1000 : Number(match[1]);
 }
 
 async function openRequest(renderer: ReactTestRenderer): Promise<void> {
@@ -169,7 +228,9 @@ describe("trajectory board", () => {
       assert.equal(rows(view, "tool")[0]!.findAll((node) => node.props?.className === "trajectory-tokens").length, 0,
         "a row that carries no request usage leaves the cells empty");
       assert.equal(view.root.findAll((node) => node.props?.className === "trajectory-columns").length, 1, "the column titles are shown");
-      assert.match(painted, new RegExp(TEXT.trajectoryView.inspector.time), "the time column is labelled");
+      assert.match(painted, new RegExp(TEXT.trajectoryView.inspector.elapsed), "the duration column is labelled");
+      assert.notEqual(TEXT.trajectoryView.inspector.elapsed, TEXT.trajectoryView.duration,
+        "the column does not reuse the toolbar's time-scale toggle label");
       assert.equal(buttonWith(view, TEXT.trajectoryView.duration)[0]!.props["aria-pressed"], false,
         "equal-width blocks are the default");
       // The dot opens the request's own inspector, with the metadata the row used to carry.
@@ -1235,6 +1296,140 @@ describe("trajectory board", () => {
       await settle();
       assert.equal(markup(view).includes(TEXT.trajectoryView.gapRows(5)), false, "loading the page closes the gap");
       assert.equal(stub.calls.length, 3);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("shows a duration on every row and splits a model call's wall clock", async () => {
+    const stub = new StubClient().reply(timedIndex).reply(timedInputs);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
+    });
+    try {
+      await settle();
+      // One column, one unit: the reply is measured on the request that made
+      // it, so the cell is the model call's wall clock (10:00:00 → 10:00:03).
+      const reply = timeCell(view, "assistant");
+      assert.equal(reply.text, "3.0 s", "a model reply shows its request's span");
+      assert.equal(timeCell(view, "tool").text, "2.0 s", "a tool call keeps its own span");
+      assert.equal(timeCell(view, "system").text, "—", "a row without an end shows a dash");
+      assert.equal(timeCell(view, "user").text, "—", "an input row without an end shows a dash");
+      for (const kind of ["system", "user", "assistant", "tool"]) {
+        assert.doesNotMatch(timeCell(view, kind).text, /\d{1,2}:\d{2}:\d{2}/u, `${kind} cell is not a clock`);
+      }
+      // The clock is still readable, and the split sits in the hover text where
+      // the 88 px column cannot show it.
+      assert.match(reply.title ?? "", /\d{1,2}:\d{2}:\d{2}/u, "the cell title keeps the localized start");
+      assert.match(reply.title ?? "", new RegExp(TEXT.trajectoryView.inspector.firstOutput), "the title names the first-output wait");
+      assert.match(reply.title ?? "", /1\.0 s/u, "the first output is the 10:00:01 thinking delta");
+      assert.match(reply.title ?? "", /2\.0 s/u, "generation is the rest of the call");
+
+      // The inspector reads the same numbers from the same row.
+      await act(async () => { rows(view, "assistant")[0]!.props.onClick(); });
+      await settle();
+      assert.equal(field(view, TEXT.trajectoryView.inspector.duration), reply.text,
+        "the inspector's duration equals the cell");
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.timing)[0]!.props.onClick(); });
+      const total = field(view, TEXT.trajectoryView.inspector.duration);
+      const first = field(view, TEXT.trajectoryView.inspector.firstOutput);
+      const generate = field(view, TEXT.trajectoryView.inspector.generation);
+      assert.equal(total, "3.0 s");
+      assert.equal(first, "1.0 s", "the thinking channel counts as the first output");
+      assert.equal(generate, "2.0 s");
+      assert.ok(Math.abs(millisecondsOf(first) + millisecondsOf(generate) - millisecondsOf(total)) <= 1,
+        "the two halves add up to the call's wall clock");
+      assert.match(markup(view), /\d{1,2}:\d{2}:\d{2}/u, "the inspector keeps the readable clock too");
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("shows a dash, not a failure, for a trajectory with no end time and no delta packets", async () => {
+    const oldEntry = { ...entry, timestamp: null };
+    const stub = new StubClient()
+      .reply({ ...timedIndex, entries: [oldEntry], warnings: [] })
+      .reply({ ...timedInputs });
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
+    });
+    try {
+      await settle();
+      const reply = timeCell(view, "assistant");
+      assert.equal(reply.text, "—", "an old reply has no span, so it shows a dash");
+      assert.equal(reply.title, undefined, "with no recorded time there is nothing to hover");
+      await act(async () => { rows(view, "assistant")[0]!.props.onClick(); });
+      await settle();
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.timing)[0]!.props.onClick(); });
+      assert.equal(field(view, TEXT.trajectoryView.inspector.duration), "—");
+      assert.equal(field(view, TEXT.trajectoryView.inspector.firstOutput), "—", "the split has no data to report");
+      assert.equal(field(view, TEXT.trajectoryView.inspector.generation), "—");
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("reads an expanded sub-agent reply's duration from that sub-agent's request", async () => {
+    const subAgent = { id: "subagent:child", label: "核查结构", parentId: "main:s", parentRunId: "run-1" };
+    const taskCall = {
+      id: "task-call", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "task",
+      timestamp: "2026-12-04T10:00:01.000Z", turn: 1, contextId: "context:one", runId: "agent-run-1",
+      requestExecutionId: "run-1", callId: "task-1",
+    };
+    const subIndex = {
+      schemaVersion: 1, sessionId: "s", capturedAt: "2026-12-04T10:05:00.000Z",
+      agents: [{ id: "main:s", label: "Main" }, subAgent],
+      entries: [
+        { id: "context:one", agentId: "main:s", kind: "input", eventType: "context.captured", label: "model.input", timestamp: "2026-12-04T10:00:00.000Z", turn: 1, contextId: "context:one", runId: "agent-run-1" },
+        taskCall,
+        { id: "context:sub", agentId: subAgent.id, kind: "input", eventType: "context.captured", label: "model.input", timestamp: "2026-12-04T10:00:00.000Z", turn: 1, contextId: "context:sub", runId: "run-1" },
+        { id: "child-think", agentId: subAgent.id, kind: "output", eventType: "assistant.thinking.delta", label: "assistant.thinking.delta", timestamp: "2026-12-04T10:00:02.000Z", endTime: "2026-12-04T10:00:02.500Z", turn: 1, contextId: "context:sub", runId: "run-1" },
+        { id: "child-out", agentId: subAgent.id, kind: "output", eventType: "model.completed", label: "model.completed", timestamp: "2026-12-04T10:00:04.000Z", turn: 1, contextId: "context:sub", runId: "run-1" },
+      ],
+      warnings: [],
+    };
+    const mainInputs = {
+      schemaVersion: 1, sessionId: "s",
+      requests: [{ id: "context:one", agentId: "main:s", turn: 1, first: true, systemPrompt: "rules", toolCount: 1, messageCount: 2, rows: [] }],
+    };
+    const childInputs = {
+      schemaVersion: 1, sessionId: "s",
+      requests: [{
+        id: "context:sub", agentId: subAgent.id, turn: 1, first: true, systemPrompt: "child rules", toolCount: 1, messageCount: 3,
+        rows: [{ kind: "user", text: "核查这个结构", position: 0 }],
+      }],
+    };
+    const stub = new StubClient().reply(subIndex).reply(mainInputs).reply(childInputs);
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
+    });
+    try {
+      await settle();
+      await act(async () => { view.root.findAll((node) => node.props?.className === "trajectory-expand")[0]!.props.onClick({ stopPropagation: () => undefined }); });
+      await settle();
+      const reply = subRows(view).find((node) => node.props["data-kind"] === "assistant");
+      assert.ok(reply !== undefined, "the sub-agent reply is drawn inside its section");
+      const cell = reply.findAll((node) => node.props?.className === "trajectory-time")[0]!;
+      assert.equal(cell.children.join(""), "4.0 s", "the sub reply is measured on its own request (10:00:00 → 10:00:04)");
+      assert.match(cell.props.title ?? "", /2\.0 s/u, "its title carries the same split the inspector shows");
+
+      await act(async () => { reply.props.onClick(); });
+      await settle();
+      assert.equal(field(view, TEXT.trajectoryView.inspector.duration), "4.0 s",
+        "the inspector resolves the sub-agent's request, not the main one");
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.inspector.timing)[0]!.props.onClick(); });
+      assert.equal(field(view, TEXT.trajectoryView.inspector.duration), "4.0 s");
+      assert.equal(field(view, TEXT.trajectoryView.inspector.firstOutput), "2.0 s");
+      assert.equal(field(view, TEXT.trajectoryView.inspector.generation), "2.0 s");
     } finally {
       await act(async () => { view.unmount(); });
       host.restore();

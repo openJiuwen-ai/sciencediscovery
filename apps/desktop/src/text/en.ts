@@ -580,7 +580,12 @@ export const EN: Text = {
       noResult: "No result was recorded.",
       noSchema: "No definition of this tool was found.",
       noContent: "No content was recorded.",
-      time: "Time",
+      /** The ledger's duration column. Not `trajectoryView.duration`, which is the
+       *  toolbar's time-scale toggle (#2376). */
+      elapsed: "Elapsed",
+      /** The two halves of a model call, in the timing tab and the cell title. */
+      firstOutput: "First output",
+      generation: "Generation",
     },
     contextSource: {
       durable: (channel: string) => `Durable state · ${channel}`,
