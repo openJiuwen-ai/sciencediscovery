@@ -101,7 +101,13 @@ test("the conversation's text has the design's sizes (#2391, item T1)", () => {
 test("ordered answer lists keep the number beside the design's text column (#2400)", () => {
   const design = stylesheet("design.css");
 
-  const list = declarations(design, ".text ol");
+  // A document preview and a subagent reply keep the plain list, so the
+  // gutter is scoped to a message.
+  const plain = declarations(design, ".text ol");
+  assert.equal(declaration(plain, "padding-left"), "22px");
+  assert.equal(declaration(plain, "list-style"), undefined);
+
+  const list = declarations(design, ".message .text ol");
   assert.equal(declaration(list, "padding-left"), "0");
   assert.equal(declaration(list, "list-style"), "none");
 
@@ -109,11 +115,11 @@ test("ordered answer lists keep the number beside the design's text column (#240
   // (`<ol start="5">`), and would ignore `reversed` and per-item `value`.
   assert.equal(declaration(list, "counter-reset"), undefined);
 
-  const item = declarations(design, ".text ol > li");
+  const item = declarations(design, ".message .text ol > li");
   assert.equal(declaration(item, "padding-left"), "46px");
   assert.equal(declaration(item, "counter-increment"), undefined);
 
-  const marker = declarations(design, ".text ol > li::before");
+  const marker = declarations(design, ".message .text ol > li::before");
   assert.equal(declaration(marker, "left"), "14px");
   assert.equal(declaration(marker, "content"), 'counter(list-item) "."');
 });
