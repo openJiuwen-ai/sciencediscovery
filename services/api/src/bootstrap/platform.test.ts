@@ -239,6 +239,58 @@ test("a second create after a succeeded search is refused by name when mode is m
   assert.equal(started.run?.id, "run-2");
 });
 
+test("CI Evolve budget preview and launch use the parent thinking settings", async context => {
+  const dataDir = await mkdtemp(resolve(tmpdir(), "evolve-platform-thinking-"));
+  const config = loadServerConfig({ SCIENCE_AGENT_DATA_DIR: dataDir });
+  const { store, evolveAvailability, evolveOrchestrator, evolutionStore, evolveRuntimeFactory } =
+    createPlatformServices(config, repositoryRoot, { mcpTransport: offlineMcpTransport });
+  context.after(async () => {
+    store.close();
+    await rm(dataDir, { force: true, recursive: true });
+  });
+  await store.load();
+  await evolutionStore.initialize();
+  const model = await store.createModel({
+    apiToken: "test-token", apiVariant: "deepseek", baseUrl: "http://127.0.0.1:1/v1",
+    model: "fixture", name: "Fixture",
+  });
+  const project = await store.createProject("Thinking policy");
+  const session = await store.createSession(project.id, "Thinking policy", { modelId: model.id });
+  context.mock.getter(evolveAvailability, "ready", () => true);
+  context.mock.method(evolveAvailability, "connection", async () => config.evolve);
+  context.mock.method(evolveOrchestrator, "sandboxCapability", async () => ({ available: true, backend: "bwrap" as const }));
+  context.mock.method(evolveOrchestrator, "probe", async () => ({ baseline: 0.4, flat: false, label: "Fixture", worsened: 0.1 }));
+  const start = context.mock.method(evolveOrchestrator, "start", async () => ({ id: "thinking-run", status: "running" as const }));
+  const previous = process.env.SCIENCE_AGENT_EVOLVE_INHERIT_THINKING;
+  context.after(() => {
+    if (previous === undefined) delete process.env.SCIENCE_AGENT_EVOLVE_INHERIT_THINKING;
+    else process.env.SCIENCE_AGENT_EVOLVE_INHERIT_THINKING = previous;
+  });
+  process.env.SCIENCE_AGENT_EVOLVE_INHERIT_THINKING = "1";
+  const runtime = evolveRuntimeFactory({
+    sessionId: session.id, modelId: model.id, emit: async () => {},
+    thinkingMode: "enabled", thinkingEffort: "low",
+  });
+  assert.ok(runtime);
+  const proposal: EvolveRunProposal = {
+    algorithm: "openevolve", statement: "Tune weight", howScored: "Fixture score", mode: "npu_job",
+    startingPointText: '{"weight":1}', editableFields: ["weight"],
+    evaluatorSource: "# SCIENCE_AGENT_SHARDS and SCIENCE_AGENT_RESULT",
+    split: { gateShards: 8, rolloutShards: 4, seed: 0, shardRows: 20, testShards: 2, trainRows: null },
+    expansions: 8, workers: 1, thinking: "disabled", thinkingEffort: "high",
+  };
+  const budget = await runtime.getEvolveBudget!(proposal);
+  assert.equal(budget.thinking.effective, "enabled");
+  assert.equal(budget.thinking.effort, "low");
+  const result = await runtime.createEvolveRun(proposal);
+  assert.equal(result.refusedBecause, undefined);
+  assert.equal(start.mock.callCount(), 1);
+  const { goal } = start.mock.calls[0]!.arguments[0] as { goal: EvolveGoal };
+  assert.equal(goal.thinking, "enabled");
+  assert.equal(goal.thinkingEffort, "low");
+  assert.equal(goal.budget.maxTokensPerCall, budget.perCallCeiling.openevolve);
+});
+
 test("a winning search publishes the seed as v1 and the winner as v2, mirrored to the graph", async context => {
   // The two files the internal design creates are one lineage: the starting
   // point the search measured against, and the result that beat it. Creating

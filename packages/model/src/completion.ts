@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import type { RuntimeMessage } from "@sciencediscovery/runtime-core";
-import { classifyModelWireError, createModelRequest, normalizeUsage, proxyDispatcher, resolveModelClientPolicy, streamModelTurn, modelWireDiagnosticsOf, ModelRequestError, ModelJsonResponse, type ModelEndpoint } from "./client.js";
+import { classifyModelWireError, createModelRequest, normalizeUsage, proxyDispatcher, resolveModelClientPolicy, streamModelTurn, modelWireDiagnosticsOf, ModelRequestError, ModelJsonResponse, type ModelEndpoint, type ModelWireDiagnostics } from "./client.js";
 import { request } from "undici";
 import { Readable } from "node:stream";
 
@@ -75,6 +75,7 @@ export async function completeChatRequest(
   fetchImpl?: typeof fetch,
   maxResponseBytes = 4 * 1024 * 1024,
   streamUpstream = false,
+  onWireDiagnostics?: (diagnostics: ModelWireDiagnostics) => void,
 ): Promise<Response> {
   const unsupported = Object.keys(body).filter(k => !["messages", "model", "max_tokens", "temperature", "top_p", "thinking", "tools", "stream"].includes(k));
   if (unsupported.length) throw new Error(`Unsupported model parameters: ${unsupported.join(", ")}`);
@@ -96,7 +97,7 @@ export async function completeChatRequest(
         maxTokens: body.max_tokens ?? resolveModelClientPolicy().maxTokens,
         maxRetries: 0, requestTimeoutMs: 20 * 60_000, maxResponseBytes, fetchImpl, acceptJsonResponse: true,
         temperature: body.temperature, topP: body.top_p, thinking: body.thinking,
-      }, signal);
+      }, signal, { onWireDiagnostics });
       if (!turn.completionObserved) throw new ModelStreamTruncatedError("Model stream ended without a completion marker");
       const usage = turn.usage;
       return Response.json({ choices: [{ message: turn.assistantMessage,

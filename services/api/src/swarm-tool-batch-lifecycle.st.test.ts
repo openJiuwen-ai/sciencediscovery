@@ -145,15 +145,15 @@ test("repeated-file guidance progresses from a warning to an explicit stop while
   assert.deepEqual(warningCounts(repeated), [10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
   const stops = repeated.filter(row => row.content.includes('"TOOL_LOOP_DETECTED"'));
   assert.equal(stops.length, 1);
-  const stopped = JSON.parse(stops[0]!.content);
-  assert.equal(stopped.error.code, "TOOL_LOOP_DETECTED");
+  // Model-facing content may include guidance after the JSON receipt.
+  // Assert machine fields on the structured event, never on display text.
   const runEvents = await body<SessionRunEvent[]>(await f.api.request(`/api/sessions/${f.sessionId}/runs/${admitted.id}/events`), 200);
   const stopAttempts = runEvents.flatMap(({ event }) => {
     if (event.type !== "tool.completed") return [];
     const details = event.trace.details as { error?: { code?: string; attempts?: number } } | undefined;
     return details?.error?.code === "TOOL_LOOP_DETECTED" ? [details.error.attempts] : [];
   });
-  assert.equal(stopAttempts[0], 20);
+  assert.deepEqual(stopAttempts, [20]);
   assert.match(messages[20]!.content, /Tail/);
 });
 

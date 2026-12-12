@@ -51,7 +51,7 @@ import { EvolveAvailability } from "../evolution/availability.js";
 import { EvolveSidecarClient } from "../evolution/sidecar.js";
 import { EvolutionStore } from "../evolution/store.js";
 import { probeEvolveSandbox } from "../evolution/sandbox.js";
-import { describeEvolveBudget } from "../evolution/call-budget.js";
+import { describeEvolveBudget, resolveEvolveThinking } from "../evolution/call-budget.js";
 import { endpointCanDisableThinking } from "../evolution/model-thinking.js";
 import { startProposedRun, summariseRun } from "../evolution/proposal.js";
 import { stopEvolveRunForSession } from "../evolution/stop-run.js";
@@ -508,9 +508,10 @@ export function createPlatformServices(
     // Read before the spend checkpoint. The same function that prices the run
     // answers here, so the number the agent shows the user is the number the
     // run gets — including the thinking setting an endpoint cannot honor.
-    getEvolveBudget: async ({ thinking, thinkingEffort }) => describeEvolveBudget(
-      store.getModel(turn.modelId), thinking ?? turn.thinkingMode ?? "auto", thinkingEffort ?? turn.thinkingEffort,
-    ),
+    getEvolveBudget: async (input) => {
+      const policy = resolveEvolveThinking(input, turn, process.env.SCIENCE_AGENT_EVOLVE_INHERIT_THINKING === "1");
+      return describeEvolveBudget(store.getModel(turn.modelId), policy.thinking, policy.thinkingEffort);
+    },
     createEvolveRun: async (input: EvolveRunProposal) => {
       await evolveAvailability.connection();
       store.assertSessionWritable(turn.sessionId);
@@ -526,6 +527,8 @@ export function createPlatformServices(
       if (direction && input.mode === "test_gate") {
         return { refusedBecause: "The user selected a JSON baseline. Choose a scoring mode that evaluates it as the candidate." };
       }
+      const policy = resolveEvolveThinking(input, turn, process.env.SCIENCE_AGENT_EVOLVE_INHERIT_THINKING === "1");
+      input = { ...input, ...policy };
       const proposal = direction ? {
         ...input, startingPointPath: undefined, startingPointText: direction.baseline, editableFields: direction.editable,
       } : input;
@@ -552,6 +555,7 @@ export function createPlatformServices(
             .map((run) => ({ id: run.id, status: run.status })),
           casHas: casHasEvolve,
           model: (id: string) => store.getModel(id),
+          models: () => store.listModels(),
           modelId: turn.modelId,
           orchestrator: evolveOrchestrator,
           // The same store, read back: an evaluator handed in as a path is

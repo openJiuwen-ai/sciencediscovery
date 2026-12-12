@@ -128,6 +128,8 @@ export interface ModelWireDiagnostics {
   model: string;
   attempts: number;
   retries: number;
+  /** Actual allowlisted wire controls per dispatch, after compatibility stripping. */
+  wireRequests?: Array<{ parameters: Record<string, string | number | boolean>; removedFields: string[] }>;
   httpStatus?: number;
   /** Provider request ID from the response headers when it is present and safe. */
   upstreamRequestId?: string;
@@ -424,6 +426,8 @@ class ModelWireRecorder {
   private firstRecordMs?: number;
   private attempts = 0;
   private readonly retryErrors: ModelWireErrorClass[] = [];
+  private readonly wireRequests: NonNullable<ModelWireDiagnostics["wireRequests"]> = [];
+  private readonly removedFields = new Set<string>();
   private httpStatus?: number;
   private upstreamRequestId?: string;
   private bytes = 0;
@@ -445,7 +449,34 @@ class ModelWireRecorder {
     this.model = endpoint.model.slice(0, 200);
   }
 
-  dispatch(): void {
+  removed(fields: Iterable<string>): void {
+    for (const field of fields) this.removedFields.add(field);
+  }
+
+  dispatch(body: string): void {
+    // Never retain arbitrary payload values: provider compatibility errors can
+    // echo prompts or credentials, and these diagnostics are persisted in CI.
+    const wire = JSON.parse(body);
+    const parameters: Record<string, string | number | boolean> = {};
+    for (const [key, value] of Object.entries({
+      max_tokens: wire.max_tokens,
+      max_output_tokens: wire.max_output_tokens,
+      "thinking.budget_tokens": wire.thinking?.budget_tokens,
+    })) {
+      if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) parameters[key] = value;
+    }
+    for (const [key, value] of Object.entries({
+      "thinking.type": wire.thinking?.type,
+      reasoning_effort: wire.reasoning_effort,
+      "reasoning.effort": wire.reasoning?.effort,
+      "output_config.effort": wire.output_config?.effort,
+    })) {
+      if (typeof value === "string" && ["enabled", "disabled", "adaptive", "none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(value)) parameters[key] = value;
+    }
+    if (typeof wire.chat_template_kwargs?.enable_thinking === "boolean") {
+      parameters["chat_template_kwargs.enable_thinking"] = wire.chat_template_kwargs.enable_thinking;
+    }
+    this.wireRequests.push({ parameters, removedFields: [...this.removedFields] });
     this.attempts += 1;
     this.dispatchedMs = Date.now();
   }
@@ -506,6 +537,7 @@ class ModelWireRecorder {
       model: this.model,
       attempts: Math.max(1, this.attempts),
       retries: this.retryErrors.length,
+      wireRequests: this.wireRequests,
       ...(this.httpStatus === undefined ? {} : { httpStatus: this.httpStatus }),
       ...(this.upstreamRequestId === undefined ? {} : { upstreamRequestId: this.upstreamRequestId }),
       startedAt: iso(this.startedMs),
@@ -603,7 +635,7 @@ async function requestWithRetry(options: RequestOptions, recorder: ModelWireReco
     let retryAfterMs: number | undefined;
     let contentType: string | undefined;
     try {
-      recorder.dispatch();
+      recorder.dispatch(options.body);
       const init = {
         method: "POST",
         headers: options.headers,
@@ -1154,7 +1186,11 @@ async function streamOpenAiTurn(
   recorder: ModelWireRecorder,
 ): Promise<ModelTurn> {
   const variant = endpointVariant(endpoint);
-  let request = withoutKnownRejectedFields(endpoint, createModelRequest(endpoint, systemPrompt, history, tools, policy, true));
+  const original = createModelRequest(endpoint, systemPrompt, history, tools, policy, true);
+  let request = withoutKnownRejectedFields(endpoint, original);
+  const originalFields = JSON.parse(original.body);
+  const effectiveFields = JSON.parse(request.body);
+  recorder.removed(strippableFields.filter(field => field in originalFields && !(field in effectiveFields)));
   // A provider may report unknown fields one 400 at a time, so each 400 strips
   // only the fields it names and the request is reissued. The memory is written
   // once such a request actually succeeds: a fallback that itself fails (429,
@@ -1171,6 +1207,7 @@ async function streamOpenAiTurn(
       const retry = retryWithoutRejectedFields(request, error);
       if (!retry) throw error;
       for (const field of retry.fields) rejectedHere.add(field);
+      recorder.removed(retry.fields);
       recorder.retry("provider_http");
       request = retry.fallback;
     }

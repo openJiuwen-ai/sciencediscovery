@@ -316,7 +316,8 @@ test("session menu exports research with two scope cards", async ({ page }, info
 
 test("the import action defaults to no project and allows an existing project", async ({ page }, info) => {
   const mock = await installMockApi(page, { sessions: [makeSession({ messages }),
-    makeSession({ id: "session-2", title: "晶格对比", updatedAt: "2026-10-01T08:00:00.000Z" })] });
+    makeSession({ id: "session-2", title: "晶格对比", updatedAt: "2026-10-01T08:00:00.000Z",
+      messages: [{ id: "sibling-answer", role: "assistant", content: "晶格对比独立结论：两组晶格参数不同。", createdAt: CREATED_AT }] })] });
   const targets: string[] = [];
   await page.route("**/research-package/**", async route => {
     const path = new URL(route.request().url()).pathname;
@@ -404,12 +405,30 @@ test("the import action defaults to no project and allows an existing project", 
     // The sibling was never part of the import: opening it shows no read-only
     // notice and no imported evidence strip.
     await page.locator(".side-session-name", { hasText: "晶格对比" }).click();
+    // Wait for this Session's own transcript, not a title briefly rendered with
+    // the previous Session's messages during navigation.
+    await expect(page.locator(".conversation")).toContainText("晶格对比独立结论：两组晶格参数不同。");
+    await expect(page.locator(".conversation")).not.toContainText("下文结论");
+    await expect(page.locator(".side-sub.is-active .side-session-name")).toHaveText("晶格对比");
     await expect(page.locator(".task-head-title")).toHaveText("晶格对比");
     await expect(page.locator(".research-package-notice")).toHaveCount(0);
   });
 
   expect(targets).toEqual(["inbox-1", "project-1"]);
   await info.attach("journey-report", { body: "Sidebar import, independent create action, no-project default and optional project assignment verified; import opens the read-only snapshot with visible success feedback and the explicit continue action creates the writable research copy.", contentType: "text/plain" });
+});
+
+test("opening an empty sibling settles on the welcome page without a task header", async ({ page }) => {
+  await installMockApi(page, { sessions: [makeSession({ messages }),
+    makeSession({ id: "empty-sibling", title: "空白研究", messages: [] })] });
+  await page.goto("/");
+  await expect(page.locator(".conversation")).toContainText("下文结论");
+  await page.locator(".side-session-name", { hasText: "空白研究" }).click();
+  await expect(page.locator(".side-sub.is-active .side-session-name")).toHaveText("空白研究");
+  await expect(page.locator(".main-area > .landing")).toBeVisible();
+  await expect(page.locator(".task-head-title")).toHaveCount(0);
+  await expect(page.locator(".conversation")).toHaveCount(0);
+  await expect(page.locator("#composer-textarea")).toBeVisible();
 });
 
 test("re-importing the same package opens the original session and says no copy was created", async ({ page }, info) => {

@@ -58,6 +58,19 @@ export const DEFAULT_MAX_SECONDS = EVOLVE_MAX_SECONDS;
  *  run will actually record. */
 export const perCallCeiling = evolvePerCallCeiling;
 
+/** CI can pin background searches to the operator-selected parent policy.
+ * Apply this to both budget previews and launches, before pricing the goal. */
+export function resolveEvolveThinking(
+  requested: { thinking?: ModelThinkingMode; thinkingEffort?: ModelThinkingEffort },
+  parent: { thinkingMode?: ModelThinkingMode; thinkingEffort?: ModelThinkingEffort },
+  inherit: boolean,
+): { thinking: ModelThinkingMode; thinkingEffort?: ModelThinkingEffort } {
+  const thinking = (inherit ? parent.thinkingMode : requested.thinking ?? parent.thinkingMode) ?? "auto";
+  const thinkingEffort = thinking === "disabled" ? undefined
+    : inherit ? parent.thinkingEffort : requested.thinkingEffort ?? parent.thinkingEffort;
+  return { thinking, thinkingEffort };
+}
+
 /**
  * What a run on this model would be budgeted at, read *before* the checkpoint
  * that asks the user to spend.

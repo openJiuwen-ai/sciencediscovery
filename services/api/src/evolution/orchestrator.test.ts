@@ -1402,13 +1402,13 @@ test("a judged probe issues its grader token and revokes every token afterwards"
   });
   cleanup(() => sidecar.close());
   const tokens = new RunTokenRegistry();
-  const issued: string[] = [];
+  const issued: Array<{ runId: string; token: string; thinking: Parameters<RunTokenRegistry["issue"]>[3] }> = [];
   const revoked: string[] = [];
   const issue = tokens.issue.bind(tokens);
   const revoke = tokens.revoke.bind(tokens);
   tokens.issue = (...args: Parameters<RunTokenRegistry["issue"]>) => {
     const token = issue(...args);
-    issued.push(token);
+    issued.push({ runId: args[0], token, thinking: args[3] });
     return token;
   };
   tokens.revoke = (runId: string) => {
@@ -1419,13 +1419,17 @@ test("a judged probe issues its grader token and revokes every token afterwards"
     cas: { read: async (hash: string) => Buffer.from(hash.includes("e".repeat(64)) ? "Is the conclusion up front? 0-9." : "starting draft", "utf-8") },
     runTokens: tokens,
   });
-
   const result = await orchestrator.probe(judgedGoal(), "s1");
   assert.deepEqual(result, { baseline: 0.42, flat: false, label: "after one step", worsened: 0.4 });
-  assert.ok(issued.length >= 1, "the probe must issue a model token before it runs");
-  assert.ok(revoked.length >= 1, "the probe must revoke its run when it ends");
+  assert.equal(issued.length, 1, "the probe must issue exactly one judge token");
+  const { runId, token, thinking } = issued[0]!;
+  assert.deepEqual(thinking, { thinkingMode: "enabled", thinkingEffort: "low" });
+  const [sent] = sidecar.probeRequests();
+  assert.ok(sent, "the sidecar must receive the probe");
+  assert.equal((sent.judge as { token?: string } | undefined)?.token, token);
+  assert.deepEqual(revoked, [runId], "the probe must revoke its own run when it ends");
+  assert.equal(tokens.resolve(runId, token), undefined, "the issued judge token must be invalid after the probe");
   assert.equal(tokens.size, 0, "no probe token may outlive the probe");
-  const sent = sidecar.probeRequests()[0]!;
   assert.match(String(sent.rubric), /conclusion up front/, "the rubric is read from CAS before the probe");
 });
 

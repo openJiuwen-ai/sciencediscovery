@@ -34,6 +34,8 @@ async function stage(t: TestContext, packs?: readonly string[] | "all") {
     copyFile(join(source, "electron.exe"), join(input, "electron.exe")),
     copyFile(new URL("../electron-builder.yml", import.meta.url), join(root, "electron-builder.yml")),
     copyFile(new URL("../scripts/after-pack-trim-locales.cjs", import.meta.url), join(root, "scripts", "after-pack-trim-locales.cjs")),
+    // Builder resolves the mac-only hook before it can no-op on Windows.
+    copyFile(new URL("../scripts/after-sign-refreeze.cjs", import.meta.url), join(root, "scripts", "after-sign-refreeze.cjs")),
     writeFile(join(root, "dist", "main.cjs"), "module.exports = {};\n"),
     writeFile(join(root, "package.json"), JSON.stringify({
       name: "owned-locale-shell", version: "1.0.0", author: "Local integration test",

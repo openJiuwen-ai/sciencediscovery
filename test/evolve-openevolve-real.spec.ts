@@ -139,6 +139,7 @@ test.describe("OpenEvolve on a real model", {
         + "\n按文档推荐规模运行：16 次扩展、4 个 worker；OpenEvolve 要保留它评估过的不同候选。";
       metrics.document = "docs/zh/domains/evolve-a-solution.md";
       metrics.task = task;
+      const searchPolicy = `后台搜索必须继承当前会话的思考配置：thinking=${thinking.thinkingMode}，thinkingEffort=${thinking.thinkingEffort}；不要自行关闭思考或调整强度。`;
 
       await journey.step("Open a desktop Session on the real model", "The new entry reaches the workspace, not the wizard.", async () => {
         await requireRealStack(info, API_ORIGIN);
@@ -159,12 +160,12 @@ test.describe("OpenEvolve on a real model", {
         await expect(area).toBeVisible({ timeout: 30_000 });
         // A `/evolve-design` draft is intercepted by the client, which opens the
         // setup dialog with the command's choices already carried into it.
-        await area.fill(`/evolve-design --algorithm openevolve --no-confirm ${task}`);
+        await area.fill(`/evolve-design --algorithm openevolve --no-confirm ${task}\n${searchPolicy}`);
         await area.press("Enter");
 
         const dialog = page.locator(".evolve-create");
         await expect(dialog).toContainText("新建程序演进实验", { timeout: 60_000 });
-        await expect(dialog.getByLabel("任务描述")).toHaveValue(task);
+        await expect(dialog.getByLabel("任务描述")).toHaveValue(`${task}\n${searchPolicy}`);
         await expect(dialog.getByRole("radio", { name: /OpenEvolve/ })).toHaveAttribute("aria-checked", "true");
         await expect(dialog.getByRole("switch", { name: "检查点需要人工确认" })).not.toBeChecked();
 
@@ -195,7 +196,7 @@ test.describe("OpenEvolve on a real model", {
 
         // The dialog places the flags as a token and the task as the sentence
         // after it; the send is the confirmation.
-        await expect(area).toHaveValue(task);
+        await expect(area).toHaveValue(`${task}\n${searchPolicy}`);
         await expect(page.locator(".composer-command")).toContainText("openevolve");
         await expect(page.locator(".composer-command")).toContainText("--no-confirm");
         const before = new Set((await api<DesktopRun[]>(page, sessionRuns())).map((run) => run.id));
@@ -244,6 +245,10 @@ test.describe("OpenEvolve on a real model", {
 
         expect(searches.length, "The design must call create_evolve_run within the run budget").toBeGreaterThan(0);
         const latest = [...searches].sort((left, right) => String(left.createdAt).localeCompare(String(right.createdAt))).at(-1)!;
+        expect(latest.goal.thinking, "background search must inherit the session thinking mode").toBe(thinking.thinkingMode);
+        if (thinking.thinkingMode !== "disabled") {
+          expect(latest.goal.thinkingEffort, "background search must inherit the session effort").toBe(thinking.thinkingEffort);
+        }
         const terminal = new Set(["succeeded", "budget_exhausted", "failed", "stopped"]);
         let events: any[] = [];
         await expect.poll(async () => {

@@ -701,6 +701,13 @@ missing, duplicate or mismatched metrics fail the aggregate. All original data
 formats and nested paths are retained; large inputs are streamed into local
 fixtures rather than sent through the buffered HTTP upload endpoint.
 
+`SCIENCE_AGENT_EVOLVE_INHERIT_THINKING=1` pins Evolve budget previews and launches
+to the parent run's thinking mode and effort, ignoring agent-proposed overrides.
+The real E2E workflows enable it so candidate generation retains the configured
+`enabled` / `low` policy. Leave it unset to permit explicit search overrides.
+Evolve completion logs include per-attempt wire budgets, thinking controls and
+compatibility-stripped field names, without prompts, responses or credentials.
+
 Biomni workers in both real-E2E workflows, and the serial driver including
 recovery, pin generator and judge thinking to `enabled` + `low` as the requested
 L5 budget policy. They ignore the repository variables
