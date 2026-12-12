@@ -113,8 +113,8 @@
           <div class="wizard-progress" aria-hidden="true"><span id="progress-bar"></span></div>
 
           <section>
-            <h1 id="heading">正在准备工作环境</h1>
-            <p class="wizard-sub" id="boot-sub">首次启动需要准备运行时（Python 环境与依赖），可能需要几分钟到十几分钟，取决于磁盘速度与杀毒软件。</p>
+            <h1 id="heading">正在启动 ScienceDiscovery</h1>
+            <p class="wizard-sub" id="boot-sub">正在拉起本地服务，通常十几秒即可进入工作台。</p>
 
             <div class="wizard-form">
               <div class="boot-status" id="boot">
@@ -122,7 +122,7 @@
                 <p id="stage">正在启动本地服务…</p>
               </div>
               <p class="progress-line" id="progress"></p>
-              <p class="wizard-hint">启动期间可以最小化窗口，首次准备环境不会中断。</p>
+              <p class="wizard-hint" id="boot-hint">启动期间可以最小化窗口，服务准备好后会自动进入。</p>
 
               <div class="form-actions" id="actions" hidden>
                 <button class="secondary-button" id="open-logs" type="button" hidden>打开日志</button>
@@ -160,20 +160,30 @@
     const retry = document.getElementById("retry");
     const openLogs = document.getElementById("open-logs");
     const bar = document.getElementById("progress-bar");
+    const heading = document.getElementById("heading");
+    const bootSub = document.getElementById("boot-sub");
+    const bootHint = document.getElementById("boot-hint");
     const pageStart = Date.now();
     let estimateDeadline = 0;
     let lastStepKey = "";
 
-    // Platform-aware copy: the antivirus caveat is a Windows-only failure
-    // mode; macOS gets the upstream-required selling point instead (上级 §4.2
-    // 「无需安装任何其他依赖（沙箱为 macOS 内置）」— the Mac edition's
-    // experience advantage, stated on the one screen every first-run user
-    // stares at while the environment provisions).
-    if (window.sdShell && window.sdShell.platform === "darwin") {
-      const sub = document.getElementById("boot-sub");
-      if (sub) {
-        sub.textContent = "首次启动需要准备运行时（Python 环境与依赖），可能需要几分钟到十几分钟，取决于磁盘速度。无需安装任何其他依赖（沙箱为 macOS 内置）。";
-      }
+    // First run provisions the Python runtime; a daily start only brings the
+    // services up. The markup ships the DAILY copy as its default (it is what
+    // almost every launch is), and the shell overrides both the heading and
+    // the wording through the synchronous bridge read below.
+    //
+    // The copy itself comes from the main process (loadingCopy), not from
+    // strings repeated here: a second copy of the same sentences in this file
+    // is exactly how the two halves drift apart.
+    //
+    // Read synchronously from preload: the first stage push races this page's
+    // listener, so a stage payload would be lost on exactly the launch that
+    // needs the first-run wording (issue #1849).
+    const shellCopy = window.sdShell && window.sdShell.firstRun ? window.sdShell.firstRun : null;
+    if (shellCopy && shellCopy.copy) {
+      if (heading && shellCopy.copy.heading) heading.textContent = shellCopy.copy.heading;
+      if (bootSub && shellCopy.copy.sub) bootSub.textContent = shellCopy.copy.sub;
+      if (bootHint && shellCopy.copy.hint) bootHint.textContent = shellCopy.copy.hint;
     }
 
     function renderProgress() {

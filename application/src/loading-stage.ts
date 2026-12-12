@@ -53,21 +53,112 @@ export const STAGE_ESTIMATE_SEC: Record<string, number> = {
   runner: 1,
   "memory-graph": 2,
   evolve: 2,
-  // jiuwenswarm + agent together are the long pole of daily warm boot.
-  // Calibrated against field timing: warm boot ≈ 55s end-to-end.
   jiuwenswarm: 25,
   adapter: 2,
   api: 2,
   agent: 15,
 };
 
+/**
+ * Stages that keep running AFTER the window is already usable — but only in
+ * the lazy launch mode, which is why this is a function of the flag rather
+ * than a constant.
+ *
+ * `jiuwenswarm` sits before `adapter`/`api` in STAGE_SEQUENCE purely for
+ * display order. Whether it blocks the window depends on the stack's launch
+ * mode:
+ *
+ *   - LAZY (SCIENCE_AGENT_LAZY_JIUWEN=1, set by the shell on win32 only):
+ *     the agent cluster starts in the background and the shell swaps in the
+ *     main UI on /api/health 200. `jiuwenswarm` never blocks the window, and
+ *     `agent` is the readiness watch that keeps running after the swap.
+ *   - NON-LAZY (macOS: IS_DARWIN never sets the flag): start-stack.mjs starts
+ *     the adapter only after Promise.all(sidecarPromises), and jwStart is one
+ *     of those promises. The adapter IS the ui origin loadUi waits for, so on
+ *     macOS the window genuinely waits for the agent cluster.
+ *
+ * Counting the blocking set into a daily countdown is what made every daily
+ * Windows start open with "about 51 seconds left" against a measured ~15s
+ * ready path. Assuming the lazy set everywhere would be equally wrong in the
+ * other direction — a macOS start would promise ~11s and then overrun while
+ * the cluster comes up.
+ */
+export function backgroundStages(lazyJw: boolean): readonly string[] {
+  // `agent` is a background watch in both modes: it continues after the swap
+  // (lazy) and after the adapter/API are already up (non-lazy).
+  return lazyJw ? ["jiuwenswarm", "agent"] : ["agent"];
+}
+
+/** @deprecated Use {@link backgroundStages} — a constant cannot be correct for both launch modes. */
+export const BACKGROUND_STAGES: readonly string[] = backgroundStages(true);
+
 /** 1-based step number, total steps, and remaining-seconds estimate. */
-export function stageProgress(stage: string, firstRun: boolean): { current: number; total: number; estimateSec: number } {
+export function stageProgress(
+  stage: string,
+  firstRun: boolean,
+  lazyJw = true,
+): { current: number; total: number; estimateSec: number } {
   const seq: string[] = firstRun ? [...FIRST_RUN_STAGES, ...STAGE_SEQUENCE] : [...STAGE_SEQUENCE];
   const idx = seq.indexOf(stage);
   if (idx < 0) return { current: 0, total: seq.length, estimateSec: 0 };
-  const estimateSec = seq.slice(idx).reduce((sum, s) => sum + (STAGE_ESTIMATE_SEC[s] ?? 0), 0);
+  // Sum only the stages that actually block the window in this launch mode.
+  // Selection is by "does this stage block readiness here", not by position:
+  // jiuwenswarm is displayed before adapter/api but only blocks when the
+  // stack is not lazy.
+  const excluded = backgroundStages(lazyJw);
+  const estimateSec = seq
+    .slice(idx)
+    .filter(s => !excluded.includes(s))
+    .reduce((sum, s) => sum + (STAGE_ESTIMATE_SEC[s] ?? 0), 0);
   return { current: idx + 1, total: seq.length, estimateSec };
+}
+
+export interface LoadingCopy {
+  heading: string;
+  sub: string;
+  hint: string;
+}
+
+/**
+ * Static copy for the two very different launches that share this page.
+ *
+ * A daily start does NOT provision Python or unpack anything — the runtime was
+ * prepared at install time. Showing the first-run wording on every launch made
+ * a routine restart read as "it is reinstalling everything", which is the
+ * complaint in issue #1849 (its symptom A). The stage line below was already
+ * accurate ("starting the main service"), so only this static header
+ * contradicted it.
+ *
+ * The daily subtitle's "十几秒" claim is only made in the lazy launch mode,
+ * where the measured ready path is ~15s and the window does not wait for the
+ * agent cluster. A non-lazy macOS start does wait for it, so that variant
+ * promises no duration at all — the live countdown carries the estimate.
+ */
+export function loadingCopy(firstRun: boolean, platform?: string, lazyJw = true): LoadingCopy {
+  if (!firstRun) {
+    // Neither daily variant may say 「首次」: a daily start IS every launch, and
+    // putting first-run language back on this screen is exactly symptom A of
+    // issue #1849. The non-lazy variant also names no duration, because there
+    // the window waits for the agent cluster and no fixed number would hold.
+    return {
+      heading: "正在启动 ScienceDiscovery",
+      sub: lazyJw
+        ? "正在拉起本地服务，通常十几秒即可进入工作台。"
+        : "正在拉起本地服务，进入工作台前需要等智能体集群就绪。",
+      hint: "启动期间可以最小化窗口，服务准备好后会自动进入。",
+    };
+  }
+  // macOS ships its sandbox with the OS, so the Windows-only antivirus caveat
+  // is replaced with that advantage on the one screen every first-run user
+  // stares at while the environment provisions.
+  const sub = platform === "darwin"
+    ? "首次启动需要准备运行时（Python 环境与依赖），可能需要几分钟到十几分钟，取决于磁盘速度。无需安装任何其他依赖（沙箱为 macOS 内置）。"
+    : "首次启动需要准备运行时（Python 环境与依赖），可能需要几分钟到十几分钟，取决于磁盘速度与杀毒软件。";
+  return {
+    heading: "正在准备工作环境",
+    sub,
+    hint: "启动期间可以最小化窗口，首次准备环境不会中断。",
+  };
 }
 
 /** say() literals from scripts/start-stack.mjs (contract with the stack script). */

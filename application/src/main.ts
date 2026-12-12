@@ -18,7 +18,7 @@ import {
   darwinRoleMenu, IS_DARWIN, shellLogDirFor, shouldInstallRoleMenu, shouldQuitOnAllWindowsClosed, wantsTray,
 } from "./shell-platform.ts";
 import { FIRST_CHAT_WARMUP_PATH, runFirstChatWarmup } from "./first-chat-warmup.ts";
-import { provisioningLineToStage, STAGE_TEXTS, stackLineToStage, stageProgress } from "./loading-stage.ts";
+import { loadingCopy, provisioningLineToStage, STAGE_TEXTS, stackLineToStage, stageProgress } from "./loading-stage.ts";
 import {
   epochFromEnv, firstFreeEpoch, healthUrlForPorts, MAX_PORT_EPOCH,
   portsForEpoch, probeHealthyEpoch, stackEnvForPorts, uiUrlForPorts, type StackPorts,
@@ -501,6 +501,23 @@ function showLoading(): Promise<void> {
 /** True while this run is provisioning (unpack + precompile) — widens the step total. */
 let provisioningThisRun = false;
 
+/** True when this run spawns the stack in the lazy launch mode
+ *  (SCIENCE_AGENT_LAZY_JIUWEN=1, win32 only — never on darwin, where bundle
+ *  writes would break the codesign seal). The loading page's countdown and
+ *  copy depend on it: in the non-lazy mode the adapter — the ui origin loadUi
+ *  waits for — is only started after the agent cluster is up, so jiuwenswarm
+ *  is genuinely on the blocking path there.
+ *
+ *  Seeded from the env the spawn sites would produce, so the very first page
+ *  render is already correct, then kept in sync at each spawn. */
+let lazyJiuwenThisRun = !IS_DARWIN;
+
+/** The copy the loading page should render. Built from the same pure function
+ *  the tests assert against, so the markup and the app cannot drift apart. */
+function loadingCopyThisRun() {
+  return loadingCopy(provisioningThisRun, process.platform, lazyJiuwenThisRun);
+}
+
 /** start-stack's jiuwenswarm sub-step lines (workspace init, patch verify…)
  * can arrive AFTER the api/agent lines when the workspace is slow, bouncing
  * the loading page from 10/10 back to 7/10. Within one loading session
@@ -517,7 +534,7 @@ const STACK_ERR_TAIL_MAX = 12;
 /** Push a startup stage to the loading page (no-op once the UI took over).
  * `text` overrides the default stage text (live provisioning sub-progress). */
 function pushStage(stage: string, text?: string): void {
-  const { current, total, estimateSec } = stageProgress(stage, provisioningThisRun);
+  const { current, total, estimateSec } = stageProgress(stage, provisioningThisRun, lazyJiuwenThisRun);
   // Monotonic guard (see maxStageStepShown): late-arriving early-stage lines
   // are dropped instead of rewinding the visible progress. current=0 means
   // "unknown stage" — let those through untouched.
@@ -857,6 +874,9 @@ async function ensureBackend(
       SCIENCE_AGENT_LAZY_JIUWEN: "1",
     };
     Object.assign(process.env, inplaceEnv);
+    // Record the mode the stack is actually spawned with — the loading page's
+    // countdown and copy depend on whether jiuwenswarm blocks the window.
+    lazyJiuwenThisRun = inplaceEnv.SCIENCE_AGENT_LAZY_JIUWEN === "1";
     const extraEnv: NodeJS.ProcessEnv = {
       ...(dataDir ? { SCIENCE_DISCOVERY_DATA_DIR: dataDir } : {}),
       ...stackEnvForPorts(ports, process.env.SCIENCE_AGENT_RUNNER_HOST),
@@ -1055,6 +1075,14 @@ async function startupFlow(proxyEnv: NodeJS.ProcessEnv | null): Promise<void> {
   // wizard park-time before this moment is user think-time, not startup.
   startupFlowEnteredAt ??= Date.now();
   SD_PERF("startupFlow-enter");
+  // [copy-first/daily] Resolve the data dir and the first-run flag BEFORE the
+  // loading page loads. The page reads the flag synchronously while parsing
+  // (preload.firstRun), so deciding it after showLoading() would render the
+  // daily copy on a real first run — the exact reverse of the bug being fixed.
+  // The page's own "connect" stage reporting also needs the step total, which
+  // depends on the same flag.
+  const dataDir = effectiveDataDir(process.env, persistedWizard);
+  provisioningThisRun = !!(packaged && dataDir && needsUnpack(dataDir, packaged.resourcesPath));
   // The window shows the local loading page while we probe and (if needed)
   // cold-start the stack; loadUi replaces it once healthy.
   void showLoading();
@@ -1065,10 +1093,6 @@ async function startupFlow(proxyEnv: NodeJS.ProcessEnv | null): Promise<void> {
   // settings row is where the user reads it. The per-run confirmation door
   // stays armed regardless.
   SD_PERF("seatbelt-probe-prewired");
-  // Resolve the data dir first so the "connect" stage already reports the
-  // correct step total (first run = 10 steps, daily = 8).
-  const dataDir = effectiveDataDir(process.env, persistedWizard);
-  provisioningThisRun = !!(packaged && dataDir && needsUnpack(dataDir, packaged.resourcesPath));
   pushStage("connect");
   const endpoints = await startupEndpoints(dataDir);
   SD_PERF("startupEndpoints-done", `epoch=${endpoints.epoch ?? "env"} ui=${endpoints.ui}`);
@@ -1098,6 +1122,17 @@ ipcMain.handle("sd-shell:build-identity", () => buildIdentity(
   packaged?.resourcesPath ?? null,
   { appVersion: app.getVersion(), platform: process.platform },
 ));
+
+ipcMain.on("sd-shell:first-run", (event) => {
+  // Synchronous by design: the loading page reads this while parsing, before
+  // its onLoadingStage listener exists (see preload.firstRun). Answering from
+  // the memoised flags keeps it off the loadFile critical path.
+  //
+  // Returns the copy alongside the flag so the page has ONE source for its
+  // strings (loadingCopy) instead of duplicating them in the markup — the
+  // duplication is what makes the two halves drift apart.
+  event.returnValue = { firstRun: provisioningThisRun, copy: loadingCopyThisRun() };
+});
 
 ipcMain.handle("sd-shell:retry-backend", () => {
   if (startupFlowInFlight || wizardMode) return;
@@ -1215,6 +1250,9 @@ async function startWizardBackend(dataDir: string, proxyEnv: NodeJS.ProcessEnv |
       SCIENCE_AGENT_LAZY_JIUWEN: "1",
     };
     Object.assign(process.env, inplaceEnv);
+    // Record the mode the stack is actually spawned with — the loading page's
+    // countdown and copy depend on whether jiuwenswarm blocks the window.
+    lazyJiuwenThisRun = inplaceEnv.SCIENCE_AGENT_LAZY_JIUWEN === "1";
     const extraEnv: NodeJS.ProcessEnv = {
       SCIENCE_DISCOVERY_DATA_DIR: dataDir,
       ...stackEnvForPorts(ports, process.env.SCIENCE_AGENT_RUNNER_HOST),
