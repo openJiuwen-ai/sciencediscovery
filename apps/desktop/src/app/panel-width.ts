@@ -32,7 +32,7 @@ export const PANEL_DEFAULT_WIDTH = 720;
  * to comment on is the thing being squeezed.
  */
 export const PANEL_MIN_WIDTH = 480;
-export const PANEL_MAX_WIDTH = 1100;
+export const PANEL_MAX_WIDTH = 1400;
 
 /**
  * The panel's width when it holds only the list — no document is open in the

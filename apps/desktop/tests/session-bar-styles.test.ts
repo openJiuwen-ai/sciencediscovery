@@ -70,6 +70,8 @@ test("the session bar has no added divider and uses the design text sizes (#2390
 
   assert.doesNotMatch(design, /\.task-head::after\s*\{/);
   assert.doesNotMatch(design, /\.panel-head::after\s*\{/);
+  assert.notEqual(declaration(declarations(design, ".task-head"), "position"), "relative");
+  assert.notEqual(declaration(declarations(design, ".panel-head"), "position"), "relative");
   assert.equal(declaration(declarations(design, ".task-head-title"), "font-size"), "14px");
   assert.equal(declaration(declarations(design, ".task-head-meta"), "font-size"), "13px");
 });
