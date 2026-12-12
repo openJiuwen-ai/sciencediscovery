@@ -97,7 +97,9 @@ function kindLabel(row: LedgerRow, requestNumber: number | undefined): string {
   switch (row.kind) {
     case "system": return labels.system;
     case "context": return labels.context;
-    case "user": return labels.user;
+    // The model input keeps a client continuation's text unchanged, so this
+    // row's own origin is the only thing that stops it reading as the reader's.
+    case "user": return row.clientOrigin === undefined ? labels.user : labels.clientContinuation;
     case "assistant": return labels.assistant;
     case "tool": return labels.tool;
     case "tool-result": return labels.toolResult;

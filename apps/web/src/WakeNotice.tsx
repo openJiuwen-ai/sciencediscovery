@@ -31,6 +31,26 @@ const STATE_KEYS: Record<NonNullable<RuntimeNoticeRecord["state"]>, MessageKey> 
   unknown: "chat.wakeNoticeState.unknown",
 };
 
+/** A turn the client sent to carry an unattended evolve design forward, from an
+ *  automatic checkpoint card or from a turn that ended with nothing to press.
+ *  The model input is the same sentence, but nobody typed it: drawing it with
+ *  the researcher's role would put those words in their mouth. It is the same
+ *  system record as a wake notice, deliberately never `.message.user`, and the
+ *  turn stays out of the Prompt picker and the Session's research goal
+ *  (server-side: only `kind === "message"` counts as user-authored). */
+export function ClientContinuationNotice({ content }: { content: string }) {
+  const { t } = useLocale();
+  return (
+    <article aria-label={t("app.roleClientContinuation")} className="message wake-notice client-continuation">
+      <div className="avatar"><InfoIcon size={16} /></div>
+      <div>
+        <span className="message-role">{t("app.roleClientContinuation")}</span>
+        <p className="wake-notice-summary">{content}</p>
+      </div>
+    </article>
+  );
+}
+
 /** A turn the runtime started for itself after background work finished. It is
  * shown as a system record, never as something the researcher typed. The body
  * is what finished and how, each entry opening the matching activity record;

@@ -14,6 +14,7 @@
 
 import type {
   ChatMessage,
+  ClientTurnOrigin,
   ComposerReference,
   PermissionAction,
   PermissionRequest,
@@ -222,6 +223,11 @@ export interface RunStreamState {
    *  is what keeps it visible in the transcript from the moment its turn
    *  begins rather than from the moment the answer lands. */
   prompt?: string;
+  /** The client's own automatic continuation that sent this run, when nobody
+   *  typed the `prompt`. The leading row above draws the question as the
+   *  reader's own; a continuation has to wait for its marked message instead of
+   *  impersonating the reader while the turn is only queued. */
+  clientOrigin?: ClientTurnOrigin;
   /** The persisted message the question became, as the run's own snapshot
    *  names it. While absent the question has no row of its own in the
    *  transcript, so the `prompt` above is drawn as the leading user row;

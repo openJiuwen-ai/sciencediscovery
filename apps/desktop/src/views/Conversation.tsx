@@ -37,6 +37,7 @@ import type { ApiClient } from "../api/client.js";
 import type {
   ArtifactReviewRun,
   ChatMessage,
+  ClientTurnOrigin,
   ComposerReference,
   ExecutionRun,
   PermissionDecision,
@@ -88,9 +89,11 @@ interface Props {
    *  names. The strip is a door into the panel, not the dialog. */
   onPreviewArtifact?: (row: TurnArtifact) => void;
   /** Re-send one message through the composer's own send path — the failure
-   *  card's 重试 (#1844). Absent where the transcript has no writer, such as an
-   *  imported read-only snapshot. */
-  onRetryMessage?: (content: string) => void;
+   *  card's 重试 (#1844). A turn the client sent on its own carries its
+   *  `clientOrigin`, so the retry goes back out on the client's channel instead
+   *  of becoming a message the reader appears to have typed. Absent where the
+   *  transcript has no writer, such as an imported read-only snapshot. */
+  onRetryMessage?: (content: string, clientOrigin?: ClientTurnOrigin) => void;
   /** Why a retry cannot start right now — a run in flight, a read-only
    *  transcript, no model. The control carries it as its explanation. */
   retryBlockedReason?: string;
@@ -165,8 +168,12 @@ const HIDDEN_NOTICE_KINDS: ReadonlySet<string> = new Set(["review_notice", "revi
  * something either side typed, so they render as a status line rather than as
  * a message bubble. The labels live in `TEXT` and are read per render, since
  * this row can survive a language switch.
+ *
+ * It is also the row a client-sent turn is drawn with while the turn is still
+ * streaming: that echo has no `ChatMessage` of its own yet, so only the two
+ * fields read here are required.
  */
-function NoticeRow({ message }: { message: ChatMessage }) {
+function NoticeRow({ message }: { message: Pick<ChatMessage, "content" | "kind"> & Partial<Pick<ChatMessage, "timeout">> }) {
   const label = message.kind ? (TEXT.conversation.notices[message.kind] ?? message.kind) : "";
   if (message.kind === "timeout_notice") {
     return <RunFailureCard code="timeout" scope="notice" message={message.content} timeout={message.timeout} />;
@@ -552,18 +559,31 @@ export function Conversation({
    * be a different message.
    */
   const promptByRunId = new Map<string, string>();
+  /** A run the client sent on its own, by id. The retry of its turn has to go
+   *  back out on the client's channel; the run's own record is where the origin
+   *  is read, never the text. */
+  const originByRunId = new Map<string, ClientTurnOrigin>();
   for (const replay of failures.replays) {
     const content = retryAnchorContent(replay, messages);
     if (content !== undefined) promptByRunId.set(replay.runId, content);
+    if (replay.state.clientOrigin !== undefined) originByRunId.set(replay.runId, replay.state.clientOrigin);
+  }
+  if (failures.run.runId !== undefined && failures.run.clientOrigin !== undefined) {
+    originByRunId.set(failures.run.runId, failures.run.clientOrigin);
   }
   const retryFor = (runId: string | undefined, fallback?: string): (() => void) | undefined => {
     if (onRetryMessage === undefined || runId === undefined) return undefined;
-    const content = promptByRunId.get(runId) ?? fallback;
+    const anchored = promptByRunId.get(runId);
+    const content = anchored ?? fallback;
     // A blank prompt is a wake or a configuration notice, not a message the
     // reader wrote. `send` would drop it at the empty guard, so the control
     // must not be drawn rather than look pressable and do nothing (#1847/F12).
     if (content === undefined || content.trim() === "") return undefined;
-    return () => onRetryMessage(content);
+    // The run's own origin decides the channel. The pending fallback is offered
+    // only for a typed turn (the caller withholds it otherwise), so it never
+    // carries one: before settle there may be no run record to read yet.
+    const origin = anchored === undefined ? undefined : originByRunId.get(runId);
+    return () => onRetryMessage(content, origin);
   };
   /** The transcript in the order it is drawn: checkpoints at their turn's end,
    *  the persisted order otherwise. */
@@ -716,6 +736,10 @@ export function Conversation({
    *  user row at least as new as the run's own start can be the persisted
    *  question this row would duplicate. */
   const leadingQuestion = liveRun && pending === undefined && visibleRun.prompt !== undefined
+    // A continuation the client sent on its own has no reader's words to lead
+    // with: its own marked row arrives when the server persists it, and drawing
+    // its sentence here would put that bubble back for the length of the turn.
+    && visibleRun.clientOrigin === undefined
     && (visibleRun.userMessageId === undefined || !messages.some(message => message.id === visibleRun.userMessageId))
     && !messages.some(message => message.role === "user" && message.content === visibleRun.prompt
       && visibleRun.startedAt !== undefined && Date.parse(message.createdAt) >= visibleRun.startedAt)
@@ -929,7 +953,12 @@ export function Conversation({
             sessionId={detail?.id}
           />
         ))}
-        {pending ? <UserRow content={pending.content} files={uploads.trailing} /> : null}
+        {/* The press's own echo, drawn the way the server will store it. A turn
+            the client sent on its own is not the reader's bubble even for the
+            length of the turn, so the pending echo carries its kind. */}
+        {pending ? (pending.kind !== undefined && pending.kind !== "message"
+          ? <NoticeRow message={{ content: pending.content, kind: pending.kind }} />
+          : <UserRow content={pending.content} files={uploads.trailing} />) : null}
         {/* A queued turn begins before its question is a message: the hand-off
             replays the run's own `run.queued` snapshot, which carries the
             sentence as it was sent, and the answer that follows starts
@@ -960,7 +989,8 @@ export function Conversation({
             onOpenTool={onOpenTool}
             onReferenceClick={referenceClick}
             run={visibleRun}
-            onRetry={retryFor(visibleRun.runId, pending?.content)}
+            onRetry={retryFor(visibleRun.runId, pending !== undefined
+              && (pending.kind === undefined || pending.kind === "message") ? pending.content : undefined)}
             retryBlockedReason={retryBlockedReason}
             sessionId={detail?.id}
           />

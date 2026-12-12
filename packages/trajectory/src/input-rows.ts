@@ -23,9 +23,18 @@ function modelInput(value: unknown): ModelInputLike {
   return record(value);
 }
 
+/** Where a user row came from when the application sent it rather than a
+ *  person: the evolve automatic continuations. Mirrors `ClientTurnOrigin` in
+ *  the session schema; this package must not depend on it. */
+export type TrajectoryClientOrigin = "auto_continue" | "auto_resume";
+
 /** One row the ledger draws before the assistant's reply for this request. */
 export interface TrajectoryInputRow {
   kind: "user" | "context" | "compacted" | "trimmed";
+  /** User rows: the application sent this turn itself. The model input keeps
+   *  the same text, but a ledger that labelled it as the reader's words would
+   *  claim they wrote it. Absent for everything a person typed. */
+  clientOrigin?: TrajectoryClientOrigin;
   /** User/context rows: first line of the message, at most 300 characters. A compacted row carries the recorded summary body instead, multi-line and unescaped, bounded by the producer's 6000-character render budget. */
   text?: string;
   /** Context rows: stable source key, e.g. `durable:active_skills` or `attachment:artifact`. */

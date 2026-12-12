@@ -27,8 +27,11 @@ import {
   useAutoContinue,
   type AutoContinueInput,
 } from "../src/evolve/use-auto-continue.js";
+import type { ClientTurnOrigin } from "@sciencediscovery/schema";
+
 import { designHasSearch } from "../src/evolve/command.js";
 import { emptyRunStream } from "../src/run-stream/model.js";
+import { TEXT } from "../src/text.js";
 
 function streamed(content: string) {
   return {
@@ -120,51 +123,51 @@ async function mount(
 
 test("a second design ending on the same step is carried forward too", async () => {
   const sent: string[] = [];
-  const send = (text: string) => sent.push(text);
+  const sendAutoContinuation = (text: string) => sent.push(text);
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
     renderer = create(createElement(Harness, {
       design: "design-1",
       running: false,
       run: emptyRunStream(),
-      send,
+      sendAutoContinuation,
       sessionId: "s",
     }));
   });
 
-  await mount(renderer!, { design: "design-1", running: true, run: emptyRunStream(), send, sessionId: "s" });
-  await mount(renderer!, { design: "design-1", running: false, run: ended(card("度量")), send, sessionId: "s" });
+  await mount(renderer!, { design: "design-1", running: true, run: emptyRunStream(), sendAutoContinuation, sessionId: "s" });
+  await mount(renderer!, { design: "design-1", running: false, run: ended(card("度量")), sendAutoContinuation, sessionId: "s" });
   assert.equal(sent.length, 1);
 
   // A new design in the same conversation stops on the same step number, even
   // with the same words. The step was already carried once, but this ending
   // belongs to a different design.
-  await mount(renderer!, { design: "design-2", running: true, run: emptyRunStream(), send, sessionId: "s" });
-  await mount(renderer!, { design: "design-2", running: false, run: ended(card("度量")), send, sessionId: "s" });
+  await mount(renderer!, { design: "design-2", running: true, run: emptyRunStream(), sendAutoContinuation, sessionId: "s" });
+  await mount(renderer!, { design: "design-2", running: false, run: ended(card("度量")), sendAutoContinuation, sessionId: "s" });
   assert.equal(sent.length, 2);
   renderer!.unmount();
 });
 
 test("the same ending is carried forward once", async () => {
   const sent: string[] = [];
-  const send = (text: string) => sent.push(text);
+  const sendAutoContinuation = (text: string) => sent.push(text);
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
     renderer = create(createElement(Harness, {
       design: "design-1",
       running: false,
       run: emptyRunStream(),
-      send,
+      sendAutoContinuation,
       sessionId: "s",
     }));
   });
 
-  await mount(renderer!, { design: "design-1", running: true, run: emptyRunStream(), send, sessionId: "s" });
-  await mount(renderer!, { design: "design-1", running: false, run: ended(card("度量")), send, sessionId: "s" });
+  await mount(renderer!, { design: "design-1", running: true, run: emptyRunStream(), sendAutoContinuation, sessionId: "s" });
+  await mount(renderer!, { design: "design-1", running: false, run: ended(card("度量")), sendAutoContinuation, sessionId: "s" });
   // The same words again would be another paid call answering a card that has
   // already been answered.
-  await mount(renderer!, { design: "design-1", running: true, run: emptyRunStream(), send, sessionId: "s" });
-  await mount(renderer!, { design: "design-1", running: false, run: ended(card("度量")), send, sessionId: "s" });
+  await mount(renderer!, { design: "design-1", running: true, run: emptyRunStream(), sendAutoContinuation, sessionId: "s" });
+  await mount(renderer!, { design: "design-1", running: false, run: ended(card("度量")), sendAutoContinuation, sessionId: "s" });
   assert.equal(sent.length, 1);
   renderer!.unmount();
 });
@@ -173,25 +176,25 @@ test("a repeat that is refused names its step, so the card can say why it stoppe
   // Refusing silently left the design on a folded record with nothing to
   // press and no sign of why it stopped: the turn had ended, and nothing else
   // in the conversation would move. The step number is what the card draws.
-  const send = () => {};
+  const sendAutoContinuation = () => {};
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
     renderer = create(createElement(Harness, {
       design: "design-1",
       running: false,
       run: emptyRunStream(),
-      send,
+      sendAutoContinuation,
       sessionId: "s",
     }));
   });
 
-  await mount(renderer!, { design: "design-1", running: true, run: emptyRunStream(), send, sessionId: "s" });
-  await mount(renderer!, { design: "design-1", running: false, run: ended(card("度量", 3)), send, sessionId: "s" });
+  await mount(renderer!, { design: "design-1", running: true, run: emptyRunStream(), sendAutoContinuation, sessionId: "s" });
+  await mount(renderer!, { design: "design-1", running: false, run: ended(card("度量", 3)), sendAutoContinuation, sessionId: "s" });
   // The first ending is carried, not refused.
   assert.equal(refused(renderer!), undefined);
 
-  await mount(renderer!, { design: "design-1", running: true, run: emptyRunStream(), send, sessionId: "s" });
-  await mount(renderer!, { design: "design-1", running: false, run: ended(card("度量", 3)), send, sessionId: "s" });
+  await mount(renderer!, { design: "design-1", running: true, run: emptyRunStream(), sendAutoContinuation, sessionId: "s" });
+  await mount(renderer!, { design: "design-1", running: false, run: ended(card("度量", 3)), sendAutoContinuation, sessionId: "s" });
   assert.equal(refused(renderer!), 3);
   renderer!.unmount();
 });
@@ -200,27 +203,27 @@ test("a refusal belongs to the design that stopped, not to the next one", async 
   // The second design's first ending is a new design stopping on a step
   // number the previous design had already used; the client carries it, and
   // the previous design's refusal must not be drawn on that card.
-  const send = () => {};
+  const sendAutoContinuation = () => {};
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
     renderer = create(createElement(Harness, {
       design: "design-1",
       running: false,
       run: emptyRunStream(),
-      send,
+      sendAutoContinuation,
       sessionId: "s",
     }));
   });
 
-  await mount(renderer!, { design: "design-1", running: true, run: emptyRunStream(), send, sessionId: "s" });
-  await mount(renderer!, { design: "design-1", running: false, run: ended(card("度量", 1)), send, sessionId: "s" });
-  await mount(renderer!, { design: "design-1", running: true, run: emptyRunStream(), send, sessionId: "s" });
-  await mount(renderer!, { design: "design-1", running: false, run: ended(card("度量", 1)), send, sessionId: "s" });
+  await mount(renderer!, { design: "design-1", running: true, run: emptyRunStream(), sendAutoContinuation, sessionId: "s" });
+  await mount(renderer!, { design: "design-1", running: false, run: ended(card("度量", 1)), sendAutoContinuation, sessionId: "s" });
+  await mount(renderer!, { design: "design-1", running: true, run: emptyRunStream(), sendAutoContinuation, sessionId: "s" });
+  await mount(renderer!, { design: "design-1", running: false, run: ended(card("度量", 1)), sendAutoContinuation, sessionId: "s" });
   assert.equal(refused(renderer!), 1);
 
-  await mount(renderer!, { design: "design-2", running: true, run: emptyRunStream(), send, sessionId: "s" });
+  await mount(renderer!, { design: "design-2", running: true, run: emptyRunStream(), sendAutoContinuation, sessionId: "s" });
   assert.equal(refused(renderer!), undefined);
-  await mount(renderer!, { design: "design-2", running: false, run: ended(card("度量", 1)), send, sessionId: "s" });
+  await mount(renderer!, { design: "design-2", running: false, run: ended(card("度量", 1)), sendAutoContinuation, sessionId: "s" });
   assert.equal(refused(renderer!), undefined);
   renderer!.unmount();
 });
@@ -231,24 +234,24 @@ test("a reworded repeat of the same step is the same step", async () => {
   // card again with a different number in it, is answered again, and the
   // design turns into an unattended loop of paid turns that never advances.
   const sent: string[] = [];
-  const send = (text: string) => sent.push(text);
+  const sendAutoContinuation = (text: string) => sent.push(text);
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
     renderer = create(createElement(Harness, {
       design: "design-1",
       running: false,
       run: emptyRunStream(),
-      send,
+      sendAutoContinuation,
       sessionId: "s",
     }));
   });
 
-  await mount(renderer!, { design: "design-1", running: true, run: emptyRunStream(), send, sessionId: "s" });
-  await mount(renderer!, { design: "design-1", running: false, run: ended(card("度量：压缩比")), send, sessionId: "s" });
+  await mount(renderer!, { design: "design-1", running: true, run: emptyRunStream(), sendAutoContinuation, sessionId: "s" });
+  await mount(renderer!, { design: "design-1", running: false, run: ended(card("度量：压缩比")), sendAutoContinuation, sessionId: "s" });
   assert.equal(sent.length, 1);
 
-  await mount(renderer!, { design: "design-1", running: true, run: emptyRunStream(), send, sessionId: "s" });
-  await mount(renderer!, { design: "design-1", running: false, run: ended(card("度量：压缩比 0.8")), send, sessionId: "s" });
+  await mount(renderer!, { design: "design-1", running: true, run: emptyRunStream(), sendAutoContinuation, sessionId: "s" });
+  await mount(renderer!, { design: "design-1", running: false, run: ended(card("度量：压缩比 0.8")), sendAutoContinuation, sessionId: "s" });
   assert.equal(sent.length, 1);
   renderer!.unmount();
 });
@@ -261,9 +264,9 @@ test("a new design's first ending is not refused by the previous design's step",
   // previous design already carried would be refused — an auto card with
   // nothing to press, unattended.
   const sent: string[] = [];
-  const send = (text: string) => sent.push(text);
+  const sendAutoContinuation = (text: string) => sent.push(text);
   const props = (design: string, running: boolean, run = emptyRunStream()) => ({
-    design, running, run, send, sessionId: "s",
+    design, running, run, sendAutoContinuation, sessionId: "s",
   });
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
@@ -329,9 +332,9 @@ function stalled(answer = "我又核对了一遍评测器。") {
 
 test("a no-confirm turn that ends with no card and no search is pushed once", async () => {
   const sent: string[] = [];
-  const send = (text: string) => sent.push(text);
+  const sendAutoContinuation = (text: string) => sent.push(text);
   const props = (run: ReturnType<typeof emptyRunStream>, running = false) => ({
-    checkpointMode: "auto" as const, design: "design-1", running, run, searchStarted: false, send, sessionId: "s",
+    checkpointMode: "auto" as const, design: "design-1", running, run, searchStarted: false, sendAutoContinuation, sessionId: "s",
   });
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
@@ -352,20 +355,51 @@ test("a no-confirm turn that ends with no card and no search is pushed once", as
   renderer!.unmount();
 });
 
+test("both automatic continuations leave through the marked channel, with the ending that sent them", async () => {
+  // The impersonation came from these two turns going out on the ordinary user
+  // send, which stores them as something the reader typed. They now leave
+  // through the one channel that carries the client's own origin, and the
+  // origin names the ending that sent it: a later automatic continuation has to
+  // do the same instead of inventing a second, unmarked channel.
+  const sent: Array<{ origin: ClientTurnOrigin; text: string }> = [];
+  const sendAutoContinuation = (text: string, origin: ClientTurnOrigin) => { sent.push({ origin, text }); };
+  const props = (design: string, running: boolean, run: ReturnType<typeof emptyRunStream>) => ({
+    checkpointMode: "auto" as const, design, running, run, searchStarted: false, sendAutoContinuation, sessionId: "s",
+  });
+  let renderer: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    renderer = create(createElement(Harness, props("design-1", false, emptyRunStream())));
+  });
+
+  // The automatic card: step 1 is carried forward, marked as the client's.
+  await mount(renderer!, props("design-1", true, emptyRunStream()));
+  await mount(renderer!, props("design-1", false, ended(card("度量", 1))));
+  assert.deepEqual(sent, [{ origin: "auto_continue", text: TEXT.evolve.checkpoint.autoContinue(1, 4) }]);
+
+  // The cardless stall of a second design: the same channel, its own origin.
+  await mount(renderer!, props("design-2", true, emptyRunStream()));
+  await mount(renderer!, props("design-2", false, stalled()));
+  assert.deepEqual(sent, [
+    { origin: "auto_continue", text: TEXT.evolve.checkpoint.autoContinue(1, 4) },
+    { origin: "auto_resume", text: TEXT.evolve.checkpoint.autoResume },
+  ]);
+  renderer!.unmount();
+});
+
 test("the stall push stays out of a design that was started with pauses", async () => {
   const sent: string[] = [];
-  const send = (text: string) => sent.push(text);
+  const sendAutoContinuation = (text: string) => sent.push(text);
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
     renderer = create(createElement(Harness, {
-      checkpointMode: "confirm", design: "design-1", running: false, run: emptyRunStream(), searchStarted: false, send, sessionId: "s",
+      checkpointMode: "confirm", design: "design-1", running: false, run: emptyRunStream(), searchStarted: false, sendAutoContinuation, sessionId: "s",
     }));
   });
   await mount(renderer!, {
-    checkpointMode: "confirm", design: "design-1", running: true, run: emptyRunStream(), searchStarted: false, send, sessionId: "s",
+    checkpointMode: "confirm", design: "design-1", running: true, run: emptyRunStream(), searchStarted: false, sendAutoContinuation, sessionId: "s",
   });
   await mount(renderer!, {
-    checkpointMode: "confirm", design: "design-1", running: false, run: stalled(), searchStarted: false, send, sessionId: "s",
+    checkpointMode: "confirm", design: "design-1", running: false, run: stalled(), searchStarted: false, sendAutoContinuation, sessionId: "s",
   });
   assert.equal(sent.length, 0);
   renderer!.unmount();
@@ -373,9 +407,9 @@ test("the stall push stays out of a design that was started with pauses", async 
 
 test("a turn after the search exists is not a stalled design", async () => {
   const sent: string[] = [];
-  const send = (text: string) => sent.push(text);
+  const sendAutoContinuation = (text: string) => sent.push(text);
   const props = (run: ReturnType<typeof emptyRunStream>, searchStarted: boolean) => ({
-    checkpointMode: "auto" as const, design: "design-1", running: false, run, searchStarted, send, sessionId: "s",
+    checkpointMode: "auto" as const, design: "design-1", running: false, run, searchStarted, sendAutoContinuation, sessionId: "s",
   });
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
@@ -419,9 +453,9 @@ test("a search an earlier design started is not this design's search", () => {
 
 test("a stalled second design is pushed even though the Session already ran a search", async () => {
   const sent: string[] = [];
-  const send = (text: string) => sent.push(text);
+  const sendAutoContinuation = (text: string) => sent.push(text);
   const props = (design: string, running: boolean, run = emptyRunStream(), searchStarted = false) => ({
-    checkpointMode: "auto" as const, design, running, run, searchStarted, send, sessionId: "s",
+    checkpointMode: "auto" as const, design, running, run, searchStarted, sendAutoContinuation, sessionId: "s",
   });
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
@@ -450,7 +484,7 @@ test("a turn that called create_evolve_run is not pushed", async () => {
   // another call — but that answer is part of the conversation the model is
   // about to read, not a stall with nothing to go on.
   const sent: string[] = [];
-  const send = (text: string) => sent.push(text);
+  const sendAutoContinuation = (text: string) => sent.push(text);
   const called = {
     ...stalled("the search did not start: …"),
     turns: [{
@@ -461,14 +495,14 @@ test("a turn that called create_evolve_run is not pushed", async () => {
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
     renderer = create(createElement(Harness, {
-      checkpointMode: "auto", design: "design-1", running: false, run: emptyRunStream(), searchStarted: false, send, sessionId: "s",
+      checkpointMode: "auto", design: "design-1", running: false, run: emptyRunStream(), searchStarted: false, sendAutoContinuation, sessionId: "s",
     }));
   });
   await mount(renderer!, {
-    checkpointMode: "auto", design: "design-1", running: true, run: emptyRunStream(), searchStarted: false, send, sessionId: "s",
+    checkpointMode: "auto", design: "design-1", running: true, run: emptyRunStream(), searchStarted: false, sendAutoContinuation, sessionId: "s",
   });
   await mount(renderer!, {
-    checkpointMode: "auto", design: "design-1", running: false, run: called, searchStarted: false, send, sessionId: "s",
+    checkpointMode: "auto", design: "design-1", running: false, run: called, searchStarted: false, sendAutoContinuation, sessionId: "s",
   });
   assert.equal(sent.length, 0);
   // It is still an ending the client will not move: the design is idle with no
@@ -487,9 +521,9 @@ test("a cardless ending is carried while the transcript is still catching up", a
   // shape of the 2/4 stall in #1328. The pace this Session was last seen to
   // have is still known, and is what keeps the design moving.
   const sent: string[] = [];
-  const send = (text: string) => sent.push(text);
+  const sendAutoContinuation = (text: string) => sent.push(text);
   const props = (checkpointMode: "auto" | "confirm" | undefined, running: boolean, run = emptyRunStream(), design?: string) => ({
-    checkpointMode, design, running, run, searchStarted: false, send, sessionId: "s",
+    checkpointMode, design, running, run, searchStarted: false, sendAutoContinuation, sessionId: "s",
   });
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
@@ -517,7 +551,7 @@ test("a stream that lost its deltas is still a design that ended", async () => {
   // Treating no turns as no evidence left the design stalled with the answer
   // in hand and nothing said.
   const sent: string[] = [];
-  const send = (text: string) => sent.push(text);
+  const sendAutoContinuation = (text: string) => sent.push(text);
   const dropped = {
     ...emptyRunStream(),
     finalContent: "检查点 2/4 到达。\n\n下一步本该启动搜索。",
@@ -527,14 +561,14 @@ test("a stream that lost its deltas is still a design that ended", async () => {
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
     renderer = create(createElement(Harness, {
-      checkpointMode: "auto", design: "design-1", running: false, run: emptyRunStream(), searchStarted: false, send, sessionId: "s",
+      checkpointMode: "auto", design: "design-1", running: false, run: emptyRunStream(), searchStarted: false, sendAutoContinuation, sessionId: "s",
     }));
   });
   await mount(renderer!, {
-    checkpointMode: "auto", design: "design-1", running: true, run: emptyRunStream(), searchStarted: false, send, sessionId: "s",
+    checkpointMode: "auto", design: "design-1", running: true, run: emptyRunStream(), searchStarted: false, sendAutoContinuation, sessionId: "s",
   });
   await mount(renderer!, {
-    checkpointMode: "auto", design: "design-1", running: false, run: dropped, searchStarted: false, send, sessionId: "s",
+    checkpointMode: "auto", design: "design-1", running: false, run: dropped, searchStarted: false, sendAutoContinuation, sessionId: "s",
   });
   assert.equal(sent.length, 1);
   assert.match(sent[0]!, /create_evolve_run/);
@@ -548,9 +582,9 @@ test("a cardless stall that comes back says the search has not started", async (
   // the search has not started, and the sentence that continues is written
   // out. Before this, the block was simply absent and the session sat idle.
   const sent: string[] = [];
-  const send = (text: string) => sent.push(text);
+  const sendAutoContinuation = (text: string) => sent.push(text);
   const props = (running: boolean, run = emptyRunStream()) => ({
-    checkpointMode: "auto" as const, design: "design-1", running, run, searchStarted: false, send, sessionId: "s",
+    checkpointMode: "auto" as const, design: "design-1", running, run, searchStarted: false, sendAutoContinuation, sessionId: "s",
   });
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
@@ -574,9 +608,9 @@ test("a started design with pauses gets neither a push nor a notice", async () =
   // person by construction. Saying the search has not started there would
   // describe a state the design is deliberately in.
   const sent: string[] = [];
-  const send = (text: string) => sent.push(text);
+  const sendAutoContinuation = (text: string) => sent.push(text);
   const props = (running: boolean, run = emptyRunStream()) => ({
-    checkpointMode: "confirm" as const, design: "design-1", running, run, searchStarted: false, send, sessionId: "s",
+    checkpointMode: "confirm" as const, design: "design-1", running, run, searchStarted: false, sendAutoContinuation, sessionId: "s",
   });
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
@@ -594,9 +628,9 @@ test("a search that appears takes the stop notice away", async () => {
   // exists there is nothing stalled, and a block that still said "the search
   // has not started" would be a lie the reader cannot dismiss.
   const sent: string[] = [];
-  const send = (text: string) => sent.push(text);
+  const sendAutoContinuation = (text: string) => sent.push(text);
   const props = (running: boolean, run = emptyRunStream(), searchStarted = false) => ({
-    checkpointMode: "auto" as const, design: "design-1", running, run, searchStarted, send, sessionId: "s",
+    checkpointMode: "auto" as const, design: "design-1", running, run, searchStarted, sendAutoContinuation, sessionId: "s",
   });
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
@@ -622,9 +656,9 @@ test("a search learned after the turn ended clears the stop", async () => {
   // to decide on. A notice that only cleared while looking at an ending would
   // keep claiming the search had not started while it was already running.
   const sent: string[] = [];
-  const send = (text: string) => sent.push(text);
+  const sendAutoContinuation = (text: string) => sent.push(text);
   const props = (running: boolean, run = emptyRunStream(), searchStarted = false) => ({
-    checkpointMode: "auto" as const, design: "design-1", running, run, searchStarted, send, sessionId: "s",
+    checkpointMode: "auto" as const, design: "design-1", running, run, searchStarted, sendAutoContinuation, sessionId: "s",
   });
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
@@ -648,13 +682,13 @@ test("a stop written before the transcript names the design is not lost", async 
   // notice written at the ending has no design yet. Binding it to the design
   // when it appears keeps it on screen; a *different* design still clears it.
   const sent: string[] = [];
-  const send = (text: string) => sent.push(text);
+  const sendAutoContinuation = (text: string) => sent.push(text);
   const props = (
     running: boolean,
     run = emptyRunStream(),
     checkpointMode?: "auto",
     design?: string,
-  ) => ({ checkpointMode, design, running, run, searchStarted: false, send, sessionId: "s" });
+  ) => ({ checkpointMode, design, running, run, searchStarted: false, sendAutoContinuation, sessionId: "s" });
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
     renderer = create(createElement(Harness, props(false)));
@@ -702,13 +736,13 @@ const PROSE_CHECKPOINT = [
 
 test("a paused design that ends on a prose checkpoint gets a hint and sends nothing", async () => {
   // A design started with pauses is waiting for a person by construction, so
-  // the client must not send: `autoResume` would skip the pauses that were
+  // the client must not sendAutoContinuation: `autoResume` would skip the pauses that were
   // asked for. What it can do is say the card is missing and name the exact
   // sentence that continues it.
   const sent: string[] = [];
-  const send = (text: string) => sent.push(text);
+  const sendAutoContinuation = (text: string) => sent.push(text);
   const props = (running: boolean, run = emptyRunStream(), searchStarted = false) => ({
-    checkpointMode: "confirm" as const, design: "design-1", running, run, searchStarted, send, sessionId: "s",
+    checkpointMode: "confirm" as const, design: "design-1", running, run, searchStarted, sendAutoContinuation, sessionId: "s",
   });
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
@@ -728,11 +762,11 @@ test("a paused design that ends on a prose checkpoint gets a hint and sends noth
 
 test("a later pause turn without checkpoint markers takes the confirm hint away", async () => {
   // Once the design moves on, a block that still offered to confirm step 2
-  // would send an answer for a checkpoint that is already answered.
+  // would sendAutoContinuation an answer for a checkpoint that is already answered.
   const sent: string[] = [];
-  const send = (text: string) => sent.push(text);
+  const sendAutoContinuation = (text: string) => sent.push(text);
   const props = (running: boolean, run = emptyRunStream()) => ({
-    checkpointMode: "confirm" as const, design: "design-1", running, run, searchStarted: false, send, sessionId: "s",
+    checkpointMode: "confirm" as const, design: "design-1", running, run, searchStarted: false, sendAutoContinuation, sessionId: "s",
   });
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
@@ -755,9 +789,9 @@ test("a confirm hint is not drawn once the design owns a search", async () => {
   // after the design's own search exists is not that, and a block claiming a
   // missing card would be wrong.
   const sent: string[] = [];
-  const send = (text: string) => sent.push(text);
+  const sendAutoContinuation = (text: string) => sent.push(text);
   const props = (running: boolean, run = emptyRunStream(), searchStarted = false) => ({
-    checkpointMode: "confirm" as const, design: "design-1", running, run, searchStarted, send, sessionId: "s",
+    checkpointMode: "confirm" as const, design: "design-1", running, run, searchStarted, sendAutoContinuation, sessionId: "s",
   });
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
@@ -780,9 +814,9 @@ test("one incidental checkpoint marker in a paused answer is not a hint", async 
   // A bare 「检查点 2/3」 can appear in a summary of work already done. The
   // block's button sends a confirmation, so one marker is not enough to earn
   // one.
-  const send = () => {};
+  const sendAutoContinuation = () => {};
   const props = (running: boolean, run = emptyRunStream()) => ({
-    checkpointMode: "confirm" as const, design: "design-1", running, run, searchStarted: false, send, sessionId: "s",
+    checkpointMode: "confirm" as const, design: "design-1", running, run, searchStarted: false, sendAutoContinuation, sessionId: "s",
   });
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
@@ -797,13 +831,13 @@ test("one incidental checkpoint marker in a paused answer is not a hint", async 
 
 test("an already-answered prose answer never sends a numbered confirmation", async () => {
   // The hint's button sends a confirmation into the conversation. A turn that
-  // reports the checkpoint as already answered must not send a numbered
+  // reports the checkpoint as already answered must not sendAutoContinuation a numbered
   // sentence for it; if the prose still has a title and a reply instruction the
   // hint is generic and names no step at all.
   const sent: string[] = [];
-  const send = (text: string) => sent.push(text);
+  const sendAutoContinuation = (text: string) => sent.push(text);
   const props = (running: boolean, run = emptyRunStream()) => ({
-    checkpointMode: "confirm" as const, design: "design-1", running, run, searchStarted: false, send, sessionId: "s",
+    checkpointMode: "confirm" as const, design: "design-1", running, run, searchStarted: false, sendAutoContinuation, sessionId: "s",
   });
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
@@ -858,7 +892,7 @@ test("an already-answered prose answer never sends a numbered confirmation", asy
 test("a numbered ask split from its heading by a blank line keeps its step", async () => {
   // A prose checkpoint can be split by blank lines; the ask still names step 2.
   const sent: string[] = [];
-  const send = (text: string) => sent.push(text);
+  const sendAutoContinuation = (text: string) => sent.push(text);
   const answer = [
     "**检查点 2/3 — 评估器已跑通，起始分数 0.480**",
     "",
@@ -867,7 +901,7 @@ test("a numbered ask split from its heading by a blank line keeps its step", asy
     "确认后进入检查点 3：分片数量/规模。",
   ].join("\n");
   const props = (running: boolean, run = emptyRunStream()) => ({
-    checkpointMode: "confirm" as const, design: "design-1", running, run, searchStarted: false, send, sessionId: "s",
+    checkpointMode: "confirm" as const, design: "design-1", running, run, searchStarted: false, sendAutoContinuation, sessionId: "s",
   });
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
@@ -886,7 +920,7 @@ test("a generic prose checkpoint gets a step-free confirm notice", async () => {
   // cp3's shape: a title line and a reply instruction, no ask in the closing
   // paragraph. The hint appears, sends nothing by itself, and carries no step.
   const sent: string[] = [];
-  const send = (text: string) => sent.push(text);
+  const sendAutoContinuation = (text: string) => sent.push(text);
   const answer = [
     "这是花钱前的最后一道关。",
     "",
@@ -895,7 +929,7 @@ test("a generic prose checkpoint gets a step-free confirm notice", async () => {
     "确认后我就调用 create_evolve_run 启动；回复「确认/开始」即按 6 次扩展启动。",
   ].join("\n");
   const props = (running: boolean, run = emptyRunStream()) => ({
-    checkpointMode: "confirm" as const, design: "design-1", running, run, searchStarted: false, send, sessionId: "s",
+    checkpointMode: "confirm" as const, design: "design-1", running, run, searchStarted: false, sendAutoContinuation, sessionId: "s",
   });
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {
@@ -915,9 +949,9 @@ test("a no-confirm design that ends on checkpoint prose is still pushed once", a
   // turn ended on prose is the stall the client answers itself, once, and the
   // prose markers must not turn that push into a confirmation.
   const sent: string[] = [];
-  const send = (text: string) => sent.push(text);
+  const sendAutoContinuation = (text: string) => sent.push(text);
   const props = (running: boolean, run = emptyRunStream()) => ({
-    checkpointMode: "auto" as const, design: "design-1", running, run, searchStarted: false, send, sessionId: "s",
+    checkpointMode: "auto" as const, design: "design-1", running, run, searchStarted: false, sendAutoContinuation, sessionId: "s",
   });
   let renderer: ReturnType<typeof create> | undefined;
   await act(async () => {

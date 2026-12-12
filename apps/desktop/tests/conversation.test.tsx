@@ -27,6 +27,7 @@ import { IdeaResearchCards } from "../src/views/idea/IdeaResearchCard.js";
 import { emptyRunStream, type RunStreamState } from "../src/run-stream/model.js";
 import type { RunReplay } from "../src/run-stream/replay.js";
 import { evolveCommand } from "../src/evolve/command.js";
+import { TEXT } from "../src/text.js";
 import { Conversation } from "../src/views/Conversation.js";
 
 const client = new Proxy({} as ApiClient, {
@@ -405,6 +406,36 @@ test("a message just sent keeps the placeholder back for a beat", () => {
   const markup = render({ pending: { content: "JUST-SENT" } });
   assert.match(markup, /JUST-SENT/);
   assert.doesNotMatch(markup, /正在思考/);
+});
+
+test("a client continuation is the client's own row, and the same words typed by hand are not", () => {
+  // The client carrying an unattended evolve design forward used to write a
+  // user-role message, so the transcript grew a bubble nobody typed. The turn
+  // is marked at the send instead, and this row is what the marker draws.
+  const continuation = "继续步骤 1/4。";
+  const label = TEXT.conversation.notices.auto_continue_notice!;
+  const auto = render({ detail: detail([message("auto-1", "user", continuation, "auto_continue_notice")]) });
+  assert.match(auto, /class="message assistant is-notice"/u);
+  assert.ok(auto.includes(label), "the client's own label is drawn");
+  assert.match(auto, /继续步骤 1\/4/u);
+  assert.doesNotMatch(auto, /class="message user"/u);
+
+  // Recognition is by the send's origin, never by the text: a reader who types
+  // the same sentence writes an ordinary message, and it stays one.
+  const typed = render({ detail: detail([message("typed-1", "user", continuation)]) });
+  assert.match(typed, /class="message user"/u);
+  assert.doesNotMatch(typed, /is-notice/u);
+});
+
+test("the pending echo of a client continuation is drawn as the client's notice, not as the reader's bubble", () => {
+  // The stored row is marked, but the optimistic echo is up for the length of
+  // the turn: leaving it an ordinary user row would impersonate the reader in
+  // the live transcript even though the persisted message does not.
+  const markup = render({ pending: { content: "继续步骤 1/4。", kind: "auto_continue_notice" } });
+  assert.match(markup, /class="message assistant is-notice"/u);
+  assert.ok(markup.includes(TEXT.conversation.notices.auto_continue_notice!));
+  assert.match(markup, /继续步骤 1\/4/u);
+  assert.doesNotMatch(markup, /class="message user"/u);
 });
 
 test("the run still streaming is the last thing in the transcript", () => {
@@ -847,6 +878,26 @@ test("a queued turn's leading row is not doubled beside the server's own record 
   });
   // The server's own record is the only copy on the wall.
   assert.equal(markup.match(/QUEUE-QUESTION/gu)?.length, 1, "the persisted question drew exactly once");
+});
+
+test("a client continuation is never drawn as the leading question of its run", () => {
+  // The leading row exists so a queued question is visible before the server
+  // persists it, and it draws the run's `prompt` as the reader's own words. For
+  // a turn the client sent itself that would put the impersonating bubble back
+  // for the length of the turn — the very thing the marked message removes. It
+  // waits for its own marked row instead.
+  const continuation: RunStreamState = {
+    ...emptyRunStream(),
+    clientOrigin: "auto_continue",
+    prompt: "CONTINUATION-SENTENCE",
+    runId: "run-continuation",
+    status: "running",
+  };
+  const markup = render({
+    detail: detail([message("question-a", "user", "OTHER-QUESTION")]),
+    run: continuation,
+  });
+  assert.doesNotMatch(markup, /CONTINUATION-SENTENCE/, "the continuation is not drawn as the reader's question");
 });
 
 test("a queued turn whose message is not on the wall yet keeps its leading row", () => {

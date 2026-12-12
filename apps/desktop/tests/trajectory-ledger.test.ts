@@ -75,6 +75,26 @@ describe("trajectory ledger", () => {
     assert.equal(ledger.entryCount, 4, "sub-agent, delta and state entries stay out");
   });
 
+  it("carries a client-sent turn's origin so the view can label it", () => {
+    // The model input keeps the continuation's text, so the row's own origin is
+    // the only thing that stops the board from reading it as the reader's turn.
+    const ledger = buildLedger(index([
+      entry("e1", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 1, timestamp: at(1) }),
+    ]), {
+      requests: [request("context:one", 1, {
+        rows: [
+          { kind: "user", text: "typed question", position: 0 },
+          { kind: "user", text: "继续步骤 1/4。", position: 1, clientOrigin: "auto_continue" },
+        ],
+      })],
+    });
+
+    const users = ledger.turns[0]!.rows.filter((row) => row.kind === "user");
+    assert.equal(users.length, 2);
+    assert.equal(users[0]!.clientOrigin, undefined, "a person's turn carries no origin");
+    assert.equal(users[1]!.clientOrigin, "auto_continue");
+  });
+
   it("numbers requests from the whole index and waits for the window", () => {
     const ledger = buildLedger(index([
       entry("e1", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 1, timestamp: at(1) }),

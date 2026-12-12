@@ -472,6 +472,9 @@ export const EN: Text = {
       system: "System",
       context: "Context",
       user: "User",
+      /* The model input keeps this turn's text, but nobody typed it: the client
+         carried a stalled automatic design forward. */
+      clientContinuation: "Client auto-continue",
       assistant: "Assistant",
       tool: "Tool",
       toolResult: "Tool result",
@@ -927,6 +930,10 @@ export const EN: Text = {
       timeout_notice: "Timeout",
       configuration_notice: "Configuration update",
       wake_notice: "Interruption recovery",
+      /* Not typed by the reader: the client carried a stalled automatic design
+         forward. The turn still reaches the model; the transcript has to say
+         whose words these are. */
+      auto_continue_notice: "Client auto-continue",
     },
     cancelledReason: "The run was cancelled",
     /** A stopped run shows what is in the workspace and lets the reader
