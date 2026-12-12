@@ -190,8 +190,7 @@ jobs:
         run: bash .ci/prepare-real-research.sh
       - name: Provision sandbox
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends bubblewrap
+          bash .ci/install-real-e2e-bubblewrap.sh
           sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --ro-bind / / --dev /dev true
       - name: Resolve the official Hyperbot pin

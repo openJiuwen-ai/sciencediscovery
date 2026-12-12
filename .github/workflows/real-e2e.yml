@@ -184,8 +184,7 @@ jobs:
       - name: Provision sandbox
         run: |
           if ! bwrap --unshare-user --ro-bind / / --dev /dev true 2>/dev/null; then
-            sudo apt-get update
-            sudo apt-get install --yes --no-install-recommends bubblewrap
+            bash .ci/install-real-e2e-bubblewrap.sh
             sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
           fi
           bwrap --ro-bind / / --dev /dev true
@@ -284,8 +283,7 @@ jobs:
       - name: Provision sandbox for the real permission smoke
         run: |
           if ! bwrap --unshare-user --ro-bind / / --dev /dev true 2>/dev/null; then
-            sudo apt-get update
-            sudo apt-get install --yes --no-install-recommends bubblewrap
+            bash .ci/install-real-e2e-bubblewrap.sh
             sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
           fi
           bwrap --ro-bind / / --dev /dev true
