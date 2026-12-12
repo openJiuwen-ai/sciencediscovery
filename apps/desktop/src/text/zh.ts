@@ -2558,7 +2558,6 @@ export const ZH = {
       },
       proxies: {
         defaultHeading: "全局设置",
-        current: "当前",
         default: "默认策略",
         defaultHint: "未单独设置代理的模块使用此策略。",
         serversHeading: "代理服务器",
