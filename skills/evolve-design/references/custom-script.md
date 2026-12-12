@@ -75,12 +75,17 @@ Probe first, in one call that is allowed to fail:
 `python -c "import importlib.util; print(importlib.util.find_spec('sciencediscovery_evolve') is not None)"`.
 If it prints `True`, copy the file from the installed package:
 `python -c "import shutil, sciencediscovery_evolve.evaluator_support as s; shutil.copy(s.__file__, '.')"`.
-In the packaged app the package is not importable, so use the frozen services launcher instead:
+In the packaged app the package is not importable, so use the frozen services launcher instead. It
+ships at `<install>/resources/envs-template/frozen/sd-services/sd-services/sd-services.exe` on
+Windows (bare `sd-services` on macOS); the dev rail keeps it at
+`<dataDir>/frozen/sd-services/sd-services/sd-services(.exe)` or
+`<repo>/.tmp-freeze-dist/sd-services/sd-services.exe`. With a reachable launcher,
 `<services-exe> evaluator-support --copy-to .` writes a byte-identical `./evaluator_support.py`, and
 `<services-exe> evaluator-support --print-path` prints the source path without writing. When
 neither is reachable — the usual packaged `run_shell`, a different interpreter with no access to
 the install tree — run the local check without the deadline and let the probe exercise it; that is
-the normal state, not "evolve is not initialised".
+the expected outcome there, not "evolve is not initialised". Step 2 of the skill has the same
+three cases.
 
 **Inputs the candidate may damage but not change the score.** `call_with_deadline` already sends the
 arguments over a process boundary, so the candidate owns only a copy. Where data stays in your own

@@ -36,7 +36,9 @@ Entry table -- services tree:
   mcp:<n>   sciencediscovery_gateway.<n>_mcp:main      (stdio MCP servers)
   gateway   sciencediscovery_gateway.app:main
   evaluator-support  DATA-ONLY: hands out the readable evaluator_support.py
-            (--copy-to <dir> / --print-path); imports no first-party module
+            (--copy-to <dir> / --print-path); imports no first-party module.
+            Frozen, only the services exe carries the data file: in a frozen
+            jw exe the name stays an unknown entry (exit 3).
 
 Design notes:
 - The dispatcher itself imports NOTHING beyond stdlib at module top;
@@ -54,7 +56,11 @@ Design notes:
   must NOT come from `evaluator_support.__file__`, which frozen points
   into the PYZ and does not exist on disk. It is dispatched before the
   tree tables and the static import surface so it also runs on a bare
-  checkout.
+  checkout. FROZEN, the dispatch is services-only (`SD_EXEC_TREE`), since
+  only that payload stages the file; a frozen jw exe keeps reporting the
+  name as an unknown entry. UNFROZEN it is available in every tree, which
+  is what lets the contract's own `python sd_exec_entry.py
+  evaluator-support --copy-to <dir>` run on a bare checkout.
 - Exit-code discipline: die() prints to stderr and exits 2 (usage) /
   3 (unknown entry) / 1 (entry crash re-raise). Node treats non-zero
   uniformly -- no caller distinguishes 1 vs 2 today, and none may.
@@ -112,6 +118,11 @@ for _stream in (sys.stdout, sys.stderr):
 # jw spec sets it to "jw"; the (upcoming) services spec sets "services".
 import os as _os
 
+# Read once, here: the data-only entry below is decided BEFORE the tree tables
+# are built. No first-party import is involved -- this is the same env lookup
+# the `_SD_TREE` assignment further down reuses.
+_SD_TREE_EARLY = _os.environ.get("SD_EXEC_TREE", "jw")
+
 
 def _die(code: int, message: str) -> None:
     print(f"sd-entry: {message}", file=sys.stderr)
@@ -134,7 +145,14 @@ def _die(code: int, message: str) -> None:
 # surface, so `python application/scripts/freeze/sd_exec_entry.py
 # evaluator-support --copy-to .` works on a bare checkout (the imports below
 # cannot be satisfied there). And it imports no first-party module, so it
-# behaves identically whichever tree was frozen.
+# adds no cold-start cost to either tree.
+#
+# Which runs may use it: only the services payload stages the data file, so a
+# FROZEN jw exe must not accept the name at all -- accepting it there could
+# only fail later with "no readable source", which reads like a broken install
+# instead of a command that exe never had. Unfrozen it stays available in
+# every tree: the contract's own verification command runs this file with the
+# default `jw` tree from a bare checkout.
 _EVALUATOR_SUPPORT_ENTRY = "evaluator-support"
 _EVALUATOR_SUPPORT_FILENAME = "evaluator_support.py"
 _EVALUATOR_SUPPORT_PACKAGE = "sciencediscovery_evolve"
@@ -208,6 +226,22 @@ def _evaluator_support_copy(directory: str) -> Path:
     return target
 
 
+def _evaluator_support_serviceable() -> bool:
+    """Whether THIS process is allowed to serve the data-only entry.
+
+    Frozen: only the services exe carries the staged data file, and the
+    services runtime hook pins SD_EXEC_TREE=services at build time. A frozen
+    jw exe therefore falls through to the normal entry flow, where the name is
+    an unknown entry (exit 3 + usage) -- the same answer it gave before this
+    entry existed.
+    Unfrozen: always allowed, whatever the (defaulted) tree says, because the
+    contract's own command runs this file directly on a bare checkout.
+    """
+    if getattr(sys, "_MEIPASS", None):
+        return _SD_TREE_EARLY == "services"
+    return True
+
+
 def _evaluator_support(args: list[str]) -> None:
     if args in (["--help"], ["-h"]):
         print(_EVALUATOR_SUPPORT_USAGE)
@@ -228,14 +262,22 @@ def _evaluator_support(args: list[str]) -> None:
 
 
 # Dispatched here, above the tree tables and the static import surface, so the
-# entry works both in a frozen exe and in a plain `python sd_exec_entry.py`
-# run from a checkout with no sd packages installed.
-if __name__ == "__main__" and sys.argv[1:2] == [_EVALUATOR_SUPPORT_ENTRY]:
+# entry works both in a frozen services exe and in a plain `python
+# sd_exec_entry.py` run from a checkout with no sd packages installed. When the
+# gate declines (frozen jw exe) the module keeps executing and main() reports
+# the usual unknown-entry error.
+if (
+    __name__ == "__main__"
+    and sys.argv[1:2] == [_EVALUATOR_SUPPORT_ENTRY]
+    and _evaluator_support_serviceable()
+):
     _evaluator_support(sys.argv[2:])
     raise SystemExit(0)
 
 
-_SD_TREE = _os.environ.get("SD_EXEC_TREE", "jw")
+# Same lookup, same value: `_SD_TREE_EARLY` exists only because the data-only
+# entry is decided before the tables are built.
+_SD_TREE = _SD_TREE_EARLY
 
 _JW_ENTRIES = {
     # The REAL console scripts from the jw tree's [project.scripts] --
@@ -359,10 +401,11 @@ def main() -> None:
 
     entry, rest = args[0], args[1:]
 
-    if entry == _EVALUATOR_SUPPORT_ENTRY:
+    if entry == _EVALUATOR_SUPPORT_ENTRY and _evaluator_support_serviceable():
         # Normally consumed by the module-level block above, before the static
         # import surface runs; handled here too so a caller that imports this
-        # module and calls main() gets the same behavior.
+        # module and calls main() gets the same behavior (including the frozen
+        # jw refusal, which falls through to the unknown-entry check below).
         _evaluator_support(rest)
         return
 
