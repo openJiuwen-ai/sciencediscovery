@@ -29,11 +29,6 @@ const SCRIPT = join(here, "scripts", "perf-two-strike.mjs");
 // when the host cannot answer — and it keeps the suite RUNNING on Linux rather
 // than skipping it, which is what the "computed, never hard-coded" note below
 // always meant.
-//
-// This block was dropped by the rebase auto-merge (main carries its own copy
-// beside its own `writeGate`), which is what turned the platform-suffixed cases
-// red on Linux: without it TAG resolved to `win` while the fixtures are named
-// `-linux`, so the chain read no gates at all.
 process.env.SD_PERF_MACHINE ??= "ci-mac-test";
 
 // The names are COMPUTED, never hard-coded: this test runs on both the mac and
@@ -331,161 +326,6 @@ test("trend chain caps at 30 entries (most recent kept)", () => {
   }
 });
 
-// --- platform-suffixed file names -------------------------------------------------
-// The platform-suffixed convention names a gate's file after the metric it
-// carries; the older layout named it after the gate. Both must load, because a
-// missing file is NOT an error here — it reads as "gate did not run" and an
-// empty entry is appended. A name that fails to load therefore looks exactly
-// like a gate that never ran, which is why each case below pins the loaded
-// row count rather than just the exit code.
-
-// D3 row shapes by gate kind: sessions docs nest rows under sessions[];
-// size/install/uninstall docs are flat rows[].
-//
-// This helper sat at the END of the file before the rebase and was dropped by
-// the auto-merge — main carries its own copy next to its own `writeGate`, and
-// the two bodies are byte-identical, so git resolved the region to main's
-// version and left `writeNamedGate` below calling a function that no longer
-// existed. Restored here rather than imported from main, so this file keeps
-// one definition.
-function gateDoc(gate, machine, rows) {
-  if (gate === "sessions") return { machine, kind: "sessions", sessions: [{ kind: rows[0]?.sessionKind ?? "warm", rows }] };
-  return { machine, kind: gate, rows };
-}
-
-function writeNamedGate(dir, name, gate, machine, rows) {
-  writeFileSync(join(dir, name), JSON.stringify(gateDoc(gate, machine, rows), null, 2));
-}
-
-test("platform-suffixed gate files load and strike across runs", () => {
-  const prev = mkdtempSync(join(tmpdir(), "two-strike-prev."));
-  const cur = mkdtempSync(join(tmpdir(), "two-strike-cur."));
-  try {
-    writeNamedGate(cur, "perf-1-installer-size-linux.json", "size", "linux-x64", [
-      REG("installer", "size", 700, 900),
-    ]);
-    // Run 1: first strike.
-    const first = runStrike(cur, prev);
-    assert.equal(first.status, 0);
-    assert.match(first.stdout, /1 rows across 1 gates/);
-    assert.match(first.stdout, /first strike \(warn\)/);
-
-    // Run 2: the same regression again — second strike. This only works if
-    // run 1's entry was actually written and read back under the new name.
-    const second = runStrike(cur, cur);
-    assert.equal(second.status, 1);
-    assert.match(second.stdout, /SECOND strike \(consecutive\)/);
-    const trend = JSON.parse(readFileSync(join(cur, "perf-history-linux.json"), "utf8"));
-    assert.equal(trend.history.length, 2);
-    assert.deepEqual(trend.history[1].regressions, ["linux-x64/size/installer"]);
-  } finally {
-    rmSync(cur, { recursive: true, force: true });
-    rmSync(prev, { recursive: true, force: true });
-  }
-});
-
-test("a mixed dir loads each gate once — the suffixed name wins, never both", () => {
-  const cur = mkdtempSync(join(tmpdir(), "two-strike-cur."));
-  try {
-    // A leftover legacy file next to the new one must NOT be ingested as a
-    // second copy of the same metric: that would double every row count and
-    // make one regression look like two strikes in one run.
-    writeNamedGate(cur, "perf-2-install-duration-linux.json", "install", "linux-x64", [
-      REG("install-extract", "install", 30000, 180000),
-    ]);
-    writeNamedGate(cur, "install.json", "install", "linux-x64", [OK("install-extract", "install")]);
-    const res = runStrike(cur);
-    assert.equal(res.status, 0);
-    assert.match(res.stdout, /1 rows across 1 gates/);
-    const trend = JSON.parse(readFileSync(join(cur, "perf-history-linux.json"), "utf8"));
-    assert.equal(trend.history[0].gates.length, 1);
-    assert.deepEqual(trend.history[0].regressions, ["linux-x64/install/install-extract"]);
-  } finally {
-    rmSync(cur, { recursive: true, force: true });
-  }
-});
-
-test("a legacy-only dir still writes trend.json — desktop platforms unchanged", () => {
-  const cur = mkdtempSync(join(tmpdir(), "two-strike-cur."));
-  try {
-    writeGate(cur, "sessions", "ci-win", [OK("run-enqueue", "first")]);
-    const res = runStrike(cur);
-    assert.equal(res.status, 0);
-    // The carrier name must not drift onto the new convention for a platform
-    // that never used it — the desktop CI downloads trend.json by name.
-    assert.ok(existsSync(join(cur, "trend.json")));
-    assert.ok(!existsSync(join(cur, "perf-history-linux.json")));
-    const trend = JSON.parse(readFileSync(join(cur, "trend.json"), "utf8"));
-    assert.equal(trend.history.length, 1);
-  } finally {
-    rmSync(cur, { recursive: true, force: true });
-  }
-});
-
-test("a suffixed carrier is read from --previous and written back under the same name", () => {
-  const prev = mkdtempSync(join(tmpdir(), "two-strike-prev."));
-  const cur = mkdtempSync(join(tmpdir(), "two-strike-cur."));
-  try {
-    // The previous run's artifact carries the chain under the suffixed name.
-    // If it were not read, the chain would silently restart every run and a
-    // second strike could never fire.
-    writeFileSync(
-      join(prev, "perf-history-linux.json"),
-      JSON.stringify({ history: [{ runId: "r0", regressions: [], gates: [] }] }),
-    );
-    writeNamedGate(cur, "perf-1-installer-size-linux.json", "size", "linux-x64", [OK("installer", "size")]);
-    const res = runStrike(cur, prev);
-    assert.equal(res.status, 0);
-    // Written back under the name this dir already speaks — never forked into
-    // a second carrier, which would split one chain in two.
-    assert.ok(existsSync(join(cur, "perf-history-linux.json")));
-    assert.ok(!existsSync(join(cur, "trend.json")));
-    const trend = JSON.parse(readFileSync(join(cur, "perf-history-linux.json"), "utf8"));
-    assert.equal(trend.history.length, 2);
-    assert.equal(trend.history[0].runId, "r0");
-    assert.equal(trend.history[1].summary.ok, 1);
-  } finally {
-    rmSync(cur, { recursive: true, force: true });
-    rmSync(prev, { recursive: true, force: true });
-  }
-});
-
-test("no gate file under either name behaves exactly as before", () => {
-  const cur = mkdtempSync(join(tmpdir(), "two-strike-cur."));
-  try {
-    // The regression guard for the silent-degradation hazard: an unrecognised
-    // name must not become a new "gate did not run" path with different
-    // output, and must not invent rows.
-    const res = runStrike(cur);
-    assert.equal(res.status, 0);
-    assert.match(res.stdout, /no gate JSON under the metrics dir \(gates did not run\)/);
-    const trend = JSON.parse(readFileSync(join(cur, "trend.json"), "utf8"));
-    assert.equal(trend.history.length, 1);
-    assert.deepEqual(trend.history[0].gates, []);
-    assert.deepEqual(trend.history[0].regressions, []);
-  } finally {
-    rmSync(cur, { recursive: true, force: true });
-  }
-});
-
-test("the chain carrier is never ingested as a gate under either name", () => {
-  const cur = mkdtempSync(join(tmpdir(), "two-strike-cur."));
-  try {
-    writeGate(cur, "sessions", "ci-mac", [OK("run-enqueue", "first")]);
-    // Both carrier names present, both must be ignored as gates.
-    writeFileSync(join(cur, "trend.json"), JSON.stringify({ history: [{ regressions: ["ci-mac/first/run-enqueue"], gates: [] }] }));
-    writeFileSync(
-      join(cur, "perf-history-linux.json"),
-      JSON.stringify({ history: [{ regressions: ["ci-mac/first/run-enqueue"], gates: [] }] }),
-    );
-    const res = runStrike(cur);
-    assert.equal(res.status, 0);
-    assert.match(res.stdout, /1 rows across 1 gates/);
-  } finally {
-    rmSync(cur, { recursive: true, force: true });
-  }
-});
-
 // --- F2: the compat fallbacks must be EXECUTED, not just described -----------
 //
 // The PR calls these fallbacks the critical ones, yet the rewritten suite wrote
@@ -565,6 +405,166 @@ test("F2b: a LEGACY sessions.json in --current reports a regression ONCE, not on
       "the legacy sessions.json regression is reported exactly once",
     );
     assert.equal(entry.summary.regression, 1, "the legacy sessions.json summary counts one regression, not three");
+  } finally {
+    rmSync(cur, { recursive: true, force: true });
+  }
+});
+
+// --- platform-suffixed file names -------------------------------------------------
+// The platform-suffixed convention names a gate's file after the metric it
+// carries; the older layout named it after the gate. Both must load, because a
+// missing file is NOT an error here — it reads as "gate did not run" and an
+// empty entry is appended. A name that fails to load therefore looks exactly
+// like a gate that never ran, which is why each case below pins the loaded
+// row count rather than just the exit code.
+//
+// The GATE names below are hard-coded to `-linux` on purpose: the point is that
+// a reader finds a metric whatever platform wrote it, so this suite must stay
+// green on a mac or win host reading a linux artifact. The CARRIER name is the
+// opposite — it is what THIS process writes, so it is computed (`historyPath`)
+// and would be wrong to pin to one platform.
+//
+// These cases predate the shared name table and assumed the chain wrote its
+// carrier under the SAME convention as the gates it found (a legacy-only dir
+// got `trend.json`). The contract is now one-directional — write the new name,
+// read both — because a carrier whose name follows the gates it happened to
+// find lets one chain fork into two files. All three CI chains look for
+// `perf-history-*.json` first and `trend.json` second, so the new name is
+// always the one they find.
+
+function gateDoc(gate, machine, rows) {
+  if (gate === "sessions") return { machine, kind: "sessions", sessions: [{ kind: rows[0]?.sessionKind ?? "warm", rows }] };
+  return { machine, kind: gate, rows };
+}
+function writeNamedGate(dir, name, gate, machine, rows) {
+  writeFileSync(join(dir, name), JSON.stringify(gateDoc(gate, machine, rows), null, 2));
+}
+
+test("platform-suffixed gate files load and strike across runs", () => {
+  const prev = mkdtempSync(join(tmpdir(), "two-strike-prev."));
+  const cur = mkdtempSync(join(tmpdir(), "two-strike-cur."));
+  try {
+    writeNamedGate(cur, "perf-1-installer-size-linux.json", "size", "linux-x64", [
+      REG("installer", "size", 700, 900),
+    ]);
+    // Run 1: first strike.
+    const first = runStrike(cur, prev);
+    assert.equal(first.status, 0);
+    assert.match(first.stdout, /1 rows across 1 gates/);
+    assert.match(first.stdout, /first strike \(warn\)/);
+
+    // Run 2: the same regression again — second strike. This only works if
+    // run 1's entry was actually written and read back under the new name.
+    const second = runStrike(cur, cur);
+    assert.equal(second.status, 1);
+    assert.match(second.stdout, /SECOND strike \(consecutive\)/);
+    const trend = JSON.parse(readFileSync(historyPath(cur), "utf8"));
+    assert.equal(trend.history.length, 2);
+    assert.deepEqual(trend.history[1].regressions, ["linux-x64/size/installer"]);
+  } finally {
+    rmSync(cur, { recursive: true, force: true });
+    rmSync(prev, { recursive: true, force: true });
+  }
+});
+
+test("a mixed dir loads each gate once — the suffixed name wins, never both", () => {
+  const cur = mkdtempSync(join(tmpdir(), "two-strike-cur."));
+  try {
+    // A leftover legacy file next to the new one must NOT be ingested as a
+    // second copy of the same metric: that would double every row count and
+    // make one regression look like two strikes in one run.
+    writeNamedGate(cur, "perf-2-install-duration-linux.json", "install", "linux-x64", [
+      REG("install-extract", "install", 30000, 180000),
+    ]);
+    writeNamedGate(cur, "install.json", "install", "linux-x64", [OK("install-extract", "install")]);
+    const res = runStrike(cur);
+    assert.equal(res.status, 0);
+    assert.match(res.stdout, /1 rows across 1 gates/);
+    const trend = JSON.parse(readFileSync(historyPath(cur), "utf8"));
+    assert.equal(trend.history[0].gates.length, 1);
+    assert.deepEqual(trend.history[0].regressions, ["linux-x64/install/install-extract"]);
+  } finally {
+    rmSync(cur, { recursive: true, force: true });
+  }
+});
+
+test("a legacy-only dir still chains — the carrier is written under this platform's new name", () => {
+  const cur = mkdtempSync(join(tmpdir(), "two-strike-cur."));
+  try {
+    writeGate(cur, "sessions", "ci-win", [OK("run-enqueue", "first")]);
+    const res = runStrike(cur);
+    assert.equal(res.status, 0);
+    // One carrier, under the new name. The legacy `trend.json` is READ for the
+    // 14-day window and never written, so a chain can never fork into two files
+    // that disagree about which run was last.
+    assert.ok(existsSync(historyPath(cur)), "the chain is carried under this platform's new name");
+    assert.ok(!existsSync(join(cur, "trend.json")), "no legacy carrier is written — the chain has one name");
+    const trend = JSON.parse(readFileSync(historyPath(cur), "utf8"));
+    assert.equal(trend.history.length, 1);
+  } finally {
+    rmSync(cur, { recursive: true, force: true });
+  }
+});
+
+test("a suffixed carrier is read from --previous and written back under this platform's name", () => {
+  const prev = mkdtempSync(join(tmpdir(), "two-strike-prev."));
+  const cur = mkdtempSync(join(tmpdir(), "two-strike-cur."));
+  try {
+    // The previous run's artifact carries the chain under the suffixed name.
+    // If it were not read, the chain would silently restart every run and a
+    // second strike could never fire.
+    writeFileSync(
+      join(prev, "perf-history-linux.json"),
+      JSON.stringify({ history: [{ runId: "r0", regressions: [], gates: [] }] }),
+    );
+    writeNamedGate(cur, "perf-1-installer-size-linux.json", "size", "linux-x64", [OK("installer", "size")]);
+    const res = runStrike(cur, prev);
+    assert.equal(res.status, 0);
+    // Written back under the name THIS process writes — never forked into a
+    // second carrier, which would split one chain in two.
+    assert.ok(existsSync(historyPath(cur)));
+    assert.ok(!existsSync(join(cur, "trend.json")));
+    const trend = JSON.parse(readFileSync(historyPath(cur), "utf8"));
+    assert.equal(trend.history.length, 2);
+    assert.equal(trend.history[0].runId, "r0");
+    assert.equal(trend.history[1].summary.ok, 1);
+  } finally {
+    rmSync(cur, { recursive: true, force: true });
+    rmSync(prev, { recursive: true, force: true });
+  }
+});
+
+test("no gate file under either name behaves exactly as before", () => {
+  const cur = mkdtempSync(join(tmpdir(), "two-strike-cur."));
+  try {
+    // The regression guard for the silent-degradation hazard: an unrecognised
+    // name must not become a new "gate did not run" path with different
+    // output, and must not invent rows.
+    const res = runStrike(cur);
+    assert.equal(res.status, 0);
+    assert.match(res.stdout, /no gate JSON under the metrics dir \(gates did not run\)/);
+    const trend = JSON.parse(readFileSync(historyPath(cur), "utf8"));
+    assert.equal(trend.history.length, 1);
+    assert.deepEqual(trend.history[0].gates, []);
+    assert.deepEqual(trend.history[0].regressions, []);
+  } finally {
+    rmSync(cur, { recursive: true, force: true });
+  }
+});
+
+test("the chain carrier is never ingested as a gate under either name", () => {
+  const cur = mkdtempSync(join(tmpdir(), "two-strike-cur."));
+  try {
+    writeGate(cur, "sessions", "ci-mac", [OK("run-enqueue", "first")]);
+    // Both carrier names present, both must be ignored as gates.
+    writeFileSync(join(cur, "trend.json"), JSON.stringify({ history: [{ regressions: ["ci-mac/first/run-enqueue"], gates: [] }] }));
+    writeFileSync(
+      join(cur, "perf-history-linux.json"),
+      JSON.stringify({ history: [{ regressions: ["ci-mac/first/run-enqueue"], gates: [] }] }),
+    );
+    const res = runStrike(cur);
+    assert.equal(res.status, 0);
+    assert.match(res.stdout, /1 rows across 1 gates/);
   } finally {
     rmSync(cur, { recursive: true, force: true });
   }

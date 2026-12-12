@@ -26,9 +26,18 @@
 // PLATFORM
 // --------
 // The main body of every name is byte-identical across platforms; only the
-// trailing `-win` / `-mac` differs. A reader must therefore try BOTH platform
-// variants (an artifact dir downloaded on any machine can hold either), while
-// a writer picks exactly one from the platform it runs on.
+// trailing `-win` / `-mac` / `-linux` differs. A reader must therefore try
+// EVERY platform variant (an artifact dir downloaded on any machine can hold
+// any of them), while a writer picks exactly one from the platform it runs on.
+//
+// `linux` is not a desktop platform: it ships a single-file binary, so it has
+// no Electron sessions and therefore no ③④. It still files ①②⑥ and ⑤ under
+// the same metric numbers — the number comes from the six-metric parent, not
+// from how many metrics a platform happens to measure, so a shared status
+// board can never see two different metrics wearing one number. Its ⑤ arrives
+// in the D3 `sessions` shape rather than this module's flat `rows` (see
+// readSessionsView), because Linux's api-only gate has no shell session to
+// slice at.
 //
 // ③④⑤ AND THE LEGACY `sessions.json`
 // -----------------------------------
@@ -96,7 +105,7 @@ const METRICS = {
   history: { kind: "history", legacy: "trend.json" },
 };
 
-export const PLATFORM_TAGS = ["win", "mac"];
+export const PLATFORM_TAGS = ["win", "mac", "linux"];
 
 /** The new name for a metric on one platform. */
 export function metricFileName(id, platform) {
@@ -110,21 +119,27 @@ export function metricFileName(id, platform) {
 
 /** The platform this process is writing for.
  *
- * `process.platform` is the authority — a Linux dev box writing a metrics dir
- * would produce a file no reader can place, so it is refused rather than
+ * `process.platform` is the authority — a host whose platform no reader can
+ * place would produce a file nothing can find, so it is refused rather than
  * guessed. `SD_PERF_MACHINE` (the D3 machine tag CI sets, e.g.
- * `windows-latest-x64` / `macos-15-arm64`) is the fallback for the one case
- * process.platform cannot answer: a cross-platform driver that knows which
- * machine it is collecting for. */
+ * `windows-latest-x64` / `macos-15-arm64` / `linux-x64`) is the fallback for
+ * the one case process.platform cannot answer: a cross-platform driver that
+ * knows which machine it is collecting for.
+ *
+ * Linux is a first-class writer, not a fallback: the binary release job runs
+ * `perf-two-strike.mjs` on ubuntu runners, so refusing linux would crash the
+ * chain on the very platform main added. */
 export function writerPlatform(env = process.env) {
   if (process.platform === "win32") return "win";
   if (process.platform === "darwin") return "mac";
+  if (process.platform === "linux") return "linux";
   const tag = String(env.SD_PERF_MACHINE || "").toLowerCase();
   if (tag.includes("win")) return "win";
   if (tag.includes("mac") || tag.includes("darwin") || tag.includes("osx")) return "mac";
+  if (tag.includes("linux")) return "linux";
   throw new Error(
     "perf-metrics-files: cannot tell which platform this run is for — " +
-      "neither process.platform (win32/darwin) nor SD_PERF_MACHINE names one",
+      "neither process.platform (win32/darwin/linux) nor SD_PERF_MACHINE names one",
   );
 }
 
@@ -340,11 +355,33 @@ export function readSessionsView(dir) {
   // ⑤'s rows merge into whichever session produced them: the renderer's ⑤ block
   // collects api rows PER session and merges across rounds, so a chat row must
   // land on its own session, not on a synthetic one.
+  //
+  // TWO SHAPES, ONE METRIC. The desktop gates write ⑤ flat (`rows`, because the
+  // split filed it out of the session array); Linux's api-only gate writes the
+  // D3 `sessions` array, because it has no Electron shell session to slice at
+  // and groups by the chat window's own opening marker instead. Both files are
+  // named `perf-5-first-chat-<plat>.json`, so reading only `rows` made a Linux
+  // ⑤ with nine judged rows render as 未运行 — a file that exists and measured
+  // something, reported as a gate that never ran.
   if (chat) {
-    for (const r of chat.doc.rows || []) ensure(r.sessionKind || "first").rows.push(r);
+    // The D3 fallback is gated on a NEW-name hit. `sessions.json` is the legacy
+    // name of all three metrics AND it carries a `sessions` array, so an
+    // ungated fallback resurrected the stale run's rows out of a leftover
+    // pre-rename file — exactly what the mixed-dir branch above exists to
+    // prevent (F6: a leftover sessions.json next to a new-name file must not
+    // serve the stale run). A legacy hit contributes only its scalar fields
+    // through `docs` below, never its rows.
+    const chatRows = !chat.legacy && Array.isArray(chat.doc.sessions)
+      ? chat.doc.sessions.flatMap((s) => (s?.rows ?? []).map((r) => ({ sessionKind: r.sessionKind ?? s?.kind, ...r })))
+      : chat.doc.rows || [];
+    for (const r of chatRows) ensure(r.sessionKind || "first").rows.push(r);
     // The ledger rides on the session that judged the chat — the renderer looks
-    // for a session whose firstChat is complete (see acctSource there).
-    const ledger = chat.doc.firstChat;
+    // for a session whose firstChat is complete (see acctSource there). The
+    // desktop shape carries it on the doc; the D3 shape carries one per session.
+    // Same gate as the rows: a legacy document's ledger belongs to the stale run.
+    const ledger = !chat.legacy
+      ? chat.doc.firstChat ?? (chat.doc.sessions ?? []).find((s) => s?.firstChat)?.firstChat
+      : null;
     if (ledger) {
       const owner = sessions.find((s) => s.kind === (chat.doc.ledgerSessionKind || "first")) ?? sessions[0];
       if (owner) owner.firstChat = ledger;
