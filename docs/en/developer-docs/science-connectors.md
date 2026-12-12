@@ -117,6 +117,63 @@ A finished `page_export` offers its files as `ArtifactCandidate`s with size and 
 
 Test entry points are `services/gateway/tests/test_stevin_mcp.py` (the bridge against a fake `stevin-mcp`), `packages/mcp-sources/src/stevin.test.ts` (manifest, input bounds and normalization), and the API journey `test/api/stevin-source.mjs` (an owned fake Stevin and a scripted model through Session enablement, permission decisions and a stopped Stevin).
 
+### 6.1 Keeping the mathematics Skills in step with Stevin
+
+Five bundled Skills are written from Stevin's agents: `derivation-planning`, `adversarial-review`, `verbatim-citation` and `claim-testing` from their prompts, and `stevin-mathematics` from the Chair's prompt, Stevin's notes on the workspace and its MCP tools. They state the method in prose; they are not copies. Each `SKILL.md` names what it was written from, under `metadata` in its frontmatter:
+
+| Key | Holds |
+| --- | --- |
+| `source` | Stevin's repository |
+| `source-commit` | the Stevin commit the Skill was last checked against |
+| `source-prompts` | the prompts of `agents/prompts.py` it was written from |
+| `source-files` | other Stevin files it was written from (`stevin-mathematics` only) |
+| `source-tools` | the `stevin-mcp` tools it describes (`stevin-mathematics` only) |
+
+Whether a Skill needs work is a check without a model. In a Stevin checkout, `scripts/prompt-drift.py` compares the named prompts as Stevin's agents receive them, and the tools as `tools/list` lists them, between two commits; it exits 0 when nothing named moved:
+
+```bash
+uv run python scripts/prompt-drift.py --since <source-commit> --until <new commit> <source-prompts…> --tool <tool>…
+git diff <source-commit> <new commit> -- <source-files…>
+```
+
+When something moved, the Skill is updated with a coding assistant. Give it this prompt, with the Stevin commit to update to:
+
+```text
+Update ScienceDiscovery's bundled Skills that were written from Stevin (https://github.com/ThinkFlowLab/stevin) to Stevin
+commit <NEW>.
+
+1. Clone Stevin, or fetch it, and check out <NEW>. In ScienceDiscovery, find every skills/*/SKILL.md whose frontmatter
+   has metadata.source set to Stevin's repository.
+2. For each such Skill, in the Stevin checkout run
+   uv run python scripts/prompt-drift.py --since <its source-commit> --until <NEW> <its source-prompts> --tool <each of its source-tools>
+   and, if it has source-files, git diff <its source-commit> <NEW> -- <its source-files>.
+   If the script exits 0 and the diff is empty, change nothing but source-commit, and go to the next Skill.
+3. For each prompt, tool or file that changed, decide from its diff alone whether it changes the method the Skill
+   states. Rewrite only the parts of the Skill that the change touches, under these rules:
+   - state the method as prose for ScienceDiscovery's agents; do not copy a prompt's text;
+   - leave out what Stevin enforces in its own code and anything that exists only inside Stevin (its marks, rows,
+     lanes or agents), unless the Skill is stevin-mathematics and the agent reaches it through the Stevin tools;
+   - add nothing the changed text does not say; keep the frontmatter name and the description's "NOT" sentence;
+   - in stevin-mathematics, name the tools as ScienceDiscovery's agent sees them (mcp__stevin__<tool>), and follow
+     services/gateway/src/sciencediscovery_gateway/stevin_mcp.py and packages/mcp-sources/src/stevin.ts: if a tool
+     was added, removed or changed its arguments, those two files and their tests change too;
+   - keep the closing "Written from the method of …" line, naming the prompts as metadata.source-prompts does.
+4. Set metadata.source-commit to <NEW>, and update source-prompts, source-files and source-tools if the Skill now
+   rests on different ones. If the Skill's text changed, raise metadata.version and the Skill's entry in
+   BUILT_IN_VERSIONS (packages/specialist/src/skills.ts) together: the patch number for a correction, the minor number
+   for a new step of the method.
+5. Run the tests that read the bundled Skills, then the static layer:
+   pnpm build
+   (cd packages/specialist && node --import tsx --test src/skills.test.ts src/bundled-references.test.ts)
+   (cd services/api && node --import tsx --test src/skills.test.ts)
+   pnpm ci:l1
+6. Open a pull request whose body lists, per Skill, the prompts, tools and files that changed with the script's output,
+   and what was rewritten because of each. A prompt that changed without changing the method is listed with "no
+   change to the Skill" and why.
+```
+
+The pull request is reviewed against the script's diffs: each rewritten passage should follow from one of them.
+
 ## 7. Download and PDF extraction
 
 1. MCP query/prepare returns an `ArtifactCandidate` without downloading.

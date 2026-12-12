@@ -208,6 +208,63 @@ DbRecord 节点保留首次读取时的标题和摘要，因此一行先以 `ope
 `packages/mcp-sources/src/stevin.test.ts`（manifest、输入边界与结果标准化），以及 API 旅程
 `test/api/stevin-source.mjs`（自有的伪造 Stevin 和脚本化模型，覆盖会话启用、权限决定和 Stevin 停止的情形）。
 
+### 6.1 让数学 Skills 与 Stevin 保持一致
+
+有五个内置 Skill 是依据 Stevin 的智能体写成的：`derivation-planning`、`adversarial-review`、`verbatim-citation` 和 `claim-testing` 依据其提示词，`stevin-mathematics` 依据 Chair 的提示词、Stevin 关于工作区的说明及其 MCP 工具。它们用文字陈述方法，而不是复制。每个 `SKILL.md` 在 frontmatter 的 `metadata` 中写明其来源：
+
+| 键 | 内容 |
+| --- | --- |
+| `source` | Stevin 的代码仓库 |
+| `source-commit` | 该 Skill 最近一次核对时所对照的 Stevin 提交 |
+| `source-prompts` | 它所依据的 `agents/prompts.py` 中的提示词 |
+| `source-files` | 它所依据的其他 Stevin 文件（仅 `stevin-mathematics`） |
+| `source-tools` | 它所描述的 `stevin-mcp` 工具（仅 `stevin-mathematics`） |
+
+某个 Skill 是否需要修改，可以不借助模型来检查。在 Stevin 的检出目录中，`scripts/prompt-drift.py` 在两个提交之间比较指定的提示词（按 Stevin 智能体实际收到的文本）和工具（按 `tools/list` 列出的内容）；若指定的内容都没有变化，则以 0 退出：
+
+```bash
+uv run python scripts/prompt-drift.py --since <source-commit> --until <新提交> <source-prompts…> --tool <工具>…
+git diff <source-commit> <新提交> -- <source-files…>
+```
+
+若有变化，则借助编码助手更新该 Skill。把下面的提示词交给它，并填入要更新到的 Stevin 提交（提示词为英文）：
+
+```text
+Update ScienceDiscovery's bundled Skills that were written from Stevin (https://github.com/ThinkFlowLab/stevin) to Stevin
+commit <NEW>.
+
+1. Clone Stevin, or fetch it, and check out <NEW>. In ScienceDiscovery, find every skills/*/SKILL.md whose frontmatter
+   has metadata.source set to Stevin's repository.
+2. For each such Skill, in the Stevin checkout run
+   uv run python scripts/prompt-drift.py --since <its source-commit> --until <NEW> <its source-prompts> --tool <each of its source-tools>
+   and, if it has source-files, git diff <its source-commit> <NEW> -- <its source-files>.
+   If the script exits 0 and the diff is empty, change nothing but source-commit, and go to the next Skill.
+3. For each prompt, tool or file that changed, decide from its diff alone whether it changes the method the Skill
+   states. Rewrite only the parts of the Skill that the change touches, under these rules:
+   - state the method as prose for ScienceDiscovery's agents; do not copy a prompt's text;
+   - leave out what Stevin enforces in its own code and anything that exists only inside Stevin (its marks, rows,
+     lanes or agents), unless the Skill is stevin-mathematics and the agent reaches it through the Stevin tools;
+   - add nothing the changed text does not say; keep the frontmatter name and the description's "NOT" sentence;
+   - in stevin-mathematics, name the tools as ScienceDiscovery's agent sees them (mcp__stevin__<tool>), and follow
+     services/gateway/src/sciencediscovery_gateway/stevin_mcp.py and packages/mcp-sources/src/stevin.ts: if a tool
+     was added, removed or changed its arguments, those two files and their tests change too;
+   - keep the closing "Written from the method of …" line, naming the prompts as metadata.source-prompts does.
+4. Set metadata.source-commit to <NEW>, and update source-prompts, source-files and source-tools if the Skill now
+   rests on different ones. If the Skill's text changed, raise metadata.version and the Skill's entry in
+   BUILT_IN_VERSIONS (packages/specialist/src/skills.ts) together: the patch number for a correction, the minor number
+   for a new step of the method.
+5. Run the tests that read the bundled Skills, then the static layer:
+   pnpm build
+   (cd packages/specialist && node --import tsx --test src/skills.test.ts src/bundled-references.test.ts)
+   (cd services/api && node --import tsx --test src/skills.test.ts)
+   pnpm ci:l1
+6. Open a pull request whose body lists, per Skill, the prompts, tools and files that changed with the script's output,
+   and what was rewritten because of each. A prompt that changed without changing the method is listed with "no
+   change to the Skill" and why.
+```
+
+拉取请求按脚本给出的差异进行评审：每一处改写都应能从其中某一处差异推出。
+
 ## 7. 下载与 PDF 抽取
 
 检索和文件传输是不同动作：
