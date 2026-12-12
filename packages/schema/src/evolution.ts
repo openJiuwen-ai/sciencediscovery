@@ -488,6 +488,11 @@ export interface EvolveRunSummary {
    *  `succeeded` status and a real improvement otherwise hide completely. */
   stoppedEarly?: string;
   tokens: number;
+  /** Present and true when the reported `tokens` is only a lower bound because
+   *  at least one model call never said what it cost. Absent means every call
+   *  reported its usage — including a genuine `tokens: 0` — and on records
+   *  written before this field existed. */
+  usageUnknown?: true;
 }
 
 export interface EvolveGoal {
@@ -680,7 +685,19 @@ export interface EvolveRun {
   sessionId: string;
   startedAt?: string;
   status: EvolveRunStatus;
+  /** The reported token total, and whether it is complete. */
   tokens: number;
+  /**
+   * Present and true when at least one model call failed, was abandoned, or
+   * answered without a `usage` object, so `tokens` is only a lower bound of
+   * what the run may have spent.
+   *
+   * Absent on runs whose every call reported its usage, and on records written
+   * before this field existed — absent therefore means "known", never
+   * "unknown", so an old record is not retroactively guessed at. A run that
+   * genuinely spent nothing carries `tokens: 0` without this marker.
+   */
+  usageUnknown?: true;
 }
 
 /** Why a candidate did not commit. The three refusals need opposite fixes, so
@@ -846,7 +863,7 @@ export type EvolveEvent =
     stopReason?: string;
     type: "search_finished";
   }
-  | { cents: number; tokens: number; type: "cost" }
+  | { cents: number; tokens: number; type: "cost"; usageUnknown?: true }
   | { level: "error" | "info" | "warn"; message: string; type: "log" };
 
 

@@ -194,6 +194,9 @@ export async function restoreEvolveRuns(
         origin: "snapshot",
         status: isEvolveRunActive(status) ? "stopped" : status,
         tokens: Number.isInteger(run?.tokens) ? Number(run?.tokens) : 0,
+        // Carried through the snapshot: a package exported from a run whose
+        // calls went unreported must not come back as a definite zero.
+        ...(run?.usageUnknown === true ? { usageUnknown: true as const } : {}),
       });
       result.restored += 1;
       result.runIds.set(id, targetId);

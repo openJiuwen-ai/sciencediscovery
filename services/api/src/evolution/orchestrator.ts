@@ -265,6 +265,10 @@ export class EvolveOrchestrator {
    *  created. The guard exists because the check is asynchronous; without it
    *  two concurrent retries both see "no live search" and both spend. */
   private readonly retriesInFlight = new Set<string>();
+  /** Runs whose incomplete spend has already been logged once. Repeating it on
+   *  every cost event would bury the one sentence that explains why the token
+   *  gate could not bind. */
+  private readonly unmeteredLogged = new Set<string>();
 
   constructor(
     store: EvolutionStore,
@@ -814,6 +818,7 @@ export class EvolveOrchestrator {
       // A run that died without a terminal event still has buffered records.
       this.graph?.flushSearchProgress(run.id);
       this.inFlight.delete(run.id);
+      this.unmeteredLogged.delete(run.id);
     }
   }
 
@@ -852,14 +857,35 @@ export class EvolveOrchestrator {
     await this.stop(runId, { cause, reason: gate });
   }
 
-  /** Check the spend gates after a cost event. */
-  private async checkSpendBudget(runId: string, budget: EvolveBudget, tokens: number, cents: number): Promise<void> {
+  /** Check the spend gates after a cost event.
+   *
+   * `usageUnknown` means the reported `tokens` is a lower bound: at least one
+   * model call never told us what it cost. Reaching the token cap with that
+   * lower bound is still a real overspend and still trips the gate. Falling
+   * short of it proves nothing, though — the run cannot claim the budget is
+   * untouched — so the expansion and wall-clock budgets remain the backstop
+   * for a search whose spend can no longer be measured. The run record keeps
+   * the marker, which is what stops every reader from rendering the bound as
+   * an exact 0. */
+  private async checkSpendBudget(
+    runId: string, budget: EvolveBudget, tokens: number, cents: number, usageUnknown = false,
+  ): Promise<void> {
     if (budget.maxTokens > 0 && tokens >= budget.maxTokens) {
       await this.tripBudget(runId, `token budget reached (${budget.maxTokens})`);
       return;
     }
     if (budget.maxCostCents > 0 && cents >= budget.maxCostCents) {
       await this.tripBudget(runId, `cost budget reached (${budget.maxCostCents} cents)`);
+    }
+    if (usageUnknown) {
+      // The lower bound is short of the cap, so the token gate cannot bind:
+      // there is no complete total to compare. Said out loud once so a run
+      // that ends on its round budget has an account of why the spend gate
+      // never fired, rather than looking like a budget that was never reached.
+      if (!this.unmeteredLogged.has(runId)) {
+        this.unmeteredLogged.add(runId);
+        apiLog.info("evolve_spend_unmetered", { maxTokens: budget.maxTokens, runId, tokens });
+      }
     }
   }
 
@@ -872,9 +898,21 @@ export class EvolveOrchestrator {
         return false;
       }
       case "cost": {
-        await this.store.patchRun(runId, { costCents: event.cents, tokens: event.tokens });
+        // Once a call has gone unreported, later known calls cannot restore the
+        // missing spend, so the marker is only ever set — never cleared.
+        const before = await this.store.readRun(runId);
+        const usageUnknown = event.usageUnknown === true || before?.usageUnknown === true;
+        await this.store.patchRun(runId, {
+          costCents: event.cents,
+          tokens: event.tokens,
+          ...(usageUnknown ? { usageUnknown: true as const } : {}),
+        });
         const run = await this.store.readRun(runId);
-        if (run) await this.checkSpendBudget(runId, run.goal.budget, event.tokens, event.cents);
+        if (run) {
+          await this.checkSpendBudget(
+            runId, run.goal.budget, event.tokens, event.cents, usageUnknown,
+          );
+        }
         return false;
       }
       case "log": {

@@ -1829,6 +1829,11 @@
 .evolve-budget-track.is-over,
 .evolve-budget-track.is-over .evolve-budget-fill { background: #ff2b2b; }
 
+/* An unmeasured spend: the track says "not known" instead of "empty". */
+.evolve-budget-track.is-unknown {
+  background: repeating-linear-gradient(135deg, #ececec 0 6px, #e0e0e0 6px 12px);
+}
+
 /* ── the node drawer ───────────────────────────────────────────────────────── */
 
 .evolve-node-drawer {

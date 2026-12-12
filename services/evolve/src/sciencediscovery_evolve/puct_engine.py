@@ -59,7 +59,7 @@ from .cancellation import (
     stop_reason_of,
 )
 from .candidates import CandidateStore
-from .completion import CompletionUnavailable, CompletionUsage, completion_for
+from .completion import CompletionUnavailable, CompletionUsage, completion_for, dispatched
 from .engine import RunSpec
 from .events import Emit
 from .logging_config import get_logger
@@ -147,6 +147,7 @@ class _Usage:
 
         self.totals = Usage()
         self._per_expansion: Dict[int, CompletionUsage] = {}
+        self._unknown = False
         self._lock = threading.Lock()
 
     def add(self, iteration: int, usage: CompletionUsage) -> None:
@@ -154,6 +155,21 @@ class _Usage:
                            prompt_tokens=max(0, usage.total - usage.completion))
         with self._lock:
             self._per_expansion[iteration] = usage
+
+    def mark_unknown(self) -> None:
+        """A call may have been paid for without reporting what it cost.
+
+        Once set this stays set: a later successful call cannot recover the
+        usage of an earlier one, so clearing it would turn a lower bound back
+        into a claim of an exact total.
+        """
+        with self._lock:
+            self._unknown = True
+
+    @property
+    def unknown(self) -> bool:
+        with self._lock:
+            return self._unknown
 
     def read(self) -> int:
         return self.totals.total_tokens
@@ -493,9 +509,19 @@ class PuctEngine:
                 reporter.note_cancelled(iteration)
                 tree.candidate_limit = 0
                 return "", "", None
+            # Whether *this* call reported a usage object. A failed, abandoned
+            # or usage-less reply leaves it false; the run's total is then a
+            # lower bound rather than an exact zero, and the cost event says so.
+            reported = False
+
+            def note(spent: CompletionUsage) -> None:
+                nonlocal reported
+                reported = True
+                usage.add(iteration, spent)
+
             reply = complete(
                 with_promise_request(prompt) if ask_promise else prompt,
-                lambda spent: usage.add(iteration, spent),
+                note,
                 lambda reason: reporter.note_failure(iteration, reason),
                 # A separate sink from `on_failure`, because an abandoned call is
                 # not a call that failed: the next frame used to see one empty
@@ -503,6 +529,13 @@ class PuctEngine:
                 # say.
                 lambda reason: reporter.note_cancelled(iteration, reason),
             )
+            if not reported and dispatched(reply):
+                # Covers all three: the call never came back, it was abandoned
+                # mid-flight, or it answered without a `usage` object. None of
+                # them is evidence that nothing was spent. `dispatched` is
+                # false only when the stop landed before the request was sent,
+                # which cost nothing and leaves the total known.
+                usage.mark_unknown()
             # A prompt or an abstract has no module docstring and may arrive
             # unfenced; reading it with the program parser would discard it.
             code, summary = (extract_text(reply) if _mode_of(spec) == "llm_judge"
@@ -829,7 +862,7 @@ class _Reporter:
         # Absolute, never a delta: a replayed delta double-counts where a
         # replayed absolute does not. Cents stay 0 — this system has no price
         # table, and a fabricated number would be shown to the user as fact.
-        self.emit(events.cost(self.usage.read(), 0))
+        self.emit(events.cost(self.usage.read(), 0, usage_unknown=self.usage.unknown))
 
     def note_outcome(self, outcome: Any, planned: int) -> None:
         """Say why the search stopped, when that is not "it ran out of budget".
@@ -942,6 +975,10 @@ class _Reporter:
                 "is reported",
             ))
 
+        # The terminal total, so the run record carries this run's final spend
+        # and its completeness. A failed call can land after the last sweep, and
+        # without this event that last `usageUnknown` never reaches run.json.
+        self.emit(events.cost(self.usage.read(), 0, usage_unknown=self.usage.unknown))
         self.emit(events.search_finished(
             status, best.index if best.program.valid else None, len(self.tree.nodes),
             best_test_score=test_score,
