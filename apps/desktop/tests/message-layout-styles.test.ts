@@ -97,3 +97,19 @@ test("the conversation's text has the design's sizes (#2391, item T1)", () => {
   assert.equal(declaration(declarations(design, ".assistant-head .role"), "font-size"), "13px");
   assert.equal(declaration(declarations(design, ".msg-collapse > summary"), "font-size"), "13px");
 });
+
+test("ordered answer lists keep the number beside the design's text column (#2400)", () => {
+  const design = stylesheet("design.css");
+
+  const list = declarations(design, ".text ol");
+  assert.equal(declaration(list, "padding-left"), "0");
+  assert.equal(declaration(list, "list-style"), "none");
+
+  const item = declarations(design, ".text ol > li");
+  assert.equal(declaration(item, "padding-left"), "46px");
+  assert.equal(declaration(item, "counter-increment"), "transcript-list");
+
+  const marker = declarations(design, ".text ol > li::before");
+  assert.equal(declaration(marker, "left"), "14px");
+  assert.equal(declaration(marker, "content"), 'counter(transcript-list) "."');
+});
