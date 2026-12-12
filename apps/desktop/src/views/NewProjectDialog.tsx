@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { Project } from "../api/types.js";
@@ -21,6 +21,8 @@ import { projectWithName } from "../app/project-name.js";
 import { projectFolderBridge } from "../app/shell-bridge.js";
 import { TEXT } from "../text.js";
 import { useTopmostEscape } from "./use-dialog-escape.js";
+import { useDialogFocusTrap } from "./use-dialog-focus-trap.js";
+import { useRestoreFocus } from "./use-restore-focus.js";
 
 interface Props {
   accept: string;
@@ -49,6 +51,14 @@ export function NewProjectDialog({ accept, onCancel, onSubmit, projects, title }
   const bridge = projectFolderBridge();
 
   useTopmostEscape(onCancel);
+  // The same two rules every modal follows: Escape closes it, the focus waits
+  // inside while it is open, and closing hands the focus back to the control
+  // that opened it (#1745, #1853). Project creation moved from PromptDialog to
+  // this component when the optional local folder arrived; the focus rules
+  // follow the dialog, not the older component.
+  useRestoreFocus();
+  const panel = useRef<HTMLDivElement>(null);
+  useDialogFocusTrap(panel);
 
   const submit = () => {
     const trimmed = name.trim();
@@ -73,7 +83,9 @@ export function NewProjectDialog({ accept, onCancel, onSubmit, projects, title }
         aria-labelledby="new-project-title"
         className="modal-panel modal-panel-narrow"
         onPointerDown={(event) => event.stopPropagation()}
+        ref={panel}
         role="dialog"
+        tabIndex={-1}
       >
         <header className="modal-header">
           <h2 id="new-project-title">{title}</h2>
