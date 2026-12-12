@@ -133,7 +133,8 @@ function nextTabId(tabs: PreviewSlot[]): string {
 }
 
 /** Whether a tab is already showing the document this request names. A file is
- *  its path; an artifact is the artifact, whatever version the tab is on. */
+ *  its path and the Session whose workspace holds it; an artifact is the
+ *  artifact, whatever version the tab is on. */
 function isOpen(slot: PreviewSlot, request: DocumentRequest): boolean {
   if (slot.home || slot.source !== request.source) return false;
   // The file itself and its comparison are two views of one path, and each
@@ -144,7 +145,11 @@ function isOpen(slot: PreviewSlot, request: DocumentRequest): boolean {
   if (request.diff === true && slot.runId !== request.runId) return false;
   return request.artifactId !== undefined
     ? slot.artifactId === request.artifactId
-    : slot.artifactId === undefined && slot.path === request.path;
+    // The panel lists every Session's artifacts, so two Sessions can hold the
+    // same workspace path; they are different documents.
+    : slot.artifactId === undefined
+      && slot.path === request.path
+      && slot.sessionId === request.sessionId;
 }
 
 /**

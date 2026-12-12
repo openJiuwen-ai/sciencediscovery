@@ -10,7 +10,7 @@ import { createTest } from "../support/tagged/compat.mjs";
 import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
 const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external", "fixture:sdk"],
 });
 before(verifySwarmRuntime);
 
@@ -86,7 +86,7 @@ test("a complete package relocates a Swarm run's navigation IDs while preserving
   assert.equal((await f.item(session, sourceAnswer.entry.id)).status, 404);
 });
 
-test("excluding the full Swarm trajectory keeps the transcript and run outcome while omitting portable model inputs", async t => {
+test("excluding the full Swarm trajectory keeps the transcript and run outcome while summarizing every retained model input", async t => {
   const f = await setup(t);
   const original = await f.execute("Keep the final instrument statement with no private working trace.");
   const source = await f.input(f.sessionId, original.id);
@@ -97,7 +97,19 @@ test("excluding the full Swarm trajectory keeps the transcript and run outcome w
   const copied = await f.transcript(session);
   assert.ok(copied.messages.some(row => row.content === original.prompt));
   assert.ok(copied.messages.some(row => row.role === "assistant" && row.content === "The owned task is complete."));
-  assert.ok((await f.index(session)).entries.every(row => row.eventType !== "context.captured"));
+  // The complete default is a superset of necessary: it keeps every trajectory
+  // index entry and summarizes the details instead of dropping the inputs
+  // (#1629), so the imported session retains the captured model inputs.
+  const retained = (await f.index(session)).entries.filter(row => row.eventType === "context.captured");
+  assert.ok(retained.length > 0, "the complete default keeps the captured model inputs");
+  for (const entry of retained) {
+    const detail = await json<TrajectoryDetail>(await f.item(session, entry.id));
+    assert.equal((detail.value as { exportSummary?: unknown } | null)?.exportSummary, true);
+    const context = detail.context;
+    assert.ok(context);
+    assert.deepEqual(context.assembly, {});
+    assert.deepEqual(context.state, {});
+  }
   assert.equal((await f.item(session, source.entry.id)).status, 404);
 });
 

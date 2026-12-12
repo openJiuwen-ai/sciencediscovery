@@ -45,12 +45,38 @@ export function providerName(name: string): string {
 /**
  * The model half of a profile's name.
  *
- * A menu row has one line for a name and an icon for the provider, so it shows
- * the model alone: `月之暗面 · Kimi-K3` is a row with 月之暗面's mark and the
- * words `Kimi-K3`. The whole name stays on the row's tooltip. A standalone
- * profile — no provider half to drop — is returned untouched.
+ * The service joins a provider's name and the model's label with a " · ", so
+ * `月之暗面 · Kimi-K3` splits into the provider half and the model half. A
+ * standalone profile — no provider half to drop — is returned untouched.
+ *
+ * A menu row or a card heading that already shows the provider uses this half
+ * on its own; `modelDisplayName` below is the one place that puts the two back
+ * together.
  */
 export function modelLabel(name: string): string {
   const separator = name.lastIndexOf(LABEL_SEPARATOR);
   return separator === -1 ? name : name.slice(separator + LABEL_SEPARATOR.length);
+}
+
+/**
+ * How a model is named wherever the provider has to be visible too: the
+ * composer's pill and menu rows, and the settings page.
+ *
+ * The provider comes from the profile's `providerId` and the current provider
+ * record, not from the profile's name string: a provider can be renamed after
+ * the profile was written (`PUT /api/providers/:id`), and the name snapshot on
+ * the profile would then disagree with the settings card. When `providerId` is
+ * absent or its record is gone there is no current name to use instead, so the
+ * stored name is returned whole — its provider half is all the app knows about
+ * that profile, and dropping it would rename the model on screen.
+ */
+export function modelDisplayName(
+  model: { name: string; providerId?: string },
+  providers: readonly { id: string; name: string }[] = [],
+): string {
+  const stored = providerName(model.name);
+  const provider = model.providerId === undefined
+    ? undefined
+    : providers.find((candidate) => candidate.id === model.providerId);
+  return provider === undefined ? stored : `${providerName(provider.name)}${LABEL_SEPARATOR}${modelLabel(stored)}`;
 }

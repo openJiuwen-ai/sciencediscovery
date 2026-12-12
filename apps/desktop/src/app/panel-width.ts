@@ -53,10 +53,10 @@ export const PANEL_COMPACT_WIDTH = LIST_DEFAULT_WIDTH + 32;
  * the three-column grid still written down in `shell.css`: `index.css` loads
  * that older partial first, so its `grid-template-columns` never applies and
  * the flex row below is what the panel actually sits in. `--d-rail` in
- * `tokens.css` defines the rail's width; `design.css` repeats it as two
- * literals (`width: 64px` and `flex: 0 0 64px`) that have to match it.
+ * `tokens.css` defines the rail's width; `design.css` reads it back as
+ * `width: var(--d-rail)` and `flex: 0 0 var(--d-rail)`.
  * `.main-area` and `.workspace-panel` each keep a 6px left margin
- * (`margin: 6px 0 6px 6px`), so 64 + 6 + 6 = 76px of the window is spent on
+ * (`margin: 6px 0 6px 6px`), so 72 + 6 + 6 = 84px of the window is spent on
  * everything that is not the panel.
  *
  * The sidebar is in that sum only while it is on screen. The two columns share
@@ -66,9 +66,9 @@ export const PANEL_COMPACT_WIDTH = LIST_DEFAULT_WIDTH + 32;
  * does not have and squeeze the transcript to nothing.
  *
  * With both columns up the transcript can end up below `PANEL_MIN_CHAT_WIDTH`:
- * at 1280 the row spends 64 (rail) + 296 (sidebar) + 12 (gutters) = 372 on the
+ * at 1280 the row spends 72 (rail) + 296 (sidebar) + 12 (gutters) = 380 on the
  * columns that are not the panel, and the panel's floor of 480 leaves the
- * transcript 428. That is the price of showing three columns, and it is stated
+ * transcript 420. That is the price of showing three columns, and it is stated
  * here rather than hidden: the alternative — refusing to show both — is the
  * defect this replaces.
  *
@@ -78,7 +78,7 @@ export const PANEL_COMPACT_WIDTH = LIST_DEFAULT_WIDTH + 32;
  * frame. The test reads the token, the live `.rail` literals and the two
  * margins back, and fails if any of them drifts away from these numbers.
  */
-export const PANEL_RAIL_WIDTH = 64;
+export const PANEL_RAIL_WIDTH = 72;
 /** The gap `.main-area` and `.workspace-panel` each keep on their left. */
 export const PANEL_SHELL_GUTTER = 6;
 /** Rail plus both gutters: everything in the row that is not the panel. */
@@ -132,7 +132,7 @@ export const PANEL_THREE_COLUMN_MIN_CHAT_WIDTH = 348;
 /**
  * The narrowest window that can show three columns at this sidebar width:
  * rail, sidebar, gutters, the panel's floor and the composer's floor —
- * 76 + 296 + 480 + 348 = 1200 at the default width.
+ * 84 + 296 + 480 + 348 = 1208 at the default width.
  *
  * Below this the panel does not stand beside the sidebar: `App` treats it as
  * closed, so `panel-open`/`workspace-hidden`, the bar's 工作区面板 control and
@@ -253,7 +253,7 @@ export function panelCeiling(
  *
  * A window too narrow for the floor keeps the floor. The panel is not on
  * screen that narrow anyway: `shell.css` hides it below
- * `threeColumnMinWidth(SIDEBAR_MIN_WIDTH)` (1144) while the sidebar is up, and
+ * `threeColumnMinWidth(SIDEBAR_MIN_WIDTH)` (1152) while the sidebar is up, and
  * at 1100px and below whether or not it is, with `display: none !important`,
  * which no later `design.css` rule can override (`design.css` also hides it,
  * with the sidebar, at 820px). So this is only ever reached on the way down, and
@@ -297,13 +297,13 @@ export function boundedSidebarWidth(width: number): number {
  * Two floors compete for the width the column takes. With the panel closed the
  * conversation is the only other column, and it keeps `PANEL_MIN_CHAT_WIDTH`
  * (512) before the sidebar may take the rest: at 900px the sidebar stops at
- * 312. With the panel on screen the row is rail, sidebar, conversation, panel,
+ * 304. With the panel on screen the row is rail, sidebar, conversation, panel,
  * and the sidebar may only take what still leaves the panel its 480px floor
- * and the composer its 348px one: `viewport - 76 - 480 - 348`, which is why
- * 1300px stops the sidebar at 396 and 1384px is the first width that gives it
+ * and the composer its 348px one: `viewport - 84 - 480 - 348`, which is why
+ * 1300px stops the sidebar at 388 and 1392px is the first width that gives it
  * all 480.
  *
- * The sidebar's own minimum wins over both: below 828px even 240px leaves the
+ * The sidebar's own minimum wins over both: below 836px even 240px leaves the
  * conversation under 512, and hiding the column there would be worse than a
  * conversation one line narrower.
  */

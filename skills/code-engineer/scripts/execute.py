@@ -134,8 +134,8 @@ def _r_escape(s: str) -> str:
 
 def load_files(con: duckdb.DuckDBPyConnection, files: list[str]) -> dict[str, str]:
     """Load Excel/CSV files into DuckDB tables. Returns a mapping of original_name -> sanitized_table_name."""
-    con.execute("INSTALL spatial; LOAD spatial;")
     table_map: dict[str, str] = {}
+    spatial_loaded = False
 
     for file_path in files:
         if not os.path.exists(file_path):
@@ -145,6 +145,9 @@ def load_files(con: duckdb.DuckDBPyConnection, files: list[str]) -> dict[str, st
         ext = os.path.splitext(file_path)[1].lower()
 
         if ext in (".xlsx", ".xls"):
+            if not spatial_loaded:
+                con.execute("INSTALL spatial; LOAD spatial;")
+                spatial_loaded = True
             _load_excel(con, file_path, table_map)
         elif ext == ".csv":
             _load_csv(con, file_path, table_map)

@@ -426,6 +426,14 @@ describe("the settings directory", () => {
     assert.ok(!markup.includes("settings-nav-close"), "the close-X is still in the directory head");
   });
 
+  it("keeps capability management in the primary rail instead of the settings directory", () => {
+    for (const group of ["skills", "mcp", "specialists"]) {
+      assert.ok(!markup.includes(`id="settings-nav-option-${group}"`));
+    }
+    assert.ok(markup.includes('id="settings-nav-option-models"'));
+    assert.ok(markup.includes('id="settings-nav-option-proxies"'));
+  });
+
   it("has no footer: every page writes on the press", () => {
     // 通用, 模型, 技能, MCP, 专家, 网络 and 远程 all write as they are changed,
     // 超时 now commits its own fields, and 导出记录 only reveals or forgets a

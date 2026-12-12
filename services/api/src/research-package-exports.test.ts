@@ -140,6 +140,95 @@ test("a running export publishes the compressed bytes it has written", async () 
   } finally { release?.(); await exports.close(); await rm(root, { recursive: true, force: true }); }
 });
 
+test("a completed export keeps its archive size across a restart so its status record keeps the same shape", async () => {
+  // #2419: the first status the client sees after completion carries the final
+  // byte count, so a restarted process must answer the same shape instead of
+  // losing the field for an archive that is still on disk.
+  const root = await mkdtemp(join(tmpdir(), "research-exports-"));
+  const archive = [1, 2, 3, 4, 5, 6, 7];
+  const exports = new ResearchPackageExports(root, async () => "r1", bytesCreated(archive));
+  try {
+    const task = await exports.start(options, "kept.sdresearch");
+    await exports.close();
+    assert.equal((await exports.get(task.id, "project"))?.bytesWritten, archive.length);
+    const restored = new ResearchPackageExports(root, async () => "r1", bytesCreated(archive));
+    try {
+      const status = await restored.get(task.id, "project");
+      assert.equal(status?.status, "completed");
+      assert.equal(status?.bytesWritten, archive.length, "a completed export keeps the downloaded archive size across a restart");
+      assert.equal((await restored.download(task.id, "project"))?.filename, "kept.sdresearch");
+    } finally { await restored.close(); }
+  } finally { await exports.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("a restart that loses a completed archive reports failed without a stale byte count", async () => {
+  // #2421 review: the loader must clear the size, not leave a number for an
+  // archive the failed row can no longer download.
+  const root = await mkdtemp(join(tmpdir(), "research-exports-"));
+  const archive = [1, 2, 3, 4, 5, 6, 7];
+  const exports = new ResearchPackageExports(root, async () => "r1", bytesCreated(archive));
+  try {
+    const task = await exports.start(options, "missing.sdresearch");
+    await exports.close();
+    assert.equal((await exports.get(task.id, "project"))?.bytesWritten, archive.length);
+    await rm(join(root, `${task.id}.sdresearch`), { force: true });
+    const restored = new ResearchPackageExports(root, async () => "r1", bytesCreated(archive));
+    try {
+      const status = await restored.get(task.id, "project");
+      assert.equal(status?.status, "failed");
+      assert.ok(!("bytesWritten" in (status ?? {})), "a failed record does not report a size for a missing archive");
+    } finally { await restored.close(); }
+  } finally { await exports.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("a running or canceled export persists no byte count, so a restart cannot resurrect progress", async () => {
+  const root = await mkdtemp(join(tmpdir(), "research-exports-"));
+  const crashed = await mkdtemp(join(tmpdir(), "research-exports-crashed-"));
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const create = async (_input: ResearchPackageExportOptions, destination: Writable) => {
+    await gate;
+    await pipeline(Readable.from([Buffer.from([1, 2, 3])]), destination);
+  };
+  const exports = new ResearchPackageExports(root, async () => "r1", create);
+  try {
+    const task = await exports.start(options, "in-flight.sdresearch");
+    let persisted: Record<string, unknown> | undefined;
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      try {
+        persisted = JSON.parse(await readFile(join(root, `${task.id}.json`), "utf8")) as Record<string, unknown>;
+        if (persisted.status === "running") break;
+      } catch { /* the task metadata is being renamed into place */ }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(persisted, "the running task's metadata is readable");
+    assert.equal(persisted.status, "running");
+    assert.ok(!("bytesWritten" in persisted), "in-flight progress is live state and stays off disk");
+    // Simulate a crash from that persisted running record: the restart reports it
+    // failed, and the writer's in-memory progress does not come back.
+    await writeFile(join(crashed, `${task.id}.json`), JSON.stringify(persisted));
+    const afterCrash = new ResearchPackageExports(crashed, async () => "r1", async () => assert.fail("must not restart interrupted work"));
+    try {
+      const failed = await afterCrash.get(task.id, "project");
+      assert.equal(failed?.status, "failed");
+      assert.ok(!("bytesWritten" in (failed ?? {})), "a restart does not resurrect progress for an interrupted export");
+    } finally { await afterCrash.close(); }
+
+    assert.equal((await exports.cancel(task.id, "project"))?.status, "canceled");
+    release();
+    await exports.close();
+    const canceled = JSON.parse(await readFile(join(root, `${task.id}.json`), "utf8")) as Record<string, unknown>;
+    assert.equal(canceled.status, "canceled");
+    assert.ok(!("bytesWritten" in canceled), "a canceled export writes no byte count");
+    const restored = new ResearchPackageExports(root, async () => "r1", async () => assert.fail("must not rebuild a canceled export"));
+    try {
+      const status = await restored.get(task.id, "project");
+      assert.equal(status?.status, "canceled");
+      assert.ok(!("bytesWritten" in (status ?? {})), "a restart does not resurrect progress for a canceled export");
+    } finally { await restored.close(); }
+  } finally { release?.(); await exports.close(); await rm(root, { recursive: true, force: true }); await rm(crashed, { recursive: true, force: true }); }
+});
+
 test("cancel removes a queued export without packaging and leaves completed exports untouched", async () => {
   const root = await mkdtemp(join(tmpdir(), "research-exports-"));
   let creates = 0;

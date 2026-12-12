@@ -32,9 +32,10 @@ export type ResearchPackageExportStatus = {
   updatedAt: string;
   error?: string;
   /**
-   * Compressed bytes the task has written to its archive so far (#2174). It is
-   * runtime progress, not task metadata: `persist` keeps it out of the JSON so a
-   * restart cannot resurrect a stale count.
+   * Compressed bytes the task has written to its archive so far (#2174). For a
+   * completed task this is the final archive size and survives a restart; for
+   * an unfinished task it is runtime progress, and `persist` keeps it out of the
+   * JSON so a restart cannot resurrect a stale count.
    */
   bytesWritten?: number;
 };
@@ -98,8 +99,9 @@ export class ResearchPackageExports {
           await this.persist(task);
         }
         if (task.status === "completed") {
+          // A failed row must not report bytes for a file that no longer exists.
           try { await stat(resolve(this.root, `${task.id}.sdresearch`)); task.outputPath = resolve(this.root, `${task.id}.sdresearch`); }
-          catch { task = { ...task, status: "failed", error: "导出文件已过期，请重新导出。" }; }
+          catch { task = { ...task, status: "failed", error: "导出文件已过期，请重新导出。", bytesWritten: undefined }; }
         }
         this.tasks.set(task.id, task);
       }
@@ -111,9 +113,12 @@ export class ResearchPackageExports {
     // same task concurrently, and a shared `.tmp` name would let one writer's
     // rename consume the other's temp file (ENOENT).
     const temporary = resolve(this.root, `${task.id}.${randomUUID()}.json.tmp`);
-    // Progress is live state: a persisted count would survive a restart and
-    // report bytes for an archive the interrupted task no longer has.
-    await writeFile(temporary, JSON.stringify({ ...task, outputPath: undefined, bytesWritten: undefined }), "utf8");
+    // Progress is live state for an unfinished task: a persisted count would
+    // survive a restart and report bytes for an archive the interrupted task no
+    // longer has. A completed task's archive is on disk, so keep its final size
+    // and the status record has the same shape before and after a restart.
+    const bytesWritten = task.status === "completed" ? task.bytesWritten : undefined;
+    await writeFile(temporary, JSON.stringify({ ...task, outputPath: undefined, bytesWritten }), "utf8");
     await rename(temporary, resolve(this.root, `${task.id}.json`));
   }
 

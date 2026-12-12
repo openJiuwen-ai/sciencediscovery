@@ -41,7 +41,7 @@ test("MCP 服务器 catalog filters, partial bulk retry, linked enablement and T
   await page.goto("/");
   await page.getByRole("button", { name: "设置", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "MCP 服务器", exact: true }).click();
+  await page.locator(".rail").getByRole("button", { name: "MCP", exact: true }).click();
   const cards = settings.locator(".mcp-server-card");
   const alpha = cards.filter({ hasText: "Echo Alpha" });
   journey.scenario({ goal: "Enable matching custom sources and try one safely", preconditions: ["Three disabled custom servers and one ready built-in source"] });
@@ -215,7 +215,7 @@ test("an MCP tool's failure is recorded and its retry recovers without a second 
     await page.goto("/");
     await page.getByRole("button", { name: "设置", exact: true }).click();
     const settings = page.getByRole("dialog", { name: "设置", exact: true });
-    await settings.getByRole("button", { name: "MCP 服务器", exact: true }).click();
+    await page.locator(".rail").getByRole("button", { name: "MCP", exact: true }).click();
     const card = settings.locator(".mcp-server-card").filter({ hasText: "Echo 工具" });
     await expect(card).toBeVisible();
     await expect(card.getByRole("switch")).toBeChecked();

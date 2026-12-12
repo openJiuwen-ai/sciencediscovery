@@ -39,6 +39,9 @@ class Client extends ApiClient {
   override async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const call = { path, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) as unknown : undefined };
     this.calls.push(call);
+    // The environment pane reads the global external default alongside the
+    // Runner catalog; no existing case is about that value.
+    if (path === "/api/environments/default") return { environmentId: null } as T;
     return await this.handle(call) as T;
   }
 }
@@ -554,6 +557,8 @@ test("initialization exposes failure and retries only the selected Runner", asyn
     if (call.path === "/api/runners") return [];
     if (call.path === "/api/environment-source-settings") return { condaSource: "upstream", pipSource: "upstream" };
     if (call.path.endsWith("environment-setup")) return { ...setup, state: "failed", error: "download failed" };
+    if (call.path.endsWith("environment-revisions")) return [];
+    if (call.path.endsWith("environments")) return [];
     throw new Error(`Unexpected ${call.path}`);
   });
   const view = await mount(<RunnerEnvironmentPane client={client} runnerId="local" onConfirm={noConfirm} />);
@@ -669,6 +674,69 @@ test("custom environments create, install and delete on one Runner; base environ
     assert.ok(confirmation); await act(async () => { await confirmation?.onAccept(); });
     assert.deepEqual(writes(client)[2], { path: "/api/runners/local/environments/analysis", method: "DELETE", body: undefined });
     assert.equal(view.root.findAllByProps({ role: "dialog" }).length, 0);
+  } finally { await close(view); }
+});
+
+test("an external environment names its authorization and installs only after confirmation", async () => {
+  const external: Environment = {
+    ...environment("venv"),
+    currentRevisionId: "external-rev-1",
+    external: {
+      architecture: "x86_64",
+      inputPath: "/venvs/venv",
+      installAuthorized: false,
+      interpreterPath: "/venvs/venv/bin/python",
+      platform: "linux",
+      prefixPath: "/venvs/venv",
+      provenanceId: "provenance",
+      pythonVersion: "3.12.1",
+      validation: { checkedAt: "", packages: [{ name: "numpy", version: "2.0.0" }], status: "valid" },
+    },
+    kind: "external",
+  };
+  let authorized = false;
+  let confirmation: ConfirmRequest | undefined;
+  const current = (): Environment => ({ ...external, external: { ...external.external!, installAuthorized: authorized } });
+  const client = new Client(call => {
+    if (call.path === "/api/runners") return [];
+    if (call.path.endsWith("environment-setup")) return setup;
+    if (call.path.endsWith("environment-revisions")) return [{
+      channels: [], createdAt: "", environmentId: "venv", id: "external-rev-1", language: "python", languageVersion: "3.12",
+      packages: ["numpy 2.0.0"], packageSpecHash: "hash", platform: "linux", provisioner: "external", runnerVersion: "test",
+      snapshot: { hash: "hash", id: "hash" },
+    }];
+    if (call.method === "PUT" && call.path.endsWith("/authorization")) {
+      authorized = (call.body as { authorized: boolean }).authorized;
+      return current();
+    }
+    if (call.path.endsWith("/install")) return { status: "succeeded" };
+    if (call.path.endsWith("/environments")) return [current()];
+    throw new Error(`Unexpected ${call.path}`);
+  });
+  const view = await mount(<RunnerEnvironmentPane client={client} runnerId="local"
+    onConfirm={request => { confirmation = request; }} />);
+  const text = TEXT.settings.system.migrated.environments;
+  try {
+    assert.ok(markup(view).includes(text.externalReadOnly));
+    await act(async () => { handler(button(view, "venv"), "onClick"); });
+    const toggle = view.root.findByProps({ "aria-label": text.externalAuthorize });
+    assert.equal(toggle.props["aria-checked"], false);
+    await act(async () => { handler(toggle, "onClick"); });
+    assert.ok(confirmation);
+    assert.equal(confirmation?.title, text.externalAuthorizeTitle);
+    await act(async () => { await confirmation?.onAccept(); });
+    assert.deepEqual(writes(client)[0],
+      { path: "/api/runners/local/environments/venv/authorization", method: "PUT", body: { authorized: true } });
+    assert.ok(markup(view).includes(text.externalAuthorized));
+    assert.equal(view.root.findByProps({ "aria-label": text.externalAuthorize }).props["aria-checked"], true);
+    await act(async () => {
+      handler(view.root.findByProps({ "aria-label": `venv · ${text.packages}` }), "onChange", { target: { value: "pandas" } });
+    });
+    await act(async () => {
+      const form = view.root.findAllByType("form").at(-1); assert.ok(form);
+      await handler(form, "onSubmit", { preventDefault() {} });
+    });
+    assert.deepEqual(writes(client)[1]?.body, { manager: "pip", packages: ["pandas"] });
   } finally { await close(view); }
 });
 

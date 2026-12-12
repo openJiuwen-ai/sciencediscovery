@@ -24,6 +24,12 @@
 # after 16:00 UTC. The cron below is only a fallback: GitHub delays scheduled
 # runs by hours, so the guard skips a late cron run when a successful dispatch
 # already produced that night's build.
+#
+# The cron signs its macOS DMG and mirrors its packages; a dispatch does
+# neither unless it asks (the `stamp` job decides from the event). That makes a
+# dispatch which succeeds before 16:00 UTC the night's build in the guard's
+# eyes, so it is the one that has to set both switches when the night needs a
+# signed, mirrored build.
 
 name: Nightly
 
@@ -37,6 +43,24 @@ on:
     # the dispatch that already started the night.
     - cron: "0 16 * * *"
   workflow_dispatch:
+    inputs:
+      # The schedule runs both of these by itself; a dispatch starts from off
+      # and turns on what it wants (the `stamp` job decides). The nightly of the
+      # day is the build the team reads in the morning, so it is signed and
+      # mirrored without anyone asking; a dispatch is already a person choosing
+      # to build, and mirroring to gitcode.com puts binaries on a public
+      # download page.
+      push-to-gitcode:
+        description: "Upload the packaged binaries to the GitCode daily release (the 00:00 UTC+8 schedule always does)"
+        type: boolean
+        default: false
+      # The signed chain needs the repo's Developer ID and notary secrets and
+      # adds ~35-45 min of codesign, notarization wait and stapling to the macOS
+      # job, which is why a dispatch only pays it when it asks.
+      sign-macos:
+        description: "Sign, notarize and staple the macOS DMG (needs SD_MAC_* secrets, ~35-45 min longer; the 00:00 UTC+8 schedule always does)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -101,6 +125,13 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.stamp.outputs.version }}
+      # The day the build belongs to. The upload labels its files with it, so a
+      # publish that runs past midnight still lands on the night it built.
+      date: ${{ steps.stamp.outputs.date }}
+      # What this run does beyond building, decided once here instead of in each
+      # job's `if:` and `with:`, so there is one place that says what a night is.
+      publish: ${{ steps.decide.outputs.publish }}
+      sign_macos: ${{ steps.decide.outputs.sign_macos }}
     steps:
       - id: stamp
         # The date is the run's own, in the same zone as the cron above, so a
@@ -109,7 +140,30 @@ jobs:
         # not a commit.
         run: |
           date=$(TZ=Asia/Shanghai date +%Y%m%d)
+          echo "date=${date}" >> "$GITHUB_OUTPUT"
           echo "version=nightly-${date}-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - id: decide
+        # A schedule carries no inputs at all, so on that event the schedule is
+        # the default and it turns both switches on. A dispatch is a person
+        # already choosing to run the build: it starts from off and its inputs
+        # turn either on. Nothing else sets them, and no input can turn a
+        # scheduled night's behaviour off.
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_PUBLISH: ${{ inputs['push-to-gitcode'] }}
+          INPUT_SIGN: ${{ inputs['sign-macos'] }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT}" == "schedule" ]]; then
+            publish=true
+            sign_macos=true
+          else
+            publish="${INPUT_PUBLISH:-false}"
+            sign_macos="${INPUT_SIGN:-false}"
+          fi
+          echo "publish=${publish}" >> "$GITHUB_OUTPUT"
+          echo "sign_macos=${sign_macos}" >> "$GITHUB_OUTPUT"
+          echo "event ${EVENT}: push-to-gitcode=${publish} sign-macos=${sign_macos}"
 
   gate:
     name: Gate
@@ -129,6 +183,11 @@ jobs:
       # Includes real-model and judge cases; PR remains credential-free.
       profile: daily
       release-version: ${{ needs.stamp.outputs.version }}
+      # Only the desktop installer job reads this; ci.yml's policy clamps it to
+      # the daily/release profiles, so a nightly cannot sign by asking twice.
+      # A workflow_call boolean rejects a raw `needs.*.outputs.*` string, so
+      # compare it: the expression, not the output, is the boolean.
+      macos-signed: ${{ needs.stamp.outputs.sign_macos == 'true' }}
 
   st-external:
     name: External ST
@@ -136,12 +195,49 @@ jobs:
     if: needs.guard.outputs.run == 'true'
     uses: ./.github/workflows/external-st.yml
 
+  # Every scheduled night mirrors its build; a dispatch does when it asked to.
+  # It writes the release's own names, so a hand-run Package dispatch of the same
+  # date replaces this build, which is how a night's bad package gets corrected.
+  # Either way only after both halves of the gate: the build, and the external
+  # ST that says its binaries are usable. A download page cannot take a binary
+  # back, and a nightly's build failing its own smoke test is exactly the case
+  # where a half-checked package must not go public. The tag is
+  # fixed at `daily` — a nightly has no version of its own to release, and the
+  # date label is what the download table lists — so this job never creates or
+  # renames a versioned release. The upload itself is publish-gitcode.yml,
+  # shared with Package.
+  publish-gitcode:
+    name: Upload packages to GitCode
+    needs: [guard, stamp, gate, st-external]
+    if: ${{ needs.stamp.outputs.publish == 'true' && needs.guard.outputs.run == 'true' && needs.gate.result == 'success' && needs.st-external.result == 'success' }}
+    uses: ./.github/workflows/publish-gitcode.yml
+    permissions:
+      contents: read
+    secrets:
+      # One token, passed explicitly: the model and signing credentials this
+      # workflow also inherits have no business in a publishing job.
+      GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+    with:
+      gitcode-repo: openJiuwen/sciencediscovery
+      gitcode-tag: daily
+      gitcode-target: main
+      # The stamp's own date, so a long upload lands on the night it built
+      # rather than the day it finished.
+      build-label: ${{ needs.stamp.outputs.date }}
+      # A nightly's Linux binary carries the nightly version while the desktop
+      # installers carry the product version; the date is the shipping label.
+      require-unified-version: false
+      # The DMG is only ad-hoc signed when this run did not sign it, and the
+      # name has to say which one it is: an unsigned build must not publish
+      # under the name a signed Package build of the same date occupies.
+      macos-dmg-unsigned: ${{ needs.stamp.outputs.sign_macos != 'true' }}
+
   # The nightly build is only useful if a failure is visible without opening
   # it, and a scheduled run has no pull request to turn red. This states the
   # outcome of every gate job in the run summary.
   report:
     name: Report the outcome
-    needs: [guard, stamp, gate, st-external]
+    needs: [guard, stamp, gate, st-external, publish-gitcode]
     if: always() && needs.guard.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -156,16 +252,24 @@ jobs:
         env:
           RESULT: ${{ needs.gate.result }}
           EXTERNAL_ST_RESULT: ${{ needs.st-external.result }}
+          GITCODE_RESULT: ${{ needs.publish-gitcode.result }}
           VERSION: ${{ needs.stamp.outputs.version }}
+          MAC_SIGNED: ${{ needs.stamp.outputs.sign_macos == 'true' && 'signed and notarized' || 'unsigned only' }}
+          MAC_SUFFIX: ${{ needs.stamp.outputs.sign_macos == 'true' && '' || '-unsigned' }}
         run: |
           {
             echo "### Nightly ${VERSION}"
             echo
             echo "Gate: **${RESULT}** for \`${GITHUB_SHA}\`"
             echo "Linux external ST: **${EXTERNAL_ST_RESULT}**"
+            echo "GitCode daily upload: **${GITCODE_RESULT}**"
             echo
             echo "Binaries are attached to this run as \`binary-release-x86_64\`"
             echo "and \`binary-release-aarch64\`. The macOS DMG is in \`package-macos-arm64-${GITHUB_SHA}\`."
+            echo "That DMG is ${MAC_SIGNED}. If this run is mirrored, its files are named"
+            echo "\`ScienceDiscovery-<date>-<platform>\`, with the DMG as \`mac-arm64${MAC_SUFFIX}.dmg\`."
+            echo "They are the same names a Package build writes for that date, so a hand-run"
+            echo "Package dispatch replaces this night's build under those names."
             if [[ -f case-execution/case-execution-details.md ]]; then
               echo
               cat case-execution/case-execution-details.md

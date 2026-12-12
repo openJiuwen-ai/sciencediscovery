@@ -22,9 +22,11 @@ import type {
   ModelProvider,
   Project,
   ReviewerSpecialistLevel,
+  SessionEnvironmentSelection,
   SkillDescriptor,
   Specialist,
 } from "../api/types.js";
+import { getSessionSettings, listExternalEnvironments, updateSessionEnvironment } from "../api/sessions.js";
 import { REVIEWER_LEVELS } from "../api/reviewer.js";
 import { clipboardImageFiles, type Attachment } from "../app/attachments.js";
 import type { ComposerDraft } from "../app/draft-store.js";
@@ -40,8 +42,10 @@ import { AttachmentTray } from "./AttachmentTray.js";
 import { EvolveGlyph, EvolveTreeGlyph } from "./evolve/glyphs.js";
 import { filterExperts } from "./expert-catalog.js";
 import { modelBrand } from "./model-brand.js";
-import { modelLabel, providerName } from "./provider-name.js";
+import { modelDisplayName } from "./provider-name.js";
 import { ProjectPicker } from "./ProjectPicker.js";
+import { SessionEnvironmentRow } from "./SessionEnvironmentRow.js";
+import { useFlyoutPlacement } from "./use-flyout-placement.js";
 import { Switch } from "./settings/rows.js";
 
 /** The category chip the welcome page puts in front of the input. */
@@ -133,6 +137,8 @@ interface Props {
   /** Reads the expert catalog for 专家's flyout. Absent in a static render,
    *  where the flyout is never opened and there is nothing to fetch. */
   client?: ApiClient;
+  /** The open Session, for settings rows that read the session record. */
+  sessionId?: string;
   /** The per-file ceiling to state in that tooltip, already formatted. */
   attachLimit?: string;
   /** The files this turn already holds, shown above the input. */
@@ -233,7 +239,7 @@ interface Props {
    *  composer — 设置 was just closed. See the palette's read below. */
   skillsEpoch?: number;
   /** Bumped by the shell when the expert catalog may have changed under this
-   *  composer — 设置 → 专家 was just closed. Without it a role disabled there
+   *  composer — the rail's 专家 was just closed. Without it a role disabled there
    *  would still be drawn as enabled, and a renamed one with its old name. */
   specialistsEpoch?: number;
   unavailableModel?: boolean;
@@ -374,13 +380,19 @@ function NoneGlyph() {
  * horizontal overflow: opening 专家 scrolled the shell sideways and dragged the
  * whole composer with it, so the flyout was measured against a position the
  * page no longer had. Nothing outside the list may move.
+ *
+ * The menu lists mark their current row with `aria-current`; the `/` palette
+ * marks one with `aria-selected`, a listbox option's own state, so its row is
+ * handed in instead of found by that attribute.
  */
-function scrollRowIntoList(list: HTMLDivElement | null) {
+function scrollRowIntoList(list: HTMLDivElement | null, row?: HTMLElement | null) {
   if (list === null) return;
-  const row = list.querySelector<HTMLElement>('[aria-current="true"]');
-  if (row === null) return;
+  const current = row === undefined
+    ? list.querySelector<HTMLElement>('[aria-current="true"]')
+    : row;
+  if (current === null) return;
   const listRect = list.getBoundingClientRect();
-  const rowRect = row.getBoundingClientRect();
+  const rowRect = current.getBoundingClientRect();
   if (rowRect.top < listRect.top) list.scrollTop += rowRect.top - listRect.top;
   else if (rowRect.bottom > listRect.bottom) list.scrollTop += rowRect.bottom - listRect.bottom;
 }
@@ -398,37 +410,6 @@ function scrollRowIntoList(list: HTMLDivElement | null) {
  * `style` stays `undefined` while the stylesheet's own `left: calc(100% + 4px)`
  * fits, so the ordinary window carries no inline geometry at all.
  */
-function useFlyoutPlacement() {
-  const [node, setNode] = useState<HTMLDivElement | null>(null);
-  const [left, setLeft] = useState<number>();
-
-  useLayoutEffect(() => {
-    if (node === null) return;
-    const place = () => {
-      const host = node.offsetParent as HTMLElement | null;
-      if (host === null) return;
-      const margin = 8;
-      const hostRect = host.getBoundingClientRect();
-      // An absolutely positioned box is laid out from its containing block's
-      // padding box, which is where the stylesheet's percentage starts too.
-      const hostLeft = hostRect.left + host.clientLeft;
-      const width = node.getBoundingClientRect().width;
-      const room = window.innerWidth - margin;
-      setLeft(hostLeft + host.clientWidth + 4 + width <= room
-        ? undefined
-        : Math.max(0, room - width - hostLeft));
-    };
-    place();
-    window.addEventListener("resize", place);
-    return () => window.removeEventListener("resize", place);
-  }, [node]);
-
-  return {
-    ref: setNode,
-    style: left === undefined ? undefined : { left: `${left}px` },
-  };
-}
-
 /**
  * 权限模式's choices, beside the row that opened them.
  *
@@ -478,6 +459,31 @@ export function PermissionFlyout({
           </span>
         </span>
         {mode === "ask_for_dangerous" ? (
+          <span className="session-flyout-check">
+            <CheckGlyph />
+          </span>
+        ) : null}
+      </button>
+      <button
+        aria-describedby="session-permission-auto-desc"
+        aria-label={TEXT.composer.permissionAuto}
+        className={`session-flyout-row${mode === "auto" ? " is-selected" : ""}`}
+        onClick={() => {
+          onApprovalMode("auto");
+          onClose();
+        }}
+        type="button"
+      >
+        <span className="session-flyout-icon">
+          <ShieldGlyph />
+        </span>
+        <span className="session-flyout-text">
+          <span className="session-flyout-label">{TEXT.composer.permissionAuto}</span>
+          <span className="session-flyout-desc" id="session-permission-auto-desc">
+            {TEXT.composer.permissionAutoDesc}
+          </span>
+        </span>
+        {mode === "auto" ? (
           <span className="session-flyout-check">
             <CheckGlyph />
           </span>
@@ -551,6 +557,8 @@ export function SessionSettingsMenu({
   reviewLevel,
   running,
   selectedSpecialistId,
+  sessionId,
+  client,
 }: {
   approvalMode?: ApprovalMode;
   /** Absent until the session's Reviewer record has been read. */
@@ -579,6 +587,8 @@ export function SessionSettingsMenu({
   onIdeaTree?: () => void;
   onSelectSpecialist?: (specialistId?: string) => void;
   selectedSpecialistId?: string;
+  sessionId?: string;
+  client?: ApiClient;
 }) {
   const [panel, setPanel] = useState<SettingsPanel>();
   const reviewerFlyout = useFlyoutPlacement();
@@ -742,6 +752,9 @@ export function SessionSettingsMenu({
             <span aria-hidden="true" className="session-menu-tip">{expertHint}</span>
           </button>
           <span className="sr-only" id="session-experts-hint">{expertHint}</span>
+          {sessionId !== undefined && client !== undefined
+            ? <SessionEnvironmentRow client={client} disabled={running || reviewerRunning} sessionId={sessionId} />
+            : null}
         </div>
 
         {panel === "reviewer" ? (
@@ -957,9 +970,10 @@ function Chevron({ down = true }: { down?: boolean }) {
 /**
  * The model menu's contents: the models, a hairline, and the way to add one.
  *
- * One row per model, each row a single line — the provider is its icon, so the
- * words only have to say which model. Exported because the menu only exists
- * while it is open, and the rows are the part worth testing.
+ * One row per model, each row a single line. The line names the provider too —
+ * `provider · model` — because the brand mark alone cannot tell two providers
+ * with the same brand apart (#2368); the same string is the row's accessible
+ * name. The composer pill uses the same derivation, so the two agree.
  */
 export function ModelMenu({
   models,
@@ -1004,11 +1018,12 @@ export function ModelMenu({
       )}
       <div className="model-menu-list" ref={list}>
         {models.map((model) => {
-          const name = providerName(model.name);
+          const name = modelDisplayName(model, providers);
           const current = model.id === selectedId;
           return (
             <button
               aria-current={current ? "true" : undefined}
+              aria-label={name}
               className="model-option"
               key={model.id}
               onClick={() => onSelect(model.id)}
@@ -1020,7 +1035,7 @@ export function ModelMenu({
                 className="model-option-icon"
                 data-brand={modelBrand(model, providers)}
               />
-              <span className="model-option-label">{modelLabel(name)}</span>
+              <span className="model-option-label">{name}</span>
               {current ? (
                 <span className="model-option-check">
                   <CheckGlyph />
@@ -1065,6 +1080,7 @@ export function Composer({
   jwBlocked,
   readOnlyReason,
   client,
+  sessionId,
   initialDraft,
   landing = false,
   models,
@@ -1110,6 +1126,7 @@ export function Composer({
   // there is no third "follow settings" state (#1204 owner decision).
   const mode = approvalMode ?? "ask_for_dangerous";
   const fullAccess = mode === "always_allow";
+  const autoMode = mode === "auto";
   /** The seed this surface may draw: only the one it created itself.
    *
    *  The shell drops a seed when the session changes, but as an effect, so the
@@ -1222,6 +1239,16 @@ export function Composer({
   useEffect(() => setDismissed(false), [query]);
   const open = choices.length > 0 && !dismissed;
   const active = Math.min(highlight, Math.max(choices.length - 1, 0));
+  // The list scrolls under the highlight rather than growing past its fold: a
+  // catalog is not bounded by the palette's height, so the row the arrows land
+  // on has to be brought into view. Only the list moves (see
+  // `scrollRowIntoList`) — the composer stays where the reader put it.
+  const palette = useRef<HTMLDivElement>(null);
+  const paletteRows = useRef<Array<HTMLButtonElement | null>>([]);
+  useEffect(() => {
+    if (!open) return;
+    scrollRowIntoList(palette.current, paletteRows.current[active] ?? null);
+  }, [active, open, query]);
 
   const pickSkill = (skill: SkillDescriptor) => {
     // A skill with a setup surface of its own takes the pick: its command
@@ -1244,9 +1271,9 @@ export function Composer({
   };
 
   const selected = models.find((model) => model.id === selectedModelId);
-  /** The stored name is the server's; the pill shows it in the interface's
-   *  language. */
-  const selectedName = selected ? providerName(selected.name) : undefined;
+  /** The pill and the menu rows use one naming rule: the provider from its
+   *  current record, then the model half of the stored name. */
+  const selectedName = selected ? modelDisplayName(selected, providers) : undefined;
   // A run in flight does not block sending: the message joins the queue
   // behind it (the server owns the ordering), so the composer stays usable
   // and the key just changes its meaning — see the button row below. The
@@ -1449,12 +1476,13 @@ export function Composer({
       data-guide="composer"
     >
       {open ? (
-        <div aria-label={TEXT.composer.skillsPalette} className="composer-skills" role="listbox">
+        <div aria-label={TEXT.composer.skillsPalette} className="composer-skills" ref={palette} role="listbox">
           {choices.map((skill, index) => (
             <button
               aria-selected={index === active}
               className={`expert-row${index === active ? " is-selected" : ""}`}
               key={skill.id}
+              ref={(node) => { paletteRows.current[index] = node; }}
               onMouseDown={(event) => {
                 // The press would otherwise move the caret out of the draft
                 // before the click lands, and choosing a skill is a write to
@@ -1626,6 +1654,8 @@ export function Composer({
           </button>
           {menu === "settings" ? (
             <SessionSettingsMenu
+              sessionId={sessionId}
+              client={client}
               approvalMode={approvalMode}
               automaticReviewEnabled={automaticReviewEnabled}
               reviewerEnabled={reviewerEnabled}
@@ -1637,6 +1667,7 @@ export function Composer({
               onRunReview={onRunReview}
               onStopReview={onStopReview}
               reviewLevel={reviewLevel}
+              running={running}
               onApprovalMode={onApprovalMode}
               onClose={() => setMenu(undefined)}
               // The draft is carried into the setup dialog: a sentence already
@@ -1655,7 +1686,7 @@ export function Composer({
         <span className="composer-menu-anchor is-permission">
           <button
             aria-expanded={menu === "permission"}
-            aria-label={fullAccess ? TEXT.composer.permissionFull : TEXT.composer.permission}
+            aria-label={fullAccess ? TEXT.composer.permissionFull : autoMode ? TEXT.composer.permissionAuto : TEXT.composer.permission}
             className={`composer-permission${fullAccess ? " is-danger" : ""}`}
             onClick={(event) => {
               event.stopPropagation();
@@ -1666,7 +1697,7 @@ export function Composer({
           >
             <ShieldGlyph alert={fullAccess} />
             <span className="composer-permission-label">
-              {fullAccess ? TEXT.composer.permissionFull : TEXT.composer.permission}
+              {fullAccess ? TEXT.composer.permissionFull : autoMode ? TEXT.composer.permissionAuto : TEXT.composer.permission}
             </span>
           </button>
           {menu === "permission" ? (

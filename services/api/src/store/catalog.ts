@@ -69,6 +69,8 @@ export interface Catalog {
   environments: Environment[];
   environmentRevisions: EnvironmentRevision[];
   environmentSourceSettings: EnvironmentSourceSettings;
+  /** External environment a session follows when it has no override; absent means managed. */
+  defaultExternalEnvironmentId?: string;
   globalSettings: RuntimeSettingsOverrides;
   ideaTreeSettings: IdeaTreeSettings;
   mcpProxyPolicies: McpProxyPolicies;

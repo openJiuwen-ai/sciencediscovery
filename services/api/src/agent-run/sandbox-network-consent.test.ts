@@ -19,7 +19,7 @@ import { randomUUID } from "node:crypto";
 import { NO_SANDBOX_NETWORK_ACCESS, type PermissionAuthorization, type PermissionEpoch } from "@sciencediscovery/schema";
 import type { AgentPermissionRuntime } from "@sciencediscovery/governance";
 import type { SessionStore } from "../store.js";
-import { createSandboxNetworkConsent } from "./sandbox-network-consent.js";
+import { SandboxNetworkTicketError, createSandboxNetworkConsent } from "./sandbox-network-consent.js";
 
 function fixture() {
   const epoch = { id: "epoch", networkPolicy: "none", networkAccess: NO_SANDBOX_NETWORK_ACCESS } as PermissionEpoch;
@@ -54,7 +54,11 @@ test("consent leaves default/global epoch offline and exact hosts are granted to
 
 test("network tokens cannot cross Runner, Agent or run and concurrent consumption succeeds once", async () => {
   const f = fixture(); const decision = await f.consent.request(input);
-  await assert.rejects(f.consent.consume(decision.authorizationId, "remote"), /foreign/);
+  await assert.rejects(f.consent.consume(decision.authorizationId, "remote"), (error: unknown) => {
+    assert.ok(error instanceof SandboxNetworkTicketError);
+    assert.equal(error.code, "SANDBOX_NETWORK_AUTHORIZATION_FOREIGN");
+    return /foreign/.test(error.message);
+  });
   await assert.rejects(f.make("child").consume(decision.authorizationId, "local"), /foreign/);
   await assert.rejects(f.make("main", "next-run").consume(decision.authorizationId, "local"), /foreign/);
   const results = await Promise.allSettled([f.consent.consume(decision.authorizationId, "local"), f.consent.consume(decision.authorizationId, "local")]);
@@ -63,7 +67,19 @@ test("network tokens cannot cross Runner, Agent or run and concurrent consumptio
 
 for (const change of ["revoke", "end"] as const) test(`network token rejects ${change} before dispatch`, async () => {
   const f = fixture(); const decision = await f.consent.request(input); f[change]();
-  await assert.rejects(f.consent.consume(decision.authorizationId, "local"));
+  if (change === "revoke") {
+    // A revoked grant has its own code, not UNKNOWN: the caller must be able to
+    // tell "this ticket is stale" from "someone withdrew the grant" (#2056).
+    await assert.rejects(f.consent.consume(decision.authorizationId, "local"), (error: unknown) => {
+      assert.ok(error instanceof SandboxNetworkTicketError);
+      assert.equal(error.code, "SANDBOX_NETWORK_GRANT_REVOKED");
+      return /revoked/.test(error.message);
+    });
+  } else {
+    await assert.rejects(f.consent.consume(decision.authorizationId, "local"));
+  }
+  // The refusal never widens the base policy: no token is the same none.
+  assert.equal((await f.consent.consume(undefined, "local")).networkPolicy, "none");
 });
 
 test("a scoped ticket reuses the shell approval only for the same command, cwd and Runner while its grant is active", async () => {
@@ -209,7 +225,11 @@ for (const mismatch of ["action", "outcome", "resource"] as const) test(`authori
   f.permission.requirePrivilege = async request => ({ id: "bad", action: request.action, resource: request.resource,
     outcome: "allowed", [mismatch]: "mismatch" } as unknown as PermissionAuthorization);
   await assert.rejects(f.consent.request(input), /scope mismatch/);
-  await assert.rejects(f.consent.consume("bad", "local"), /foreign/);
+  await assert.rejects(f.consent.consume("bad", "local"), (error: unknown) => {
+    assert.ok(error instanceof SandboxNetworkTicketError);
+    assert.equal(error.code, "SANDBOX_NETWORK_AUTHORIZATION_UNKNOWN");
+    return /foreign/.test(error.message);
+  });
 });
 
 test("one-use authorization without a standing grant is consumed and pending approvals are bounded", async () => {

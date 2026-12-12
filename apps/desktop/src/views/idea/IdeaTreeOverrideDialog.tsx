@@ -42,6 +42,7 @@ import type { ApiClient } from "../../api/client.js";
 import { getSessionSettings, updateSession } from "../../api/sessions.js";
 import { getIdeaTreeSettings, updateIdeaTreeSettings } from "../../api/settings.js";
 import { TEXT } from "../../text.js";
+import { useDialogFocusTrap } from "../use-dialog-focus-trap.js";
 import { claimsEscape } from "../dialog-escape.js";
 import { ListSelect } from "../settings/ListSelect.js";
 import { Group, Row } from "../settings/rows.js";
@@ -150,6 +151,9 @@ export function IdeaTreeOverrideDialog({
    *  not confirm a command the reader cancelled — that would start a long, costly
    *  research against an explicit cancel. */
   const closed = useRef(false);
+  // Tab stays inside the dialog while it is open (#1745).
+  const panel = useRef<HTMLDivElement>(null);
+  useDialogFocusTrap(panel);
 
   const close = () => {
     closed.current = true;
@@ -302,7 +306,9 @@ export function IdeaTreeOverrideDialog({
         aria-modal="true"
         className="modal-panel idea-tree-card"
         onPointerDown={(event) => event.stopPropagation()}
+        ref={panel}
         role="dialog"
+        tabIndex={-1}
       >
         <header className="modal-header">
           <h2 id="idea-tree-override-title">{t.title}</h2>

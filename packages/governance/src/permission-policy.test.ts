@@ -41,6 +41,11 @@ test("permission authorization keeps current sources and upgrades legacy never-a
     action: "shell", resource: "workspace", source: "never_ask", scope: "session",
   }));
   assert.equal(legacy.source, "always_allow");
+  const auto = parsePermissionAuthorization(JSON.stringify({
+    action: "code", reason: "The command only reads files.", resource: "workspace-code", source: "auto",
+  }));
+  assert.equal(auto.source, "auto");
+  assert.equal(auto.reason, "The command only reads files.");
 });
 
 test("a stored authorization keeps a valid description and tolerates legacy or malformed copies", () => {

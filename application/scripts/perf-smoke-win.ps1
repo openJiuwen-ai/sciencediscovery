@@ -45,6 +45,9 @@
 #   SD_SMOKE_KEEP=1       keep the throwaway dirs (paths printed on exit)
 #   SD_SMOKE_NO_CHAT=1    skip the chat (launch-only; (5) = no-chat exemption)
 #   SD_SMOKE_SKIP_LOCK=1  bypass the single-instance preflight (mock runs)
+#   SD_SMOKE_PROBE_WAIT_MS  how long to wait out the installer's detached
+#                         probes before the preflight judges what is left
+#                         (default 180000; 0 = do not wait)
 #   SD_SMOKE_LOG_OUT=path also copy the judged delta to <path>
 #   SD_SMOKE_DATA_DIR=dir reuse a WARM data dir instead of the throwaway one.
 #                         Off by default so CI keeps the first-run shape. The
@@ -100,16 +103,127 @@ if (-not (Test-Path $ExePath)) { Die "exe not found: $ExePath" 2 }
 Step "smoke target: $ExePath"
 
 # --- rail 3: single-instance preflight --------------------------------------------
+# The preflight must catch a REAL running app and nothing else. A process named
+# ScienceDiscovery is not by itself that: installer.nsh's customInstall launches
+# install-time probes that run this very exe in ELECTRON_RUN_AS_NODE mode
+# (probe 3 at :749, the W39 frozen-verify probe 5 at :816, and
+# install_prewarm_sentinel.ps1:90). Those hold no Electron single-instance lock,
+# so they cannot steal the smoke instance's launch - but they share the process
+# name, and a name-only match reported them as "a ScienceDiscovery instance is
+# already running (pid 7848)" and killed the run at the first Windows CI job
+# that ever reached this step (run 48703667908, 2026-12-11). D5 times the
+# installer PROCESS and exits while the detached probes live on.
+#
+# argv alone cannot classify them. Probe 5 carries frozen-verify-probe.cjs and
+# is unmistakable, but probe 3 and the sentinel launch the BARE exe - exactly
+# what a user double-clicking the app produces - so treating "bare exe" as a
+# probe would let a real running instance through, and the smoke's own launch
+# would then lose the single-instance lock and exit instantly. That is the
+# failure rail 3 exists to prevent, so bare means real, always.
+#
+# What separates them is that the probes EXIT: probe 3 and the sentinel close
+# stdin from NUL and die as soon as the image load completes, and probe 5 stops
+# when its hash finishes. A real app does not exit. So wait out the probes
+# first, and only then ask the original question.
+#
+# The wait is bounded and only spends time when something is actually running.
+# It also keeps the probes' IO off metric 3 WHEN THE WAIT SUCCEEDS: a probe
+# still hashing 839.5MB while the smoke measures a cold start is contention
+# this measurement should not carry.
+#
+# That is a best effort, not a barrier (F26). The loop below breaks on the
+# deadline with a process still running, and the smoke then launches anyway,
+# so a probe that outlives the bound can still contend for the disk inside
+# metric 3. Nothing about that run is wrong -- it is a slow probe, not a slow
+# app -- but a metric 3 that carries the contention is indistinguishable from
+# one that does not, which is why the deadline exit prints the line below
+# instead of passing silently. This comment used to state the guarantee flatly,
+# which claimed more than the code delivers.
 if ($env:SD_SMOKE_SKIP_LOCK -ne "1") {
-  $running = Get-Process -Name "ScienceDiscovery" -ErrorAction SilentlyContinue
+  $probeWaitMs = 180000
+  if ($env:SD_SMOKE_PROBE_WAIT_MS) {
+    $t = 0
+    if ([int]::TryParse($env:SD_SMOKE_PROBE_WAIT_MS, [ref]$t) -and $t -ge 0) { $probeWaitMs = $t }
+  }
+  $probeDeadline = [DateTime]::UtcNow.AddMilliseconds($probeWaitMs)
+  $sawProbes = $false
+  $hitDeadline = $false
+  while ($true) {
+    $running = Get-Process -Name "ScienceDiscovery" -ErrorAction SilentlyContinue
+    if (-not $running) { break }
+    $sawProbes = $true
+    if ([DateTime]::UtcNow -ge $probeDeadline) { $hitDeadline = $true; break }
+    Start-Sleep -Seconds 2
+  }
+  if ($sawProbes -and -not $running) {
+    Write-Host "[perf-smoke-win] waited out the install-time probes (they hold no single-instance lock)"
+  }
+  if ($hitDeadline) {
+    # F26: the bound expired with a process still alive, so the smoke runs
+    # without the guarantee the comment above describes. This is NOT a failure
+    # -- the classification below still decides whether anything real is
+    # running -- but it must not pass silently: a probe still hashing inside
+    # metric 3 is contention this run's cold start may be carrying, and a
+    # reader has no other way to tell that from the number alone.
+    Write-Host "[perf-smoke-win] probe wait hit its ${probeWaitMs}ms bound with a process still running - metric 3 may carry its disk contention"
+  }
   if ($running) {
-    Die "a ScienceDiscovery instance is already running (pid $($running[0].Id)) - quit it first" 2
+    $real = @()
+    foreach ($p in @($running)) {
+      $cmdline = $null
+      $gone = $false
+      try {
+        $cim = Get-CimInstance Win32_Process -Filter "ProcessId = $($p.Id)" -ErrorAction Stop
+        # A query that SUCCEEDS and returns nothing means WMI no longer sees the
+        # pid. Measured on this host: a filter matching no process returns $null
+        # without throwing, for one pid and for several.
+        #
+        # $null alone is not enough to drop the process, though  --  it is the same
+        # value an unreadable command line produces, and this preflight is
+        # fail-closed on purpose. So the pid is only dropped when a SECOND,
+        # independent read agrees it is gone: Get-Process, the very call that
+        # put it in $running, no longer finds it either. Two sources agreeing is
+        # what separates "exited between the two round trips" from "this one
+        # query could not see it".
+        if ($null -eq $cim) {
+          $still = Get-Process -Id $($p.Id) -ErrorAction SilentlyContinue
+          if ($null -eq $still) { $gone = $true } else { $cmdline = $null }
+        } else {
+          $cmdline = $cim.CommandLine
+        }
+      } catch { }
+      if ($gone) {
+        # A pid that two reads agree is gone cannot be holding the single-instance
+        # lock, so failing on it would report an instance that already left (F23).
+        Write-Host "[perf-smoke-win] pid $($p.Id) exited while the preflight was reading it - not a running instance, continuing"
+        continue
+      }
+      # Unreadable command line, or anything that is not probe 5's own script:
+      # assume a real app. Fail toward the check, never away from it.
+      if ($null -ne $cmdline -and $cmdline -match 'frozen-verify-probe\.cjs') {
+        Write-Host "[perf-smoke-win] the install's frozen-verify probe is still running (pid $($p.Id)) - not a real instance, continuing"
+        continue
+      }
+      $real += $p
+    }
+    if ($real.Count -gt 0) {
+      Die "a ScienceDiscovery instance is already running (pid $($real[0].Id)) - quit it first" 2
+    }
   }
 }
 
 # --- throwaway dirs ---------------------------------------------------------------
 $Keep = if ($env:SD_SMOKE_KEEP) { $env:SD_SMOKE_KEEP } else { "0" }
-$SmokeDir = Join-Path $env:TEMP ("sd-perf-smoke." + [guid]::NewGuid().ToString("N").Substring(0, 8))
+# The prefix is deliberately short. Everything under this dir is a copy of the
+# packaged install, and the packaged install already carries paths 196
+# characters deep; a long prefix here pushes the deepest one past MAX_PATH (260)
+# on any host whose TEMP is not unusually short. Measured on this repo's
+# Windows package: "sd-perf-smoke.<8>" + "\App" put the deepest file at 256 --
+# inside the limit by 4 characters, which is not a margin, it is a coin flip on
+# the next payload that ships one deeper directory. "s.<8>" + "\A" puts it at
+# 242. The name is still recognisable in a process listing and in the residue
+# sweep, which is all it has to do.
+$SmokeDir = Join-Path $env:TEMP ("s." + [guid]::NewGuid().ToString("N").Substring(0, 8))
 # SD_SMOKE_DATA_DIR: reuse an already-warmed data dir instead of the throwaway
 # one. The first launch of a fresh data dir pays the JiuwenSwarm instance cold
 # init (a few minutes on a cold machine); that cost is provisioning, not the
@@ -120,9 +234,9 @@ if ($env:SD_SMOKE_DATA_DIR) {
   $DataDir = $env:SD_SMOKE_DATA_DIR
   New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 } else {
-  $DataDir = Join-Path $SmokeDir "data"
+  $DataDir = Join-Path $SmokeDir "d"
 }
-$AppDir = Join-Path $SmokeDir "App"
+$AppDir = Join-Path $SmokeDir "A"
 New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
 
 # --- state the cleanup needs ------------------------------------------------------
@@ -201,10 +315,58 @@ try {
   # --- fresh copy of the install (first-launch shape) ----------------------------------
   Step "copying install -> $AppDir"
   $installRoot = Split-Path -Parent $ExePath   # exe sits at the NSIS root
-  $targetRoot = Join-Path $AppDir (Split-Path -Leaf $installRoot)
-  Copy-Item -Recurse -Force $installRoot $targetRoot
+  # MAX_PATH: the tree is copied under a temp prefix, so every path in it grows
+  # by (target root - source root) characters. The deepest file in the packaged
+  # install measures 196 characters below the install root, and Windows refuses
+  # any path over 260 unless LongPathsEnabled is set -- which a CI runner and
+  # most dev boxes do not have. Two things keep this under the limit:
+  #   - the copy is placed AT $AppDir, not at $AppDir\<source leaf>. Reusing the
+  #     source directory's own name ("sd-install-gate.<guid>", 25 characters)
+  #     under the temp prefix bought nothing and cost 25 characters on every
+  #     path in the tree.
+  #   - robocopy, not Copy-Item. Copy-Item aborts the whole copy on the first
+  #     path it cannot create; robocopy reports the count and keeps going, and
+  #     it is the tool that ships with every Windows runner this script targets.
+  # Measured before this change: source root 37 -> deepest 233; the old target
+  # root 85 -> deepest 281, over the limit, and the smoke died mid-copy with
+  # DirectoryNotFoundException on the deepest .xsd. After: target root 49 ->
+  # deepest 245, all 29639 files copied.
+  $targetRoot = $AppDir
+  $rc = robocopy $installRoot $targetRoot /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1
+  # robocopy exit codes: 0-7 are success (1 = files copied), 8+ are failures.
+  if ($LASTEXITCODE -ge 8) { Die "copying the install tree failed (robocopy exit $LASTEXITCODE): $installRoot -> $targetRoot" 2 }
   $Bin = Join-Path $targetRoot "ScienceDiscovery.exe"
   if (-not (Test-Path $Bin)) { Die "copied install lost its exe at $Bin" 2 }
+
+  # --- drop the install-time probe's stamps from the COPY --------------------------
+  # The copy must be a first-install shape, and the W39 probe makes that
+  # timing-dependent. installer.nsh's probe 5 (frozen-verify) runs detached and
+  # writes <resources>\.frozen-verified into the INSTALL tree; robocopy /E
+  # copies it into the smoke's tree whenever the probe finished before the
+  # copy, and copies the .inflight marker instead whenever it did not. Two
+  # runs of this same script would then measure two different metric 3s:
+  #
+  #   - stamp present -> bootstrapPackaged demotes to the stat+size fast tier
+  #     (<1s) and metric 3 never pays the hash;
+  #   - .inflight present -> bootstrap's L4 gate (bootstrap.ts:882-890) parks
+  #     up to 10s waiting for the probe, and that wait lands inside metric 3.
+  #
+  # Neither is what metric 3 is supposed to be, and macOS has no equivalent: the mac
+  # install chain runs no probes and perf-smoke-mac.sh never touches a stamp, so
+  # its metric 3 always pays the full hash. Removing both here puts the two platforms
+  # on the same measurement rather than on whatever the probe's race happened
+  # to leave behind.
+  #
+  # Only the COPY is cleaned, never the D5 install tree: that tree is the
+  # install this job just measured, and the probe's own stamp is legitimate
+  # there (it is what a real user's first launch would find).
+  foreach ($stamp in @(".frozen-verified", ".frozen-verified.inflight", ".frozen-verified.tmp")) {
+    $stampPath = Join-Path $targetRoot "resources\$stamp"
+    if (Test-Path -LiteralPath $stampPath) {
+      Remove-Item -LiteralPath $stampPath -Force -ErrorAction SilentlyContinue
+      Write-Host "[perf-smoke-win] removed the install probe's $stamp from the copy - metric 3 judges the full first-install hash"
+    }
+  }
   # rail 2: the smoke's copied install logs to <copy>\logs\shell.log
   $LogPath = Join-Path $targetRoot "logs\shell.log"
   $LogDir = Join-Path $targetRoot "logs"
@@ -525,9 +687,15 @@ try {
     # parses the remains as ESM; see the chat-bound site's note). The window is
     # still the budget's own sessions.warm["warmup-done"].hangMs.
     $warmupRaw = & node $budgetReader "warmup-done" $budgetPath
+    # `-le 0`, NOT `-lt 0`: [int]::TryParse writes 0 to the out parameter when
+    # parsing fails (measured on PS 5.1: a failed TryParse leaves 0, not the
+    # seed), so the old `-lt 0` guard could never be true -- the WARN line was
+    # unreachable and a broken read silently fell through to the 20s floor with
+    # no diagnostic. Every value the reader can legitimately return is > 0, so
+    # 0 is unambiguous.
     $warmupBudget = -1
     $null = [int]::TryParse([string]$warmupRaw, [ref]$warmupBudget)
-    if ($warmupBudget -lt 0) {
+    if ($warmupBudget -le 0) {
       Write-Host "[perf-smoke-win] WARN: cannot read the warmup budget ($budgetPath) - settling by the 20s floor"
       $warmupBudget = 20000
     }
@@ -543,10 +711,73 @@ try {
     return $false
   }
 
+  # Settle-Jw: wait for the jw background start to finish writing its timeline.
+  #
+  # WHY THIS IS NEEDED (and why warmup alone is not enough): the gate derives
+  # jw-ready from the pair spawn-jw-app -> IS-UP
+  # (lib/parse-perf-timeline.mjs:238). IS-UP is emitted by start-stack.mjs's
+  # detached background task, which only reaches `jw-bg-start-settled` AFTER
+  # the TCP probe loop succeeds. AGENT-READY and the warmup pair do NOT depend
+  # on that task: the app reports ready off its own api/health path, so a
+  # settle window keyed on warmup alone can return while jw is still probing.
+  # Killing the tree there truncates the pair and the gate reads jw-ready as a
+  # HANG that never happened.
+  #
+  # Measured on the first Windows run that reached round 2 (run 48502664299,
+  # 2026-12-10): round 2 logged AGENT-READY at 08:52:42.758, warmup-done at
+  # 08:52:42.774 (settle returned), and gateway-first-tcp at 08:52:43.815 --
+  # jw finished probing 1.04s AFTER the warmup settle had already returned, so
+  # IS-UP never reached the judged log. Round 1 escaped the same race only
+  # because its first chat takes tens of seconds, which incidentally covers
+  # the probe loop; round 2 is a pure launch smoke with no such tail.
+  #
+  # The window is jw-ready's OWN hang budget (sessions.<kind>["jw-ready"].
+  # hangMs), i.e. the same number the gate would judge a genuine hang by, so a
+  # real jw failure is still reported as a HANG rather than being waited out
+  # here. A read that fails falls to a 20s floor LOUDLY, mirroring
+  # Settle-Warmup's contract (F55/F61): the floor exists for a broken number,
+  # not for a broken read.
+  function Settle-Jw {
+    param([Parameter(Mandatory=$true)][string]$Label, [Parameter(Mandatory=$true)][string]$SessionKind)
+    $budgetPath = Join-Path $ScriptDir "perf-budget.json"
+    $budgetReader = Join-Path $ScriptDir "read-perf-budget.cjs"
+    $jwRaw = & node $budgetReader "jw-ready" $SessionKind $budgetPath
+    # `-le 0`, NOT `-lt 0`  --  see Settle-Warmup's note above: a failed TryParse
+    # leaves 0 in the out parameter, so `-lt 0` made this WARN unreachable and a
+    # broken read silently shortened the window from jw-ready's own 120 s to the
+    # 20 s floor. The measured round-2 probe loop takes ~17 s, so that floor
+    # leaves ~3 s of margin and a loaded runner would truncate the pair again  -- 
+    # reproducing the very false HANG this function exists to remove.
+    $jwBudget = -1
+    $null = [int]::TryParse([string]$jwRaw, [ref]$jwBudget)
+    if ($jwBudget -le 0) {
+      Write-Host "[perf-smoke-win] WARN: cannot read the jw-ready budget ($budgetPath) - settling by the 20s floor"
+      $jwBudget = 20000
+    }
+    if ($jwBudget -lt 20000) { $jwBudget = 20000 }
+    Step "$Label`: settling (jw-ready window ${jwBudget}ms)"
+    $settleRounds = [int]($jwBudget / 1000)
+    for ($i = 0; $i -lt $settleRounds; $i++) {
+      $delta = Get-LogDelta $LogPath $LogOffset
+      # The pair the gate needs: IS-UP only exists once the probe loop won.
+      if ($delta -match "\[SD-PERF\] jw IS-UP") { return $true }
+      # Already up before this round spawned anything: nothing to wait for.
+      if ($delta -notmatch "\[SD-PERF\] jw spawn-jw-app") { return $true }
+      if ($script:AppProc.HasExited) { return $false }
+      Start-Sleep -Seconds 1
+    }
+    return $false
+  }
+
   switch ($state) {
     "ready" {
       # F14: settle while the warmup the gate judges is still in flight.
       $null = Settle-Warmup "AGENT-READY seen"
+      # The jw pair (see Settle-Jw). Normally already complete by now -- the
+      # first chat takes tens of seconds and covers the probe loop -- so this
+      # returns at once. It matters when SD_SMOKE_NO_CHAT=1 removes that tail,
+      # which otherwise leaves round 1 exposed to the same truncation.
+      $null = Settle-Jw "round 1" "first"
       # --- send the real first chat (F33: mandatory unless NO_CHAT) ------
       $noChat = $env:SD_SMOKE_NO_CHAT -eq "1"
       if (-not $noChat) {
@@ -618,6 +849,9 @@ try {
         # killing here truncated the pair and made the warm round's
         # warmup-done a guaranteed HANG.
         $null = Settle-Warmup "round 2: AGENT-READY seen"
+        # THEN the jw pair (see Settle-Jw): warmup-done does not imply jw
+        # finished probing, and round 2 has no first chat to cover the gap.
+        $null = Settle-Jw "round 2" "warm"
         Step "round 2: AGENT-READY seen - terminating"
       }
       "exited" { Step "round 2: app exited early - the delta still reaches the gate" }
@@ -642,7 +876,7 @@ try {
     # JSON.parse chokes on - WriteAllText + UTF8Encoding($false) is BOM-less.
     New-Item -ItemType Directory -Force -Path $env:SD_PERF_JSON_DIR -ErrorAction SilentlyContinue | Out-Null
     $pathsJson = @{ appCopy = $targetRoot; dataDir = $DataDir; smokeDir = $SmokeDir } | ConvertTo-Json -Compress
-    [System.IO.File]::WriteAllText((Join-Path $env:SD_PERF_JSON_DIR "smoke-paths.json"), $pathsJson, $script:utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $env:SD_PERF_JSON_DIR "perf-6-residue-scan-targets-win.json"), $pathsJson, $script:utf8NoBom)
   }
 
   # --- judge -----------------------------------------------------------------------------

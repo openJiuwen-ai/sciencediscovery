@@ -39,7 +39,8 @@ import {
   modelTestProtocolLine,
   modelTestRecordLine,
 } from "../model-test-record.js";
-import { providerName } from "../provider-name.js";
+import { modelBrand } from "../model-brand.js";
+import { modelLabel, providerName } from "../provider-name.js";
 import { ListSelect, type ListChoice } from "./ListSelect.js";
 import { Tag } from "./rows.js";
 import { SettingsModal } from "./SettingsModal.js";
@@ -60,9 +61,44 @@ interface Props {
 
 const TONES = ["tone-1", "tone-2", "tone-3", "tone-4", "tone-5", "tone-6"];
 
+/** The newest stored probe in a provider's group, or `undefined` when none of
+ *  its models has been tested. The heading states the provider as a whole, so
+ *  the newest result is the one that answers "was this reachable last?". */
+function newestConnectivityTest(
+  profiles: readonly ModelProfile[],
+): ModelProfile["lastConnectivityTest"] {
+  let newest: ModelProfile["lastConnectivityTest"];
+  let newestAt = Number.NEGATIVE_INFINITY;
+  let newestIndex = -1;
+  for (const [index, profile] of profiles.entries()) {
+    const test = profile.lastConnectivityTest;
+    if (test === undefined) continue;
+    const at = Date.parse(test.testedAt);
+    if (Number.isNaN(at) || at < newestAt) continue;
+    // Equal timestamps resolve to the later row, the same order the card
+    // draws them in; the tie-break is explicit so a heading assertion cannot
+    // depend on the loop's implicit last-wins behaviour.
+    if (at === newestAt && index <= newestIndex) continue;
+    newest = test;
+    newestAt = at;
+    newestIndex = index;
+  }
+  return newest;
+}
+
+/** What the provider's credential state is, as the heading says it. The token
+ *  itself never leaves the service, so this is all a client can state. */
+function credentialState(provider: ModelProvider): { className: string; text: string } {
+  if (provider.tokenOptional) return { className: "is-optional", text: TEXT.settings.model.tokenOptional };
+  return provider.hasApiToken
+    ? { className: "is-ok", text: TEXT.settings.model.tokenSaved }
+    : { className: "is-missing", text: TEXT.settings.model.tokenMissing };
+}
+
 /**
- * 设置 › 模型, in the handoff's shape: one row per profile, the add button in
- * the page's top corner, and the form in a modal.
+ * 设置 › 模型: one card per provider, its profiles as rows inside it, the add
+ * button in the page's top corner, and the form in a modal. A profile with no
+ * provider record keeps a card of its own, so grouping never hides one.
  *
  * A row's actions are the lifecycle this service actually exposes: test the
  * connection, make the profile the default, and delete. Deletion goes through
@@ -344,341 +380,446 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
     }
   };
 
+  const providersById = new Map(state.providers.map((provider) => [provider.id, provider] as const));
+  // One card per provider, in the order the catalog lists providers; profiles
+  // that name no provider, or a provider the catalog no longer has, keep their
+  // own trailing card instead of disappearing (#2368).
+  const providerGroups = new Map<string, { profiles: ModelProfile[]; provider: ModelProvider }>(
+    state.providers.map((provider) => [provider.id, { profiles: [], provider }] as const),
+  );
+  const standaloneProfiles: ModelProfile[] = [];
+  for (const profile of state.models) {
+    const provider = profile.providerId === undefined ? undefined : providersById.get(profile.providerId);
+    if (provider === undefined) standaloneProfiles.push(profile);
+    else providerGroups.get(provider.id)!.profiles.push(profile);
+  }
+  // A row's tone follows the flat list it was written in, so grouping does not
+  // recolour a model when its provider gains another one.
+  const rowIndex = new Map(state.models.map((profile, index) => [profile.id, index] as const));
+
+  const renderRow = (profile: ModelProfile) => {
+    const index = rowIndex.get(profile.id) ?? 0;
+    const name = providerName(profile.name);
+    // A provider-backed profile gets the provider's listing to choose
+    // from. Without one there is nothing to list, and the name stays a
+    // free-text field.
+    const provider = profile.providerId === undefined
+      ? undefined
+      : providersById.get(profile.providerId);
+    // The credits model is owned by the signed-in account: signed out,
+    // it stays on the list so the user knows it exists, but none of its
+    // actions work until the next sign-in.
+    const unavailable = !signedIn && provider?.name === CREDITS_PROVIDER_NAME;
+    const open = openId === profile.id && !unavailable;
+    // Extracted so JSX narrowing survives: repeated indexed access
+    // (`probe[profile.id]`) does not narrow under noUncheckedIndexedAccess.
+    // A result from this visit wins over the stored one; the stored one
+    // is what makes the row survive leaving and reopening the page.
+    const stored = profile.lastConnectivityTest;
+    const probeResult = probe[profile.id] ?? (stored === undefined ? undefined : {
+      ok: stored.ok,
+      testedAt: stored.testedAt,
+      text: modelTestRecordLine(stored),
+    });
+    const relative = probeResult?.testedAt === undefined ? "" : formatRelativeTime(probeResult.testedAt);
+    // What this variant accepts (#2139): the same contract the run path gated
+    // on, so a choice the row offers is one a run can send.
+    const thinking = modelThinkingView(profile, state.providers);
+    const storedThinkingMode = profile.thinkingMode ?? THINKING_INHERIT_MODE;
+    const savedThinking = [
+      thinking.mismatch?.mode === undefined ? undefined : `${TEXT.settings.model.thinking.mode} ${thinking.mismatch.mode}`,
+      thinking.mismatch?.effort === undefined ? undefined : `${TEXT.settings.model.thinking.effort} ${thinking.mismatch.effort}`,
+    ].filter((entry): entry is string => entry !== undefined).join(" / ");
+    return (
+      <article
+        className={`model-row${open ? " is-open" : ""}${unavailable ? " is-unavailable" : ""}`}
+        key={profile.id}
+      >
+        <span className={`model-row-mark ${TONES[index % TONES.length]}`} aria-hidden="true">
+          {name.trim().slice(0, 1).toUpperCase()}
+        </span>
+        <button
+          aria-expanded={open}
+          className="model-row-main"
+          disabled={unavailable}
+          onClick={() => toggleRow(profile)}
+          title={TEXT.settings.model.expand}
+          type="button"
+        >
+          <span className="model-row-title">
+            {/* A provider-backed row speaks the model half because the card's
+              * heading names the provider. Without a provider record the stored
+              * name is the only name, so the row keeps it whole (#2368). */}
+            <strong>{provider === undefined ? name : modelLabel(name)}</strong>
+            {isDefault(profile) ? <Tag tone="primary">{TEXT.settings.model.default}</Tag> : null}
+            {unavailable ? <Tag tone="off">{TEXT.settings.model.requiresSignIn}</Tag> : null}
+          </span>
+          <small>
+            <span className="model-row-name">{profile.model}</span>
+            {/* The row is one line with an ellipsis, so a failure's tail —
+              * the API's own diagnosis — is cut before it can be read. The
+              * title carries the whole line the row cannot show. */}
+            {probeResult ? (
+              <>
+                <span
+                  className={`model-row-probe ${probeResult.ok ? "is-ok" : "is-fail"}`}
+                  title={probeResult.ok ? TEXT.settings.model.testOkNotice : probeResult.text}
+                >
+                  {/* The age leads, not trails: a failure sentence is long
+                    * enough to reach the ellipsis, and "when" is the half
+                    * of 「上次测试」 that would be cut first. */}
+                  {relative === "" ? null : (
+                    <em className="model-row-probe-note">{`${relative} · `}</em>
+                  )}
+                  {probeResult.text}
+                </span>
+                {/* The pass keeps a visible limit on what it proves, on its
+                  * own muted line so the verdict stays one short phrase. A
+                  * title alone is not reachable by keyboard or touch — the
+                  * reader who never hovers is exactly the one the caveat
+                  * exists for (#824, #1535). The full sentence stays in the
+                  * title. */}
+                {probeResult.ok ? (
+                  <span
+                    className="model-row-probe-caveat"
+                    title={TEXT.settings.model.testOkNotice}
+                  >{TEXT.settings.model.testOkShort}</span>
+                ) : null}
+              </>
+            ) : null}
+          </small>
+        </button>
+        <div className="model-row-actions">
+          {unavailable ? null : (
+            <>
+              {isDefault(profile) ? null : (
+                <>
+                  <button
+                    className="link-button"
+                    onClick={() => void actions.setDefaultModel(profile.id)}
+                    type="button"
+                  >
+                    {TEXT.settings.model.setDefault}
+                  </button>
+                  <span aria-hidden="true" className="sep" />
+                </>
+              )}
+              <button
+                aria-label={TEXT.settings.model.test}
+                className="model-icon-button"
+                disabled={probing === profile.id}
+                onClick={() => void probeModel(profile)}
+                title={TEXT.settings.model.test}
+                type="button"
+              >
+                {probing === profile.id ? <span className="spinner" /> : (
+                  <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" viewBox="0 0 24 24" width="15">
+                    <path d="M3 12h3l2.2-5 3.4 10 2.6-7 1.8 4H21" />
+                  </svg>
+                )}
+              </button>
+              {/* The credits model is recreated by the app on every sign-in,
+                  so deleting it only produces a confusing gap until the
+                  next reload: it has no delete action. */}
+              {provider?.name === CREDITS_PROVIDER_NAME ? null : (
+                <button
+                  aria-label={TEXT.settings.model.delete}
+                  className="model-icon-button"
+                  onClick={() => removeProfile(profile, name)}
+                  title={TEXT.settings.model.delete}
+                  type="button"
+                >
+                  <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" viewBox="0 0 24 24" width="15">
+                    <path d="M4.5 6.5h15M9.5 6.5V4.8c0-.7.6-1.3 1.3-1.3h2.4c.7 0 1.3.6 1.3 1.3v1.7M6.5 6.5l.8 12.2c0 .9.8 1.6 1.7 1.6h6c.9 0 1.7-.7 1.7-1.6l.8-12.2" />
+                  </svg>
+                </button>
+              )}
+            </>
+          )}
+        </div>
+        {open ? (
+          <div className="model-row-detail">
+            {provider ? (
+              <ModelPicker
+                client={client}
+                onChanged={actions.refreshCatalog}
+                profile={profile}
+                provider={provider}
+              />
+            ) : (
+              <>
+                <label className="model-field">
+                  <span>{TEXT.settings.model.name}</span>
+                  <input
+                    className="field-input"
+                    disabled={saving}
+                    onChange={(event) => setDraft(event.target.value)}
+                    spellCheck={false}
+                    value={draft}
+                  />
+                </label>
+                <small className="field-help">{TEXT.settings.model.nameHint}</small>
+                {draft.trim() === "" ? (
+                  <small className="row-note is-error">{TEXT.settings.model.nameRequired}</small>
+                ) : null}
+                {renameFailure ? <small className="row-note is-error">{renameFailure}</small> : null}
+                <div className="model-row-detail-actions">
+                  <button
+                    className="secondary-button"
+                    disabled={saving}
+                    onClick={() => setOpenId(undefined)}
+                    type="button"
+                  >
+                    {TEXT.settings.model.cancel}
+                  </button>
+                  <button
+                    className="primary-button"
+                    disabled={saving || draft.trim() === "" || draft.trim() === name}
+                    onClick={() => void saveName(profile)}
+                    type="button"
+                  >
+                    {TEXT.settings.model.save}
+                  </button>
+                </div>
+              </>
+            )}
+            <label className="model-field">
+              <span>{TEXT.settings.model.timeout}</span>
+              <input
+                className="field-input"
+                disabled={savingTimeout}
+                inputMode="numeric"
+                onBlur={() => void saveTimeout(profile)}
+                onChange={(event) => {
+                  setTimeoutDraft(event.target.value);
+                  setTimeoutEdited(true);
+                  setTimeoutFailure(undefined);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void saveTimeout(profile);
+                  }
+                }}
+                spellCheck={false}
+                value={timeoutDraft}
+              />
+            </label>
+            <small className="field-help">{TEXT.settings.model.timeoutHint}</small>
+            {timeoutFailure ? <small className="row-note is-error">{timeoutFailure}</small> : null}
+            <div className="model-thinking">
+              <strong className="model-thinking-title">{TEXT.settings.model.thinking.title}</strong>
+              <small className="field-help">{TEXT.settings.model.thinking.modeHint}</small>
+              {thinking.controls.supported ? (
+                <>
+                  <label className="model-field">
+                    <span>{TEXT.settings.model.thinking.mode}</span>
+                    <select
+                      className="field-input"
+                      disabled={thinkingSaving === profile.id}
+                      onChange={(event) => void saveThinking(profile, {
+                        thinkingMode: event.target.value as ModelThinkingMode,
+                      })}
+                      value={storedThinkingMode}
+                    >
+                      {thinking.modeChoices.map((choice) => (
+                        <option key={choice} value={choice}>{TEXT.settings.model.thinking.modes[choice]}</option>
+                      ))}
+                    </select>
+                  </label>
+                  {storedThinkingMode === "enabled" && thinking.effortChoices.length ? (
+                    <label className="model-field">
+                      <span>{TEXT.settings.model.thinking.effort}</span>
+                      <select
+                        className="field-input"
+                        disabled={thinkingSaving === profile.id}
+                        onChange={(event) => void saveThinking(profile, {
+                          thinkingEffort: event.target.value as ModelThinkingEffort,
+                        })}
+                        value={profile.thinkingEffort ?? thinking.effortChoices[0]}
+                      >
+                        {thinking.effortChoices.map((effort) => (
+                          <option key={effort} value={effort}>{effort}</option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : null}
+                  <small className="field-help">{TEXT.settings.model.thinking.effortHint}</small>
+                </>
+              ) : (
+                <small className="field-help">{TEXT.settings.model.thinking.unsupported}</small>
+              )}
+              {thinking.mismatch === undefined ? null : (
+                <div className="row-note is-error model-thinking-mismatch">
+                  <span>{TEXT.settings.model.thinking.mismatch(savedThinking)}</span>
+                  <button
+                    className="link-button"
+                    disabled={thinkingSaving === profile.id}
+                    onClick={() => void saveThinking(profile, {
+                      thinkingMode: THINKING_INHERIT_MODE,
+                      // A stop this variant no longer accepts survives a
+                      // mode-only write: the service keeps a stored effort
+                      // it is not asked to change, and it does not narrow
+                      // one either. Writing a stop the variant declares is
+                      // what makes this reset change the stored pair.
+                      ...(thinking.mismatch?.effort === undefined
+                        ? {}
+                        : { thinkingEffort: thinking.effortChoices.includes("high") ? "high" : thinking.effortChoices[0] }),
+                    })}
+                    type="button"
+                  >
+                    {TEXT.settings.model.thinking.reset}
+                  </button>
+                </div>
+              )}
+              {thinkingFailure?.id === profile.id ? (
+                <small className="row-note is-error">{thinkingFailure.message}</small>
+              ) : null}
+            </div>
+            {stored ? (
+              <div className="model-test-record">
+                <div className="model-test-record-title">
+                  <strong>{TEXT.settings.model.lastTest}</strong>
+                  <span className={stored.ok ? "is-ok" : "is-fail"}>
+                    {stored.ok ? TEXT.settings.model.lastTestPassed : TEXT.settings.model.lastTestFailed}
+                  </span>
+                  <small>{formatStamp(stored.testedAt)}</small>
+                </div>
+                <small className="model-test-record-line">{modelTestRecordLine(stored)}</small>
+                <small>
+                  {`${stored.category} · ${stored.latencyMs} ms · ${TEXT.settings.model.lastTestLimit(Math.round(stored.timeoutMs / 1000))}`}
+                  {stored.providerStatus === undefined ? "" : ` · ${TEXT.settings.model.lastTestProviderStatus(stored.providerStatus)}`}
+                </small>
+                <small>
+                  {`${stored.destination.baseUrl} · ${stored.destination.apiProtocol}`}
+                  {stored.destination.apiVariant === undefined ? "" : ` / ${stored.destination.apiVariant}`}
+                </small>
+                {stored.protocols?.length ? (
+                  <ul className="model-test-record-matrix">
+                    {stored.protocols.map((protocol) => (
+                      <li key={protocol.apiProtocol}>{modelTestProtocolLine(protocol)}</li>
+                    ))}
+                  </ul>
+                ) : null}
+                {modelTestDestinationChanged(stored, profile) ? (
+                  <small className="row-note is-error">{TEXT.settings.model.lastTestDestinationChanged}</small>
+                ) : null}
+                <div className="model-row-detail-actions">
+                  <button
+                    className="secondary-button"
+                    onClick={() => void copyDiagnostics(profile)}
+                    type="button"
+                  >
+                    {copiedId === profile.id ? TEXT.settings.model.copied : TEXT.settings.model.copyDiagnostics}
+                  </button>
+                  <button
+                    className="secondary-button"
+                    onClick={() => void dismissResult(profile)}
+                    type="button"
+                  >
+                    {TEXT.settings.model.dismissResult}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+        {rowFailure?.id === profile.id ? (
+          <small className="row-note is-error model-row-failure">{rowFailure.message}</small>
+        ) : null}
+      </article>
+    );
+  };
+
+  /**
+   * One provider card: its identity, credential and newest probe on the
+   * heading, its models as the existing rows underneath. Every action stays on
+   * the row it belongs to — grouping changes where a model is drawn, not what
+   * can be done to it.
+   */
+  const renderProviderCard = (provider: ModelProvider, profiles: readonly ModelProfile[]) => {
+    const unavailable = !signedIn && provider.name === CREDITS_PROVIDER_NAME;
+    const newest = newestConnectivityTest(profiles);
+    const credential = credentialState(provider);
+    return (
+      <section
+        aria-label={providerName(provider.name)}
+        className={`model-provider-card${unavailable ? " is-unavailable" : ""}`}
+        key={provider.id}
+      >
+        <header className="model-provider-head">
+          <span
+            aria-hidden="true"
+            className="model-provider-mark"
+            data-brand={modelBrand({ model: "", name: provider.name, providerId: provider.id }, state.providers)}
+          />
+          <div className="model-provider-identity">
+            <div className="model-provider-title">
+              <h3>{providerName(provider.name)}</h3>
+              {unavailable ? <Tag tone="off">{TEXT.settings.model.requiresSignIn}</Tag> : null}
+            </div>
+            <div className="model-provider-meta">
+              <span>{TEXT.settings.model.modelCount(profiles.length)}</span>
+              <span className={`model-provider-credential ${credential.className}`}>{credential.text}</span>
+              {newest === undefined ? null : (
+                <span
+                  className={`model-provider-test ${newest.ok ? "is-ok" : "is-fail"}`}
+                  title={modelTestRecordLine(newest)}
+                >
+                  {`${TEXT.settings.model.lastTest} · ${formatRelativeTime(newest.testedAt)} · ${newest.ok
+                    ? TEXT.settings.model.lastTestPassed
+                    : TEXT.settings.model.lastTestFailed}`}
+                </span>
+              )}
+            </div>
+          </div>
+        </header>
+        {profiles.length === 0 ? (
+          <p className="model-provider-empty">{TEXT.settings.model.providerEmpty}</p>
+        ) : (
+          <div className="model-provider-rows">{profiles.map((profile) => renderRow(profile))}</div>
+        )}
+      </section>
+    );
+  };
+
+  /** A profile with no provider record keeps the card it had: its own heading
+   *  says which model it is, and its row keeps every action. */
+  const renderStandaloneCard = (profile: ModelProfile) => {
+    // No provider record means no current provider name to take the place of
+    // the one stored on the profile; the card keeps the whole stored name.
+    const name = providerName(profile.name);
+    return (
+      <section aria-label={name} className="model-provider-card is-standalone" key={`standalone:${profile.id}`}>
+        <header className="model-provider-head">
+          <span
+            aria-hidden="true"
+            className="model-provider-mark"
+            data-brand={modelBrand(profile, state.providers)}
+          />
+          <div className="model-provider-identity">
+            <div className="model-provider-title">
+              <h3>{name}</h3>
+              <Tag tone="off">{TEXT.settings.model.standalone}</Tag>
+            </div>
+            <div className="model-provider-meta">
+              <span>{TEXT.settings.model.standaloneHint}</span>
+            </div>
+          </div>
+        </header>
+        <div className="model-provider-rows">{renderRow(profile)}</div>
+      </section>
+    );
+  };
+
   return (
     <div className="model-page">
-      {state.models.length === 0 ? (
+      {state.models.length === 0 && state.providers.length === 0 ? (
         <p className="settings-empty">{TEXT.settings.model.empty}</p>
       ) : (
         <div className="model-list">
-          {state.models.map((profile, index) => {
-            const name = providerName(profile.name);
-            // A provider-backed profile gets the provider's listing to choose
-            // from. Without one there is nothing to list, and the name stays a
-            // free-text field.
-            const provider = profile.providerId === undefined
-              ? undefined
-              : state.providers.find((candidate) => candidate.id === profile.providerId);
-            // The credits model is owned by the signed-in account: signed out,
-            // it stays on the list so the user knows it exists, but none of its
-            // actions work until the next sign-in.
-            const unavailable = !signedIn && provider?.name === CREDITS_PROVIDER_NAME;
-            const open = openId === profile.id && !unavailable;
-            // Extracted so JSX narrowing survives: repeated indexed access
-            // (`probe[profile.id]`) does not narrow under noUncheckedIndexedAccess.
-            // A result from this visit wins over the stored one; the stored one
-            // is what makes the row survive leaving and reopening the page.
-            const stored = profile.lastConnectivityTest;
-            const probeResult = probe[profile.id] ?? (stored === undefined ? undefined : {
-              ok: stored.ok,
-              testedAt: stored.testedAt,
-              text: modelTestRecordLine(stored),
-            });
-            const relative = probeResult?.testedAt === undefined ? "" : formatRelativeTime(probeResult.testedAt);
-            // What this variant accepts (#2139): the same contract the run path
-            // gated on, so a choice the row offers is one a run can send.
-            const thinking = modelThinkingView(profile, state.providers);
-            const storedThinkingMode = profile.thinkingMode ?? THINKING_INHERIT_MODE;
-            const savedThinking = [
-              thinking.mismatch?.mode === undefined ? undefined : `${TEXT.settings.model.thinking.mode} ${thinking.mismatch.mode}`,
-              thinking.mismatch?.effort === undefined ? undefined : `${TEXT.settings.model.thinking.effort} ${thinking.mismatch.effort}`,
-            ].filter((entry): entry is string => entry !== undefined).join(" / ");
-            return (
-              <article
-                className={`model-row${open ? " is-open" : ""}${unavailable ? " is-unavailable" : ""}`}
-                key={profile.id}
-              >
-                <span className={`model-row-mark ${TONES[index % TONES.length]}`} aria-hidden="true">
-                  {name.trim().slice(0, 1).toUpperCase()}
-                </span>
-                <button
-                  aria-expanded={open}
-                  className="model-row-main"
-                  disabled={unavailable}
-                  onClick={() => toggleRow(profile)}
-                  title={TEXT.settings.model.expand}
-                  type="button"
-                >
-                  <span className="model-row-title">
-                    <strong>{name}</strong>
-                    {isDefault(profile) ? <Tag tone="primary">{TEXT.settings.model.default}</Tag> : null}
-                    {unavailable ? <Tag tone="off">{TEXT.settings.model.requiresSignIn}</Tag> : null}
-                  </span>
-                  <small>
-                    <span className="model-row-name">{profile.model}</span>
-                    {/* The row is one line with an ellipsis, so a failure's tail —
-                      * the API's own diagnosis — is cut before it can be read. The
-                      * title carries the whole line the row cannot show. */}
-                    {probeResult ? (
-                      <>
-                        <span
-                          className={`model-row-probe ${probeResult.ok ? "is-ok" : "is-fail"}`}
-                          title={probeResult.ok ? TEXT.settings.model.testOkNotice : probeResult.text}
-                        >
-                          {/* The age leads, not trails: a failure sentence is long
-                            * enough to reach the ellipsis, and "when" is the half
-                            * of 「上次测试」 that would be cut first. */}
-                          {relative === "" ? null : (
-                            <em className="model-row-probe-note">{`${relative} · `}</em>
-                          )}
-                          {probeResult.text}
-                        </span>
-                        {/* The pass keeps a visible limit on what it proves, on its
-                          * own muted line so the verdict stays one short phrase. A
-                          * title alone is not reachable by keyboard or touch — the
-                          * reader who never hovers is exactly the one the caveat
-                          * exists for (#824, #1535). The full sentence stays in the
-                          * title. */}
-                        {probeResult.ok ? (
-                          <span
-                            className="model-row-probe-caveat"
-                            title={TEXT.settings.model.testOkNotice}
-                          >{TEXT.settings.model.testOkShort}</span>
-                        ) : null}
-                      </>
-                    ) : null}
-                  </small>
-                </button>
-                <div className="model-row-actions">
-                  {unavailable ? null : (
-                    <>
-                      {isDefault(profile) ? null : (
-                        <>
-                          <button
-                            className="link-button"
-                            onClick={() => void actions.setDefaultModel(profile.id)}
-                            type="button"
-                          >
-                            {TEXT.settings.model.setDefault}
-                          </button>
-                          <span aria-hidden="true" className="sep" />
-                        </>
-                      )}
-                      <button
-                        aria-label={TEXT.settings.model.test}
-                        className="model-icon-button"
-                        disabled={probing === profile.id}
-                        onClick={() => void probeModel(profile)}
-                        title={TEXT.settings.model.test}
-                        type="button"
-                      >
-                        {probing === profile.id ? <span className="spinner" /> : (
-                          <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" viewBox="0 0 24 24" width="15">
-                            <path d="M3 12h3l2.2-5 3.4 10 2.6-7 1.8 4H21" />
-                          </svg>
-                        )}
-                      </button>
-                      {/* The credits model is recreated by the app on every sign-in,
-                          so deleting it only produces a confusing gap until the
-                          next reload: it has no delete action. */}
-                      {provider?.name === CREDITS_PROVIDER_NAME ? null : (
-                        <button
-                          aria-label={TEXT.settings.model.delete}
-                          className="model-icon-button"
-                          onClick={() => removeProfile(profile, name)}
-                          title={TEXT.settings.model.delete}
-                          type="button"
-                        >
-                          <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" viewBox="0 0 24 24" width="15">
-                            <path d="M4.5 6.5h15M9.5 6.5V4.8c0-.7.6-1.3 1.3-1.3h2.4c.7 0 1.3.6 1.3 1.3v1.7M6.5 6.5l.8 12.2c0 .9.8 1.6 1.7 1.6h6c.9 0 1.7-.7 1.7-1.6l.8-12.2" />
-                          </svg>
-                        </button>
-                      )}
-                    </>
-                  )}
-                </div>
-                {open ? (
-                  <div className="model-row-detail">
-                    {provider ? (
-                      <ModelPicker
-                        client={client}
-                        onChanged={actions.refreshCatalog}
-                        profile={profile}
-                        provider={provider}
-                      />
-                    ) : (
-                      <>
-                        <label className="model-field">
-                          <span>{TEXT.settings.model.name}</span>
-                          <input
-                            className="field-input"
-                            disabled={saving}
-                            onChange={(event) => setDraft(event.target.value)}
-                            spellCheck={false}
-                            value={draft}
-                          />
-                        </label>
-                        <small className="field-help">{TEXT.settings.model.nameHint}</small>
-                        {draft.trim() === "" ? (
-                          <small className="row-note is-error">{TEXT.settings.model.nameRequired}</small>
-                        ) : null}
-                        {renameFailure ? <small className="row-note is-error">{renameFailure}</small> : null}
-                        <div className="model-row-detail-actions">
-                          <button
-                            className="secondary-button"
-                            disabled={saving}
-                            onClick={() => setOpenId(undefined)}
-                            type="button"
-                          >
-                            {TEXT.settings.model.cancel}
-                          </button>
-                          <button
-                            className="primary-button"
-                            disabled={saving || draft.trim() === "" || draft.trim() === name}
-                            onClick={() => void saveName(profile)}
-                            type="button"
-                          >
-                            {TEXT.settings.model.save}
-                          </button>
-                        </div>
-                      </>
-                    )}
-                    <label className="model-field">
-                      <span>{TEXT.settings.model.timeout}</span>
-                      <input
-                        className="field-input"
-                        disabled={savingTimeout}
-                        inputMode="numeric"
-                        onBlur={() => void saveTimeout(profile)}
-                        onChange={(event) => {
-                          setTimeoutDraft(event.target.value);
-                          setTimeoutEdited(true);
-                          setTimeoutFailure(undefined);
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter") {
-                            event.preventDefault();
-                            void saveTimeout(profile);
-                          }
-                        }}
-                        spellCheck={false}
-                        value={timeoutDraft}
-                      />
-                    </label>
-                    <small className="field-help">{TEXT.settings.model.timeoutHint}</small>
-                    {timeoutFailure ? <small className="row-note is-error">{timeoutFailure}</small> : null}
-                    <div className="model-thinking">
-                      <strong className="model-thinking-title">{TEXT.settings.model.thinking.title}</strong>
-                      <small className="field-help">{TEXT.settings.model.thinking.modeHint}</small>
-                      {thinking.controls.supported ? (
-                        <>
-                          <label className="model-field">
-                            <span>{TEXT.settings.model.thinking.mode}</span>
-                            <select
-                              className="field-input"
-                              disabled={thinkingSaving === profile.id}
-                              onChange={(event) => void saveThinking(profile, {
-                                thinkingMode: event.target.value as ModelThinkingMode,
-                              })}
-                              value={storedThinkingMode}
-                            >
-                              {thinking.modeChoices.map((choice) => (
-                                <option key={choice} value={choice}>{TEXT.settings.model.thinking.modes[choice]}</option>
-                              ))}
-                            </select>
-                          </label>
-                          {storedThinkingMode === "enabled" && thinking.effortChoices.length ? (
-                            <label className="model-field">
-                              <span>{TEXT.settings.model.thinking.effort}</span>
-                              <select
-                                className="field-input"
-                                disabled={thinkingSaving === profile.id}
-                                onChange={(event) => void saveThinking(profile, {
-                                  thinkingEffort: event.target.value as ModelThinkingEffort,
-                                })}
-                                value={profile.thinkingEffort ?? thinking.effortChoices[0]}
-                              >
-                                {thinking.effortChoices.map((effort) => (
-                                  <option key={effort} value={effort}>{effort}</option>
-                                ))}
-                              </select>
-                            </label>
-                          ) : null}
-                          <small className="field-help">{TEXT.settings.model.thinking.effortHint}</small>
-                        </>
-                      ) : (
-                        <small className="field-help">{TEXT.settings.model.thinking.unsupported}</small>
-                      )}
-                      {thinking.mismatch === undefined ? null : (
-                        <div className="row-note is-error model-thinking-mismatch">
-                          <span>{TEXT.settings.model.thinking.mismatch(savedThinking)}</span>
-                          <button
-                            className="link-button"
-                            disabled={thinkingSaving === profile.id}
-                            onClick={() => void saveThinking(profile, {
-                              thinkingMode: THINKING_INHERIT_MODE,
-                              // A stop this variant no longer accepts survives a
-                              // mode-only write: the service keeps a stored effort
-                              // it is not asked to change, and it does not narrow
-                              // one either. Writing a stop the variant declares is
-                              // what makes this reset change the stored pair.
-                              ...(thinking.mismatch?.effort === undefined
-                                ? {}
-                                : { thinkingEffort: thinking.effortChoices.includes("high") ? "high" : thinking.effortChoices[0] }),
-                            })}
-                            type="button"
-                          >
-                            {TEXT.settings.model.thinking.reset}
-                          </button>
-                        </div>
-                      )}
-                      {thinkingFailure?.id === profile.id ? (
-                        <small className="row-note is-error">{thinkingFailure.message}</small>
-                      ) : null}
-                    </div>
-                    {stored ? (
-                      <div className="model-test-record">
-                        <div className="model-test-record-title">
-                          <strong>{TEXT.settings.model.lastTest}</strong>
-                          <span className={stored.ok ? "is-ok" : "is-fail"}>
-                            {stored.ok ? TEXT.settings.model.lastTestPassed : TEXT.settings.model.lastTestFailed}
-                          </span>
-                          <small>{formatStamp(stored.testedAt)}</small>
-                        </div>
-                        <small className="model-test-record-line">{modelTestRecordLine(stored)}</small>
-                        <small>
-                          {`${stored.category} · ${stored.latencyMs} ms · ${TEXT.settings.model.lastTestLimit(Math.round(stored.timeoutMs / 1000))}`}
-                          {stored.providerStatus === undefined ? "" : ` · ${TEXT.settings.model.lastTestProviderStatus(stored.providerStatus)}`}
-                        </small>
-                        <small>
-                          {`${stored.destination.baseUrl} · ${stored.destination.apiProtocol}`}
-                          {stored.destination.apiVariant === undefined ? "" : ` / ${stored.destination.apiVariant}`}
-                        </small>
-                        {stored.protocols?.length ? (
-                          <ul className="model-test-record-matrix">
-                            {stored.protocols.map((protocol) => (
-                              <li key={protocol.apiProtocol}>{modelTestProtocolLine(protocol)}</li>
-                            ))}
-                          </ul>
-                        ) : null}
-                        {modelTestDestinationChanged(stored, profile) ? (
-                          <small className="row-note is-error">{TEXT.settings.model.lastTestDestinationChanged}</small>
-                        ) : null}
-                        <div className="model-row-detail-actions">
-                          <button
-                            className="secondary-button"
-                            onClick={() => void copyDiagnostics(profile)}
-                            type="button"
-                          >
-                            {copiedId === profile.id ? TEXT.settings.model.copied : TEXT.settings.model.copyDiagnostics}
-                          </button>
-                          <button
-                            className="secondary-button"
-                            onClick={() => void dismissResult(profile)}
-                            type="button"
-                          >
-                            {TEXT.settings.model.dismissResult}
-                          </button>
-                        </div>
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-                {rowFailure?.id === profile.id ? (
-                  <small className="row-note is-error model-row-failure">{rowFailure.message}</small>
-                ) : null}
-              </article>
-            );
-          })}
+          {[...providerGroups.values()].map((group) => renderProviderCard(group.provider, group.profiles))}
+          {standaloneProfiles.map((profile) => renderStandaloneCard(profile))}
         </div>
       )}
 

@@ -17,7 +17,7 @@ import { TEXT } from "../text.js";
 import {
   type AssistantResponse,
   type AssistantTurn,
-  type AutoAuthorizedNetwork,
+  type AutoAuthorizedAction,
   type RunStreamState,
   isTerminalRunStatus,
   mergeText,
@@ -219,24 +219,27 @@ export function reduceRunStream(
       return { ...advanced, permissions: mergePermission(advanced.permissions, event.request) };
 
     case "permission.auto_authorized": {
-      // Full access answered this without a card. Keyed by the authorization so
-      // a redelivered event (or its replay) updates the line rather than adding
-      // a second account of the same grant.
-      const entry: AutoAuthorizedNetwork = {
+      // An approval mode answered this without a card. Keyed by the
+      // authorization so a redelivered event (or its replay) updates the line
+      // rather than adding a second account of the same grant.
+      const entry: AutoAuthorizedAction = {
+        ...(event.action ? { action: event.action } : {}),
         agentId: event.agentId,
         authorizationId: event.authorizationId,
         executionId: event.executionId,
-        hosts: event.hosts,
-        purpose: event.purpose,
-        runnerId: event.runnerId,
+        ...(event.hosts ? { hosts: event.hosts } : {}),
+        ...(event.purpose ? { purpose: event.purpose } : {}),
+        ...(event.reason ? { reason: event.reason } : {}),
+        ...(event.resource ? { resource: event.resource } : {}),
+        ...(event.runnerId ? { runnerId: event.runnerId } : {}),
       };
-      const index = advanced.autoAuthorizedNetworks.findIndex((candidate) =>
+      const index = advanced.autoAuthorizedActions.findIndex((candidate) =>
         candidate.authorizationId === entry.authorizationId);
       return {
         ...advanced,
-        autoAuthorizedNetworks: index < 0
-          ? [...advanced.autoAuthorizedNetworks, entry]
-          : advanced.autoAuthorizedNetworks.map((candidate, position) => position === index ? entry : candidate),
+        autoAuthorizedActions: index < 0
+          ? [...advanced.autoAuthorizedActions, entry]
+          : advanced.autoAuthorizedActions.map((candidate, position) => position === index ? entry : candidate),
       };
     }
 

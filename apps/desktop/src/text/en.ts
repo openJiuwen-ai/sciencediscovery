@@ -395,6 +395,12 @@ export const EN: Text = {
     collapseSidebar: "Collapse sidebar",
     expandSidebar: "Show sidebar",
     renameHint: "Double-click to rename",
+    /** A Session row's own unfinished run; the server already picked one. */
+    runStatus: {
+      blocked: "Waiting for approval",
+      queued: "Queued",
+      running: "Running",
+    },
   },
 
   sessionBar: {
@@ -640,12 +646,21 @@ export const EN: Text = {
     ideaTree: "idea-tree",
     experts: "Experts",
     expertsNone: "None",
+    environment: "Scientific environment",
+    environmentFollowGlobal: "Follow global",
+    environmentSettingsFailed: "Could not read the Session environment setting.",
+    environmentMissing: "This environment is no longer available",
+    environmentMissingHint: "The external environment this Session was pinned to is no longer listed. Choose another one, or follow the global default.",
+    environmentManaged: "Managed environment",
+    environmentHint: "Applies to subsequent executions only; switching ends the current persistent kernel.",
+    environmentLoadFailed: "The environment list could not be read.",
+    environmentNone: "No external environment is available",
     expertsHint: "Bind a personal expert to this conversation.",
     expertsBindingHint: "Binding applies this role's instructions to the main agent; the external runtime starts only when work is delegated explicitly with the Specialist's ID.",
     expertsDisabled: "Disabled",
     boundExpertDisabledHint: "Disabled for new selections; this session keeps its binding. Choose None to stop using it in subsequent turns.",
     expertsBoundUnavailable: "Expert bound (unavailable)",
-    boundExpertUnavailableHint: "This session still holds an expert binding, but its name or availability cannot be read right now. Check or clear it in Settings → Experts; this is not treated as unbound.",
+    boundExpertUnavailableHint: "This session still holds an expert binding, but its name or availability cannot be read right now. Check or clear it in Specialists in the left rail; this is not treated as unbound.",
     expertsSearch: "Search by name",
     expertsEmpty: "No matching experts.",
     expertsLoading: "Loading experts…",
@@ -654,6 +669,8 @@ export const EN: Text = {
     permission: "Ask for approval",
     permissionMode: "Permission mode",
     permissionAskDesc: "Always ask before editing external files or using the internet",
+    permissionAuto: "Auto approve",
+    permissionAutoDesc: "Read-only actions run without asking; everything else still asks",
     permissionFull: "Full access",
     permissionFullDesc: "Access the internet and any file on your computer without restriction",
     /** The pill stays usable during a run (#1330): the switch applies to the
@@ -998,6 +1015,9 @@ export const EN: Text = {
      *  card; the transcript still has to say what was opened. */
     sandboxNetworkAuthorized: ({ hosts, purpose, runner }: { hosts: string; purpose: string; runner: string }) =>
       `Full access auto-approved sandbox network access for this execution on ${runner}: ${hosts}. Purpose: ${purpose}. Scope: this execution only.`,
+    autoApprovedCount: (count: number) =>
+      `Auto approve allowed ${count} action${count === 1 ? "" : "s"} without a card`,
+    autoApprovedDetail: ({ action, reason }: { action: string; reason: string }) => `${action}: ${reason}`,
     /** Updates the live run sent that could not be read. The run carried on
      *  without them, so the turn may be missing a part. Deliberately plain
      *  language: no protocol or format names reach the user. */
@@ -1178,7 +1198,7 @@ export const EN: Text = {
       },
       settings: {
         title: "Settings",
-        body: "“Settings” in the narrow left rail opens the configuration panel: models, Skills, MCP servers, specialists and networking all live there, and every change applies at once — there is nothing to save.",
+        body: "“Skills”, “MCP” and “Specialists” are their own entries in the narrow left rail; “Settings” opens the rest of the configuration panel (models, networking, …), and every change applies at once — there is nothing to save.",
       },
       panel: {
         title: "The right panel",
@@ -1604,6 +1624,16 @@ export const EN: Text = {
           settings: "project or deployment setting",
         },
       },
+      /** #2368: the provider card's heading, its credential state and its
+       *  newest probe. The model rows inside keep the per-model actions. */
+      modelCount: (count: number) => `${count} ${count === 1 ? "model" : "models"}`,
+      tokenSaved: "API key saved",
+      tokenMissing: "API key missing",
+      tokenOptional: "API key optional",
+      providerEmpty: "No models under this provider yet.",
+      standalone: "Standalone",
+      /** The heading of a profile whose provider record is gone. */
+      standaloneHint: "This model has no provider record; its actions still work.",
     },
     skills: {
       detail: "Details",
@@ -1896,6 +1926,10 @@ export const EN: Text = {
         modeNone: "No network",
         modeAllowlist: "Domain allowlist",
         modeOpen: "Open network",
+        /** #2427 CF-T1: the confirmation's own button. The title above it
+         *  already says Open network, so the button answers Confirm rather
+         *  than repeating the choice. */
+        modeOpenAccept: "Confirm",
         modeOpenWarning:
           "Open network lets any code in the sandbox reach any address, keeping only private-network filtering. Continue?",
         /** Why the mode pills cannot be pressed right now. Shown under them
@@ -2577,6 +2611,35 @@ export const EN: Text = {
           install: "Install",
           revision: "Version",
           noSnapshot: "No package snapshot available.",
+          externalAdd: "Add existing environment",
+          externalTitle: "Add existing environment",
+          externalHint: "Use a venv or conda environment that already exists on this machine. It is mounted read-only; the platform does not write to it.",
+          externalPath: "Interpreter path",
+          externalPathHint: "Enter the interpreter's absolute path, for example …/bin/python, or the environment root.",
+          externalValidate: "Validate",
+          externalValidating: "Validating…",
+          externalValidationRequired: "Validate the interpreter first.",
+          externalVersion: "Python version",
+          externalInterpreter: "Interpreter",
+          externalPackages: "Installed packages",
+          externalNoPackages: "No packages were reported.",
+          externalValid: "Available",
+          externalWarning: "Available (with a warning)",
+          externalInvalid: "Unavailable",
+          externalReadOnly: "External · read-only",
+          externalDefault: "Default",
+          externalUnavailable: "External environments are unavailable",
+          externalAuthorize: "Allow package installation",
+          externalAuthorized: "External · installs allowed",
+          externalAuthorizeTitle: "Allow package installation into this environment?",
+          externalAuthorizeBody: "The platform runs pip, package build backends and the post-install inventory directly on your machine, and writes into your environment; it may upgrade, overwrite or conflict with existing packages. Turning it off stops further writes.",
+          externalAuthorizeHint: "Read-only by default; only an explicit authorization lets platform installs write here.",
+          externalSetDefault: "Set as default",
+          externalClearDefault: "Clear default",
+          externalRemoveTitle: "Remove external environment?",
+          externalRemoveBody: "This removes only the record. Your Python environment on disk is not deleted or modified.",
+          externalCreate: "Save",
+          externalCreating: "Saving…",
           sources: "Global package sources",
           sourcesHint: "Package download sources shared by all Runners for later initialization and installation. Installed packages stay unchanged.",
           conda: "Conda source",
@@ -3316,7 +3379,7 @@ export const EN: Text = {
     archivedBackToSessions: "Back to session management",
     archivedComposer: "An archived session cannot send messages. Restore it to continue.",
     draftNotSent: "The message was not sent: the conversation changed, and the text already in the composer was left untouched.",
-    archiveBlockedByRun: "This session is running. Wait for it to finish before archiving or restoring.",
+    archiveBlockedByRun: "This session still has an unfinished run (running, waiting for approval, or queued). Wait for it to finish or stop before archiving or restoring.",
     archiveTearsDownKernel: "Archiving stops the scientific kernels it is running, and memory not yet on disk does not come back with it.",
     deleteProjectWarning: (name: string) =>
       `Deleting the project "${name}" also removes its sessions, their workspaces and their artifacts, and cannot be undone.`,

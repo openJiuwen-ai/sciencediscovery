@@ -681,12 +681,13 @@ export async function resolveHostRuntimeSupport(dataDir?: string): Promise<HostR
   return { bindArgs, env };
 }
 
-export function environmentPrefixBindArguments(prefixPath: string): string[] {
+export function environmentPrefixBindArguments(prefixPath: string, writable = false): string[] {
   // Conda packages may embed their installation prefix. Bind only this revision at
   // both the stable tool path and its original absolute path; no parent is exposed.
+  const flag = writable ? "--bind" : "--ro-bind";
   return [
-    "--ro-bind", prefixPath, "/opt/science-env",
-    "--ro-bind", prefixPath, prefixPath,
+    flag, prefixPath, "/opt/science-env",
+    flag, prefixPath, prefixPath,
   ];
 }
 
@@ -1590,11 +1591,9 @@ export interface PreparedSandboxOptions {
 }
 
 /**
- * [windows-desktop] direct (unsandboxed) launch. The child inherits the
- * host environment — Windows processes need SystemRoot & co. — with the conda
- * activation paths prepended to PATH (: win-64 interpreters
- * delay-load DLLs from Library\bin) and the operator's own Python overrides
- * stripped so they cannot leak into the managed environment.
+ * A direct launch carries the OS variables required by Windows processes and
+ * the Conda activation paths. Runner credentials and other host variables
+ * stay out of both the child and its persisted environment snapshot.
  */
 function buildDirectLaunch(options: {
   chdir: string;
@@ -1607,27 +1606,13 @@ function buildDirectLaunch(options: {
 }): SandboxLaunch {
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(process.env)) {
-    if (value !== undefined) env[name] = value;
-  }
-  // Windows environment variables are case-insensitive ("Path" vs "PATH").
-  const strip = (target: string) => {
-    for (const name of Object.keys(env)) {
-      if (name.toUpperCase() === target) delete env[name];
+    const system = /^(?:SYSTEMROOT|WINDIR|SYSTEMDRIVE|COMSPEC|PATHEXT|TEMP|TMP|TMPDIR|LANG|LC_[A-Z_]+|TZ)$/i.test(name);
+    const windowsProfile = process.platform === "win32"
+      && /^(?:USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES(?:\(X86\))?|PROGRAMW6432)$/i.test(name);
+    if (value !== undefined && (system || windowsProfile)) {
+      env[name] = value;
     }
-  };
-  strip("PATH");
-  strip("PYTHONHOME");
-  strip("PYTHONPATH");
-  strip("PYTHONUSERBASE");
-  // [windows-desktop] the host's proxy slots must never leak into a
-  // direct launch. A host NO_PROXY="*" (or an inherited corporate proxy)
-  // would silently bypass the egress gateway the policy selected, so every
-  // proxy slot is stripped and, when a policy is in force, rebuilt from the
-  // egress environment alone. Loopback stays direct for local services.
-  strip("HTTP_PROXY");
-  strip("HTTPS_PROXY");
-  strip("ALL_PROXY");
-  strip("NO_PROXY");
+  }
   env.PATH = options.pathEnv;
   env.HOME = options.workspaceRoot;
   if (options.language === "python") env.PYTHONNOUSERSITE = "1";
@@ -1924,7 +1909,7 @@ export async function executePython(
   if (kernelMode !== "ephemeral") throw new Error("Persistent execution requires the kernel manager");
   const baseNetworkAccess = epochSandboxNetworkAccess(request.permissionEpoch);
   // One execution owns this gateway. A shared policy gateway cannot attribute denials.
-  const networkAccess = baseNetworkAccess.mode === "none" ? baseNetworkAccess : {
+  const networkAccess = baseNetworkAccess.mode === "none" && executorSandboxKind(config) === "bubblewrap" ? baseNetworkAccess : {
     ...baseNetworkAccess, revision: `${baseNetworkAccess.revision}:execution:${randomUUID()}`,
   };
   try {
@@ -2000,7 +1985,7 @@ export async function executePython(
     chdir: await resolveProfileChdir(envProfile, workspaceBinds, workspaceRoot, readOnlyWorkspaceRoot),
     egress,
     environmentBinds: runtime
-      ? environmentPrefixBindArguments(runtime.prefixPath)
+      ? environmentPrefixBindArguments(runtime.prefixPath, runtime.writable === true)
       : localPythonPackageBindArguments(localPythonPackages),
     environmentPaths: [
       ...(runtime ? [runtime.prefixPath] : []),
@@ -2091,7 +2076,7 @@ export async function executePython(
     workingDirectory: launch.hostCwd ?? launch.chdir,
   };
   } finally {
-    if (networkAccess.mode !== "none") await gateways?.release(networkAccess.revision);
+    if (networkAccess !== baseNetworkAccess) await gateways?.release(networkAccess.revision);
   }
 }
 
@@ -2111,7 +2096,7 @@ export async function executeShell(
   if (!request.executionId?.trim()) throw new Error("Execution ID is required");
   const baseNetworkAccess = epochSandboxNetworkAccess(request.permissionEpoch);
   // One execution owns this gateway. A shared policy gateway cannot attribute denials.
-  const networkAccess = baseNetworkAccess.mode === "none" ? baseNetworkAccess : {
+  const networkAccess = baseNetworkAccess.mode === "none" && executorSandboxKind(config) === "bubblewrap" ? baseNetworkAccess : {
     ...baseNetworkAccess, revision: `${baseNetworkAccess.revision}:execution:${randomUUID()}`,
   };
   try {
@@ -2126,9 +2111,11 @@ export async function executeShell(
     // POSIX/darwin Provider A has no managed shell contract: it uses the host
     // /bin/bash, exactly as the Seatbelt path does, and only borrows a managed
     // environment's activation paths so its interpreter resolves.
-    return await (process.platform === "win32"
-      ? executeEnvironmentShell(config, request, signal, envProfile, gateways, runtime, onOutput, environmentStore)
-      : executeHostShell(config, request, signal, envProfile, gateways, runtime, onOutput));
+    const egress = await prepareSandboxEgress(config.dataDir, networkAccess, gateways, "none", request.sandboxEgressProxy);
+    const result = await (process.platform === "win32"
+      ? executeEnvironmentShell(config, request, signal, envProfile, egress, runtime, onOutput, environmentStore)
+      : executeHostShell(config, request, signal, envProfile, egress, runtime, onOutput));
+    return { ...result, networkDeniedHosts: await gateways?.deniedHosts(networkAccess.revision) };
   }
 
   const maxWorkspaceBytes = effectiveWorkspaceQuota(resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes"), request);
@@ -2182,7 +2169,7 @@ export async function executeShell(
     npu,
     chdir,
     egress: await prepareSandboxEgress(config.dataDir, networkAccess, gateways, sandbox, request.sandboxEgressProxy),
-    environmentBinds: runtime ? environmentPrefixBindArguments(runtime.prefixPath) : localPythonPackageBindArguments(localPythonPackages),
+    environmentBinds: runtime ? environmentPrefixBindArguments(runtime.prefixPath, runtime.writable === true) : localPythonPackageBindArguments(localPythonPackages),
     environmentPaths: [
       ...(runtime ? [runtime.prefixPath] : []),
       ...(runtime ? [] : localPythonPackages ? [localPythonPackages] : []),
@@ -2271,7 +2258,7 @@ export async function executeShell(
     workingDirectory: launch.hostCwd ?? launch.chdir,
   };
   } finally {
-    if (networkAccess.mode !== "none") await gateways?.release(networkAccess.revision);
+    if (networkAccess !== baseNetworkAccess) await gateways?.release(networkAccess.revision);
   }
 }
 
@@ -2368,7 +2355,7 @@ async function executeEnvironmentShell(
   request: ShellExecutionRequest,
   signal: AbortSignal | undefined,
   envProfile: SessionEnvProfile | undefined,
-  gateways: EgressGatewayRegistry | undefined,
+  egress: SandboxEgress | undefined,
   runtime: import("./environment-store.js").EnvironmentRuntime | undefined,
   onOutput: ((stream: "stdout" | "stderr", chunk: Buffer) => void) | undefined,
   environmentStore: Pick<EnvironmentStore, "capability" | "resolveRuntime"> | undefined,
@@ -2389,7 +2376,7 @@ async function executeEnvironmentShell(
       + `(expected at ${shellPath}). Recreate or update the starter environment to add it.`,
     );
   }
-  return await runDirectShell(config, request, signal, envProfile, gateways, onOutput, {
+  return await runDirectShell(config, request, signal, envProfile, egress, onOutput, {
     environmentRevisionId: resolved.revision.id,
     executable: shellPath,
     pathEnv: [
@@ -2411,7 +2398,7 @@ async function executeHostShell(
   request: ShellExecutionRequest,
   signal: AbortSignal | undefined,
   envProfile: SessionEnvProfile | undefined,
-  gateways: EgressGatewayRegistry | undefined,
+  egress: SandboxEgress | undefined,
   runtime: import("./environment-store.js").EnvironmentRuntime | undefined,
   onOutput: ((stream: "stdout" | "stderr", chunk: Buffer) => void) | undefined,
 ): Promise<ShellExecutionResult> {
@@ -2423,7 +2410,7 @@ async function executeHostShell(
       `Shell execution on the direct-execution provider requires an executable ${executable} on this host`,
     );
   }
-  return await runDirectShell(config, request, signal, envProfile, gateways, onOutput, {
+  return await runDirectShell(config, request, signal, envProfile, egress, onOutput, {
     environmentRevisionId: runtime?.revision.id ?? SYSTEM_SHELL_ENVIRONMENT_REVISION_ID,
     executable,
     pathEnv: [
@@ -2450,7 +2437,7 @@ async function runDirectShell(
   request: ShellExecutionRequest,
   signal: AbortSignal | undefined,
   envProfile: SessionEnvProfile | undefined,
-  gateways: EgressGatewayRegistry | undefined,
+  egress: SandboxEgress | undefined,
   onOutput: ((stream: "stdout" | "stderr", chunk: Buffer) => void) | undefined,
   source: DirectShellSource,
 ): Promise<ShellExecutionResult> {
@@ -2473,7 +2460,6 @@ async function runDirectShell(
     if (!(await stat(directory)).isDirectory()) throw new Error("cwd must be a directory");
     chdir = directory;
   }
-  const egress = await prepareSandboxEgress(config.dataDir, networkAccess, gateways, "none", request.sandboxEgressProxy);
   const launch = buildDirectLaunch({
     chdir,
     egress,

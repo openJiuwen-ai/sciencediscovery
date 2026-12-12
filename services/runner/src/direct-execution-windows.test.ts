@@ -85,6 +85,11 @@ test("readiness reports the none provider ready without probing a sandbox", asyn
   assert.equal(capability.reason, "ready");
   // sandboxUsable stays false: the UI/API must keep showing isolation is absent.
   assert.equal(capability.sandboxUsable, false);
+  // And `ready` is the execution channel only: direct execution confines
+  // nothing by itself, so the same answer says the network boundary is proxy
+  // filtering, not isolation (#2056). The capability modes are pinned in
+  // sandbox-network-capability.test.ts, which runs on the Linux UT lane too.
+  assert.equal(capability.networkIsolation, "proxy-only");
 });
 
 test("spawnSandboxProcess none branch runs the executable directly with the launch env", async (context) => {
@@ -116,11 +121,13 @@ test("spawnSandboxProcess none branch runs the executable directly with the laun
   assert.equal(stdout, `marker-value|${dataDir}`);
 });
 
-test("executeShell none fails closed without the scientific environment capability", async () => {
+test("executeShell none fails closed without the scientific environment capability", async (context) => {
+  const { dataDir, workspaceRoot } = await workspace(context);
   await assert.rejects(
     executeShell(
-      { bwrapPath: "unused", dataDir: "unused", sandboxProvider: "none", execTimeoutMs: 1000, maxOutputBytes: 0, maxWorkspaceBytes: 0 },
-      { agentId: "main", code: "echo hi", executionId: "shell-none", permissionEpoch: epoch(), workspaceRoot: "unused" },
+      { bwrapPath: "unused", dataDir, sandboxProvider: "none", execTimeoutMs: 1000, maxOutputBytes: 0, maxWorkspaceBytes: 0 },
+      { agentId: "main", code: "echo hi", executionId: "shell-none", permissionEpoch: epoch(), workspaceRoot },
+      undefined, undefined, gatewaysFor(context, dataDir),
     ),
     /requires the scientific environment capability/,
   );
@@ -141,7 +148,7 @@ test("executeShell none fails clearly when the environment lacks m2-bash", async
     executeShell(
       { bwrapPath: "unused", dataDir, sandboxProvider: "none", execTimeoutMs: 1000, maxOutputBytes: 0, maxWorkspaceBytes: 0 },
       { agentId: "main", code: "echo hi", executionId: "shell-none", permissionEpoch: epoch(), workspaceRoot },
-      undefined, undefined, undefined, undefined, undefined, store,
+      undefined, undefined, gatewaysFor(context, dataDir), undefined, undefined, store,
     ),
     /requires m2-bash.*Recreate or update the starter environment/s,
   );
@@ -247,6 +254,13 @@ test("executePython none runs the interpreter directly with conda activation pat
   // directories land at the head of PATH, not that they exist.
   const prefix = resolve(dataDir, "managed-env");
   const store = pythonEnvironmentStore(python, prefix);
+  const credentialName = "SCIENCE_DISCOVERY_TEST_HOST_TOKEN";
+  const originalCredential = process.env[credentialName];
+  process.env[credentialName] = "fixture-credential";
+  context.after(() => {
+    if (originalCredential === undefined) delete process.env[credentialName];
+    else process.env[credentialName] = originalCredential;
+  });
   const result = await executePython(
     { bwrapPath: "unused", dataDir, sandboxProvider: "none", execTimeoutMs: 60_000, maxOutputBytes: 1_000_000, maxWorkspaceBytes: 0 },
     {
@@ -256,6 +270,10 @@ test("executePython none runs the interpreter directly with conda activation pat
         "head = os.environ['PATH'].split(os.pathsep)[:4]",
         "print('PATH_HEAD=' + '|'.join(head))",
         "print('PYTHONHOME=' + str(os.environ.get('PYTHONHOME')))",
+        "print('HOME_PATH=' + str(pathlib.Path.home()))",
+        "for key in ('USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'PROGRAMFILES'):",
+        "    print(f'{key}={os.environ.get(key)}')",
+        `print('HOST_TOKEN_ABSENT=' + str('${credentialName}' not in os.environ))`,
         "pathlib.Path('out.txt').write_text('ok')",
       ].join("\n"),
       environmentRevisionId: "rev-python",
@@ -272,6 +290,12 @@ test("executePython none runs the interpreter directly with conda activation pat
   assert.equal(result.exitCode, 0, result.stderr);
   assert.equal(result.stdout.includes(`PATH_HEAD=${condaActivationPaths(prefix).join("|")}`), true, result.stdout);
   assert.equal(result.stdout.includes("PYTHONHOME=None"), true, result.stdout);
+  assert.ok(result.stdout.includes(`HOME_PATH=${process.env.USERPROFILE ?? (process.env.HOMEDRIVE ?? "") + (process.env.HOMEPATH ?? "")}`), result.stdout);
+  for (const key of ["USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES"]) {
+    assert.ok(result.stdout.includes(`${key}=${process.env[key] ?? "None"}`), result.stdout);
+  }
+  assert.ok(result.stdout.includes("HOST_TOKEN_ABSENT=True"), result.stdout);
+  assert.equal(result.environmentVariables[credentialName], undefined);
   assert.ok(result.createdFiles.includes("out.txt"));
 });
 

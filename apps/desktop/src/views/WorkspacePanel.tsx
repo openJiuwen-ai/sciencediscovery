@@ -12,10 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 import type { PanelResize } from "../app/use-panel-width.js";
 import type { PreviewSlot, TabState, WorkspaceActions } from "../app/use-workspace.js";
+import type { WorkspaceMedia } from "../app/workspace-media.js";
 import { artifactGroups, type ArtifactGroup } from "../app/artifact-groups.js";
 import { artifactHints, artifactName, artifactPath, versionsOf } from "../app/artifact-labels.js";
 import { buildFileTree, filterFileTree, type FileTreeNode } from "../app/file-tree.js";
@@ -606,6 +607,34 @@ export function WorkspacePanel({
   const panel = usePanelSplit(splitBody);
   const listClosed = isListClosed(panel.split);
   const closed = listClosed || panel.split.docClosed;
+  /**
+   * The preview media, with its `open` made a panel gesture.
+   *
+   * A figure or file link inside a 产物 document opens a 文件 tab, so the tab
+   * strip and the column have to switch to 文件 first — otherwise the active
+   * slot is filtered out and the reader sees the empty-state sentence with the
+   * opened document nowhere. The wrapper is cached by the media it wraps, so a
+   * refresh that keeps the same media object does not hand the document a new
+   * one and make it re-read its figures; a new object is still offered when the
+   * provider changes, so a Session whose listing arrives late gets its media.
+   */
+  const wrappedMedia = useRef(new WeakMap<WorkspaceMedia, WorkspaceMedia>());
+  const previewMediaFor = useMemo(() => (sessionId?: string): WorkspaceMedia | undefined => {
+    const media = actions.workspaceMediaFor?.(sessionId);
+    if (media === undefined) return undefined;
+    const cached = wrappedMedia.current.get(media);
+    if (cached !== undefined) return cached;
+    const opened: WorkspaceMedia = {
+      ...media,
+      open: (path) => {
+        onSelectGroup("files");
+        panel.openDoc();
+        media.open(path);
+      },
+    };
+    wrappedMedia.current.set(media, opened);
+    return opened;
+  }, [actions.workspaceMediaFor, onSelectGroup, panel.openDoc]);
   // A click on a row is a request to see the document, and a closed document
   // column would swallow it: opening anything brings the column back.
   const listActions: WorkspaceActions = {
@@ -889,6 +918,7 @@ export function WorkspacePanel({
                 onExpand={setExpanded}
                 onReferenceClick={onReferenceClick}
                 slot={active}
+                workspaceMediaFor={previewMediaFor}
               />
             ) : (
               <div className="artifact-canvas">
@@ -897,6 +927,7 @@ export function WorkspacePanel({
                   onExpand={setExpanded}
                   onReferenceClick={onReferenceClick}
                   slot={active}
+                  workspaceMediaFor={previewMediaFor}
                 />
               </div>
             )}

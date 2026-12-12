@@ -81,7 +81,7 @@ async function openMcp(page: Page) {
   await page.goto("/");
   await page.getByRole("button", { name: "设置", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "MCP 服务器", exact: true }).click();
+  await page.locator(".rail").getByRole("button", { name: "MCP", exact: true }).click();
   return settings;
 }
 async function openJson(page: Page) {

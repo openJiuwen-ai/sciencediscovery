@@ -24,7 +24,7 @@ node scripts/perf-gate.mjs <log> --json
 node scripts/perf-gate.mjs <log> --fail-on-regression   # 发布跑或两连击时用
 node scripts/perf-gate.mjs <log> --hang-only             # CI 机器无本机基线时
 
-# 单测（44 项，fixture 钉死 2026-11-24 真机实数）
+# 单测（46 项，fixture 钉死 2026-11-24 真机实数）
 node --experimental-strip-types --no-warnings --test test/perf-budget.test.ts
 ```
 
@@ -122,9 +122,12 @@ recording-done）**不是**端到端窗口的划分，直接相加是错的：
 ### 两层预算的数值出处
 
 `perf-budget.json` 的 hangMs（H1-H9）与 baselineMs（R1-R12）出自
-设计文档 §4a/§4b，基线采自 2026-11-24 签名 v0.4.0 包的真机三会话
-日志（首启 18.8s / 热启 8.5s & 8.2s 到 AGENT-READY）。热启基线是
-两会话均值；n=1~2 的项待 P3-2 发布跑补到 n≥5 冻结。
+设计文档 §4a/§4b。shell 域的基线采自 2026-11-24 签名 v0.4.0 包的真机三会话
+日志（首启 18.8s / 热启 8.5s & 8.2s 到 AGENT-READY），热启基线是
+两会话均值；首对话 api 域的基线是设计值（打点晚于那份日志）。n=1~2 的项待
+P3-2 发布跑补到 n≥5 冻结——`first` 表的 `skills-import`（1341ms，冷启动 DMG
+实测，n=1）与 `agent-build`（2000ms，为包住两段往返而设的设计线）就是这样的
+**暂定值**，出处见文件头；在那之前 CI 一直跑 `--hang-only`，不判回归线。
 
 `first-chat-e2e`（端到端窗口）另有一条预算行，同样是**设计值**：尚无
 真机端到端样本。它不取八段之和——八段嵌套不可加，而且任何一段重定
@@ -206,15 +209,22 @@ dataDir（重启后短路跳过解包）、有首次解包 1.0G、有人在 UI �
 **为什么需要独立的 `real` 预算表**：`first`/`warm` 两档是 CI 用 mock（往返 3ms）
 标定的，其中两条对真实模型结构性失效——
 
-- `skills-import` 800ms：二次启动实测 1382ms → 2ms。它是一次性暂存成本，
-  持久化 dataDir 上只发生一次。每跑一次真机就报一次 REG，久了会盖住真回归。
+- `skills-import`：二次启动实测 1382ms → 2ms。它是一次性暂存成本，持久化 dataDir
+  上只发生一次。设计值 800ms（线 1120ms）下每跑一次真机就报一次 REG，久了会盖住
+  真回归；#1770 finding 2 之后 `first` 改用冷启动 DMG 实测 1341ms（n=1，
+  线 1877ms），1382ms 已在线内，`real` 档的 1400ms（线 1960ms）只比它高 83ms。
+  `warm` 仍是设计值 800ms——1341ms 是冷启动成本，而热会话跑在持久 dataDir 上，
+  导入是幂等的（约 2ms）；把冷值放进热表，重新暂存这种回归会正好落在基线上被判 ok。
 - `first-byte` 3000ms：这一段**包含模型首字延迟**。实测 3077ms 里 3017ms 是
   模型 TTFT，应用侧约 60ms。mock 基线对真实 provider 不成立。
 
 所以 `perf-budget.json` 多了一档 `real`，只放两种场景下含义相同的组件
 （`skills-import` 取**冷启动**值 1400ms、`first-byte` 取 3500ms、`recording-done`、
 `first-chat-e2e` 取实测 7000ms），启动链仍走 `first`/`warm`。`first`/`warm`
-一个数都没动——CI 语义不变，44 项预算测试仍全绿。
+的 hang 线一个都没动；#1770 finding 2 只动了 `first` 表的回归基线：`skills-import`
+改用冷启动 DMG 实测 1341ms，`agent-build` 相应提到 2000ms 以包住两段往返，
+`skills-list` 保留设计值 500ms，`warm` 表一个数都没动——CI 仍跑 `--hang-only`，
+语义不变，46 项预算测试仍全绿。
 
 
 **两种口径为什么必须都支持**：`event=sd-perf` 由 api 的可操作日志写出，
@@ -274,7 +284,7 @@ dataDir（重启后短路跳过解包）、有首次解包 1.0G、有人在 UI �
 - **两连击的当前边界**（诚实清单）：trend 链只对**判定结果为
   `regression`** 的行计数。CI 冒烟跑在 `--hang-only` 下（runner 无本机
   基线，回归层无意义——构建机基线铁律），timing 指标只判挂死层，不产
-  regression 行，**不参与两连击**；尺寸门禁（`perf-size-gate`，不走
+  regression 行，**不参与两连击**；尺寸门禁（`perf-1-installer-size`，不走
   hang-only）的 regression 行才进链。runner 本机基线（P3-2）落地后，
   换回全量判定，timing 的 regression 行才会进链。PR/README 承诺的
   “同一回归两连击升 fail”在 timing 侧到时生效，当前只对 size 生效。

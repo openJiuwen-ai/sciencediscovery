@@ -14,13 +14,27 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { ApiClient } from "../../api/client.js";
-import { getEnvironmentSource, runnerEnvironmentApi, updateEnvironmentSource } from "../../api/settings.js";
-import type { Environment, EnvironmentPackageManager, EnvironmentSourceSettings, ScientificLanguage } from "../../api/types.js";
+import { ApiRequestError } from "../../api/client.js";
+import {
+  getDefaultExternalEnvironment,
+  getEnvironmentSource,
+  runnerEnvironmentApi,
+  setDefaultExternalEnvironment,
+  updateEnvironmentSource,
+} from "../../api/settings.js";
+import type {
+  Environment,
+  EnvironmentPackageManager,
+  EnvironmentRevision,
+  EnvironmentSourceSettings,
+  ExternalEnvironmentValidationResult,
+  ScientificLanguage,
+} from "../../api/types.js";
 import { useLoaded } from "../../app/use-loaded.js";
 import type { ConfirmRequest } from "../../app/use-workspace.js";
 import { TEXT } from "../../text.js";
 import { SettingsModal } from "./SettingsModal.js";
-import { Group, LoadGate, Row, Select, Tag } from "./rows.js";
+import { Group, LoadGate, Row, Select, Switch, Tag } from "./rows.js";
 import { useSettingsWrite, WriteStatus } from "./setting-controls.js";
 
 export function EnvironmentSources({ client }: { client: ApiClient }) {
@@ -52,15 +66,27 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
 }) {
   const api = useMemo(() => runnerEnvironmentApi(client, runnerId), [client, runnerId]);
   const loaded = useLoaded(async () => {
+    // External environments are usable before the managed starter is ready, so
+    // do not gate the list on setup.state. A 503 here means neither route exists.
     const setup = await api.setup();
-    if (setup.state !== "ready") return { setup, environments: [], revisions: [] };
-    const [environments, revisions] = await Promise.all([api.list(), api.revisions()]);
-    return { setup, environments, revisions };
+    const [environments, revisions, defaultExternal] = await Promise.all([
+      api.list().catch(error => {
+        if (error instanceof ApiRequestError && error.status === 503) return [] as Environment[];
+        throw error;
+      }),
+      api.revisions().catch(error => {
+        if (error instanceof ApiRequestError && error.status === 503) return [] as EnvironmentRevision[];
+        throw error;
+      }),
+      getDefaultExternalEnvironment(client),
+    ]);
+    return { setup, environments, revisions, defaultEnvironmentId: defaultExternal.environmentId };
   });
   const write = useSettingsWrite();
   const text = TEXT.settings.system.migrated.environments;
   const common = TEXT.settings.system.migrated.common;
   const [creating, setCreating] = useState(false);
+  const [addingExternal, setAddingExternal] = useState(false);
   const [creationWrite, setCreationWrite] = useState(false);
   const [selectedId, setSelectedId] = useState<string>();
   useEffect(() => {
@@ -72,14 +98,21 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
     setCreationWrite(creation);
     return write.run(async () => { await operation(); loaded.reload(); });
   };
-  return <LoadGate loaded={loaded}>{({ setup, environments, revisions }) => {
+  return <LoadGate loaded={loaded}>{({ setup, environments, revisions, defaultEnvironmentId }) => {
     const disabled = write.busy || loaded.loading;
     const selected = environments.find(item => item.id === selectedId);
+    const external = selected?.kind === "external" ? selected : undefined;
+    const canSetDefault = runnerId === "local";
     return <Group heading={text.heading} actions={<>
       <button className="secondary-button" type="button" disabled={disabled} onClick={loaded.reload}>{common.refresh}</button>
+      {setup.external?.supported ? <button className="secondary-button" type="button" disabled={disabled}
+        onClick={() => setAddingExternal(true)}>{text.externalAdd}</button> : null}
       {setup.state === "ready" ? <button className="secondary-button" type="button" disabled={disabled}
         onClick={() => setCreating(true)}>{text.create}</button> : null}
     </>}>
+      {setup.external && !setup.external.supported && setup.external.reason
+        ? <p className="settings-note">{text.externalUnavailable}：{setup.external.reason}</p>
+        : null}
       {setup.state !== "ready" ? <div className="environment-setup-progress" role="status">
         <Tag>{text.states[setup.state]}</Tag>
         <p>{setup.message}</p>
@@ -92,36 +125,156 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
         {setup.error || setup.lastError ? <p className="row-note is-error">{setup.error || setup.lastError}</p> : null}
         <button className="primary-button" type="button" disabled={disabled || setup.state === "disabled" || setup.state === "installing"}
           onClick={() => void run(api.initialize)}>{setup.state === "failed" ? text.retry : text.initialize}</button>
-      </div> : <>
-        <p className="settings-note">{text.catalogHint}</p>
-        {!environments.length ? <p className="settings-empty">{text.empty}</p> : environments.map(environment => <div className="settings-card" key={environment.id}>
+      </div> : null}
+      <p className="settings-note">{text.catalogHint}</p>
+      {!environments.length ? <p className="settings-empty">{text.empty}</p> : environments.map(environment => {
+        const externalEnvironment = environment.kind === "external";
+        return <div className="settings-card" key={environment.id}>
           <button className="settings-card-main" type="button" disabled={disabled} onClick={() => setSelectedId(environment.id)}>
-            <strong>{environment.name}</strong><small>{environment.language.toUpperCase()} · {environment.kind === "starter" ? text.base : text.managed}</small>
-          </button><Tag>{text.environmentStates[environment.status ?? "ready"]}</Tag>
-        </div>)}
-      </>}
+            <strong>{environment.name}</strong>
+            <small>{environment.language.toUpperCase()} · {environment.kind === "starter"
+              ? text.base : externalEnvironment
+                ? (environment.external?.installAuthorized ? text.externalAuthorized : text.externalReadOnly)
+                : text.managed}</small>
+            {externalEnvironment && environment.external
+              ? <small><code>{environment.external.interpreterPath}</code></small> : null}
+          </button>
+          {canSetDefault && defaultEnvironmentId === environment.id ? <Tag>{text.externalDefault}</Tag> : null}
+          <Tag>{text.environmentStates[environment.status ?? "ready"]}</Tag>
+        </div>;
+      })}
       <WriteStatus state={write} pendingLabel={creationWrite ? text.creating : undefined} successLabel={creationWrite ? text.created : undefined} />
       {creating ? <CreateEnvironment onClose={() => setCreating(false)} busy={disabled} write={write}
         onCreate={async body => { if (await run(() => api.create(body), true)) setCreating(false); }} /> : null}
+      {addingExternal ? <AddExternalEnvironment api={api} busy={disabled} write={write}
+        onClose={() => setAddingExternal(false)}
+        onSave={async body => { if (await run(() => api.create({ kind: "external", language: "python", ...body }), true)) setAddingExternal(false); }} /> : null}
       {selected ? <SettingsModal wide label={selected.name} onClose={() => setSelectedId(undefined)}>
         <div className="environment-details">
           <div className="environment-details-header">
-            <div className="environment-version"><strong>{text.revision}</strong><code>{selected.currentRevisionId}</code></div>
-            {selected.kind === "task" ? <button className="danger-button" type="button" disabled={disabled}
-              onClick={() => onConfirm({ title: text.deleteTitle, body: text.deleteBody, eyebrow: selected.name, accept: common.remove,
-                onAccept: async () => { if (await run(() => api.remove(selected.id))) setSelectedId(undefined); } })}>{common.remove}</button> : null}
+            <div className="environment-version">
+              <strong>{external ? text.externalVersion : text.revision}</strong>
+              <code>{external ? external.external?.pythonVersion : selected.currentRevisionId}</code>
+            </div>
+            <div>
+              {canSetDefault && external ? <button className="secondary-button" type="button" disabled={disabled}
+                onClick={() => void run(() => setDefaultExternalEnvironment(client, defaultEnvironmentId === selected.id ? null : selected.id))}>
+                {defaultEnvironmentId === selected.id ? text.externalClearDefault : text.externalSetDefault}
+              </button> : null}
+              {selected.kind === "task" || external ? <button className="danger-button" type="button" disabled={disabled}
+                onClick={() => onConfirm({ title: external ? text.externalRemoveTitle : text.deleteTitle,
+                  body: external ? text.externalRemoveBody : text.deleteBody, eyebrow: selected.name, accept: common.remove,
+                  onAccept: async () => { if (await run(() => api.remove(selected.id))) setSelectedId(undefined); } })}>{common.remove}</button> : null}
+            </div>
           </div>
           {selected.error ? <p className="row-note is-error" role="alert">{selected.error}</p> : null}
           {selected.kind === "task" ?
             <InstallPackages key={selected.id} environment={selected} disabled={disabled}
               onInstall={async (manager, packages) => run(() => api.install(selected.id, { manager, packages }))} />
+          : external ? <>
+            <ExternalDetails environment={external} busy={disabled} onAuthorize={async authorized => {
+              if (!authorized) return await run(() => api.setAuthorization(selected.id, false));
+              return await new Promise<boolean>(resolve => onConfirm({
+                title: text.externalAuthorizeTitle, body: text.externalAuthorizeBody, eyebrow: selected.name, accept: text.externalAuthorize,
+                onAccept: async () => { resolve(await run(() => api.setAuthorization(selected.id, true))); },
+              }));
+            }} />
+            {external.external?.installAuthorized ? <InstallPackages key={selected.id} environment={external} disabled={disabled}
+              managers={["pip"]} initialManager="pip"
+              onInstall={async (_manager, packages) => run(() => api.install(selected.id, { manager: "pip", packages }))} /> : null}
+          </>
           : <p className="settings-note">{text.base}</p>}
           <WriteStatus state={write} />
-          <Row title={text.installedPackages} hint={text.installedPackagesHint} tone="stack"><p className="environment-package-list">{revisions.find(item => item.id === selected.currentRevisionId)?.packages.join(" · ") || text.noSnapshot}</p></Row>
+          {external ? null : <Row title={text.installedPackages} hint={text.installedPackagesHint} tone="stack"><p className="environment-package-list">{revisions.find(item => item.id === selected.currentRevisionId)?.packages.join(" · ") || text.noSnapshot}</p></Row>}
         </div>
       </SettingsModal> : null}
     </Group>;
   }}</LoadGate>;
+}
+
+function ExternalDetails({ environment, busy, onAuthorize }: { environment: Environment; busy: boolean; onAuthorize: (authorized: boolean) => Promise<boolean> }) {
+  const text = TEXT.settings.system.migrated.environments;
+  const details = environment.external;
+  if (!details) return null;
+  return <>
+    <Row title={text.externalInterpreter} tone="stack"><code>{details.interpreterPath}</code></Row>
+    <Row title={text.externalVersion}><span>{details.pythonVersion} · {details.architecture} · {details.platform}</span></Row>
+    <Row title={text.externalAuthorize} hint={text.externalAuthorizeHint}>
+      <Switch disabled={busy} label={text.externalAuthorize} value={details.installAuthorized}
+        onChange={(next) => void onAuthorize(next)} />
+    </Row>
+    {details.validation.warning ? <p className="row-note">{details.validation.warning}</p> : null}
+    <Row title={text.externalPackages} hint={text.installedPackagesHint} tone="stack">
+      <p className="environment-package-list">
+        {details.validation.packages.length
+          ? details.validation.packages.slice(0, 40).map(item => `${item.name} ${item.version}`).join(" · ")
+          : text.externalNoPackages}
+      </p>
+    </Row>
+  </>;
+}
+
+function AddExternalEnvironment({ api, busy, write, onClose, onSave }: {
+  api: ReturnType<typeof runnerEnvironmentApi>;
+  busy: boolean;
+  write: ReturnType<typeof useSettingsWrite>;
+  onClose: () => void;
+  onSave: (body: { interpreterPath: string; name: string }) => Promise<void>;
+}) {
+  const text = TEXT.settings.system.migrated.environments;
+  const [name, setName] = useState("");
+  const [interpreterPath, setInterpreterPath] = useState("");
+  const [validation, setValidation] = useState<ExternalEnvironmentValidationResult>();
+  const [validating, setValidating] = useState(false);
+  const [validationError, setValidationError] = useState<string>();
+  const validate = async () => {
+    if (!interpreterPath.trim()) return;
+    setValidating(true);
+    setValidationError(undefined);
+    try {
+      setValidation(await api.validateExternal(interpreterPath.trim()));
+    } catch (error) {
+      setValidation(undefined);
+      setValidationError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setValidating(false);
+    }
+  };
+  const canSave = Boolean(name.trim()) && validation !== undefined && validation.status !== "invalid" && !busy;
+  return <SettingsModal label={text.externalTitle} onClose={onClose}>
+    <form className="settings-card-form" onSubmit={event => {
+      event.preventDefault();
+      if (canSave) void onSave({ interpreterPath: interpreterPath.trim(), name: name.trim() });
+    }}>
+      <p className="settings-note">{text.externalHint}</p>
+      <Row title={text.name} tone="stack"><input className="field-input" aria-label={text.name} value={name}
+        maxLength={80} required disabled={busy || validating} onChange={event => setName(event.target.value)} /></Row>
+      <Row title={text.externalPath} hint={text.externalPathHint} tone="stack"><div>
+        <input className="field-input" aria-label={text.externalPath} value={interpreterPath}
+          disabled={busy || validating} onChange={event => { setInterpreterPath(event.target.value); setValidation(undefined); }} />
+        <div className="settings-form-actions">
+          <button className="secondary-button" type="button" disabled={busy || validating || !interpreterPath.trim()}
+            onClick={() => void validate()}>{validating ? text.externalValidating : text.externalValidate}</button>
+        </div>
+      </div></Row>
+      {validationError ? <p className="row-note is-error" role="alert">{validationError}</p> : null}
+      {validation ? <div className="environment-details" role="status">
+        <Tag>{validation.status === "valid" ? text.externalValid
+          : validation.status === "warning" ? text.externalWarning : text.externalInvalid}</Tag>
+        {validation.error ? <p className="row-note is-error">{validation.error}</p> : null}
+        {validation.warning ? <p className="row-note">{validation.warning}</p> : null}
+        {validation.interpreterPath ? <Row title={text.externalInterpreter} tone="stack"><code>{validation.interpreterPath}</code></Row> : null}
+        {validation.pythonVersion ? <Row title={text.externalVersion}><span>{validation.pythonVersion}</span></Row> : null}
+        {validation.packages?.length ? <Row title={text.externalPackages} tone="stack"><p className="environment-package-list">
+          {validation.packages.slice(0, 40).map(item => `${item.name} ${item.version}`).join(" · ")}
+        </p></Row> : null}
+      </div> : null}
+      <WriteStatus state={write} pendingLabel={text.externalCreating} successLabel={null} />
+      <div className="settings-form-actions">
+        <button className="primary-button" type="submit" disabled={!canSave}>{text.externalCreate}</button>
+      </div>
+    </form>
+  </SettingsModal>;
 }
 
 function CreateEnvironment({ onClose, onCreate, busy, write }: {
@@ -142,14 +295,14 @@ function CreateEnvironment({ onClose, onCreate, busy, write }: {
   </SettingsModal>;
 }
 
-function InstallPackages({ environment, disabled, onInstall }: {
+function InstallPackages({ environment, disabled, onInstall, managers = ["conda", "pip", "cran", "bioconductor"], initialManager = "conda" }: {
   environment: Environment; disabled: boolean;
   onInstall: (manager: EnvironmentPackageManager, packages: string[]) => Promise<boolean>;
+  managers?: EnvironmentPackageManager[]; initialManager?: EnvironmentPackageManager;
 }) {
   const text = TEXT.settings.system.migrated.environments;
   const [packages, setPackages] = useState("");
-  const [manager, setManager] = useState<EnvironmentPackageManager>("conda");
-  const managers: EnvironmentPackageManager[] = ["conda", "pip", "cran", "bioconductor"];
+  const [manager, setManager] = useState<EnvironmentPackageManager>(initialManager);
   return <form className="settings-card-form" onSubmit={async event => {
     event.preventDefault();
     const items = packages.split(/[\s,]+/).filter(Boolean);

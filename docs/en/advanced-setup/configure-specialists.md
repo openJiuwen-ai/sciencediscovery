@@ -8,7 +8,7 @@ Specify the role's input, judgments, and output. This example checks data rather
 
 ## 2. Create the role
 
-In Desktop, open **Settings → Specialists** and choose **Add specialist**. In
+In Desktop, open **Specialists** in the left rail and choose **Add specialist**. In
 the legacy Web UI, open **System settings → Specialists** and choose the
 new-role action. Enter a name, description, and instructions:
 
@@ -34,7 +34,7 @@ Record limitations when information is insufficient. Do not infer treatment effe
 
 Select only needed connectors. For a private data interface, follow the [custom MCP guide](configure-custom-mcp.md), test it, then return to select it for the role.
 
-The capability mode is chosen in the Desktop **Settings → Specialists** form.
+The capability mode is chosen in the Desktop **Specialists** (left rail) form.
 Specific capability selection is exclusive: a Session bound to the role uses
 only the connectors and skills listed there, intersected with installed and
 enabled sources, and choosing specific with nothing selected means none. Session

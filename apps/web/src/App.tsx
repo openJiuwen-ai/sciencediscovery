@@ -229,7 +229,7 @@ import { AgentActivityPanel, type ActivityFocus } from "./AgentActivityPanel.js"
 import { RunUsageInline, UsagePage, type UsageAnalyticsUiFilters } from "./UsagePage.js";
 import { LoginPage, markSessionExpiredForLogin } from "./LoginPage.js";
 import { AccountApiError, fetchAccountMe, revokeAccountSession } from "./auth/account.js";
-import { clearSession, readSession, saveSession, sessionRefreshDelayMs, type UserSession } from "./auth/session.js";
+import { clearSession, readSession, saveSession, startSessionRefreshLoop, type UserSession } from "./auth/session.js";
 import { ensureFreshAccountSession } from "./auth/session-refresh.js";
 import { formatCompactTokenValue, usageInOutLabel } from "./usageFormat.js";
 import { ArtifactModal } from "./ScientificArtifacts.js";
@@ -1248,60 +1248,42 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
   // The access token is short-lived while refresh tokens last for weeks. Refresh
   // a little before expiry so in-flight model calls never observe an expired
   // bearer token, and refuse only when the server says the session itself ended.
+  // A suspended or background tab does not run that timer, so the first request
+  // after the machine wakes can carry a token that expired while it was idle:
+  // the wake signals below put the loop on its wake-up path (short account
+  // timeout, quick retries) instead of waiting for a timer that may not fire
+  // late on every platform.
   useEffect(() => {
     if (!accountSession) return;
-    let cancelled = false;
-    let timerId: number | undefined;
-
-    const schedule = (delay: number) => {
-      if (cancelled) return;
-      timerId = window.setTimeout(() => {
-        void ensureFreshAccountSession(accountSession).then((next) => {
-          if (!cancelled && next && next.accessToken !== accountSession.accessToken) {
-            setAccountSession(next);
-          }
-        }).catch((error: unknown) => {
-          if (!cancelled && error instanceof AccountApiError && error.denied) {
-            clearSession();
-            markSessionExpiredForLogin();
-            setAccountSession(undefined);
-            window.location.assign("/login");
-          }
-        }).finally(() => {
-          // On a network failure, back off briefly instead of retrying with a
-          // zero delay against an unavailable service.
-          schedule(Math.max(sessionRefreshDelayMs(accountSession), 30_000));
-        });
-      }, delay);
-    };
-
-    schedule(sessionRefreshDelayMs(accountSession));
-    return () => {
-      cancelled = true;
-      if (timerId !== undefined) window.clearTimeout(timerId);
-    };
-  }, [accountSession]);
-  // A suspended or background tab does not run the refresh timer, so the first
-  // request after the machine wakes can carry a token that expired while it was
-  // idle. Refresh as soon as the page is usable again instead of waiting for
-  // the timer (the desktop shell already does this).
-  useEffect(() => {
-    if (!accountSession) return;
-    const refreshNow = () => {
-      void ensureFreshAccountSession(accountSession).then((next) => {
-        if (next && next.accessToken !== accountSession.accessToken) setAccountSession(next);
-      }).catch(() => undefined);
-    };
+    const loop = startSessionRefreshLoop({
+      session: accountSession,
+      ensureFresh: ensureFreshAccountSession,
+      onSession: setAccountSession,
+      onDenied: () => {
+        clearSession();
+        markSessionExpiredForLogin();
+        setAccountSession(undefined);
+        window.location.assign("/login");
+      },
+    });
     const onVisibility = () => {
-      if (document.visibilityState === "visible") refreshNow();
+      if (document.visibilityState === "visible") loop.wake();
     };
-    window.addEventListener("focus", refreshNow);
-    window.addEventListener("online", refreshNow);
+    const onPageShow = (event: PageTransitionEvent) => {
+      // Restored from the back/forward cache (or a suspended page): the timer
+      // did not run, so renew before the first request.
+      if (event.persisted) loop.wake();
+    };
+    window.addEventListener("focus", loop.wake);
+    window.addEventListener("online", loop.wake);
+    window.addEventListener("pageshow", onPageShow);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      window.removeEventListener("focus", refreshNow);
-      window.removeEventListener("online", refreshNow);
+      window.removeEventListener("focus", loop.wake);
+      window.removeEventListener("online", loop.wake);
+      window.removeEventListener("pageshow", onPageShow);
       document.removeEventListener("visibilitychange", onVisibility);
+      loop.stop();
     };
   }, [accountSession]);
   // `/evolve-design` runs for the active session, plus which one the panel shows. The

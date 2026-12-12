@@ -46,7 +46,7 @@ function render(
     tag?: { kind: "research" | "experiment" | "analysis"; label: string };
     uploading?: boolean;
     modelName?: string;
-    approvalMode?: "ask_for_dangerous" | "always_allow";
+    approvalMode?: "ask_for_dangerous" | "always_allow" | "auto";
     selectedModelId?: string | null;
     unavailableModel?: boolean;
     readOnlyReason?: string;
@@ -337,12 +337,15 @@ test("a permission option says on screen what it allows", () => {
   // Both consequences are text in the row. They were `title`s, which only a
   // mouse reaches, and this is the one switch that widens the session's reach.
   assert.match(markup, /class="session-flyout-desc" id="session-permission-ask-desc">编辑外部文件和使用互联网时始终询问/u);
+  assert.match(markup, /class="session-flyout-desc" id="session-permission-auto-desc">只读操作直接执行，其余仍会询问/u);
   assert.match(markup, /class="session-flyout-desc" id="session-permission-full-desc">可不受限制地访问互联网和您电脑上的任何文件/u);
   assert.doesNotMatch(markup, /title=/);
   // The name is the option; the sentence is its description, not part of it.
   assert.match(markup, /aria-label="请求批准"/);
   assert.match(markup, /aria-describedby="session-permission-ask-desc"/);
+  assert.match(markup, /aria-describedby="session-permission-auto-desc"/);
   assert.match(markup, /aria-describedby="session-permission-full-desc"/);
+  assert.match(markup, /aria-label="自动审批"/);
   // The mode in force is the one marked.
   assert.equal(markup.split("is-selected").length - 1, 1);
   // Idle: no running-turn note, so the flyout is not longer than its choices.
@@ -539,26 +542,38 @@ test("a category chip sits in front of the input and can be taken off", () => {
   assert.match(markup, /aria-label="取消分类"/u);
 });
 
-test("the model menu is one line per model, the provider carried by its mark", () => {
+test("the model menu names every row's provider, visibly and accessibly", () => {
   const markup = renderToStaticMarkup(
     <ModelMenu
       models={[
         { id: "m1", model: "kimi-k3", name: "月之暗面 · Kimi-K3", providerId: "p1" } as never,
-        { id: "m2", model: "DeepSeek-V4.1-Flash", name: "DeepSeek-V4.1-Flash" } as never,
+        // The stored name still carries the old provider: the row must speak for
+        // the provider record it resolves now, not for the name snapshot.
+        { id: "m2", model: "DeepSeek-V4.1-Flash", name: "旧服务商 · DeepSeek-V4.1-Flash", providerId: "p2" } as never,
+        { id: "m3", model: "probe-model", name: "Probe 不可达 · probe-model", providerId: "gone" } as never,
       ]}
       onAdd={() => {}}
       onSelect={() => {}}
-      providers={[{ id: "p1", presetId: "moonshot" } as never]}
+      providers={[
+        { id: "p1", name: "月之暗面", presetId: "moonshot" } as never,
+        { id: "p2", name: "Ark DeepSeek", presetId: "deepseek" } as never,
+      ]}
       selectedId="m1"
     />,
   );
-  // The row says the model; the provider is the icon, and the whole name is
-  // still reachable as the tooltip.
-  assert.match(markup, /class="model-option-label">Kimi-K3</u);
-  assert.match(markup, /title="月之暗面 · Kimi-K3"/u);
+  // The row now says the provider and the model. Two providers that share the
+  // DeepSeek mark are still distinguishable without hovering (#2368).
+  assert.match(markup, /class="model-option-label">月之暗面 · Kimi-K3</u);
+  assert.match(markup, /class="model-option-label">Ark DeepSeek · DeepSeek-V4\.1-Flash</u);
+  // The accessible name is the whole string, not the inner label or the title.
+  assert.match(markup, /aria-label="月之暗面 · Kimi-K3"/u);
+  assert.match(markup, /aria-label="Ark DeepSeek · DeepSeek-V4\.1-Flash"/u);
   assert.match(markup, /data-brand="moonshot"/u);
-  // A profile with no provider falls back to the neutral mark.
-  assert.match(markup, /data-brand="deepseek"/u);
+  assert.equal(markup.split('data-brand="deepseek"').length - 1, 1);
+  // A providerId with no provider record falls back to the model half, so the
+  // row does not disappear and does not claim a provider it cannot resolve.
+  assert.match(markup, /class="model-option-label">Probe 不可达 · probe-model</u);
+  assert.match(markup, /aria-label="Probe 不可达 · probe-model"/u);
   // The model in use is ticked once; the others are not.
   assert.equal(markup.split('class="model-option-check"').length - 1, 1);
   assert.equal(markup.split('aria-current="true"').length - 1, 1);
@@ -848,6 +863,13 @@ test("full access is the one mode drawn in the warning colour", () => {
   assert.match(markup, /class="composer-permission is-danger"/u);
   assert.match(markup, /composer-permission-label">完全访问</u);
   assert.match(markup, /aria-label="完全访问"/u);
+});
+
+test("auto is named in the selector without the warning colour", () => {
+  const markup = render(false, { approvalMode: "auto" });
+  assert.match(markup, /composer-permission-label">自动审批</u);
+  assert.match(markup, /aria-label="自动审批"/u);
+  assert.doesNotMatch(markup, /composer-permission is-danger/u);
 });
 
 test("the selector opens the two scope explanations and reports the choice", async () => {

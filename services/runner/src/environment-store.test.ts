@@ -24,6 +24,7 @@ import { basename, dirname, resolve } from "node:path";
 import { PathBudgetExceededError } from "./environment-paths.js";
 import {
   EnvironmentStore,
+  type EnvironmentStoreConfig,
   executeEnvironmentCommand,
   describeFetchFailure,
   installManagedMicromamba,
@@ -1264,8 +1265,11 @@ async function externalEnvironmentFixture(context: { after: (callback: () => Pro
   await writeFile(interpreter, [
     "#!/bin/sh",
     "case \"$*\" in",
+    "  *\"import socks\"*) exit 1 ;;",
+    "  *\"fail-pip\"*) echo \"pip broke\" >&2; exit 1 ;;",
+    `  *"-m pip"*) printf '%s\\n' "$*" >> ${JSON.stringify(resolve(root, "interpreter.log"))}; env >> ${JSON.stringify(resolve(root, "pip-env.log"))}; exit 0 ;;`,
     "  *\"print('ok')\"*) echo ok ;;",
-    `  *) printf '%s\\n' '${JSON.stringify({
+    `  *) if [ -n "$SCIENCE_AGENT_RUNNER_TOKEN" ]; then env >> ${JSON.stringify(resolve(root, "inventory-env.log"))}; fi; printf '%s\\n' '${JSON.stringify({
       version,
       platform: "linux",
       machine: "x86_64",
@@ -1282,11 +1286,12 @@ async function externalEnvironmentFixture(context: { after: (callback: () => Pro
   return { interpreter, prefix, root, storeRoot: resolve(root, "scientific-envs") };
 }
 
-function externalStore(root: string, platform = "linux"): EnvironmentStore {
+function externalStore(root: string, platform = "linux", overrides: Partial<EnvironmentStoreConfig> = {}): EnvironmentStore {
   return new EnvironmentStore({
     allowedChannels: ["conda-forge"],
     bwrapPath: process.env.SCIENCE_AGENT_BWRAP_PATH?.trim() || "bwrap",
     enabled: true,
+    ...overrides,
     platform,
     root,
     runnerVersion: "test",
@@ -1390,6 +1395,107 @@ test("external environments are refused on platforms this release does not suppo
   );
 });
 
+test("an authorized external install records the revision and audit", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  await store.setExternalInstallAuthorization(environment.id, true);
+  const revision = await store.install(environment.id, ["numpy"], undefined, "pip");
+  assert.match(revision.id, /^external-rev-/u);
+  const saved = store.getEnvironment(environment.id)!;
+  assert.equal(saved.currentRevisionId, revision.id);
+  assert.equal(saved.external?.installAudit?.length, 1);
+  assert.deepEqual(saved.external?.installAudit?.[0]?.packages, ["numpy"]);
+});
+
+test("an external pip child does not inherit Runner credentials", async (context) => {
+  const previous = process.env.SCIENCE_AGENT_RUNNER_TOKEN;
+  process.env.SCIENCE_AGENT_RUNNER_TOKEN = "runner-secret-sentinel";
+  context.after(() => {
+    if (previous === undefined) delete process.env.SCIENCE_AGENT_RUNNER_TOKEN;
+    else process.env.SCIENCE_AGENT_RUNNER_TOKEN = previous;
+  });
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  await store.setExternalInstallAuthorization(environment.id, true);
+  await store.install(environment.id, ["numpy"], undefined, "pip");
+
+  const dumped = await readFile(resolve(fixture.root, "pip-env.log"), "utf8");
+  assert.doesNotMatch(dumped, /runner-secret-sentinel/u);
+  assert.match(dumped, /^PIP_DEFAULT_TIMEOUT=20$/mu);
+  assert.match(dumped, /^PATH=/mu);
+  assert.equal(existsSync(resolve(fixture.root, "inventory-env.log")), false,
+    "the post-install inventory probe must not see Runner credentials either");
+});
+
+test("an external install with an offline cache passes --no-index --find-links", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const cache = resolve(fixture.root, "wheel-cache");
+  await mkdir(cache, { recursive: true });
+  const store = externalStore(fixture.storeRoot, "linux", { packageCacheDir: cache });
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  await store.setExternalInstallAuthorization(environment.id, true);
+  await store.install(environment.id, ["numpy"], undefined, "pip");
+
+  const log = (await readFile(resolve(fixture.root, "interpreter.log"), "utf8")).trim();
+  assert.match(log, new RegExp(`--no-index --find-links ${cache}`.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "u"));
+  assert.doesNotMatch(log, /--index-url/u);
+});
+
+test("a failed external pip install records an audit entry with the error", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  await store.setExternalInstallAuthorization(environment.id, true);
+
+  await assert.rejects(
+    () => store.install(environment.id, ["fail-pip"], undefined, "pip"),
+    /pip broke/u,
+  );
+  const audit = store.getEnvironment(environment.id)?.external?.installAudit?.at(-1);
+  assert.deepEqual(audit?.packages, ["fail-pip"]);
+  assert.match(audit?.error ?? "", /pip broke/u);
+  assert.deepEqual(audit?.after, []);
+});
+
+test("a SOCKS-routed external install without PySocks is refused before pip runs", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  await store.setExternalInstallAuthorization(environment.id, true);
+
+  await assert.rejects(
+    () => store.withNetworkProxy({ mode: "url", url: "socks5://proxy.example.test:1080" },
+      () => store.install(environment.id, ["numpy"], undefined, "pip")),
+    /SOCKS proxy until PySocks is installed/u,
+  );
+  assert.equal(existsSync(resolve(fixture.root, "interpreter.log")), false,
+    "pip must not run: it cannot reach the index over SOCKS without PySocks");
+  assert.equal(store.getEnvironment(environment.id)?.external?.installAudit?.length ?? 0, 0);
+});
+
+test("a failed authorization save restores the previous authorization", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  // Make the catalog write fail: the atomic rename cannot replace a directory.
+  const catalog = resolve(fixture.storeRoot, "external-environments.json");
+  await rm(catalog, { force: true });
+  await mkdir(catalog);
+
+  await assert.rejects(() => store.setExternalInstallAuthorization(environment.id, true));
+  const listed = store.listExternal()[0]!;
+  assert.equal(listed.external?.installAuthorized, false);
+  assert.equal(listed.updatedAt, environment.updatedAt);
+});
+
 test("an external environment below the recommended Python is saved with a warning", async (context) => {
   const fixture = await externalEnvironmentFixture(context, "3.11.9");
   const store = externalStore(fixture.storeRoot);
@@ -1466,4 +1572,24 @@ test("an external record can still be deleted after the Runner loses bubblewrap"
   assert.equal(restarted.listExternal().length, 1);
   await restarted.deleteExternal(environment.id);
   assert.equal(restarted.listExternal().length, 0);
+});
+
+test("external install authorization is off by default and persists when enabled", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  assert.equal(environment.external?.installAuthorized, false);
+
+  const authorized = await store.setExternalInstallAuthorization(environment.id, true);
+  assert.equal(authorized.external?.installAuthorized, true);
+  assert.equal(store.resolveRuntime(authorized.currentRevisionId, "python").writable, false,
+    "authorization enables host installs, not writable execution mounts");
+
+  const reopened = externalStore(fixture.storeRoot);
+  await reopened.initialize();
+  assert.equal(reopened.listExternal()[0]?.external?.installAuthorized, true);
+
+  await reopened.setExternalInstallAuthorization(environment.id, false);
+  assert.equal(reopened.listExternal()[0]?.external?.installAuthorized, false);
 });

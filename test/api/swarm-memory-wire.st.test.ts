@@ -17,7 +17,7 @@ import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
 const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external", "fixture:sdk"],
 });
 before(verifySwarmRuntime);
 
@@ -328,9 +328,12 @@ test("the actual Agent graph search ranks a later record matching two terms abov
   await f.source("rubidium-neon-reading.csv", "row,reading\n1,9\n");
   const result = await f.invoke("Rank the indexed readings using the proposed two material terms.",
     [{ name: "query_graph", args: { query: "rubidium neon" } }]);
-  const hits = result.results[0]?.hits as unknown[];
+  const hits = result.results[0]?.hits as Array<{ label?: string }>;
   assert.ok(Array.isArray(hits));
-  const names = hits.map(hit => JSON.stringify(hit)).filter(hit => /rubidium(?:-neon)?-reading\.csv/u.test(hit));
+  // Each upload is mirrored as a SourceFile and as its Artifact version, so the
+  // graph returns both; count the input files this case is about.
+  const names = hits.filter(hit => hit.label === "SourceFile").map(hit => JSON.stringify(hit))
+    .filter(hit => /rubidium(?:-neon)?-reading\.csv/u.test(hit));
   assert.equal(names.length, 2);
   assert.match(names[0]!, /rubidium-neon-reading\.csv/u);
   assert.match(names[1]!, /rubidium-reading\.csv/u);
@@ -525,7 +528,7 @@ test("a mixed Swarm claim rejects a missing Evidence alias atomically and accept
   assert.deepEqual(graph.nodes.filter(node => support.includes(node.id)).map(node => node.properties.evidence_id ?? node.properties.file_id).sort(), [id, csv].sort());
 });
 
-test("an unknown report version returns the Swarm artifact-specific citation diagnosis without publishing a claim", async t => {
+test("citing a report that is not in the Project returns the catalog-miss diagnosis without publishing a claim", async t => {
   const f = await setup(t);
   const content = "The unpublished report supports this value.";
   const { results: [refusal] } = await f.invoke("Check whether the unpublished report revision is available.", [
@@ -533,6 +536,7 @@ test("an unknown report version returns the Swarm artifact-specific citation dia
   ]);
   assert.equal(refusal?.status, "error", JSON.stringify(refusal));
   assert.equal(refusal?.code, "artifact_version_not_found");
-  assert.match(String(refusal?.message), /owned-unpublished-report version 6/u);
+  assert.match(String(refusal?.message), /artifact owned-unpublished-report is not in this Project/u);
+  assert.match(String(refusal?.instruction), /list_artifacts/u);
   assert.ok(!(await f.snapshot()).nodes.some(node => node.labels.includes("Claim")));
 });

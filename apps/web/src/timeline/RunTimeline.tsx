@@ -18,6 +18,7 @@ import type {
   ArtifactReviewRun,
   ComposerReference,
   IdeaTreePhase,
+  PermissionAction,
   PermissionDecision,
   PermissionRequest,
   RunStreamEvent,
@@ -145,6 +146,14 @@ export type RunTimelineEntry =
       type: "network-authorization";
     }
   | {
+      action: PermissionAction;
+      authorizationId: string;
+      id: string;
+      reason: string;
+      resource: string;
+      type: "auto-approved";
+    }
+  | {
       id: string;
       subagents: Subagent[];
       type: "subagents";
@@ -263,8 +272,9 @@ function updateTimelineSubagent(
     : entry);
 }
 
-function approvalModeLabelKey(mode: ApprovalMode): "timeline.approvalModeAlwaysAllow" | "timeline.approvalModeAsk" {
-  return mode === "always_allow" ? "timeline.approvalModeAlwaysAllow" : "timeline.approvalModeAsk";
+function approvalModeLabelKey(mode: ApprovalMode): "timeline.approvalModeAlwaysAllow" | "timeline.approvalModeAsk" | "timeline.approvalModeAuto" {
+  return mode === "always_allow" ? "timeline.approvalModeAlwaysAllow"
+    : mode === "auto" ? "timeline.approvalModeAuto" : "timeline.approvalModeAsk";
 }
 
 /** Close running thinking entries. Identity-carrying entries belong to a
@@ -671,7 +681,22 @@ export function reduceRunTimeline(
   // only account of what it opened. Keyed by the authorization so a live event
   // and its replay land on one entry instead of stacking duplicates.
   if (event.type === "permission.auto_authorized") {
+    // Sandbox egress and Auto's read-only decisions share this event. Both are
+    // rendered: the first is scoped to one execution, the second is the
+    // transcript's only account of what Auto let through without a card.
     const finished = finishThinking(entries);
+    if (!event.hosts?.length) {
+      const id = `auto-approved-${event.authorizationId}`;
+      if (finished.some((entry) => entry.id === id)) return finished;
+      return [...finished, {
+        action: event.action ?? "code",
+        authorizationId: event.authorizationId,
+        id,
+        reason: event.reason ?? "",
+        resource: event.resource ?? "",
+        type: "auto-approved",
+      }];
+    }
     const id = `network-authorization-${event.authorizationId}`;
     if (finished.some((entry) => entry.id === id)) return finished;
     return [...finished, {
@@ -680,8 +705,8 @@ export function reduceRunTimeline(
       executionId: event.executionId,
       hosts: event.hosts,
       id,
-      purpose: event.purpose,
-      runnerId: event.runnerId,
+      purpose: event.purpose ?? "",
+      runnerId: event.runnerId ?? "",
       type: "network-authorization",
     }];
   }
@@ -990,6 +1015,26 @@ export function RunTimeline({
                 purpose: entry.purpose,
                 runner: entry.runnerId,
               })}</p>
+            </aside>
+          );
+        }
+
+        if (entry.type === "auto-approved") {
+          const actionLabel = permissionActionLabel(entry.action, t) ?? entry.action;
+          // `code` approves the fixed `workspace-code` resource and a connector
+          // approves `web:search`; neither names anything the reader can act
+          // on, and the reason already says what was allowed. A host origin is
+          // the one resource that adds information to that sentence.
+          const showResource = entry.action === "host" && entry.resource;
+          return (
+            <aside className="boundary-note process-notice auto-approved" key={entry.id}>
+              <span>{statusIcon("completed")}</span>
+              <p>
+                {entry.reason
+                  ? t("timeline.autoApprovedReason", { action: actionLabel, reason: entry.reason })
+                  : t("timeline.autoApproved", { action: actionLabel })}
+                {showResource ? <code>{entry.resource}</code> : null}
+              </p>
             </aside>
           );
         }

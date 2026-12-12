@@ -71,6 +71,16 @@ test("补充信息 appends to the same report", { tag: "@ui-st" }, async ({ page
   await page.getByRole("button", { name: "提交补充" }).click();
 
   await expect(page.getByText("补充信息已提交")).toBeVisible();
+
+  // The success view replaced the form, so the control that had focus is gone.
+  // The dialog must keep the keyboard on the view that changed — inside the
+  // dialog and not on the header's × — or the next Tab leaves it (#1745 F3/F5).
+  await expect.poll(() => page.evaluate(() => {
+    const active = document.activeElement as HTMLElement | null;
+    if (active === document.body) return "body";
+    if (active?.closest(".feedback-dialog") === null || active === null) return "outside";
+    return active.classList.contains("modal-close") ? "close" : "inside";
+  })).toBe("inside");
   const sent = await page.evaluate(() => (window as unknown as { __followUps: () => Array<Record<string, unknown>> }).__followUps());
   expect(sent).toHaveLength(1);
   expect(sent[0]?.receipt).toBe("FB-AAAA-2345");

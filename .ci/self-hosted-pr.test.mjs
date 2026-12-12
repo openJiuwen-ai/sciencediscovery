@@ -85,10 +85,14 @@ test('routingOptions reads CI_SELF_HOSTED_MERGE_QUEUE and GITHUB_ACTOR', () => {
   const env = { GITHUB_ACTOR: 'alice' };
   assert.deepEqual(
     { ...routingOptions(env, prEvent()), trustReason: undefined },
-    { selfHostedMergeQueue: false, trustedPr: true, trustReason: undefined },
+    { selfHostedMergeQueue: false, trustedPr: true, trustReason: undefined, signMacos: false },
   );
   assert.equal(routingOptions({ GITHUB_ACTOR: 'mallory' }, prEvent()).trustedPr, false);
   assert.equal(routingOptions({ CI_SELF_HOSTED_MERGE_QUEUE: 'true' }, {}).selfHostedMergeQueue, true);
+  // The signed-chain request arrives as an env var from ci.yml's policy job.
+  assert.equal(routingOptions({ CI_REQUESTED_MACOS_SIGN: 'true' }, prEvent()).signMacos, true);
+  assert.equal(routingOptions({ CI_REQUESTED_MACOS_SIGN: 'false' }, prEvent()).signMacos, false);
+  assert.equal(routingOptions({}, prEvent()).signMacos, false);
 });
 
 test('a trusted pull request uses the self-hosted pool without a repo variable', () => {

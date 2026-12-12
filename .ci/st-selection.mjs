@@ -103,6 +103,9 @@ const systemSlices = ['main', 'git', 'skills'];
 const desktopDomains = [
   /artifact|attachment|preview|workbook|document|upload|turn.file/iu,
   /account|auth|sign.in|onboarding|credits/iu,
+  // First-run setup saves a provider/model and renders the selected model in
+  // the composer. Filename similarity alone misses that cross-feature flow.
+  /setup|models?|provider|composer/iu,
   /composer|conversation|message|interrupted|stream|tool.details|compact|chat/iu,
   /evolv/iu, /idea/iu, /git/iu, /skills?/iu, /mcp/iu, /reviewer|research.package|research.views/iu,
   /runner|execution|sandbox|environments|remote.host|key.browser|readiness/iu,
@@ -124,6 +127,12 @@ export function selectDesktopSt(paths, availableSpecs = readdirSync(new URL(`../
     `${desktopDir}system-fixture.ts`, `${desktopDir}system.config.ts`, '.ci/run-desktop-e2e.mjs', 'test/sync-e2e.mjs',
   ].includes(path) || toolchain.test(path) || sharedRuntime.test(path));
   const direct = new Set(paths.filter(path => path.startsWith(desktopDir)));
+  // Reviewer also opens Specialists through shared navigation. Its filename
+  // cannot express that dependency on the rail/settings container.
+  const reviewerNavigationChanged = paths.some(path => [
+    'apps/desktop/src/App.tsx', 'apps/desktop/src/views/Rail.tsx',
+    'apps/desktop/src/views/SystemSettingsDialog.tsx', `${desktopDir}capability-navigation.ts`,
+  ].includes(path));
   const desktopSources = paths.filter(path => /^(?:apps\/desktop\/|application\/)/u.test(path) && !path.includes('/e2e') && !testSource.test(path));
   const productSources = paths.filter(path => !testSource.test(path) && /^(?:services\/(?:api|runner|evolve|memory-graph)\/|packages\/)/u.test(path));
   const impacted = (name, sources) => {
@@ -135,6 +144,7 @@ export function selectDesktopSt(paths, availableSpecs = readdirSync(new URL(`../
     });
   };
   const mocked = specFiles.filter(name => !name.startsWith('system-') && (direct.has(desktopDir + name)
+    || (name === 'reviewer.spec.ts' && reviewerNavigationChanged)
     || impacted(name, desktopSources) || (name === 'ui-st-smoke.spec.ts' && desktopSources.length))).map(name => desktopDir + name);
   const system = specFiles.filter(name => name.startsWith('system-') && (direct.has(desktopDir + name)
     || impacted(name, [...desktopSources, ...productSources])

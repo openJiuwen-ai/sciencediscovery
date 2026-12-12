@@ -64,7 +64,7 @@ export {
 export interface EvolveToolRuntime {
   /** Shapes one sentence of the create tool's description; the approval card
    *  is the user's, so the tool has to say which one they will see. */
-  approvalMode?: "always_allow" | "ask_for_dangerous";
+  approvalMode?: "always_allow" | "ask_for_dangerous" | "auto";
   /** Validate the proposal, run the discrimination probe, start the run. */
   createEvolveRun(input: EvolveRunProposal, signal?: AbortSignal): Promise<EvolveRunProposalResult>;
   /** The numbers `createEvolveRun` will apply for this session's model. Read

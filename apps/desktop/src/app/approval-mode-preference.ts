@@ -23,7 +23,7 @@ import { APPROVAL_MODE_STORAGE_KEY, readStoredText, writeStoredText, type Readab
  * only when a conversation is created; no code path here writes it onto a session
  * that already exists.
  */
-const MODES: readonly ApprovalMode[] = ["ask_for_dangerous", "always_allow"];
+const MODES: readonly ApprovalMode[] = ["ask_for_dangerous", "auto", "always_allow"];
 
 function isApprovalMode(value: string | null): value is ApprovalMode {
   return value !== null && (MODES as readonly string[]).includes(value);

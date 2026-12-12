@@ -224,6 +224,26 @@ test("resolveArtifactCitations reports a catalog miss as artifact_version_not_fo
   assert.match(resolved.error.message, /not in this Project/);
 });
 
+test("resolveArtifactCitations falls back an out-of-range #v suffix to the latest version", () => {
+  // The observed Swarm case cites an undeclared artifact as `#v6`. Creating the
+  // artifact with one version would not produce the version-specific error:
+  // an out-of-range suffix deliberately falls back to the latest version.
+  const resolved = resolveArtifactCitations(citationStore([artifactFixture()], [versionFixture(1)]), "proj-1", {
+    artifact1: "art-cross#v6",
+  });
+  assert.ok(!("error" in resolved));
+  assert.deepEqual(resolved.versions, { artifact1: 1 });
+});
+
+test("resolveArtifactCitations names a missing version only when the catalog has a gap", () => {
+  const resolved = resolveArtifactCitations(citationStore([artifactFixture()], [versionFixture(1), versionFixture(3)]), "proj-1", {
+    artifact1: "art-cross#v2",
+  });
+  assert.ok("error" in resolved);
+  assert.equal(resolved.error.code, "artifact_version_not_found");
+  assert.match(resolved.error.message, /art-cross has no version 2/);
+});
+
 test("resolveArtifactCitations refuses a deleted artifact", () => {
   const artifact = artifactFixture({ deletedAt: "2026-12-06T00:00:00Z" });
   const resolved = resolveArtifactCitations(citationStore([artifact], [versionFixture(1)]), "proj-1", {

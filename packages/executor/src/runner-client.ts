@@ -48,6 +48,7 @@ import type {
   ExecutionOwner,
   ExecutionLogPage,
   ManagedExecution,
+  ExternalEnvironmentValidationResult,
   UninstallEnvironmentRequest,
 } from "@sciencediscovery/schema";
 
@@ -389,6 +390,20 @@ export class RunnerClient {
 
   async createEnvironment(input: CreateEnvironmentRequest): Promise<Environment> {
     return await this.request("/environments", { body: JSON.stringify({ ...input, networkProxy: this.environmentProxy?.() }), method: "POST" });
+  }
+
+  async setExternalEnvironmentAuthorization(environmentId: string, authorized: boolean): Promise<Environment> {
+    return await this.request(`/environments/${encodeURIComponent(environmentId)}/authorization`, {
+      body: JSON.stringify({ authorized }),
+      method: "PUT",
+    });
+  }
+
+  async validateExternalEnvironment(interpreterPath: string): Promise<ExternalEnvironmentValidationResult> {
+    return await this.request("/environments/validate-external", {
+      body: JSON.stringify({ interpreterPath }),
+      method: "POST",
+    });
   }
 
   async deleteEnvironment(environmentId: string): Promise<void> {

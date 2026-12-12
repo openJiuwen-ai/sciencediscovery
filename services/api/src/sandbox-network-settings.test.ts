@@ -430,7 +430,7 @@ test("Always Allow sandbox network auto-approval is a persisted, replayable tran
   assert.equal(event.runnerId, "local");
   assert.equal(event.scope, "execution");
   assert.equal(event.source, "always_allow");
-  assert.match(event.purpose, /Continue the sandbox retrieval/);
+  assert.match(event.purpose ?? "", /Continue the sandbox retrieval/);
   // The stored authorization is self-describing, so the audit route can name
   // the hosts and purpose without joining the event or a permission request.
   const authorized = store.listPermissionAuthorizations(session.id, { executionId: run.id });

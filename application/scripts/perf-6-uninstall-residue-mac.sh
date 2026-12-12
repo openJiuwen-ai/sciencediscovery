@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# perf-uninstall-check-mac.sh — uninstall-leftover check (D7, six-metric CI
+# perf-6-uninstall-residue-mac.sh — uninstall-leftover check (D7, six-metric CI
 # guard, metric 6).
 #
 # WHAT THIS MEASURES (S6.1-S6.3): after the app is quit and (in the full
@@ -27,10 +27,11 @@
 # Exit codes: 0 clean, 1 residue found, 2 usage error.
 #
 # Usage:
-#   application/scripts/perf-uninstall-check-mac.sh --app <path-to-.app> [--data-dir <dir>] [--json]
-#   application/scripts/perf-uninstall-check-mac.sh --paths-from <smoke-paths.json> [--json]
+#   application/scripts/perf-6-uninstall-residue-mac.sh --app <path-to-.app> [--data-dir <dir>] [--json]
+#   application/scripts/perf-6-uninstall-residue-mac.sh --paths-from <perf-6-residue-scan-targets-mac.json> [--json]
 # CI invokes it after the smoke rounds with the throwaway .app and dataDir —
-# the smoke writes those into smoke-paths.json (SD_PERF_JSON_DIR) because
+# the smoke writes those into perf-6-residue-scan-targets-mac.json
+# (SD_PERF_JSON_DIR) because
 # its EXIT trap wipes $SMOKE_DIR before this check runs; residue is judged
 # BY REFERENCE: a leaked process keeps the deleted path in its argv, and a
 # seeded wizard-state keeps it on disk. --paths-from feeds --app/--data-dir
@@ -39,7 +40,7 @@
 # Environment: SD_PERF_MACHINE (machine tag).
 set -euo pipefail
 
-readonly SCRIPT_NAME="perf-uninstall-check"
+readonly SCRIPT_NAME="perf-6-uninstall-residue-mac"
 say() { echo "[$SCRIPT_NAME] $*"; }
 die() { echo "[$SCRIPT_NAME] FAIL: $*" >&2; exit 2; }
 
@@ -58,7 +59,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -n "$PATHS_FROM" ]; then
-  # the smoke's D7 hand-off: {appCopy, dataDir} (smoke-paths.json). The
+  # the smoke's D7 hand-off: {appCopy, dataDir} (the scan-targets file). The
   # throwaway dirs are GONE by now (the smoke's EXIT trap wiped them) —
   # that is fine and expected: the sweeps below match by reference.
   [ -f "$PATHS_FROM" ] || die "paths file not found: $PATHS_FROM"
@@ -205,7 +206,7 @@ fi
 # SD_PERF_JSON_DIR: file the same D3 JSON for CI artifact collection.
 # Best-effort — never fails the check (stdout above is the evidence of record).
 if [ -n "${SD_PERF_JSON_DIR:-}" ]; then
-  emit_json > "${SD_PERF_JSON_DIR}/uninstall.json" 2>/dev/null \
+  emit_json > "${SD_PERF_JSON_DIR}/perf-6-uninstall-residue-mac.json" 2>/dev/null \
     || echo "[$SCRIPT_NAME] SD_PERF_JSON_DIR write failed (continuing)" >&2
 fi
 

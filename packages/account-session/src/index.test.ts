@@ -21,14 +21,20 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import {
   AccountApiError,
   SESSION_STORAGE_KEY,
+  WAKE_ACCOUNT_REQUEST_TIMEOUT_MS,
+  WAKE_RECOVERY_BUDGET_MS,
+  WAKE_RETRY_DELAYS_MS,
   accountSessionToUserSession,
   clearSession,
   ensureFreshAccountSession,
+  isWakeTimerJump,
   parseSession,
   readSession,
   saveSession,
   sessionNeedsRefresh,
   sessionRefreshDelayMs,
+  startSessionRefreshLoop,
+  wakeRefreshDelayMs,
   type AccountSession,
   type UserSession,
 } from "./index.js";
@@ -107,6 +113,367 @@ test("a session is refreshed before the access token expires, not after", () => 
   assert.equal(sessionRefreshDelayMs(stored, NOW), 3540_000);
   assert.equal(sessionRefreshDelayMs(stored, NOW + 3600_000), 0);
 });
+
+test("a timer that fires far past its deadline is a frozen-process wake-up", () => {
+  const expectedAt = NOW;
+  // Ordinary timer jitter is not a wake-up.
+  assert.equal(isWakeTimerJump(expectedAt, NOW + 5_000), false);
+  assert.equal(isWakeTimerJump(expectedAt, NOW + 15_000), false);
+  // Sleeping/suspending the machine lands here.
+  assert.equal(isWakeTimerJump(expectedAt, NOW + 15_001), true);
+  assert.equal(isWakeTimerJump(expectedAt, NOW + 8 * 3600_000), true);
+});
+
+test("a wake-up renewal that never reached the service retries quickly", () => {
+  assert.deepEqual([...WAKE_RETRY_DELAYS_MS], [1_000, 2_000, 4_000]);
+  assert.equal(wakeRefreshDelayMs(0, 30_000), 1_000);
+  assert.equal(wakeRefreshDelayMs(1, 30_000), 2_000);
+  assert.equal(wakeRefreshDelayMs(2, 30_000), 4_000);
+  // Exhausted: the caller's normal backoff wins.
+  assert.equal(wakeRefreshDelayMs(3, 30_000), 30_000);
+});
+
+test("the wake-up budget covers every gap plus one full attempt inside the server's wait", () => {
+  // A run rejected with the expired token waits this long for the client to
+  // write a renewed one (services/api's EXPIRED_BEARER_WAIT_MS); a renewal that
+  // lands later only reaches the run after its next request.
+  const serverWaitMs = 20_000;
+  // The client budget must stay strictly below it: the server's clock starts at
+  // the 401, which can precede the wake signal, and it polls every 500ms.
+  assert.ok(WAKE_RECOVERY_BUDGET_MS < serverWaitMs,
+    `the client budget must leave margin inside ${serverWaitMs} ms, got ${WAKE_RECOVERY_BUDGET_MS}`);
+  // Retried attempts fail before their timeout (a timeout is never retried),
+  // so the worst case is every gap plus one last attempt that runs to its full
+  // timeout; the loop caps that attempt by the budget that is left anyway.
+  const worstCaseMs = WAKE_RETRY_DELAYS_MS.reduce((total, delay) => total + delay, 0)
+    + WAKE_ACCOUNT_REQUEST_TIMEOUT_MS;
+  assert.ok(worstCaseMs <= WAKE_RECOVERY_BUDGET_MS,
+    `every gap plus one full attempt must end inside ${WAKE_RECOVERY_BUDGET_MS} ms, got ${worstCaseMs}`);
+});
+
+test("the budget leaves room for the wake lag, the provider write-back and the poll", () => {
+  // The shell's resume/unlock event can arrive up to ~1.5s after the run's
+  // request was already rejected; the renderer then writes the renewed token
+  // back to the provider (model list + update) before the server's 500ms poll
+  // can see it. All of that shares the server's 20s window with the renewals.
+  const wakeSignalLagMs = 1_500;
+  const providerWriteBackMs = 2_500;
+  const serverPollMs = 500;
+  const totalMs = WAKE_RECOVERY_BUDGET_MS + wakeSignalLagMs + providerWriteBackMs + serverPollMs;
+  assert.ok(totalMs <= 20_000,
+    `budget ${WAKE_RECOVERY_BUDGET_MS} + lag ${wakeSignalLagMs} + write-back ${providerWriteBackMs} + poll ${serverPollMs} = ${totalMs} must fit the server's 20s wait`);
+});
+
+/** Lets the renewal promise chain (then/catch/finally) settle. */
+const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+test("a frozen refresh timer renews, retries quickly, then returns to the normal backoff", async () => {
+  // Ten minutes past expiry: the machine slept through the access-token TTL.
+  const stored = session({ accessExpiresAt: new Date(NOW - 600_000).toISOString() });
+  let now = NOW;
+  let nextId = 1;
+  const timers = new Map<number, { at: number; handler: () => void }>();
+  const delays: number[] = [];
+  const timeouts: Array<number | undefined> = [];
+  const loop = startSessionRefreshLoop({
+    session: stored,
+    ensureFresh: async (_session, options) => {
+      timeouts.push(options?.timeoutMs);
+      throw new AccountApiError("offline", 0, "network_error");
+    },
+    onSession: () => undefined,
+    now: () => now,
+    setTimer: (handler, delay) => {
+      const id = nextId++;
+      delays.push(delay);
+      timers.set(id, { at: now + delay, handler });
+      return id;
+    },
+    clearTimer: (id) => { timers.delete(id as number); },
+  });
+  const fire = () => {
+    const entry = [...timers.entries()][0];
+    assert.ok(entry, "a refresh attempt must be scheduled");
+    timers.delete(entry[0]);
+    entry[1].handler();
+  };
+
+  // An expired session is due immediately.
+  assert.deepEqual(delays, [0]);
+  // The process was frozen for 30 minutes; the timer fires on wake-up.
+  now += 30 * 60_000;
+  fire();
+  await settle();
+  await settle();
+  assert.equal(timeouts[0], WAKE_ACCOUNT_REQUEST_TIMEOUT_MS, "a wake-up renewal uses the wake account timeout");
+  assert.deepEqual(delays, [0, 1_000]);
+
+  fire();
+  await settle();
+  await settle();
+  assert.deepEqual(delays, [0, 1_000, 2_000]);
+
+  fire();
+  await settle();
+  await settle();
+  assert.deepEqual(delays, [0, 1_000, 2_000, 4_000]);
+
+  // The ladder is exhausted: the ordinary backoff resumes.
+  fire();
+  await settle();
+  await settle();
+  assert.deepEqual(delays, [0, 1_000, 2_000, 4_000, 30_000]);
+  loop.stop();
+});
+
+test("a successful wake-up renewal is stored and resumes the normal schedule", async () => {
+  const stored = session({ accessExpiresAt: new Date(NOW - 600_000).toISOString() });
+  let now = NOW;
+  let nextId = 1;
+  const timers = new Map<number, { at: number; handler: () => void }>();
+  const delays: number[] = [];
+  const adopted: UserSession[] = [];
+  const loop = startSessionRefreshLoop({
+    session: stored,
+    ensureFresh: async () => session({
+      accessToken: "renewed",
+      // One hour from the wake-up, not from the original fixture time.
+      accessExpiresAt: new Date(now + 3600_000).toISOString(),
+    }),
+    onSession: (next) => adopted.push(next),
+    now: () => now,
+    setTimer: (handler, delay) => {
+      const id = nextId++;
+      delays.push(delay);
+      timers.set(id, { at: now + delay, handler });
+      return id;
+    },
+    clearTimer: (id) => { timers.delete(id as number); },
+  });
+
+  now += 30 * 60_000;
+  const entry = [...timers.entries()][0];
+  assert.ok(entry);
+  timers.delete(entry[0]);
+  entry[1].handler();
+  await settle();
+  await settle();
+
+  assert.deepEqual(adopted.map((next) => next.accessToken), ["renewed"]);
+  // No retry after a success: the renewed session's own delay is next.
+  assert.equal(delays[delays.length - 1], 3540_000);
+  loop.stop();
+});
+
+test("stopping the refresh loop cancels the pending timer", () => {
+  const stored = session();
+  let cleared = 0;
+  const loop = startSessionRefreshLoop({
+    session: stored,
+    ensureFresh: async () => undefined,
+    onSession: () => undefined,
+    setTimer: () => 7,
+    clearTimer: (id) => { assert.equal(id, 7); cleared += 1; },
+  });
+  loop.stop();
+  assert.equal(cleared, 1);
+});
+
+test("a wake signal renews now on the short timeout and retries on the ladder", async () => {
+  // The timer never fired late here (a platform whose clock excludes suspend):
+  // the wake signal is the only trigger, so it must carry the whole wake-up path.
+  const stored = session({ accessExpiresAt: new Date(NOW - 600_000).toISOString() });
+  let nextId = 1;
+  const timers = new Map<number, { handler: () => void }>();
+  const delays: number[] = [];
+  const timeouts: Array<number | undefined> = [];
+  const loop = startSessionRefreshLoop({
+    session: stored,
+    ensureFresh: async (_session, options) => {
+      timeouts.push(options?.timeoutMs);
+      throw new AccountApiError("offline", 0, "network_error");
+    },
+    onSession: () => undefined,
+    now: () => NOW,
+    setTimer: (handler, delay) => {
+      const id = nextId++;
+      delays.push(delay);
+      timers.set(id, { handler });
+      return id;
+    },
+    clearTimer: (id) => { timers.delete(id as number); },
+  });
+  const fire = () => {
+    const entry = [...timers.entries()][0];
+    assert.ok(entry, "a refresh attempt must be scheduled");
+    timers.delete(entry[0]);
+    entry[1].handler();
+  };
+
+  loop.wake();
+  await settle();
+  await settle();
+  assert.equal(timeouts[0], WAKE_ACCOUNT_REQUEST_TIMEOUT_MS, "a wake-signal renewal uses the wake account timeout");
+  // The wake signal replaced the pending timer instead of racing it.
+  assert.deepEqual(delays, [0, 1_000]);
+
+  fire();
+  await settle();
+  await settle();
+  assert.equal(timeouts[1], WAKE_ACCOUNT_REQUEST_TIMEOUT_MS);
+  assert.deepEqual(delays, [0, 1_000, 2_000]);
+
+  fire();
+  await settle();
+  await settle();
+  assert.equal(timeouts[2], WAKE_ACCOUNT_REQUEST_TIMEOUT_MS);
+  assert.deepEqual(delays, [0, 1_000, 2_000, 4_000]);
+
+  // The ladder is exhausted: the ordinary backoff resumes.
+  fire();
+  await settle();
+  await settle();
+  assert.deepEqual(delays, [0, 1_000, 2_000, 4_000, 30_000]);
+  loop.stop();
+});
+
+test("a wake-up renewal that timed out is not replayed", async () => {
+  // The service may have rotated the single-use refresh token before the
+  // response was lost; replaying the old one would end the session.
+  const stored = session({ accessExpiresAt: new Date(NOW - 600_000).toISOString() });
+  let attempts = 0;
+  const delays: number[] = [];
+  const loop = startSessionRefreshLoop({
+    session: stored,
+    ensureFresh: async () => {
+      attempts += 1;
+      throw new AccountApiError("account service is unreachable", 0, "timeout");
+    },
+    onSession: () => undefined,
+    now: () => NOW,
+    setTimer: (_handler, delay) => { delays.push(delay); return 1; },
+    clearTimer: () => undefined,
+  });
+
+  loop.wake();
+  await settle();
+  await settle();
+  assert.equal(attempts, 1, "a timed-out renewal must not be retried");
+  assert.deepEqual(delays, [0, 30_000], "the ordinary backoff resumes instead");
+  loop.stop();
+});
+
+test("the wake-up budget stops retrying once the server's window is spent", async () => {
+  // Each attempt consumes the timeout it was given and then fails in a way
+  // that never reached the service, so only the budget can stop the ladder.
+  const stored = session({ accessExpiresAt: new Date(NOW - 600_000).toISOString() });
+  let now = NOW;
+  const timers = new Map<number, { at: number; handler: () => void }>();
+  const delays: number[] = [];
+  const timeouts: number[] = [];
+  let nextId = 1;
+  const loop = startSessionRefreshLoop({
+    session: stored,
+    ensureFresh: async (_session, options) => {
+      const timeoutMs = options?.timeoutMs ?? WAKE_ACCOUNT_REQUEST_TIMEOUT_MS;
+      timeouts.push(timeoutMs);
+      now += timeoutMs;
+      throw new AccountApiError("offline", 0, "network_error");
+    },
+    onSession: () => undefined,
+    now: () => now,
+    setTimer: (handler, delay) => {
+      const id = nextId++;
+      delays.push(delay);
+      timers.set(id, { at: now + delay, handler });
+      return id;
+    },
+    clearTimer: (id) => { timers.delete(id as number); },
+  });
+  const fire = () => {
+    const entry = [...timers.entries()][0];
+    assert.ok(entry);
+    timers.delete(entry[0]);
+    now = Math.max(now, entry[1].at);
+    entry[1].handler();
+  };
+
+  // The timer was due 30 minutes ago: this is the frozen-process wake path.
+  now += 30 * 60_000;
+  const wakeStartedAt = now;
+  fire();
+  await settle();
+  await settle();
+  fire();
+  await settle();
+  await settle();
+  // The second attempt was capped by the 6s left in the budget, and the next
+  // retry would start past it, so the loop gives up and schedules the backoff.
+  assert.deepEqual(timeouts, [8_000, 6_000]);
+  assert.deepEqual(delays, [0, 1_000, 30_000]);
+  const elapsedMs = now - wakeStartedAt;
+  assert.ok(elapsedMs <= WAKE_RECOVERY_BUDGET_MS,
+    `the ladder must stop inside ${WAKE_RECOVERY_BUDGET_MS} ms, spent ${elapsedMs} ms`);
+  loop.stop();
+});
+
+test("a renewal the account service answered with an error is not replayed", async () => {
+  // Any HTTP response proves the request arrived; the service may have rotated
+  // the single-use refresh token before answering with an error.
+  for (const [status, code] of [[503, "unavailable"], [429, "rate_limited"]] as const) {
+    const stored = session({ accessExpiresAt: new Date(NOW - 600_000).toISOString() });
+    let attempts = 0;
+    const delays: number[] = [];
+    const loop = startSessionRefreshLoop({
+      session: stored,
+      ensureFresh: async () => {
+        attempts += 1;
+        throw new AccountApiError(`account service returned ${status}`, status, code);
+      },
+      onSession: () => undefined,
+      now: () => NOW,
+      setTimer: (_handler, delay) => { delays.push(delay); return 1; },
+      clearTimer: () => undefined,
+    });
+    loop.wake();
+    await settle();
+    await settle();
+    assert.equal(attempts, 1, `a ${status} answer must not be retried`);
+    assert.deepEqual(delays, [0, 30_000], "the ordinary backoff resumes instead");
+    loop.stop();
+  }
+});
+
+test("a wake signal while a renewal is in flight does not start a second one", async () => {
+  const stored = session({ accessExpiresAt: new Date(NOW - 600_000).toISOString() });
+  let calls = 0;
+  let release: (() => void) | undefined;
+  const loop = startSessionRefreshLoop({
+    session: stored,
+    ensureFresh: () => {
+      calls += 1;
+      return new Promise<UserSession | undefined>((resolve) => { release = () => resolve(undefined); });
+    },
+    onSession: () => undefined,
+    now: () => NOW,
+    setTimer: () => 1,
+    clearTimer: () => undefined,
+  });
+
+  loop.wake();
+  await settle();
+  loop.wake();
+  await settle();
+  assert.equal(calls, 1, "the in-flight renewal is not raced by a second one");
+
+  release?.();
+  await settle();
+  await settle();
+  assert.equal(calls, 1);
+  loop.stop();
+});
+
+
 
 test("a server session keeps the local display name and takes the server's credential", () => {
   const previous = session({ displayName: "本地昵称" });

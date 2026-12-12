@@ -1,5 +1,5 @@
-﻿# perf-uninstall-check-win.ps1 - Windows uninstall-leftover check (D7 twin
-# of perf-uninstall-check-mac.sh; six-metric CI guard, metric 6).
+﻿# perf-6-uninstall-residue-win.ps1 - Windows uninstall-leftover check (D7 twin
+# of perf-6-uninstall-residue-mac.sh; six-metric CI guard, metric 6).
 #
 # S6.1 processes (Win32_Process command lines referencing the install dir
 #      OR the smoke's throwaway paths - shell, start-stack, packaged python
@@ -37,11 +37,11 @@ param(
 
 $ErrorActionPreference = "Stop"
 function Die([string]$Message) {
-  Write-Error "perf-uninstall-check-win: $Message"
+  Write-Error "perf-6-uninstall-residue-win: $Message"
   exit 2
 }
 
-# --- the smoke's D7 hand-off: {appCopy, dataDir} (smoke-paths.json) --------------
+# --- the smoke's D7 hand-off: {appCopy, dataDir} (scan-targets file) --------
 # The smoke's throwaway dirs are GONE by now (its cleanup wiped them) -
 # that is fine and expected: residue is judged BY REFERENCE. A leaked
 # process keeps the deleted path in its command line; a failed wizard
@@ -58,7 +58,7 @@ if ($PathsFrom) {
   }
   $AppCopy = if ($pathsDoc.appCopy) { [string]$pathsDoc.appCopy } else { "" }
   $DataDirRef = if ($pathsDoc.dataDir) { [string]$pathsDoc.dataDir } else { "" }
-  Write-Host "perf-uninstall-check-win: paths from ${PathsFrom}: appCopy=$AppCopy dataDir=$DataDirRef"
+  Write-Host "perf-6-uninstall-residue-win: paths from ${PathsFrom}: appCopy=$AppCopy dataDir=$DataDirRef"
 }
 
 # Env-first resolution (F16): SD_INSTALL_DIR_RESIDUE keeps the install dir
@@ -85,7 +85,7 @@ if ($InstallDir) {
   } else {
     Die "install dir not found and not an absolute path: $InstallDir"
   }
-  Write-Host "perf-uninstall-check-win: install dir ${installReal} $(if (Test-Path -LiteralPath $installReal) { 'still exists' } else { 'already removed - judging residue by reference' })"
+  Write-Host "perf-6-uninstall-residue-win: install dir ${installReal} $(if (Test-Path -LiteralPath $installReal) { 'still exists' } else { 'already removed - judging residue by reference' })"
 }
 # the swept references: the install dir (classic flow) or the smoke's
 # throwaway pair (chain flow) - by-reference all the same
@@ -99,7 +99,7 @@ $rows = @()
 $code = 0
 
 # --- S6.1 process sweep ---------------------------------------------------------
-Write-Host "perf-uninstall-check-win: S6.1 process sweep ($($sweepRefs -join ' | '))"
+Write-Host "perf-6-uninstall-residue-win: S6.1 process sweep ($($sweepRefs -join ' | '))"
 # Self-exclusion (F16): the checker's OWN process tree must never count as
 # residue - when the dir arrives via argv, this script's command line (and
 # its powershell host's) contains the path and would match the sweep.
@@ -128,7 +128,7 @@ $procHits = Get-CimInstance Win32_Process -Filter "Name != 'System Idle Process'
     ($sweepRefs | Where-Object { $_ -and $proc.CommandLine.Contains($_) })
   }
 if ($procHits) {
-  Write-Host "perf-uninstall-check-win: RESIDUE processes:"
+  Write-Host "perf-6-uninstall-residue-win: RESIDUE processes:"
   $procHits | ForEach-Object { Write-Host "  pid=$($_.ProcessId) $($_.Name)" }
   $rows += @{ component = "processes"; verdict = "hang" }
   $code = 1
@@ -137,7 +137,7 @@ if ($procHits) {
 }
 
 # --- S6.2 port sweep (owners from S6.1's PID set; LISTENING only) -----------------
-Write-Host "perf-uninstall-check-win: S6.2 port sweep (listeners owned by install-dir processes)"
+Write-Host "perf-6-uninstall-residue-win: S6.2 port sweep (listeners owned by install-dir processes)"
 $hitPids = @{}
 if ($procHits) { $procHits | ForEach-Object { $hitPids[[string]$_.ProcessId] = $true } }
 $portHits = @()
@@ -155,7 +155,7 @@ if ($hitPids.Count -gt 0) {
   }
 }
 if ($portHits.Count -gt 0) {
-  Write-Host "perf-uninstall-check-win: RESIDUE listening sockets:"
+  Write-Host "perf-6-uninstall-residue-win: RESIDUE listening sockets:"
   $portHits | ForEach-Object { Write-Host "  $_" }
   $rows += @{ component = "ports"; verdict = "hang" }
   $code = 1
@@ -176,7 +176,7 @@ if ($portHits.Count -gt 0) {
 #       restore re-proven. A wizard-state still pointing there means the
 #       user's next real launch opens an empty workspace (the exact
 #       residue the mac checker guards).
-Write-Host "perf-uninstall-check-win: S6.3 data footprint ($($sweepRefs -join ' | '))"
+Write-Host "perf-6-uninstall-residue-win: S6.3 data footprint ($($sweepRefs -join ' | '))"
 $footprintResidue = $false
 if ($installReal -and (Test-Path -LiteralPath $installReal)) {
   # -Force: hidden and system entries are real leftovers too (a plain
@@ -185,12 +185,12 @@ if ($installReal -and (Test-Path -LiteralPath $installReal)) {
   $files = @($entries | Where-Object { -not $_.PSIsContainer })
   $bytes = 0
   foreach ($f in $files) { $bytes += [int64]$f.Length }
-  Write-Host "perf-uninstall-check-win: S6.3 install dir entries=$($entries.Count) files=$($files.Count) bytes=$bytes"
+  Write-Host "perf-6-uninstall-residue-win: S6.3 install dir entries=$($entries.Count) files=$($files.Count) bytes=$bytes"
   if ($entries.Count -gt 0) {
-    Write-Host "perf-uninstall-check-win: RESIDUE install dir still holds $($entries.Count) entries ($($files.Count) files, $bytes bytes)"
+    Write-Host "perf-6-uninstall-residue-win: RESIDUE install dir still holds $($entries.Count) entries ($($files.Count) files, $bytes bytes)"
     $footprintResidue = $true
   } else {
-    Write-Host "perf-uninstall-check-win: NOTE empty (0 entries) - data footprint is clean"
+    Write-Host "perf-6-uninstall-residue-win: NOTE empty (0 entries) - data footprint is clean"
     # Hygiene only: the root is confirmed empty, so removing it cannot
     # destroy evidence. A locked container (the uninstaller's own tail) is
     # not residue - never fail the check over this.
@@ -204,7 +204,7 @@ if ($DataDirRef) {
       $wtext = ""
       if ((Get-Item $wizard).Length -gt 0) { $wtext = Get-Content -Raw $wizard -ErrorAction SilentlyContinue }
       if ($wtext -and $wtext.Contains($DataDirRef)) {
-        Write-Host "perf-uninstall-check-win: RESIDUE $wizard still points at the throwaway dataDir $DataDirRef"
+        Write-Host "perf-6-uninstall-residue-win: RESIDUE $wizard still points at the throwaway dataDir $DataDirRef"
         $footprintResidue = $true
       }
     }
@@ -244,9 +244,9 @@ if ($env:SD_PERF_JSON_DIR) {
   try {
     New-Item -ItemType Directory -Force -Path $env:SD_PERF_JSON_DIR | Out-Null
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    [System.IO.File]::WriteAllText((Join-Path $env:SD_PERF_JSON_DIR "uninstall.json"), ($doc -replace "`r?`n", "`n") + "`n", $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $env:SD_PERF_JSON_DIR "perf-6-uninstall-residue-win.json"), ($doc -replace "`r?`n", "`n") + "`n", $utf8NoBom)
   } catch {
-    Write-Host "perf-uninstall-check-win: SD_PERF_JSON_DIR write failed (continuing)"
+    Write-Host "perf-6-uninstall-residue-win: SD_PERF_JSON_DIR write failed (continuing)"
   }
 }
 

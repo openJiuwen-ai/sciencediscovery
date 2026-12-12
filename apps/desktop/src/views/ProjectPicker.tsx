@@ -157,6 +157,7 @@ export function ProjectPicker({
             onCreateProject(name, externalRoot);
           }}
           projects={projects}
+          restoreFocus={() => trigger.current}
           title={TEXT.sidebar.newProject}
         />
       ) : null}

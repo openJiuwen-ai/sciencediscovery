@@ -71,6 +71,16 @@ on:
         description: "Package targets: linux-windows, macos, macos-signed (Developer ID sign + notarize, needs repo secrets) or all (includes macos-signed)"
         type: string
         default: linux-windows
+      macos-signed:
+        description: >-
+          Sign, notarize and staple the macOS desktop installer (needs the
+          SD_MAC_* repo secrets and adds ~35-45 min). Off by default: the
+          ad-hoc DMG needs no credentials. Only a profile that builds a desktop
+          installer can act on it (daily, release), so a pull_request or
+          merge_group run ignores it. The package profile keeps selecting the
+          signed chain through package-platform instead.
+        type: boolean
+        default: false
       backend:
         description: "Independent E2E backend; legacy selects the native loop"
         type: string
@@ -137,6 +147,7 @@ jobs:
         env:
           CI_REQUESTED_PROFILE: ${{ inputs.profile || 'pr' }}
           CI_REQUESTED_PACKAGE_PLATFORM: ${{ inputs['package-platform'] }}
+          CI_REQUESTED_MACOS_SIGN: ${{ inputs['macos-signed'] }}
           CI_REQUESTED_BACKEND: ${{ inputs.backend || vars.CI_E2E_BACKEND || 'jiuwenswarm' }}
           CI_SELF_HOSTED_MERGE_QUEUE: ${{ vars.CI_SELF_HOSTED_MERGE_QUEUE }}
           # Dispatch/call always have a profile input, even if explicitly empty.
@@ -1728,7 +1739,7 @@ jobs:
         run: |
           $installer = (Get-ChildItem -Path 'application/release/ScienceDiscovery-*-win-x64-setup.exe' -File)[0].FullName
           $manifest = Join-Path $env:GITHUB_WORKSPACE 'application/build/resources/version.json'
-          node application/scripts/perf-size-gate.mjs $installer $manifest --json
+          node application/scripts/perf-1-installer-size.mjs $installer $manifest --json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Install duration gate (D5) — NSIS silent install, timed
@@ -1737,7 +1748,41 @@ jobs:
           SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
         run: |
           $installer = (Get-ChildItem -Path 'application/release/ScienceDiscovery-*-win-x64-setup.exe' -File)[0].FullName
-          powershell -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-install-gate-win.ps1 -Installer $installer
+          powershell -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-2-install-duration-win.ps1 -Installer $installer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # D6/D7 (six-metric guard, Windows side): ③ cold start, ④ warm start
+      # and ⑤ first chat — the three session metrics the macOS job has always
+      # measured inside build-mac.sh step 6 and the Windows job never ran.
+      # The smoke launches the app the D5 step just installed and judges its
+      # shell.log/api.log delta; perf-gate.mjs files ③④⑤ (one file per
+      # metric) plus the residue scan-targets hand-off.
+      #
+      # --hang-only: the runner has no baseline measured on ITS hardware, so
+      # only the absolute hang layer is judged (same reason as the macOS job).
+      #
+      # continue-on-error: a red smoke must not cost us the installer. This
+      # step runs BEFORE the upload steps below, and a plain failure would
+      # skip them and discard a build that already passed build/verify/D4/D5
+      # (#2234's exact shape). continue-on-error lets the uploads run.
+      #
+      # It does NOT make the job green: continue-on-error only stops the
+      # STEP from failing the job, so a final step at the end of this job
+      # re-raises the smoke's outcome and reds the job. Without that step
+      # the smoke verdict would be swallowed entirely.
+      - name: Perf smoke (③④⑤) — launch the installed app and judge
+        id: perf-smoke
+        continue-on-error: true
+        env:
+          SD_PERF_MACHINE: windows-latest-x64
+          SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
+          # the judged log delta is evidence — keep it next to the metrics
+          SD_SMOKE_LOG_OUT: ${{ github.workspace }}/perf-metrics/smoke-shell.log
+        run: |
+          # -ExePath is deliberately omitted: the smoke finds the D5 step's
+          # newest %TEMP%\sd-install-gate.* tree by itself, which is the
+          # install this job just measured.
+          powershell -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-smoke-win.ps1 -GateArgs '--hang-only'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # Publication sits BEFORE the residue sweep on purpose: build, verify,
@@ -1746,7 +1791,8 @@ jobs:
       # failure still reds the job without discarding a verified installer
       # (#2234). Deliberately no `if: always()`: that would also upload when
       # the build or the verification failed, publishing an unverified exe
-      # under the release-facing artifact name.
+      # under the release-facing artifact name. The smoke above is
+      # continue-on-error precisely so it cannot suppress these uploads.
       - name: Upload the Windows installer
         uses: actions/upload-artifact@v4
         with:
@@ -1775,54 +1821,76 @@ jobs:
           SD_PERF_MACHINE: windows-latest-x64
           SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
         run: |
-          # The D5 step above installed into a temp dir; uninstall by
-          # running the NSIS uninstaller (or removing the dir), then sweep
-          # the residue by reference. NSIS relaunches: the parent exits
-          # while the child still deletes — poll (bounded) for the dir to
-          # disappear before sweeping, so a live uninstaller is not read
-          # as residue (F16 race half).
-          $gates = Get-ChildItem -Path $env:TEMP -Directory -Filter 'sd-install-gate.*' -ErrorAction SilentlyContinue
-          if (-not $gates) {
-            Write-Host "no install-dir found (install gate skipped?) — residue check skipped"
+          # Two sweeps, both by reference:
+          #  (a) the D5 step's install dir — uninstall it via the NSIS
+          #      uninstaller, then judge what it left behind;
+          #  (b) the smoke's throwaway app copy + dataDir — already wiped by
+          #      the smoke's own cleanup, so a leaked process keeps the
+          #      deleted path in its argv and a failed wizard restore keeps
+          #      it in wizard-state.json. That is the mac chain's shape and
+          #      the only way to see session residue.
+          # Newest-first, matching the smoke's own exe lookup: the smoke
+          # picks the newest sd-install-gate.* tree, so this must judge the
+          # same one when a stale dir from an earlier step is still around.
+          $gates = Get-ChildItem -Path $env:TEMP -Directory -Filter 'sd-install-gate.*' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending
+          $target = if ($gates) { $gates[0].FullName } else { "" }
+          if (-not $target) {
+            Write-Host "no install-dir found (install gate skipped?) — sweeping only the smoke hand-off, if any"
+          } else {
+            $uninst = Get-ChildItem -Path $target -Recurse -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($uninst) {
+              Start-Process -FilePath $uninst.FullName -ArgumentList '/S' -Wait
+              # NSIS relaunches: the parent exits while the child still
+              # deletes. Poll (bounded, 60 x 2 s) until the tree is actually
+              # clean - the dir is gone, OR it holds no entry at all and no
+              # live process still references it. Polling on Test-Path alone
+              # always burned the whole 120 s, because the uninstaller cannot
+              # delete the directory that contains its own exe (#2234); the
+              # live-process half keeps a still-deleting uninstaller from
+              # being read as residue (F16 race half). A stuck uninstaller
+              # falls through the bound and the sweep reports the leftovers.
+              for ($i = 0; $i -lt 60; $i++) {
+                $gone = -not (Test-Path -LiteralPath $target)
+                $entries = 0
+                if (-not $gone) {
+                  $entries = @(Get-ChildItem -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue).Count
+                }
+                $live = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+                  Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($target) }).Count
+                if ($gone -or ($entries -eq 0 -and $live -eq 0)) { break }
+                Start-Sleep -Seconds 2
+              }
+            } else {
+              Remove-Item -Recurse -Force $target -ErrorAction SilentlyContinue
+            }
+            # Env-var hand-off (F16 self-match half): the dir in argv would
+            # put the path in the checker's own command line — S6.1 sweeps
+            # command lines containing the path and would flag the checker
+            # itself on every run.
+            $env:SD_INSTALL_DIR_RESIDUE = $target
+          }
+          # The smoke's hand-off rides a FILE path (never the swept paths
+          # themselves, same F16 reason). It carries {appCopy, dataDir}; the
+          # checker adds both to its sweep refs alongside the install dir.
+          $pathsFile = Join-Path $env:SD_PERF_JSON_DIR 'perf-6-residue-scan-targets-win.json'
+          $hasPaths = Test-Path -LiteralPath $pathsFile
+          if ($hasPaths) {
+            Write-Host "smoke hand-off found — sweeping its throwaway paths by reference too"
+          } else {
+            Write-Host "no smoke hand-off (smoke skipped or died before its hand-off) — reduced coverage"
+          }
+          if (-not $target -and -not $hasPaths) {
+            Write-Host "nothing to sweep — residue check skipped"
             exit 0
           }
-          $target = $gates[0].FullName
-          $uninst = Get-ChildItem -Path $target -Recurse -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($uninst) {
-            Start-Process -FilePath $uninst.FullName -ArgumentList '/S' -Wait
-            # NSIS relaunches: the parent exits while the child still
-            # deletes. Poll (bounded, 60 x 2 s) until the tree is actually
-            # clean - the dir is gone, OR it holds no entry at all and no
-            # live process still references it. Polling on Test-Path alone
-            # always burned the whole 120 s, because the uninstaller cannot
-            # delete the directory that contains its own exe (#2234); the
-            # live-process half keeps a still-deleting uninstaller from
-            # being read as residue (F16 race half). A stuck uninstaller
-            # falls through the bound and the sweep reports the leftovers.
-            for ($i = 0; $i -lt 60; $i++) {
-              $gone = -not (Test-Path -LiteralPath $target)
-              $entries = 0
-              if (-not $gone) {
-                $entries = @(Get-ChildItem -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue).Count
-              }
-              $live = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-                Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($target) }).Count
-              if ($gone -or ($entries -eq 0 -and $live -eq 0)) { break }
-              Start-Sleep -Seconds 2
-            }
-          } else {
-            Remove-Item -Recurse -Force $target -ErrorAction SilentlyContinue
-          }
-          # Env-var hand-off (F16 self-match half): the dir in argv would
-          # put the path in the checker's own command line — S6.1 sweeps
-          # command lines containing the path and would flag the checker
-          # itself on every run.
-          $env:SD_INSTALL_DIR_RESIDUE = $target
-          powershell -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-uninstall-check-win.ps1
+          $checkerArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'application/scripts/perf-6-uninstall-residue-win.ps1')
+          if ($hasPaths) { $checkerArgs += @('-PathsFrom', $pathsFile) }
+          powershell @checkerArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # T3.2 two-strike escalation — the Windows twin of the macos-desktop
-      # step above (same trend.json chain, pattern perf-metrics-windows-*).
+      # step above (same perf-history chain, pattern perf-metrics-windows-*).
       - name: Two-strike escalation + trend chain
         if: always() # chain the trend even when a gate red-ed this run
         env:
@@ -1859,11 +1927,22 @@ jobs:
             New-Item -ItemType Directory -Force -Path "$env:TEMP/perf-prev" | Out-Null
             gh run download -R $env:GITHUB_REPOSITORY $prevRunId -p "perf-metrics-windows-x64-*" -D "$env:TEMP/perf-prev" 2>$null
             $downloadRc = $LASTEXITCODE
-            # gh extracts each artifact into <dest>/<artifact-name>/, so
-            # trend.json lands one level down — locate it explicitly.
-            $trend = if ($downloadRc -eq 0) { Get-ChildItem "$env:TEMP/perf-prev" -Filter trend.json -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1 } else { $null }
-            if ($trend) {
-              $prevDir = $trend.DirectoryName
+            # gh extracts each artifact into <dest>/<artifact-name>/, so the
+            # history file lands one level down — locate it explicitly.
+            # The file was renamed trend.json -> perf-history-<platform>.json.
+            # Artifacts still inside the 14-day retention window carry the OLD
+            # name, so try the new one first and fall back to the legacy one;
+            # a chain that only looks for the new name silently resets to
+            # "fresh chain" for two weeks and stops catching second strikes.
+            $hist = $null
+            if ($downloadRc -eq 0) {
+              $hist = Get-ChildItem "$env:TEMP/perf-prev" -Filter 'perf-history-*.json' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+              if (-not $hist) {
+                $hist = Get-ChildItem "$env:TEMP/perf-prev" -Filter 'trend.json' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+              }
+            }
+            if ($hist) {
+              $prevDir = $hist.DirectoryName
             } else {
               Write-Host "no perf-metrics artifact on the previous run — fresh chain"
             }
@@ -1885,6 +1964,21 @@ jobs:
           path: perf-metrics/
           if-no-files-found: warn
           retention-days: 14
+
+      # Re-raise the smoke verdict. The smoke step runs with
+      # continue-on-error (so a red smoke cannot suppress the installer
+      # upload above), and continue-on-error marks a failing step as
+      # job-successful — the verdict would otherwise be swallowed and the
+      # job would go green on a hung cold start. This step is what makes
+      # the job red. `outcome` (not `conclusion`) is the raw result:
+      # continue-on-error rewrites conclusion to success, outcome keeps
+      # the real one. A skipped smoke (build failed upstream) is not a
+      # failure and is left alone.
+      - name: Enforce the perf smoke verdict
+        if: always() && steps.perf-smoke.outcome == 'failure'
+        run: |
+          Write-Host "perf smoke failed (outcome=${{ steps.perf-smoke.outcome }}) — reding the job"
+          exit 1
 
       - name: Upload Windows packaging diagnostics
         if: failure() || cancelled()
@@ -2018,9 +2112,9 @@ jobs:
           fi
 
       # D7 (S6): uninstall-residue sweep — the smoke persisted its throwaway
-      # .app/dataDir paths into perf-metrics/smoke-paths.json (its EXIT trap
-      # wipes the dirs themselves first). Residue is judged BY REFERENCE:
-      # a leaked process keeps the deleted path in its argv, a failed
+      # .app/dataDir paths into perf-metrics/perf-6-residue-scan-targets-mac.json
+      # (its EXIT trap wipes the dirs themselves first). Residue is judged BY
+      # REFERENCE: a leaked process keeps the deleted path in its argv, a failed
       # wizard-state restore keeps it on disk — so the check must sweep the
       # throwaway paths, not the packed release .app (no surviving process
       # can reference that). Fall back to the release .app only when the
@@ -2030,12 +2124,12 @@ jobs:
           SD_PERF_MACHINE: macos-15-arm64
           SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
         run: |
-          PATHS="$SD_PERF_JSON_DIR/smoke-paths.json"
+          PATHS="$SD_PERF_JSON_DIR/perf-6-residue-scan-targets-mac.json"
           if [ -f "$PATHS" ]; then
-            bash application/scripts/perf-uninstall-check-mac.sh --paths-from "$PATHS" --json
+            bash application/scripts/perf-6-uninstall-residue-mac.sh --paths-from "$PATHS" --json
           elif [ -d "application/release/mac-arm64/ScienceDiscovery.app" ]; then
-            echo "no smoke-paths.json — sweeping the packed .app (reduced coverage)"
-            bash application/scripts/perf-uninstall-check-mac.sh --app "application/release/mac-arm64/ScienceDiscovery.app" --json
+            echo "no residue-scan-targets hand-off — sweeping the packed .app (reduced coverage)"
+            bash application/scripts/perf-6-uninstall-residue-mac.sh --app "application/release/mac-arm64/ScienceDiscovery.app" --json
           else
             echo "no packed .app found — smoke did not run; residue check skipped (build step would have failed first)"
           fi
@@ -2043,7 +2137,7 @@ jobs:
       # T3.2 two-strike escalation (L-C3 noise rule): a single run over a
       # regression line only warns; the SECOND consecutive run over the same
       # line fails. The chain state is the previous run's perf-metrics
-      # artifact (trend.json) — downloaded here, compared, re-chained into
+      # artifact (perf-history-*.json) — downloaded here, compared, re-chained into
       # this run's artifact below. A missing previous artifact (first run
       # on the branch) or an unmeasured run just starts a fresh chain.
       # PR events: runs match by the PR's head branch (GITHUB_HEAD_REF);
@@ -2095,15 +2189,23 @@ jobs:
             echo "previous run with perf-metrics artifact: ${PREV_RUN_ID} — fetching it"
             mkdir -p /tmp/perf-prev
             # name is sha-suffixed (not knowable here); match by pattern.
-            # gh extracts each artifact into <dest>/<artifact-name>/, so
-            # trend.json lands one level down — locate it explicitly.
+            # gh extracts each artifact into <dest>/<artifact-name>/, so the
+            # history file lands one level down — locate it explicitly.
+            # Renamed trend.json -> perf-history-<platform>.json; artifacts
+            # inside the 14-day retention window still carry the OLD name, so
+            # try the new one first and fall back — a chain that only looks
+            # for the new name silently resets to "fresh chain" for two weeks
+            # and stops catching second strikes.
             if gh run download -R "${GITHUB_REPOSITORY}" "${PREV_RUN_ID}" \
                  -p "perf-metrics-macos-arm64-*" -D /tmp/perf-prev 2>/dev/null; then
-              TREND="$(find /tmp/perf-prev -name trend.json -type f 2>/dev/null | head -1 || true)"
+              TREND="$(find /tmp/perf-prev -name 'perf-history-*.json' -type f 2>/dev/null | head -1 || true)"
+              if [ -z "$TREND" ]; then
+                TREND="$(find /tmp/perf-prev -name 'trend.json' -type f 2>/dev/null | head -1 || true)"
+              fi
               if [ -n "$TREND" ]; then
                 PREV_DIR="$(dirname "$TREND")"
               else
-                echo "previous run has no trend.json (older than T3.2) — fresh chain"
+                echo "previous run has no history file (older than T3.2) — fresh chain"
               fi
             else
               echo "no perf-metrics artifact on the previous run — fresh chain"

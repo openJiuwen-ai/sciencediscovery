@@ -71,6 +71,12 @@ import {
   firstChatAccounting,
 } from "./lib/parse-perf-timeline.mjs";
 import { judgeComponent, judgeSession, BUDGETS, TOLERANCE_RATIO } from "./lib/perf-verdict.mjs";
+import { readMetricDoc, readSessionsView } from "./lib/perf-metrics-files.mjs";
+// The per-metric prose lives in ONE module so this report and the automation
+// report cannot describe the same metric differently. ⑤ in particular is a
+// single window row, never a sum of its nested segments — a renderer that
+// restates that in its own words is how the two drift apart.
+import { glossaryHtml, cardDerivationHtml } from "./lib/perf-metric-glossary.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = resolve(here, "..");
@@ -140,7 +146,13 @@ instrumentation; reports what the product already wrote.
 // ---------------------------------------------------------------------------
 // discovery
 
-/** Probe both userData names and return the first directory that has the file. */
+/**
+ * Probe both userData names and return the first directory that has the file.
+ *
+ * `leaf` is the path BELOW the name dir; it is joined as ONE segment (or a
+ * pre-joined relative path) so the Windows branch can ask for "logs/api.log"
+ * under a dataDir without this helper growing a platform split.
+ */
 function probeDir(base, leaf, fileName) {
   const found = [];
   for (const name of USERDATA_NAMES) {
@@ -153,7 +165,117 @@ function probeDir(base, leaf, fileName) {
   return found;
 }
 
+// --- Windows discovery -------------------------------------------------------
+//
+// Everything above is macOS-shaped: the shell writes ~/Library/Logs/<name>/
+// shell.log and the api writes ~/Library/Application Support/<name>/logs/
+// api.log. Neither path exists on Windows, and probing them there reports
+// "no logs found" for a machine that is full of them.
+//
+// The Windows layout is decided in application/src/platform/win32.ts and
+// application/src/wizard-state.ts:
+//
+//   shell.log  <installDir>\logs\shell.log
+//              win32.ts shellLogDirPackagedWin32 = dirname(exe) + "logs".
+//              The install dir is NOT guessable (the user picks it in the
+//              wizard), so it is read from the uninstall registry entry —
+//              the only place NSIS records where it actually landed.
+//   api.log    <dataDir>\logs\api.log
+//              dataDir is the wizard's persisted choice, mirrored as plain
+//              text in %APPDATA%\sd-shell\data-dir.txt for the uninstaller.
+//              wizard-state.json carries the same value as JSON.
+//
+// Both are read, never assumed: a registry entry can be stale (the ghost-key
+// case installer.nsh self-heals) and a hand-edited data-dir.txt once named a
+// directory that was not this product's data at all (installer.nsh W28 guard
+// exists for exactly that). A candidate only counts when the log file is
+// really there and non-empty — the same evidence rule probeDir() uses.
+
+const IS_WIN = process.platform === "win32";
+
+/** Read the install dir NSIS recorded, from the per-user uninstall entry. */
+function windowsInstallDirFromRegistry() {
+  if (!IS_WIN) return null;
+  try {
+    // reg.exe, not a PowerShell call: this script must run under plain node
+    // on a machine that has no pwsh, and `reg query` ships with Windows.
+    const out = execFileSync("reg", [
+      "query",
+      "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+      "/s",
+      "/f",
+      "ScienceDiscovery",
+      "/d",
+    ], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    // The /s /f /d form prints whole keys; UninstallString is the only value
+    // that says WHICH tree would be removed (there is no InstallLocation).
+    //
+    // ANCHORED TO THE LINE START on purpose. `QuietUninstallString` CONTAINS
+    // the string `UninstallString`, so an unanchored regex takes whichever of
+    // the two reg.exe happens to print first — verified against the real key:
+    // with Quiet first, the loose form returned the Quiet value. Both point at
+    // the same uninstaller today, so the wrong pick is silent — which is
+    // exactly the kind of defect that only shows up when a future build ships
+    // a Quiet string pointing somewhere else. Requiring the value name to
+    // start the line (after indent) makes the match the UninstallString value
+    // and nothing else.
+    const m = /(?:^|\n)[ \t]*UninstallString[ \t]+REG_SZ[ \t]+"([^"]+)"/i.exec(out);
+    if (!m) return null;
+    // "D:\path\Uninstall ScienceDiscovery.exe" /currentuser -> D:\path
+    return dirname(m[1]);
+  } catch {
+    // reg missing, key absent, or no match: fall through to the other probes.
+    return null;
+  }
+}
+
+/** The wizard's persisted dataDir, as the uninstaller reads it. */
+function windowsDataDirFromWizard() {
+  if (!IS_WIN) return null;
+  const appData = process.env.APPDATA;
+  if (!appData) return null;
+  const out = [];
+  const seen = new Set();
+  const add = (dir, via) => {
+    // Deduplicated: the plain-text mirror and the JSON state carry the SAME
+    // value (wizard-state.ts writes one from the other), and both userData
+    // names can exist on one machine. Without this the same api.log reaches
+    // the candidate list twice and the "probed:" line reports one path as two
+    // probes.
+    if (!dir || seen.has(dir)) return;
+    seen.add(dir);
+    out.push({ dir, via });
+  };
+  for (const name of USERDATA_NAMES) {
+    // Plain-text mirror first (what NSIS reads), then the JSON state.
+    try {
+      const mirror = join(appData, name, "data-dir.txt");
+      if (existsSync(mirror)) add(readFileSync(mirror, "utf8").trim(), `${name}/data-dir.txt`);
+    } catch { /* unreadable mirror */ }
+    try {
+      const state = join(appData, name, "wizard-state.json");
+      if (existsSync(state)) add(String(JSON.parse(readFileSync(state, "utf8"))?.dataDir ?? "").trim(), `${name}/wizard-state.json`);
+    } catch { /* unreadable/corrupt state */ }
+  }
+  // A recorded path that no longer exists is deliberately NOT filtered here.
+  //
+  // Measured on the dev box this was written on: %APPDATA%\sd-shell\
+  // data-dir.txt said `D:\tmp` and %APPDATA%\ScienceDiscovery\data-dir.txt
+  // said `D:\sd-w30-cold`, and neither directory existed — both were left by
+  // earlier throwaway runs. Such a path can never become a candidate anyway:
+  // discoverWindows() only admits a dir whose logs/api.log is really on disk.
+  // An earlier version filtered on isDirectory() here and claimed it kept the
+  // "probed:" line honest; mutation testing showed removing that filter turned
+  // no test red, because it changed nothing the candidate list depends on.
+  // The honest statement is the one above: dead paths are harmless, and the
+  // existence check that matters lives where the candidate is actually built.
+  return out;
+}
+
 function discover(opts) {
+  if (IS_WIN) {
+    return discoverWindows(opts);
+  }
   const home = homedir();
   const appSupport = join(home, "Library", "Application Support");
   const logsRoot = join(home, "Library", "Logs");
@@ -167,6 +289,49 @@ function discover(opts) {
     : probeDir(logsRoot, null, "shell.log");
 
   return { apiCandidates, shellCandidates, appSupport, logsRoot };
+}
+
+/**
+ * Windows counterpart of discover().
+ *
+ * Same return shape as the macOS branch, so pick() and everything downstream
+ * are unchanged. What differs is where the two ledgers live: the shell log
+ * hangs off the INSTALL dir and the api log off the DATA dir, and both dirs
+ * are user-chosen, so each is read from the place the product recorded it
+ * rather than probed from a fixed root.
+ */
+function discoverWindows(opts) {
+  const apiCandidates = [];
+  const shellCandidates = [];
+
+  if (opts.dataDir) {
+    const file = join(opts.dataDir, "logs", "api.log");
+    apiCandidates.push({ name: "explicit", dir: opts.dataDir, file, size: existsSync(file) ? statSync(file).size : 0 });
+  } else {
+    for (const { dir, via } of windowsDataDirFromWizard() ?? []) {
+      const file = join(dir, "logs", "api.log");
+      if (existsSync(file)) apiCandidates.push({ name: via, dir, file, size: statSync(file).size });
+    }
+  }
+
+  if (opts.logsDir) {
+    const file = join(opts.logsDir, "shell.log");
+    shellCandidates.push({ name: "explicit", dir: opts.logsDir, file, size: existsSync(file) ? statSync(file).size : 0 });
+  } else {
+    const installDir = windowsInstallDirFromRegistry();
+    if (installDir) {
+      const dir = join(installDir, "logs");
+      const file = join(dir, "shell.log");
+      if (existsSync(file)) shellCandidates.push({ name: "registry", dir, file, size: statSync(file).size });
+    }
+  }
+
+  return {
+    apiCandidates,
+    shellCandidates,
+    appSupport: process.env.APPDATA ?? null,
+    logsRoot: null,
+  };
 }
 
 function pick(candidates, label) {
@@ -337,8 +502,17 @@ function describeReloadTail(tail, sessionIndex, wholeSession) {
  *
  * APPS_DIR is deliberately fixed: the bundle lives in /Applications because a
  * user put it there, so that path is evidence, not an assumption to probe.
+ *
+ * On Windows the same shape is filled from the install dir NSIS recorded
+ * (windowsInstallFacts below). Two fields mean different things there and are
+ * named for what they are: `installerPath`/`installerSizeBytes` is the setup
+ * .exe the user ran (the counterpart of the DMG), and `piecesMB` comes from
+ * the install's OWN resources/version.json -- the same file, same field,
+ * perf-1-installer-size.mjs reads, so ① needs no directory walk and cannot
+ * drift from the gate's own numbers.
  */
 function installFacts() {
+  if (IS_WIN) return windowsInstallFacts();
   const appPath = "/Applications/ScienceDiscovery.app";
   const dataRoot = join(homedir(), "Library", "Application Support");
   const candidates = USERDATA_NAMES.map((n) => join(dataRoot, n)).filter((p) => existsSync(p));
@@ -374,7 +548,7 @@ function installFacts() {
       facts.bundleSizeBytes = Number(out.split(/\s+/)[0]) * 1024;
     } catch { /* du unavailable */ }
   }
-  // The pieces inside the bundle, measured the same way perf-size-gate weighs
+  // The pieces inside the bundle, measured the same way perf-1-installer-size weighs
   // them, so ①'s real column can fill every row it has a real answer for
   // instead of only the installer total. `du -sk` per piece: the gate reports
   // these as the installed payload, and they are the same directories.
@@ -394,7 +568,7 @@ function installFacts() {
     if (Object.keys(out).length > 0) facts.piecesMB = out;
   }
   // The DMG in Downloads is evidence of the distribution size — the same
-  // artifact the automation's perf-size-gate weighed. Newest wins: a user who
+  // artifact the automation's perf-1-installer-size weighed. Newest wins: a user who
   // tried several builds installed from the last one they downloaded.
   try {
     const dl = join(homedir(), "Downloads");
@@ -428,6 +602,245 @@ function installFacts() {
     facts.gapMs = facts.dataDirCreatedAt - facts.bundleCreatedAt;
   }
   return facts;
+}
+
+/**
+ * Windows counterpart of installFacts().
+ *
+ * Same field NAMES wherever the two platforms mean the same thing, so the
+ * renderers need no branch: `appPath` is the install root, `bundleSizeBytes`
+ * the installed tree's bytes, `dmgPath`/`dmgSizeBytes` the setup .exe the user
+ * actually ran. Two Windows-only fields are added rather than overloaded:
+ * `installerName` (the .exe, where the macOS side says "DMG") and
+ * `piecesSource`, which says WHERE piecesMB came from.
+ *
+ * piecesMB is read from the install's OWN resources/version.json — the same
+ * file and the same field perf-1-installer-size.mjs reads (its argv[1] is that
+ * manifest). Measured on the v0.4.0 Windows package, both sides report
+ * backend 852.2 / envs-template 316.2 / python 68.4 / micromamba 10.8, so ①'s
+ * real column and the gate's line are the same quantity by construction
+ * instead of by a directory walk that would round differently.
+ *
+ * The installed tree IS still walked, for bundleSizeBytes: measured 29639
+ * files / 1531.4 MB in 405 ms, which is cheap enough to be worth reporting
+ * (the macOS comment calls a ~30k-file walk too expensive; that is a `du -sk`
+ * spawn on APFS, not this). The walk's total is deliberately NOT compared
+ * against the pieces sum as a check — the difference (283.8 MB here) is the
+ * Electron shell and runtime, which the gate never budgeted.
+ */
+function windowsInstallFacts() {
+  const installDir = windowsInstallDirFromRegistry();
+  const facts = {
+    appPath: installDir,
+    appExists: installDir !== null && existsSync(installDir),
+    version: null,
+    bundleCreatedAt: null,
+    bundleSizeBytes: null,
+    dmgPath: null,
+    dmgSizeBytes: null,
+    dataDirCreatedAt: null,
+    dataDir: null,
+    gapMs: null,
+    piecesMB: null,
+    piecesSource: null,
+    installerName: "安装包",
+    // Declared here, not at the read below, so a machine with no install at
+    // all still carries the three ② fields. The early `return facts` this
+    // replaces skipped them entirely, which left installRows() falling
+    // through to its generic 没有读到安装耗时 instead of naming
+    // `no-install-dir` — the one reason that is actually true on such a host.
+    installDurationMs: null,
+    installDurationSource: null,
+    installDurationReason: null,
+  };
+  // The install-dir reads are guarded, NOT short-circuited. An earlier version
+  // did `if (!facts.appExists) return facts;` here and that was wrong twice
+  // over: the Downloads scan below sat AFTER the return, so a machine with no
+  // install never looked for the setup .exe it was asked about — ① read
+  // `missing` instead of the over-the-line value the artifact carries, and the
+  // report exited 0 for a 900MB installer against an 830MB line. The macOS
+  // branch has always guarded its own block and scanned Downloads
+  // unconditionally; this now matches it. ① describes the artifact the user
+  // downloaded, which does not stop existing because the install directory
+  // does.
+  if (facts.appExists) {
+    try { facts.bundleCreatedAt = Math.round(statSync(installDir).birthtimeMs); } catch { /* no birthtime */ }
+
+    // version.json: the manifest the size gate itself reads.
+    try {
+      const manifest = JSON.parse(readFileSync(join(installDir, "resources", "version.json"), "utf8"));
+      facts.version = manifest.appVersion ?? null;
+      if (manifest.piecesMB && typeof manifest.piecesMB === "object") {
+        facts.piecesMB = manifest.piecesMB;
+        facts.piecesSource = "resources/version.json（与体积门禁读同一个文件）";
+      }
+    } catch { /* unreadable manifest: version and pieces stay null */ }
+
+    // The installed tree's real bytes, for the bundle total.
+    try {
+      let files = 0;
+      let bytes = 0;
+      const stack = [installDir];
+      while (stack.length) {
+        const dir = stack.pop();
+        let entries;
+        try { entries = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+        for (const e of entries) {
+          const p = join(dir, e.name);
+          if (e.isDirectory()) { stack.push(p); continue; }
+          try { files += 1; bytes += statSync(p).size; } catch { /* vanished mid-walk */ }
+        }
+      }
+      if (files > 0) facts.bundleSizeBytes = bytes;
+    } catch { /* unreadable tree: bundle size stays null */ }
+  }
+
+  // The setup .exe the user ran: the distribution size, the same artifact
+  // perf-1-installer-size weighed. Newest wins — a user who tried several
+  // builds installed from the last one they downloaded.
+  try {
+    const dl = join(homedir(), "Downloads");
+    let best = null;
+    for (const n of readdirSync(dl)) {
+      if (!/^ScienceDiscovery-.*-setup\.exe$/i.test(n)) continue;
+      const p = join(dl, n);
+      try {
+        const st = statSync(p);
+        if (!best || st.mtimeMs > best.mtimeMs) best = { path: p, size: st.size, mtimeMs: st.mtimeMs };
+      } catch { /* skip unreadable */ }
+    }
+    if (best) { facts.dmgPath = best.path; facts.dmgSizeBytes = best.size; }
+  } catch { /* no Downloads dir: stays null */ }
+
+  // The wizard's dataDir, earliest birth wins — the same "first launch created
+  // one" boundary the macOS branch uses.
+  for (const { dir } of windowsDataDirFromWizard() ?? []) {
+    try {
+      const born = Math.round(statSync(dir).birthtimeMs);
+      if (facts.dataDirCreatedAt === null || born < facts.dataDirCreatedAt) {
+        facts.dataDirCreatedAt = born;
+        facts.dataDir = dir;
+      }
+    } catch { /* unreadable */ }
+  }
+  if (facts.bundleCreatedAt !== null && facts.dataDirCreatedAt !== null) {
+    facts.gapMs = facts.dataDirCreatedAt - facts.bundleCreatedAt;
+  }
+
+  // The installer's own clock, for ②. Read here rather than in installRows()
+  // because this function already resolved the install dir from the registry
+  // and already carries every other fact ① reads — a second lookup would be
+  // a second chance to see a different tree than the one the size facts
+  // describe.
+  const dur = windowsInstallDuration(installDir);
+  facts.installDurationMs = dur.ms;
+  facts.installDurationSource = dur.source;
+  facts.installDurationReason = dur.reason;
+  return facts;
+}
+
+/**
+ * Read the real install's duration out of `install-diagnostics.log`.
+ *
+ * `installer.nsh` stamps a `GetTickCount64()` into `$PLUGINSDIR` at `.onInit`
+ * and subtracts it from a fresh reading at the end of the extraction section
+ * (`:646-660`), appending `install duration: N ms (onInit to section tail)`.
+ * Nothing else in the product reads that line, which is why ② used to say a
+ * real install cannot be timed — a claim this head makes false on Windows.
+ *
+ * The file is opened in APPEND mode at all three write sites (`:235`, `:612`,
+ * `:902`) and nothing in the installer ever deletes or truncates it, so a
+ * machine that has installed several times carries several lines.
+ *
+ * The install currently on disk is the LAST one, and it is identified by its
+ * `install start:` marker rather than by "the last duration line in the file"
+ * (F19). Those are not the same thing: the duration write is guarded by
+ * `${If} $R1 != ""`, so an install whose tick file read failed writes a start
+ * marker, an end marker and NO duration line. Scanning the whole file then
+ * reports the PREVIOUS install's number as this install's — measured on this
+ * head: a log carrying a 99,000 ms line from an earlier install plus a newer
+ * install with no duration line returned `ms=99000, reason=null`, and a
+ * truncated line (`install duration: 58412`, no ` ms`) slipped past the
+ * `unparseable` path the same way by not matching at all.
+ *
+ * So the log is split at `install start:` and only the last section is read.
+ * A section with no duration line is `no-duration-line` — that install did not
+ * produce a number — and never falls back to an earlier one.
+ *
+ * One shape still beat that, and it is why the split alone was not enough
+ * (F28). A start marker cut off mid-line — `...] install start`, end of file —
+ * is not a boundary, because the regex needs the colon. The reader then saw no
+ * marker it could use for the newest install and fell back to reading the whole
+ * file, which is how an EARLIER install's number came back as this install's.
+ * Measured before this fix: a log carrying a 99,000 ms line plus a newer
+ * install whose marker lost its colon returned `ms=99000, reason=null`.
+ *
+ * Every write site appends `$\r$\n`, so a log whose last character is not a
+ * newline carries a write that was cut off — and because the file is append-only
+ * and never rewritten, the torn line can only be the LAST one. That makes a
+ * torn tail exactly detectable, and it is refused outright rather than parsed.
+ *
+ * `reason` distinguishes the ways this can come back empty, because
+ * "本机无此项" on its own reads as a broken feature when the truth is that
+ * this machine's install predates the instrumentation.
+ */
+export function windowsInstallDuration(installDir) {
+  if (!installDir) return { ms: null, source: null, reason: "no-install-dir" };
+  const file = join(installDir, "logs", "install-diagnostics.log");
+  let text;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    return { ms: null, source: null, reason: "no-log" };
+  }
+  // A torn tail is refused BEFORE any number is attributed. Every write site
+  // appends `$\r$\n` and nothing ever rewrites the file, so a log whose last
+  // character is not a newline carries a write that was cut off — and that
+  // write can only be the last line. Refusing it is what keeps the guarantee
+  // literal: a marker torn before its colon would otherwise be invisible to
+  // the split below, the whole-file fallback would run, and an earlier
+  // install's number would come back as this install's.
+  //
+  // The cost is deliberate: a log whose last line was torn AFTER a complete
+  // install also loses its number. A warmup line cut off by a power loss
+  // takes ② down with it, and the reason names that case, because reporting
+  // an earlier install's 99,000 ms as this install's is worse than reporting
+  // nothing.
+  if (text.length > 0 && !/\n$/.test(text)) {
+    return { ms: null, source: null, reason: "torn-log-tail" };
+  }
+  // Every install that writes a duration line writes its start marker first
+  // (`customInit`, `:235`), so the last start marker bounds the install on
+  // disk. A log with no start marker at all predates that marker and is read
+  // whole, which is the shape the previous code handled and the tests pin.
+  const starts = [...text.matchAll(/install start:/g)];
+  const section = starts.length ? text.slice(starts[starts.length - 1].index) : text;
+  // The sign is matched so a malformed line is reported as `unparseable`
+  // rather than as `no-duration-line`: the line IS there, its number is not
+  // usable. A tick read inside the same millisecond lands on 0, and a
+  // truncated write can leave anything — reporting either as a real "0 ms
+  // install" would be the most misleading value this metric could print.
+  const matches = [...section.matchAll(/install duration:\s*(-?\d+)\s*ms/g)];
+  if (matches.length === 0) {
+    // A bare `install duration:` in this section means the write was cut off
+    // mid-line: the line is present and its number unreadable, which is
+    // `unparseable`. Without this check a truncated line would read as
+    // `no-duration-line` and the reason would name the wrong failure.
+    if (/install duration:/.test(section)) {
+      return { ms: null, source: null, reason: "unparseable" };
+    }
+    // The log exists but this install carries no duration line: the install
+    // ran before the instrumentation shipped, or the line's
+    // `sd-install-tick.txt` read failed and the installer skipped the write
+    // (it is guarded by `${If} $R1 != ""`).
+    return { ms: null, source: null, reason: "no-duration-line" };
+  }
+  const last = matches[matches.length - 1];
+  const ms = Number(last[1]);
+  if (!Number.isFinite(ms) || ms <= 0) {
+    return { ms: null, source: null, reason: "unparseable" };
+  }
+  return { ms, source: file, reason: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -793,13 +1206,18 @@ function automationHistory(historyRoot) {
   const runs = [];
   for (const stamp of stampDirs(root)) {
     const dir = join(root, stamp);
-    const docs = {
-      size: readJsonOr(join(dir, "size.json")),
-      install: readJsonOr(join(dir, "install.json")),
-      sessions: readJsonOr(join(dir, "sessions.json")),
-      uninstall: readJsonOr(join(dir, "uninstall.json")),
-    };
-    if (!docs.size && !docs.install && !docs.sessions && !docs.uninstall) continue;
+    // Read through the shared name table (new name first, legacy as fallback)
+    // so a perf-local dir written before the rename still feeds this report.
+    // ③④⑤ come back as ONE session array via readSessionsView — reading the
+    // three metrics separately would open a legacy `sessions.json` three times
+    // and count every launch row three times.
+    const size = readMetricDoc(dir, "1-installer-size")?.doc ?? null;
+    const install = readMetricDoc(dir, "2-install-duration")?.doc ?? null;
+    const uninstall = readMetricDoc(dir, "6-uninstall-residue")?.doc ?? null;
+    const view = readSessionsView(dir);
+    const sessions = view.doc && !view.doc.parseError ? view.doc : null;
+    if (!size && !install && !sessions && !uninstall) continue;
+    const docs = { size, install, sessions, uninstall };
     const iso = docs.sessions?.generatedAt || docs.size?.generatedAt
       || docs.install?.generatedAt || docs.uninstall?.generatedAt || null;
     const t = iso ? Date.parse(iso) : stampEpoch(stamp);
@@ -947,21 +1365,36 @@ export function sizeVerdict(data, automation) {
   };
 }
 
-function realMetrics(data, automation) {
+export function realMetrics(data, automation) {
   const out = {};
   // ① — the DMG the user actually downloaded, judged against the size table
   // the gate itself used (read from the chain, not copied: a copy drifts).
   // Extracted so the exit code and this card cannot disagree about it.
   out.size = sizeVerdict(data, automation);
 
-  // ② — no instrumentation exists for a real install.
-  out.install = {
-    v: null,
-    unit: "ms",
-    budget: null,
-    verdict: "missing",
-    note: "真机没有打点：安装是一次 Finder 拖拽，那一刻产品还没运行，没人给它计时",
-  };
+  // ② — the installer's own clock, read out of install-diagnostics.log by
+  // windowsInstallFacts(). Windows has had this since the instrumentation
+  // shipped; macOS has not, because a real install there is a Finder drag
+  // with the product not running and nothing times it.
+  const ins = data.install ?? {};
+  const installMs = typeof ins.installDurationMs === "number" ? ins.installDurationMs : null;
+  out.install = installMs === null
+    ? {
+      v: null,
+      unit: "ms",
+      budget: null,
+      verdict: "missing",
+      note: process.platform === "darwin"
+        ? "真机没有打点：安装是一次 Finder 拖拽，那一刻产品还没运行，没人给它计时"
+        : "没有读到安装耗时：日志里没有 install duration 那一行，或这台机器的安装早于打点功能",
+    }
+    : {
+      v: installMs,
+      unit: "ms",
+      budget: null,
+      verdict: "not-judged",
+      note: "量的是安装向导启动到文件全部展开完；含向导停留时间，不含收尾的预热和完成页",
+    };
 
   // ③④ — the two launch sessions, sum of measured shell components.
   for (const kind of ["first", "warm"]) {
@@ -1024,13 +1457,30 @@ const VERDICT_COLOR = {
   missing: "#94a3b8",
   "not-applicable": "#94a3b8",
 };
+// The label says only that no verdict was reached — never WHY, because the
+// sources of this verdict disagree about the reason and the note column already
+// states each one precisely:
+//
+//   - ① with no size row in the chain      -> 历史里没有 size.json，无从取预算
+//   - ① pieces with no per-component budget -> 解包后 .app 内的体积（无预算）
+//   - ② measured by the installer itself    -> 口径不同，不能直接比
+//   - ⑤ with a window but no e2e row       -> 没有 first-chat-e2e 行，取窗口值
+//
+// F20: this used to read 未测量 ("not measured"), which contradicted the row
+// it sat on — ② prints a real 58.4s next to it. Naming a reason in the label
+// would reintroduce the same defect in a subtler form: 「未判定（无预算）」 on
+// the ② row asserts a missing budget when the actual reason is a different
+// measuring span. The note column is where the reason belongs.
+//
+// `missing` stays 缺失: that verdict is for a value that was never obtained,
+// and it is the one the reader should act on by re-running the collection.
 const VERDICT_LABEL = {
   ok: "通过",
   regression: "回归预警",
   hang: "超时/超标",
   blocked: "被上游阻塞",
   skipped: "跳过（合理）",
-  "not-judged": "未测量",
+  "not-judged": "未判定",
   missing: "缺失",
   "not-applicable": "无需看护",
 };
@@ -1267,19 +1717,48 @@ export function sizeRows(data, automation) {
   return rows;
 }
 
-function installRows(data, automation) {
+export function installRows(data, automation) {
   let budget = null;
   for (const run of automation) {
-    const row = (run.install?.rows || []).find((r) => r.component === "install-dit");
+    const row = (run.install?.rows || []).find((r) => r.component === "install-dit" || r.component === "install-nsis");
     if (row && typeof row.budget === "number") budget = row.budget;
   }
+  const ins = data.install ?? {};
+  const ms = typeof ins.installDurationMs === "number" ? ins.installDurationMs : null;
+  if (ms === null) {
+    // The reason is named because "本机无此项" alone reads as a broken
+    // feature. A machine whose install predates the instrumentation, or whose
+    // log is missing, has a real install that simply was not timed — saying
+    // so sends the reader to reinstall for a number that cannot appear.
+    const why = {
+      "no-install-dir": "注册表里没有本产品的安装项",
+      "no-log": "安装目录下没有 logs\\install-diagnostics.log",
+      "no-duration-line": "日志里没有 install duration 那一行——这台机器的安装早于打点功能，或安装器那一次没读到起点时间戳",
+      unparseable: "日志里那一行的毫秒数读不出来",
+      "torn-log-tail": "日志最后一行没写完（掉电或进程被杀）——这一行可能正是本次安装的起点标记，所以不拿上一次安装的耗时顶替，重装一次即可拿到数",
+    }[ins.installDurationReason] ?? "没有读到安装耗时";
+    return [{
+      component: "install",
+      value: null,
+      unit: "ms",
+      budget,
+      verdict: "missing",
+      note: `真机无此项：${why}。自动化那一行是脚本自己造的一次安装，不是同一件事，不能当实测值印在这里`,
+    }];
+  }
+  // The verdict is deliberately NOT judged against the automation budget.
+  // The two numbers end at different points — this one stops when extraction
+  // finishes, the gate's stops at the installer process's exit — and an
+  // interactive install folds in however long the wizard sat on screen. A
+  // verdict here would read as "your install was fine/slow" when all the row
+  // can honestly say is what was measured. The span is stated on the card.
   return [{
     component: "install",
-    value: null,
+    value: ms,
     unit: "ms",
-    budget,
-    verdict: "missing",
-    note: "真机无此项：安装没有打点。自动化那一行是 ditto 拷进临时目录，不是同一件事，不能当实测值印在这里",
+    budget: null,
+    verdict: "not-judged",
+    note: "量的是安装向导启动到文件全部展开完；含向导停留时间，不含收尾的预热和完成页。自动化那一行计时到安装进程退出，口径不同，不能直接比",
   }];
 }
 
@@ -1338,7 +1817,14 @@ function uninstallRows() {
 
 const METRICS = [
   { id: "size", title: "① 安装包大小", unit: "MB", rows: sizeRows },
-  { id: "install", title: "② 安装时长", unit: "ms", rows: installRows, structurallyMissing: true },
+  // `structurallyMissing` was a constant when ② could never carry a number:
+  // it told the trend card to say 「再跑多少次也不会有点」. Windows can carry
+  // one now, so the flag follows the host instead of the metric — macOS still
+  // has no instrumentation for a real install, Windows reads the installer's
+  // own line. A machine whose Windows install predates the instrumentation
+  // gets the "run it again" wording, which is true there: reinstalling with a
+  // current build does produce a point.
+  { id: "install", title: "② 安装时长", unit: "ms", rows: installRows, structurallyMissing: !IS_WIN },
   { id: "session-first", title: "③ 首次初始化", unit: "ms", kind: "first", rows: (d) => launchRows(d, "first") },
   { id: "session-warm", title: "④ 热启动", unit: "ms", kind: "warm", rows: (d) => launchRows(d, "warm") },
   { id: "first-chat", title: "⑤ 首对话", unit: "ms", rows: chatRows },
@@ -1350,7 +1836,15 @@ const METRICS = [
 // know whether they measure the same thing.
 const COMPARABILITY = {
   size: "同一件东西：DMG 的字节数。两条线可以直接比。",
-  install: "不可比：自动化那一行是 ditto 计时（拷进临时目录），真机安装没有打点。",
+  // ②'s two lines stop at different points, so they are not comparable even
+  // now that Windows has a real number. The automation line times the
+  // installer PROCESS's exit; the real line stops when extraction finishes
+  // and folds in however long the wizard sat on screen. Stating the span is
+  // the point: without it a reader compares this against the gate's line and
+  // concludes their install was fast or slow on a different measurement.
+  install: IS_WIN
+    ? "不可比：自动化那一行是脚本自己造的一次 NSIS 静默安装，计时到安装进程退出；真机这一行是安装向导启动到文件全部展开完，含向导停留时间，不含收尾的预热和完成页。"
+    : "不可比：自动化那一行是 ditto 计时（拷进临时目录），真机安装没有打点。",
   "session-first": "同一口径：该次启动里各组件实测时长的合计（漂移信号，非墙钟）。",
   "session-warm": "同一口径：该次启动里各组件实测时长的合计（漂移信号，非墙钟）。",
   "first-chat": "同一口径：run-enqueue 到 run 终态的端到端窗口。",
@@ -1362,7 +1856,7 @@ const COMPARABILITY = {
     : "不可比：本机没有执行卸载，没有残留扫描可比。",
 };
 
-function renderHtml(data, ctx = {}) {
+export function renderHtml(data, ctx = {}) {
   const stamp = new Date().toISOString();
   const ins = data.install;
   const historyRoot = ctx.historyRoot ?? join(APP_ROOT, "release");
@@ -1479,10 +1973,15 @@ function renderHtml(data, ctx = {}) {
   }).join("\n");
 
   // --- metric cards ------------------------------------------------------
+  // Each card carries its own one-line derivation under the title. The full
+  // explainer (including what each metric is prone to being misread as) sits
+  // once at the top of the report — repeating the trap under every card buried
+  // the table, which is the same reasoning the bigchart's off-scale note uses.
   const metricCards = METRICS.map((m) => {
     const rows = live[m.id];
     return `<section class="card">
   <header><span class="title">${esc(m.title)}</span>${verdictBadge(worstOf(rows))}</header>
+  ${cardDerivationHtml(esc, m.id)}
   <p class="hint">${esc(COMPARABILITY[m.id] || "")}</p>
   ${cardTableHtml(rows)}
 </section>`;
@@ -1527,12 +2026,21 @@ function renderHtml(data, ctx = {}) {
       </div>`).join("")}
   </details>` : "";
 
+  // The two labels that name a macOS artifact. `installerName` was added to
+  // windowsInstallFacts() for exactly this and read by nothing until now, so a
+  // Windows report said `DMG  D:\...\ScienceDiscovery-0.4.3-setup.exe` and told
+  // the reader the product had been copied into /Applications — a directory
+  // that does not exist there. macOS keeps its own wording; only the Windows
+  // side branches.
+  const installerLabel = ins.installerName ?? "DMG";
+  const copyLabel = ins.installerName ? "装进安装目录" : "拷进 /Applications";
+
   const installFactsHtml = ins.appExists ? `
     <dl class="kv">
       <dt>bundle</dt><dd>${esc(ins.appPath)}</dd>
       <dt>版本 / 体积</dt><dd>${esc(ins.version ?? "unknown")}${ins.bundleSizeBytes ? ` · ${(ins.bundleSizeBytes / 1024 ** 3).toFixed(2)} GB` : ""}</dd>
-      <dt>DMG</dt><dd>${esc(ins.dmgPath ?? "未找到")}${ins.dmgSizeBytes ? ` · ${(ins.dmgSizeBytes / 1024 ** 2).toFixed(1)}MB` : ""}</dd>
-      <dt>拷进 /Applications</dt><dd>${esc(ins.bundleCreatedAt ? new Date(ins.bundleCreatedAt).toISOString() : "unknown")}<span class="muted"> bundle 创建时间</span></dd>
+      <dt>${esc(installerLabel)}</dt><dd>${esc(ins.dmgPath ?? "未找到")}${ins.dmgSizeBytes ? ` · ${(ins.dmgSizeBytes / 1024 ** 2).toFixed(1)}MB` : ""}</dd>
+      <dt>${esc(copyLabel)}</dt><dd>${esc(ins.bundleCreatedAt ? new Date(ins.bundleCreatedAt).toISOString() : "unknown")}<span class="muted"> bundle 创建时间</span></dd>
       <dt>首次启动</dt><dd>${esc(ins.dataDirCreatedAt ? new Date(ins.dataDirCreatedAt).toISOString() : "unknown")}<span class="muted"> dataDir 创建时间</span></dd>
       ${ins.gapMs !== null ? `<dt>中间间隔</dt><dd>${Math.round(ins.gapMs / 60000)} 分钟<span class="muted"> 装完之后隔了多久才打开，不是安装耗时</span></dd>` : ""}
     </dl>` : `<p class="bad-note">${esc(ins.appPath)} 不存在——这份日志不是这台机器上当前的安装产生的。</p>`;
@@ -1563,6 +2071,26 @@ function renderHtml(data, ctx = {}) {
   .card .title { font-weight:600; font-size:15px; }
   .card .hint { color:var(--muted); font-size:12px; margin:4px 0 10px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
   .card header { display:flex; align-items:center; gap:10px; margin-bottom:6px; }
+  /* One-line derivation under a card's title. Prose, not the mono .hint class:
+     .hint carries file names and paths, and a sentence set in monospace at
+     12px is harder to read than the table it is explaining.
+     (No backticks in this comment: the whole stylesheet is one template
+     literal, so a backtick here would close it.) */
+  .card .derive { color:var(--fg); font-size:13px; margin:2px 0 8px; }
+  /* The top-of-report explainer. Collapsed by default like the other details
+     cards, but its summary states the subject so a reader knows what is inside
+     before opening it. */
+  details.card.glossary { padding:0; overflow:hidden; margin:0 0 20px; }
+  details.card.glossary > summary { list-style:none; cursor:pointer; display:flex; align-items:center; gap:10px;
+                                    padding:14px 18px; user-select:none; }
+  details.card.glossary > summary::-webkit-details-marker { display:none; }
+  details.card.glossary > summary .chev { color:var(--muted); font-size:12px; margin-left:auto; transition:transform .15s ease; }
+  details.card.glossary:not([open]) > summary .chev { transform:rotate(-90deg); }
+  .glossary-lead { margin:0 18px 10px; font-size:13px; color:var(--fg); }
+  .glossary-table { margin:0 18px 16px; width:auto; }
+  .glossary-table th[scope=row] { color:var(--fg); font-weight:600; font-size:13px; white-space:nowrap; }
+  .glossary-table td { font-size:13px; max-width:320px; }
+  .glossary-table td.trap { color:var(--muted); }
   table { border-collapse:collapse; width:100%; font-size:13px; }
   th,td { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
   th { color:var(--muted); font-weight:500; font-size:12px; }
@@ -1618,6 +2146,8 @@ function renderHtml(data, ctx = {}) {
     <span class="label">${esc(overallLabel)}</span>
     <span class="meta">${esc(overallMeta)}</span>
   </div>
+
+  ${glossaryHtml(esc)}
 
   <div class="section-title">历史趋势曲线</div>
   ${trendCards}

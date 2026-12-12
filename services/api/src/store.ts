@@ -21,10 +21,11 @@ import { normalizeSpecialistRuntime } from "./specialist-runtime/config.js";
 import type { ConfigurationScope, ConfigurationValues as ScopedConfigurationValues } from "@sciencediscovery/schema";
 import { DEFAULT_MODEL_API_VARIANT, DEFAULT_MODEL_DISCOVERY, effectiveRunnerIds, isEvidenceSessionReadOnly, normalizePermissionDescription, specialistCapabilityAccess } from "@sciencediscovery/schema";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { ExecutionBlocks } from "@sciencediscovery/governance";
+import { decideAutoApproval, ExecutionBlocks, type AutoApprovalPlatform } from "@sciencediscovery/governance";
 import { createHash, randomUUID } from "node:crypto";
+import { homedir } from "node:os";
 import { appendFile, mkdir, open, readFile, readdir, realpath, rename, rm, stat, truncate, writeFile } from "node:fs/promises";
-import { createReadStream } from "node:fs";
+import { createReadStream, realpathSync, statSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { mergePluginSettings } from "@sciencediscovery/plugin-sdk";
 import { replaceFile } from "./atomic-file.js";
@@ -34,7 +35,7 @@ import { externalWorkspaceStatus, resolveExternalWorkspaceRoot, type ExternalWor
 import { apiLog } from "./logging.js";
 import { PluginControl } from "./plugins/control.js";
 import { canonicalize, markExternalWorkspaceRoot, resetExternalWorkspaceCoordination, unmarkExternalWorkspaceRoot, type AgentStateRef, VersionStore, RefStore, workspaceHeadName, withWorkspaceMutation, withWorkspaceAdmission, withWorkspaceRetirement, checkpointRetiredWorkspace } from "@sciencediscovery/cas";
-import { dirname, relative, resolve } from "node:path";
+import { dirname, posix, relative, resolve, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AgentNotifications } from "./agent-notifications.js";
 import { ShellExecutions } from "./shell-executions.js";
@@ -138,6 +139,7 @@ import type {
   RuntimeSettingsOverrides,
   RuntimeSettingsSource,
   Session,
+  SessionActiveRun,
   SessionDetail,
   SessionRun,
   SessionThinkingControls,
@@ -658,6 +660,24 @@ function normalizeArtifactVersionNumbers(
   return changed;
 }
 
+/** An unfinished run's priority when a Session has more than one. A parked
+ *  authorization is the most actionable state, so it wins over an executing
+ *  turn, which wins over a message still waiting in the queue. */
+const ACTIVE_SESSION_RUN_PRIORITY = { blocked: 3, running: 2, queued: 1 } as const;
+
+/** The single unfinished run a sidebar row should show, if the Session has one. */
+export function selectSessionActiveRun(runs: readonly SessionRun[]): SessionActiveRun | undefined {
+  let selected: SessionActiveRun | undefined;
+  for (const run of runs) {
+    if (run.status !== "blocked" && run.status !== "running" && run.status !== "queued") continue;
+    if (selected === undefined
+      || ACTIVE_SESSION_RUN_PRIORITY[run.status] > ACTIVE_SESSION_RUN_PRIORITY[selected.status]) {
+      selected = { id: run.id, status: run.status };
+    }
+  }
+  return selected;
+}
+
 export class SessionStoreHttpError extends Error {
   constructor(message: string, readonly statusCode: 400 | 404 | 409 | 503, readonly code?: string) {
     super(message);
@@ -703,6 +723,13 @@ export function artifactNameKey(name: string): string {
 
 export class SessionStore {
   private readonly researchRestoration = new AsyncLocalStorage<string>();
+  /** Every unfinished run per Session, maintained as runs are written. The
+   *  project listing selects one of them without opening a session-runs file per
+   *  row; the map is built once when the store loads and every run mutation
+   *  keeps it current. Several runs per Session are possible: a turn that is
+   *  executing can have more messages queued behind it. */
+  private activeRunIndex = new Map<string, Map<string, SessionActiveRun["status"]>>();
+  private activeRunIndexReady = false;
 
   /** Only the server's restoration service holds this capability. */
   withResearchRestoration<T>(operationId: string, restore: () => Promise<T>): Promise<T> {
@@ -1342,6 +1369,11 @@ export class SessionStore {
       || JSON.stringify(projects) !== JSON.stringify(saved.projects ?? [])
       || !webConnectorMigrated;
     const environments = Array.isArray(saved.environments) ? saved.environments : [];
+    const defaultExternalEnvironmentId = typeof saved.defaultExternalEnvironmentId === "string"
+      && environments.some((environment) => environment.id === saved.defaultExternalEnvironmentId
+        && environment.kind === "external" && environment.status === "ready")
+      ? saved.defaultExternalEnvironmentId
+      : undefined;
     const savedEnvironmentRevisions = Array.isArray(saved.environmentRevisions) && saved.environmentRevisions.length
       ? saved.environmentRevisions
       : [defaultEnvironmentRevision(), defaultShellEnvironmentRevision()];
@@ -1505,7 +1537,8 @@ export class SessionStore {
         : [];
       const reviewMode = session.reviewMode === "manual" ? "manual" as const : "auto" as const;
       const settingsOverrides = isRecord(session.settingsOverrides)
-        ? normalizeRuntimeSettings(session.settingsOverrides, modelIds, this.skillIds, false, this.connectorIds)
+        ? normalizeRuntimeSettings(session.settingsOverrides, modelIds, this.skillIds, false, this.connectorIds,
+          { allowExternalEnvironment: true })
         : {
             enabledConnectorIds,
             ...(modelId && modelIds.has(modelId) ? { modelId } : {}),
@@ -1532,7 +1565,9 @@ export class SessionStore {
         approvalMode: savedApproval.approvalMode === "always_allow"
           || savedApproval.approvalMode === "never_ask"
           ? "always_allow" as const
-          : "ask_for_dangerous" as const,
+          : savedApproval.approvalMode === "auto"
+            ? "auto" as const
+            : "ask_for_dangerous" as const,
         autoApplyLowRiskConfiguration: session.autoApplyLowRiskConfiguration === true,
         ...(session.archivedAt ? { archivedAt: session.archivedAt } : {}),
         ...(session.researchSnapshot ? { researchSnapshot: structuredClone(session.researchSnapshot) } : {}),
@@ -1689,6 +1724,7 @@ export class SessionStore {
       environments,
       environmentRevisions,
       environmentSourceSettings,
+      ...(defaultExternalEnvironmentId ? { defaultExternalEnvironmentId } : {}),
       globalSettings,
       ideaTreeSettings,
       mcpProxyPolicies,
@@ -1787,6 +1823,7 @@ export class SessionStore {
       await this.saveCatalog();
     }
     await this.recoverTrashOperations();
+    await this.rebuildActiveRunIndex();
     this.loaded = true;
   }
 
@@ -2685,6 +2722,7 @@ export class SessionStore {
         else if (field === "enabledSkillLibraries") effective.enabledSkillLibraries = structuredClone(value) as EffectiveRuntimeSettings["enabledSkillLibraries"];
         else if (field === "enabledSkillIds") effective.enabledSkillIds = [...value as string[]];
         else if (field === "defaultApprovalMode") effective.defaultApprovalMode = value as Session["approvalMode"];
+        else if (field === "externalEnvironmentId") effective.externalEnvironmentId = value as string | null;
         else if (field === "semanticReviewEnabled") effective.semanticReviewEnabled = value as boolean;
         else if (field === "skillSelectionMode") effective.skillSelectionMode = value as SkillSelectionMode;
         else if (field === "ideaTreeOverride") effective.ideaTreeOverride = { ...effective.ideaTreeOverride, ...value as IdeaTreeSettingsOverride };
@@ -3193,6 +3231,25 @@ export class SessionStore {
 
   getEnvironmentSourceSettings(): EnvironmentSourceSettings {
     return structuredClone(this.catalog.environmentSourceSettings);
+  }
+
+  getDefaultExternalEnvironmentId(): string | undefined {
+    return this.catalog.defaultExternalEnvironmentId;
+  }
+
+  async setDefaultExternalEnvironmentId(environmentId: string | undefined): Promise<string | undefined> {
+    if (environmentId) {
+      const environment = this.catalog.environments.find((candidate) => candidate.id === environmentId);
+      if (!environment || environment.kind !== "external") {
+        throw new Error("Default environment must be an external environment");
+      }
+      if (environment.status !== undefined && environment.status !== "ready") {
+        throw new Error(`Environment ${environmentId} is ${environment.status}`);
+      }
+    }
+    this.catalog.defaultExternalEnvironmentId = environmentId;
+    await this.saveCatalog();
+    return environmentId;
   }
 
   async updateEnvironmentSourceSettings(
@@ -3936,7 +3993,7 @@ export class SessionStore {
     if (!record) return this.ensureConnectorContinuationRun(input); // historical protocol only
     if (!record.view.runId || !configurationDecisionReady(record)) return undefined;
     const runId = record.view.runId;
-    return this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(input.sessionId), runs => {
+    const resumed = await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(input.sessionId), runs => {
       const current = nativeConfigurationChoiceRecord(this, input.sessionId, input.requestId);
       const source = runs.find(run => run.id === runId);
       if (!current || !configurationDecisionReady(current) || current.view.runId !== runId
@@ -3954,6 +4011,10 @@ export class SessionStore {
       source.configurationNoticeMessageId = `configuration:${input.requestId}`;
       return structuredClone(source);
     });
+    // This native path writes the run array directly, so it has to feed the
+    // index itself: blocked → queued is a live status change the sidebar reads.
+    this.indexActiveRun(input.sessionId, resumed);
+    return resumed;
   }
 
   /** The request ID gives the continuation a stable identity across retries and restarts. */
@@ -3996,6 +4057,7 @@ export class SessionStore {
           [...new Set([...source.settingsSnapshot.enabledConnectorIds, proposal.connectorId])];
         return structuredClone(source);
       });
+      this.indexActiveRun(input.sessionId, resumed);
       if (proposal.continuationRunId !== resumed.id && this.database) {
         proposal.continuationRunId = resumed.id;
         proposal.updatedAt = new Date().toISOString();
@@ -4050,6 +4112,7 @@ export class SessionStore {
       runs.push(next);
       return structuredClone(next);
     });
+    this.indexActiveRun(input.sessionId, run);
     if (proposal.continuationRunId !== run.id && this.database) {
       proposal.continuationRunId = run.id;
       proposal.updatedAt = new Date().toISOString();
@@ -4060,9 +4123,22 @@ export class SessionStore {
   }
 
   private replaceRuntimeOverridesSync(scope: ConfigurationScope, value: unknown): void {
-    const normalized = scope.kind === "session"
-      ? this.normalizeSessionOverrides(value, this.assertSessionWritable(scope.id).settingsOverrides)
-      : this.normalizeSettings(value);
+    let normalized: RuntimeSettingsOverrides;
+    if (scope.kind === "session") {
+      // The generic settings route and the plugin bridge are not the
+      // environment switch: preserve the stored pin instead of accepting an
+      // arbitrary id without catalog validation or a kernel teardown.
+      const session = this.assertSessionWritable(scope.id);
+      const incoming = isRecord(value) ? { ...value } : value;
+      if (isRecord(incoming)) {
+        delete incoming.externalEnvironmentId;
+        const pinned = session.settingsOverrides.externalEnvironmentId;
+        if (pinned === null || typeof pinned === "string") incoming.externalEnvironmentId = pinned;
+      }
+      normalized = this.normalizeSessionOverrides(incoming, session.settingsOverrides);
+    } else {
+      normalized = this.normalizeSettings(value);
+    }
     if (scope.kind === "global") {
       this.catalog.globalSettings = withoutIdeaTreeOverride(withoutSkillSelection(normalized));
       this.syncSessionCompatibilityForProject();
@@ -4174,8 +4250,14 @@ export class SessionStore {
   }
 
   /** Keep an existing unavailable choice while validating every new field value. */
+  /** Session settings are the only layer that may carry an environment pin. */
+  private normalizeSessionSettings(value: unknown): RuntimeSettingsOverrides {
+    return normalizeRuntimeSettings(value, new Set(this.catalog.models.map((model) => model.id)),
+      this.skillIds, true, this.connectorIds, { allowExternalEnvironment: true });
+  }
+
   private normalizeSessionOverrides(value: unknown, previous: RuntimeSettingsOverrides): RuntimeSettingsOverrides {
-    if (!isRecord(value)) return this.normalizeSettings(value);
+    if (!isRecord(value)) return this.normalizeSessionSettings(value);
     const input = { ...value };
     const unavailable: RuntimeSettingsOverrides = {};
     for (const field of ["modelId", "reviewModelId"] as const) {
@@ -4185,7 +4267,7 @@ export class SessionStore {
         delete input[field];
       }
     }
-    return { ...this.normalizeSettings(input), ...unavailable };
+    return { ...this.normalizeSessionSettings(input), ...unavailable };
   }
 
   async replaceSessionSettings(sessionId: string, value: unknown, assertCurrent?: () => void): Promise<RuntimeSettingsDetails> {
@@ -4195,6 +4277,31 @@ export class SessionStore {
       this.replaceRuntimeOverridesSync({ kind: "session", id: sessionId }, value);
       await this.saveCatalog();
       this.pluginControl?.changed(session.projectId, sessionId);
+      return this.getSessionSettings(sessionId);
+    });
+  }
+
+  async setSessionEnvironment(
+    sessionId: string,
+    selection: import("@sciencediscovery/schema").SessionEnvironmentSelection,
+  ): Promise<RuntimeSettingsDetails> {
+    return this.withSettingsMutation(async () => {
+      const session = this.assertSessionWritable(sessionId);
+      if (selection.mode === "external") {
+        const environment = this.catalog.environments.find((candidate) => candidate.id === selection.environmentId);
+        if (!environment || environment.kind !== "external") throw new Error("Selected environment is not an external environment");
+        if (environment.status !== undefined && environment.status !== "ready") throw new Error(`Environment ${environment.id} is ${environment.status}`);
+      }
+      const input: RuntimeSettingsOverrides = { ...session.settingsOverrides };
+      if (selection.mode === "inherit") delete input.externalEnvironmentId;
+      else input.externalEnvironmentId = selection.mode === "managed" ? null : selection.environmentId;
+      const normalized = this.normalizeSessionOverrides(input, session.settingsOverrides);
+      if (normalized.externalEnvironmentId === session.settingsOverrides.externalEnvironmentId) {
+        return this.getSessionSettings(sessionId);
+      }
+      session.settingsOverrides = normalized;
+      session.updatedAt = new Date().toISOString();
+      await this.saveCatalog();
       return this.getSessionSettings(sessionId);
     });
   }
@@ -5190,7 +5297,7 @@ export class SessionStore {
     title: string,
     input: RuntimeSettingsOverrides | string = {},
     governance: {
-      approvalMode?: "always_allow" | "ask_for_dangerous";
+      approvalMode?: "always_allow" | "ask_for_dangerous" | "auto";
       autoApplyLowRiskConfiguration?: boolean;
       reviewCriteria?: string[];
       reviewMode?: "auto" | "manual";
@@ -5311,6 +5418,7 @@ export class SessionStore {
     // directory has to be visible to whenWritesSettle, and "[]\n" is exactly
     // what writeArray produces for an empty array.
     await this.writeArray(this.sessionRunsPath(session.id), []);
+    this.activeRunIndex.delete(session.id);
     await mkdir(sessionDataDir, { recursive: true });
     // An external Project's Session workspace is the user's folder, which is
     // never created, copied or re-pointed here; a managed one keeps its own
@@ -7244,6 +7352,7 @@ export class SessionStore {
     this.database?.prepare("DELETE FROM specialist_runtime_secrets WHERE session_id IN (?, ?, ?)").run(session.id, `claude-code:${session.id}`, `acp:${session.id}`);
     this.database?.prepare("DELETE FROM connector_configuration_requests WHERE session_id = ?").run(session.id);
     this.cleanupConfigurationSession(session.id);
+    this.activeRunIndex.delete(session.id);
     this.notifications.deleteSession(session.id);
     this.retireDeletedData(operation, roots);
     });
@@ -7301,6 +7410,7 @@ export class SessionStore {
       this.database?.prepare("DELETE FROM connector_configuration_requests WHERE session_id = ?").run(session.id);
       this.cleanupConfigurationSession(session.id);
       this.notifications.deleteSession(session.id);
+      this.activeRunIndex.delete(session.id);
     }
     this.retireDeletedData(operation, roots);
     }, projectId);
@@ -7510,6 +7620,7 @@ export class SessionStore {
     permissionEpochId: string;
     permissionGrantId?: string;
     permissionRequestId?: string;
+    reason?: string;
     resource: string;
     session: Session;
     source: PermissionAuthorizationSource;
@@ -7528,11 +7639,64 @@ export class SessionStore {
       ...(input.permissionGrantId ? { permissionGrantId: input.permissionGrantId } : {}),
       ...(input.permissionRequestId ? { permissionRequestId: input.permissionRequestId } : {}),
       projectId: input.session.projectId,
+      ...(input.reason ? { reason: input.reason } : {}),
       resource: input.resource,
       sessionId: input.session.id,
       source: input.source,
       ...(input.toolCallId ? { toolCallId: input.toolCallId } : {}),
     };
+  }
+
+  /**
+   * The Auto preset's deterministic decision for one action. Remote shell and
+   * Python calls ask without a decision: the policy's platform and workspace
+   * are the API host's, not the remote Runner's.
+   */
+  private autoApprovalDecision(
+    session: Session,
+    action: PermissionAction,
+    resource: string,
+    description: PermissionDescription | undefined,
+  ) {
+    const platform: AutoApprovalPlatform | undefined = process.platform === "linux" ? "linux"
+      : process.platform === "darwin" ? "darwin"
+        : process.platform === "win32" ? "win32"
+          : undefined;
+    if (!platform) return undefined;
+    if ((description?.kind === "shell" || description?.kind === "python") && description.remoteHostAlias) return undefined;
+    const subagentId = description?.kind === "shell" || description?.kind === "python" ? description.subagentId : undefined;
+    const workspaceRoot = subagentId ? this.agentWorkspacePath(session.id, subagentId) : this.workspacePath(session.id);
+    const api = platform === "win32" ? win32 : posix;
+    const rawCwd = description?.kind === "shell" || description?.kind === "python" ? description.cwd : undefined;
+    const cwd = rawCwd
+      ? api.normalize(api.isAbsolute(rawCwd) ? rawCwd : api.resolve(workspaceRoot, rawCwd))
+      : workspaceRoot;
+    return decideAutoApproval({
+      action,
+      ...(description ? { description } : {}),
+      cwd,
+      homeDir: homedir(),
+      isDirectory: (candidate) => {
+        try {
+          // The policy hands over the operand as written; relative names are
+          // relative to the command's cwd, not to the API process.
+          const absolute = api.isAbsolute(candidate) ? candidate : api.resolve(cwd, candidate);
+          return statSync(absolute).isDirectory();
+        } catch {
+          return undefined;
+        }
+      },
+      platform,
+      resolveRealPath: (candidate) => {
+        try {
+          return realpathSync(candidate);
+        } catch {
+          return undefined;
+        }
+      },
+      resource,
+      workspaceRoot,
+    });
   }
 
   /**
@@ -7625,6 +7789,26 @@ export class SessionStore {
       return { allowed: true, authorization: structuredClone(authorization) };
     }
     const matcherResource = permissionMatcherResource(action, resource);
+    // The Auto preset decides before any grant: a read-only action is allowed
+    // with an audit record, an uncertain one falls through to the usual grant
+    // or card, and a high-risk match forces a card even when a grant exists.
+    const autoDecision = session.approvalMode === "auto"
+      ? this.autoApprovalDecision(session, action, resource, context.description)
+      : undefined;
+    if (autoDecision?.outcome === "allow") {
+      const authorization = this.createPermissionAuthorization({
+        action,
+        ...context,
+        outcome: "allowed",
+        permissionEpochId: session.permissionEpochId,
+        reason: autoDecision.reason,
+        resource,
+        session,
+        source: "auto",
+      });
+      await this.appendPermissionAuthorizations([authorization]);
+      return { allowed: true, authorization: structuredClone(authorization) };
+    }
     // A direct-host consent names the command's class, so a grant for
     // `gh issue` answers a different `gh issue …` line without a second card —
     // but only on the same Runner, target, account, workspace and cwd the grant was
@@ -7642,7 +7826,8 @@ export class SessionStore {
       && (grant.scope === "global"
         || (grant.scope === "project" && grant.projectId === session.projectId)
         || ((grant.scope === "conversation" || grant.scope === "session") && grant.sessionId === session.id)));
-    const grant = standing ?? this.catalog.permissionGrants.find((candidate) => candidate.action === action
+    // A high-risk match is the one decision a standing grant may not answer.
+    const grant = autoDecision?.rule === "high-risk-command" ? undefined : standing ?? this.catalog.permissionGrants.find((candidate) => candidate.action === action
       && matchesResource(candidate.resource)
       && candidate.state === "active"
       && candidate.scope === "once"
@@ -7852,7 +8037,7 @@ export class SessionStore {
     session: Session;
   }> {
     const session = this.assertSessionWritable(sessionId);
-    if (approvalMode !== "always_allow" && approvalMode !== "ask_for_dangerous") {
+    if (approvalMode !== "always_allow" && approvalMode !== "ask_for_dangerous" && approvalMode !== "auto") {
       throw new Error("Invalid approval mode");
     }
     if (session.approvalMode === approvalMode) {
@@ -7878,6 +8063,9 @@ export class SessionStore {
       session.permissionEpochId = permissionEpoch.id;
       session.updatedAt = permissionEpoch.createdAt;
       this.catalog.permissionEpochs.push(permissionEpoch);
+      // Auto does not settle pending cards: whether each one would be allowed
+      // depends on its command and paths, and leaving the question is safer than
+      // guessing on the reader's behalf. Only Always Allow settles them all.
       const resolvedPendingRequests = approvalMode === "always_allow"
         ? this.catalog.permissionRequests.filter((request) =>
             request.sessionId === session.id && request.state === "pending")
@@ -7942,6 +8130,19 @@ export class SessionStore {
     return [...this.catalog.environments];
   }
 
+  /** Drop Session pins naming environments that left the local catalog. */
+  private clearSessionEnvironmentPins(environmentIds: ReadonlySet<string>): void {
+    for (const session of this.catalog.sessions) {
+      const pinned = session.settingsOverrides?.externalEnvironmentId;
+      if (typeof pinned !== "string" || !environmentIds.has(pinned)) continue;
+      const input: RuntimeSettingsOverrides = { ...session.settingsOverrides };
+      delete input.externalEnvironmentId;
+      const normalized = this.normalizeSessionOverrides(input, session.settingsOverrides);
+      session.settingsOverrides = normalized;
+      session.updatedAt = new Date().toISOString();
+    }
+  }
+
   async replaceScientificEnvironmentCatalog(
     environments: Environment[],
     revisions: EnvironmentRevision[],
@@ -7949,7 +8150,22 @@ export class SessionStore {
   ): Promise<void> {
     // Remote execution imports immutable audit revisions, not the local
     // environment picker. Refreshing either Runner must retain past run refs.
+    const previousExternalIds = new Set(this.catalog.environments
+      .filter((environment) => environment.kind === "external")
+      .map((environment) => environment.id));
     if (runnerId === "local") this.catalog.environments = structuredClone(environments);
+    if (this.catalog.defaultExternalEnvironmentId
+      && !this.catalog.environments.some((environment) => environment.id === this.catalog.defaultExternalEnvironmentId
+        && environment.kind === "external")) {
+      delete this.catalog.defaultExternalEnvironmentId;
+    }
+    if (runnerId === "local") {
+      // A Session pinned to an environment that no longer exists would fail
+      // every execution until someone reset the row by hand.
+      const current = new Set(this.catalog.environments.map((environment) => environment.id));
+      const removed = new Set([...previousExternalIds].filter((id) => !current.has(id)));
+      if (removed.size) this.clearSessionEnvironmentPins(removed);
+    }
     const systemRevisions = this.catalog.environmentRevisions
       .filter((revision) => isSystemEnvironmentRevisionId(revision.id));
     if (!systemRevisions.some((revision) => revision.id === DEFAULT_ENVIRONMENT_REVISION_ID)) {
@@ -8008,6 +8224,74 @@ export class SessionStore {
       .toSorted((left, right) => left.queueOrder - right.queueOrder || left.createdAt.localeCompare(right.createdAt));
   }
 
+  /** Keep the active-run index in step with one run write.
+   *
+   * Each Session keeps every unfinished run, not only the highest-priority one: a
+   * terminal event for that winner must reveal the queued run behind it, not
+   * erase the Session's indicator until the next list read. */
+  private indexActiveRun(sessionId: string, run: Pick<SessionRun, "id" | "status">): void {
+    const runs = this.activeRunIndex.get(sessionId) ?? new Map<string, SessionActiveRun["status"]>();
+    if (run.status !== "blocked" && run.status !== "running" && run.status !== "queued") {
+      runs.delete(run.id);
+      if (runs.size === 0) this.activeRunIndex.delete(sessionId);
+      else this.activeRunIndex.set(sessionId, runs);
+      return;
+    }
+    runs.set(run.id, run.status);
+    this.activeRunIndex.set(sessionId, runs);
+  }
+
+  /** Build the active-run index once, from every Session's runs file.
+   *
+   * Runs are stored one JSON file per Session, so there is no table or single
+   * file to join. Paying that scan once at load keeps the sidebar's listing from
+   * opening N files on every refresh; `indexActiveRun` keeps the result true as
+   * runs are created, change status, or are deleted. */
+  private async rebuildActiveRunIndex(): Promise<void> {
+    const index = new Map<string, Map<string, SessionActiveRun["status"]>>();
+    for (const session of this.catalog.sessions) {
+      // One unreadable run history must not keep the whole service from
+      // starting; that Session simply shows no indicator until it is repaired.
+      const runs = await this.readArray<SessionRun>(this.sessionRunsPath(session.id)).catch(() => [] as SessionRun[]);
+      const active = new Map<string, SessionActiveRun["status"]>();
+      for (const run of runs) {
+        if (run.status === "blocked" || run.status === "running" || run.status === "queued") {
+          active.set(run.id, run.status);
+        }
+      }
+      if (active.size > 0) index.set(session.id, active);
+    }
+    this.activeRunIndex = index;
+    this.activeRunIndexReady = true;
+  }
+
+  /**
+   * Every Session's one unfinished run, for the sidebar's project listing.
+   *
+   * A map lookup per row, not a run read: the index is built once at load and
+   * maintained by every run mutation. A Session can hold a running turn with
+   * more messages queued behind it; the stored runs are reduced here to the
+   * highest-priority one (`blocked > running > queued`), matching the one
+   * indicator its row can draw.
+   */
+  async listActiveSessionRuns(sessionIds: readonly string[]): Promise<Map<string, SessionActiveRun>> {
+    if (!this.activeRunIndexReady) await this.rebuildActiveRunIndex();
+    const active = new Map<string, SessionActiveRun>();
+    for (const sessionId of sessionIds) {
+      const runs = this.activeRunIndex.get(sessionId);
+      if (runs === undefined) continue;
+      let selected: SessionActiveRun | undefined;
+      for (const [runId, status] of runs) {
+        if (selected === undefined
+          || ACTIVE_SESSION_RUN_PRIORITY[status] > ACTIVE_SESSION_RUN_PRIORITY[selected.status]) {
+          selected = { id: runId, status };
+        }
+      }
+      if (selected !== undefined) active.set(sessionId, selected);
+    }
+    return active;
+  }
+
   async getSessionRun(sessionId: string, runId: string): Promise<SessionRun | undefined> {
     return (await this.listSessionRuns(sessionId)).find((run) => run.id === runId);
   }
@@ -8018,13 +8302,15 @@ export class SessionStore {
     if (["queued", "running", "blocked"].includes(imported.status)) {
       throw new Error("Imported runs must have a terminal status");
     }
-    return await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
+    const run = await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
       const run = { ...structuredClone(imported), sessionId, notificationDelivery: undefined };
       if (runs.some((item) => item.id === run.id)) throw new Error("Duplicate imported run id");
       if (!this.isResearchRestoring(sessionId)) run.queueOrder = runs.reduce((max, item) => Math.max(max, item.queueOrder), 0) + 1;
       runs.push(run);
       return structuredClone(run);
     });
+    this.indexActiveRun(sessionId, run);
+    return run;
   }
 
   async createSessionRun(input: {
@@ -8048,7 +8334,7 @@ export class SessionStore {
     // writers to the same session-runs file would otherwise overwrite each
     // other with stale snapshots (lost update). queueOrder is derived from the
     // latest array inside the barrier for the same reason.
-    return await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(input.sessionId), (runs) => {
+    const run = await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(input.sessionId), (runs) => {
       const run: SessionRun = {
         ...(input.notificationDelivery ? { notificationDelivery: structuredClone(input.notificationDelivery) } : {}),
         ...(input.automaticWake ? { automaticWake: true } : {}),
@@ -8074,6 +8360,8 @@ export class SessionStore {
       runs.push(run);
       return structuredClone(run);
     });
+    this.indexActiveRun(input.sessionId, run);
+    return run;
   }
 
   /** Rewrite the queue order of the still-queued runs from the caller's list.
@@ -8120,13 +8408,15 @@ export class SessionStore {
     changes: Partial<Omit<SessionRun, "id" | "queueOrder" | "sessionId">>,
   ): Promise<SessionRun> {
     if (!this.getSession(sessionId)) throw new Error("Session not found");
-    return await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
+    const run = await this.mutateArray<SessionRun, SessionRun>(this.sessionRunsPath(sessionId), (runs) => {
       const index = runs.findIndex((run) => run.id === runId);
       if (index < 0) throw new Error("Run not found");
       const next = { ...runs[index]!, ...structuredClone(changes) };
       runs[index] = next;
       return structuredClone(next);
     });
+    this.indexActiveRun(sessionId, run);
+    return run;
   }
 
   async updateSessionRunStatus(
@@ -8146,7 +8436,7 @@ export class SessionStore {
     details: Partial<Pick<SessionRun, "assistantMessageId" | "blockedReason" | "endedOn" | "error" | "finishedAt" | "startedAt" | "userMessageId">> = {},
   ): Promise<SessionRun | undefined> {
     if (!this.getSession(sessionId)) throw new Error("Session not found");
-    return await this.mutateArray<SessionRun, SessionRun | undefined>(this.sessionRunsPath(sessionId), (runs) => {
+    const run = await this.mutateArray<SessionRun, SessionRun | undefined>(this.sessionRunsPath(sessionId), (runs) => {
       const index = runs.findIndex((run) => run.id === runId);
       if (index < 0) throw new Error("Run not found");
       if (runs[index]!.status !== expectedStatus) return undefined;
@@ -8154,6 +8444,8 @@ export class SessionStore {
       runs[index] = next;
       return structuredClone(next);
     });
+    if (run !== undefined) this.indexActiveRun(sessionId, run);
+    return run;
   }
 
   async listSessionRunEvents(sessionId: string, runId: string, after = 0): Promise<SessionRunEvent[]> {

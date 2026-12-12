@@ -341,10 +341,10 @@ test.describe("Session Stop 与 Run 会话隔离", () => {
     await openProject(page, state.project);
     await openSession(page, state.sessionA);
 
-    // 无 active run 时服务端 cancel 是幂等的成功（没有可取消的 run，也不报错）
+    // 无 active run 时返回 200 + cancelled:false：请求成功，但没有实际取消运行。
     const idleCancel = await cancelViaApi(page, state.sessionA);
     expect(idleCancel.status()).toBe(200);
-    expect(((await idleCancel.json()) as { cancelled?: boolean }).cancelled).toBe(true);
+    expect(((await idleCancel.json()) as { cancelled?: boolean }).cancelled).toBe(false);
     await expect(page.locator("[role='status']").filter({ hasText: "Request error" })).toHaveCount(0);
 
     // 发起 run → 第一次 cancel（API 路径等价于 Stop 的服务端动作）→ 200
@@ -357,10 +357,10 @@ test.describe("Session Stop 与 Run 会话隔离", () => {
     // UI 感知到取消并恢复
     await expect(runButton(page)).toBeVisible({ timeout: 20000 });
 
-    // 第二次 cancel（重复 Stop 同样幂等）→ 200 且无异常，UI 不崩、Composer 可用
+    // 第二次 cancel → 200 + cancelled:false；重复 Stop 无异常，UI 不崩、Composer 可用
     const secondCancel = await cancelViaApi(page, state.sessionA);
     expect(secondCancel.status()).toBe(200);
-    expect(((await secondCancel.json()) as { cancelled?: boolean }).cancelled).toBe(true);
+    expect(((await secondCancel.json()) as { cancelled?: boolean }).cancelled).toBe(false);
     await fillComposer(page, "重复 Stop 后仍然可以输入并运行");
     await expect(runButton(page)).toBeEnabled();
     await expect(page.locator("[role='status']").filter({ hasText: "Request error" })).toHaveCount(0);

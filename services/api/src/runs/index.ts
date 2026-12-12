@@ -819,7 +819,7 @@ export type EvolveRuntimeFactory = (context: EvolveTurnContext) => EvolveToolRun
 export interface EvolveTurnContext {
   thinkingMode?: EffectiveRuntimeSettings["thinkingMode"];
   thinkingEffort?: EffectiveRuntimeSettings["thinkingEffort"];
-  approvalMode?: "always_allow" | "ask_for_dangerous";
+  approvalMode?: "always_allow" | "ask_for_dangerous" | "auto";
   /** Publishes `evolve_run.created` into the turn's event stream. */
   emit: RunEventSink;
   /** Pauses the agent's idle clock: the discrimination probe runs real
@@ -1297,6 +1297,7 @@ async function executeAgentRun(
     content: messagePromptContent(message),
   }));
   const pendingManualNotice = previousMessages.at(-1)?.kind === "review_notice" ? previousMessages.at(-1) : undefined;
+  const approvalsByJiuwenSwarm = Boolean(jiuwenSwarmConfigFromEnv());
   const readyReviewFeedback = (await store.listReviewFeedback(sessionId)).filter((feedback) => feedback.status === "ready");
   const reviewFeedbackContext = readyReviewFeedback.length
     ? [
@@ -1320,7 +1321,7 @@ async function executeAgentRun(
         "A manual Reviewer notice is pending. Address its findings in this response by correcting the work or explaining why a finding does not apply, with record evidence.",
         pendingManualNotice.content,
       ] : []),
-      ...(reviewFeedbackContext ? [reviewFeedbackContext] : []),
+      ...(!approvalsByJiuwenSwarm && reviewFeedbackContext ? [reviewFeedbackContext] : []),
     ].join("\n\n"),
   };
   const promptMessages = [...manifestHistory, promptUserMessage];
@@ -1472,7 +1473,6 @@ async function executeAgentRun(
   };
   let mainExecution: ReturnType<typeof runMainRequestExecution> | undefined;
   const externalWaitByExecution = new Map<string, () => () => void>();
-  const approvalsByJiuwenSwarm = Boolean(jiuwenSwarmConfigFromEnv());
   // A call JiuwenSwarm's permission engine stopped, put to the user as one of ours.
   const requestApproval: NonNullable<WorkspaceAgentOptions["requestApproval"]> = async ({ description, resource, summary, toolCallId }, signal) => {
     // With the run as its execution: an approval given before the run (a preflight) must not answer this question.
@@ -1507,12 +1507,31 @@ async function executeAgentRun(
     emitRequired: (permissionRequest) => {
       responseSink.emit({ request: permissionRequest, type: "permission.required" });
     },
+    onAutoAuthorized: (authorization) => {
+      const description = authorization.description;
+      const subagentId = description?.kind === "shell" || description?.kind === "python"
+        ? description.subagentId
+        : undefined;
+      void emit({
+        action: authorization.action,
+        agentId: subagentId ? `subagent:${subagentId}` : "main",
+        authorizationId: authorization.id,
+        executionId: authorization.executionId ?? runId,
+        ...(authorization.reason ? { reason: authorization.reason } : {}),
+        resource: authorization.resource,
+        runId,
+        scope: "execution",
+        source: "auto",
+        type: "permission.auto_authorized",
+      });
+    },
     readEpoch: () => store.getSessionPermissionEpoch(sessionId),
     readAuthorization: (authorizationId) => store.getPermissionAuthorization(authorizationId),
-    // With the JiuwenSwarm backend its permission engine decides before a tool runs; ScienceDiscovery records that.
-    // That path authorizes outright and never waits, so it carries no wait limit.
+    // Record decisions JiuwenSwarm already made without a local wait limit.
+    // The ScienceDiscovery web broker still owns per-query and per-host approval in product-tool mode.
     requestPermission: routeSpecialistPermissions(
       (action, resource, summary, context) => approvalsByJiuwenSwarm && action !== "direct_code" && action !== "sandbox_network"
+        && context?.description?.kind !== "web"
         ? store.authorizeByJiuwenSwarm(sessionId, action, resource, context)
         : store.requestPermission(sessionId, action, resource, summary, withWaitLimit(context)),
       (action, resource, summary, context) => store.requestPermission(sessionId, action, resource, summary, withWaitLimit(context)),
@@ -1696,6 +1715,7 @@ async function executeAgentRun(
     },
     enabledConnectorIds: settingsSnapshot.enabledConnectorIds,
     ...(approvalsByJiuwenSwarm ? { requestApproval } : {}),
+    ...(approvalsByJiuwenSwarm && reviewFeedbackContext ? { turnReviewFeedback: reviewFeedbackContext } : {}),
     memoryGraphEnabled: memoryGraphSink.enabled,
     seedModelContext: Boolean(session.researchSnapshot && promptHistory.length),
     ...createArtifactBindings(store.workspacePath(sessionId), runId),
@@ -2807,6 +2827,7 @@ async function executeAgentRun(
         ...(Object.keys(event.args).length ? { args: structuredClone(event.args) } : {}),
         id: event.toolCallId,
         name: event.toolName,
+        outputStream: toolOutputStreamId(event.toolCallId),
         status: "running",
       };
       traces.set(trace.id, trace);
@@ -3241,7 +3262,10 @@ export async function cancelCurrentSessionRun(
   store.invalidateConnectorConfigurationRequestsForStop(sessionId);
   const active = await findCurrentCancelableRun(store, sessionId);
   if (!active) {
-    sendJson(response, legacyResponse ? 202 : 200, { cancelled: true, sessionId } satisfies CancelRunResult);
+    // The modern Stop client settles from the stored terminal record when
+    // there is no active run: no cancellation SSE will arrive in this case.
+    // Legacy callers retain their historical accepted/idempotent response.
+    sendJson(response, legacyResponse ? 202 : 200, { cancelled: legacyResponse ? true : false, sessionId } satisfies CancelRunResult);
     return;
   }
   cancelledRuns.add(active.id);
@@ -4515,6 +4539,7 @@ export async function streamStoredRunEvents(
   runId: string,
   after: number,
   closeOnTerminal: boolean,
+  statusOnly = false,
 ): Promise<void> {
   const interruption = pendingRunInterruptions.get(store)?.get(runSubscriberKey(sessionId, runId));
   const run = interruption ?? await store.getSessionRun(sessionId, runId);
@@ -4531,12 +4556,24 @@ export async function streamStoredRunEvents(
     "x-sciencediscovery-run-id": run.id,
   });
   response.flushHeaders();
+  // A status-only watcher for a run that already ended gets the one fact it
+  // came for and no replay. Without this it would either read the whole turn's
+  // history or wait for a terminal event that was persisted before it arrived.
+  if (statusOnly && isTerminalRunStatus(run.status)) {
+    writeSse(response, { run, status: run.status, type: "run.status" });
+    response.end();
+    return;
+  }
   let lastSequence = after;
   const key = runSubscriberKey(sessionId, runId);
   let buffering = true;
   const buffered: SessionRunEvent[] = [];
   let sawTerminal = isTerminalRunStatus(run.status);
   const deliver = (record: SessionRunEvent) => {
+    if (statusOnly && record.event.type !== "run.status" && record.event.type !== "run.queued") {
+      if (record.sequence > lastSequence) lastSequence = record.sequence;
+      return;
+    }
     if (record.sequence <= 0) {
       // Live payloads have no durable cursor. A scheduler interruption is
       // replayed from memory until storage can persist its terminal status.
@@ -4566,7 +4603,7 @@ export async function streamStoredRunEvents(
       runLog.info("run_stream_disconnected", { reason: "client_disconnect", runId, sessionId });
     }
   });
-  const replay = interruption ? [] : await store.listSessionRunEvents(sessionId, runId, after);
+  const replay = interruption || statusOnly ? [] : await store.listSessionRunEvents(sessionId, runId, after);
   for (const record of replay) deliver(record);
   buffering = false;
   for (const record of buffered.toSorted((left, right) => left.sequence - right.sequence)) deliver(record);
@@ -4574,6 +4611,17 @@ export async function streamStoredRunEvents(
     createdAt: interruption.finishedAt ?? interruption.createdAt, sequence: 0, sessionId, runId,
     event: { type: "run.status", status: interruption.status, run: interruption, reason: interruption.error },
   });
+  // A terminal status may have been persisted between the first read and the
+  // subscriber registration above. The subscriber now covers anything written
+  // after this point, so one re-read closes that small gap without replaying
+  // the execution history.
+  if (statusOnly && !response.writableEnded) {
+    const current = await store.getSessionRun(sessionId, runId);
+    if (current && isTerminalRunStatus(current.status)) {
+      deliver({ createdAt: current.finishedAt ?? current.createdAt, sequence: 0, sessionId, runId,
+        event: { type: "run.status", status: current.status, run: current } });
+    }
+  }
   if (closeOnTerminal && sawTerminal) response.end();
 }
 

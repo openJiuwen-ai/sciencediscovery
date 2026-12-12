@@ -237,12 +237,18 @@ export function NetworkSettings({ client, onConfirm, toast }: Props) {
                     // and nothing to write, so no dialog and no silent no-op.
                     if (next === mode || blockedReason) return;
                     if (next === "open") {
+                      // #2427: this question is drawn as the design's one
+                      // decision — no context chip (the title already names
+                      // 开放网络), no × or rules, 确定 instead of repeating the
+                      // choice. The variant is opt-in; the other confirmations
+                      // keep the shared shell.
                       onConfirm({
-                        accept: TEXT.settings.network.sandbox.modeOpen,
+                        accept: TEXT.settings.network.sandbox.modeOpenAccept,
                         body: TEXT.settings.network.sandbox.modeOpenWarning,
-                        eyebrow: TEXT.settings.network.sandbox.heading,
+                        eyebrow: "",
                         onAccept: () => choose(next),
                         title: TEXT.settings.network.sandbox.modeOpen,
+                        variant: "plain",
                       });
                       return;
                     }

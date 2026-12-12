@@ -257,7 +257,40 @@ test.describe("确认框", () => {
     const confirm = page.getByRole("dialog", { name: "开放网络" });
     await expect(confirm).toContainText("确定要这样吗？");
     expect(writes()).toHaveLength(0);
-    await confirm.locator(".modal-footer").getByRole("button", { name: "取消", exact: true }).click();
+
+    // #2427 draws the question as one decision: a ~400×173px panel holding the
+    // title, the consequence and the two answers, with no chip, no × and no
+    // rules, over a scrim that dims without blurring. The × is gone, so Escape
+    // is checked here as the keyboard exit that has to stay reachable.
+    // The panel animates in (modalIn, 200ms): measure once it has settled, or
+    // the box is a mid-transition scale rather than the layout's size.
+    await confirm.evaluate(async (el) => {
+      await Promise.all(el.getAnimations({ subtree: true }).map((animation) => animation.finished));
+    });
+    const box = (await confirm.boundingBox())!;
+    expect(box.width).toBeGreaterThanOrEqual(396);
+    expect(box.width).toBeLessThanOrEqual(404);
+    expect(box.height).toBeGreaterThanOrEqual(166);
+    expect(box.height).toBeLessThanOrEqual(182);
+    await expect(confirm.locator(".modal-close")).toHaveCount(0);
+    await expect(confirm.locator(".modal-eyebrow")).toHaveCount(0);
+    await expect(confirm.getByRole("button", { name: "确定", exact: true })).toBeVisible();
+    const shell = await confirm.evaluate((el) => ({
+      blur: getComputedStyle(el.closest(".modal-backdrop")!).backdropFilter,
+      footerRule: getComputedStyle(el.querySelector(".modal-footer")!).borderTopWidth,
+      headerRule: getComputedStyle(el.querySelector(".modal-header")!).borderBottomWidth,
+    }));
+    expect(shell).toEqual({ blur: "none", footerRule: "0px", headerRule: "0px" });
+
+    await page.keyboard.press("Escape");
+    await expect(confirm).toHaveCount(0);
+    await expect(none).toHaveAttribute("aria-pressed", "true");
+    expect(writes()).toHaveLength(0);
+
+    // The footer's 取消 is the other way out, and it writes nothing either.
+    await open.click();
+    await expect(confirm).toBeVisible();
+    await confirm.getByRole("button", { name: "取消", exact: true }).click();
     await expect(confirm).toHaveCount(0);
     await expect(none).toHaveAttribute("aria-pressed", "true");
     expect(writes()).toHaveLength(0);
@@ -265,7 +298,7 @@ test.describe("确认框", () => {
     // Accepting writes the open mode once and says it landed.
     await open.click();
     await expect(confirm).toBeVisible();
-    await confirm.getByRole("button", { name: "开放网络", exact: true }).click();
+    await confirm.getByRole("button", { name: "确定", exact: true }).click();
     await expect(open).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator(".toast.toast-info")).toContainText("沙箱网络已保存");
     expect(writes()).toHaveLength(1);
@@ -506,10 +539,10 @@ test.describe("sidebar", () => {
     await page.getByRole("button", { name: "工作区面板" }).click();
     await expect(page.locator(".workspace-panel")).toBeVisible();
 
-    // 1300 - 76 - 480 - 348 = 396: the column stops where the panel's floor
+    // 1300 - 84 - 480 - 348 = 388: the column stops where the panel's floor
     // and the composer's floor still fit, and it does not fold itself away.
     await dragSidebar(page, 400);
-    expect(await sidebarWidth(page)).toBeLessThanOrEqual(396);
+    expect(await sidebarWidth(page)).toBeLessThanOrEqual(388);
     await expect(page.locator(".workspace-panel")).toBeVisible();
     await expect(page.locator(".app-shell")).not.toHaveClass(/sidebar-hidden/u);
 

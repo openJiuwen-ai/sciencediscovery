@@ -25,6 +25,13 @@ test("the focus trap is one hook, and the dialogs that had their own now use it"
     "views/SystemSettingsDialog.tsx",
     "views/settings/McpModal.tsx",
     "views/settings/SettingsModal.tsx",
+    // #1745: the dialogs that only had Escape now share the same trap, so a Tab
+    // cannot leave them for the page behind the backdrop.
+    "views/PromptDialog.tsx",
+    "views/ArtifactDialog.tsx",
+    "views/evolve/EvolveRuntimeDialog.tsx",
+    "views/idea/IdeaTreeOverrideDialog.tsx",
+    "feedback/FeedbackDialog.tsx",
   ]) {
     const text = source(path);
     assert.match(text, /useDialogFocusTrap\(/u, `${path} uses the shared trap`);
@@ -60,6 +67,11 @@ class FakeNode {
 
   matches(): boolean {
     return false;
+  }
+
+  /** What the hook asks before it moves the focus: is the panel already holding it? */
+  contains(node: FakeNode | null): boolean {
+    return node === this || this.controls.includes(node as FakeNode);
   }
 
   querySelectorAll(): FakeNode[] {
@@ -107,7 +119,9 @@ function installStubs(): () => void {
 }
 
 /** Mounts the hook the way a dialog does: a panel ref, and the hook pointed at it. */
-async function mountProbe(options: { initial?: "first" | "panel"; returnFocus?: FakeNode } = {}) {
+async function mountProbe(
+  options: { initial?: "first" | "panel"; returnFocus?: FakeNode; selfFocusFirst?: boolean } = {},
+) {
   const opener = new FakeNode("opener");
   const first = new FakeNode("first");
   const middle = new FakeNode("middle");
@@ -116,6 +130,18 @@ async function mountProbe(options: { initial?: "first" | "panel"; returnFocus?: 
   panel.controls = [first, middle, last];
   activeElement = opener;
 
+  /**
+   * A field that takes the focus the way `autoFocus` does: React applies it
+   * during the commit, so a layout effect here runs before the trap's passive
+   * effect and reproduces the order the real dialogs hit.
+   */
+  function SelfFocused({ node }: { node: FakeNode }) {
+    React.useLayoutEffect(() => {
+      node.focus();
+    }, [node]);
+    return null;
+  }
+
   function Probe() {
     const panelRef = useRef<HTMLElement>(null);
     useDialogFocusTrap(panelRef, {
@@ -123,7 +149,11 @@ async function mountProbe(options: { initial?: "first" | "panel"; returnFocus?: 
       returnFocus: options.returnFocus as unknown as HTMLElement | undefined,
     });
     // No JSX: this file stays .ts so the map entry keeps pointing at it.
-    return React.createElement("div", { className: "probe-panel", ref: panelRef });
+    return React.createElement(
+      "div",
+      { className: "probe-panel", ref: panelRef },
+      options.selfFocusFirst === true ? React.createElement(SelfFocused, { node: first }) : null,
+    );
   }
 
   let view!: ReactTestRenderer;
@@ -199,5 +229,37 @@ test("a panel that wants the keyboard itself takes the focus, not its first cont
   } finally {
     await act(async () => stage.view.unmount());
     restore();
+  }
+});
+
+test("a field the dialog focused itself keeps the focus, and closing still returns it to the opener", async () => {
+  const restore = installStubs();
+  const stage = await mountProbe({ selfFocusFirst: true });
+  try {
+    // The probe's layout effect focused `first` the way `autoFocus` does, after
+    // the commit and before the trap's effect. The trap has to leave it alone:
+    // moving on to `controls()[0]` would be the same element here, so the count
+    // is what tells the two paths apart.
+    assert.equal(activeElement, stage.first, "the field keeps the focus it was given");
+    assert.equal(stage.first.focusCount, 1, "and the trap did not focus a control of its own choosing");
+  } finally {
+    await act(async () => stage.view.unmount());
+    restore();
+  }
+  assert.equal(activeElement, stage.opener, "closing returns the focus to the opener, not to the field");
+});
+
+test("each newly wired dialog can take the focus itself and names the ref (#1745)", () => {
+  for (const path of [
+    "views/PromptDialog.tsx",
+    "views/ArtifactDialog.tsx",
+    "views/evolve/EvolveRuntimeDialog.tsx",
+    "views/idea/IdeaTreeOverrideDialog.tsx",
+    "feedback/FeedbackDialog.tsx",
+  ]) {
+    const text = source(path);
+    assert.match(text, /ref=\{panel\}/u, `${path} attaches the trap's ref to its surface`);
+    assert.match(text, /tabIndex=\{-1\}/u, `${path} lets its surface take the focus`);
+    assert.match(text, /role="dialog"/u, `${path} is still a dialog`);
   }
 });

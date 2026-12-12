@@ -200,8 +200,11 @@ test('the guard uses actions:read with the workflow token and no new secret', ()
   assert.match(guardJob, /GH_TOKEN: \$\{\{ github\.token \}\}/);
   assert.match(guardJob, /outputs:\n      run: \$\{\{ steps\.check\.outputs\.run \}\}/);
   assert.doesNotMatch(guardJob, /\$\{\{ secrets\.|secrets: inherit/);
-  // The only broad credential is the existing reusable workflow's inherit.
-  assert.doesNotMatch(nightly.replace('    secrets: inherit\n', ''), /\$\{\{ secrets\./);
+  // The only broad credential is the existing reusable workflow's inherit; the
+  // GitCode upload is handed the one token it needs, by name, and nothing else.
+  const withoutInherit = nightly.replace('    secrets: inherit\n', '');
+  assert.doesNotMatch(withoutInherit.replace(/^ {6}GITCODE_TOKEN: \$\{\{ secrets\.GITCODE_TOKEN \}\}$/m, ''),
+    /\$\{\{ secrets\./);
 });
 
 test('stamp, gate, external ST and report obey the nightly guard', () => {
@@ -216,6 +219,64 @@ test('stamp, gate, external ST and report obey the nightly guard', () => {
   assert.match(gate, /profile: daily/);
   assert.match(gate, /release-version: \$\{\{ needs\.stamp\.outputs\.version \}\}/);
   assert.match(external, /needs: \[guard, stamp\]\n    if: needs\.guard\.outputs\.run == 'true'/);
-  assert.match(report, /needs: \[guard, stamp, gate, st-external\]\n    if: always\(\) && needs\.guard\.outputs\.run == 'true'/);
+  assert.match(report, /needs: \[guard, stamp, gate, st-external, publish-gitcode\]\n    if: always\(\) && needs\.guard\.outputs\.run == 'true'/);
   assert.match(report, /\[\[ "\$\{RESULT\}" == "success" && "\$\{EXTERNAL_ST_RESULT\}" == "success" \]\]/);
+});
+
+test('the GitCode upload runs on the schedule, on request, and behind the gate', () => {
+  // A dispatch starts from off: mirroring puts binaries on a public download
+  // page, and a dispatch is a person choosing to build.
+  assert.match(nightly, /push-to-gitcode:\n\s+description: .*\n\s+type: boolean\n\s+default: false/);
+  // A schedule carries no inputs at all, so the event is the only thing that can
+  // turn it on there; the decide step is what reads the event.
+  const stamp = jobBlock(nightly, 'stamp');
+  assert.match(stamp, /publish: \$\{\{ steps\.decide\.outputs\.publish \}\}/);
+  assert.match(stamp, /INPUT_PUBLISH: \$\{\{ inputs\['push-to-gitcode'\] \}\}/);
+  assert.match(stamp, /if \[\[ "\$\{EVENT\}" == "schedule" \]\]; then\n\s+publish=true\n\s+sign_macos=true/,
+    'a scheduled night has to mirror by itself: no input exists to ask it to');
+  const publish = jobBlock(nightly, 'publish-gitcode');
+  // Both halves of the gate, not just the build. A download page cannot take a
+  // binary back, so a nightly whose own external ST failed must not reach one.
+  assert.match(publish, /needs: \[guard, stamp, gate, st-external\]\n/);
+  assert.match(publish, /if: \$\{\{ needs\.stamp\.outputs\.publish == 'true' && needs\.guard\.outputs\.run == 'true' && needs\.gate\.result == 'success' && needs\.st-external\.result == 'success' \}\}/);
+  assert.match(publish, /uses: \.\/\.github\/workflows\/publish-gitcode\.yml/);
+  // A nightly has no version of its own to release: it writes the date-labelled
+  // daily release and the date it was stamped with, never a versioned one.
+  assert.match(publish, /gitcode-tag: daily\n/);
+  assert.match(publish, /build-label: \$\{\{ needs\.stamp\.outputs\.date \}\}/);
+  assert.match(publish, /require-unified-version: false/);
+  // A nightly writes the release's own names, the same a Package build of that
+  // date writes: no qualifier, no `nightly` in the published file names.
+  assert.ok(!publish.includes("artifact-qualifier"), 'the nightly must not prefix the published names');
+  // The unsigned suffix follows whether this run signed. A constant here would
+  // mislabel a signed DMG (or reserve the signed name for a build that never
+  // signed it), so the value has to be an expression over the run's decision.
+  assert.match(publish, /macos-dmg-unsigned: \$\{\{ needs\.stamp\.outputs\.sign_macos != 'true' \}\}/,
+    "the DMG name must follow the run's signing decision, not a constant");
+});
+
+test('the macOS signing choice is on for the schedule, off for a dispatch, and reaches the build', () => {
+  // Off for a dispatch: the signed chain needs the repo's Developer ID and
+  // notary secrets and adds ~35-45 min of codesign and notarization to the
+  // macOS job, so a dispatch pays it only when it asks.
+  assert.match(nightly, /sign-macos:\n\s+description: .*\n\s+type: boolean\n\s+default: false/);
+  // On for a scheduled night, which has no inputs to ask with.
+  const stamp = jobBlock(nightly, 'stamp');
+  assert.match(stamp, /sign_macos: \$\{\{ steps\.decide\.outputs\.sign_macos \}\}/);
+  assert.match(stamp, /if \[\[ "\$\{EVENT\}" == "schedule" \]\]; then\n\s+publish=true\n\s+sign_macos=true/,
+    'a scheduled night has to sign by itself: no input exists to ask it to');
+  assert.match(stamp, /INPUT_SIGN: \$\{\{ inputs\['sign-macos'\] \}\}/);
+  // It has to reach the reusable workflow as a boolean, or the decision is
+  // decoration: `needs.*.outputs.*` is a string and ci.yml declares the input
+  // as `type: boolean`, so the raw form makes the Gate job fail to start.
+  const gate = jobBlock(nightly, 'gate');
+  assert.match(gate, /macos-signed: \$\{\{ needs\.stamp\.outputs\.sign_macos == 'true' \}\}/,
+    'the boolean input must receive a comparison, not the output string');
+  assert.doesNotMatch(gate, /macos-signed: \$\{\{ needs\.stamp\.outputs\.sign_macos \}\}/,
+    'the raw output is a string, so the Gate workflow_call never starts');
+  // ci.yml must declare it and hand it to the policy step: macos_signed is the
+  // only thing the macOS job reads to decide whether it signs.
+  const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  assert.match(jobBlock(ci, 'policy'), /CI_REQUESTED_MACOS_SIGN: \$\{\{ inputs\['macos-signed'\] \}\}/);
+  assert.match(ci, /\n      macos-signed:\n        description: >-\n[\s\S]*?\n        type: boolean\n        default: false/);
 });

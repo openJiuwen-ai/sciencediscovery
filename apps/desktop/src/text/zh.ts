@@ -402,6 +402,13 @@ export const ZH = {
     /** Shown as the tooltip on a session name, for the gesture nothing else
      *  announces. The same rename is in the row's `⋯` menu. */
     renameHint: "双击改名",
+    /** A Session row's own unfinished run. One per row: the server already
+     *  picked the highest-priority run, so the three are alternatives. */
+    runStatus: {
+      blocked: "等待授权",
+      queued: "排队中",
+      running: "运行中",
+    },
   },
 
   sessionBar: {
@@ -647,12 +654,21 @@ export const ZH = {
     ideaTree: "研究思路树",
     experts: "专家",
     expertsNone: "无",
+    environment: "科学环境",
+    environmentFollowGlobal: "跟随全局",
+    environmentSettingsFailed: "无法读取会话环境设置。",
+    environmentMissing: "该环境已失效",
+    environmentMissingHint: "原先选择的外部环境已不在列表中。请重新选择，或改为跟随全局。",
+    environmentManaged: "托管环境",
+    environmentHint: "只影响之后的执行；切换会结束当前持久内核。",
+    environmentLoadFailed: "无法读取环境列表。",
+    environmentNone: "没有可用的外部环境",
     expertsHint: "为此对话绑定一位个人专家。",
     expertsBindingHint: "绑定只把该角色的指令应用到主智能体；外部运行时仅在你用该专家 ID 显式委派任务时启动。",
     expertsDisabled: "已停用",
     boundExpertDisabledHint: "该专家已从新选择中停用，但当前会话仍保留绑定。选择“无”后，后续轮次不再使用它。",
     expertsBoundUnavailable: "已绑定专家（不可用）",
-    boundExpertUnavailableHint: "当前会话仍保留着一位专家的绑定，只是暂时读不到它的名称或可用状态。请在“设置 → 专家”中确认或解除绑定；这里不会把它当成未绑定。",
+    boundExpertUnavailableHint: "当前会话仍保留着一位专家的绑定，只是暂时读不到它的名称或可用状态。请在左侧窄栏的「专家」中确认或解除绑定；这里不会把它当成未绑定。",
     expertsSearch: "请输入关键字搜索",
     expertsEmpty: "没有匹配的专家。",
     expertsLoading: "正在读取专家…",
@@ -661,6 +677,8 @@ export const ZH = {
     permission: "请求批准",
     permissionMode: "权限模式",
     permissionAskDesc: "编辑外部文件和使用互联网时始终询问",
+    permissionAuto: "自动审批",
+    permissionAutoDesc: "只读操作直接执行，其余仍会询问",
     permissionFull: "完全访问",
     permissionFullDesc: "可不受限制地访问互联网和您电脑上的任何文件",
     /** The pill stays usable during a run (#1330): the switch applies to the
@@ -1013,6 +1031,8 @@ export const ZH = {
     unknownEvents: (count: number) => `有 ${count} 个本版本不认识的事件被跳过。`,
     sandboxNetworkAuthorized: ({ hosts, purpose, runner }: { hosts: string; purpose: string; runner: string }) =>
       `完全访问已自动批准本次执行的沙箱网络访问（${runner}）：${hosts}。用途：${purpose}。范围：仅本次执行。`,
+    autoApprovedCount: (count: number) => `自动审批已放行 ${count} 次`,
+    autoApprovedDetail: ({ action, reason }: { action: string; reason: string }) => `${action}：${reason}`,
     /** 运行中发来的、读不出来的更新：运行本身继续了，但这一轮可能缺一段。
      *  故意用日常说法，不向用户暴露协议或格式名词。 */
     malformedFrames: (count: number) => `有 ${count} 条更新无法读取，已跳过。`,
@@ -1211,7 +1231,7 @@ export const ZH = {
       },
       settings: {
         title: "设置",
-        body: "左侧窄栏里的「设置」打开配置面板：模型、技能、MCP 服务器、专家和网络都在这里，改完立即生效，不需要保存。",
+        body: "左侧窄栏里，「技能」「MCP」「专家」是独立入口，直接打开对应页面；「设置」打开其余配置面板（模型、网络等），改完立即生效，不需要保存。",
       },
       panel: {
         title: "右侧栏",
@@ -1646,6 +1666,15 @@ export const ZH = {
           settings: "项目或全局设置",
         },
       },
+      /** #2368：服务商卡片的标题、凭据状态与最近一次测试；模型行保留各自的操作。 */
+      modelCount: (count: number) => `${count} 个模型`,
+      tokenSaved: "已保存 API key",
+      tokenMissing: "缺少 API key",
+      tokenOptional: "无需 API key",
+      providerEmpty: "这个服务商下还没有模型。",
+      standalone: "独立模型",
+      /** 没有对应服务商记录的 profile 的卡片说明。 */
+      standaloneHint: "这个模型没有服务商记录，原有操作仍然可用。",
     },
     skills: {
       detail: "详情",
@@ -1934,6 +1963,10 @@ export const ZH = {
         modeNone: "无网络",
         modeAllowlist: "域名白名单",
         modeOpen: "开放网络",
+        /** #2427 CF-T1: the confirmation's own button. The title above it
+         *  already says 开放网络, so the button answers 确定 rather than
+         *  repeating the choice. */
+        modeOpenAccept: "确定",
         modeOpenWarning: "开放网络意味着沙箱里的任何代码都能访问任意地址，只保留私网过滤。确定要这样吗？",
         switching: "正在保存网络设置，保存完成前不能切换模式。",
         staleMode: "无法读取当前的沙箱网络设置；重新加载后才能切换模式。",
@@ -2612,6 +2645,35 @@ export const ZH = {
           install: "安装",
           revision: "版本",
           noSnapshot: "暂无软件包快照。",
+          externalAdd: "添加已有环境",
+          externalTitle: "添加已有环境",
+          externalHint: "选择本机已有的 venv 或 conda 环境。平台只读使用，不写入该环境。",
+          externalPath: "解释器路径",
+          externalPathHint: "填 Python 解释器的绝对路径，例如 …/bin/python；也可以填环境目录。",
+          externalValidate: "校验",
+          externalValidating: "校验中…",
+          externalValidationRequired: "请先校验解释器。",
+          externalVersion: "Python 版本",
+          externalInterpreter: "解释器",
+          externalPackages: "已安装软件包",
+          externalNoPackages: "没有读到软件包。",
+          externalValid: "可用",
+          externalWarning: "可用（有警告）",
+          externalInvalid: "不可用",
+          externalReadOnly: "外部环境 · 只读",
+          externalDefault: "默认",
+          externalUnavailable: "外部环境不可用",
+          externalAuthorize: "允许安装软件包",
+          externalAuthorized: "外部环境 · 可安装",
+          externalAuthorizeTitle: "允许向这个环境安装软件包？",
+          externalAuthorizeBody: "平台会在你的机器上直接运行 pip、依赖包的构建脚本和安装后的清点脚本，并写入你的环境，可能升级、覆盖或与已有包冲突。关闭授权后不再写入。",
+          externalAuthorizeHint: "默认只读；只有明确授权后，平台发起的安装才会写入这个环境。",
+          externalSetDefault: "设为默认",
+          externalClearDefault: "取消默认",
+          externalRemoveTitle: "删除外部环境？",
+          externalRemoveBody: "只删除这条记录，不会删除或修改你机器上的 Python 环境。",
+          externalCreate: "保存",
+          externalCreating: "保存中…",
           sources: "全局安装源",
           sourcesHint: "所有 Runner 共用的软件包下载源，用于后续初始化和安装；已安装的软件包保持不变。",
           conda: "Conda 源",
@@ -3377,7 +3439,7 @@ export const ZH = {
     archivedBackToSessions: "返回会话管理",
     archivedComposer: "已归档的会话不能发消息，恢复后即可继续。",
     draftNotSent: "这条消息没有发送：会话已切换，当前输入框里已有内容，未被覆盖。",
-    archiveBlockedByRun: "会话正在运行，等它结束后再归档或恢复。",
+    archiveBlockedByRun: "会话还有未结束的任务（运行中、等待授权或排队），结束或停止后再归档或恢复。",
     archiveTearsDownKernel: "归档会停掉它在运行的科研内核，尚未落盘的内存不会随之恢复。",
     /** A Project takes its Sessions with it, so the sentence has to say so —
      *  deleting one Session is not what the reader is agreeing to. */

@@ -300,6 +300,31 @@ test('mixed, non-documentation and unknown diffs preserve all existing profile s
 });
 
 
+test('only a dispatch that asks for it turns the signed macOS chain on', () => {
+  const signed = { signMacos: true };
+  const plain = {};
+  // daily is the profile a nightly runs: ad-hoc unless the dispatch says
+  // otherwise, because the signed chain needs the repo's signing secrets.
+  assert.equal(route('workflow_dispatch', 'daily', 'jiuwenswarm', null, undefined, plain).macos_signed, false);
+  assert.equal(route('workflow_dispatch', 'daily', 'jiuwenswarm', null, undefined, signed).macos_signed, true);
+  // Credentials never follow an input: pull_request and merge_group are routed
+  // to profiles with no desktop job, so the flag cannot switch the chain on.
+  assert.equal(route('pull_request', 'daily', 'jiuwenswarm', null, undefined, signed).macos_signed, false);
+  assert.equal(route('merge_group', 'daily', 'jiuwenswarm', null, undefined, signed).macos_signed, false);
+  assert.equal(route('workflow_dispatch', 'pr', 'jiuwenswarm', null, undefined, signed).macos_signed, false);
+  // A release build has the desktop job too, and still only signs on request.
+  assert.equal(route('workflow_dispatch', 'release', 'jiuwenswarm', null, undefined, plain).macos_signed, false);
+  assert.equal(route('workflow_dispatch', 'release', 'jiuwenswarm', null, undefined, signed).macos_signed, true);
+  // Package keeps its platform-driven answer: the flag cannot override it.
+  assert.equal(route('workflow_dispatch', 'package', 'jiuwenswarm', null, 'macos', signed).macos_signed, false);
+  assert.equal(route('workflow_dispatch', 'package', 'jiuwenswarm', null, 'macos-signed', plain).macos_signed, true);
+  // And the flag may move that one bit only: a different job set would change
+  // what the gate expects to have run.
+  const a = route('workflow_dispatch', 'daily', 'jiuwenswarm', null, undefined, plain);
+  const b = route('workflow_dispatch', 'daily', 'jiuwenswarm', null, undefined, signed);
+  assert.deepEqual(Object.keys(a).filter(key => String(a[key]) !== String(b[key])), ['macos_signed']);
+});
+
 test('package policy selects the coupled installers, macOS, or all without test layers', () => {
   const cases = [
     [undefined, ['binary', 'windows-desktop']],

@@ -92,10 +92,10 @@ test.describe("Desktop Skill import and editing", { tag: ["@isolation:global", "
 
   /**
    * E2E-META
-   * Purpose: A desktop user imports a SKILL.md into the installed catalog, finds it in 设置 › 技能, reads it on
+   * Purpose: A desktop user imports a SKILL.md into the installed catalog, finds it in 侧栏 › 技能, reads it on
    *   its own page, edits its instructions from the row's menu, exports the saved package, and deletes it.
    * Steps:
-   *   1. Open 设置 › 技能 on the desktop entry; the Skill about to be imported is not listed.
+   *   1. Open 侧栏 › 技能 on the desktop entry; the Skill about to be imported is not listed.
    *   2. 添加技能 › 上传技能: hand the view one file; the import reports the package by name.
    *   3. Open the card: the bar names 技能 › Skill, the page names and describes it, and renders SKILL.md under 文件.
    *   4. From the row's chevron menu, open 编辑 and rewrite 指令; 保存 reports the save.
@@ -177,7 +177,7 @@ test.describe("Desktop Skill import and editing", { tag: ["@isolation:global", "
     const projectId = workspace.project?.id ?? workspace.id;
 
     journey.scenario({
-      goal: "一位桌面用户把单个 SKILL.md 导入已安装的技能目录，在「设置 › 技能」里打开它的详情页读完说明，"
+      goal: "一位桌面用户把单个 SKILL.md 导入已安装的技能目录，在「侧栏 › 技能」里打开它的详情页读完说明，"
         + "再从条目的下三角菜单编辑指令、导出技能包，最后删除它；保存后新指令生效，"
         + "表单没有展示的 frontmatter 字段（如许可证）不丢。",
       preconditions: [
@@ -193,12 +193,12 @@ test.describe("Desktop Skill import and editing", { tag: ["@isolation:global", "
 
     try {
       await journey.step(
-        "打开桌面设置里的技能页",
+        "打开桌面侧栏里的技能页",
         "技能列表可用，并且还没有这次要导入的那一个。",
         async () => {
           await page.goto(DESKTOP_ORIGIN);
           await page.locator('.rail-item[data-guide="settings"]').click();
-          await settings.getByRole("navigation", { name: copy.nav })
+          await page.locator(".rail")
             .getByRole("button", { name: new RegExp(`^${copy.skills}$`) }).click();
           await expect(settings.locator(".settings-list")).toBeVisible();
           await expect(settings.locator(".settings-card").filter({ hasText: name })).toHaveCount(0);

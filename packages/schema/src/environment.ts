@@ -45,6 +45,16 @@ export interface ExternalEnvironmentValidation {
   warning?: string;
 }
 
+/** One authorized write, with the package inventory before and after it. */
+export interface ExternalEnvironmentInstallAudit {
+  at: string;
+  before: ExternalEnvironmentPackage[];
+  after: ExternalEnvironmentPackage[];
+  packages: string[];
+  /** Set when pip wrote but the post-install inventory could not be read. */
+  error?: string;
+}
+
 export interface ExternalEnvironmentDetails {
   architecture: string;
   /** Absolute path the user supplied, kept for display and support. */
@@ -57,8 +67,9 @@ export interface ExternalEnvironmentDetails {
   provenanceId: string;
   pythonVersion: string;
   validation: ExternalEnvironmentValidation;
-  /** Default off; PR4 adds the authorized install path. */
+  /** Default off; authorized writes are recorded in installAudit. */
   installAuthorized: boolean;
+  installAudit?: ExternalEnvironmentInstallAudit[];
 }
 
 /** What the Runner can tell a caller before it creates an external environment. */
@@ -559,6 +570,8 @@ export interface ScientificEnvironmentSetup {
     micromamba: ScientificEnvironmentSetupComponentStatus;
   };
   error: string | null;
+  /** External-environment support is a Runner capability, reported alongside setup. */
+  external?: ExternalEnvironmentCapability;
   /** Compatibility alias for clients that predate the structured progress fields. */
   lastError?: string;
   managedProvisioner: boolean;
@@ -595,9 +608,19 @@ export interface ScientificEnvsCapability {
  * runner reports why here and fails such executions instead of running them
  * unfiltered.
  */
+export type SandboxNetworkEnforcement = "namespace" | "seatbelt" | "proxy";
+
 export interface SandboxNetworkCapability {
   available: boolean;
   modes: SandboxNetworkMode[];
+  /**
+   * Whether this host can actually stop traffic outside `modes`. A network
+   * namespace or a deny-by-default profile can; proxy environment variables
+   * cannot, and a client that ignores them reaches the host network (#2056).
+   * Additive: absent means an older Runner that cannot say.
+   */
+  enforced?: boolean;
+  enforcement?: SandboxNetworkEnforcement;
   unavailableReason?: string;
 }
 
@@ -622,6 +645,12 @@ export interface RunnerExecutionCapability {
     /** `python` and the managed Shell usable. An absent `shell` field stays unknown, not false. */
     shell: boolean;
   };
+  /**
+   * Whether outbound network for this Runner is confined by the host rather
+   * than by proxy environment variables. Additive, and never inferable from
+   * `ready`: `ready` is the execution channel, not evidence of isolation.
+   */
+  networkIsolation?: "enforced" | "proxy-only";
   detail?: string;
   platform?: "linux" | "macos" | "windows";
   shell?: {

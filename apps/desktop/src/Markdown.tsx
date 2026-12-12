@@ -22,6 +22,9 @@ import { CheckpointCard } from "./views/CheckpointCard.js";
 
 interface Props {
   children: string;
+  /** The document the prose belongs to, so a relative image is read from the
+   *  document's own directory. Absent in the transcript. */
+  documentPath?: string;
   /** Opens the memory card for a chip in a final report. Without one the
    *  citation still renders as a chip, but it cannot be pressed: a report
    *  shown somewhere with no card surface would otherwise look interactive
@@ -53,13 +56,13 @@ interface Props {
  * card built from a transient tool call would be gone after a reload. See
  * `evolve/checkpoint.ts` for the fence and its parsing rules.
  */
-export const Markdown = memo(function Markdown({ children, onReferenceClick, references, workspaceMedia }: Props) {
+export const Markdown = memo(function Markdown({ children, documentPath, onReferenceClick, references, workspaceMedia }: Props) {
   const segments = splitEvolveCheckpoints(children);
   // The common answer has no fence at all, and then this is exactly the plain
   // renderer — no extra wrapper, no keys the transcript has to carry.
   if (segments.length === 1 && segments[0]!.kind === "markdown") {
     return (
-      <MarkdownProse onReferenceClick={onReferenceClick} references={references} workspaceMedia={workspaceMedia}>
+      <MarkdownProse documentPath={documentPath} onReferenceClick={onReferenceClick} references={references} workspaceMedia={workspaceMedia}>
         {segments[0]!.text}
       </MarkdownProse>
     );
@@ -78,7 +81,7 @@ export const Markdown = memo(function Markdown({ children, onReferenceClick, ref
             />
           )
           : (
-            <MarkdownProse key={`prose-${index}`} onReferenceClick={onReferenceClick} references={references} workspaceMedia={workspaceMedia}>
+            <MarkdownProse documentPath={documentPath} key={`prose-${index}`} onReferenceClick={onReferenceClick} references={references} workspaceMedia={workspaceMedia}>
               {segment.text}
             </MarkdownProse>
           )

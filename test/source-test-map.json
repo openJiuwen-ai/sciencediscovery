@@ -14,6 +14,18 @@
       ]
     },
     {
+      "source": "services/api/src/native-web.fixture.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/native-web-search.st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/review-source-http.fixture.ts",
       "risk": "P2",
       "owner": "api",
@@ -51,6 +63,11 @@
           "source": "services/api/src/composer-reference-lifecycle.st.test.ts",
           "layer": "st",
           "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/launcher-run-input-lifecycle.st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
         }
       ]
     },
@@ -66,6 +83,11 @@
         },
         {
           "source": "services/api/src/account-body.st.test.ts",
+          "layer": "st",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/environment-catalog-lifecycle.st.test.ts",
           "layer": "st",
           "complexity": "C2"
         }
@@ -257,6 +279,23 @@
         {
           "source": "apps/web/tests/ResearchPackageActions.test.tsx",
           "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/SessionEnvironmentRow.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/session-environment-row.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/e2e/session-environment.spec.ts",
+          "layer": "ui-st",
           "complexity": "C3"
         }
       ]
@@ -2563,6 +2602,40 @@
       ]
     },
     {
+      "source": "apps/desktop/src/views/idea/IdeaTree.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/idea-tree-view.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/e2e/idea-tree-fullscreen.spec.ts",
+          "layer": "ui-st",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/idea/IdeaResearchPanel.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/idea-tree-panel.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/e2e/idea-tree-fullscreen.spec.ts",
+          "layer": "ui-st",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/idea/IdeaResearchLabels.ts",
       "risk": "P1",
       "owner": "desktop",
@@ -2702,6 +2775,18 @@
         },
         {
           "source": "apps/desktop/tests/api-trajectory.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/api/types.ts",
+      "risk": "P2",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/api-client.test.ts",
           "layer": "ut",
           "complexity": "C2"
         }
@@ -4275,6 +4360,18 @@
       ]
     },
     {
+      "source": "apps/desktop/src/views/NavigationGlyph.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/account-gate.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "apps/desktop/src/views/SidebarToggle.tsx",
       "risk": "P1",
       "owner": "desktop",
@@ -4631,6 +4728,11 @@
           "source": "apps/desktop/tests/workspace-queue.test.ts",
           "layer": "ut",
           "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/tests/workspace-session-runs.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
@@ -4675,6 +4777,18 @@
       "tests": [
         {
           "source": "apps/desktop/tests/session-archive.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/app/session-runs.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/workspace-session-runs.test.ts",
           "layer": "ut",
           "complexity": "C2"
         }
@@ -5498,6 +5612,11 @@
           "source": "services/api/src/runs/index.test.ts",
           "layer": "ut",
           "complexity": "C3"
+        },
+        {
+          "source": "services/api/src/session-list-active-run.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
@@ -5669,6 +5788,16 @@
           "source": "services/api/src/store-deletion.test.ts",
           "layer": "ut",
           "complexity": "C3"
+        },
+        {
+          "source": "services/api/src/store.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        },
+        {
+          "source": "services/api/src/session-list-active-run.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
@@ -5776,6 +5905,23 @@
         {
           "source": "services/api/src/evolution/orchestrator.test.ts",
           "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/use-flyout-placement.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/session-environment-row.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/e2e/session-environment.spec.ts",
+          "layer": "ui-st",
           "complexity": "C3"
         }
       ]

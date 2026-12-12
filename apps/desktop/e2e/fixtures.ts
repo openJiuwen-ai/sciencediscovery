@@ -215,6 +215,11 @@ export interface MockOptions {
    *  with no entry reads as the fixture's small CSV. A string is served as
    *  `text/plain`; `FileContent` carries bytes of its own type. */
   fileContents?: Record<string, FileContent | string>;
+  /** External environments offered to the settings pane and the Session row. */
+  externalEnvironments?: JsonRecord[];
+  /** The Session's environment override: absent follows the global default,
+   *  `null` pins the managed environment, a string pins an external record. */
+  sessionEnvironment?: string | null;
   runners?: unknown[];
   connectors?: JsonRecord[];
   skills?: JsonRecord[];
@@ -308,6 +313,11 @@ export interface MockState {
   artifacts: unknown[];
   connectors: JsonRecord[];
   files: unknown[];
+  /** External environments the settings pane and the Session row can offer. */
+  externalEnvironments: JsonRecord[];
+  /** The Session's environment override: absent follows the global default,
+   *  `null` pins the managed environment, a string pins an external record. */
+  sessionEnvironment?: string | null;
   mcpServers: JsonRecord[];
   /** 设置 › 科学记忆 and the state read beside it. */
   memorySettings: {
@@ -576,7 +586,9 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
   const state: MockState = {
     artifacts: [...(options.artifacts ?? [])],
     connectors: [...(options.connectors ?? [])],
+    externalEnvironments: structuredClone(options.externalEnvironments ?? []),
     files: [...(options.files ?? [])],
+    ...(options.sessionEnvironment !== undefined ? { sessionEnvironment: options.sessionEnvironment } : {}),
     mcpServers: [...(options.mcpServers ?? [])],
     memorySettings: {
       backend: "local",
@@ -791,7 +803,7 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
         const profile: ModelRecord = {
           id: `model-${state.models.length + 1}`,
           model: input.model ?? "",
-          name: String(provider?.name ?? "自定义网关"),
+          name: `${provider?.name ?? "自定义网关"} · ${input.model ?? ""}`,
           providerId: providerModel[1],
         };
         state.models.push(profile);
@@ -1721,6 +1733,32 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
 
       if (path === "/api/environment-source-settings" && method === "GET") {
         return json(route, 200, { condaSource: "upstream", pipSource: "upstream" });
+      }
+      if (path === "/api/environments/default" && method === "GET") {
+        return json(route, 200, { environmentId: null });
+      }
+      if (path === "/api/environments" && method === "GET") {
+        return json(route, 200, state.externalEnvironments);
+      }
+      const sessionSettings = /^\/api\/sessions\/([^/]+)\/settings$/.exec(path);
+      if (sessionSettings && method === "GET") {
+        return json(route, 200, {
+          effective: { externalEnvironmentId: state.sessionEnvironment },
+          overrides: state.sessionEnvironment === undefined ? {} : { externalEnvironmentId: state.sessionEnvironment },
+          sources: {},
+        });
+      }
+      const sessionEnvironment = /^\/api\/sessions\/([^/]+)\/environment$/.exec(path);
+      if (sessionEnvironment && method === "PUT") {
+        const input = await route.request().postDataJSON() as { mode?: string; environmentId?: string };
+        state.sessionEnvironment = input.mode === "inherit"
+          ? undefined
+          : input.mode === "managed" ? null : input.environmentId;
+        return json(route, 200, {
+          effective: { externalEnvironmentId: state.sessionEnvironment },
+          overrides: state.sessionEnvironment === undefined ? {} : { externalEnvironmentId: state.sessionEnvironment },
+          sources: {},
+        });
       }
       const environmentRead = /^\/api\/runners\/([^/]+)\/(environment-setup|environments|environment-revisions)$/.exec(path);
       if (environmentRead && method === "GET") {

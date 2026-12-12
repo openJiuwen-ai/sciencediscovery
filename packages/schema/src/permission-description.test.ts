@@ -39,6 +39,10 @@ test("shell and python descriptions keep the command that will run", () => {
     normalizePermissionDescription({ command: "print(1)", kind: "python" }),
     { command: "print(1)", kind: "python" },
   );
+  assert.deepEqual(
+    normalizePermissionDescription({ command: "cat notes.md", cwd: "sub", kind: "shell" }),
+    { command: "cat notes.md", cwd: "sub", kind: "shell" },
+  );
   // Older requests, and requests from a client that does not send it, stay valid.
   assert.deepEqual(normalizePermissionDescription({ kind: "shell" }), { kind: "shell" });
   assert.deepEqual(normalizePermissionDescription({ command: 42, kind: "python" }), { kind: "python" });
