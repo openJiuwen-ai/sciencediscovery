@@ -200,18 +200,20 @@ python -c "import importlib.util; print(importlib.util.find_spec('sciencediscove
   package as before — `python -c "import shutil, sciencediscovery_evolve.evaluator_support as s;
   shutil.copy(s.__file__, '.')"`.
 - **It prints `False`, packaged app**: the frozen services launcher carries the readable file as
-  data. Its path is fixed by the installer payload, so look in these two places and use the first
-  one that exists:
-  - `<install>/resources/envs-template/frozen/sd-services/sd-services/sd-services.exe` on Windows,
-    the same path with a bare `sd-services` on macOS (the install root is wherever the app was
-    installed; this is the `envs-template` onedir the shell hands the backend as
-    `SCIENCE_AGENT_SD_SERVICES_EXE`);
+  data. Its path is fixed by the installer payload, so look in these places and use the first one
+  that exists:
+  - Windows: `<install>\resources\envs-template\frozen\sd-services\sd-services\sd-services.exe`,
+    where the install root is the folder holding `ScienceDiscovery.exe`;
+  - macOS: `<install>/ScienceDiscovery.app/Contents/Resources/envs-template/frozen/sd-services/sd-services/sd-services`
+    (bare launcher, no `.exe`);
   - the dev rail, `<dataDir>/frozen/sd-services/sd-services/sd-services(.exe)`, or
     `<repo>/.tmp-freeze-dist/sd-services/sd-services.exe` in the freeze sandbox.
 
-  With a reachable launcher, run `<services-exe> evaluator-support --copy-to .` — it writes a
-  byte-identical `./evaluator_support.py`, replacing any older copy. `<services-exe>
-  evaluator-support --print-path` prints the source path without writing anything.
+  This is the `envs-template` onedir the shell hands the backend as
+  `SCIENCE_AGENT_SD_SERVICES_EXE`. With a reachable launcher, run
+  `<services-exe> evaluator-support --copy-to .` — it writes a byte-identical
+  `./evaluator_support.py`, replacing any older copy. `<services-exe> evaluator-support
+  --print-path` prints the source path without writing anything.
 - **Neither is reachable** (the usual packaged `run_shell`: a different interpreter with no access
   to the install tree): skip the local rehearsal of the deadline and rely on the probe. That is the
   **expected** outcome there, not "evolve is not initialised" — do not retry it, do not report it
