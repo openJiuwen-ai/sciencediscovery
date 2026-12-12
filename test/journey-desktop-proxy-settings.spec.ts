@@ -85,7 +85,9 @@ test.describe("Desktop proxy layout and bypass editing", { tag: ["@isolation:glo
           const remove = settings.getByRole("button", { name: `${host} · ${w.remove}`, exact: true });
           await remove.scrollIntoViewIfNeeded(); await expect(remove).toBeInViewport(); await remove.click();
           await expect(settings.getByText(host, { exact: true })).toHaveCount(0);
-          expect((await api<typeof baseline>(page, "/api/proxy/settings")).noProxy?.split(",")).not.toContain(host);
+          // An emptied field is stored as nothing at all, not as "": the
+          // response has no noProxy key, which is the expected end state here.
+          expect((await api<typeof baseline>(page, "/api/proxy/settings")).noProxy?.split(",") ?? []).not.toContain(host);
           expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
         });
       } finally {

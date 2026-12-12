@@ -69,7 +69,7 @@
 .proxy-text-button:focus-visible, .proxy-icon-button:focus-visible { outline: 2px solid #1677ff; outline-offset: 3px; }
 .proxy-text-button:disabled, .proxy-icon-button:disabled { opacity: .4; cursor: default; }
 .proxy-settings > .settings-section > .settings-note,
-.proxy-section-note { margin: 8px 0 16px; color: #808080; font-size: 14px; line-height: 22px; overflow-wrap: anywhere; }
+.proxy-section-note { margin: 8px 0 16px; color: var(--text-hint); font-size: 14px; line-height: 22px; overflow-wrap: anywhere; }
 .proxy-settings .proxy-card > .settings-note, .proxy-settings .proxy-card > .settings-empty { padding-block: 16px; margin: 0; }
 @media (max-width: 900px) {
   .settings-group-detail.is-proxy-page { padding-inline: 24px; }
@@ -81,10 +81,17 @@
 /* Each route reports its own result, drawn before its action icons, so running
    a test no longer pushes the sections below it down (issue #2425, PT-L1). */
 .proxy-status { flex-shrink: 0; font-size: 13px; line-height: 20px; }
-.proxy-status.is-untested { color: #8c8c8c; }
-.proxy-status.is-testing { display: inline-flex; align-items: center; gap: 6px; color: #8c8c8c; }
-.proxy-status.is-ok { color: #0f9d58; }
-.proxy-status.is-failed { color: #d93026; }
+/* All four states clear the 4.5:1 floor the repository documents for text on
+   this surface (tokens.css). --text-hint is #666666 on #f8f8f8 = 5.41:1; the
+   success and danger tokens are the same two colours the rest of the settings
+   surface uses for the same meanings (issue #2425 review B1). */
+.proxy-status.is-untested { color: var(--text-hint); }
+.proxy-status.is-testing { display: inline-flex; align-items: center; gap: 6px; color: var(--text-hint); }
+/* --success (#1a8a5a) measures 4.10:1 on #f8f8f8, just under the floor, so the
+   success text takes the same green one step darker: #157d4c is 4.86:1. */
+.proxy-status.is-ok { color: #157d4c; }
+.proxy-status.is-failed { color: var(--danger); display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.proxy-status-reason { font-size: 12px; line-height: 18px; overflow-wrap: anywhere; max-width: 32ch; }
 .proxy-status-spinner {
   width: 12px; height: 12px; border: 1.5px solid currentColor;
   border-right-color: transparent; border-radius: 50%;
@@ -97,7 +104,9 @@
    (issue #2425, PT-C1). */
 .proxy-server-text { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; }
 .proxy-server-text > .proxy-server-name { flex: none; }
-.proxy-server-url { color: #808080; font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
+.proxy-server-url { color: var(--text-hint); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
 
-/* The design's controls on this page are 30 CSS px tall (issue #2425, PX-V3). */
-.proxy-settings .list-select-trigger { height: 30px; }
+/* The design's controls on this page are 30 CSS px tall (issue #2425, PX-V3).
+   Both dimensions: the rule above sets `min-height: 32px` at the same
+   specificity, and a bare `height` there would stay clamped at 32. */
+.proxy-settings .list-select-trigger { height: 30px; min-height: 30px; }
