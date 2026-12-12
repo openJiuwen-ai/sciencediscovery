@@ -97,6 +97,8 @@ for (const { name, group, githubActions, channels, unreachable, expectedChannels
   { name: "real in GitHub Actions", group: "real", githubActions: "true", expectedChannels: tsinghuaCondaChannel },
   { name: "real in GitHub Actions when TUNA refuses the probe", group: "real", githubActions: "true",
     unreachable: tsinghuaCondaChannel, expectedChannels: ustcCondaChannel },
+  { name: "real in GitHub Actions when TUNA and USTC refuse the probe", group: "real", githubActions: "true",
+    unreachable: `${tsinghuaCondaChannel} ${ustcCondaChannel}`, expectedChannels: "conda-forge" },
   { name: "real in GitHub Actions with an explicit Conda source", group: "real", githubActions: "true", channels: "conda-forge", expectedChannels: "conda-forge" },
   { name: "real outside GitHub Actions", group: "real", githubActions: "", expectedChannels: "" },
 ]) {

@@ -103,11 +103,15 @@ conda_source_candidates() {
 # A mirror that refuses this egress (403) or is slow loses to the next one,
 # which is the point: the choice is made by reachability, not by CI platform.
 reachable_conda_channel() {
-  local candidate
+  local candidate probe_base
   while IFS= read -r candidate; do
     [[ -n "$candidate" ]] || continue
+    probe_base="$candidate"
+    if [[ "$candidate" == "conda-forge" ]]; then
+      probe_base="https://conda.anaconda.org/conda-forge"
+    fi
     if curl --silent --fail --location --max-time 20 --range 0-1023 \
-        --output /dev/null "${candidate%/}/linux-64/repodata.json.zst"; then
+        --output /dev/null "${probe_base%/}/noarch/repodata.json.zst"; then
       printf '%s' "$candidate"
       return 0
     fi
