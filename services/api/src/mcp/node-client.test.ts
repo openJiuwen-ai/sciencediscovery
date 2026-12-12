@@ -1002,6 +1002,47 @@ test("#2114: a 1 s read timeout keeps its class and its budget in a typed envelo
   }
 });
 
+test("a timeout records the configured per-call ceiling even when the invocation deadline equals it", async () => {
+  // `timeoutSeconds` serves as both the invocation deadline and the per-call
+  // ceiling. The deadline is stamped before the session handshake, so the
+  // ceiling is always a few milliseconds out of reach by the time the call is
+  // made. The envelope must still say the configured ceiling, not that ceiling
+  // minus the handshake.
+  const fixture = await faultClient({ toolCallTimeoutSeconds: 1 });
+  try {
+    fixture.setMode("delay");
+    const request = faultRequest();
+    request.execution.timeoutMs = 1_000;
+    const response = await fixture.client.invoke(request);
+    fixture.release();
+    const attempt = response.attempts.at(-1)!;
+    assert.equal(attempt.status, "timeout");
+    assert.equal(attempt.failure?.budgetS, 1, "the configured ceiling is the budget, without the handshake subtracted");
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("a timeout cut short by the invocation deadline records the budget the call really had", async () => {
+  // The ceiling is 30 s but the invocation only has 1 s left: the call was
+  // handed 1 s, so the envelope must not claim 30.
+  const fixture = await faultClient({ toolCallTimeoutSeconds: 30 });
+  try {
+    fixture.setMode("delay");
+    const request = faultRequest();
+    request.execution.timeoutMs = 1_000;
+    const response = await fixture.client.invoke(request);
+    fixture.release();
+    const attempt = response.attempts.at(-1)!;
+    assert.equal(attempt.status, "timeout");
+    const budget = attempt.failure?.budgetS;
+    assert.equal(typeof budget, "number");
+    assert.ok(budget! > 0 && budget! <= 1, `the shortened budget is recorded, got ${budget}`);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
 test("#2114: a genuine semantic refusal stays semantic and carries no failure", async () => {
   const fixture = await faultClient();
   try {
