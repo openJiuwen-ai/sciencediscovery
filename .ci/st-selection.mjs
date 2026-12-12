@@ -103,6 +103,9 @@ const systemSlices = ['main', 'git', 'skills'];
 const desktopDomains = [
   /artifact|attachment|preview|workbook|document|upload|turn.file/iu,
   /account|auth|sign.in|onboarding|credits/iu,
+  // First-run setup saves a provider/model and renders the selected model in
+  // the composer. Filename similarity alone misses that cross-feature flow.
+  /setup|models?|provider|composer/iu,
   /composer|conversation|message|interrupted|stream|tool.details|compact|chat/iu,
   /evolv/iu, /idea/iu, /git/iu, /skills?/iu, /mcp/iu, /reviewer|research.package|research.views/iu,
   /runner|execution|sandbox|environments|remote.host|key.browser|readiness/iu,
