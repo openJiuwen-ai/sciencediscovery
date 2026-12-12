@@ -1352,6 +1352,7 @@ export const ZH = {
 
   permission: {
     required: "需要权限",
+    authorizationTitle: "操作授权",
     allowOnce: "仅允许一次",
     allowMatching: "允许同类操作",
     deny: "拒绝",

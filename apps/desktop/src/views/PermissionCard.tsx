@@ -65,9 +65,32 @@ export function PermissionCard({
   return (
     <article className={expired ? "permission-card permission-card-expired" : "permission-card"}>
       <div className="permission-body">
-        <span className="permission-eyebrow">
-          {expired ? TEXT.permission.expiredEyebrow : TEXT.permission.required}
-        </span>
+        <details className="permission-details">
+          <summary className="permission-eyebrow" title={TEXT.permission.details}>
+            {expired ? TEXT.permission.expiredEyebrow : TEXT.permission.authorizationTitle}
+            {expired ? null : <span> (1)</span>}
+          </summary>
+          <dl>
+            <dt>{TEXT.permission.action}</dt>
+            <dd>
+              <code>{request.action}</code>
+            </dd>
+            <dt>{TEXT.permission.resource}</dt>
+            <dd>
+              <code>{request.resource}</code>
+            </dd>
+            <dt>{TEXT.permission.requested}</dt>
+            <dd>{formatStamp(request.createdAt)}</dd>
+            {request.toolCallId === undefined ? null : (
+              <>
+                <dt>{TEXT.permission.toolCall}</dt>
+                <dd>
+                  <code>{request.toolCallId}</code>
+                </dd>
+              </>
+            )}
+          </dl>
+        </details>
         {/* The sentence comes from the request's structured description, composed
             in the language in force; a direct-host command keeps its newlines. */}
         <h4 style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>
@@ -92,29 +115,6 @@ export function PermissionCard({
         {expired && request.waitTimeoutMs === undefined ? (
           <p className="permission-wait">{TEXT.permission.expiredNote}</p>
         ) : null}
-        <details className="permission-details">
-          <summary>{TEXT.permission.details}</summary>
-          <dl>
-            <dt>{TEXT.permission.action}</dt>
-            <dd>
-              <code>{request.action}</code>
-            </dd>
-            <dt>{TEXT.permission.resource}</dt>
-            <dd>
-              <code>{request.resource}</code>
-            </dd>
-            <dt>{TEXT.permission.requested}</dt>
-            <dd>{formatStamp(request.createdAt)}</dd>
-            {request.toolCallId === undefined ? null : (
-              <>
-                <dt>{TEXT.permission.toolCall}</dt>
-                <dd>
-                  <code>{request.toolCallId}</code>
-                </dd>
-              </>
-            )}
-          </dl>
-        </details>
       </div>
       <div className="permission-actions">
         {DECISIONS.map((entry) => (

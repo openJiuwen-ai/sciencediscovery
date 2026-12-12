@@ -117,7 +117,7 @@ test("an expired card stays on screen but answers to nothing", () => {
 
 test("a pending card is untouched: it still asks for a decision and keeps its buttons", () => {
   const html = card(request({ waitTimeoutMs: 1500 }));
-  assert.match(html, /需要权限/);
+  assert.match(html, /操作授权/);
   assert.doesNotMatch(html, /授权已超时/);
   assert.doesNotMatch(html, /permission-card-expired/);
   const buttons = html.match(/<button[^>]*>/g) ?? [];
