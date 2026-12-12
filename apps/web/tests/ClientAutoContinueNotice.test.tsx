@@ -143,34 +143,49 @@ async function render(locale: "en" | "zh-CN"): Promise<ReactTestRenderer> {
   return view!;
 }
 
-for (const [locale, label] of [["en", en["app.roleClientContinuation"]], ["zh-CN", zhCN["app.roleClientContinuation"]!]] as const) {
-  test(`a client continuation reads as the client's own record, and only typed turns keep the user role (${locale})`, async () => {
-    const restore = installBrowserStubs();
-    const previousFetch = globalThis.fetch;
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
-      const url = String(input);
-      return { json: async () => startupBody(url), ok: true, status: 200 } as Response;
-    }) as typeof fetch;
-    let view: ReactTestRenderer | undefined;
-    try {
-      view = await render(locale);
-      const articles = view.root.findAll((node) => node.type === "article");
-      // The marked turn is drawn by its own system record, with its own role
-      // label — never as the researcher's bubble.
-      const continuation = articles.filter((node) => typeof node.props?.className === "string"
-        && node.props.className.includes("client-continuation"));
-      assert.equal(continuation.length, 1, "the continuation is drawn once, as a client record");
-      assert.equal(continuation[0]!.props["aria-label"], label);
-      assert.ok(tree(view).includes(CONTINUATION), "the sentence the model read is still visible");
-      // Exactly the reader's own command keeps the user article, and it is not
-      // the continuation: recognition is by the stored kind, not by the text.
-      const userArticles = articles.filter((node) => node.props?.className === "message user");
-      assert.equal(userArticles.length, 1, "only the typed command keeps the researcher's role");
-      assert.ok(!textOf(userArticles[0]).includes(CONTINUATION));
-    } finally {
-      if (view) await act(async () => { view!.unmount(); });
-      globalThis.fetch = previousFetch;
-      restore();
-    }
-  });
+/** The role label the reader sees for the continuation, per locale. */
+const CONTINUATION_LABELS = {
+  en: en["app.roleClientContinuation"],
+  "zh-CN": zhCN["app.roleClientContinuation"]!,
+} as const;
+
+async function continuationCase(locale: "en" | "zh-CN"): Promise<void> {
+  const label = CONTINUATION_LABELS[locale];
+  const restore = installBrowserStubs();
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    return { json: async () => startupBody(url), ok: true, status: 200 } as Response;
+  }) as typeof fetch;
+  let view: ReactTestRenderer | undefined;
+  try {
+    view = await render(locale);
+    const articles = view.root.findAll((node) => node.type === "article");
+    // The marked turn is drawn by its own system record, with its own role
+    // label — never as the researcher's bubble.
+    const continuation = articles.filter((node) => typeof node.props?.className === "string"
+      && node.props.className.includes("client-continuation"));
+    assert.equal(continuation.length, 1, "the continuation is drawn once, as a client record");
+    assert.equal(continuation[0]!.props["aria-label"], label);
+    assert.ok(tree(view).includes(CONTINUATION), "the sentence the model read is still visible");
+    // Exactly the reader's own command keeps the user article, and it is not
+    // the continuation: recognition is by the stored kind, not by the text.
+    const userArticles = articles.filter((node) => node.props?.className === "message user");
+    assert.equal(userArticles.length, 1, "only the typed command keeps the researcher's role");
+    assert.ok(!textOf(userArticles[0]).includes(CONTINUATION));
+  } finally {
+    if (view) await act(async () => { view!.unmount(); });
+    globalThis.fetch = previousFetch;
+    restore();
+  }
 }
+
+// Each locale is a static declaration so the shared collector can audit the
+// test registrations without running the module.
+test("a client continuation reads as the client's own record, and only typed turns keep the user role (en)", async () => {
+  await continuationCase("en");
+});
+
+test("a client continuation reads as the client's own record, and only typed turns keep the user role (zh-CN)", async () => {
+  await continuationCase("zh-CN");
+});
