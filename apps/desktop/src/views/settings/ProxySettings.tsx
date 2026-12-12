@@ -52,6 +52,23 @@ function serverName(server: ProxyServer, text: typeof TEXT.settings.system.proxi
   return isSeededEnvironmentProxy(server) ? text.environmentName : server.name;
 }
 
+/** The address a row shows: the origin the route points at, never the stored
+ *  userinfo. `ProxyServer.url` is the complete normalized URL and may carry
+ *  `user:password@`; painting it verbatim would print credentials on screen
+ *  (issue #2425 review F14). */
+function displayProxyUrl(raw: string): { url: string; hasCredentials: boolean } {
+  try {
+    const parsed = new URL(raw);
+    return {
+      url: `${parsed.protocol}//${parsed.host}`,
+      hasCredentials: parsed.username !== "" || parsed.password !== "",
+    };
+  } catch {
+    const redacted = raw.replace(/\/\/[^/@]*@/u, "//");
+    return { url: redacted, hasCredentials: redacted !== raw };
+  }
+}
+
 /** `name · kind`. Only the seeded route's localized name is its own kind, so
  *  only there is the repeated caption dropped; a user-created route whose name
  *  happens to match its kind keeps it. */
@@ -172,13 +189,16 @@ export function ProxySettings({ client, onConfirm }: { client: ApiClient; onConf
         <div className="proxy-card proxy-server-list">
           {!settings.servers.length ? <p className="settings-empty">{text.empty}</p> : settings.servers.map(server => {
             const name = serverName(server, text);
+            const address = server.kind === "custom_url" && server.url ? displayProxyUrl(server.url) : undefined;
             return <div className="proxy-server-row" key={server.id}>
               <div className="proxy-server-text">
                 <span className="proxy-server-name"><strong>{name}</strong></span>
                 {/* The address a custom route points at was only in a tooltip
                     before; the design shows it as the row's second line
                     (issue #2425, PT-C1). */}
-                {server.kind === "custom_url" && server.url ? <span className="proxy-server-url">{server.url}</span> : null}
+                {address === undefined ? null : <span className="proxy-server-url">
+                  {address.url}{address.hasCredentials ? ` · ${text.credentialsSet}` : ""}
+                </span>}
               </div>
               {server.kind === "system"
                 ? <span className="proxy-status is-untested">{extra.systemTest}</span>
