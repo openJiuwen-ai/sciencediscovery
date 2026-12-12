@@ -19,6 +19,7 @@ Large literature MCP responses (PubMed / Europe PMC pages with many full abstrac
 2. **Persist candidates to files.** After each useful query, append a compact shortlist (title, year, venue, DOI/URL, source database, query tag) to something like `literature_candidates.jsonl` in the output directory. Return paths and counts to the parent, not the records themselves.
 3. **Fetch abstracts only for keepers.** Score the shortlist, pick a small keeper set (enough to meet the minimum source count, typically at most 8–12 abstracts unless the assignment asks for more), then fetch or retain abstracts for those keepers only. Write keeper records with abstracts into `literature_sources.jsonl` / `literature_sources.json` as they become ready.
 4. **Do not re-read giant MCP payloads into chat.** Keep per-query result limits bounded (e.g., 10–15 results per search call) so pages stay compact. When `read_tool_result` paging is unavoidable, issue independent `read_tool_result` offset calls in parallel in one turn, extract the shortlist fields, and discard the rest before the next model turn.
+5. **Batch Boolean queries and stop once covered.** Combine synonyms with `OR`/`AND` into 2–4 complementary queries per batch and issue independent search calls in parallel in the same turn rather than running 15–20 small sequential queries. Once `Minimum Sources` (with adequate keeper metadata/abstracts) is met across the primary connectors, stop expanding queries and finalize `literature_sources.json`.
 
 ## Core Capabilities
 
