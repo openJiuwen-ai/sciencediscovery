@@ -39,9 +39,9 @@
   gap: 12px; margin: 0 0 16px;
 }
 .proxy-settings .settings-list-heading > .row-inline-control { flex-wrap: wrap; gap: 16px; }
-/* The design's grey panel: rgb(250,250,250), no border, 6 px corners measured
-   from the 2x design crop (issue #2425, PX-V1). */
-.proxy-card { padding-inline: 16px; border-radius: 6px; background: #fafafa; }
+/* The design's grey panel: rgb(250,250,250) = var(--surface-subtle), no border,
+   6 px corners measured from the 2x design crop (issue #2425, PX-V1). */
+.proxy-card { padding-inline: 16px; border-radius: 6px; background: var(--surface-subtle); }
 .proxy-settings .proxy-card > .settings-row {
   min-height: 80px; margin: 0; padding: 16px 0; border: 0; border-radius: 0; background: transparent;
 }
@@ -85,8 +85,9 @@
    Measured on the panel's #fafafa: untested #8c8c8c = 3.22:1, success
    #0f9d58 = 3.36:1, failure #d93026 = 4.57:1, secondary grey #808080 =
    3.78:1. The first three greys/greens sit below the 4.5:1 floor the
-   repository documents; the owner chose design fidelity and accepted the gap
-   explicitly on #2425 and in the PR (issue #2425 review B1, second round). */
+   repository documents; the owner chose design fidelity and accepted the gap,
+   recorded at https://github.com/openJiuwen-ai/sciencediscovery/issues/2425#issuecomment-7645275246
+   (issue #2425 review B1, second round). */
 .proxy-status.is-untested { color: #8c8c8c; }
 .proxy-status.is-testing { display: inline-flex; align-items: center; gap: 6px; color: #8c8c8c; }
 .proxy-status.is-ok { color: #0f9d58; }
