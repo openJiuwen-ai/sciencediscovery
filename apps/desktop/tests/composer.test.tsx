@@ -28,6 +28,7 @@ import { Composer, ExpertFlyout, ModelMenu, PermissionFlyout, SessionSettingsMen
 import { filterExperts } from "../src/views/expert-catalog.js";
 import { modelBrand } from "../src/views/model-brand.js";
 import { modelLabel } from "../src/views/provider-name.js";
+import { baseRules, declaration, resolve, stylesheet } from "./support/css-contrast.js";
 import { act, create } from "./support/dom-renderer.js";
 
 /** The dropdown only exists while open, and a static render never runs effects,
@@ -612,10 +613,19 @@ test("the credits model's row carries the 「积分」 badge and the others do n
       .find((chunk) => chunk.includes(needle)) ?? "";
   // One badge in the whole menu, on the credits row only.
   assert.equal(markup.split('class="model-option-badge"').length - 1, 1);
-  assert.match(row("华为账号积分"), /class="model-option-label">华为账号积分 · deepseek-v4\.1-flash-1017<\/span>[\s\S]*class="model-option-badge"[^>]*>积分<\/span>/u,
-    "the badge sits after the model name");
+  // The name and the badge share one text group, so the row's own 12px gap
+  // separates that group from the tick instead of pushing the badge away from
+  // the name (#2474 follow-up).
+  assert.match(row("华为账号积分"),
+    /<span class="model-option-text"><span class="model-option-label">华为账号积分 · deepseek-v4\.1-flash-1017<\/span><span [^>]*class="model-option-badge"[^>]*>积分<\/span><\/span>/u,
+    "the badge follows the model name inside the row's text group");
   assert.match(row("华为账号积分"), /class="model-option-badge"[\s\S]*class="model-option-check"/u,
     "and before the tick of the row in use");
+  // A row with no badge keeps the same group with only its name in it, so the
+  // group's 6px gap has nothing to separate and no extra space appears.
+  assert.match(row("自定义网关"),
+    /<span class="model-option-text"><span class="model-option-label">自定义网关 · DeepSeek-V4\.1-Flash-1017<\/span><\/span>/u,
+    "a plain row's text group holds only its name");
   // The badge is grey type in a grey box, not an emoji or a colour-only dot.
   assert.match(markup, /title="这个模型使用华为账号积分计费"/u);
   // A screen reader cannot see the box, so the row's own name says it.
@@ -627,6 +637,59 @@ test("the credits model's row carries the 「积分」 badge and the others do n
   assert.doesNotMatch(row("月之暗面"), /model-option-badge/u);
   // The row in use is still ticked once, and the badge does not replace it.
   assert.equal(markup.split('class="model-option-check"').length - 1, 1);
+});
+
+test("the credits badge's box and its name spacing come from the stylesheet", () => {
+  // #2474 follow-up: the frame's corners have to be visibly rounded, the word
+  // has to sit centred in both axes, and the name-to-badge distance has to be
+  // one letter wide rather than the row's 12px gap. Read from the shipped
+  // sheets, not from a copy of the values in this file.
+  const design = stylesheet(import.meta.url, "design.css");
+  const tokens = stylesheet(import.meta.url, "tokens.css");
+
+  const badgeRules = baseRules(design, ".model-option-badge");
+  assert.equal(badgeRules.length, 1, "one base rule paints the badge");
+  const badge = badgeRules[0]!;
+  // The text is centred by the flex box, not by padding/line-height arithmetic.
+  assert.equal(declaration(badge, "display"), "inline-flex");
+  assert.equal(declaration(badge, "align-items"), "center");
+  assert.equal(declaration(badge, "justify-content"), "center");
+  // The badge is a flex item, so it is centred with align-self, not a baseline
+  // hack that would move its centre off the model name's.
+  assert.equal(declaration(badge, "align-self"), "center");
+  assert.equal(declaration(badge, "vertical-align"), undefined);
+  // A fixed height the glyphs are centred inside, whatever the line box is.
+  assert.equal(declaration(badge, "height"), "18px");
+  assert.equal(declaration(badge, "box-sizing"), "border-box");
+  assert.equal(declaration(badge, "line-height"), "1");
+  assert.equal(declaration(badge, "padding"), "0 6px");
+  // The name truncates on a narrow menu; the badge keeps its whole box.
+  assert.equal(declaration(badge, "flex"), "0 0 auto");
+  assert.equal(declaration(badge, "white-space"), "nowrap");
+  assert.equal(declaration(badge, "font-size"), "11px");
+  // 6px of radius, named through tokens.css so the value cannot drift silently.
+  assert.equal(resolve(declaration(badge, "border-radius") ?? "", tokens), "6px");
+
+  // Name and badge are one group: 6px apart, centred on each other's axis.
+  const groupRules = baseRules(design, ".model-option-text");
+  assert.equal(groupRules.length, 1, "one base rule lays out the text group");
+  const group = groupRules[0]!;
+  assert.equal(declaration(group, "display"), "flex");
+  assert.equal(declaration(group, "align-items"), "center");
+  assert.equal(declaration(group, "gap"), "6px", "one letter width between the name and the badge");
+  assert.equal(declaration(group, "flex"), "1 1 auto");
+  assert.equal(declaration(group, "min-width"), "0");
+
+  // Inside the group only the name may shrink, and it still ellipsises.
+  const label = baseRules(design, ".model-option-label")[0]!;
+  assert.equal(declaration(label, "min-width"), "0");
+  assert.equal(declaration(label, "overflow"), "hidden");
+  assert.equal(declaration(label, "text-overflow"), "ellipsis");
+  assert.equal(declaration(label, "white-space"), "nowrap");
+
+  // The row keeps the 12px gap the icon and the tick need; the name-to-badge
+  // distance is the group's gap now.
+  assert.equal(declaration(baseRules(design, ".model-option")[0]!, "gap"), "12px");
 });
 
 test("the credits badge speaks English on an English surface", () => {
