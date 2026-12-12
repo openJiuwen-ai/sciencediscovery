@@ -541,7 +541,10 @@ export class ToolRegistry<TMessage extends RuntimeMessage> implements ToolDispat
     let outputRecord: ToolOutputRecord | undefined;
     const availableDeferred = this.availableDeferredState();
     if (call.argsParseError) {
-      details = { ok: false, error: { attempts: 1, code: "INVALID_TOOL_ARGUMENTS", retryable: true,
+      // A call whose JSON never parsed never reached a tool: say where it
+      // stopped so the model cannot read it as an execution failure (#2468 A8).
+      details = { ok: false, error: { attempts: 1, code: "INVALID_TOOL_ARGUMENTS",
+        phase: "validation", dispatched: false, retryable: true,
         message: `Invalid tool arguments: ${call.argsParseError}`.slice(0, 1_000) } };
       content = JSON.stringify(details);
       isError = true;
