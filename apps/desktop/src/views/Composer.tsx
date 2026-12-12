@@ -34,6 +34,7 @@ import { commitsOnEnter } from "../app/ime-enter.js";
 import type { LandingCategory, LandingSeed } from "../app/landing.js";
 import { skillChoices, skillDraft, skillMark, slashQuery } from "../app/slash.js";
 import { useLoaded } from "../app/use-loaded.js";
+import { isCreditsModel } from "../auth/credits-model.js";
 import { ideaTaskMissing, isIdeaTreeCommand } from "../idea/command.js";
 import type { EffectiveThinking } from "../app/model-thinking.js";
 import { TEXT } from "../text.js";
@@ -42,7 +43,7 @@ import { AttachmentTray } from "./AttachmentTray.js";
 import { EvolveGlyph, EvolveTreeGlyph } from "./evolve/glyphs.js";
 import { filterExperts } from "./expert-catalog.js";
 import { modelBrand } from "./model-brand.js";
-import { modelDisplayName } from "./provider-name.js";
+import { modelDisplayName, modelProviderOf } from "./provider-name.js";
 import { ProjectPicker } from "./ProjectPicker.js";
 import { SessionEnvironmentRow } from "./SessionEnvironmentRow.js";
 import { useFlyoutPlacement } from "./use-flyout-placement.js";
@@ -974,6 +975,10 @@ function Chevron({ down = true }: { down?: boolean }) {
  * `provider · model` — because the brand mark alone cannot tell two providers
  * with the same brand apart (#2368); the same string is the row's accessible
  * name. The composer pill uses the same derivation, so the two agree.
+ *
+ * A model the signed-in account's credits pay for carries a quiet outline badge
+ * beside its name (#2474), so the one row that spends credits is visible before
+ * the run starts rather than after the balance moves.
  */
 export function ModelMenu({
   models,
@@ -1020,10 +1025,13 @@ export function ModelMenu({
         {models.map((model) => {
           const name = modelDisplayName(model, providers);
           const current = model.id === selectedId;
+          // The badge follows the model, not the selection: the credits price
+          // is the same whether this row is the one in use or not.
+          const credits = isCreditsModel(model, modelProviderOf(model, providers));
           return (
             <button
               aria-current={current ? "true" : undefined}
-              aria-label={name}
+              aria-label={credits ? TEXT.composer.creditsModelRow(name) : name}
               className="model-option"
               key={model.id}
               onClick={() => onSelect(model.id)}
@@ -1036,6 +1044,15 @@ export function ModelMenu({
                 data-brand={modelBrand(model, providers)}
               />
               <span className="model-option-label">{name}</span>
+              {credits ? (
+                <span
+                  aria-hidden="true"
+                  className="model-option-badge"
+                  title={TEXT.composer.creditsModelHint}
+                >
+                  {TEXT.composer.creditsModel}
+                </span>
+              ) : null}
               {current ? (
                 <span className="model-option-check">
                   <CheckGlyph />

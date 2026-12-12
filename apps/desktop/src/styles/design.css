@@ -2562,6 +2562,25 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   color: #191919;
 }
 
+/* The one row the signed-in account's credits pay for (#2474): an outline, not
+   a chip — no fill, so it sits on the row's own surface and on the hover grey
+   without repainting either. It must not shrink: on a narrow menu the model
+   name is the part that truncates, and a clipped 「积分」 would say nothing.
+   Both greys are existing tokens: --text-faint draws the frame, because
+   --border-soft (1.2:1 on white) reads as no frame at all, and --text-hint is
+   the type, because --text-faint at 11px (3.4:1) is below the AA floor the rest
+   of the shell keeps. */
+.model-option-badge {
+  flex: 0 0 auto;
+  padding: 1px 4px;
+  border: 1px solid var(--text-faint);
+  border-radius: 2px;
+  color: var(--text-hint);
+  font-size: 11px;
+  line-height: 14px;
+  white-space: nowrap;
+}
+
 .model-menu-divider {
   height: 1px;
   margin: 10px 0;

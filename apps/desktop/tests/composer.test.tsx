@@ -21,6 +21,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import type { Attachment } from "../src/app/attachments.js";
 import type { ComposerDraft } from "../src/app/draft-store.js";
+import { CREDITS_PROVIDER_NAME } from "../src/auth/credits-model.js";
 import { setLanguage, TEXT } from "../src/text.js";
 import { EN } from "../src/text/en.js";
 import { Composer, ExpertFlyout, ModelMenu, PermissionFlyout, SessionSettingsMenu } from "../src/views/Composer.js";
@@ -579,6 +580,85 @@ test("the model menu names every row's provider, visibly and accessibly", () => 
   assert.equal(markup.split('aria-current="true"').length - 1, 1);
   // Adding one is not a model: it comes after the hairline.
   assert.match(markup, /class="model-menu-divider"[\s\S]*添加自定义模型/u);
+});
+
+test("the credits model's row carries the 「积分」 badge and the others do not", () => {
+  // #2474: the menu has to say which row spends the signed-in account's
+  // credits. Two providers serve the same model name here; only the account
+  // gateway's row is badged, and the profile with no provider half at all is
+  // still told apart by the provider record it points at.
+  const models = [
+    { id: "m1", model: "deepseek-v4.1-flash-1017", name: "华为账号积分 · deepseek-v4.1-flash-1017", providerId: "credits" },
+    { id: "m2", model: "DeepSeek-V4.1-Flash-1017", name: "自定义网关 · DeepSeek-V4.1-Flash-1017", providerId: "custom" },
+    { id: "m3", model: "kimi-k3", name: "月之暗面 · Kimi-K3", providerId: "moonshot" },
+  ] as never;
+  const markup = renderToStaticMarkup(
+    <ModelMenu
+      models={models}
+      onAdd={() => {}}
+      onSelect={() => {}}
+      providers={[
+        { id: "credits", name: CREDITS_PROVIDER_NAME, presetId: "custom" } as never,
+        { id: "custom", name: "自定义网关", presetId: "custom" } as never,
+        { id: "moonshot", name: "月之暗面", presetId: "moonshot" } as never,
+      ]}
+      selectedId="m1"
+    />,
+  );
+  // One row's own markup: the chunk after its opening tag, up to its close.
+  const row = (needle: string) =>
+    markup.split("<button ").slice(1)
+      .map((chunk) => chunk.slice(0, chunk.indexOf("</button>")))
+      .find((chunk) => chunk.includes(needle)) ?? "";
+  // One badge in the whole menu, on the credits row only.
+  assert.equal(markup.split('class="model-option-badge"').length - 1, 1);
+  assert.match(row("华为账号积分"), /class="model-option-label">华为账号积分 · deepseek-v4\.1-flash-1017<\/span>[\s\S]*class="model-option-badge"[^>]*>积分<\/span>/u,
+    "the badge sits after the model name");
+  assert.match(row("华为账号积分"), /class="model-option-badge"[\s\S]*class="model-option-check"/u,
+    "and before the tick of the row in use");
+  // The badge is grey type in a grey box, not an emoji or a colour-only dot.
+  assert.match(markup, /title="这个模型使用华为账号积分计费"/u);
+  // A screen reader cannot see the box, so the row's own name says it.
+  assert.match(markup, /aria-label="华为账号积分 · deepseek-v4\.1-flash-1017，积分模型"/u);
+  // The custom gateway and the other provider's rows keep the plain name.
+  assert.match(markup, /aria-label="自定义网关 · DeepSeek-V4\.1-Flash-1017"/u);
+  assert.match(markup, /aria-label="月之暗面 · Kimi-K3"/u);
+  assert.doesNotMatch(row("自定义网关"), /model-option-badge/u);
+  assert.doesNotMatch(row("月之暗面"), /model-option-badge/u);
+  // The row in use is still ticked once, and the badge does not replace it.
+  assert.equal(markup.split('class="model-option-check"').length - 1, 1);
+});
+
+test("the credits badge speaks English on an English surface", () => {
+  setLanguage("en");
+  try {
+    const markup = renderToStaticMarkup(
+      <ModelMenu
+        models={[
+          { id: "m1", model: "deepseek-v4.1-flash-1017", name: "HUAWEI account credits · deepseek-v4.1-flash-1017", providerId: "credits" },
+          { id: "m2", model: "kimi-k3", name: "Custom gateway · Kimi-K3", providerId: "custom" },
+        ] as never}
+        onAdd={() => {}}
+        onSelect={() => {}}
+        providers={[
+          { id: "credits", name: CREDITS_PROVIDER_NAME } as never,
+          { id: "custom", name: "Custom gateway" } as never,
+        ]}
+      />,
+    );
+    assert.equal(markup.split('class="model-option-badge"').length - 1, 1);
+    assert.match(markup, /class="model-option-badge"[^>]*>Credits<\/span>/u);
+    // The provider keeps the name it was created with (a stored first-launch
+    // label is not translated on the way out); only the badge's own words are.
+    assert.match(markup, /aria-label="华为账号积分 · deepseek-v4\.1-flash-1017, credits model"/u);
+    assert.match(markup, /title="This model is billed to your HUAWEI account credits"/u);
+    const customRow = markup.split("<button ").slice(1)
+      .map((chunk) => chunk.slice(0, chunk.indexOf("</button>")))
+      .find((chunk) => chunk.includes("Kimi-K3")) ?? "";
+    assert.doesNotMatch(customRow, /model-option-badge/u);
+  } finally {
+    setLanguage("zh-CN");
+  }
 });
 
 test("a row's mark comes from its provider, then from its name", () => {
