@@ -47,6 +47,7 @@
  * CostSideEffects: isolated browser state only
  */
 import { expect, test } from "@playwright/test";
+import { openCapability } from "./capability-navigation.js";
 
 import {
   TOKEN,
@@ -321,12 +322,7 @@ test("the built-in Review Specialist is always listed and carries no switch", as
   const mock = await installMockApi(page, { sessions: [] });
   await page.goto("/");
 
-  const openSpecialists = async () => {
-    await page.getByRole("button", { name: "设置", exact: true }).click();
-    const dialog = page.getByRole("dialog");
-    await dialog.getByTitle("可复用的指令与工具组合").click();
-    return dialog;
-  };
+  const openSpecialists = () => openCapability(page, "专家");
 
   const dialog = await openSpecialists();
   const builtIn = dialog.getByTestId("built-in-reviewer");
