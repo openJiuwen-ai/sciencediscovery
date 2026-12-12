@@ -3,16 +3,16 @@
 #
 # WHAT THIS RUNS (the same gates CI runs, against a DMG you already have —
 # no build needed):
-#   1. install gate   perf-install-gate-mac.sh  (ditto the .app out of the
+#   1. install gate   perf-2-install-duration-mac.sh  (ditto the .app out of the
 #                                              mounted DMG, wall-clock)
-#   2. size gate      perf-size-gate.mjs        (DMG bytes + version.json
+#   2. size gate      perf-1-installer-size.mjs        (DMG bytes + version.json
 #                                              piecesMB, judged against the
 #                                              calibrated 0.4.0 budget)
 #   3. smoke          perf-smoke-mac.sh         (first + warm sessions, full
 #                                              judgment — the LOCAL machine
 #                                              is the baseline machine, so
 #                                              no --hang-only here)
-#   4. residue check  perf-uninstall-check-mac.sh (sweeps the smoke's
+#   4. residue check  perf-6-uninstall-residue-mac.sh (sweeps the smoke's
 #                                              throwaway paths, by reference)
 #   5. report         perf-report-html.mjs      (single-file HTML with all
 #                                              six metrics + evidence logs)
@@ -20,14 +20,17 @@
 #                                              judgment — the LOCAL machine
 #                                              is the baseline machine, so
 #                                              no --hang-only here)
-#   4. residue check  perf-uninstall-check-mac.sh (sweeps the smoke's
+#   4. residue check  perf-6-uninstall-residue-mac.sh (sweeps the smoke's
 #                                              throwaway paths, by reference)
 #   5. report         perf-report-html.mjs      (single-file HTML with all
 #                                              six metrics + evidence logs)
 #
 # OUTPUT: application/release/perf-local/<timestamp>/ holding the D3 JSONs
-# (size.json / install.json / sessions.json / uninstall.json /
-# smoke-paths.json), every gate's captured log (*.log), and perf_report.html.
+# (perf-1-installer-size-mac.json / perf-2-install-duration-mac.json /
+# perf-3-cold-start-mac.json / perf-4-warm-start-mac.json /
+# perf-5-first-chat-mac.json / perf-6-uninstall-residue-mac.json /
+# perf-6-residue-scan-targets-mac.json), every gate's captured log (*.log),
+# and perf_report.html.
 # Open the report; everything else is evidence.
 #
 # A gate FAILING does not abort the chain (each step's rc is recorded and
@@ -137,7 +140,7 @@ trap cleanup EXIT
 # --- 1. install gate ------------------------------------------------------------------
 step "1/5 install gate (ditto timing — the user's copy step; self-contained mount)"
 INSTALL_RC=0
-bash "$SCRIPT_DIR/perf-install-gate-mac.sh" "$DMG" 2>&1 | tee "$OUT/install-gate.log" || INSTALL_RC=$?
+bash "$SCRIPT_DIR/perf-2-install-duration-mac.sh" "$DMG" 2>&1 | tee "$OUT/install-gate.log" || INSTALL_RC=$?
 note_rc "install-gate" "$INSTALL_RC"
 
 step "mounting DMG (readonly)..."
@@ -159,7 +162,7 @@ step "manifest: $MANIFEST"
 # --- 2. size gate -------------------------------------------------------------------
 step "2/5 size gate (installer + payload composition)"
 SIZE_RC=0
-node "$SCRIPT_DIR/perf-size-gate.mjs" "$DMG" "$MANIFEST" --json 2>&1 | tee "$OUT/size-gate.log" || SIZE_RC=$?
+node "$SCRIPT_DIR/perf-1-installer-size.mjs" "$DMG" "$MANIFEST" --json 2>&1 | tee "$OUT/size-gate.log" || SIZE_RC=$?
 note_rc "size-gate" "$SIZE_RC"
 
 # --- 3+4. smoke (first + warm sessions) then residue sweep -----------------------------
@@ -173,14 +176,14 @@ else
   bash "$SCRIPT_DIR/perf-smoke-mac.sh" "$APP_PATH" 2>&1 | tee "$OUT/smoke.log" || SMOKE_RC=$?
   note_rc "smoke" "$SMOKE_RC"
 
-  if [ -f "$OUT/smoke-paths.json" ]; then
-    step "4/5 uninstall residue check (by reference, from smoke-paths.json)"
+  if [ -f "$OUT/perf-6-residue-scan-targets-mac.json" ]; then
+    step "4/5 uninstall residue check (by reference, from the scan-targets hand-off)"
     UNINSTALL_RC=0
-    bash "$SCRIPT_DIR/perf-uninstall-check-mac.sh" --paths-from "$OUT/smoke-paths.json" --json 2>&1 \
+    bash "$SCRIPT_DIR/perf-6-uninstall-residue-mac.sh" --paths-from "$OUT/perf-6-residue-scan-targets-mac.json" --json 2>&1 \
       | tee "$OUT/uninstall-check.log" || UNINSTALL_RC=$?
     note_rc "uninstall-check" "$UNINSTALL_RC"
   else
-    step "4/5 residue check skipped — the smoke wrote no smoke-paths.json (see smoke.log)"
+    step "4/5 residue check skipped — the smoke wrote no scan-targets hand-off (see smoke.log)"
   fi
 fi
 

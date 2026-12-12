@@ -35,6 +35,10 @@ Entry table -- services tree:
   candidate sciencediscovery_evolve.candidate:main     (-I sandbox semantics)
   mcp:<n>   sciencediscovery_gateway.<n>_mcp:main      (stdio MCP servers)
   gateway   sciencediscovery_gateway.app:main
+  evaluator-support  DATA-ONLY: hands out the readable evaluator_support.py
+            (--copy-to <dir> / --print-path); imports no first-party module.
+            Frozen, only the services exe carries the data file: in a frozen
+            jw exe the name stays an unknown entry (exit 3).
 
 Design notes:
 - The dispatcher itself imports NOTHING beyond stdlib at module top;
@@ -46,9 +50,23 @@ Design notes:
   subprocess contract needs a real path; runpy.run_path keeps that
   shape. See verify_evolve_vendored_runner_path.py for the same rule
   applied to the vendored puct runner.
+- `evaluator-support` is a DATA-ONLY entry (see [SD-D3 4c]): it serves a
+  file, not a callable. Its source is a `datas` copy of
+  evaluator_support.py that the services spec stages under _MEIPASS; it
+  must NOT come from `evaluator_support.__file__`, which frozen points
+  into the PYZ and does not exist on disk. It is dispatched before the
+  tree tables and the static import surface so it also runs on a bare
+  checkout. FROZEN, the dispatch is services-only (`SD_EXEC_TREE`), since
+  only that payload stages the file; a frozen jw exe keeps reporting the
+  name as an unknown entry. UNFROZEN it is available in every tree, which
+  is what lets the contract's own `python sd_exec_entry.py
+  evaluator-support --copy-to <dir>` run on a bare checkout.
 - Exit-code discipline: die() prints to stderr and exits 2 (usage) /
   3 (unknown entry) / 1 (entry crash re-raise). Node treats non-zero
   uniformly -- no caller distinguishes 1 vs 2 today, and none may.
+- Stdio encoding: reconfigured to UTF-8 at module top, before the static
+  import surface (see [SD-D3 4b] below). A frozen exe ignores PYTHON*, so
+  this is the ONLY place a Windows frozen child's encoding can be fixed.
 """
 
 from __future__ import annotations
@@ -57,11 +75,209 @@ import runpy
 import sys
 from pathlib import Path
 
+# [SD-D3 4b] Frozen stdio encoding.
+#
+# PyInstaller runs the app in an ISOLATED embedded interpreter that
+# deliberately ignores PYTHON* environment variables -- the docs state it
+# outright: "the typical means of passing options to Python interpreter do
+# not apply, including environment variables (such as PYTHONUTF8 ...)".
+# So the two env levers this repo already pulls (ci.yml's PYTHONUTF8=1 and
+# start-stack.mjs's PYTHONIOENCODING ??= "utf-8") are both no-ops inside a
+# frozen exe, and Windows stdio falls back to the ANSI code page
+# (cp1252/cp936). The FIRST non-ASCII print then kills the process with
+# UnicodeEncodeError.
+#
+# That is not hypothetical: `sd-jw.exe init` died on jiuwenswarm
+# common/utils.py:1900 (`将使用语言`, position 19-23) before it could write
+# instances.yaml, so the packaged app's first run never reached jw-ready and
+# hung for the full 300 s budget. jw has ~840 non-ASCII output statements
+# across 95 files (utils.py alone 45), so fixing that one line would only
+# move the crash to the next one.
+#
+# Reconfigure HERE, before the static import surface below: those imports
+# execute third-party module bodies, and a module-level print must not be
+# what decides whether the exe starts. UTF-8 is a superset of every code page
+# we would otherwise get, so ASCII-only streams (stdio MCP JSON-RPC, argv
+# echo, usage text) stay byte-identical; `errors=` keeps a lone surrogate
+# from being fatal. Upstream already does exactly this for its own CLI
+# (jiuwenswarm/cli/_terminal.py:34-37), so this follows intent, not novelty.
+for _stream in (sys.stdout, sys.stderr):
+    _reconfigure = getattr(_stream, "reconfigure", None)
+    if _reconfigure is None:
+        continue
+    try:
+        _reconfigure(encoding="utf-8", errors="backslashreplace")
+    except Exception:
+        # Fail open: a stream that refuses reconfiguration (already replaced
+        # by a non-TextIOWrapper, closed, detached) must never be the reason
+        # the exe fails to start.
+        pass
+
 # Which tree this exe dispatches for: fixed by the spec via the
 # SD_EXEC_TREE runtime-hook env or the exe name at build time. The
 # jw spec sets it to "jw"; the (upcoming) services spec sets "services".
 import os as _os
-_SD_TREE = _os.environ.get("SD_EXEC_TREE", "jw")
+
+# Read once, here: the data-only entry below is decided BEFORE the tree tables
+# are built. No first-party import is involved -- this is the same env lookup
+# the `_SD_TREE` assignment further down reuses.
+_SD_TREE_EARLY = _os.environ.get("SD_EXEC_TREE", "jw")
+
+
+def _die(code: int, message: str) -> None:
+    print(f"sd-entry: {message}", file=sys.stderr)
+    raise SystemExit(code)
+
+
+# [SD-D3 4c] `evaluator-support`: a DATA-ONLY entry.
+#
+# The evolve-design skill asks the agent to put evaluator_support.py into its
+# run_shell workspace before rehearsing the per-call deadline. In the packaged
+# app that cannot be done from python: the module lives in this exe's PYZ
+# (frozen, `evaluator_support.__file__` names a .pyc that is NOT on disk) and
+# the agent's interpreter (SCIENCE_AGENT_PYTHON_PATH) is a different python
+# that cannot import it at all -- so `shutil.copy(s.__file__, '.')` fails in
+# every packaged run and reads like "evolve is not initialised". This entry
+# hands out the READABLE source instead: the services spec names
+# evaluator_support.py under `datas`, so COLLECT stages it in _MEIPASS.
+#
+# Placement matters twice. It sits ABOVE the tree-specific static import
+# surface, so `python application/scripts/freeze/sd_exec_entry.py
+# evaluator-support --copy-to .` works on a bare checkout (the imports below
+# cannot be satisfied there). And it imports no first-party module, so it
+# adds no cold-start cost to either tree.
+#
+# Which runs may use it: only the services payload stages the data file, so a
+# FROZEN jw exe must not accept the name at all -- accepting it there could
+# only fail later with "no readable source", which reads like a broken install
+# instead of a command that exe never had. Unfrozen it stays available in
+# every tree: the contract's own verification command runs this file with the
+# default `jw` tree from a bare checkout.
+_EVALUATOR_SUPPORT_ENTRY = "evaluator-support"
+_EVALUATOR_SUPPORT_FILENAME = "evaluator_support.py"
+_EVALUATOR_SUPPORT_PACKAGE = "sciencediscovery_evolve"
+_EVALUATOR_SUPPORT_USAGE = (
+    "usage: <services-exe> evaluator-support --copy-to <dir> | --print-path "
+    "(--copy-to writes <dir>/evaluator_support.py, replacing it if present; "
+    "--print-path prints the source path it would copy)"
+)
+
+
+def _evaluator_support_source() -> Path:
+    """Absolute path of the readable evaluator_support.py this exe serves.
+
+    Frozen: the `datas` copy under _MEIPASS -- PyInstaller onedir points
+    _MEIPASS at `<onedir>/<name>/_internal`, which is where COLLECT puts datas.
+    Unfrozen: the repo source tree. One code path, two roots, one filename, so
+    both forms hand out the same bytes.
+
+    Never `evaluator_support.__file__`: frozen, it points into the PYZ and is
+    not a file on disk.
+    """
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        return Path(meipass) / _EVALUATOR_SUPPORT_PACKAGE / _EVALUATOR_SUPPORT_FILENAME
+    # application/scripts/freeze/sd_exec_entry.py -> repo root
+    return (
+        Path(__file__).resolve().parents[3]
+        / "services"
+        / "evolve"
+        / "src"
+        / _EVALUATOR_SUPPORT_PACKAGE
+        / _EVALUATOR_SUPPORT_FILENAME
+    )
+
+
+def _evaluator_support_copy(directory: str) -> Path:
+    """Write <directory>/evaluator_support.py, overwriting what is there.
+
+    The bytes are the source file's bytes; the temp-file + os.replace dance
+    keeps a failed copy from leaving a half-written evaluator_support.py
+    behind (an agent would import it and get a bogus SyntaxError).
+    """
+    import tempfile
+
+    source = _evaluator_support_source()
+    if not source.is_file():
+        _die(3, f"{_EVALUATOR_SUPPORT_ENTRY}: no readable source at {source}")
+    target_dir = Path(directory)
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        _die(3, f"{_EVALUATOR_SUPPORT_ENTRY}: cannot create {target_dir}: {exc}")
+    target = target_dir / _EVALUATOR_SUPPORT_FILENAME
+    tmp_name = None
+    try:
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".evaluator_support.", suffix=".tmp", dir=str(target_dir)
+        )
+        with _os.fdopen(fd, "wb") as handle:
+            handle.write(source.read_bytes())
+        _os.replace(tmp_name, target)
+        tmp_name = None
+    except OSError as exc:
+        _die(3, f"{_EVALUATOR_SUPPORT_ENTRY}: cannot write {target}: {exc}")
+    finally:
+        if tmp_name is not None:
+            try:
+                _os.unlink(tmp_name)
+            except OSError:
+                pass
+    return target
+
+
+def _evaluator_support_serviceable() -> bool:
+    """Whether THIS process is allowed to serve the data-only entry.
+
+    Frozen: only the services exe carries the staged data file, and the
+    services runtime hook pins SD_EXEC_TREE=services at build time. A frozen
+    jw exe therefore falls through to the normal entry flow, where the name is
+    an unknown entry (exit 3 + usage) -- the same answer it gave before this
+    entry existed.
+    Unfrozen: always allowed, whatever the (defaulted) tree says, because the
+    contract's own command runs this file directly on a bare checkout.
+    """
+    if getattr(sys, "_MEIPASS", None):
+        return _SD_TREE_EARLY == "services"
+    return True
+
+
+def _evaluator_support(args: list[str]) -> None:
+    if args in (["--help"], ["-h"]):
+        print(_EVALUATOR_SUPPORT_USAGE)
+        return
+    if len(args) == 2 and args[0] == "--copy-to":
+        print(_evaluator_support_copy(args[1]))
+        return
+    if args == ["--print-path"]:
+        source = _evaluator_support_source()
+        if not source.is_file():
+            _die(3, f"{_EVALUATOR_SUPPORT_ENTRY}: no readable source at {source}")
+        print(source)
+        return
+    # No flag, both flags, an unknown flag or a --copy-to without a directory:
+    # a caller mistake, not a broken entry -- usage + exit 2, like every other
+    # usage error in this dispatcher.
+    _die(2, _EVALUATOR_SUPPORT_USAGE)
+
+
+# Dispatched here, above the tree tables and the static import surface, so the
+# entry works both in a frozen services exe and in a plain `python
+# sd_exec_entry.py` run from a checkout with no sd packages installed. When the
+# gate declines (frozen jw exe) the module keeps executing and main() reports
+# the usual unknown-entry error.
+if (
+    __name__ == "__main__"
+    and sys.argv[1:2] == [_EVALUATOR_SUPPORT_ENTRY]
+    and _evaluator_support_serviceable()
+):
+    _evaluator_support(sys.argv[2:])
+    raise SystemExit(0)
+
+
+# Same lookup, same value: `_SD_TREE_EARLY` exists only because the data-only
+# entry is decided before the tables are built.
+_SD_TREE = _SD_TREE_EARLY
 
 _JW_ENTRIES = {
     # The REAL console scripts from the jw tree's [project.scripts] --
@@ -84,6 +300,10 @@ _SERVICES_ENTRIES = {
     "evolve": ("sciencediscovery_evolve.app", "main"),
     "candidate": ("sciencediscovery_evolve.candidate", "main"),
     "gateway": ("sciencediscovery_gateway.app", "main"),
+    # DATA-ONLY entry ([SD-D3 4c]): no module/attr -- it ships a file, not a
+    # callable, and _evaluator_support() handles it before this table is
+    # consulted. `None` keeps the name visible to the usage lists.
+    "evaluator-support": None,
 }
 
 _ENTRIES = _JW_ENTRIES if _SD_TREE == "jw" else _SERVICES_ENTRIES
@@ -141,11 +361,6 @@ else:
     }
 
 
-def _die(code: int, message: str) -> None:
-    print(f"sd-entry: {message}", file=sys.stderr)
-    raise SystemExit(code)
-
-
 def main() -> None:
     args = sys.argv[1:]
 
@@ -185,6 +400,14 @@ def main() -> None:
         _die(2, f"usage: {sys.argv[0]} <entry> [args...]; entries: {sorted(_ENTRIES) + ['paper', 'mcp:<name>']}")
 
     entry, rest = args[0], args[1:]
+
+    if entry == _EVALUATOR_SUPPORT_ENTRY and _evaluator_support_serviceable():
+        # Normally consumed by the module-level block above, before the static
+        # import surface runs; handled here too so a caller that imports this
+        # module and calls main() gets the same behavior (including the frozen
+        # jw refusal, which falls through to the unknown-entry check below).
+        _evaluator_support(rest)
+        return
 
     if entry == "paper":
         # Loose-file entry (see module docstring): the worker script is
@@ -231,7 +454,10 @@ def main() -> None:
     if main_fn is None:
         # Fallback to the table (covers dev-run of this file outside a
         # frozen build, where the static block may not have run).
-        module_name, attr = _ENTRIES[entry]
+        spec = _ENTRIES[entry]
+        if spec is None:
+            _die(3, f"entry {entry!r} has no importable target")
+        module_name, attr = spec
         mod = __import__(module_name, fromlist=[attr])
         main_fn = getattr(mod, attr, None)
         if not callable(main_fn):

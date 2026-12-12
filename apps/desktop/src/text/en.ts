@@ -403,6 +403,12 @@ export const EN: Text = {
     collapseSidebar: "Collapse sidebar",
     expandSidebar: "Show sidebar",
     renameHint: "Double-click to rename",
+    /** A Session row's own unfinished run; the server already picked one. */
+    runStatus: {
+      blocked: "Waiting for approval",
+      queued: "Queued",
+      running: "Running",
+    },
   },
 
   sessionBar: {
@@ -662,7 +668,7 @@ export const EN: Text = {
     expertsDisabled: "Disabled",
     boundExpertDisabledHint: "Disabled for new selections; this session keeps its binding. Choose None to stop using it in subsequent turns.",
     expertsBoundUnavailable: "Expert bound (unavailable)",
-    boundExpertUnavailableHint: "This session still holds an expert binding, but its name or availability cannot be read right now. Check or clear it in Settings → Experts; this is not treated as unbound.",
+    boundExpertUnavailableHint: "This session still holds an expert binding, but its name or availability cannot be read right now. Check or clear it in Specialists in the left rail; this is not treated as unbound.",
     expertsSearch: "Search by name",
     expertsEmpty: "No matching experts.",
     expertsLoading: "Loading experts…",
@@ -1200,7 +1206,7 @@ export const EN: Text = {
       },
       settings: {
         title: "Settings",
-        body: "“Settings” in the narrow left rail opens the configuration panel: models, Skills, MCP servers, specialists and networking all live there, and every change applies at once — there is nothing to save.",
+        body: "“Skills”, “MCP” and “Specialists” are their own entries in the narrow left rail; “Settings” opens the rest of the configuration panel (models, networking, …), and every change applies at once — there is nothing to save.",
       },
       panel: {
         title: "The right panel",
@@ -1625,6 +1631,16 @@ export const EN: Text = {
           settings: "project or deployment setting",
         },
       },
+      /** #2368: the provider card's heading, its credential state and its
+       *  newest probe. The model rows inside keep the per-model actions. */
+      modelCount: (count: number) => `${count} ${count === 1 ? "model" : "models"}`,
+      tokenSaved: "API key saved",
+      tokenMissing: "API key missing",
+      tokenOptional: "API key optional",
+      providerEmpty: "No models under this provider yet.",
+      standalone: "Standalone",
+      /** The heading of a profile whose provider record is gone. */
+      standaloneHint: "This model has no provider record; its actions still work.",
     },
     skills: {
       detail: "Details",
@@ -1917,6 +1933,10 @@ export const EN: Text = {
         modeNone: "No network",
         modeAllowlist: "Domain allowlist",
         modeOpen: "Open network",
+        /** #2427 CF-T1: the confirmation's own button. The title above it
+         *  already says Open network, so the button answers Confirm rather
+         *  than repeating the choice. */
+        modeOpenAccept: "Confirm",
         modeOpenWarning:
           "Open network lets any code in the sandbox reach any address, keeping only private-network filtering. Continue?",
         /** Why the mode pills cannot be pressed right now. Shown under them
@@ -2661,6 +2681,11 @@ export const EN: Text = {
           externalReadOnly: "External · read-only",
           externalDefault: "Default",
           externalUnavailable: "External environments are unavailable",
+          externalAuthorize: "Allow package installation",
+          externalAuthorized: "External · installs allowed",
+          externalAuthorizeTitle: "Allow package installation into this environment?",
+          externalAuthorizeBody: "The platform runs pip, package build backends and the post-install inventory directly on your machine, and writes into your environment; it may upgrade, overwrite or conflict with existing packages. Turning it off stops further writes.",
+          externalAuthorizeHint: "Read-only by default; only an explicit authorization lets platform installs write here.",
           externalSetDefault: "Set as default",
           externalClearDefault: "Clear default",
           externalRemoveTitle: "Remove external environment?",
@@ -3414,7 +3439,7 @@ export const EN: Text = {
     archivedBackToSessions: "Back to session management",
     archivedComposer: "An archived session cannot send messages. Restore it to continue.",
     draftNotSent: "The message was not sent: the conversation changed, and the text already in the composer was left untouched.",
-    archiveBlockedByRun: "This session is running. Wait for it to finish before archiving or restoring.",
+    archiveBlockedByRun: "This session still has an unfinished run (running, waiting for approval, or queued). Wait for it to finish or stop before archiving or restoring.",
     archiveTearsDownKernel: "Archiving stops the scientific kernels it is running, and memory not yet on disk does not come back with it.",
     deleteProjectWarning: (name: string) =>
       `Deleting the project "${name}" also removes its sessions, their workspaces and their artifacts, and cannot be undone.`,

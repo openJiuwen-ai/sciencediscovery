@@ -4618,6 +4618,7 @@ export async function streamStoredRunEvents(
   runId: string,
   after: number,
   closeOnTerminal: boolean,
+  statusOnly = false,
 ): Promise<void> {
   const interruption = pendingRunInterruptions.get(store)?.get(runSubscriberKey(sessionId, runId));
   const run = interruption ?? await store.getSessionRun(sessionId, runId);
@@ -4634,12 +4635,24 @@ export async function streamStoredRunEvents(
     "x-sciencediscovery-run-id": run.id,
   });
   response.flushHeaders();
+  // A status-only watcher for a run that already ended gets the one fact it
+  // came for and no replay. Without this it would either read the whole turn's
+  // history or wait for a terminal event that was persisted before it arrived.
+  if (statusOnly && isTerminalRunStatus(run.status)) {
+    writeSse(response, { run, status: run.status, type: "run.status" });
+    response.end();
+    return;
+  }
   let lastSequence = after;
   const key = runSubscriberKey(sessionId, runId);
   let buffering = true;
   const buffered: SessionRunEvent[] = [];
   let sawTerminal = isTerminalRunStatus(run.status);
   const deliver = (record: SessionRunEvent) => {
+    if (statusOnly && record.event.type !== "run.status" && record.event.type !== "run.queued") {
+      if (record.sequence > lastSequence) lastSequence = record.sequence;
+      return;
+    }
     if (record.sequence <= 0) {
       // Live payloads have no durable cursor. A scheduler interruption is
       // replayed from memory until storage can persist its terminal status.
@@ -4669,7 +4682,7 @@ export async function streamStoredRunEvents(
       runLog.info("run_stream_disconnected", { reason: "client_disconnect", runId, sessionId });
     }
   });
-  const replay = interruption ? [] : await store.listSessionRunEvents(sessionId, runId, after);
+  const replay = interruption || statusOnly ? [] : await store.listSessionRunEvents(sessionId, runId, after);
   for (const record of replay) deliver(record);
   buffering = false;
   for (const record of buffered.toSorted((left, right) => left.sequence - right.sequence)) deliver(record);
@@ -4677,6 +4690,17 @@ export async function streamStoredRunEvents(
     createdAt: interruption.finishedAt ?? interruption.createdAt, sequence: 0, sessionId, runId,
     event: { type: "run.status", status: interruption.status, run: interruption, reason: interruption.error },
   });
+  // A terminal status may have been persisted between the first read and the
+  // subscriber registration above. The subscriber now covers anything written
+  // after this point, so one re-read closes that small gap without replaying
+  // the execution history.
+  if (statusOnly && !response.writableEnded) {
+    const current = await store.getSessionRun(sessionId, runId);
+    if (current && isTerminalRunStatus(current.status)) {
+      deliver({ createdAt: current.finishedAt ?? current.createdAt, sequence: 0, sessionId, runId,
+        event: { type: "run.status", status: current.status, run: current } });
+    }
+  }
   if (closeOnTerminal && sawTerminal) response.end();
 }
 

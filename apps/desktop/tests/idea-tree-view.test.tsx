@@ -15,6 +15,7 @@ import {
   ideaNodeStages,
   ideaScoreText,
   ideaTreeFitScale,
+  ideaTreeContainScale,
   ideaTreeAutoFit,
   ideaTreeLayout,
   ideaTreeRows,
@@ -131,6 +132,17 @@ test("the fit never magnifies and never goes below the readable scale", () => {
   assert.equal(ideaTreeFitScale(200, 410), 1, "a narrow drawing is not blown up past its own size");
   assert.equal(ideaTreeFitScale(1000, 410), 0.6, "a wide drawing stops at the readable floor");
   assert.equal(ideaTreeFitScale(500, 410), 0.8, "between the two it takes the column's width");
+});
+
+test("the contain fit shrinks to the height when that is the tighter bound", () => {
+  // Width fits at 1 (or 2) but the height does not: contain must take the height ratio.
+  assert.equal(ideaTreeContainScale(200, 300, 410, 250), 0.8, "a tall drawing is shrunk to the height");
+  // Both fit: never magnify.
+  assert.equal(ideaTreeContainScale(200, 200, 410, 410), 1, "nothing is blown up past its own size");
+  // Height fits but width does not: the width ratio is the answer, same as width mode.
+  assert.equal(ideaTreeContainScale(500, 200, 410, 410), 0.8, "the width ratio still applies");
+  // Both bounds would go below the readable floor: clamp to it and scroll instead.
+  assert.equal(ideaTreeContainScale(2000, 2000, 410, 210), 0.6, "the readable floor is the hard lower bound");
 });
 
 test("hand zoom stops at the limits the buttons share", () => {

@@ -536,19 +536,19 @@ body.is-resizing * {
   .workspace-panel { display: none !important; }
 }
 /* With the task column also up, three columns need the middle one to hold the
-   widest composer footer this build draws: 64 rail + sidebar + 12 gutters +
+   widest composer footer this build draws: 72 rail + sidebar + 12 gutters +
    480 panel + 348 composer (English's 273 + padding + margins, plus the 12px
    the desktop job measured it still over). At the old fixed 296 sidebar that
-   was 1200. The task column can now be dragged, so this belt can only mirror
-   the narrowest column it can be: 64 + 240 + 12 + 480 + 348 = 1144. Below
+   was 1208. The task column can now be dragged, so this belt can only mirror
+   the narrowest column it can be: 72 + 240 + 12 + 480 + 348 = 1152. Below
    that no sidebar width fits, and `App` treats the panel as closed, so the
-   shell's classes and the bar's toggle agree with the screen. Between 1144
+   shell's classes and the bar's toggle agree with the screen. Between 1152
    and what the current column width needs, React is authoritative; this rule
    is the one-frame fallback for the resize before React has re-rendered, and
    letting that single frame squeeze the composer is the price of a variable
-   column. The 1143 and the arithmetic are mirrored in `panel-width.ts` as
+   column. The 1151 and the arithmetic are mirrored in `panel-width.ts` as
    `threeColumnMinWidth(SIDEBAR_MIN_WIDTH)`, and the test reads back both. */
-@media (max-width: 1143px) {
+@media (max-width: 1151px) {
   .app-shell:not(.sidebar-hidden) .workspace-panel { display: none !important; }
 }
 @media (max-width: 720px) {

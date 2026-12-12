@@ -150,7 +150,7 @@ test("the running session is marked on its own row, not in a section of its own"
   const markup = render({
     activeSessionId: "s1",
     recent: [session("s1", "结构比对"), session("s2", "文献综述")],
-    running: true,
+    sessionRuns: { s1: { id: "r1", status: "running" } },
   });
   // One row, one spinner: the run belongs to the Session the user is looking
   // at, not to a section of its own.
@@ -161,6 +161,93 @@ test("the running session is marked on its own row, not in a section of its own"
   assert.ok(active < spinner, "the spinner is not inside the running session's row");
   // The idle row after it carries none.
   assert.ok(spinner < markup.indexOf("文献综述"));
+});
+
+test("a background session keeps its own run indicator when another session is open", () => {
+  const markup = render({
+    activeSessionId: "s2",
+    recent: [session("s1", "后台运行的会话"), session("s2", "正在看的会话")],
+    sessionRuns: { s1: { id: "run-a", status: "running" } },
+  });
+  // The run belongs to s1 even though s2 is the row the reader is on. Before
+  // #2167 the spinner was keyed to `active`, so switching away hid it.
+  assert.equal(markup.split("side-spinner").length - 1, 1);
+  const backgroundName = markup.indexOf("后台运行的会话");
+  const spinner = markup.indexOf("side-spinner");
+  const openName = markup.indexOf("正在看的会话");
+  assert.ok(backgroundName < spinner && spinner < openName, "the spinner left the background row");
+  assert.match(markup.slice(spinner - 180, spinner), new RegExp(`aria-label="${TEXT.sidebar.runStatus.running}"`, "u"));
+});
+
+test("two running sessions each show their own spinner, and the idle one shows none", () => {
+  const markup = render({
+    recent: [session("s1", "会话 A"), session("s2", "会话 B"), session("s3", "会话 C")],
+    sessionRuns: {
+      s1: { id: "run-a", status: "running" },
+      s2: { id: "run-b", status: "running" },
+    },
+  });
+  assert.equal(markup.split("side-spinner").length - 1, 2);
+  assert.equal(markup.split('class="side-session-name"').length - 1, 3);
+  // The third row is idle: its name and stamp, no icon or placeholder.
+  const idle = markup.slice(markup.indexOf("会话 C"), markup.indexOf("</button>", markup.indexOf("会话 C")));
+  assert.doesNotMatch(idle, /side-spinner|side-run-indicator/u);
+});
+
+test("blocked and queued are static, distinguishable marks rather than the running spinner", () => {
+  const markup = render({
+    recent: [session("s1", "等待授权"), session("s2", "排队中"), session("s3", "运行中")],
+    sessionRuns: {
+      s1: { id: "run-blocked", status: "blocked" },
+      s2: { id: "run-queued", status: "queued" },
+      s3: { id: "run-running", status: "running" },
+    },
+  });
+  assert.equal(markup.split("side-run-blocked").length - 1, 1);
+  assert.equal(markup.split("side-run-queued").length - 1, 1);
+  assert.equal(markup.split("side-spinner").length - 1, 1);
+  assert.match(markup, new RegExp(`aria-label="${TEXT.sidebar.runStatus.blocked}"`, "u"));
+  assert.match(markup, new RegExp(`aria-label="${TEXT.sidebar.runStatus.queued}"`, "u"));
+  // A blocked mark carries a glyph; the queued one is a hollow ring with no text.
+  assert.match(markup, /side-run-blocked" role="img" title="[^"]+">!<\/span>/u);
+  assert.match(markup, /side-run-queued" role="img" title="[^"]+"><\/span>/u);
+});
+
+test("a background run makes that session's archive entry inert and says why", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => ({ ok: false })) as unknown as typeof fetch;
+  let renderer: ReactTestRenderer | undefined;
+  try {
+    await act(async () => {
+      renderer = create(
+        <Sidebar
+          actions={actions}
+          projects={[]}
+          recent={[session("s1", "后台运行的会话"), session("s2", "正在看的会话")]}
+          resize={sidebarResize()}
+          sessionRuns={{ s1: { id: "run-a", status: "running" } }}
+          sessionsByProject={{}}
+        />,
+      );
+    });
+    const [backgroundMenu] = renderer!.root.findAll(
+      (node) => node.type === "button" && node.props["aria-label"] === TEXT.sessionBar.sessionMenu,
+    );
+    assert.ok(backgroundMenu, "the background row has no menu trigger");
+    await act(async () => { backgroundMenu.props.onClick({ clientX: 10, clientY: 10 }); });
+
+    const note = renderer!.root.findAll((node) => node.props.className === "ctx-note");
+    assert.equal(note[0]?.children[0], TEXT.errors.archiveBlockedByRun, "the reason is on screen, not only after a 409");
+    const entries = renderer!.root.findAllByProps({ role: "menuitem" });
+    const archive = entries.find((entry) =>
+      entry.findAll((node) => node.type === "span" && node.props.className === "ctx-item-label")
+        .some((label) => label.children.includes(TEXT.menu.archive)));
+    assert.ok(archive, "the archive entry is missing");
+    assert.equal(archive.props.disabled, true, "a background run's archive entry is still pressable");
+  } finally {
+    if (renderer) await act(async () => renderer!.unmount());
+    globalThis.fetch = realFetch;
+  }
 });
 
 test("a session the service still calls untitled reads in the interface language", () => {
@@ -365,6 +452,24 @@ test("the project the open session belongs to is the only fold marked active", (
     projects: [project("p1", "脓毒症研究"), project("p2", "文献综述")],
   });
   assert.equal(markup.split("side-project is-open is-active").length - 1, 1);
+});
+
+test("the active project is an edge mark, so the selected session stays the only filled row", () => {
+  const css = readFileSync(new URL("../src/styles/design.css", import.meta.url), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//gu, "");
+  // #2166: both rows used to paint a fill. The Project keeps a 2px edge so a
+  // folded Project still says which one holds the open conversation; the
+  // Session row is the one surface with a fill.
+  assert.match(css, /\.side-row\.side-project\.is-active\s*\{[^}]*background:\s*transparent;/u);
+  assert.match(css, /\.side-row\.side-project\.is-active::before\s*\{[^}]*width:\s*2px;[^}]*background:\s*#191919;/u);
+  assert.match(css, /\.side-row\.side-sub\.is-active\s*\{[^}]*background:\s*#e8e8e8;/u);
+  // Hover has to stay visible on the active fold even though the transparent
+  // rest state outranks the shared `.side-row:hover` rule.
+  assert.match(css, /\.side-row\.side-project\.is-active:hover\s*\{[^}]*background:\s*rgba\(25, 25, 25, 0\.04\);/u);
+  // The spinner is the one animated mark; reduced motion keeps a static one.
+  assert.match(css, /\.side-run-blocked\s*\{[^}]*background:\s*#b45309;/u);
+  assert.match(css, /\.side-run-queued\s*\{[^}]*border:\s*1\.5px solid/u);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\.side-spinner\s*\{[\s\S]*?animation:\s*none;/u);
 });
 
 test("the project row's add control is the same 16px glyph as 新建会话", () => {

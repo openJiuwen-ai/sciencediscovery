@@ -172,6 +172,7 @@ export type {
   ScientificArtifactVersion,
   SendMessageRequest,
   Session,
+  SessionActiveRun,
   SessionReviewerSpecialistSettings,
   SessionArtifactOutput,
   SessionDetail,

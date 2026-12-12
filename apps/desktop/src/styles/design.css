@@ -17,7 +17,7 @@
    The handoff, in one place
 
    Every measurement below is taken from the Pixso frames in
-   /home/huyingtong/huyingtong/main: a 1920x1080 canvas with a 64px rail, a
+   /home/huyingtong/huyingtong/main: a 1920x1080 canvas with a 72px rail, a
    296px sidebar, a 68px header, an 816px conversation column and a 24px
    composer radius. The app is responsive where the handoff is fixed, but the
    type scale, radii and neutrals are the handoff's.
@@ -72,8 +72,8 @@ body.is-resizing {
 }
 
 .rail {
-  width: 64px;
-  flex: 0 0 64px;
+  width: var(--d-rail);
+  flex: 0 0 var(--d-rail);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -96,14 +96,14 @@ body.is-resizing {
 }
 
 .rail-nav {
-  width: 48px;
+  width: 56px;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
 .rail-item {
-  width: 48px;
+  width: 56px;
   height: 48px;
   display: flex;
   flex-direction: column;
@@ -430,8 +430,39 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   min-width: 0;
 }
 
+/* The open Session's Project is marked with a quiet edge, never a full-row
+   fill: the Session row below it is the one selected, and two grey fills read as
+   two selected rows (#2166). The 2px rule also survives the fold, so a collapsed
+   Project still says which one the open conversation belongs to. */
 .side-row.side-project.is-active {
-  background: rgba(25, 25, 25, 0.05);
+  background: transparent;
+}
+
+.side-row.side-project.is-active::before {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 2px;
+  width: 2px;
+  border-radius: 1px;
+  background: #191919;
+}
+
+/* The rule above outranks `.side-row:hover` on specificity, so the active fold
+   restates its own hover state: the pointer still gets feedback without the
+   rest fill turning the project row back into a second selected surface. */
+.side-row.side-project.is-active:hover {
+  background: rgba(25, 25, 25, 0.04);
+}
+
+.side-row.side-project.is-active .side-project-toggle svg {
+  color: #191919;
+}
+
+.side-row.side-project.is-active .side-project-toggle .label {
+  color: #000;
+  font-weight: 600;
 }
 
 /* A row's actions — a Project's 在项目中新建会话 `+` and `⋯`, a Session's `⋯` —
@@ -619,10 +650,57 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   width: 13px;
   height: 13px;
   flex: 0 0 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border-radius: 50%;
   border: 1.5px solid #c9c9c9;
   border-top-color: #191919;
   animation: d-spin 0.9s linear infinite;
+}
+
+/* Waiting for an authorization must be distinguishable from a turn that is
+   executing: a filled amber mark, not the turning ring. */
+.side-run-indicator {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.side-run-blocked {
+  background: #b45309;
+  color: #fff;
+}
+
+/* A queued run is a waiting state, not an action: a static hollow ring. */
+.side-run-queued {
+  border: 1.5px solid #b8b8b8;
+  background: transparent;
+}
+
+/* A reader who asked for reduced motion still needs to see that the run is
+   going: the ring stops turning and gains a solid centre, rather than turning
+   into an empty placeholder. */
+@media (prefers-reduced-motion: reduce) {
+  .side-spinner {
+    animation: none;
+    border-color: #191919;
+  }
+
+  .side-spinner::after {
+    content: "";
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: #191919;
+  }
 }
 
 .side-rename-input {
@@ -2496,14 +2574,14 @@ button.upload-card:focus-visible {
   background-size: contain;
 }
 
-.model-option-icon[data-brand="anthropic"] { background-image: url("../assets/providers/anthropic.svg"); }
-.model-option-icon[data-brand="dashscope"] { background-image: url("../assets/providers/dashscope.svg"); }
-.model-option-icon[data-brand="deepseek"] { background-image: url("../assets/providers/deepseek.svg"); }
-.model-option-icon[data-brand="minimax"] { background-image: url("../assets/providers/minimax.svg"); }
-.model-option-icon[data-brand="moonshot"] { background-image: url("../assets/providers/moonshot.svg"); }
-.model-option-icon[data-brand="openai"] { background-image: url("../assets/providers/openai.svg"); }
-.model-option-icon[data-brand="zhipu"] { background-image: url("../assets/providers/zhipu.svg"); }
-.model-option-icon[data-brand="custom"] { background-image: url("../assets/providers/custom.svg"); }
+.model-option-icon[data-brand="anthropic"], .model-provider-mark[data-brand="anthropic"] { background-image: url("../assets/providers/anthropic.svg"); }
+.model-option-icon[data-brand="dashscope"], .model-provider-mark[data-brand="dashscope"] { background-image: url("../assets/providers/dashscope.svg"); }
+.model-option-icon[data-brand="deepseek"], .model-provider-mark[data-brand="deepseek"] { background-image: url("../assets/providers/deepseek.svg"); }
+.model-option-icon[data-brand="minimax"], .model-provider-mark[data-brand="minimax"] { background-image: url("../assets/providers/minimax.svg"); }
+.model-option-icon[data-brand="moonshot"], .model-provider-mark[data-brand="moonshot"] { background-image: url("../assets/providers/moonshot.svg"); }
+.model-option-icon[data-brand="openai"], .model-provider-mark[data-brand="openai"] { background-image: url("../assets/providers/openai.svg"); }
+.model-option-icon[data-brand="zhipu"], .model-provider-mark[data-brand="zhipu"] { background-image: url("../assets/providers/zhipu.svg"); }
+.model-option-icon[data-brand="custom"], .model-provider-mark[data-brand="custom"] { background-image: url("../assets/providers/custom.svg"); }
 
 /* The tick, not a filled row, is what marks the model in use: with several
    rows sharing the same colours it would otherwise read as a hover. */
@@ -3061,11 +3139,11 @@ button.upload-card:focus-visible {
    conversation. The 6px is `.main-area`'s own left margin, PANEL_SHELL_GUTTER
    in `app/panel-width.ts`. */
 .app-shell {
-  --panel-fullscreen-inset: calc(var(--d-rail, 64px) + 6px);
+  --panel-fullscreen-inset: calc(var(--d-rail, 72px) + 6px);
 }
 
 .app-shell:not(.sidebar-hidden) {
-  --panel-fullscreen-inset: calc(var(--d-rail, 64px) + 6px + var(--d-sidebar, 296px));
+  --panel-fullscreen-inset: calc(var(--d-rail, 72px) + 6px + var(--d-sidebar, 296px));
 }
 
 /* Full screen is the same panel, stretched from the conversation column's left
@@ -4049,7 +4127,7 @@ button.upload-card:focus-visible {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
-  margin: 6px 0 6px 6px;
+  margin: 6px 0;
   background: #fff;
   overflow-y: auto;
 }
@@ -5377,6 +5455,103 @@ button.upload-card:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+/* #2368: one card per provider. The heading carries the provider's identity,
+   its model count, its credential state and the newest probe in the group; the
+   existing model rows sit underneath with every action they had. */
+.model-provider-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid #e6e6e6;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.model-provider-card.is-unavailable {
+  border-color: #ededed;
+  background: #fafafa;
+}
+
+.model-provider-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 18px 12px;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.model-provider-mark {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border-radius: 8px;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: contain;
+}
+
+.model-provider-identity {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.model-provider-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.model-provider-title h3 {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #191919;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.model-provider-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  color: #777;
+  font-size: 12.5px;
+}
+
+.model-provider-credential.is-ok,
+.model-provider-test.is-ok { color: #1a8a5a; }
+.model-provider-credential.is-missing,
+.model-provider-test.is-fail { color: #c23b3b; }
+
+.model-provider-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+/* The card owns the outline now; the rows are its sections, separated by a
+   hairline rather than each drawing a card of its own. */
+.model-provider-rows .model-row {
+  border: 0;
+  border-radius: 0;
+  border-top: 1px solid #f0f0f0;
+}
+
+.model-provider-rows .model-row:first-child {
+  border-top: 0;
+}
+
+.model-provider-empty {
+  margin: 0;
+  padding: 0 18px 16px;
+  color: #777;
+  font-size: 12.5px;
 }
 
 .model-row {

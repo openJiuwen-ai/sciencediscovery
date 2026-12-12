@@ -347,12 +347,113 @@ describe("the fold's count", () => {
   });
 });
 
+/**
+ * Issue #2296: unfolding a Project shows the page a Project starts with.
+ * Asking one list to show past its page is a one-off look, not a property of
+ * the Project, so the fold gesture puts that look away too.
+ */
+describe("the fold's reset when a Project is unfolded", () => {
+  it("returns an expanded Project to its first page after fold and unfold", async () => {
+    const view = await mount({
+      projects: [project("p1", "示例项目")],
+      sessionsByProject: { p1: recentSessions(8, 100) },
+    });
+
+    // A freshly opened Project: the first page, the page rule, and the count
+    // of the two rows behind it.
+    assert.equal(rowTitles(view).length, 6);
+    assert.equal(moreButtons(view)[0]?.props.children, "显示更早的 2 个会话");
+    assert.equal(view.root.findAllByProps({ className: "side-project-rule" }).length, 1);
+
+    await act(async () => { (moreButtons(view)[0]!.props.onClick as () => void)(); });
+    assert.equal(rowTitles(view).length, 8);
+    assert.equal(moreButtons(view).length, 0);
+    assert.equal(view.root.findAllByProps({ className: "side-project-rule" }).length, 0);
+
+    const toggle = () => view.root.findAllByProps({ className: "side-project-toggle" })[0]!;
+    await act(async () => { (toggle().props.onClick as () => void)(); });
+    assert.equal(rowTitles(view).length, 0, "the folded Project still lists its Sessions");
+
+    await act(async () => { (toggle().props.onClick as () => void)(); });
+    // Back to the page a Project starts with, not the fully unfolded list.
+    assert.equal(rowTitles(view).length, 6);
+    assert.equal(moreButtons(view)[0]?.props.children, "显示更早的 2 个会话");
+    assert.equal(view.root.findAllByProps({ className: "side-project-rule" }).length, 1);
+    assert.equal(
+      view.root.findAllByProps({ className: "side-project-rule" })[0]?.props.children,
+      TEXT.sidebar.pageRule(6),
+    );
+  });
+
+  it("re-pages only the Project that was folded and leaves the others alone", async () => {
+    const view = await mount({
+      projects: [project("p1", "示例项目"), project("p2", "文献项目")],
+      recent: recentSessions(8),
+      sessionsByProject: { p1: recentSessions(8, 100), p2: recentSessions(8, 200) },
+    });
+
+    // Both Projects are unfolded; 会话 is not. Each press removes that list's
+    // control, so the first remaining control is the next Project's.
+    await act(async () => { (moreButtons(view)[0]!.props.onClick as () => void)(); });
+    await act(async () => { (moreButtons(view)[0]!.props.onClick as () => void)(); });
+    assert.equal(rowTitles(view).length, 22);
+    assert.equal(moreButtons(view).length, 1, "会话 still holds its first page");
+
+    // Only p2 makes the round trip.
+    const p2Toggle = () => view.root.findAllByProps({ className: "side-project-toggle" })[1]!;
+    await act(async () => { (p2Toggle().props.onClick as () => void)(); });
+    await act(async () => { (p2Toggle().props.onClick as () => void)(); });
+
+    const titles = rowTitles(view);
+    // p1 keeps the eight rows it was unfolded to; p2 is back on six; 会话 was
+    // never touched by the gesture.
+    assert.equal(titles.filter((title) => title.startsWith("会话10")).length, 8);
+    assert.equal(titles.filter((title) => /^会话2\d\d$/.test(title)).length, 6);
+    assert.equal(titles.filter((title) => /^会话\d$/.test(title)).length, 6);
+    assert.equal(titles.length, 20);
+    assert.equal(moreButtons(view).length, 2);
+    assert.deepEqual(
+      moreButtons(view).map((button) => button.props.children),
+      ["显示更早的 2 个会话", "显示更早的 2 个会话"],
+    );
+  });
+
+  it("keeps the open Session past the first page after the round trip", async () => {
+    const sessions = recentSessions(10, 100);
+    // The oldest row sorts last, so it is the one a first page holds back.
+    const oldest = sessions[0]!;
+    const view = await mount({
+      activeSessionId: oldest.id,
+      projects: [project("p1", "示例项目")],
+      sessionsByProject: { p1: sessions },
+    });
+
+    assert.equal(rowTitles(view).length, 7);
+    assert.ok(rowTitles(view).includes(oldest.title), "the open Session is behind the fold");
+    assert.equal(moreButtons(view)[0]?.props.children, "显示更早的 3 个会话");
+
+    await act(async () => { (moreButtons(view)[0]!.props.onClick as () => void)(); });
+    assert.equal(rowTitles(view).length, 10);
+
+    const toggle = () => view.root.findAllByProps({ className: "side-project-toggle" })[0]!;
+    await act(async () => { (toggle().props.onClick as () => void)(); });
+    await act(async () => { (toggle().props.onClick as () => void)(); });
+
+    const titles = rowTitles(view);
+    // foldPage's rule still applies after the reset: the first page plus the
+    // Session the reader is looking at, even when it sits past that page.
+    assert.equal(titles.length, 7);
+    assert.ok(titles.includes(oldest.title), "the open Session is behind the fold after the round trip");
+    assert.equal(moreButtons(view)[0]?.props.children, "显示更早的 3 个会话");
+  });
+});
+
 describe("the running Session", () => {
   it("spins on its own row rather than in a section of its own", () => {
     const markup = render({
       activeSessionId: "s1",
       recent: [session("s1", "正在分析晶体结构")],
-      running: true,
+      sessionRuns: { s1: { id: "r1", status: "running" } },
     });
 
     assert.ok(markup.includes("side-spinner"));

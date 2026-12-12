@@ -291,6 +291,66 @@ export async function probeExternalEnvironment(
   };
 }
 
+/**
+ * The environment for an interpreter this Runner starts outside the sandbox.
+ *
+ * The child is the user's own Python, which can execute build backends,
+ * `.pth` files and `sitecustomize.py`. It therefore gets an allowlist of OS
+ * variables plus the paths it legitimately needs — never the Runner's
+ * environment, whose credentials include the Runner API token.
+ */
+export function externalHostEnvironment(
+  prefixPath: string,
+  extra: NodeJS.ProcessEnv = {},
+): NodeJS.ProcessEnv {
+  const environment: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    const system = /^(?:SYSTEMROOT|WINDIR|SYSTEMDRIVE|COMSPEC|PATHEXT|TEMP|TMP|TMPDIR|LANG|LC_[A-Z_]+|TZ)$/i.test(name);
+    const windowsProfile = process.platform === "win32"
+      && /^(?:USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES(?:\(X86\))?|PROGRAMW6432)$/i.test(name);
+    if (value !== undefined && (system || windowsProfile)) environment[name] = value;
+  }
+  if (process.env.PATH !== undefined) environment.PATH = process.env.PATH;
+  const home = process.env.HOME ?? process.env.USERPROFILE;
+  if (home !== undefined) environment.HOME = home;
+  if (existsSync(resolve(prefixPath, "conda-meta"))) environment.CONDA_PREFIX = prefixPath;
+  environment.PYTHONNOUSERSITE = "1";
+  return Object.assign(environment, extra);
+}
+
+/**
+ * Read the current inventory outside the sandbox. Only an authorized write
+ * uses this: the interpreter was already validated, and the user asked for
+ * package installation into their own environment.
+ */
+export async function externalEnvironmentInventory(
+  location: ExternalInterpreterLocation,
+  timeoutMs = 5_000,
+): Promise<{ architecture: string; packages: ExternalEnvironmentPackage[]; pythonVersion: string }> {
+  try {
+    const result = await execFileAsync(location.interpreterPath, ["-I", "-c", INVENTORY_SCRIPT], {
+      encoding: "utf8",
+      env: externalHostEnvironment(location.prefixPath),
+      killSignal: "SIGTERM",
+      maxBuffer: 8 * 1024 * 1024,
+      timeout: timeoutMs,
+    });
+    const inventory = parseInventory(result.stdout);
+    const pythonVersion = typeof inventory.version === "string" ? inventory.version : "";
+    if (!/^\d+\.\d+/u.test(pythonVersion)) throw new Error("The interpreter did not report a valid Python version");
+    return {
+      architecture: typeof inventory.machine === "string" && inventory.machine.trim() ? inventory.machine.trim() : process.arch,
+      packages: parsePackages(inventory.packages),
+      pythonVersion,
+    };
+  } catch (error) {
+    const detail = error as { killed?: unknown; stderr?: unknown };
+    if (detail.killed) throw new Error(`The interpreter did not answer within ${timeoutMs / 1000}s`);
+    const stderr = typeof detail.stderr === "string" ? detail.stderr.trim() : "";
+    throw new Error(stderr || errorMessage(error));
+  }
+}
+
 function parseInventory(stdout: string): HostProbeOutput {
   let parsed: unknown;
   try {

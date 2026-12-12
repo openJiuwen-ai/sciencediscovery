@@ -12,11 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { commitsOnEnter } from "../app/ime-enter.js";
 import { TEXT } from "../text.js";
+import { useDialogFocusTrap } from "./use-dialog-focus-trap.js";
 import { useTopmostEscape } from "./use-dialog-escape.js";
 import { useRestoreFocus } from "./use-restore-focus.js";
 
@@ -69,6 +70,9 @@ export function PromptDialog({
   // over a settings page leaves that page open behind it.
   useTopmostEscape(onCancel);
   useRestoreFocus(restoreFocus);
+  // Tab stays inside the dialog while it is open (#1745).
+  const panel = useRef<HTMLDivElement>(null);
+  useDialogFocusTrap(panel);
 
   const submit = () => {
     const trimmed = text.trim();
@@ -88,7 +92,9 @@ export function PromptDialog({
         aria-modal="true"
         className="modal-panel modal-panel-narrow"
         onPointerDown={(event) => event.stopPropagation()}
+        ref={panel}
         role="dialog"
+        tabIndex={-1}
       >
         <header className="modal-header">
           <h2 id="prompt-title">{title}</h2>

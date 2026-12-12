@@ -630,16 +630,24 @@ PY
 say "to compare against a reference run, pass ITS log:"
 say "  node $SCRIPT_DIR/reconcile-report.mjs <reference.log> $JUDGE_LOG"
 
-# extract the window and the model time for the headline
-win="$(python3 - "$OUT_DIR/sessions.json" <<'PY'
-import json,sys
-try:
-    d=json.load(open(sys.argv[1]))
-    for s in d.get("sessions",[]):
-        for r in s.get("rows",[]):
-            if r.get("component")=="first-chat-e2e":
-                print(r.get("durationMs") or ""); raise SystemExit
-except Exception: pass
+# extract the window and the model time for the headline.
+# The gate now files ⑤ under its own name (perf-5-first-chat-mac.json); the
+# legacy sessions.json fallback is kept for a dir written before the rename.
+win="$(python3 - "$OUT_DIR" <<'PY'
+import json,os,sys
+d0=sys.argv[1]
+for name in ("perf-5-first-chat-mac.json","perf-5-first-chat-win.json","sessions.json"):
+    p=os.path.join(d0,name)
+    if not os.path.exists(p): continue
+    try:
+        d=json.load(open(p))
+    except Exception:
+        continue
+    # new layout: flat rows[]; legacy: rows nested under sessions[]
+    rows = d.get("rows") or [r for s in d.get("sessions",[]) for r in s.get("rows",[])]
+    for r in rows:
+        if r.get("component")=="first-chat-e2e":
+            print(r.get("durationMs") or ""); raise SystemExit
 print("")
 PY
 )"

@@ -42,7 +42,7 @@ import { AttachmentTray } from "./AttachmentTray.js";
 import { EvolveGlyph, EvolveTreeGlyph } from "./evolve/glyphs.js";
 import { filterExperts } from "./expert-catalog.js";
 import { modelBrand } from "./model-brand.js";
-import { modelLabel, providerName } from "./provider-name.js";
+import { modelDisplayName } from "./provider-name.js";
 import { ProjectPicker } from "./ProjectPicker.js";
 import { SessionEnvironmentRow } from "./SessionEnvironmentRow.js";
 import { useFlyoutPlacement } from "./use-flyout-placement.js";
@@ -239,7 +239,7 @@ interface Props {
    *  composer — 设置 was just closed. See the palette's read below. */
   skillsEpoch?: number;
   /** Bumped by the shell when the expert catalog may have changed under this
-   *  composer — 设置 → 专家 was just closed. Without it a role disabled there
+   *  composer — the rail's 专家 was just closed. Without it a role disabled there
    *  would still be drawn as enabled, and a renamed one with its old name. */
   specialistsEpoch?: number;
   unavailableModel?: boolean;
@@ -380,13 +380,19 @@ function NoneGlyph() {
  * horizontal overflow: opening 专家 scrolled the shell sideways and dragged the
  * whole composer with it, so the flyout was measured against a position the
  * page no longer had. Nothing outside the list may move.
+ *
+ * The menu lists mark their current row with `aria-current`; the `/` palette
+ * marks one with `aria-selected`, a listbox option's own state, so its row is
+ * handed in instead of found by that attribute.
  */
-function scrollRowIntoList(list: HTMLDivElement | null) {
+function scrollRowIntoList(list: HTMLDivElement | null, row?: HTMLElement | null) {
   if (list === null) return;
-  const row = list.querySelector<HTMLElement>('[aria-current="true"]');
-  if (row === null) return;
+  const current = row === undefined
+    ? list.querySelector<HTMLElement>('[aria-current="true"]')
+    : row;
+  if (current === null) return;
   const listRect = list.getBoundingClientRect();
-  const rowRect = row.getBoundingClientRect();
+  const rowRect = current.getBoundingClientRect();
   if (rowRect.top < listRect.top) list.scrollTop += rowRect.top - listRect.top;
   else if (rowRect.bottom > listRect.bottom) list.scrollTop += rowRect.bottom - listRect.bottom;
 }
@@ -964,9 +970,10 @@ function Chevron({ down = true }: { down?: boolean }) {
 /**
  * The model menu's contents: the models, a hairline, and the way to add one.
  *
- * One row per model, each row a single line — the provider is its icon, so the
- * words only have to say which model. Exported because the menu only exists
- * while it is open, and the rows are the part worth testing.
+ * One row per model, each row a single line. The line names the provider too —
+ * `provider · model` — because the brand mark alone cannot tell two providers
+ * with the same brand apart (#2368); the same string is the row's accessible
+ * name. The composer pill uses the same derivation, so the two agree.
  */
 export function ModelMenu({
   models,
@@ -1011,11 +1018,12 @@ export function ModelMenu({
       )}
       <div className="model-menu-list" ref={list}>
         {models.map((model) => {
-          const name = providerName(model.name);
+          const name = modelDisplayName(model, providers);
           const current = model.id === selectedId;
           return (
             <button
               aria-current={current ? "true" : undefined}
+              aria-label={name}
               className="model-option"
               key={model.id}
               onClick={() => onSelect(model.id)}
@@ -1027,7 +1035,7 @@ export function ModelMenu({
                 className="model-option-icon"
                 data-brand={modelBrand(model, providers)}
               />
-              <span className="model-option-label">{modelLabel(name)}</span>
+              <span className="model-option-label">{name}</span>
               {current ? (
                 <span className="model-option-check">
                   <CheckGlyph />
@@ -1231,6 +1239,16 @@ export function Composer({
   useEffect(() => setDismissed(false), [query]);
   const open = choices.length > 0 && !dismissed;
   const active = Math.min(highlight, Math.max(choices.length - 1, 0));
+  // The list scrolls under the highlight rather than growing past its fold: a
+  // catalog is not bounded by the palette's height, so the row the arrows land
+  // on has to be brought into view. Only the list moves (see
+  // `scrollRowIntoList`) — the composer stays where the reader put it.
+  const palette = useRef<HTMLDivElement>(null);
+  const paletteRows = useRef<Array<HTMLButtonElement | null>>([]);
+  useEffect(() => {
+    if (!open) return;
+    scrollRowIntoList(palette.current, paletteRows.current[active] ?? null);
+  }, [active, open, query]);
 
   const pickSkill = (skill: SkillDescriptor) => {
     // A skill with a setup surface of its own takes the pick: its command
@@ -1253,9 +1271,9 @@ export function Composer({
   };
 
   const selected = models.find((model) => model.id === selectedModelId);
-  /** The stored name is the server's; the pill shows it in the interface's
-   *  language. */
-  const selectedName = selected ? providerName(selected.name) : undefined;
+  /** The pill and the menu rows use one naming rule: the provider from its
+   *  current record, then the model half of the stored name. */
+  const selectedName = selected ? modelDisplayName(selected, providers) : undefined;
   // A run in flight does not block sending: the message joins the queue
   // behind it (the server owns the ordering), so the composer stays usable
   // and the key just changes its meaning — see the button row below. The
@@ -1458,12 +1476,13 @@ export function Composer({
       data-guide="composer"
     >
       {open ? (
-        <div aria-label={TEXT.composer.skillsPalette} className="composer-skills" role="listbox">
+        <div aria-label={TEXT.composer.skillsPalette} className="composer-skills" ref={palette} role="listbox">
           {choices.map((skill, index) => (
             <button
               aria-selected={index === active}
               className={`expert-row${index === active ? " is-selected" : ""}`}
               key={skill.id}
+              ref={(node) => { paletteRows.current[index] = node; }}
               onMouseDown={(event) => {
                 // The press would otherwise move the caret out of the draft
                 // before the click lands, and choosing a skill is a write to

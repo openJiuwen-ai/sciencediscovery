@@ -169,6 +169,47 @@ if missing:
 PY
 }
 
+clone_pinned_sdk() {
+  (
+    # Keep cleanup traps local to provisioning, including when this file is sourced.
+    # SIGKILL cannot be trapped; never prune other stages that may still be in use.
+    set -euo pipefail
+    local clone_stage="" attempt downloaded_tag
+    trap '[[ -z "$clone_stage" ]] || rm -rf -- "$clone_stage"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    if [[ -e "$jw_src" || -L "$jw_src" ]]; then
+      # rmdir accepts only a real empty directory, including hidden-file checks.
+      # Never follow symlinks or remove foreign/partial source contents.
+      if [[ -L "$jw_src" || ! -d "$jw_src" ]] || ! rmdir -- "$jw_src"; then
+        echo "$jw_src is not an empty source directory; refusing to overwrite it." >&2
+        exit 1
+      fi
+    fi
+    mkdir -p "$jw_root" "$(dirname "$jw_src")"
+    echo "Cloning JiuwenSwarm $jw_tag..." >&2
+    for attempt in 1 2 3; do
+      clone_stage="$(mktemp -d "$jw_root/.sdk-clone.XXXXXX")"
+      if git clone --quiet --depth 1 --branch "$jw_tag" "$jw_git_url" "$clone_stage/src"; then
+        downloaded_tag="$(git -C "$clone_stage/src" describe --tags --exact-match 2>/dev/null || true)"
+        if [[ "$downloaded_tag" != "$jw_tag" ]]; then
+          echo "Downloaded SDK does not match pinned tag $jw_tag; refusing it." >&2
+          exit 1
+        fi
+        mv -- "$clone_stage/src" "$jw_src"
+        rmdir -- "$clone_stage"
+        clone_stage=""
+        exit 0
+      fi
+      rm -rf -- "$clone_stage"
+      clone_stage=""
+      echo "SDK clone attempt $attempt/3 failed." >&2
+    done
+    echo "Could not download pinned SDK $jw_tag after 3 attempts." >&2
+    exit 1
+  )
+}
+
 cmd_setup() {
   if [[ -x "$jw_bin/jiuwenswarm-start" && ! -d "$jw_src/.git" ]]; then
     # Pre-baked, not git-managed (the Docker image installs it this way at
@@ -181,8 +222,9 @@ cmd_setup() {
     require uv "https://docs.astral.sh/uv/"
     mkdir -p "$jw_root"
     if [[ ! -d "$jw_src/.git" ]]; then
-      echo "Cloning JiuwenSwarm $jw_tag..." >&2
-      git clone --quiet --depth 1 --branch "$jw_tag" "$jw_git_url" "$jw_src"
+      # A failed transfer must never become the SDK checkout. Retry only this
+      # provisioning operation, in a fresh private directory on each attempt.
+      clone_pinned_sdk
     else
       local have
       have="$(git -C "$jw_src" describe --tags --exact-match 2>/dev/null || true)"

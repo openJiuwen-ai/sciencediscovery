@@ -54,6 +54,7 @@ import { documentKind } from "../app/preview-kind.js";
 import { captureReadingAnchor, restoreReadingAnchor, type ReadingAnchor } from "../app/reading-anchor.js";
 import type { PreviewSlot } from "../app/preview-tabs.js";
 import { formatStamp, TEXT } from "../text.js";
+import { useDialogFocusTrap } from "./use-dialog-focus-trap.js";
 import { useTopmostKeys } from "./use-dialog-escape.js";
 import { useRestoreFocus } from "./use-restore-focus.js";
 import { DocumentPreview } from "./DocumentPreview.js";
@@ -182,6 +183,8 @@ export function ArtifactDialog({
    *  keeps its scroll offset across a content swap, which is what put the
    *  provenance record halfway down its own page. */
   const bodyRef = useRef<HTMLDivElement>(null);
+  // Tab stays inside the document while it is open (#1745).
+  const panel = useRef<HTMLElement>(null);
   useEffect(() => {
     if (bodyRef.current !== null) bodyRef.current.scrollTop = 0;
   }, [mode, versionId]);
@@ -210,6 +213,7 @@ export function ArtifactDialog({
     !expanded,
   );
   useRestoreFocus(restoreFocus);
+  useDialogFocusTrap(panel, { initial: "panel" });
 
   // The reading mode belongs to 预览: the other tabs draw pages of their own,
   // and the header control that leaves the mode is only there on the preview.
@@ -495,7 +499,9 @@ export function ArtifactDialog({
         aria-modal="true"
         className={`artifact-dialog${split ? " is-split" : ""}${bodyLoading ? " is-loading" : ""}${fullscreen ? " is-fullscreen" : ""}`}
         onPointerDown={(event) => event.stopPropagation()}
+        ref={panel}
         role="dialog"
+        tabIndex={-1}
       >
         <header className="artifact-dialog-head">
           <div className="artifact-dialog-title">

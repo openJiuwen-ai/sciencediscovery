@@ -803,7 +803,7 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
         const profile: ModelRecord = {
           id: `model-${state.models.length + 1}`,
           model: input.model ?? "",
-          name: String(provider?.name ?? "自定义网关"),
+          name: `${provider?.name ?? "自定义网关"} · ${input.model ?? ""}`,
           providerId: providerModel[1],
         };
         state.models.push(profile);

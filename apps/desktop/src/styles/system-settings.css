@@ -20,7 +20,7 @@
 
 .config-backdrop {
   position: fixed;
-  inset: 0 0 0 var(--d-rail, 64px);
+  inset: 0 0 0 var(--d-rail, 72px);
   z-index: 1200;
   display: flex;
   padding: 0;
@@ -68,12 +68,12 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 20px 14px 14px 22px;
+  padding: 20px 14px 12px 24px;
 }
 
 .settings-nav-head h2 {
   color: #191919;
-  font-size: 20px;
+  font-size: 15px;
   font-weight: 600;
   letter-spacing: -.01em;
 }
@@ -137,7 +137,7 @@
 
 .settings-group-nav ul {
   display: grid;
-  gap: 1px;
+  gap: 8px;
   margin: 4px 0 0;
   padding: 0;
   list-style: none;
@@ -196,7 +196,7 @@
   flex: 1;
   min-width: 0;
   min-height: 0;
-  padding: 42px max(48px, calc((100% - 1120px) / 2)) 48px;
+  padding: 31px max(24px, calc((100% - 1197.5px) / 2)) 48px;
   background: #fff;
   overflow-y: auto;
 }
@@ -213,14 +213,14 @@
 
 .settings-detail-header h3 {
   color: #191919;
-  font-size: 26px;
+  font-size: 24px;
   font-weight: 600;
   letter-spacing: -.01em;
   line-height: 1.25;
 }
 
 .settings-detail-header p {
-  margin-top: 8px;
+  margin-top: 6px;
   color: #808080;
   font-size: 14px;
   line-height: 1.5;
@@ -563,7 +563,7 @@
 .link-button.is-danger:hover { color: var(--danger-deep); }
 
 @media (max-width: 820px) {
-  .config-backdrop { inset: 0; }
+  .config-backdrop { inset: 0 0 0 var(--d-rail, 72px); }
 
   .config-panel { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
 
@@ -706,3 +706,17 @@
 .settings-skeleton-row .settings-skeleton-block.is-name { height: 26px; }
 
 .environment-details-header > button, .environment-setup-progress > button, .machine-actions > button { border-radius: 12px; }
+
+/* Settings handoff: aligned outline icons and centered content. */
+.config-panel.is-nav-collapsed .settings-group-detail { padding-inline: max(24px, calc((100% - 1400px) / 2)); }
+.settings-nav-scroll { padding-inline: 15px; }
+.settings-tree-category + .settings-tree-category { margin-top: 24px; padding-top: 0; border-top: 0; }
+.settings-tree-heading > button { color: #777; font-size: 12px; font-weight: 400; }
+.settings-tree-heading strong { font-weight: 400; }
+.settings-group-nav li button { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 8px; }
+.settings-group-nav li button svg { flex: 0 0 18px; width: 18px; height: 18px; }
+.settings-detail-header { margin-bottom: 32px; }
+@media (max-width: 820px) {
+  .config-panel.is-nav-collapsed { grid-template-rows: minmax(0, 1fr); }
+  .config-panel.is-nav-collapsed .settings-group-detail { padding-inline: 24px; }
+}

@@ -86,7 +86,11 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
   const [resubscribe, setResubscribe] = useState(0);
   /** The selected node by id, not by value: a stream frame replaces the nodes it
    *  carries, so holding the old object would show a node that no longer matches the
-   *  tree. */
+   *  tree.
+   *
+   *  Selecting is a toggle (#2429): the detail below the tree has no close control
+   *  of its own, and a second press on the same node is the way back to the whole
+   *  drawing. A press on another node moves the detail there. */
   const [selectedId, setSelectedId] = useState<string>();
   /** Whether a clamped description shows in full. The text is the reader's own,
    *  so the block is clamped to six rendered lines and this is the way to the
@@ -392,7 +396,12 @@ export function IdeaResearchPanel({ client, sessionId, researchId, onClose, onRe
         </div>
       ) : null}
       <div className="idea-panel-body">
-        <IdeaTreeView graph={view.graph} onSelect={(node) => setSelectedId(node.id)} selectedId={selectedId} />
+        <IdeaTreeView
+          fitMode={fullscreen ? "contain" : "width"}
+          graph={view.graph}
+          onSelect={(node) => setSelectedId((current) => (current === node.id ? undefined : node.id))}
+          selectedId={selectedId}
+        />
         {selectedNode ? <IdeaNodeDetail node={selectedNode} /> : null}
       </div>
       <footer className="idea-panel-actions">

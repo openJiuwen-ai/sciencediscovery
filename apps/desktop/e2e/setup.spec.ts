@@ -106,6 +106,7 @@ test("a workspace with no model opens the gate, and the shell waits for a tested
   expect(savedProfileTests()).toHaveLength(0);
   await expect(page.getByText("科研会话", { exact: true })).toBeVisible();
   await expect(page.getByText("ScienceDiscovery", { exact: true })).toBeVisible();
-  await expect(page.getByText("自定义网关", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "选择模型", exact: true })).toHaveText("自定义网关 · demo-model");
   expect(mock.state.overrides.modelId).toBe("model-1");
+  expect(mock.state.models.find(model => model.id === mock.state.overrides.modelId)?.model).toBe("demo-model");
 });

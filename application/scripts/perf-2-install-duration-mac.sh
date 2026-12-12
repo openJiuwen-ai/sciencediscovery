@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# perf-install-gate-mac.sh — macOS installer-duration proxy measurement (D5,
+# perf-2-install-duration-mac.sh — macOS installer-duration proxy measurement (D5,
 # six-metric CI guard, metric 2).
 #
 # WHAT THIS MEASURES (S2.1): the "install" phase a user experiences on mac is
@@ -27,7 +27,7 @@
 # Exit codes: 0 pass, 1 hang, 2 usage/environment error.
 #
 # Usage:
-#   application/scripts/perf-install-gate-mac.sh [path-to-DMG]
+#   application/scripts/perf-2-install-duration-mac.sh [path-to-DMG]
 #   DMG path defaults to the release dir's newest *-arm64*.dmg (build-mac
 #   step 5 output). CI passes the artifact path explicitly.
 #
@@ -36,7 +36,7 @@
 #   SD_INSTALL_BUDGET   optional: hang line in ms (default 180000)
 set -euo pipefail
 
-readonly SCRIPT_NAME="perf-install-gate-mac"
+readonly SCRIPT_NAME="perf-2-install-duration-mac"
 say() { echo "[$SCRIPT_NAME] $*"; }
 die() { echo "[$SCRIPT_NAME] FAIL: $*" >&2; exit 2; }
 
@@ -143,8 +143,8 @@ printf '%s\n' "$JSON_DOC"
 # Best-effort — never fails the gate (stdout above is the evidence of record).
 if [ -n "${SD_PERF_JSON_DIR:-}" ]; then
   mkdir -p "$SD_PERF_JSON_DIR" 2>/dev/null || true
-  printf '%s\n' "$JSON_DOC" > "$SD_PERF_JSON_DIR/install.json" 2>/dev/null \
-    || echo "perf-install-gate: SD_PERF_JSON_DIR write failed (continuing)" >&2
+  printf '%s\n' "$JSON_DOC" > "$SD_PERF_JSON_DIR/perf-2-install-duration-mac.json" 2>/dev/null \
+    || echo "perf-2-install-duration-mac: SD_PERF_JSON_DIR write failed (continuing)" >&2
 fi
 
 exit $CODE

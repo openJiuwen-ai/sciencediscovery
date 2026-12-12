@@ -302,6 +302,20 @@ describe("the close control of a dialog", () => {
     assert.equal(new Set(names).size, names.length, "every control has its own name");
   });
 
+  it("draws no × in the plain variant (#2427), and the footer 取消 is the named exit", () => {
+    const markup = renderToStaticMarkup(
+      <ConfirmDialog onDismiss={noop} request={{ ...request, eyebrow: "", variant: "plain" }} />,
+    );
+    const names = [...markup.matchAll(/<button([^>]*)>(.*?)<\/button>/gsu)].map(([, attrs, inner]) =>
+      /aria-label="([^"]*)"/u.exec(attrs ?? "")?.[1] ?? (inner ?? "").replace(/<[^>]*>/gu, "").trim());
+    // The variant is the design's one-decision drawing: no × and no chip.
+    assert.ok(!names.includes(TEXT.dialog.close), "the plain confirmation draws no close control");
+    assert.doesNotMatch(markup, /modal-eyebrow/u, "and no chip above the title");
+    assert.match(markup, /confirm-dialog-plain/u, "the panel carries the variant class");
+    assert.equal(names.filter((name) => name === TEXT.menu.cancel).length, 1, "one 取消, the footer's");
+    assert.equal(new Set(names).size, names.length, "every control has its own name");
+  });
+
   it("uses that one key in every dialog, and never 取消 for a ×", () => {
     // A source-level guard, because the point is consistency across twelve
     // components: one that drifts back to 取消 would still render fine. Split

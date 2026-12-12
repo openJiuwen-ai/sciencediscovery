@@ -2108,9 +2108,11 @@ export function App({ initialToken }: Props) {
             setSettingsOpen(false);
             setAccountOpen(true);
           }}
-          onOpenSettings={() => openSettings(settingsGroup)}
+          onOpenSettings={() => openSettings(["skills", "mcp", "specialists"].includes(settingsGroup) ? "general" : settingsGroup)}
+          activeCapability={settingsGroup === "skills" || settingsGroup === "mcp" || settingsGroup === "specialists" ? settingsGroup : undefined}
+          onOpenCapability={openSettings}
           onSelectTask={() => {
-            setSettingsOpen(false);
+            closeSettings();
             setAccountOpen(false);
           }}
           settingsOpen={settingsOpen}
@@ -2131,7 +2133,7 @@ export function App({ initialToken }: Props) {
             projects={state.projects}
             recent={state.recent}
             resize={sidebar}
-            running={state.running}
+            sessionRuns={state.sessionRuns}
             searchError={state.searchError}
             searchQuery={state.searchQuery}
             searchResults={state.searchResults}

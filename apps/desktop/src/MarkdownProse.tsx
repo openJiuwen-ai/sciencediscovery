@@ -46,6 +46,13 @@ interface Props {
    *  the link must not navigate; false leaves the ordinary external link. */
   onFileLink?: (href: string) => boolean;
   /**
+   * The workspace path of the document this prose belongs to. A relative image
+   * is resolved against its directory before the workspace root, which is how
+   * Markdown reads a picture beside the report that names it. Absent in the
+   * transcript: an answer's own paths are workspace-relative.
+   */
+  documentPath?: string;
+  /**
    * The aliases a report cites, from the version's own `references`.
    *
    * Plain Markdown has no way to know that `[evidence1]` is a citation; the
@@ -130,7 +137,7 @@ function preserveGraphChipUrls(url: string): string {
  * evidence or an artifact from the word itself. It is a button rather than a
  * link because it opens a dialog, not a document.
  */
-export const MarkdownProse = memo(function MarkdownProse({ children, onFileLink, onReferenceClick, references, workspaceMedia }: Props) {
+export const MarkdownProse = memo(function MarkdownProse({ children, documentPath, onFileLink, onReferenceClick, references, workspaceMedia }: Props) {
   const chipIndex = useMemo(() => buildChipIndex(references), [references]);
   const byUrl = useMemo(() => referencesByUrl(references), [references]);
   const chipReady = onReferenceClick !== undefined;
@@ -196,7 +203,7 @@ export const MarkdownProse = memo(function MarkdownProse({ children, onFileLink,
           );
         },
         img: ({ alt, src }) => {
-          const resolved = resolveWorkspaceImageSource(src ?? "");
+          const resolved = resolveWorkspaceImageSource(src ?? "", documentPath);
           if (resolved.kind === "workspace") {
             // A surface with no workspace (a Skill's instructions, a tool
             // result) cannot read the path, but it is not a missing image: the
@@ -205,9 +212,10 @@ export const MarkdownProse = memo(function MarkdownProse({ children, onFileLink,
             if (workspaceMedia === undefined) {
               return alt === undefined || alt === "" ? null : <span className="md-image-state">{alt}</span>;
             }
-            return workspaceMedia.has(resolved.path)
-              ? <WorkspaceImage alt={alt} media={workspaceMedia} path={resolved.path} />
-              : <span className="md-image-state is-error">{TEXT.markdown.imageMissing(resolved.path)}</span>;
+            const path = resolved.candidates.find((candidate) => workspaceMedia.has(candidate));
+            return path === undefined
+              ? <span className="md-image-state is-error">{TEXT.markdown.imageMissing(resolved.path)}</span>
+              : <WorkspaceImage alt={alt} media={workspaceMedia} path={path} />;
           }
           if (resolved.kind === "direct") {
             return <img alt={alt ?? ""} className="md-image" decoding="async" loading="lazy" src={resolved.src} />;

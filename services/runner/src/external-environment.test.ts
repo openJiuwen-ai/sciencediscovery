@@ -21,6 +21,7 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
+import { environmentPrefixBindArguments } from "./executor.js";
 import {
   externalEnvironmentProvenanceId,
   externalEnvironmentRevisionId,
@@ -192,4 +193,9 @@ test("provenance id is stable for one interpreter and changes with its version o
   assert.notEqual(first, upgraded);
   assert.notEqual(first, packageChanged);
   assert.match(externalEnvironmentRevisionId(first), /^external-rev-[a-f0-9]{32}$/);
+});
+
+test("external runtimes are mounted read-only even when installs are authorized", () => {
+  assert.deepEqual(environmentPrefixBindArguments("/env"), ["--ro-bind", "/env", "/opt/science-env", "--ro-bind", "/env", "/env"]);
+  assert.deepEqual(environmentPrefixBindArguments("/env", false), ["--ro-bind", "/env", "/opt/science-env", "--ro-bind", "/env", "/env"]);
 });

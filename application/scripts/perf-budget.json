@@ -5,7 +5,7 @@
   "mechanism": "hang = fixed seconds, hard fail on exceed; regression = baseline x tolerance, warn on exceed, hard fail on 2nd consecutive run. Missing event pair = hang. Judged per session kind (first/warm); see scripts/lib/perf-verdict.mjs.",
   "toleranceRatio": 1.4,
   "install": {
-    "//": "Windows silent-install regression line (D5). Measured on the shared windows-latest runner against ScienceDiscovery-0.4.0-win-x64-setup.exe (528.5 MB, Hyperbot payload): 205073 / 225872 / 148246 ms in three consecutive runs (#2253). 170 s x 1.4 = 238 s keeps all three inside the line; the 300 s hang budget in perf-install-gate-win.ps1 is the hard ceiling and is not this number.",
+    "//": "Windows silent-install regression line (D5). Measured on the shared windows-latest runner against ScienceDiscovery-0.4.0-win-x64-setup.exe (528.5 MB, Hyperbot payload): 205073 / 225872 / 148246 ms in three consecutive runs (#2253). 170 s x 1.4 = 238 s keeps all three inside the line; the 300 s hang budget in perf-2-install-duration-win.ps1 is the hard ceiling and is not this number.",
     "baselineMs": 170000,
     "toleranceRatio": 1.4
   },

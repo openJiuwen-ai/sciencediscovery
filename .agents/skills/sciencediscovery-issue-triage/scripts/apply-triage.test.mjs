@@ -16,7 +16,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadCatalog, planTriageMutation } from "./apply-triage.mjs";
+import { formatDecisionNote, loadCatalog, planTriageMutation } from "./apply-triage.mjs";
 
 const CATALOG_PATH = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -116,4 +116,45 @@ test("skips assigned issues and rejects labels missing on the target repository"
   );
   assert.equal(missingOnRepo.ok, false);
   assert.ok(missingOnRepo.errors.some((e) => e.includes("does not exist on the target repository")));
+});
+
+test("decision note keeps policy and implementation-default entries distinguishable", () => {
+  const note = formatDecisionNote([
+    { attribution: "policy", text: "exactly one priority:* label per in-scope issue" },
+    { attribution: "default", text: "second area:* only at >=25% changed lines and >=2 files" },
+  ]);
+
+  assert.match(note, /^- policy: exactly one priority:\* label per in-scope issue$/m);
+  assert.match(note, /^- default: second area:\* only at >=25% changed lines and >=2 files/m);
+  assert.match(note, /default: .*implementation choice, not a repository rule/m);
+  assert.doesNotMatch(note, /^- policy: .*not a repository rule/m);
+});
+
+test("decision note rejects entries without a known policy/default attribution", () => {
+  assert.throws(
+    () => formatDecisionNote([{ text: "25% changed lines and >=2 files" }]),
+    /missing or unknown attribution/,
+  );
+  assert.throws(
+    () => formatDecisionNote([{ attribution: "rumour", text: "some threshold" }]),
+    /missing or unknown attribution/,
+  );
+  assert.throws(
+    () => formatDecisionNote([{ attribution: "default", text: "   " }]),
+    /has no text/,
+  );
+  assert.throws(() => formatDecisionNote([]), /at least one attributed entry/);
+});
+
+test("decision note normalizes case and only adds the disclaimer once", () => {
+  const note = formatDecisionNote([
+    { attribution: "Policy", text: "human-only gates are never auto-applied" },
+    {
+      attribution: "DEFAULT",
+      text: "conflict order: failing boundary first (implementation choice, not a repository rule)",
+    },
+  ]);
+
+  assert.match(note, /^- policy: human-only gates are never auto-applied$/m);
+  assert.equal(note.match(/not a repository rule/gi).length, 2, note);
 });

@@ -215,7 +215,6 @@ for (const locale of locales) {
     const tree = page.locator(".idea-tree");
     const scrollable = await tree.evaluate((element) => ({ client: element.clientHeight, content: element.scrollHeight }));
     expect(scrollable.content).toBeGreaterThan(scrollable.client);
-
     const toggle = page.getByRole("button", { name: locale.fullscreen, exact: true });
     await expect(toggle).toHaveAttribute("aria-pressed", "false");
     await toggle.click();
@@ -225,10 +224,13 @@ for (const locale of locales) {
     await expect(panel).toHaveClass(/is-fullscreen/);
     await page.screenshot({ path: testInfo.outputPath(`idea-fullscreen-${locale.id}-after.png`) });
 
-    // The drawing keeps the position it is scrolled to; entering the mode is a
-    // change of layout, not a reload of what is laid out.
-    await tree.evaluate((element) => { element.scrollTop = 120; });
-    expect(await tree.evaluate((element) => element.scrollTop)).toBe(120);
+    // #2408: full screen fits the whole tree, not just the width — a chain too
+    // tall for the column is scaled by the height too, so its drawn height
+    // shrinks below the column's width-fit height (`scrollable.content`). The
+    // rescale lands through a ResizeObserver, so the assertion polls until it.
+    await expect.poll(async () => tree.evaluate((element) => element.scrollHeight))
+      .toBeLessThan(scrollable.content);
+    await expect(page.locator(".idea-tree-node-button")).toHaveCount(6);
 
     // Whatever the window is, the sheet is exactly it. The toggle does not
     // narrow the panel to a fixed size.
@@ -239,7 +241,8 @@ for (const locale of locales) {
       expect([Math.round(box.x), Math.round(box.y)]).toEqual([0, 0]);
       expect([Math.round(box.width), Math.round(box.height)]).toEqual([width, height]);
       await expect(page.locator(".idea-tree-node-button")).toHaveCount(6);
-      expect(await tree.evaluate((element) => element.scrollTop)).toBe(120);
+      await expect.poll(async () => tree.evaluate((element) => element.scrollHeight))
+        .toBeLessThan(scrollable.content);
     }
     // 720px is below the shell's breakpoint that hides `.workspace-panel`
     // (shell.css). The sheet is the mode, not the column, so both the host and
@@ -257,10 +260,10 @@ for (const locale of locales) {
     expect([Math.round(narrowed.x), Math.round(narrowed.y)]).toEqual([0, 0]);
     expect([Math.round(narrowed.width), Math.round(narrowed.height)]).toEqual([720, 700]);
     await expect(page.locator(".idea-panel-progress")).toContainText(locale.paused);
-    // The drawing still scrolls at the narrow width, so the position left below
-    // is a real one for the column it returns to.
-    await tree.evaluate((element) => { element.scrollTop = 300; });
-    expect(await tree.evaluate((element) => element.scrollTop)).toBe(300);
+    // The narrow full screen still scales by the height: the drawn height stays
+    // below the width-fit height even below the shell's breakpoint.
+    await expect.poll(async () => tree.evaluate((element) => element.scrollHeight))
+      .toBeLessThan(scrollable.content);
 
     // Escape is the second way out: the panel goes back to its column, the
     // toggle says 全屏 again, and the tree and its node are the same ones. The
@@ -278,10 +281,12 @@ for (const locale of locales) {
     expect([Math.round(back.x), Math.round(back.y)]).toEqual([Math.round(column.x), Math.round(column.y)]);
     await expect(page.locator(".idea-tree-node-button")).toHaveCount(6);
     await expect(page.locator(".idea-panel-progress")).toContainText(locale.paused);
-    // The panel was not rebuilt: the node is still selected, its detail still
-    // reads, and the drawing kept the scroll position it had in full screen.
+    // The panel was not rebuilt: the node is still selected and its detail still
+    // reads. Leaving full screen returns to width fit, so the drawing's height is
+    // back to the column's.
     await expect(rootNode).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator(".idea-node-detail")).toBeVisible();
-    expect(await tree.evaluate((element) => element.scrollTop)).toBe(300);
+    await expect.poll(async () => tree.evaluate((element) => element.scrollHeight))
+      .toBe(scrollable.content);
   });
 }

@@ -410,6 +410,13 @@ export const ZH = {
     /** Shown as the tooltip on a session name, for the gesture nothing else
      *  announces. The same rename is in the row's `⋯` menu. */
     renameHint: "双击改名",
+    /** A Session row's own unfinished run. One per row: the server already
+     *  picked the highest-priority run, so the three are alternatives. */
+    runStatus: {
+      blocked: "等待授权",
+      queued: "排队中",
+      running: "运行中",
+    },
   },
 
   sessionBar: {
@@ -669,7 +676,7 @@ export const ZH = {
     expertsDisabled: "已停用",
     boundExpertDisabledHint: "该专家已从新选择中停用，但当前会话仍保留绑定。选择“无”后，后续轮次不再使用它。",
     expertsBoundUnavailable: "已绑定专家（不可用）",
-    boundExpertUnavailableHint: "当前会话仍保留着一位专家的绑定，只是暂时读不到它的名称或可用状态。请在“设置 → 专家”中确认或解除绑定；这里不会把它当成未绑定。",
+    boundExpertUnavailableHint: "当前会话仍保留着一位专家的绑定，只是暂时读不到它的名称或可用状态。请在左侧窄栏的「专家」中确认或解除绑定；这里不会把它当成未绑定。",
     expertsSearch: "请输入关键字搜索",
     expertsEmpty: "没有匹配的专家。",
     expertsLoading: "正在读取专家…",
@@ -1232,7 +1239,7 @@ export const ZH = {
       },
       settings: {
         title: "设置",
-        body: "左侧窄栏里的「设置」打开配置面板：模型、技能、MCP 服务器、专家和网络都在这里，改完立即生效，不需要保存。",
+        body: "左侧窄栏里，「技能」「MCP」「专家」是独立入口，直接打开对应页面；「设置」打开其余配置面板（模型、网络等），改完立即生效，不需要保存。",
       },
       panel: {
         title: "右侧栏",
@@ -1666,6 +1673,15 @@ export const ZH = {
           settings: "项目或全局设置",
         },
       },
+      /** #2368：服务商卡片的标题、凭据状态与最近一次测试；模型行保留各自的操作。 */
+      modelCount: (count: number) => `${count} 个模型`,
+      tokenSaved: "已保存 API key",
+      tokenMissing: "缺少 API key",
+      tokenOptional: "无需 API key",
+      providerEmpty: "这个服务商下还没有模型。",
+      standalone: "独立模型",
+      /** 没有对应服务商记录的 profile 的卡片说明。 */
+      standaloneHint: "这个模型没有服务商记录，原有操作仍然可用。",
     },
     skills: {
       detail: "详情",
@@ -1954,6 +1970,10 @@ export const ZH = {
         modeNone: "无网络",
         modeAllowlist: "域名白名单",
         modeOpen: "开放网络",
+        /** #2427 CF-T1: the confirmation's own button. The title above it
+         *  already says 开放网络, so the button answers 确定 rather than
+         *  repeating the choice. */
+        modeOpenAccept: "确定",
         modeOpenWarning: "开放网络意味着沙箱里的任何代码都能访问任意地址，只保留私网过滤。确定要这样吗？",
         switching: "正在保存网络设置，保存完成前不能切换模式。",
         staleMode: "无法读取当前的沙箱网络设置；重新加载后才能切换模式。",
@@ -2695,6 +2715,11 @@ export const ZH = {
           externalReadOnly: "外部环境 · 只读",
           externalDefault: "默认",
           externalUnavailable: "外部环境不可用",
+          externalAuthorize: "允许安装软件包",
+          externalAuthorized: "外部环境 · 可安装",
+          externalAuthorizeTitle: "允许向这个环境安装软件包？",
+          externalAuthorizeBody: "平台会在你的机器上直接运行 pip、依赖包的构建脚本和安装后的清点脚本，并写入你的环境，可能升级、覆盖或与已有包冲突。关闭授权后不再写入。",
+          externalAuthorizeHint: "默认只读；只有明确授权后，平台发起的安装才会写入这个环境。",
           externalSetDefault: "设为默认",
           externalClearDefault: "取消默认",
           externalRemoveTitle: "删除外部环境？",
@@ -3474,7 +3499,7 @@ export const ZH = {
     archivedBackToSessions: "返回会话管理",
     archivedComposer: "已归档的会话不能发消息，恢复后即可继续。",
     draftNotSent: "这条消息没有发送：会话已切换，当前输入框里已有内容，未被覆盖。",
-    archiveBlockedByRun: "会话正在运行，等它结束后再归档或恢复。",
+    archiveBlockedByRun: "会话还有未结束的任务（运行中、等待授权或排队），结束或停止后再归档或恢复。",
     archiveTearsDownKernel: "归档会停掉它在运行的科研内核，尚未落盘的内存不会随之恢复。",
     /** A Project takes its Sessions with it, so the sentence has to say so —
      *  deleting one Session is not what the reader is agreeing to. */

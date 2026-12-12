@@ -664,6 +664,11 @@ test("a settle from a view the user left does not follow into the returned one",
       // The follow the settle of the *left* view would open — this case must
       // never consume it: nothing follows, the stream count stays at 2.
       () => liveSse([{ run: queuedRun("next", "second", 2), type: "run.queued" }]).response,
+      // While the other Session is open, the sidebar follows s's own active run
+      // in the background (the row must keep its indicator). Keep that watch
+      // open: an ended-without-terminal wire now reconciles (and would add a
+      // wire of its own), which is not what this case is arranging.
+      () => liveSse([]).response,
       // The re-open's own follow of the taken slot: it is the view's own
       // wire, and the case ends the run down it like the server would.
       runWire((wire) => { reopenWire = wire; }, "next", "second", 2),
@@ -702,10 +707,11 @@ test("a settle from a view the user left does not follow into the returned one",
 
   // The stale settle did not follow: the hand-off was gated on the view it
   // started in, which the leave-and-return retired. The re-open's own follow
-  // took the slot instead — the fourth wire, and no fifth from the stale
-  // settle behind it. The case ends the re-open's wire the way the server
-  // would, so nothing is left pending behind it.
-  assert.equal(backend.streamCount, 4, "the re-open's own follow is the only wire the slot opened");
+  // took the slot instead — the fifth wire, after the background watch the
+  // sidebar opened while the other Session was on screen — and no sixth from
+  // the stale settle behind it. The case ends the re-open's wire the way the
+  // server would, so nothing is left pending behind it.
+  assert.equal(backend.streamCount, 5, "only the re-open's own follow and the background watch opened wires");
   assert.equal(harness.workspace.state.run.runId, "next", "the re-opened view follows the taken run");
   backend.setSessionRuns("s", []);
   // The shared ender, because the re-open's wire and the queued submit's end
@@ -716,7 +722,7 @@ test("a settle from a view the user left does not follow into the returned one",
   await act(async () => {
     for (let round = 0; round < 10; round += 1) await tick();
   });
-  assert.equal(backend.streamCount, 4, "the settled re-open opened no further wire");
+  assert.equal(backend.streamCount, 5, "the settled re-open opened no further wire");
   close();
 });
 

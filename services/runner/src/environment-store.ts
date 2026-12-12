@@ -40,10 +40,12 @@ import {
 } from "@sciencediscovery/schema";
 
 import {
+  externalEnvironmentInventory,
   externalEnvironmentProvenanceId,
   externalEnvironmentRevisionId,
   externalEnvironmentSnapshot,
   externalEnvironmentSnapshotRef,
+  externalHostEnvironment,
   probeExternalEnvironment,
 } from "./external-environment.js";
 
@@ -171,6 +173,12 @@ export interface EnvironmentRuntime {
   interpreterPath: string;
   prefixPath: string;
   revision: EnvironmentRevision;
+  /**
+   * Always false in production. Execution mounts every prefix read-only so
+   * ordinary code cannot rewrite the interpreter a later install would run on
+   * the host; the switch exists only for tests that prove the bind argument.
+   */
+  writable?: boolean;
 }
 
 /**
@@ -969,6 +977,171 @@ export class EnvironmentStore {
     }
   }
 
+  async setExternalInstallAuthorization(id: string, authorized: boolean): Promise<Environment> {
+    this.assertExternalAvailable();
+    return await this.enqueueMutation(async () => {
+      this.assertExternalAvailable();
+      const environment = this.externalEnvironments.find((candidate) => candidate.id === id);
+      if (!environment?.external) throw new Error(`Unknown external environment: ${id}`);
+      const previousAuthorized = environment.external.installAuthorized;
+      const previousUpdatedAt = environment.updatedAt;
+      environment.external.installAuthorized = authorized;
+      environment.updatedAt = new Date().toISOString();
+      try {
+        await this.saveExternalEnvironments();
+      } catch (error) {
+        // The API reports the failure, so the process must not keep an
+        // authorization the caller was told did not save.
+        environment.external.installAuthorized = previousAuthorized;
+        environment.updatedAt = previousUpdatedAt;
+        throw error;
+      }
+      return structuredClone(environment);
+    });
+  }
+
+  private async installExternalUnlocked(
+    id: string,
+    packages: string[],
+    manager: EnvironmentPackageManager,
+    indexUrl?: string,
+  ): Promise<EnvironmentRevision> {
+    this.assertExternalAvailable();
+    const environment = this.requiredEnvironment(id);
+    const details = environment.external;
+    if (!details) throw new Error(`Environment ${id} is not an external environment`);
+    if (!details.installAuthorized) {
+      throw new Error("Package installation is not authorized for this external environment; enable it in settings");
+    }
+    if (manager !== "pip") throw new Error("External environments support pip installs only");
+    if (packages.some(isLocalWheelPath)) {
+      throw new Error("External environments cannot install workspace wheel files; install them in the environment itself");
+    }
+    const inputs = uniqueSorted(packages.map(safePackage));
+    if (!inputs.length) throw new Error("At least one package is required");
+    const normalizedIndexUrl = normalizePipIndexUrl(indexUrl ?? (process.env.SCIENCE_AGENT_PYPI_INDEX?.trim()
+      || externalUrl("package_indexes.pypi_simple")));
+    const before = details.validation.packages;
+    const pipArguments = ["-I", "-m", "pip", "install", "--disable-pip-version-check", "--no-input"];
+    if (this.config.packageCacheDir) {
+      pipArguments.push("--no-index", "--find-links", this.config.packageCacheDir);
+    } else {
+      pipArguments.push("--index-url", normalizedIndexUrl);
+    }
+    // pip runs on the host and executes third-party build backends for source
+    // distributions, so the child gets the shared allowlist — never the
+    // Runner's whole environment, whose credentials include the API token.
+    const proxyEnvironment = proxyProcessEnvironment(this.networkProxy);
+    const pipEnvironment: NodeJS.ProcessEnv = {};
+    for (const name of ["http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"]) {
+      const value = proxyEnvironment[name];
+      if (value !== undefined) pipEnvironment[name] = value;
+    }
+    pipEnvironment.PIP_DEFAULT_TIMEOUT = process.env.PIP_DEFAULT_TIMEOUT || "20";
+    pipEnvironment.PIP_RETRIES = process.env.PIP_RETRIES || "1";
+    const childEnvironment = externalHostEnvironment(details.prefixPath, pipEnvironment);
+    const runPip = async (arguments_: string[], timeout = 300_000): Promise<void> => {
+      try {
+        await execFileAsync(details.interpreterPath, arguments_, {
+          encoding: "utf8",
+          env: childEnvironment,
+          killSignal: "SIGTERM",
+          maxBuffer: 8 * 1024 * 1024,
+          timeout,
+        });
+      } catch (error) {
+        const detail = error as { killed?: unknown; stderr?: unknown };
+        if (detail.killed) throw new Error(`pip install timed out after ${timeout / 1000}s`);
+        const stderr = typeof detail.stderr === "string" ? detail.stderr.trim() : "";
+        throw new Error(stderr || (error instanceof Error ? error.message : String(error)));
+      }
+    };
+    const installed = [...inputs];
+    // pip reaches a SOCKS route through its own urllib3/requests stack, which
+    // needs PySocks inside the external environment. Bootstrapping it with pip
+    // is circular — pip cannot reach the index over SOCKS before it exists —
+    // and the platform does not own this prefix to provision it another way.
+    if (!this.config.packageCacheDir) {
+      const socksRouted = [childEnvironment.all_proxy, childEnvironment.ALL_PROXY]
+        .find((value) => typeof value === "string" && value.startsWith("socks5:"));
+      if (socksRouted) {
+        const hasSocks = await execFileAsync(details.interpreterPath, ["-I", "-c", "import socks"], {
+          encoding: "utf8",
+          env: childEnvironment,
+          killSignal: "SIGTERM",
+          maxBuffer: 1024 * 1024,
+          timeout: 30_000,
+        }).then(() => true, () => false);
+        if (!hasSocks) {
+          throw new Error("External environments cannot install through a SOCKS proxy until PySocks is installed inside the environment; install PySocks there, or configure an HTTP proxy, and retry");
+        }
+      }
+    }
+    try {
+      await runPip([...pipArguments, ...installed]);
+    } catch (error) {
+      // pip may have written before failing; record the attempt rather than
+      // leaving an inventory that no longer matches what the user asked for.
+      details.installAudit = [...(details.installAudit ?? []), {
+        after: [],
+        at: new Date().toISOString(),
+        before,
+        error: error instanceof Error ? error.message : String(error),
+        packages: inputs,
+      }].slice(-20);
+      environment.updatedAt = new Date().toISOString();
+      await this.saveExternalEnvironments();
+      throw error;
+    }
+    let inventory: Awaited<ReturnType<typeof externalEnvironmentInventory>>;
+    try {
+      inventory = await externalEnvironmentInventory({
+        inputPath: details.inputPath,
+        interpreterPath: details.interpreterPath,
+        platform: details.platform,
+        prefixPath: details.prefixPath,
+      });
+    } catch (error) {
+      // pip wrote even though the probe could not describe the result; record
+      // the divergence instead of keeping an inventory that no longer matches.
+      details.installAudit = [...(details.installAudit ?? []), {
+        after: [],
+        at: new Date().toISOString(),
+        before,
+        error: error instanceof Error ? error.message : String(error),
+        packages: inputs,
+      }].slice(-20);
+      environment.updatedAt = new Date().toISOString();
+      await this.saveExternalEnvironments();
+      throw error;
+    }
+    details.architecture = inventory.architecture;
+    details.pythonVersion = inventory.pythonVersion;
+    details.provenanceId = externalEnvironmentProvenanceId(
+      details.interpreterPath,
+      details.pythonVersion,
+      details.platform,
+      details.architecture,
+      inventory.packages,
+    );
+    details.validation = {
+      checkedAt: new Date().toISOString(),
+      packages: inventory.packages,
+      status: details.validation.status,
+      ...(details.validation.warning ? { warning: details.validation.warning } : {}),
+    };
+    details.installAudit = [...(details.installAudit ?? []), {
+      after: inventory.packages,
+      at: new Date().toISOString(),
+      before,
+      packages: inputs,
+    }].slice(-20);
+    environment.currentRevisionId = externalEnvironmentRevisionId(details.provenanceId);
+    environment.updatedAt = new Date().toISOString();
+    await this.saveExternalEnvironments();
+    return this.externalRuntime(environment).revision;
+  }
+
   private assertExternalRuntimeUsable(environment: Environment): void {
     const interpreterPath = environment.external?.interpreterPath;
     if (!interpreterPath) throw new Error(`External environment ${environment.id} has no interpreter details`);
@@ -991,6 +1164,10 @@ export class EnvironmentStore {
       environment: structuredClone(environment),
       interpreterPath: details.interpreterPath,
       prefixPath: details.prefixPath,
+      // Authorized installs run outside the sandbox; execution always mounts
+      // the user's environment read-only so ordinary code cannot rewrite the
+      // interpreter that the next install executes on the host.
+      writable: false,
       revision: {
         channels: [],
         createdAt: environment.createdAt,
@@ -1265,10 +1442,11 @@ export class EnvironmentStore {
     workspaceRoot?: string,
     indexUrl?: string,
   ): Promise<EnvironmentRevision> {
-    this.assertAvailable();
     const environment = this.requiredEnvironment(id);
     if (environment.kind === "starter") throw new ReadOnlyEnvironmentError();
-    if (environment.kind === "external") throw new Error("External environments are read-only; authorized installs arrive in a later release");
+    // External installs do not depend on the managed starter being ready.
+    if (environment.kind === "external") return await this.installExternalUnlocked(id, packages, manager, indexUrl);
+    this.assertAvailable();
     if (!["bioconductor", "conda", "cran", "pip"].includes(manager)) {
       throw new Error(`Unsupported environment package manager: ${String(manager)}`);
     }

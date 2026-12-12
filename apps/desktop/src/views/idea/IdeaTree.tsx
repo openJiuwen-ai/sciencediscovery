@@ -116,6 +116,19 @@ export function ideaTreeFitScale(layoutWidth: number, available: number): number
   return Math.max(MIN_SCALE, Math.min(1, (available - 10) / layoutWidth));
 }
 
+/** The scale that fits the drawing into a box on both axes, so a full-screen
+ *  column shows a tall tree whole instead of scrolling past its own height.
+ *  The width fit is the column's normal answer; the height fit only ever
+ *  shrinks further, never grows a drawing past the width it already fits. The
+ *  same `MIN_SCALE` floor applies, and past it the drawing scrolls (pannable)
+ *  rather than render unreadable text. Pure, for the same reason as above.
+ *  `fitMode` lives on the caller: this arithmetic is only the contain half. */
+export function ideaTreeContainScale(layoutWidth: number, layoutHeight: number, availableWidth: number, availableHeight: number): number {
+  const widthFit = (availableWidth - 10) / layoutWidth;
+  const heightFit = (availableHeight - 10) / layoutHeight;
+  return Math.max(MIN_SCALE, Math.min(1, widthFit, heightFit));
+}
+
 /** One zoom step, kept inside the hand-zoom range. */
 export function ideaTreeZoomScale(scale: number, factor: number): number {
   return Math.min(IDEA_TREE_ZOOM_MAX, Math.max(IDEA_TREE_ZOOM_MIN, scale * factor));
@@ -241,7 +254,14 @@ export function ideaTreeLayout(graph: IdeaTreeGraph): IdeaTreeLayout {
   };
 }
 
-export function IdeaTreeView({ graph, selectedId, onSelect }: { graph: IdeaTreeGraph; selectedId?: string; onSelect?: (node: IdeaTreeNode) => void }) {
+export function IdeaTreeView({ graph, selectedId, onSelect, fitMode = "width" }: {
+  graph: IdeaTreeGraph;
+  selectedId?: string;
+  onSelect?: (node: IdeaTreeNode) => void;
+  /** `width` keeps the column's historical behaviour; `contain` also shrinks a
+   *  tall drawing to the available height, as the full-screen column asks for. */
+  fitMode?: "width" | "contain";
+}) {
   const layout = ideaTreeLayout(graph);
   const box = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
@@ -267,7 +287,10 @@ export function IdeaTreeView({ graph, selectedId, onSelect }: { graph: IdeaTreeG
     if (element === null) return undefined;
     const width = element.clientWidth;
     if (!Number.isFinite(width) || width <= 0) return undefined;
-    return ideaTreeFitScale(layout.width, width);
+    if (fitMode !== "contain") return ideaTreeFitScale(layout.width, width);
+    const height = element.clientHeight;
+    if (!Number.isFinite(height) || height <= 0) return ideaTreeFitScale(layout.width, width);
+    return ideaTreeContainScale(layout.width, layout.height, width, height);
   };
 
   const applyScale = useCallback((next: number) => {
@@ -312,12 +335,14 @@ export function IdeaTreeView({ graph, selectedId, onSelect }: { graph: IdeaTreeG
 
   /** The column is narrow and a tree grows sideways: shrink the drawing to the
    *  column while it stays readable, and let it scroll past that point rather
-   *  than render text nobody can read. */
+   *  than render text nobody can read. In `contain` mode a resize in either
+   *  direction re-fits, so a full-screen box that grows or shrinks its height
+   *  keeps the whole tree in view. */
   useEffect(() => {
     const element = box.current;
     if (element === null) return undefined;
     const update = () => {
-      const next = ideaTreeAutoFit(manual.current, ideaTreeFitScale(layout.width, element.clientWidth));
+      const next = ideaTreeAutoFit(manual.current, fitScale());
       if (next === undefined || !Number.isFinite(next)) return;
       scaleRef.current = next;
       setScale(next);
@@ -327,7 +352,7 @@ export function IdeaTreeView({ graph, selectedId, onSelect }: { graph: IdeaTreeG
     const observer = new ResizeObserver(update);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [layout.width]);
+  }, [layout.width, layout.height, fitMode]);
 
   useLayoutEffect(() => {
     const element = box.current;

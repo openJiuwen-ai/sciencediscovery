@@ -7,11 +7,12 @@ const { test } = createTest(import.meta.url, {
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import React from "react";
-import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 
 import { ApiRequestError, type ApiClient } from "../src/api/client.js";
-import type { IdeaResearchView } from "@sciencediscovery/schema";
+import type { IdeaResearchView, IdeaTreeNode } from "@sciencediscovery/schema";
 import { IdeaResearchPanel } from "../src/views/idea/IdeaResearchPanel.js";
+import { IdeaTreeView } from "../src/views/idea/IdeaTree.js";
 import { TEXT } from "../src/text.js";
 
 const t = TEXT.ideaTree;
@@ -765,17 +766,24 @@ test("the panel goes full screen and comes back, staying mounted", async () => {
 
   const section = () => panel.root.findAll((node) => typeof node.type === "string" && String(node.props?.className ?? "").startsWith("idea-panel"))[0]!;
   const control = () => panel.root.findAll((node) => node.type === "button" && node.props["aria-pressed"] !== undefined)[0]!;
+  const treeFitMode = () => {
+    const tree = panel.root.findAll((node) => node.type === IdeaTreeView)[0]!;
+    return tree.props.fitMode;
+  };
 
   assert.equal(control().props["aria-pressed"], false, "it starts in the column");
   assert.equal(String(section().props.className).includes("is-fullscreen"), false);
+  assert.equal(treeFitMode(), "width", "the column fits by width only");
 
   await act(async () => { control().props.onClick(); });
   assert.equal(control().props["aria-pressed"], true, "the control reports the mode");
   assert.match(String(section().props.className), /is-fullscreen/u, "and the column takes the mode");
+  assert.equal(treeFitMode(), "contain", "full screen also fits to the height");
 
   await act(async () => { control().props.onClick(); });
   assert.equal(control().props["aria-pressed"], false, "and it steps back out");
   assert.equal(String(section().props.className).includes("is-fullscreen"), false);
+  assert.equal(treeFitMode(), "width", "leaving full screen returns to width-only fitting");
   panel.unmount();
 });
 
@@ -867,4 +875,110 @@ test("the full-screen sheet lets the drawing take the height the column gained",
   assert.match(ruleBody(".idea-task-fullscreen"), /color:\s*var\(--text-secondary\)/u, "the label takes the muted token");
   const tokens = readFileSync(new URL("../src/styles/tokens.css", import.meta.url), "utf8");
   assert.match(tokens, /--text-secondary:\s*#4d4d4d/u, "which is the same colour Evolve's button uses");
+});
+
+/** Two nodes so the detail can move between them. */
+function treeNode(patch: Partial<IdeaTreeNode> & { id: string }): IdeaTreeNode {
+  return {
+    activeExecutionId: null, artifactRefs: [], attemptCount: 0, childrenIds: [], completedResultHandle: null,
+    createdAt: "2026-11-18T00:00:00Z", depth: 0, hypothesis: "假设", id: patch.id, insight: null,
+    lastExecutionId: null, parentId: null, priority: 0, pruneReason: null, result: null, score: null,
+    searchStatus: "active", status: "pending", updatedAt: "2026-11-18T00:00:00Z", ...patch,
+  };
+}
+
+/** The panel's own read, answered with the given tree; a paused research never
+ *  opens a stream, so an empty one is never read. */
+function treeClient(nodes: IdeaTreeNode[]): ApiClient {
+  const base = view("paused");
+  return {
+    fetchStream: async () => new Response("", { status: 200, headers: { "content-type": "text/event-stream" } }),
+    request: async () => ({ ...base, graph: { ...base.graph, nodes } }),
+  } as unknown as ApiClient;
+}
+
+/** The rendered text of a test instance, so a node button is found by its idea. */
+function renderedText(item: ReactTestInstance): string {
+  return item.findAll(() => true)
+    .flatMap((child) => child.children.filter((value): value is string => typeof value === "string"))
+    .join(" ");
+}
+
+async function mountTree(nodes: IdeaTreeNode[]): Promise<ReactTestRenderer> {
+  let panel!: ReactTestRenderer;
+  await act(async () => {
+    panel = create(React.createElement(IdeaResearchPanel, { client: treeClient(nodes), researchId: "research-1", sessionId: "s1" }));
+  });
+  await act(async () => { await flush(); });
+  return panel;
+}
+
+function nodeButton(panel: ReactTestRenderer, idea: string): ReactTestInstance {
+  return panel.root.findAll((item) => item.type === "button"
+    && String(item.props.className ?? "").includes("idea-tree-node-button")
+    && renderedText(item).includes(idea))[0]!;
+}
+
+const detailSections = (panel: ReactTestRenderer): ReactTestInstance[] =>
+  panel.root.findAll((item) => String(item.props.className ?? "").includes("idea-node-detail"));
+
+const branch = (): IdeaTreeNode[] => [
+  treeNode({ childrenIds: ["n2"], hypothesis: "根假设", id: "n1" }),
+  treeNode({ depth: 1, hypothesis: "子假设", id: "n2", parentId: "n1" }),
+];
+
+test("a second press on the selected node closes its detail (#2429)", async () => {
+  const panel = await mountTree(branch());
+  try {
+    assert.equal(detailSections(panel).length, 0, "nothing is open at first");
+    assert.equal(nodeButton(panel, "根假设").props["aria-pressed"], false);
+
+    await act(async () => { nodeButton(panel, "根假设").props.onClick(); });
+    assert.equal(detailSections(panel).length, 1, "the first press opens the detail");
+    assert.equal(nodeButton(panel, "根假设").props["aria-pressed"], true, "and the node reads as selected");
+
+    await act(async () => { nodeButton(panel, "根假设").props.onClick(); });
+    assert.equal(detailSections(panel).length, 0, "the second press closes it");
+    assert.equal(nodeButton(panel, "根假设").props["aria-pressed"], false, "and the node stops reading as selected");
+  } finally {
+    panel.unmount();
+  }
+});
+
+test("pressing another node moves the detail instead of opening a second one (#2429)", async () => {
+  const panel = await mountTree(branch());
+  try {
+    await act(async () => { nodeButton(panel, "根假设").props.onClick(); });
+    assert.equal(detailSections(panel).length, 1);
+    assert.match(renderedText(detailSections(panel)[0]!), /根假设/u);
+
+    await act(async () => { nodeButton(panel, "子假设").props.onClick(); });
+    assert.equal(detailSections(panel).length, 1, "one detail at a time");
+    assert.match(renderedText(detailSections(panel)[0]!), /子假设/u);
+    assert.equal(nodeButton(panel, "根假设").props["aria-pressed"], false, "the old node is no longer selected");
+    assert.equal(nodeButton(panel, "子假设").props["aria-pressed"], true);
+
+    await act(async () => { nodeButton(panel, "子假设").props.onClick(); });
+    assert.equal(detailSections(panel).length, 0, "and the same toggle closes the moved detail");
+  } finally {
+    panel.unmount();
+  }
+});
+
+test("the same toggle holds while the panel is full screen (#2429)", async () => {
+  const panel = await mountTree(branch());
+  try {
+    const fullscreenButton = panel.root.findAll((item) => item.type === "button"
+      && item.props["aria-label"] === t.fullscreen)[0]!;
+    await act(async () => { fullscreenButton.props.onClick(); });
+    const section = panel.root.findAll((item) => String(item.props.className ?? "").includes("idea-panel"))[0]!;
+    assert.match(String(section.props.className), /is-fullscreen/u, "the mode is on");
+
+    await act(async () => { nodeButton(panel, "根假设").props.onClick(); });
+    assert.equal(detailSections(panel).length, 1, "a press opens the detail in full screen too");
+    await act(async () => { nodeButton(panel, "根假设").props.onClick(); });
+    assert.equal(detailSections(panel).length, 0, "and the second press closes it there");
+  } finally {
+    panel.unmount();
+  }
 });

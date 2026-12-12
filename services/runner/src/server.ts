@@ -1071,6 +1071,16 @@ export function createRunnerServer(
         sendJson(response, 201, await environmentStore.withNetworkProxy(input.networkProxy, () => environmentStore.createTask(input.name, input.language, input.baseEnvironmentId)));
         return;
       }
+      const authorizationMatch = url.pathname.match(/^\/environments\/([^/]+)\/authorization$/);
+      if (authorizationMatch && request.method === "PUT") {
+        if (!environmentStore) throw new Error("Scientific environments are unavailable");
+        const input = JSON.parse(await readBody(request)) as { authorized?: unknown };
+        if (typeof input.authorized !== "boolean") throw new Error("authorized must be a boolean");
+        sendJson(response, 200, await environmentStore.setExternalInstallAuthorization(
+          decodeURIComponent(authorizationMatch[1]!), input.authorized,
+        ));
+        return;
+      }
       const environmentMatch = url.pathname.match(/^\/environments\/([^/]+)$/);
       if (environmentMatch && request.method === "DELETE") {
         if (!environmentStore) throw new Error("Scientific environments are unavailable");
@@ -1100,7 +1110,7 @@ export function createRunnerServer(
         const workspaceRoot = input.runnerWorkspaceKey
           ? await validatedWorkspace(config.dataDir, await remoteWorkspaceRoot(config.dataDir, input.runnerWorkspaceKey))
           : input.workspaceRoot ? await validatedWorkspace(config.dataDir, input.workspaceRoot, config.extraWorkspaceRoots) : undefined;
-        const previousRevisionId = environmentStore.list().find((environment) => environment.id === environmentId)?.currentRevisionId;
+        const previousRevisionId = environmentStore.getEnvironment(environmentId)?.currentRevisionId;
         const revision = await environmentStore.withNetworkProxy(input.networkProxy, () => environmentStore.install(
           environmentId,
           input.packages,
@@ -1120,7 +1130,7 @@ export function createRunnerServer(
         if (!environmentStore) throw new Error("Scientific environments are unavailable");
         const input = JSON.parse(await readBody(request)) as UninstallEnvironmentRequest;
         const environmentId = decodeURIComponent(uninstallMatch[1]!);
-        const previousRevisionId = environmentStore.list().find((environment) => environment.id === environmentId)?.currentRevisionId;
+        const previousRevisionId = environmentStore.getEnvironment(environmentId)?.currentRevisionId;
         const revision = await environmentStore.uninstall(environmentId, input.packages);
         if (kernelManager && previousRevisionId) {
           await kernelManager.teardownRevision(previousRevisionId, "Environment Revision changed; persistent memory was lost");
@@ -1289,15 +1299,33 @@ export function createRunnerServer(
 }
 
 /**
- * `domain-allowlist` and `open` need a host interpreter for the in-sandbox
- * egress bridge. Report it so the API can tell an admin why the mode is
- * unavailable instead of letting every execution fail with the same error.
+ * The startup banner's sandbox-network clause. It must not advertise a boundary
+ * the host cannot hold: a proxy-only Runner offers `none` alone, so the
+ * allowlist/open sentence is reserved for a capability that lists those modes
+ * and says the host enforces them (#2056).
+ */
+export function sandboxNetworkBanner(capability: SandboxNetworkCapability): string {
+  const offered = capability.available
+    && capability.modes.includes("domain-allowlist")
+    && capability.modes.includes("open")
+    // Absence is unknown, never enforced (the schema says so), and this is the
+    // line an operator reads first: fail closed when the field is missing.
+    && capability.enforced === true;
+  return offered
+    ? ", domain-allowlist and open available"
+    : ` (domain-allowlist unavailable: ${capability.unavailableReason ?? "the host cannot enforce it"})`;
+}
+
+/**
+ * Which network modes this Runner can actually enforce. `domain-allowlist` and
+ * `open` need a host interpreter for the in-sandbox egress bridge on
+ * bubblewrap, and the host itself holds the boundary on the other backends.
  *
  * Every agent run reads runner health before it starts, so this only consults
  * the process-wide interpreter probe: no subprocess per request, and no data
  * directory writes. Staging the bridge script stays on the launch path.
  */
-async function sandboxNetworkCapability(
+export async function sandboxNetworkCapability(
   sandbox: SandboxKind,
   gateways: Pick<EgressGatewayRegistry, "socketPath">,
 ): Promise<SandboxNetworkCapability> {
@@ -1313,13 +1341,29 @@ async function sandboxNetworkCapability(
       unavailableReason: error instanceof Error ? error.message : "The sandbox egress socket path is unavailable",
     };
   }
-  // [windows-desktop] "none" (Windows direct execution) filters through the
-  // same runner-owned TCP gateway as Seatbelt (env-injected proxy), so every
-  // mode stays available.
-  if (sandbox !== "bubblewrap") return { available: true, modes: ["none", "domain-allowlist", "open"] };
+  // Seatbelt is deny-by-default and only permits the runner-owned loopback
+  // proxy port, so the host enforces the boundary.
+  if (sandbox === "seatbelt") {
+    return { available: true, modes: ["none", "domain-allowlist", "open"], enforced: true, enforcement: "seatbelt" };
+  }
+  // [windows-desktop] Direct execution launches on the host network: the
+  // runner-owned TCP gateway plus proxy environment variables filter only what
+  // honours them, and a raw socket leaves unrestricted (#2056). Advertising
+  // domain-allowlist/open here claimed a boundary the host does not hold, so
+  // only No network is offered and the refusal is stated as the reason.
+  if (sandbox === "none") {
+    return {
+      available: true,
+      modes: ["none"],
+      enforced: false,
+      enforcement: "proxy",
+      unavailableReason: "Direct execution has no network namespace or firewall: only clients that honour the runner proxy are "
+        + "filtered, so a domain allowlist cannot be enforced. Use a sandboxed Runner for domain-allowlist or open network.",
+    };
+  }
   try {
     await resolveEgressInterpreter();
-    return { available: true, modes: ["none", "domain-allowlist", "open"] };
+    return { available: true, modes: ["none", "domain-allowlist", "open"], enforced: true, enforcement: "namespace" };
   } catch (error) {
     return {
       available: false,
@@ -1509,7 +1553,7 @@ export async function startRunnerServer(config = loadRunnerConfig()): Promise<Se
   const sandboxNetwork = await sandboxNetworkCapability(sandbox, egressGateways);
   console.log(
     `Sandbox: ${sandbox} (${RUNNER_VERSION}); sandbox network access: default none`
-    + `${sandboxNetwork.available ? ", domain-allowlist and open available" : ` (domain-allowlist unavailable: ${sandboxNetwork.unavailableReason})`}`
+    + sandboxNetworkBanner(sandboxNetwork)
     + "; no CPU/memory quotas; "
     + `workspace quota: ${workspaceLabel}; output budget: ${outputLabel}; `
     + `runner execution timeout bound: ${config.execTimeoutMs === 0 ? "none" : `${config.execTimeoutMs / 1000}s`}`

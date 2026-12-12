@@ -73,7 +73,8 @@ test("R2-SVC-023 approved denial token reaches actual model for a safe new same-
   assert.equal(outcome.status, "completed", JSON.stringify(outcome));
   assert.ok(token, "fresh allowed network authorization must reach the actual model-facing run_shell content");
   assert.equal(views[0].networkPermission.state, "allowed"); assert.equal(views[1].networkPermission.authorizationId, token, "fresh execution_status exposes the same usable continuation");
-  assert.equal(views[0].state, "failed"); assert.equal(views[2].state, "completed");
+  assert.equal(views[0].state, "completed"); assert.equal(views[0].outcome, "command-failed");
+  assert.equal(views[2].state, "completed"); assert.equal(views[2].outcome, "succeeded");
   assert.equal(views[3].networkPermission?.authorizationId, undefined, "consumed token is hidden on later inspection");
   assert.match(JSON.stringify(views[4]), /unknown|consumed|foreign/iu); assert.match(JSON.stringify(views[5]), /unknown|consumed|foreign/iu);
   assert.ok(preflight && autoToken); assert.equal(views.at(-1).state, "completed");
@@ -84,5 +85,7 @@ test("R2-SVC-023 approved denial token reaches actual model for a safe new same-
   assert.equal(requests, 2); assert.equal(await readFile(resolve(workspace, "attempts.txt"), "utf8"), "visit\nvisit\nvisit\nvisit\n");
   assert.doesNotMatch(JSON.stringify(views), new RegExp(runnerToken));
   const { executions } = await system.json(`/api/sessions/${system.sessionId}/agent-activity`);
-  assert.equal(executions.find((value: any) => value.id === firstId).state, "failed");
+  const deniedExecution = executions.find((value: any) => value.id === firstId);
+  assert.equal(deniedExecution.state, "completed");
+  assert.equal(deniedExecution.outcome, "command-failed");
 });

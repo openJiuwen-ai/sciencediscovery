@@ -127,7 +127,7 @@ async function openSettings(page: Page, locale: "zh" | "en", group: string): Pro
   await page.getByRole("button", { name: locale === "en" ? "Settings" : "设置", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: locale === "en" ? "Settings" : "设置" });
   await expect(dialog).toBeVisible();
-  await dialog.getByRole("button", { name: group, exact: true }).click();
+  await page.locator(".rail").getByRole("button", { name: group, exact: true }).click();
 }
 
 async function screenshot(page: Page, testInfo: TestInfo, name: string): Promise<void> {

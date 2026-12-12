@@ -41,6 +41,7 @@ import { TEXT } from "../text.js";
 import { useTabs } from "../views/use-tabs.js";
 import { useTopmostEscapeWhileOpen } from "../views/use-dialog-escape.js";
 import { FeedbackHistoryRow } from "./FeedbackHistoryRow.js";
+import { DIALOG_FOCUSABLE, useDialogFocusTrap } from "../views/use-dialog-focus-trap.js";
 import { openFeedback, subscribeFeedbackOpen, type FeedbackSeed } from "./open.js";
 import { FEEDBACK_IMAGE_ACCEPT, prepareFeedbackImages, type ImagePrepareError } from "./feedback-images.js";
 import {
@@ -220,6 +221,44 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
   useTopmostEscapeWhileOpen(() => {
     if (!submittingRef.current) setOpen(false);
   }, open);
+  // Tab stays inside the dialog while it is open (#1745); the dialog is mounted
+  // with the app, so the trap is armed by `open` rather than by mounting.
+  const panel = useRef<HTMLElement>(null);
+  const resultView = useRef<HTMLDivElement>(null);
+  const historyView = useRef<HTMLDivElement>(null);
+  useDialogFocusTrap(panel, { active: open });
+
+  // The result, failure and follow-up views replace the form, so the control that
+  // had focus is unmounted and `document.activeElement` falls back to <body>; a
+  // keydown there never reaches the trap on the panel. Whenever the panel's view
+  // changes, put focus back where the change happened — the result or the history
+  // list — rather than on the header's ×, which is the first control in DOM order
+  // (review F3/F5). Focus that is still inside the panel is left alone, so typing
+  // and autoFocus keep working.
+  useEffect(() => {
+    if (!open) return;
+    const node = panel.current;
+    if (!node) return;
+    const frame = requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (active instanceof Node && node.contains(active)) return;
+      const firstInside = (root: ParentNode): HTMLElement | undefined =>
+        [...root.querySelectorAll<HTMLElement>(DIALOG_FOCUSABLE)]
+          .find((candidate) => candidate.getClientRects().length > 0);
+      const changed = [resultView.current, historyView.current]
+        .find((candidate) => candidate !== null && candidate.getClientRects().length > 0);
+      if (changed) {
+        // A changed view with no focusable descendant — the emptied history list —
+        // cannot hold the keyboard itself: Tab would leave the panel from a
+        // tabIndex=-1 container. Fall back to the panel, whose node branch in the
+        // trap cycles to the first or last control (#1745 review).
+        (firstInside(changed) ?? node).focus();
+        return;
+      }
+      (firstInside(node) ?? node).focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open, tab, submitState, followUpReceipt, history]);
 
   useEffect(() => {
     if (!open || followUpReceipt || submitState.state !== "idle") return;
@@ -509,7 +548,9 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
         aria-modal="true"
         className="modal-panel feedback-dialog"
         onPointerDown={(event) => event.stopPropagation()}
+        ref={panel}
         role="dialog"
+        tabIndex={-1}
       >
         <header className="modal-header">
           {/* No chip: the title already says what this dialog is (#1712). */}
@@ -529,7 +570,7 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
         )}
 
         {!followUpReceipt && tab === "history" ? (
-          <div {...tabs.panelProps("history")} className="feedback-history modal-body">
+          <div {...tabs.panelProps("history")} className="feedback-history modal-body" ref={historyView} tabIndex={-1}>
             {history.length === 0 ? <p className="muted">{fb.history.empty}</p> : history.map((record) => (
               <FeedbackHistoryRow
                 key={record.receipt}
@@ -556,7 +597,7 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
             ))}
           </div>
         ) : submitState.state === "success" ? (
-          <div {...tabs.panelProps("compose")} className="feedback-result modal-body">
+          <div {...tabs.panelProps("compose")} className="feedback-result modal-body" ref={resultView} tabIndex={-1}>
             <h3>{followUpReceipt ? fb.followUp.successTitle : fb.success.title}</h3>
             <p>{followUpReceipt ? fb.followUp.successNote : fb.success.note}</p>
             <div className="feedback-receipt-banner">{submitState.receipt}</div>
@@ -573,7 +614,7 @@ export function FeedbackDialog({ client }: { client?: Pick<ApiClient, "request">
             </div>
           </div>
         ) : submitState.state === "failure" ? (
-          <div {...tabs.panelProps("compose")} className="feedback-result feedback-failure modal-body">
+          <div {...tabs.panelProps("compose")} className="feedback-result feedback-failure modal-body" ref={resultView} tabIndex={-1}>
             <h3>{submitState.message ?? FAILURE_MESSAGES[submitState.failure.code]}</h3>
             {submitState.failure.code === "duplicate" && submitState.failure.receipt ? (
               <div className="feedback-receipt-banner">{submitState.failure.receipt}</div>

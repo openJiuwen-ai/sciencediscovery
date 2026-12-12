@@ -24,7 +24,7 @@ node scripts/perf-gate.mjs <log> --json
 node scripts/perf-gate.mjs <log> --fail-on-regression   # 发布跑或两连击时用
 node scripts/perf-gate.mjs <log> --hang-only             # CI 机器无本机基线时
 
-# 单测（46 项，fixture 钉死 2026-11-24 真机实数）
+# 单测（48 项，fixture 钉死 2026-11-24 真机实数）
 node --experimental-strip-types --no-warnings --test test/perf-budget.test.ts
 ```
 
@@ -284,7 +284,7 @@ dataDir（重启后短路跳过解包）、有首次解包 1.0G、有人在 UI �
 - **两连击的当前边界**（诚实清单）：trend 链只对**判定结果为
   `regression`** 的行计数。CI 冒烟跑在 `--hang-only` 下（runner 无本机
   基线，回归层无意义——构建机基线铁律），timing 指标只判挂死层，不产
-  regression 行，**不参与两连击**；尺寸门禁（`perf-size-gate`，不走
+  regression 行，**不参与两连击**；尺寸门禁（`perf-1-installer-size`，不走
   hang-only）的 regression 行才进链。runner 本机基线（P3-2）落地后，
   换回全量判定，timing 的 regression 行才会进链。PR/README 承诺的
   “同一回归两连击升 fail”在 timing 侧到时生效，当前只对 size 生效。

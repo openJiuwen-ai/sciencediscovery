@@ -50,7 +50,7 @@ test("MCP 服务器 cards, read-only details and responsive bilingual dialogs", 
     await page.goto("/");
     await page.getByRole("button", { name: "设置", exact: true }).click();
     const settings = page.getByRole("dialog", { name: "设置", exact: true });
-    await settings.getByRole("button", { name: "MCP 服务器", exact: true }).click();
+    await page.locator(".rail").getByRole("button", { name: "MCP", exact: true }).click();
     const drawer = page.getByRole("dialog", { name: "服务器详情", exact: true });
     await journey.step("Inspect a built-in source", "Only Try it is offered, and Escape returns focus without closing settings.", async () => {
       const trigger = settings.getByRole("button", { name: "内置检索的更多操作", exact: true });
@@ -129,11 +129,12 @@ test("MCP 服务器 cards, read-only details and responsive bilingual dialogs", 
     });
     await journey.step("Read the English UI", "The same source and check semantics are available in English.", async () => {
       await page.setViewportSize({ width: 1440, height: 1000 });
+      await page.locator(".rail").getByRole("button", { name: "设置", exact: true }).click();
       await settings.getByRole("button", { name: "通用", exact: true }).click();
       await settings.getByRole("button", { name: "界面语言", exact: true }).click();
       await page.getByRole("option", { name: "English", exact: true }).click();
       const englishSettings = page.getByRole("dialog", { name: "Settings", exact: true });
-      await englishSettings.getByRole("button", { name: "MCP servers", exact: true }).click();
+      await page.locator(".rail").getByRole("button", { name: "MCP", exact: true }).click();
       await englishSettings.getByRole("button", { name: "View Research tools details", exact: true }).click();
       await expect(page.getByRole("dialog", { name: "Server details", exact: true })).toContainText("not a continuous heartbeat");
     });

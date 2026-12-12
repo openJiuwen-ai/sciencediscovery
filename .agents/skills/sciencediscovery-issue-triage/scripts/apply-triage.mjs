@@ -29,6 +29,61 @@ export function loadCatalog(catalogPath) {
   return JSON.parse(readFileSync(catalogPath, "utf8"));
 }
 
+export const DECISION_ATTRIBUTIONS = Object.freeze(["policy", "default"]);
+
+const DEFAULT_DISCLAIMER = "implementation choice, not a repository rule";
+
+/**
+ * Render the §3.2 decision note with one `policy:` / `default:` line per entry.
+ *
+ * Every entry must carry `{ attribution: "policy" | "default", text: string }`.
+ * An entry without a known attribution is rejected instead of silently
+ * published, and a `default:` line always carries the non-rule disclaimer so
+ * an implementation choice can never read like a repository rule.
+ *
+ * @param {Array<{ attribution: string, text: string }>} entries
+ * @returns {string}
+ */
+export function formatDecisionNote(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) {
+    throw new Error("A decision note needs at least one attributed entry");
+  }
+  const lines = entries.map((entry, index) => {
+    const position = index + 1;
+    if (!entry || typeof entry !== "object") {
+      throw new Error(`Decision entry ${position} must be an object with attribution and text`);
+    }
+    const attribution =
+      typeof entry.attribution === "string" ? entry.attribution.trim().toLowerCase() : "";
+    if (!DECISION_ATTRIBUTIONS.includes(attribution)) {
+      throw new Error(
+        `Decision entry ${position} has missing or unknown attribution "${entry.attribution ?? ""}"; use "policy" or "default"`,
+      );
+    }
+    const text = typeof entry.text === "string" ? entry.text.trim() : "";
+    if (!text) {
+      throw new Error(`Decision entry ${position} (${attribution}) has no text`);
+    }
+    if (attribution === "default") {
+      const hasDisclaimer = text.toLowerCase().includes("not a repository rule");
+      return `- default: ${text}${hasDisclaimer ? "" : ` — ${DEFAULT_DISCLAIMER}`}`;
+    }
+    return `- policy: ${text}`;
+  });
+  return [
+    "**Decision note** (policy: repository rule; default: implementation choice, not a repository rule)",
+    ...lines,
+  ].join("\n");
+}
+
+function decisionNoteFromOptions(opts) {
+  const entries = [
+    ...(opts.decisionPolicy ?? []).map((text) => ({ attribution: "policy", text })),
+    ...(opts.decisionDefault ?? []).map((text) => ({ attribution: "default", text })),
+  ];
+  return entries.length > 0 ? formatDecisionNote(entries) : "";
+}
+
 function getLabelNames(labels) {
   return (labels ?? [])
     .map((l) => (typeof l === "string" ? l : l?.name))
@@ -202,6 +257,8 @@ function parseArgs(argv) {
     labels: [],
     clearNeedsTriage: false,
     comment: "",
+    decisionPolicy: [],
+    decisionDefault: [],
     apply: false,
     catalog: resolve(dirname(fileURLToPath(import.meta.url)), "../../../../.github/labels.json"),
   };
@@ -221,6 +278,10 @@ function parseArgs(argv) {
       opts.clearNeedsTriage = true;
     } else if (arg === "--comment" && argv[i + 1]) {
       opts.comment = argv[++i];
+    } else if (arg === "--decision-policy" && argv[i + 1]) {
+      opts.decisionPolicy.push(argv[++i]);
+    } else if (arg === "--decision-default" && argv[i + 1]) {
+      opts.decisionDefault.push(argv[++i]);
     } else if (arg === "--apply") {
       opts.apply = true;
     } else if (arg === "--dry-run") {
@@ -266,11 +327,14 @@ async function main() {
     return;
   }
 
+  const decisionNote = decisionNoteFromOptions(opts);
+
   console.log(
     `[triage${opts.apply ? "" : " dry-run"}] #${opts.issue}: ` +
       `+[${plan.add.join(", ")}] -[${plan.remove.join(", ")}]` +
       (plan.skipped.length ? ` skipped=[${plan.skipped.join(", ")}]` : ""),
   );
+  if (decisionNote) console.log(`\n${decisionNote}`);
 
   if (!opts.apply) return;
 
@@ -286,9 +350,10 @@ async function main() {
       token,
     );
   }
-  if (opts.comment) {
+  const commentBody = [opts.comment, decisionNote].filter(Boolean).join("\n\n");
+  if (commentBody) {
     await githubWrite("POST", `${base}/issues/${opts.issue}/comments`, token, {
-      body: opts.comment,
+      body: commentBody,
     });
   }
 
