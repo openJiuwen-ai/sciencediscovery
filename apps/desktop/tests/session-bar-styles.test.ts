@@ -109,3 +109,12 @@ test("the two heads sit level and their hairlines join (#2390)", () => {
   assert.equal(declaration(joined, "left"), "-25px");
   assert.equal(declaration(joined, "right"), "-18px");
 });
+
+test("workspace group icons and labels share a fixed text line (#2390)", () => {
+  const design = stylesheet("design.css");
+
+  const tab = declarations(design, ".panel-group-tab");
+  assert.equal(declaration(tab, "display"), "inline-flex");
+  assert.equal(declaration(tab, "align-items"), "center");
+  assert.equal(declaration(tab, "line-height"), "16px");
+});
