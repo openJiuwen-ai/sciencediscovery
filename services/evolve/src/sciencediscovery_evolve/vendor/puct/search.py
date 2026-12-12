@@ -443,6 +443,8 @@ class PuctTreeAggregator:
             # Upstream prints the initial score and carries on even if it is
             # -inf. Refusing instead: a root that cannot run means the sandbox
             # or the data is broken, and every child would inherit it.
+            if metrics.get("undecidable"):
+                raise RuntimeError(f"the baseline judge is unstable; search cannot start: {error}")
             raise RuntimeError(f"the initial program failed to run: {error}")
         root = self.tree.seed(
             Program(program_id(code), 0, None, code, self.domain.initial_summary,

@@ -216,12 +216,14 @@ export type EvolveScoring =
      * consistency instead of for specificity.
      */
     sourceCas?: string;
-    /** Median of this many gradings; the spread is checked against
-     * `varianceThreshold` and an over-spread candidate is recorded as
-     * undecidable rather than as a zero. */
+    /** Repetitions per shard. The median of all gradings is the score;
+     * dispersion over `varianceThreshold` is undecidable rather than zero. */
     samplesPerCandidate: number;
     scale: { max: number; min: number };
     split: EvolveSplit;
+    /** Dispersion of normalized grades. Omitted means range for stored cards. */
+    dispersion?: "range" | "stddev";
+    /** Maximum range or population standard deviation, selected by dispersion. */
     varianceThreshold: number;
   };
 

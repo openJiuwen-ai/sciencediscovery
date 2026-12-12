@@ -25,6 +25,7 @@
  */
 
 import type { EvolveEventRecord } from "@sciencediscovery/schema";
+import { Agent, fetch as undiciFetch, type Response as UndiciResponse } from "undici";
 
 export interface EvolveRunSpec {
   algorithm: string;
@@ -101,6 +102,39 @@ export interface EvolveSidecarOptions {
   internalToken: string;
   url: string;
   connection?: () => Promise<{ url: string; internalToken: string }>;
+  /** How long `probe()` waits for the sidecar's answer; `PROBE_TIMEOUT_MS` when
+   *  unset. A deployment whose judge is known to be slower can raise it, and a
+   *  test can lower it to exercise the wait without sitting through it. */
+  probeTimeoutMs?: number;
+}
+
+/**
+ * How long the API waits for `/probe` to answer.
+ *
+ * A probe is real work with nothing to say until it is done: a judged scorecard
+ * grades the starting point and its damaged copy once per gate shard each, a
+ * scripted one runs seven sandbox evaluations under the candidate timeout, and
+ * the reply is one JSON document written at the end. That is minutes by design —
+ * the create path pauses the agent's idle clock for it — but the request carried
+ * no deadline, so Node's `fetch` applied its own: 300 seconds without response
+ * headers. A probe that was still working was cut off as a bare `fetch failed`,
+ * which reads as neither a verdict on the design nor an incident, and every
+ * retry spent the same five minutes to arrive at the same sentence.
+ *
+ * Twenty minutes bounds the API wait. A probe with many slow grading batches
+ * can outlast this backstop, which is reported as an incident (`probeIncident`).
+ */
+export const PROBE_TIMEOUT_MS = 20 * 60_000;
+
+/** The reply follows its headers at once; this only bounds reading it. */
+const PROBE_BODY_TIMEOUT_MS = 60_000;
+
+/** What `/probe` answers when the starting point can be measured. */
+export interface EvolveRunProbe {
+  baseline: number;
+  flat: boolean;
+  label: string;
+  worsened: number | null;
 }
 
 export class EvolveSidecarClient {
@@ -152,34 +186,53 @@ export class EvolveSidecarClient {
    * the silent one — a flat scorecard produces a search that emits every event
    * and finds nothing.
    */
-  async probe(spec: EvolveRunSpec): Promise<{
-    baseline: number;
-    flat: boolean;
-    label: string;
-    worsened: number | null;
-  }> {
+  async probe(spec: EvolveRunSpec): Promise<EvolveRunProbe> {
     const { url, internalToken } = await this.connection();
-    const response = await fetch(`${url}/probe`, {
-      body: JSON.stringify(this.body(spec)),
-      headers: { authorization: `Bearer ${internalToken}`, "content-type": "application/json" },
-      method: "POST",
-    });
-    if (!response.ok) {
-      // The sidecar's own sentence, not its response body. A probe refusal is
-      // the one sidecar error a user is expected to read and act on — it is
-      // what stands between them and starting a run — and pasting
-      // `{"detail":{"code":"probe_failed","message":"…"}}` onto the screen
-      // hands them the wrapper and buries the sentence inside it.
-      throw new EvolveSidecarError(
-        response.status === 401 || response.status === 403
-          ? "Evolve authentication failed. Check the configured service or retry Init Evolve."
-          : await refusal(response, "the discrimination probe could not be taken"),
-        response.status,
-      );
+    const timeoutMs = this.options.probeTimeoutMs ?? PROBE_TIMEOUT_MS;
+    // `fetch` gives up on response headers after 300 seconds, and none of its
+    // standard options changes that; the dispatcher is what carries the wait.
+    // `headersTimeout` is the whole budget, because the sidecar sends nothing
+    // until the probe is over. One dispatcher per call, closed with it: probes
+    // are rare, and a pool kept between them would hold a socket open for a
+    // service that may be restarted in between.
+    const dispatcher = new Agent({ bodyTimeout: PROBE_BODY_TIMEOUT_MS, headersTimeout: timeoutMs });
+    let response: UndiciResponse;
+    try {
+      // Node's global fetch and the `undici` package can run different internal
+      // dispatcher contracts (e.g. Node 22/24's built-in undici vs undici@8.x),
+      // so `probe()` must use `undici`'s own `fetch` alongside its `Agent`.
+      response = await undiciFetch(`${url}/probe`, {
+        body: JSON.stringify(this.body(spec)),
+        dispatcher,
+        headers: { authorization: `Bearer ${internalToken}`, "content-type": "application/json" },
+        method: "POST",
+      });
+    } catch (error) {
+      // Nothing answered, so nothing was decided about this design. Said as an
+      // incident with its cause: through `proposal.ts` it reaches the agent as
+      // "the discrimination probe could not be taken: …", which is true, where
+      // "fetch failed" had it re-checking a scorecard that was never the problem.
+      void dispatcher.close();
+      throw new EvolveSidecarError(probeIncident(error, timeoutMs), 504);
     }
-    return await response.json() as {
-      baseline: number; flat: boolean; label: string; worsened: number | null;
-    };
+    try {
+      if (!response.ok) {
+        // The sidecar's own sentence, not its response body. A probe refusal is
+        // the one sidecar error a user is expected to read and act on — it is
+        // what stands between them and starting a run — and pasting
+        // `{"detail":{"code":"probe_failed","message":"…"}}` onto the screen
+        // hands them the wrapper and buries the sentence inside it.
+        throw new EvolveSidecarError(
+          response.status === 401 || response.status === 403
+            ? "Evolve authentication failed. Check the configured service or retry Init Evolve."
+            : await refusal(response, "the discrimination probe could not be taken"),
+          response.status,
+        );
+      }
+      return await response.json() as EvolveRunProbe;
+    } finally {
+      void dispatcher.close();
+    }
   }
 
   async health(): Promise<{ engine?: string; status: string } | undefined> {
@@ -297,6 +350,32 @@ function parseRecord(line: string, warn?: EvolveSidecarWarning): EvolveEventReco
 }
 
 /**
+ * Why nothing answered `/probe`, as the one sentence a reader can act on.
+ *
+ * `fetch` reports every transport failure as a `TypeError` reading "fetch
+ * failed" and names the real one — a timeout of its own (`UND_ERR_*`), or the
+ * socket's (`ECONNREFUSED`, `ECONNRESET`, …) — only in that error's `cause`.
+ * The code travels with the sentence because it is what a log search finds;
+ * the wrapper's wording is what made this failure illegible.
+ */
+export function probeIncident(error: unknown, timeoutMs: number): string {
+  const failure = error as { cause?: { code?: unknown } | null; code?: unknown } | null;
+  const code = failure?.cause?.code ?? failure?.code;
+  if (code === "UND_ERR_HEADERS_TIMEOUT") return `the Evolve service did not answer within ${describedWait(timeoutMs)}`;
+  if (code === "UND_ERR_BODY_TIMEOUT") return "the Evolve service stopped answering mid-reply";
+  const said = error instanceof Error ? error : undefined;
+  const detail = said?.cause instanceof Error ? said.cause.message : said?.message ?? String(error);
+  return `the Evolve service could not be reached (${typeof code === "string" ? code : detail})`;
+}
+
+/** A wait in the units a person reads: whole minutes, otherwise seconds. */
+function describedWait(timeoutMs: number): string {
+  if (timeoutMs % 60_000 !== 0) return `${timeoutMs / 1000} seconds`;
+  const minutes = timeoutMs / 60_000;
+  return `${minutes} minute${minutes === 1 ? "" : "s"}`;
+}
+
+/**
  * The message inside a sidecar error response, or a plain fallback.
  *
  * FastAPI wraps a refusal as `{"detail": {"code": …, "message": …}}` and a
@@ -304,7 +383,7 @@ function parseRecord(line: string, warn?: EvolveSidecarWarning): EvolveEventReco
  * All three read as noise on a screen, and the sentence a user needs is one
  * level in.
  */
-export async function refusal(response: Response, prefix: string): Promise<string> {
+export async function refusal(response: Pick<Response, "json" | "status" | "text">, prefix: string): Promise<string> {
   const text = await response.text().catch(() => "");
   try {
     const body = JSON.parse(text) as { detail?: unknown };

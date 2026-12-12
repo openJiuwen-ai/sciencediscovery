@@ -501,3 +501,15 @@ test("a test-gated scorecard must freeze the tests it is scored by", async () =>
   assert.ok((await codesOf(gated({ gateGroups: 2 }))).includes("gate_groups_too_few"));
   assert.ok((await codesOf(gated({ rolloutGroups: 0 }))).includes("rollout_groups_too_few"));
 });
+
+
+test("judge gate minimum counts repeated gradings separately from dataset shards", async () => {
+  for (const gateShards of [3, 4]) {
+    const target = judged();
+    const measure = target.scorecard.criteria[0]?.measure;
+    assert.ok(measure?.kind === "llm_judge");
+    measure.split.gateShards = gateShards;
+    const issues = await preflight({ casHas: async () => true, goal: target, model: MODEL, sandbox: SANDBOX });
+    assert.equal(issues.some((issue) => issue.code === "gate_shards_too_few"), gateShards < 4);
+  }
+});

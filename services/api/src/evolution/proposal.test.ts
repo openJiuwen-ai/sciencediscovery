@@ -599,6 +599,38 @@ test("the scoring definition is frozen, whichever language it is written in", as
   }
 });
 
+test("new judged runs freeze explicit stddev semantics before probing", async () => {
+  let probed: EvolveGoal | undefined;
+  let started: EvolveGoal | undefined;
+  const { deps: d } = deps({
+    orchestrator: {
+      probe: async (goal: EvolveGoal) => {
+        probed = goal;
+        return { baseline: 0.4, flat: false, label: "empty text", worsened: 0.1 };
+      },
+      sandboxCapability: async () => ({ available: true, backend: "bwrap" }),
+      start: async (input: { goal: EvolveGoal }) => {
+        started = input.goal;
+        return { id: "run-1", status: "running" };
+      },
+    } as never,
+  });
+  const result = await startProposedRun(proposal({
+    mode: "llm_judge", rubric: "Accurate and concise",
+    split: { ...SPLIT, gateShards: 4, rolloutShards: 4 },
+  }), d);
+  assert.equal(result.run?.id, "run-1", result.refusedBecause);
+  assert.ok(probed);
+  assert.ok(started);
+  const measure = started.scorecard.criteria[0]?.measure;
+  assert.equal(measure?.kind, "llm_judge");
+  assert.ok(measure?.kind === "llm_judge");
+  assert.equal(measure.dispersion, "stddev");
+  assert.equal(measure.varianceThreshold, 0.2);
+  assert.equal(measure.samplesPerCandidate, 1);
+  assert.deepEqual(probed.scorecard, started.scorecard);
+});
+
 test("a run that learned nothing says so, rather than reporting a status", async () => {
   // `succeeded` is a claim that the search searched. When every score matched
   // the seed the engine says so in a log line, and that line is the most
@@ -898,4 +930,48 @@ test("a legacy evaluator that waits on a thread with a timeout is not refused", 
   }), d);
 
   assert.equal(result.refusedBecause, undefined);
+});
+
+test("a judge model that is not a configured model is refused before the probe is spent", async () => {
+  // The field takes an id. A model's name or its display name reaches the
+  // judge as a token for no model, which the probe can only report as a
+  // starting point that did not run — a sentence about the wrong thing, paid
+  // for once per attempt.
+  let probed = 0;
+  const { deps: d } = deps({
+    model: (id) => (id === "m1" ? { hasApiToken: true, id, name: "M" } : undefined),
+    orchestrator: {
+      probe: async () => { probed++; return { baseline: 0.4, flat: false, label: "x", worsened: 0.1 }; },
+      sandboxCapability: async () => ({ available: true, backend: "bwrap" }),
+      start: async () => ({ id: "run-1", status: "running" }),
+    } as never,
+  });
+
+  const named = await startProposedRun(
+    proposal({ judgeModelId: "Desktop rubric 7ef4ab9c", mode: "llm_judge", rubric: "per-item rubric...", scaleMax: 10 }), d,
+  );
+  assert.equal(probed, 0);
+  assert.match(named.refusedBecause ?? "", /the judge model "Desktop rubric 7ef4ab9c" is not a configured model/);
+
+  // Omitted, the judge is the Run's own model — which is configured, so the
+  // probe is taken.
+  const inherited = await startProposedRun(proposal({ mode: "llm_judge", rubric: "per-item rubric...", scaleMax: 10 }), d);
+  assert.equal(inherited.run?.id, "run-1");
+  assert.equal(probed, 1);
+});
+
+test("a judge model without credentials is refused before probing", async () => {
+  let probed = false;
+  const { deps: d } = deps({
+    model: (id) => ({ hasApiToken: id === "m1", id, name: id }),
+    orchestrator: {
+      probe: async () => { probed = true; throw new Error("unexpected probe"); },
+      sandboxCapability: async () => ({ available: true, backend: "bwrap" }),
+    } as never,
+  });
+  const result = await startProposedRun(proposal({
+    judgeModelId: "unconfigured-token", mode: "llm_judge", rubric: "Accurate and concise",
+  }), d);
+  assert.equal(probed, false);
+  assert.match(result.refusedBecause ?? "", /judge model "unconfigured-token" has no API token/);
 });

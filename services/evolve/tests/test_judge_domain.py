@@ -21,6 +21,10 @@ recorded as a bad candidate, or a judge told which version it is looking at.
 
 from __future__ import annotations
 
+import copy
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 
 import pytest
@@ -233,3 +237,82 @@ def test_a_stop_during_grading_is_unevaluated_not_a_bad_candidate() -> None:
     assert metrics["cancelled"] is True
     assert metrics["cancelReason"] == CAUSE_TEXT[BUDGET]
     assert error.startswith("not evaluated: cancelled by")
+
+
+def test_stddev_tolerates_one_outlier_but_range_cards_keep_their_meaning() -> None:
+    # Synthetic grades matching research-55's reported range, not its distribution.
+    scores = [2.0] + [8.237] * 19
+    legacy, _ = domain(scores)
+    valid, metrics, _ = legacy.evaluate("candidate", tuple(range(20)))
+    assert not valid
+    assert metrics["spread"] == pytest.approx(0.693)
+
+    card = copy.deepcopy(CARD)
+    card["criteria"][0]["measure"]["dispersion"] = "stddev"
+    modern, _ = domain(scores, card)
+    valid, metrics, error = modern.evaluate("candidate", tuple(range(20)))
+    assert valid, error
+    assert metrics["quality"] == pytest.approx(8.237 / 9)
+    assert metrics["gradingStddev"] < 0.2
+    assert metrics["gradingValues"] == pytest.approx([value / 9 for value in scores])
+    assert metrics["gradingDispersion"] == "stddev"
+
+
+def test_stddev_still_refuses_broad_disagreement() -> None:
+    card = copy.deepcopy(CARD)
+    card["criteria"][0]["measure"]["dispersion"] = "stddev"
+    built, _ = domain([0, 9] * 10, card)
+    valid, metrics, error = built.evaluate("candidate", tuple(range(20)))
+    assert not valid
+    assert metrics["undecidable"]
+    assert metrics["gradingStddev"] == pytest.approx(0.5)
+    assert "stddev" in error
+    assert "normalized grades" in error
+
+
+def test_zero_threshold_is_respected_and_empty_shards_do_not_crash() -> None:
+    card = copy.deepcopy(CARD)
+    card["criteria"][0]["measure"]["varianceThreshold"] = 0
+    built, _ = domain([4.5, 4.6, 4.5, 4.5], card)
+    assert not built.evaluate("candidate", (0, 1, 2, 3))[0]
+    assert not built.evaluate("candidate", ())[0]
+
+
+def test_concurrent_candidates_share_a_grading_limit_and_keep_seed_order() -> None:
+    lock = threading.Lock()
+    active = 0
+    peak = 0
+
+    def grade(_text: str, seed: int) -> float:
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.02)
+        with lock:
+            active -= 1
+        return 4.5 + seed / 10000
+
+    built = judge_domain(scorecard=CARD, rubric=RUBRIC, grade=grade, concurrency=4)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda text: built.evaluate(text, (0, 1, 2, 3)), ["a", "b"]))
+    assert 1 < peak <= 4
+    assert results[0] == results[1]
+    assert results[0][1]["gradingValues"] == pytest.approx([4.5 / 9, 4.6 / 9, 4.7 / 9, 4.8 / 9])
+
+
+def test_cancelled_concurrent_grading_makes_no_more_model_calls() -> None:
+    gate = StopGate()
+    calls = []
+
+    def grade(_text: str, seed: int) -> Optional[float]:
+        calls.append(seed)
+        gate.stop("", BUDGET)
+        return None
+
+    built = judge_domain(scorecard=CARD, rubric=RUBRIC, grade=grade,
+                         should_stop=gate, concurrency=4)
+    valid, metrics, _ = built.evaluate("candidate", tuple(range(20)))
+    assert not valid
+    assert metrics["cancelled"]
+    assert len(calls) == 1

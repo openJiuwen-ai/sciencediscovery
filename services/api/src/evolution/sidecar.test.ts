@@ -15,6 +15,7 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 
 
 import type { EvolveEventRecord } from "@sciencediscovery/schema";
@@ -149,15 +150,16 @@ test("a body that is not the shape we expect still says something", async () => 
 test("actual probe refusals classify 401/403 safely and preserve non-auth diagnostic sentences", async () => {
   const { createServer } = await import("node:http");
   const { EvolveSidecarClient, EvolveSidecarError } = await import("./sidecar.js");
+  const internalToken = randomUUID();
   let status = 403; const requests: string[] = [];
   const server = createServer((request, response) => {
-    requests.push(request.url!); assert.equal(request.headers.authorization, "Bearer synthetic-probe-only");
+    requests.push(request.url!); assert.equal(request.headers.authorization, `Bearer ${internalToken}`);
     response.writeHead(status, { "content-type": "application/json" });
     response.end(JSON.stringify({ detail: { message: status === 400 ? "fixture baseline cannot execute" : "synthetic-private-refusal" } }));
   });
   await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
   try {
-    const client = new EvolveSidecarClient({ url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, internalToken: "synthetic-probe-only" });
+    const client = new EvolveSidecarClient({ url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, internalToken });
     for (status of [401, 403, 400]) {
       await assert.rejects(client.probe({ algorithm: "puct", expansions: 1, scorecardHash: "fixture", searchId: "fixture" }), error => {
         assert(error instanceof EvolveSidecarError); assert.equal(error.status, status);
@@ -167,6 +169,84 @@ test("actual probe refusals classify 401/403 safely and preserve non-auth diagno
     }
     assert.deepEqual(requests, ["/probe", "/probe", "/probe"]);
   } finally { server.closeAllConnections(); await new Promise<void>(done => server.close(() => done())); }
+});
+
+test("a probe that is still working is awaited, not cut off", async () => {
+  const { createServer } = await import("node:http");
+  const { EvolveSidecarClient } = await import("./sidecar.js");
+  // `/probe` says nothing until the work is done, so waiting for its headers
+  // is waiting for the probe. The request used to be a plain `fetch`, whose own
+  // limit on that wait (300 seconds) is shorter than a judged probe on a slow
+  // judge; this is the same shape on a scale a test can sit through.
+  const answer = { baseline: 0.5, flat: false, label: "content replaced with empty phrases", worsened: 0.2 };
+  const server = createServer((_request, response) => {
+    setTimeout(() => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify(answer));
+    }, 400);
+  });
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  try {
+    const client = new EvolveSidecarClient({
+      internalToken: randomUUID(), url: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+    });
+    const started = Date.now();
+    assert.deepEqual(await client.probe({ algorithm: "puct", expansions: 1, scorecardHash: "fixture", searchId: "fixture" }), answer);
+    assert.ok(Date.now() - started >= 350, "the answer arrives only when the work does");
+  } finally { server.closeAllConnections(); await new Promise<void>(done => server.close(() => done())); }
+});
+
+test("a probe nobody answers is reported as the service falling silent, with the wait and no verdict", async () => {
+  const { createServer } = await import("node:http");
+  const { EvolveSidecarClient, EvolveSidecarError } = await import("./sidecar.js");
+  let held: import("node:http").ServerResponse | undefined;
+  const server = createServer((request, response) => { request.resume(); held = response; });
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  try {
+    const client = new EvolveSidecarClient({
+      internalToken: randomUUID(), probeTimeoutMs: 300, url: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+    });
+    await assert.rejects(client.probe({ algorithm: "puct", expansions: 1, scorecardHash: "fixture", searchId: "fixture" }), error => {
+      assert(error instanceof EvolveSidecarError);
+      assert.equal(error.message, "the Evolve service did not answer within 0.3 seconds");
+      // Not a 4xx: `proposal.ts` reads one of those as the probe's verdict on
+      // the design, and nothing here is.
+      assert.equal(error.status, 504);
+      return true;
+    });
+  } finally { held?.end(); server.closeAllConnections(); await new Promise<void>(done => server.close(() => done())); }
+});
+
+test("a sidecar that cannot be reached is an incident too, and it names the socket's reason", async () => {
+  const { createServer } = await import("node:http");
+  const { EvolveSidecarClient, EvolveSidecarError } = await import("./sidecar.js");
+  // A port that was listening a moment ago is not: nothing answers on it.
+  const server = createServer();
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  const { port } = server.address() as { port: number };
+  await new Promise<void>(done => server.close(() => done()));
+  const client = new EvolveSidecarClient({ internalToken: randomUUID(), url: `http://127.0.0.1:${port}` });
+
+  await assert.rejects(client.probe({ algorithm: "puct", expansions: 1, scorecardHash: "fixture", searchId: "fixture" }), error => {
+    assert(error instanceof EvolveSidecarError);
+    assert.match(error.message, /^the Evolve service could not be reached \(.+\)$/);
+    assert.equal(error.status, 504);
+    return true;
+  });
+});
+
+test("a probe that went unanswered says how long it waited, in the units a person reads", async () => {
+  const { PROBE_TIMEOUT_MS, probeIncident } = await import("./sidecar.js");
+  assert.equal(PROBE_TIMEOUT_MS, 20 * 60_000);
+  // `fetch` wraps the real failure as the `cause` of a "fetch failed" TypeError,
+  // which on its own says nothing a reader can act on.
+  const wrapped = (cause: unknown) => Object.assign(new TypeError("fetch failed"), { cause });
+  assert.equal(probeIncident(wrapped({ code: "UND_ERR_HEADERS_TIMEOUT" }), PROBE_TIMEOUT_MS), "the Evolve service did not answer within 20 minutes");
+  assert.equal(probeIncident(wrapped({ code: "UND_ERR_HEADERS_TIMEOUT" }), 60_000), "the Evolve service did not answer within 1 minute");
+  assert.equal(probeIncident(wrapped({ code: "UND_ERR_BODY_TIMEOUT" }), PROBE_TIMEOUT_MS), "the Evolve service stopped answering mid-reply");
+  const refused = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:4313"), { code: "ECONNREFUSED" });
+  assert.equal(probeIncident(wrapped(refused), PROBE_TIMEOUT_MS), "the Evolve service could not be reached (ECONNREFUSED)");
+  assert.equal(probeIncident(new Error("getaddrinfo ENOTFOUND evolve"), PROBE_TIMEOUT_MS), "the Evolve service could not be reached (getaddrinfo ENOTFOUND evolve)");
 });
 
 test("run stream refusals name Evolve and retain status without exposing upstream bodies", async () => {

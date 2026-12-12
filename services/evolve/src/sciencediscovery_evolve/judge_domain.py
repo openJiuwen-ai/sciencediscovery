@@ -49,7 +49,9 @@ from __future__ import annotations
 
 import re
 import statistics
-from typing import Any, Callable, Dict, List, Mapping, MutableMapping, Optional, Sequence, Tuple
+from concurrent.futures import ThreadPoolExecutor
+from threading import BoundedSemaphore
+from typing import Any, Callable, Dict, Mapping, MutableMapping, Optional, Sequence, Tuple
 
 from .cancellation import cancelled_text, mark_cancelled, stop_reason_of
 from .logging_config import get_logger
@@ -66,6 +68,9 @@ log = get_logger("judge")
 #: design's own floor, and the same argument as four gate shards.
 MIN_GRADINGS = 3
 
+# Shared by all candidate evaluations within a domain, including worker calls.
+GRADING_CONCURRENCY = 4
+
 
 class JudgeUnavailable(RuntimeError):
     """No judge model was configured for a scorecard that needs one."""
@@ -80,13 +85,20 @@ def judge_domain(
     baseline_text: str = "",
     baseline: Optional[MutableMapping[str, float]] = None,
     should_stop: Optional[Callable[[], bool]] = None,
+    concurrency: int = 1,
 ) -> Domain:
     """Build a domain that scores text by asking a model.
 
     ``grade`` is ``(candidate, seed) -> raw score or None``; the seed is what
     makes repeated gradings independent rather than the same call three times.
     ``None`` means the judge did not answer, which is different from a low
-    score and is carried through as such.
+    score and is carried through as such. ``concurrency`` bounds all in-flight
+    gradings across candidate evaluations sharing this domain. Replies keep
+    seed order regardless of completion order.
+
+    Legacy scorecards use the range; new cards can opt into population standard
+    deviation with ``dispersion: "stddev"``. Both operate on normalized scores,
+    but their thresholds have different meanings.
     """
     reference: MutableMapping[str, float] = {} if baseline is None else baseline
     criteria = list(scorecard.get("criteria") or [])
@@ -95,24 +107,35 @@ def judge_domain(
     criterion = criteria[0]
     measure = criterion.get("measure") or {}
     scale = measure.get("scale") or {"max": 10, "min": 0}
-    variance_threshold = float(measure.get("varianceThreshold") or 0.15)
+    variance_threshold = float(measure.get("varianceThreshold", 0.15))
+    dispersion = measure.get("dispersion", "range")
+    if dispersion not in ("range", "stddev"):
+        raise JudgeUnavailable(f"unsupported judge dispersion: {dispersion}")
+    permits = BoundedSemaphore(max(1, concurrency))
     samples = max(1, int(measure.get("samplesPerCandidate") or 1))
 
     def evaluate(text: str, shards: Sequence[int]) -> Tuple[bool, Dict[str, Any], str]:
         if not text.strip():
             return False, {SCORE_KEY: float("-inf")}, "the candidate is empty"
 
-        gradings: List[float] = []
-        for shard in shards:
-            for repeat in range(samples):
-                # The seed is the shard and the repetition, not the candidate:
-                # two identical candidates must be gradable to the same number,
-                # and a seed derived from the text would make that impossible.
-                value = grade(text, shard * 1000 + repeat)
-                if value is not None:
-                    gradings.append(_normalise(value, scale))
+        seeds = [shard * 1000 + repeat for shard in shards for repeat in range(samples)]
 
-        if len(gradings) < min(MIN_GRADINGS, len(shards) * samples):
+        def ask(seed: int) -> Optional[float]:
+            # A domain is shared across search workers: bound the total, not
+            # just each candidate's fan-out. Check cancellation after waiting.
+            with permits:
+                if should_stop is not None and should_stop():
+                    return None
+                return grade(text, seed)
+
+        if concurrency > 1 and len(seeds) > 1:
+            with ThreadPoolExecutor(max_workers=min(concurrency, len(seeds))) as pool:
+                replies = list(pool.map(ask, seeds))
+        else:
+            replies = [ask(seed) for seed in seeds]
+        gradings = [_normalise(value, scale) for value in replies if value is not None]
+
+        if len(gradings) < max(1, min(MIN_GRADINGS, len(shards) * samples)):
             if should_stop is not None and should_stop():
                 # A stop interrupted the grading. Nothing about the candidate was
                 # established, so this is not a candidate that failed (#1468).
@@ -125,23 +148,27 @@ def judge_domain(
 
         median = statistics.median(gradings)
         spread = (max(gradings) - min(gradings)) if len(gradings) > 1 else 0.0
+        deviation = statistics.pstdev(gradings)
+        uncertainty = deviation if dispersion == "stddev" else spread
         raw = {criterion["id"]: median}
         scored = score_candidate(scorecard, raw, reference or raw)
         metrics = build_outcome(
             raw=raw,
             scored=scored,
-            extra={GRADINGS_KEY: len(gradings), SPREAD_KEY: spread},
+            extra={GRADINGS_KEY: len(gradings), SPREAD_KEY: spread,
+                   "gradingValues": gradings, "gradingStddev": deviation,
+                   "gradingDispersion": dispersion},
         )
 
-        if spread > variance_threshold:
+        if uncertainty > variance_threshold:
             # Undecidable, not bad. Recording it as a low score would turn the
             # judge's noise into a ranking signal.
             metrics[SCORE_KEY] = float("-inf")
             metrics[UNDECIDABLE_KEY] = True
             return False, metrics, (
-                f"the spread across {len(gradings)} gradings, {spread:.3f}, is over the "
+                f"the {dispersion} across {len(gradings)} gradings, {uncertainty:.3f}, is over the "
                 f"{variance_threshold:.3f} threshold, so this candidate is undecidable "
-                f"(which is not the same as graded badly)"
+                f"(which is not the same as graded badly); normalized grades: {gradings}"
             )
 
         violations = evaluate_constraints(scorecard, raw, reference or raw)

@@ -200,7 +200,7 @@ class OpenEvolveEngine:
             except ScriptError as error:
                 raise _Refusal(str(error)) from error
         elif mode == "llm_judge":
-            from .judge_domain import grader, judge_domain
+            from .judge_domain import GRADING_CONCURRENCY, grader, judge_domain
             domain = judge_domain(
                 scorecard=spec.scorecard,
                 rubric=spec.rubric,
@@ -213,6 +213,7 @@ class OpenEvolveEngine:
                 statement=str(spec.statement or ""),
                 baseline_text=spec.baseline_code,
                 baseline=baseline,
+                concurrency=GRADING_CONCURRENCY,
                 should_stop=should_stop,
             )
         elif mode == "npu_job":

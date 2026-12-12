@@ -256,7 +256,11 @@ export function createEvolveTools(runtime?: EvolveToolRuntime): AgentTool[] {
     expansions: Type.Integer({ maximum: EVOLVE_EXPANSIONS_MAX, minimum: EVOLVE_EXPANSIONS_MIN }),
     frozenGlobs: Type.Optional(Type.Array(Type.String({ maxLength: 500, minLength: 1 }), { maxItems: 50 })),
     howScored: Type.String({ maxLength: 400, minLength: 1 }),
-    judgeModelId: Type.Optional(Type.String({ maxLength: 200, minLength: 1 })),
+    judgeModelId: Type.Optional(Type.String({
+      description: "llm_judge only: the id of the configured model that grades. Leave it out to grade with this Run's "
+        + "model. An id, not a model name or a display name.",
+      maxLength: 200, minLength: 1,
+    })),
     metric: Type.Optional(Type.String({
       description: "dataset_metric only: accuracy / mae / r2 / rmse / seconds.",
       maxLength: 40, minLength: 1,
