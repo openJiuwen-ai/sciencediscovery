@@ -222,7 +222,12 @@ test('ci.yml wires merge-queue self-hosted routing, cache toggles and idempotent
   assert.match(jobs.st, /enable-cache: \$\{\{ needs\.policy\.outputs\.self_hosted != 'true' \}\}/);
   assert.match(jobs.st, /if ! bwrap --unshare-user --ro-bind \/ \/ --dev \/dev true 2>\/dev\/null; then/);
   assert.match(jobs.st, /name: Cache the pinned CPython archive\n\s+if: \$\{\{ needs\.policy\.outputs\.self_hosted != 'true' \}\}/);
+  assert.match(jobs.st, /name: Cache the JiuwenSwarm install\n\s+if: \$\{\{ needs\.policy\.outputs\.self_hosted != 'true' \}\}/);
+  assert.match(jobs.st, /name: Use local JiuwenSwarm cache\n\s+if: \$\{\{ needs\.policy\.outputs\.self_hosted == 'true' \}\}[\s\S]*?run: bash \.ci\/use-local-swarm-cache\.sh/);
   assert.match(jobs.st, /BINARY_CACHE_DIR: \$\{\{ needs\.policy\.outputs\.self_hosted == 'true' && '\/ci-cache\/binary-cache' \|\| format\('\{0\}\/binary-cache', runner\.temp\) \}\}/);
+  const researchPython = readFileSync(join(repository, '.ci/run-research-python.sh'), 'utf8');
+  assert.match(researchPython, /if ! "\$swarm_python" -c "import pytest"/);
+  assert.match(researchPython, /if \[\[ ! -d "\$contract_src\/\.git" \]\]; then[\s\S]*?swarm-contract-src[\s\S]*?swarm-patches\.py apply "\$contract_src"/);
   assert.match(jobs['desktop-mocked'], /SELF_HOSTED: \$\{\{ needs\.policy\.outputs\.self_hosted \}\}/);
   assert.match(jobs['desktop-mocked'], /playwright install chromium\n\s+else\n\s+\.e2e\/node_modules\/\.bin\/playwright install --with-deps chromium/);
   assert.match(jobs.docker, /runs-on: ubuntu-latest/);

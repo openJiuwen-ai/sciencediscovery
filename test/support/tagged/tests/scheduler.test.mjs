@@ -6,8 +6,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { planGroups, schedule, utWorkers, SWARM, UT_WORKERS } from '../scheduler.mjs';
-import { startSwarm, swarmVariables, withoutSwarm } from '../swarm.mjs';
+import { planGroups, schedule, stWorkers, utWorkers, SWARM, ST_WORKERS, UT_WORKERS } from '../scheduler.mjs';
+import { startSwarm, startSwarmPool, swarmVariables, withoutSwarm } from '../swarm.mjs';
 import { invokeWorker } from '../process.mjs';
 
 function scope(t) {
@@ -27,6 +27,16 @@ test('one UT worker count, sized for the public runner, may be narrowed but neve
   for (let value = 1; value <= UT_WORKERS; value++) assert.equal(utWorkers(String(value)), value);
   for (const value of ['', '0', '-1', String(UT_WORKERS + 1), '14', '2.5', '04', 'auto']) {
     assert.throws(() => utWorkers(value), new RegExp(`CI_UT_WORKERS must be an integer from 1 to ${UT_WORKERS}`));
+  }
+});
+
+test('one ST worker count, sized for the public runner, may be narrowed but never widened', () => {
+  assert.equal(ST_WORKERS, 4);
+  assert.equal(stWorkers(), ST_WORKERS);
+  assert.equal(stWorkers(undefined), ST_WORKERS);
+  for (let value = 1; value <= ST_WORKERS; value++) assert.equal(stWorkers(String(value)), value);
+  for (const value of ['', '0', '-1', String(ST_WORKERS + 1), '14', '2.5', '04', 'auto']) {
+    assert.throws(() => stWorkers(value), new RegExp(`CI_ST_WORKERS must be an integer from 1 to ${ST_WORKERS}`));
   }
 });
 
@@ -174,6 +184,192 @@ test('cancellation stops queued groups and leaves them explicitly rejected', asy
   ], { workers: 1, signal: controller.signal });
   assert.equal(results[0].value, 'started');
   assert.match(results[1].reason.message, /aborted/);
+});
+
+test('multi-slot resource limits run declaring groups concurrently on disjoint slots without exceeding capacity', async () => {
+  const activeSlots = new Set();
+  let active = 0, peak = 0, swarmActive = 0, swarmPeak = 0;
+  const tasks = [
+    ...Array.from({ length: 6 }, (_, i) => ({
+      resource: SWARM,
+      run: async ({ slot }) => {
+        assert.equal(typeof slot, 'number');
+        assert.ok(slot >= 0 && slot < 2, `unexpected slot ${slot}`);
+        assert.equal(activeSlots.has(slot), false, `slot ${slot} double-booked`);
+        activeSlots.add(slot);
+        peak = Math.max(peak, ++active);
+        swarmPeak = Math.max(swarmPeak, ++swarmActive);
+        await delay(20);
+        --swarmActive;
+        --active;
+        activeSlots.delete(slot);
+        return `swarm-${i}-slot-${slot}`;
+      },
+    })),
+    ...Array.from({ length: 4 }, (_, i) => ({
+      resource: null,
+      run: async ({ slot }) => {
+        assert.equal(slot, null);
+        peak = Math.max(peak, ++active);
+        await delay(15);
+        --active;
+        return `plain-${i}`;
+      },
+    })),
+  ];
+  const results = await schedule(tasks, { workers: ST_WORKERS, resourceLimits: { [SWARM]: 2 } });
+  assert.equal(peak, ST_WORKERS);
+  assert.equal(swarmPeak, 2);
+  assert.equal(results.filter(item => item.status === 'fulfilled').length, tasks.length);
+  assert.match(results[0].value, /^swarm-0-slot-[01]$/);
+  assert.equal(results[6].value, 'plain-0');
+});
+
+test('isSlotReady keeps workers busy on non-resource tasks while staggered slots warm up, and serial mode keeps order', async () => {
+  const readySlots = new Set();
+  const order = [];
+  const tasks = [
+    {
+      resource: SWARM,
+      run: async ({ slot }) => {
+        order.push(`swarm-0:slot-${slot}`);
+        await delay(15);
+        return slot;
+      },
+    },
+    {
+      resource: SWARM,
+      run: async ({ slot }) => {
+        order.push(`swarm-1:slot-${slot}`);
+        await delay(15);
+        return slot;
+      },
+    },
+    {
+      resource: null,
+      run: async () => {
+        order.push('plain-0');
+        await delay(5);
+        readySlots.add(0);
+        return 'plain-0';
+      },
+    },
+    {
+      resource: null,
+      run: async () => {
+        order.push('plain-1');
+        await delay(25);
+        return 'plain-1';
+      },
+    },
+  ];
+  const results = await schedule(tasks, {
+    workers: 2,
+    resourceLimits: { [SWARM]: 2 },
+    isSlotReady: (resource, slot) => resource !== SWARM || readySlots.has(slot),
+  });
+  assert.deepEqual(order.slice(0, 2), ['plain-0', 'plain-1']);
+  assert.equal(order[2], 'swarm-0:slot-0');
+  assert.equal(results[0].value, 0);
+  assert.equal(results[1].value, 0);
+
+  // Serial mode ignores isSlotReady and keeps original index order.
+  const serialOrder = [];
+  await schedule([
+    { resource: SWARM, run: async ({ slot }) => { serialOrder.push(`swarm:${slot}`); } },
+    { resource: null, run: async () => { serialOrder.push('plain'); } },
+  ], { workers: 1, resourceLimits: { [SWARM]: 1 }, isSlotReady: () => false });
+  assert.deepEqual(serialOrder, ['swarm:0', 'plain']);
+});
+
+test('startSwarmPool launches slots sequentially with isolated environments and stops all started slots in parallel', async t => {
+  const { root } = scope(t);
+  const outputDir = join(root, 'out');
+  const runtimeRoot = join(root, 'runtime');
+  // Seed a stale home directory to verify startSwarmPool clears it before launch.
+  const staleMarker = join(runtimeRoot, 'swarm-slot-1', 'home', '.jiuwenswarm', 'instances.yaml');
+  mkdirSync(join(runtimeRoot, 'swarm-slot-1', 'home', '.jiuwenswarm'), { recursive: true });
+  writeFileSync(staleMarker, 'stale: true\n');
+
+  const events = [];
+  const launches = [];
+  const stops = [];
+  const pool = startSwarmPool({
+    root,
+    env: { CI_RUNTIME_DIR: runtimeRoot, JIUWENSWARM_INSTANCE: 'sd-st', SCIENCE_AGENT_TEST_ADAPTER_PORT: '9999' },
+    outputDir,
+    count: 3,
+    log: join(outputDir, 'swarm.log'),
+    start: ({ env, log }) => {
+      const idx = launches.length;
+      launches.push({ env, log });
+      events.push(`start-${idx}`);
+      const ready = (async () => {
+        await delay(25);
+        events.push(`ready-${idx}`);
+        return {
+          SCIENCE_AGENT_EXECUTOR: 'jiuwenswarm',
+          SCIENCE_AGENT_ADAPTER_URL: `http://127.0.0.1:${4400 + idx}`,
+          JIUWENSWARM_INSTANCE: env.JIUWENSWARM_INSTANCE,
+          JIUWENSWARM_HOME: env.JIUWENSWARM_HOME,
+        };
+      })();
+      return {
+        ready,
+        stop: async () => {
+          stops.push(idx);
+          await delay(10);
+          return 0;
+        },
+      };
+    },
+  });
+
+  const exported = await Promise.all([pool.ready(0), pool.ready(1), pool.ready(2)]);
+  assert.deepEqual(events, ['start-0', 'ready-0', 'start-1', 'ready-1', 'start-2', 'ready-2']);
+  assert.equal(existsSync(staleMarker), false, 'stale slot home must be cleared before launch');
+  assert.equal(new Set(launches.map(item => item.env.JIUWENSWARM_HOME)).size, 3);
+  assert.equal(new Set(launches.map(item => item.env.CI_RUNTIME_DIR)).size, 3);
+  assert.deepEqual(exported.map(item => item.JIUWENSWARM_INSTANCE), ['sd-st-1', 'sd-st-2', 'sd-st-3']);
+  assert.ok(launches.every(item => item.env.SCIENCE_AGENT_TEST_ADAPTER_PORT === undefined));
+  assert.equal(pool.isReady(0), true);
+  assert.equal(pool.isReady(2), true);
+  const instances = pool.instances();
+  assert.equal(instances.length, 3);
+  // Each slot reports its own startup time separately from cumulative pool elapsed time.
+  assert.ok(instances[0].readyMs >= 15 && instances[0].readyMs <= instances[0].poolElapsedMs);
+  assert.ok(instances[2].readyMs >= 15 && instances[2].readyMs < instances[2].poolElapsedMs);
+  assert.equal(await pool.stop(), 0);
+  assert.deepEqual(stops.sort((a, b) => a - b), [0, 1, 2]);
+  const summaryLog = readFileSync(join(outputDir, 'swarm.log'), 'utf8');
+  assert.match(summaryLog, /\[slot 1\/3\] ready/);
+  assert.match(summaryLog, /\[slot 3\/3\] ready/);
+  assert.match(summaryLog, /\[pool\] stopped 3\/3/);
+});
+
+test('startSwarmPool aborts unstarted slots fast when slot 0 fails', async t => {
+  const { root } = scope(t);
+  let launched = 0;
+  const pool = startSwarmPool({
+    root,
+    env: { CI_RUNTIME_DIR: join(root, 'runtime') },
+    outputDir: join(root, 'out'),
+    count: 3,
+    log: join(root, 'out', 'swarm.log'),
+    start: () => {
+      launched++;
+      return {
+        ready: Promise.reject(new Error('SWARM_UNAVAILABLE: setup failed')),
+        stop: async () => 2,
+      };
+    },
+  });
+  for (const slot of [0, 1, 2]) {
+    await assert.rejects(pool.ready(slot), /SWARM_UNAVAILABLE: setup failed/);
+    assert.equal(pool.isReady(slot), true);
+  }
+  assert.equal(launched, 1, 'remaining slots must not launch after slot 0 fails');
+  assert.equal(await pool.stop(), 2);
 });
 
 test('Node and Python subprocesses can rendezvous without blocking the coordinator', { timeout: 15_000 }, async t => {

@@ -4,8 +4,8 @@
 
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { createWriteStream } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, createWriteStream, mkdirSync, rmSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 /**
@@ -92,6 +92,160 @@ export function startSwarm({ root, env, log }) {
     return code;
   })();
   return { ready, stop };
+}
+
+function appendPoolLog(log, line) {
+  if (!log) return;
+  mkdirSync(dirname(log), { recursive: true });
+  appendFileSync(log, `${line}\n`);
+}
+
+function deferredSlot() {
+  let resolveSlot, rejectSlot;
+  const promise = new Promise((res, rej) => { resolveSlot = res; rejectSlot = rej; });
+  // A failed start is reported by each declaring group; it is not an unhandled rejection here.
+  promise.catch(() => {});
+  return { promise, resolve: resolveSlot, reject: rejectSlot, settled: false, readyMs: null, poolElapsedMs: null, started: null, log: null, instance: null, error: null };
+}
+
+/**
+ * Start `count` isolated JiuwenSwarm instances and adapters, one per active
+ * slot. Slots launch sequentially so each instance finishes binding its
+ * auto-allocated loopback ports before the next probes, while slot 0 can start
+ * executing tests as soon as it is ready. Each slot keeps its own runtime
+ * directory, `JIUWENSWARM_HOME`, `JIUWENSWARM_INSTANCE`, and adapter, outside
+ * `outputDir` so CI result artifacts never pick up Python virtualenvs.
+ */
+export function startSwarmPool({ root, env = process.env, outputDir, count = 1, log, signal, start = startSwarm }) {
+  if (!Number.isInteger(count) || count < 1) {
+    throw new Error(`Swarm pool count must be a positive integer, got ${count}`);
+  }
+  const requestedAt = Date.now();
+  const records = Array.from({ length: count }, deferredSlot);
+  let stopped = false;
+  let stopping;
+
+  const failRemaining = (fromIndex, error, recordError = true) => {
+    for (let i = fromIndex; i < records.length; i++) {
+      if (records[i].settled) continue;
+      records[i].settled = true;
+      if (recordError) records[i].error = error.message;
+      records[i].reject(error);
+    }
+  };
+
+  const waitReadyOrStop = (handle) => {
+    if (!signal) return handle.ready;
+    if (signal.aborted) return Promise.reject(new Error('Swarm pool startup aborted'));
+    return new Promise((res, rej) => {
+      const onAbort = () => rej(new Error('Swarm pool startup aborted'));
+      signal.addEventListener('abort', onAbort, { once: true });
+      handle.ready.then(
+        value => { signal.removeEventListener('abort', onAbort); res(value); },
+        error => { signal.removeEventListener('abort', onAbort); rej(error); },
+      );
+    });
+  };
+
+  const runtimeBase = resolve(env.CI_RUNTIME_DIR || join(root, '.tmp', 'ci-runtime'));
+  const baseInstance = env.JIUWENSWARM_INSTANCE || 'sd-test';
+
+  (async () => {
+    for (let slot = 0; slot < count; slot++) {
+      if (stopped || signal?.aborted) {
+        failRemaining(slot, new Error('Swarm pool startup aborted'));
+        return;
+      }
+      const record = records[slot];
+      let slotEnv = env;
+      let slotLog = log;
+      let slotInstance = baseInstance;
+      if (count > 1) {
+        slotInstance = `${baseInstance}-${slot + 1}`;
+        const slotRuntimeDir = join(runtimeBase, `swarm-slot-${slot + 1}`);
+        const slotHome = join(slotRuntimeDir, 'home');
+        // Clear any leftover instance registry from an interrupted run so
+        // JiuwenSwarm allocates fresh non-colliding ports for this slot.
+        rmSync(slotHome, { recursive: true, force: true });
+        slotEnv = { ...env, CI_RUNTIME_DIR: slotRuntimeDir, JIUWENSWARM_INSTANCE: slotInstance, JIUWENSWARM_HOME: slotHome };
+        delete slotEnv.SCIENCE_AGENT_TEST_ADAPTER_PORT;
+        slotLog = outputDir ? join(outputDir, `swarm-slot-${slot + 1}.log`) : `${log}.slot-${slot + 1}`;
+        mkdirSync(dirname(slotLog), { recursive: true });
+        appendPoolLog(log, `[slot ${slot + 1}/${count}] starting ${slotInstance} (log: ${slotLog})`);
+      }
+      record.log = slotLog;
+      record.instance = slotInstance;
+      const slotStartedAt = Date.now();
+      const handle = start({ root, env: slotEnv, log: slotLog });
+      record.started = handle;
+      try {
+        const exported = await waitReadyOrStop(handle);
+        if (stopped) return;
+        const now = Date.now();
+        record.readyMs = now - slotStartedAt;
+        record.poolElapsedMs = now - requestedAt;
+        record.instance = exported.JIUWENSWARM_INSTANCE ?? slotInstance;
+        record.settled = true;
+        record.resolve(exported);
+        if (count > 1) {
+          appendPoolLog(log, `[slot ${slot + 1}/${count}] ready in ${record.readyMs}ms (pool +${record.poolElapsedMs}ms, ${record.instance}, ${exported.SCIENCE_AGENT_ADAPTER_URL ?? 'unknown'})`);
+        }
+      } catch (error) {
+        if (stopped) return;
+        record.settled = true;
+        record.error = error?.message ?? String(error);
+        record.reject(error);
+        if (count > 1) {
+          appendPoolLog(log, `[slot ${slot + 1}/${count}] failed: ${record.error}`);
+        }
+        // Abort remaining unstarted slots so a broken JiuwenSwarm install
+        // fails fast rather than timing out sequentially for every slot.
+        failRemaining(slot + 1, error);
+        return;
+      }
+    }
+  })();
+
+  const ready = (slot = 0) => {
+    if (!Number.isInteger(slot) || slot < 0 || slot >= records.length) {
+      throw new RangeError(`Swarm slot ${slot} out of range (0..${records.length - 1})`);
+    }
+    return records[slot].promise;
+  };
+
+  const isReady = (slot = 0) => Boolean(records[slot]?.settled);
+
+  const readyMs = () => records[0]?.readyMs ?? null;
+
+  const instances = () => records.map((record, slot) => ({
+    slot,
+    instance: record.instance,
+    readyMs: record.readyMs,
+    poolElapsedMs: record.poolElapsedMs,
+    log: record.log,
+    ...(record.error ? { error: record.error } : {}),
+  }));
+
+  const stop = () => stopping ??= (async () => {
+    stopped = true;
+    failRemaining(0, new Error('Swarm pool stopped'), false);
+    const started = records.map(record => record.started).filter(Boolean);
+    const settled = await Promise.allSettled(started.map(handle => handle.stop()));
+    let exitCode = 0;
+    for (const item of settled) {
+      if (item.status === 'rejected') {
+        if (exitCode === 0) exitCode = 1;
+      } else if (item.value && exitCode === 0) {
+        exitCode = item.value;
+      }
+    }
+    if (count > 1) {
+      appendPoolLog(log, `[pool] stopped ${started.length}/${count} instance(s) (exit ${exitCode})`);
+    }
+    return exitCode;
+  })();
+
+  return { count, ready, isReady, readyMs, instances, stop };
 }
 
 /** The wrapper's command: hand its exports back, then hold the instance until released. */
