@@ -2692,15 +2692,19 @@ test("Shell background mode and management tools do not start additional Shells"
   await shell.execute("foreground", { command: "echo next", wait_ms: 5 });
   assert.equal(JSON.parse(calls[1]!).input.background, false);
   assert.equal(calls.at(-1), "wait:job:5");
+  assert.equal((shell.parameters as { properties?: { wait_ms?: { maximum?: number } } }).properties?.wait_ms?.maximum, 120_000);
+  await shell.execute("foreground-default-wait", { command: "echo next" });
+  assert.equal(calls.at(-1), "wait:job:30000");
   const statusTool = tools.find((tool) => tool.name === "execution_status")!;
   assert.equal((statusTool.parameters as { properties?: { wait_ms?: { maximum?: number } } }).properties?.wait_ms?.maximum, 300_000);
   const status = await statusTool.execute("status", { execution_id: "job", wait_ms: 0 });
   const statusText = (status.content[0] as { text: string }).text;
   assert.doesNotMatch(statusText, /runner-secret|large stdout|large stderr|environmentVariables/);
+  await statusTool.execute("status-default-wait", { execution_id: "job" });
   await statusTool.execute("status-long-wait", { execution_id: "job", wait_ms: 300_000 });
   await tools.find((tool) => tool.name === "execution_logs")!.execute("logs", { execution_id: "job", cursor: 3 });
   await tools.find((tool) => tool.name === "execution_cancel")!.execute("cancel", { execution_id: "job" });
-  assert.deepEqual(calls.slice(-4), ["wait:job:0", "wait:job:300000", "logs:job:3", "cancel:job"]);
+  assert.deepEqual(calls.slice(-5), ["wait:job:0", "wait:job:60000", "wait:job:300000", "logs:job:3", "cancel:job"]);
 });
 
 test("run_shell exposes a compact model result without execution internals or environment secrets", async () => {
