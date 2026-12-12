@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 import "molstar/build/viewer/molstar.css";
@@ -25,6 +25,7 @@ import { DefaultPluginUISpec } from "molstar/lib/mol-plugin-ui/spec.js";
 import { PluginCommands } from "molstar/lib/mol-plugin/commands.js";
 import type { PluginLayoutStateProps } from "molstar/lib/mol-plugin/layout.js";
 import { Color } from "molstar/lib/mol-util/color/index.js";
+import { Vec3 } from "molstar/lib/mol-math/linear-algebra/3d/vec3.js";
 
 import { cifTrajectoryFormat, type StructureFormat } from "../molecular.js";
 import { TEXT } from "../text.js";
@@ -123,33 +124,11 @@ export default function StructureViewer({ content, expanded, format, name, onExp
   );
   const crystal = trajectoryFormat === "cifCore";
 
-  /** Opening the full-screen view. The listener is a native one rather than
-   *  React's `onClick`, because Mol*'s UI is a second React root: a click raised
-   *  inside it is not dispatched along this tree's synthetic event path at all. */
+  /** Opening the full-screen view. */
   useEffect(() => {
     const shell = shellRef.current;
     if (!shell || expanded) return;
-    let startX = 0;
-    let startY = 0;
-    let pointer = -1;
-    const down = (event: PointerEvent) => {
-      startX = event.clientX;
-      startY = event.clientY;
-      pointer = event.pointerId;
-    };
-    const up = (event: PointerEvent) => {
-      if (event.pointerId !== pointer || event.button !== 0) return;
-      // A drag turns the model; it is not a click. Past a few pixels this was
-      // someone rotating what they are looking at.
-      if (Math.hypot(event.clientX - startX, event.clientY - startY) > 4) return;
-      onExpand(true);
-    };
-    shell.addEventListener("pointerdown", down);
-    shell.addEventListener("pointerup", up);
-    return () => {
-      shell.removeEventListener("pointerdown", down);
-      shell.removeEventListener("pointerup", up);
-    };
+    return attachExpandGesture(shell, onExpand);
   }, [expanded, onExpand]);
 
   /** Esc is the second way out of the full-screen view, next to the ✕. */
@@ -337,12 +316,65 @@ export default function StructureViewer({ content, expanded, format, name, onExp
       ) : null}
       <div className="molstar-canvas" ref={hostRef} />
       {expanded ? null : <span className="molstar-badge">{badge}</span>}
+      {/* Bottom right, and only over a model that is actually there: while the
+          file is loading, `.molstar-status` owns the middle of the box and a
+          reset button would have nothing to reset. */}
+      {expanded || status !== "ready" ? null : (
+        <div className="molstar-controls">
+          {/* Two lengths of the same sentence; the narrow column gets the short
+              one from the container query in `workspace.css`. */}
+          <span className="molstar-hint">
+            <span className="molstar-hint-long">{TEXT.molstar.hint}</span>
+            <span className="molstar-hint-short">
+              <ShortHint text={TEXT.molstar.hintShort} />
+            </span>
+          </span>
+          <button
+            aria-label={TEXT.molstar.reset}
+            className="molstar-reset"
+            onClick={() => {
+              if (pluginRef.current !== null) resetView(pluginRef.current);
+            }}
+            title={TEXT.molstar.reset}
+            type="button"
+          >
+            <ResetViewIcon />
+          </button>
+        </div>
+      )}
       {status === "ready" ? null : (
         <div className="molstar-status">
           {status === "loading" ? TEXT.molstar.loading : (message ?? TEXT.molstar.initFailed)}
         </div>
       )}
     </div>
+  );
+}
+
+/** The narrow column's hint, one gesture at a time.
+ *
+ *  The column's floor is narrower than the sentence, so it wraps — and the wrap
+ *  belongs between two gestures, not inside one ("right-" / "drag pans"). Each
+ *  gesture is therefore its own unbreakable run, with the `·` that ends it. */
+function ShortHint({ text }: { text: string }) {
+  const clauses = text.split(" · ");
+  return clauses.map((clause, index) => (
+    <Fragment key={clause}>
+      {index === 0 ? null : " "}
+      <span className="molstar-hint-clause">{index === clauses.length - 1 ? clause : `${clause} ·`}</span>
+    </Fragment>
+  ));
+}
+
+/** The button's drawing: an arrow coming back round to where it started.
+ *  Drawn rather than typed — a `↺` glyph is missing from the fonts on some
+ *  platforms, which leaves the button blank. */
+function ResetViewIcon() {
+  return (
+    <svg aria-hidden="true" fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" viewBox="0 0 24 24" width="15">
+      <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+      <path d="M3 3v5h5" />
+    </svg>
   );
 }
 
@@ -378,12 +410,93 @@ function settle(plugin: PluginUIContext): void {
         renderer: { backgroundColor: Color(0xffffff) },
         transparentBackground: false,
       });
-      plugin.managers.camera.reset();
-      plugin.canvas3d?.requestDraw();
+      resetView(plugin);
     } catch {
       /* The plugin can be mid-disposal; a missed settle is not an error. */
     }
   };
   requestAnimationFrame(once);
   setTimeout(once, 250);
+}
+
+/** Every control laid over the canvas lives under this class (`workspace.css`).
+ *  A press inside it belongs to that control, not to the box around it. */
+const CONTROL_SELECTOR = ".molstar-controls";
+
+/**
+ * Whether a press landed on one of the box's own controls.
+ *
+ * Tested on the event's own target rather than by stopping propagation on the
+ * button: React's `onClick` fires after this native listener has already run,
+ * so `stopPropagation` there would be too late and clicking 还原 would also
+ * open the full-screen view.
+ */
+function onBoxControl(target: EventTarget | null): boolean {
+  const element = target as { closest?: (selector: string) => unknown } | null;
+  return typeof element?.closest === "function" && element.closest(CONTROL_SELECTOR) !== null;
+}
+
+/**
+ * Make a press on the box open the full-screen view, and return the teardown.
+ *
+ * A press that stays put is a click; a press that moves is someone turning the
+ * model, and a press on a control is that control's. The listener is native
+ * rather than React's `onClick` because Mol*'s UI is a second React root: a
+ * click raised inside it never travels this tree's synthetic event path, and
+ * the drag it has to tell apart from a click happens there too.
+ */
+function attachExpandGesture(shell: HTMLElement, onExpand: (next: boolean) => void): () => void {
+  let startX = 0;
+  let startY = 0;
+  let pointer = -1;
+  const down = (event: PointerEvent) => {
+    startX = event.clientX;
+    startY = event.clientY;
+    pointer = event.pointerId;
+  };
+  const up = (event: PointerEvent) => {
+    if (event.pointerId !== pointer || event.button !== 0) return;
+    // Past a few pixels this was someone rotating what they are looking at,
+    // not a request for the whole window.
+    if (Math.hypot(event.clientX - startX, event.clientY - startY) > 4) return;
+    if (onBoxControl(event.target)) return;
+    onExpand(true);
+  };
+  shell.addEventListener("pointerdown", down);
+  shell.addEventListener("pointerup", up);
+  return () => {
+    shell.removeEventListener("pointerdown", down);
+    shell.removeEventListener("pointerup", up);
+  };
+}
+
+/** Mol*'s default camera — at +z looking at the origin, up +y — which is what
+ *  `Camera.createDefaultSnapshot()` holds, and therefore the direction this box
+ *  frames a freshly loaded file from. */
+const OPENING_UP = Vec3.create(0, 1, 0);
+const OPENING_DIRECTION = Vec3.create(0, 0, -1);
+
+/**
+ * Put the camera back where the file opened: the scene framed from Mol*'s
+ * default direction.
+ *
+ * `camera.reset()` on its own is Mol*'s "reset zoom": it re-fits the visible
+ * scene but re-uses the direction the model was last turned to (it asks the
+ * camera for a focus along the current view direction), so a rotated model
+ * would stay rotated and only the pan and zoom would come back. Handing it the
+ * opening snapshot restores the angle as well, which is what the button
+ * promises. The redraw is the plugin's own: a reset is a camera transition, and
+ * the canvas draws every frame of it.
+ */
+function resetView(plugin: PluginUIContext): void {
+  try {
+    const canvas = plugin.canvas3d;
+    const scene = canvas?.boundingSphereVisible;
+    const opening = canvas && scene && scene.radius > 0
+      ? canvas.camera.getFocus(scene.center, scene.radius, OPENING_UP, OPENING_DIRECTION)
+      : undefined;
+    plugin.managers.camera.reset(opening);
+  } catch {
+    /* The plugin can be mid-disposal; a missed reset is not an error. */
+  }
 }

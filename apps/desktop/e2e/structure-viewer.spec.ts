@@ -2,8 +2,8 @@
  * E2E-META
  * Purpose: Exercise the Desktop structure viewer journey against the deterministic API fixture.
  * Steps:
- *   1. Open the Desktop browser entry and drive the user-facing interaction.
- *   2. Assert the resulting UI state and fixture-side request or persistence effect.
+ *   1. Open a structure file in the workspace panel and wait for Mol* to draw it.
+ *   2. Assert the box's corners, badge, mouse hint, reset button and both ways into full screen.
  * Environment: Isolated Desktop Vite app with deterministic local API mocks.
  * Type: mocked
  * LLM: none; model behavior is deterministic fixture data.
@@ -34,8 +34,12 @@
  * It cannot be a static case: the component imports Mol*'s stylesheet and
  * starts a second React root, neither of which runs under the test runner's
  * Node module loader. What is worth proving is the box around it — which files
- * get one, what the badge says, and the two ways into the full-screen view.
+ * get one, what the badge says, the two ways into the full-screen view, and the
+ * two controls the box carries itself (#2465): the hint that says what the
+ * mouse does, and the button that puts the camera back.
  */
+import assert from "node:assert/strict";
+
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSessionWithTranscript, type JsonRecord } from "./fixtures.js";
@@ -48,16 +52,41 @@ const PDB = [
   "",
 ].join("\n");
 
+/**
+ * Mol* refuses a WebGL context that comes with a "major performance caveat",
+ * which is exactly what a headless browser without a GPU offers. SwiftShader is
+ * the software rasteriser the browser ships for this, and asking for it by name
+ * is what gives these cases a model to look at instead of Mol*'s notice that
+ * WebGL is missing. Without it the page still renders, so every case that does
+ * not need a frame keeps working.
+ */
+test.use({ launchOptions: { args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] } });
+
 function file(path: string): JsonRecord {
   return { modifiedAt: "2026-10-01T09:30:00.000Z", path, size: PDB.length };
 }
 
-async function openFile(page: Page, name: string): Promise<Locator> {
+/** The labels this spec drives, per interface language. */
+const LABELS = {
+  "zh-CN": { locale: "zh-CN", panel: "工作区面板", tab: "工作区" },
+  en: { locale: "en", panel: "Workspace panel", tab: "Workspace" },
+} as const;
+
+type Locale = keyof typeof LABELS;
+
+async function openFile(page: Page, name: string, locale: Locale = "zh-CN"): Promise<Locator> {
+  const labels = LABELS[locale];
+  if (locale !== "zh-CN") {
+    await page.addInitScript(
+      ([key, value]) => localStorage.setItem(key, value),
+      ["sciencediscovery-desktop:locale", labels.locale] as const,
+    );
+  }
   await page.goto("/");
-  await page.getByRole("button", { name: "工作区面板" }).click();
+  await page.getByRole("button", { name: labels.panel }).click();
   const panel = page.locator(".workspace-panel");
   // The panel opens on 产物; a structure in the workspace is one tab away.
-  await panel.getByRole("tab", { name: "工作区" }).click();
+  await panel.getByRole("tab", { name: labels.tab }).click();
   await panel.getByRole("button", { name: new RegExp(name.replace(".", "\\."), "u") }).click();
   return panel;
 }
@@ -84,6 +113,8 @@ test("a structure file opens the viewer, and the box is the way into full screen
   // The badge names the format it read and, once the plugin is up, how many
   // atoms it holds. The count depends on Mol* finishing its load.
   await expect(viewer.locator(".molstar-badge")).toContainText("PDB");
+  // Square corners (#2465): the box is a plate, not a card.
+  await expect(viewer).toHaveCSS("border-radius", "0px");
 
   // A click on the model is a request for the whole window; a drag is a
   // rotation and must not be mistaken for one.
@@ -100,6 +131,138 @@ test("a structure file opens the viewer, and the box is the way into full screen
 
   await expect(panel.locator(".molstar-shell.is-fullscreen")).toHaveCount(0);
   await expect(viewer).toBeVisible();
+});
+
+/** The model itself, out of the way of the badge and the new controls. */
+async function modelFrame(page: Page, viewer: Locator): Promise<Buffer> {
+  const box = await viewer.boundingBox();
+  assert.ok(box !== null, "the structure box has no box");
+  return page.screenshot({
+    clip: { height: Math.round(box.height * 0.6), width: Math.round(box.width * 0.6), x: box.x, y: box.y },
+  });
+}
+
+test("the reset button puts the model back where it opened, without opening full screen", async ({ page }) => {
+  await installMockApi(page, {
+    fileContents: { "crystal.pdb": PDB },
+    files: [file("crystal.pdb")],
+    sessions: [makeSessionWithTranscript()],
+  });
+  const panel = await openFile(page, "crystal.pdb");
+
+  const viewer = panel.getByRole("group", { name: "crystal.pdb 的三维结构" });
+  const reset = viewer.getByRole("button", { name: "还原初始位置" });
+  await expect(reset).toBeVisible({ timeout: 30_000 });
+
+  // The frames are the evidence, so this case needs a drawn model: without a
+  // WebGL context Mol* shows its notice instead and there is nothing to compare.
+  const canvas = viewer.locator(".molstar-canvas canvas");
+  if (await canvas.count() === 0) test.skip(true, "BLOCKED: this browser gave Mol* no WebGL context, so there is no frame to compare");
+
+  // The component settles the view twice after the load; let both land.
+  await page.waitForTimeout(1500);
+  const opening = await modelFrame(page, viewer);
+
+  // Turn the model the way a reader does: a left-button drag across it.
+  const box = await canvas.boundingBox();
+  assert.ok(box !== null, "the canvas has no box");
+  const startX = box.x + box.width / 2;
+  const startY = box.y + box.height / 2;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX + 70, startY + 25, { steps: 12 });
+  await page.mouse.up();
+  await page.waitForTimeout(800);
+  const turned = await modelFrame(page, viewer);
+  assert.ok(!turned.equals(opening), "the drag did not turn the model, so the reset below would prove nothing");
+
+  await reset.click();
+
+  // The camera transition is animated, so the frame is the finished one.
+  await page.waitForTimeout(1200);
+  assert.ok((await modelFrame(page, viewer)).equals(opening), "the reset did not put the camera back where the file opened");
+
+  // The button sits inside the box, and the box is one big "open full screen"
+  // target: the click must reach the button and stop there.
+  await expect(panel.locator(".molstar-shell.is-fullscreen")).toHaveCount(0);
+  await expect(viewer).toBeVisible();
+
+  // The hint explains the mouse; it must not sit over the model as a target.
+  await expect(viewer.locator(".molstar-hint")).toHaveCSS("pointer-events", "none");
+});
+
+test("the hint shortens in the panel's narrow column and loses no gesture", async ({ page }) => {
+  await installMockApi(page, {
+    fileContents: { "crystal.pdb": PDB },
+    files: [file("crystal.pdb")],
+    sessions: [makeSessionWithTranscript()],
+  });
+  const panel = await openFile(page, "crystal.pdb");
+
+  const viewer = panel.getByRole("group", { name: "crystal.pdb 的三维结构" });
+  await expect(viewer.locator(".molstar-hint")).toBeVisible({ timeout: 30_000 });
+  const long = viewer.locator(".molstar-hint-long");
+  const short = viewer.locator(".molstar-hint-short");
+  // The panel's floor is 480 px, and the column the document gets out of that is
+  // far narrower than the whole sentence: the short form is the one shown, and
+  // it still names all three gestures.
+  const panelBox = await panel.boundingBox();
+  assert.ok(panelBox !== null);
+  assert.ok(panelBox.width >= 480, `the panel is ${panelBox.width}px wide, below its own floor of 480`);
+  await expect(short).toBeVisible();
+  await expect(long).toBeHidden();
+  for (const gesture of [/左键/u, /右键/u, /滚轮/u]) await expect(short).toContainText(gesture);
+
+  // Neither the hint nor the button may leave the box at that width.
+  const box = await viewer.boundingBox();
+  const controls = await viewer.locator(".molstar-controls").boundingBox();
+  assert.ok(box !== null && controls !== null);
+  assert.ok(controls.x >= box.x && controls.x + controls.width <= box.x + box.width + 1);
+  assert.ok(controls.y + controls.height <= box.y + box.height + 1);
+  // The hint wraps between gestures, never inside one: the short form is three
+  // unbreakable runs, so a narrow column cannot leave `滚` on one line.
+  assert.equal(await short.locator(".molstar-hint-clause").count(), 3);
+});
+
+test("a wide panel gets the whole sentence", async ({ page }) => {
+  // The box answers to the panel's width, not the window's: the panel is what
+  // the reader drags. It opens at 720, which the 1440-wide test window cannot
+  // give it beside the task column, so this case widens both.
+  await page.setViewportSize({ width: 1920, height: 1000 });
+  await page.addInitScript(
+    ([key, value]) => localStorage.setItem(key, value),
+    ["sciencediscovery-desktop:panel-width", JSON.stringify(1100)] as const,
+  );
+  await installMockApi(page, {
+    fileContents: { "crystal.pdb": PDB },
+    files: [file("crystal.pdb")],
+    sessions: [makeSessionWithTranscript()],
+  });
+  const panel = await openFile(page, "crystal.pdb");
+
+  const viewer = panel.getByRole("group", { name: "crystal.pdb 的三维结构" });
+  await expect(viewer.locator(".molstar-hint-long")).toBeVisible({ timeout: 30_000 });
+  await expect(viewer.locator(".molstar-hint-short")).toBeHidden();
+  for (const gesture of [/左键/u, /右键/u, /滚轮/u]) await expect(viewer.locator(".molstar-hint-long")).toContainText(gesture);
+});
+
+test("the hint speaks English when the interface does", async ({ page }) => {
+  await installMockApi(page, {
+    fileContents: { "crystal.pdb": PDB },
+    files: [file("crystal.pdb")],
+    sessions: [makeSessionWithTranscript()],
+  });
+  const panel = await openFile(page, "crystal.pdb", "en");
+
+  const viewer = panel.getByRole("group", { name: "3D structure of crystal.pdb" });
+  const hint = viewer.locator(".molstar-hint");
+  await expect(hint).toBeVisible({ timeout: 30_000 });
+  // Whichever length the column has room for, all three gestures are named in
+  // English — the file the reader opens is the same one.
+  for (const gesture of [/left-drag|left mouse|left button/iu, /right-drag|right mouse|right button/iu, /scroll/iu]) {
+    await expect(hint).toContainText(gesture);
+  }
+  await expect(viewer.getByRole("button", { name: "Reset the view" })).toBeVisible();
 });
 
 test("a file that is not a structure is shown as text, with no viewer", async ({ page }) => {
