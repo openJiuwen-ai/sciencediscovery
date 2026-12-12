@@ -56,6 +56,14 @@ function button(view: ReactTestRenderer, label: string) {
     || item.children.some(child => typeof child !== "string" && child.type === "strong" && child.children.includes(label)));
   assert.ok(node, `Missing button: ${label}`); return node;
 }
+function cardLabel(view: ReactTestRenderer, name: string): string {
+  const card = view.root.findAllByType("button").find(node => node.findAllByType("strong").some(strong => strong.children.includes(name)));
+  assert.ok(card, `Missing card: ${name}`);
+  const small = card.findAllByType("small")[0];
+  assert.ok(small, `Missing card label: ${name}`);
+  return small.children.map(child => typeof child === "string" ? child : "").join("");
+}
+
 async function mount(element: React.ReactElement): Promise<ReactTestRenderer> {
   let view: ReactTestRenderer | undefined;
   await act(async () => { view = create(element); }); assert.ok(view); return view;
@@ -763,8 +771,7 @@ test("a Runner without read-only enforcement says so in the note and on the card
   const text = TEXT.settings.system.migrated.environments;
   try {
     assert.ok(markup(view).includes(text.externalUnenforcedNote));
-    assert.ok(markup(view).includes(text.externalUnenforced));
-    assert.ok(!markup(view).includes(text.externalReadOnly));
+    assert.equal(cardLabel(view, "venv"), `PYTHON · ${text.externalUnenforced}`);
   } finally { await close(view); }
 });
 
@@ -791,8 +798,7 @@ test("a Runner that enforces read-only shows neither the note nor the unenforced
   const text = TEXT.settings.system.migrated.environments;
   try {
     assert.ok(!markup(view).includes(text.externalUnenforcedNote));
-    assert.ok(!markup(view).includes(text.externalUnenforced));
-    assert.ok(markup(view).includes(text.externalReadOnly));
+    assert.equal(cardLabel(view, "venv"), `PYTHON · ${text.externalReadOnly}`);
   } finally { await close(view); }
 });
 
