@@ -166,6 +166,9 @@ def test_a_judge_that_cannot_agree_with_itself_is_not_a_broken_starting_point(
     assert "does not run" not in message
     # And it names the two things that would actually help.
     assert "rubric" in message and "gradings" in message
+    assert "Do not increase" in message
+    assert "dispersion=stddev" in message
+    assert "or raise the number" not in message
 
 
 def test_a_starting_point_already_at_the_solved_threshold_is_refused(

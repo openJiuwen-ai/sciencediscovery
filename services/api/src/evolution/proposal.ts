@@ -107,6 +107,9 @@ export interface ProposalDeps {
  *  in the skill; this is the floor under that. */
 const MIN_GATE = 8;
 
+/** A judge shard is a paid repeated grading, not a dataset slice. */
+const MIN_JUDGE_GATE = 4;
+
 /** The rollout drives the search's own trajectory. Four is enough for two
  *  genuinely different candidates to land on different numbers; one is not. */
 const MIN_ROLLOUT = 4;
@@ -386,6 +389,30 @@ export async function startProposedRun(
     if (error instanceof ProposalRefusal) return { refusedBecause: error.message };
     throw error;
   }
+  // Refused here, before the probe spends anything. A judged scorecard is graded
+  // through a run token that names one model, and an id that names none is not
+  // refused anywhere else on the way to the probe: the proxy answers every
+  // grading with "no API token", the judge reads that as silence, and the agent
+  // is told its starting point does not run. One real turn spent eight probes
+  // that way, with a model's name or its display name in the field.
+  for (const criterion of goal.scorecard.criteria ?? []) {
+    if (criterion.measure.kind !== "llm_judge") continue;
+    const judgeModel = deps.model?.(criterion.measure.judgeModelId);
+    if (deps.model && !judgeModel) {
+      return {
+        refusedBecause: `the judge model "${criterion.measure.judgeModelId}" is not a configured model. `
+          + "Give judgeModelId the id of a configured model, or leave it out to grade with this Run's model.",
+      };
+    }
+    if (typeof judgeModel === "object" && judgeModel !== null
+      && "hasApiToken" in judgeModel && !judgeModel.hasApiToken) {
+      return {
+        refusedBecause: `the judge model "${criterion.measure.judgeModelId}" has no API token. `
+          + "Save its API token in the model settings before starting a judged search.",
+      };
+    }
+    break;
+  }
   const issues = await preflight({
     casHas: deps.casHas,
     goal,
@@ -554,7 +581,7 @@ function shapeOf(proposal: EvolveRunProposal): string | undefined {
       return "llm_judge needs a split: gateShards is how many held-out gradings the median "
         + "is taken over";
     }
-    if (proposal.split.gateShards < MIN_GATE) {
+    if (proposal.split.gateShards < MIN_JUDGE_GATE) {
       return `only ${proposal.split.gateShards} held-out gradings cannot show whether the grading `
         + "is wobbling";
     }
@@ -780,6 +807,7 @@ async function measureOf(
         samplesPerCandidate: 1,
         scale: { max: proposal.scaleMax ?? 10, min: 0 },
         split: { ...split, shardRows: 1, trainRows: null },
+        dispersion: "stddev",
         varianceThreshold: 0.2,
       };
     case "test_gate":
