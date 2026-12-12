@@ -1524,9 +1524,9 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 .tool-card > .tool-io-sections {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  margin-top: 10px;
-  padding: 0 0 0 8px;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 12px 0 14px 8px;
   border: 0;
   border-left: 2px solid #d0d0d0;
   border-radius: 0;
