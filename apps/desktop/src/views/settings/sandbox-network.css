@@ -1,0 +1,33 @@
+/* Copyright (C) 2026 Huawei Technologies Co., Ltd
+ * SPDX-License-Identifier: Apache-2.0 */
+.sandbox-network-settings { width: 100%; }
+.sandbox-network-settings h3 { margin: 0 0 20px; font-size: 16px; font-weight: 600; }
+.sandbox-network-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.sandbox-network-card { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 12px; border: 2px solid transparent; border-radius: 16px; background: #f8f8f8; text-align: left; color: #191919; }
+/* [SB-V1] The design puts the blue on the card's own edge; the transparent
+   border above keeps the geometry stable while the selection moves. */
+.sandbox-network-card[aria-pressed="true"] { border-color: rgb(20, 118, 255); }
+.sandbox-network-card:focus-visible { outline: 2px solid rgb(20, 118, 255); outline-offset: 2px; }
+.sandbox-network-card:disabled { cursor: wait; opacity: .65; }
+.sandbox-network-card-title { display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 600; }
+.sandbox-network-description { color: #808080; font-size: 14px; line-height: 1.6; }
+.sandbox-network-art { display: block; width: 100%; height: auto; aspect-ratio: 731 / 280; object-fit: contain; border-radius: 8px; }
+.sandbox-allowlist { margin-top: 24px; }
+.sandbox-allowlist header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.sandbox-allowlist h3 { margin-bottom: 8px; }
+.sandbox-allowlist p { margin: 0; color: #808080; font-size: 14px; line-height: 1.6; }
+.sandbox-allowlist ul { margin: 18px 0 0; padding: 0 16px; list-style: none; background: #f8f8f8; border-radius: 16px; }
+.sandbox-allowlist li { display: flex; align-items: center; gap: 10px; padding: 18px 0; }
+.sandbox-allowlist li + li { border-top: 1px solid #e9e9e9; }
+.sandbox-allowlist li > svg { flex-shrink: 0; }
+.sandbox-domain-copy { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.sandbox-allowlist li button { padding: 5px; }
+/* [SB-T2] Two paragraphs in one string: the design sets the second line
+   apart, so the paragraph break has to survive rendering. */
+.sandbox-network-note { margin: 32px 0 0; color: #808080; line-height: 1.6; font-size: 14px; white-space: pre-line; }
+.sandbox-domain-form { display: grid; gap: 16px; }
+.sandbox-domain-form label { display: grid; gap: 8px; }
+.sandbox-domain-form input { width: 100%; min-width: 0; padding: 8px 12px; border: 1px solid #bfbfbf; border-radius: 6px; }
+.sandbox-domain-form > p { margin: -8px 0 0; color: #808080; font-size: 12px; }
+.sandbox-domain-form footer { display: flex; justify-content: flex-end; gap: 8px; }
+@media (max-width: 1050px) { .sandbox-network-modes { grid-template-columns: 1fr; } .sandbox-network-art { max-height: 160px; } }
