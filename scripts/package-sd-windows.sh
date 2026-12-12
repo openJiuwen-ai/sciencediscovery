@@ -114,6 +114,12 @@ for arg in "$@"; do
   esac
 done
 
+SD_PACKAGE_BACKEND="${SD_PACKAGE_BACKEND:-hyperbot}"
+case "$SD_PACKAGE_BACKEND" in
+  jiuwenswarm|hyperbot) export SD_PACKAGE_BACKEND ;;
+  *) die "SD_PACKAGE_BACKEND must be jiuwenswarm or hyperbot" ;;
+esac
+
 # stamp 工具：stage_done <stage> <fingerprint>
 stage_done() {
   local stage="$1" fp="$2" f="$STAMPS/$1"
@@ -264,15 +270,43 @@ do_code() {
 }
 
 # --------------------------------------------------------------------------
+# sd-services 冻结构建工具（PyInstaller）
+# assemble §5.5b 从 STAGED sd-services venv 跑 `python -m PyInstaller`，但 root
+# 是 virtual workspace（无 [project]），uv.lock 里没有 PyInstaller。而且
+# `uv sync --locked` 会把 lock 之外的包卸掉。CI 不跑 data 阶段：它用自己的
+# "Provision the shared Python environment"（仅 uv sync --locked --extra
+# candidates）准备 venv，然后直接 `package-sd-windows.sh dist --force` ——
+# 于是 staged venv 里没有 PyInstaller（run 48086815508）。
+# 所以 dist 阶段自己在 assemble 之前再确认一次；import 探测在前，已装则不重装。
+# 版本与 do_data / mac 侧 build-mac-from-scratch.sh 的 pin 一致。
+ensure_services_pyinstaller() {
+  local py="$DATA/envs/sd-services/Scripts/python.exe"
+  [[ -f "$py" ]] || die "sd-services venv 缺失: $py（先跑 data 阶段，或确认 CI 已 provision 共享 Python 环境）"
+  if "$py" -c "import PyInstaller" >/dev/null 2>&1; then
+    log "== sd-services: PyInstaller 已在 venv =="
+    return 0
+  fi
+  log "== sd-services: 安装冻结构建工具（pyinstaller==6.20.0, pyinstaller-hooks-contrib==2026.4） =="
+  uv pip install --python "$(cygpath -w "$DATA/envs/sd-services")" \
+    "pyinstaller==6.20.0" "pyinstaller-hooks-contrib==2026.4" \
+    || die "sd-services PyInstaller 安装失败"
+  "$py" -c "import PyInstaller" >/dev/null 2>&1 \
+    || die "sd-services venv 安装后仍无法 import PyInstaller"
+}
+
+# --------------------------------------------------------------------------
 # data —— 全新数据目录三件套
 do_data() {
-  local fp; fp="$(data_fp)"
-  if stage_done data "$fp" && [[ -f "$DATA/envs/sd-services/pyvenv.cfg" \
-      && -f "$DATA/jiuwenswarm/src/.venv/pyvenv.cfg" \
-      && -f "$DATA/jiuwenswarm/src/.sciencediscovery-patches.json" \
+  local fp; fp="$(data_fp)-$SD_PACKAGE_BACKEND"
+  local swarm_ready=1
+  if [[ "$SD_PACKAGE_BACKEND" == jiuwenswarm ]] && [[ ! -f "$DATA/jiuwenswarm/src/.venv/pyvenv.cfg" \
+      || ! -f "$DATA/jiuwenswarm/src/.sciencediscovery-patches.json" ]]; then
+    swarm_ready=0
+  fi
+  if stage_done data "$fp" && [[ "$swarm_ready" -eq 1 && -f "$DATA/envs/sd-services/pyvenv.cfg" \
       && -f "$DATA/scientific-envs/bin/micromamba.exe" ]] \
       && "$DATA/envs/sd-services/Scripts/python.exe" -c "import PyInstaller" >/dev/null 2>&1; then
-    log "== data: 跳过（uv.lock/jw 补丁未变且产物齐全，PyInstaller 在位） =="; return 0
+    log "== data: 跳过（产物齐全） =="; return 0
   fi
   log "== data: sd-services venv（uv sync --locked --extra candidates，Python 按 .python-version=3.12） =="
   mkdir -p "$DATA/envs"
@@ -290,11 +324,12 @@ do_data() {
   # 版本对齐 jw 侧 uv.lock 的 pin（6.20.0 + 2026.4），assemble 对 services
   # venv 无 lock 预检，但保持同版本可避免 jw/services 两侧 PyInstaller
   # 行为漂移；无版本 pin 的话新 release 会改变冻出产物的字节布局。
-  uv pip install --python "$(cygpath -w "$DATA/envs/sd-services")" \
-    "pyinstaller==6.20.0" "pyinstaller-hooks-contrib==2026.4"
+  ensure_services_pyinstaller
 
-  log "== data: JiuwenSwarm（clone pinned tag + venv + patches，约 5 分钟） =="
-  bash "$REPO/scripts/jiuwenswarm.sh" setup
+  if [[ "$SD_PACKAGE_BACKEND" == jiuwenswarm ]]; then
+    log "== data: JiuwenSwarm（clone pinned tag + venv + patches，约 5 分钟） =="
+    bash "$REPO/scripts/jiuwenswarm.sh" setup
+  fi
 
   log "== data: micromamba.exe（固定版本 + SHA256 校验） =="
   # [W39] 网络重试 6 连败是常见现场（ECONNRESET/timeout）；output 已在且
@@ -317,12 +352,14 @@ do_data() {
       --output "$(cygpath -w "$DATA/scientific-envs/bin/micromamba.exe")"
   fi
 
-  # 一致性自检（assemble 的硬要求：venv 同版本）
-  local v1 v2
-  v1=$(grep version_info "$DATA/envs/sd-services/pyvenv.cfg" | awk '{print $3}')
-  v2=$(grep version_info "$DATA/jiuwenswarm/src/.venv/pyvenv.cfg" | awk '{print $3}')
-  [[ "$v1" == "$v2" ]] || die "venv Python 版本不一致: sd-services=$v1 jw=$v2"
-  [[ -f "$DATA/jiuwenswarm/src/.sciencediscovery-patches.json" ]] || die "jw patches 回执缺失"
+  if [[ "$SD_PACKAGE_BACKEND" == jiuwenswarm ]]; then
+    # 一致性自检（assemble 的硬要求：venv 同版本）
+    local v1 v2
+    v1=$(grep version_info "$DATA/envs/sd-services/pyvenv.cfg" | awk '{print $3}')
+    v2=$(grep version_info "$DATA/jiuwenswarm/src/.venv/pyvenv.cfg" | awk '{print $3}')
+    [[ "$v1" == "$v2" ]] || die "venv Python 版本不一致: sd-services=$v1 jw=$v2"
+    [[ -f "$DATA/jiuwenswarm/src/.sciencediscovery-patches.json" ]] || die "jw patches 回执缺失"
+  fi
   mark_done data "$fp"
 }
 
@@ -424,6 +461,7 @@ detach_build() {
 @echo off
 cd /d $repo_win
 set SD_REPO=$repo_win
+set SD_PACKAGE_BACKEND=$SD_PACKAGE_BACKEND
 "$bash_win" "$script_win" $START_AT $extra > "$log_win" 2>&1
 echo PKG_EXIT=%ERRORLEVEL% >> "$log_win"
 EOF
@@ -439,7 +477,7 @@ EOF
 # --------------------------------------------------------------------------
 # dist —— shell 打包 + payload 组装 + NSIS 安装包
 do_dist() {
-  local fp; fp="$(head_fp)"
+  local fp; fp="$(head_fp)-$SD_PACKAGE_BACKEND"
   # 首次出包 release/ 为空时 ls 返回 2，set -e 会在赋值处直接终止 —— 必须吞掉退出码
   local exe=""
   exe=$(ls -1 "$WIN_DESKTOP"/release/ScienceDiscovery-*-win-x64-setup.exe 2>/dev/null | head -1) || true
@@ -447,6 +485,8 @@ do_dist() {
     log "== dist: 跳过（HEAD $fp 已出包: $(basename "$exe")） =="; return 0
   fi
   clean_orphans
+  # CI 只从 dist 进入（上游的 uv sync 会卸掉 PyInstaller），assemble 之前必须确认
+  ensure_services_pyinstaller
   log "== dist: 壳目录（$(basename "$WIN_DESKTOP")）依赖 =="
   pnpm -C "$WIN_DESKTOP" install --frozen-lockfile
 

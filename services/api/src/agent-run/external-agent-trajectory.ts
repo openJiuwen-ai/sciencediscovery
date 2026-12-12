@@ -43,8 +43,8 @@ export interface ModelCallInput {
  * as the one section it is tells the reader the truth; leaving the trace out made the viewer label
  * the block "origin unavailable", which is a stronger claim than the backend's actual limitation.
  */
-function assemblyTrace(input: ModelCallInput): Record<string, unknown> {
-  const section = { id: "jiuwenswarm-system", slot: "system", contributorId: "jiuwenswarm", content: input.systemPrompt };
+function assemblyTrace(input: ModelCallInput, executor: string): Record<string, unknown> {
+  const section = { id: `${executor}-system`, slot: "system", contributorId: executor, content: input.systemPrompt };
   return {
     admitted: { sections: [section] },
     renderedContext: { sectionIds: [section.id] },
@@ -66,7 +66,7 @@ export function stateProvider(id: string, read: () => unknown | Promise<unknown>
 }
 
 /**
- * The run's trajectory, recorded as the built-in loop records it, for the JiuwenSwarm executor.
+ * Record the model and tool boundaries an external executor exposes to ScienceDiscovery.
  *
  * JiuwenSwarm owns the loop, but every model call passes through the run's model gateway and every tool result
  * through this process, so the same `AgentVersionRecorder` records each turn: the exact model input before the
@@ -74,7 +74,7 @@ export function stateProvider(id: string, read: () => unknown | Promise<unknown>
  * run) shows the turn is over. Events are tagged with the recorder's evidence, which is how the trajectory view
  * ties them to the model input they belong to.
  */
-export class JiuwenSwarmTrajectory {
+export class ExternalAgentTrajectory {
   private readonly recorder?: AgentVersionRecorder<never, ModelCallInput, unknown>;
   /**
    * `modelRequest` increments before it records, so this starts one below the first turn number.
@@ -105,15 +105,15 @@ export class JiuwenSwarmTrajectory {
   private readonly sessionId: string;
   private stateCapture?: { providers: readonly StateProvider[]; scope: string; signal: AbortSignal };
 
-  constructor(options: NativeAgentOptions, readRuntime: () => unknown = () => ({ executor: "jiuwenswarm" })) {
+  constructor(options: NativeAgentOptions, private readonly executor: "jiuwenswarm" | "hyperbot" = "jiuwenswarm") {
     this.sessionId = options.sessionId;
-    this.readRuntime = readRuntime;
+    this.readRuntime = () => ({ executor });
     // The same fallback the recorder's own assembler uses, so a view reports what a viewless
     // capture would have read.
     this.readAuthorities = options.versioning?.readAuthorities ?? (async () => ({}));
     this.trajectoryId = options.versioning?.trajectoryId ?? "";
     if (options.versioning) {
-      this.recorder = new AgentVersionRecorder(options.config.dataDir, options.workspaceRoot, options.versioning, readRuntime);
+      this.recorder = new AgentVersionRecorder(options.config.dataDir, options.workspaceRoot, options.versioning, this.readRuntime);
     }
   }
 
@@ -157,7 +157,7 @@ export class JiuwenSwarmTrajectory {
     try {
       return await captureStateView({ id: `${this.trajectoryId}:${turn}`, providers: capture.providers, scope: capture.scope, signal: capture.signal });
     } catch (error) {
-      console.warn(`[jiuwenswarm-trajectory] state capture for turn ${turn} failed: ${error instanceof Error ? error.message : String(error)}`);
+      console.warn(`[${this.executor}-trajectory] state capture for turn ${turn} failed: ${error instanceof Error ? error.message : String(error)}`);
       return undefined;
     }
   }
@@ -195,16 +195,14 @@ export class JiuwenSwarmTrajectory {
       if (input.call) this.callTurns.set(input.call, turn);
       this.callResponseId = undefined;
       const history = input.history as never[];
-      await this.stage("before_turn", () => this.recorder!.beforeTurn({ turn, history }));
-      // Same order as the built-in loop: the turn opens, then its context assembler captures the
-      // input state and hands the view to the recorder, which is what puts a checkpoint in the
-      // snapshot `beforeTurn` just took without one.
-      const view = await this.stage("capture_state", () => this.captureState(turn));
-      if (view) await this.stage("capture_input_state", () => this.recorder!.captureInputState(view, turn, history));
+      // Capture the input checkpoint before writing the turn's before-state to avoid an extra
+      // workspace scan. A failed view capture still falls back to the ordinary before-state.
+      await this.stage("before_turn", () => this.recorder!.beforeTurn({ turn, history },
+        () => this.stage("capture_state", () => this.captureState(turn))));
       // The trace is a separate entry point, not part of the assembly argument: `afterAssembly`
       // reads only `modelInput` and folds in whatever `trace()` last recorded. The built-in loop
       // calls them in this order too (its assembler's onTrace runs before the turn is assembled).
-      this.recorder!.trace(assemblyTrace(input));
+      this.recorder!.trace(assemblyTrace(input, this.executor));
       await this.stage("after_assembly", () => this.recorder!.afterAssembly({ turn, assembly: { history, modelInput: input } }));
     });
   }
@@ -271,7 +269,7 @@ export class JiuwenSwarmTrajectory {
         // flight the announcement may belong to that one, and a false alarm sends
         // an operator after an id swap that did not happen.
         if (this.recordedResponseIds.size === 0 && ids.length > 0 && !ids.includes(announced)) {
-          console.warn(`[jiuwenswarm-trajectory] adapter announced ${announced} for a call recorded as ${ids.join(", ")}`);
+          console.warn(`[${this.executor}-trajectory] adapter announced ${announced} for a call recorded as ${ids.join(", ")}`);
         }
       }
       this.callResponseId = announced;

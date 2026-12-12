@@ -1342,6 +1342,7 @@ export function buildSandboxLaunch(options: {
   // the launch carries NPUs so non-NPU sandboxes stay byte-for-byte unchanged.
   const env: Record<string, string> = {
     HOME: "/tmp",
+    LANG: "C.UTF-8",
     PATH: options.npu ? `/usr/local/bin:${options.pathEnv}` : options.pathEnv,
     PYTHONUNBUFFERED: "1",
   };
@@ -1431,7 +1432,7 @@ export function launchEnvironment(options: {
   skillRoots?: SandboxSkillRoots;
   temp?: string;
 }): Record<string, string> {
-  const env: Record<string, string> = { HOME: options.home, PATH: options.pathEnv, PYTHONUNBUFFERED: "1" };
+  const env: Record<string, string> = { HOME: options.home, LANG: "C.UTF-8", PATH: options.pathEnv, PYTHONUNBUFFERED: "1" };
   if (options.temp) {
     env.TMPDIR = options.temp;
     env.TMP = options.temp;

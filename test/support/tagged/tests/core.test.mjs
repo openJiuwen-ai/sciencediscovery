@@ -76,6 +76,22 @@ test('plan is independent of ambient environment and inventory ordering', () => 
   assert.ok(Object.isFrozen(first.entries[0].target));
   assert.throws(() => { first.entries.pop(); });
 });
+test('Hyperbot preserves the plan cases and accounts only for its observed backend', async () => {
+  const browser = { runner: 'playwright', tags: ['category:e2e', 'os:linux', 'arch:amd64', 'model:mock'] };
+  const catalog = [item({ ...browser, id: 'plain' }), item({ ...browser, id: 'research', tags: [...browser.tags, 'fixture:research'] })];
+  const baseline = plan(catalog, { execution: { backend: 'jiuwenswarm' } });
+  const selected = plan(catalog, { execution: { backend: 'hyperbot' } });
+  assert.deepEqual(selected.entries.map(({ id }) => id), baseline.entries.map(({ id }) => id));
+  assert(selected.entries.every(({ key }) => key.endsWith('/hyperbot')));
+  const checked = await preflight(selected, { platform: 'linux', arch: 'x64', env: {} });
+  assert.deepEqual(checked.problems.filter(({ code }) => code === 'MISSING_ENVIRONMENT').map(({ requirement }) => requirement),
+    ['SCIENCE_E2E_HYPERBOT_HOME', 'SCIENCE_E2E_HYPERBOT_HOME']);
+  assert(!checked.problems.some(({ code }) => code === 'UNSUPPORTED_BACKEND_FIXTURE'));
+  const results = selected.entries.map(pass);
+  assert.equal(verifyResults(selected, results).exitCode, 1);
+  assert.equal(verifyResults(selected, results.map(result => ({ ...result, actualBackend: 'legacy' }))).exitCode, 1);
+  assert.equal(verifyResults(selected, results.map(result => ({ ...result, actualBackend: 'hyperbot' }))).exitCode, 0);
+});
 test('concrete OS instance is selected correctly for multi-OS tests', () => {
   const actual = plan([item()], { targets: [target, { ...target, os: 'macos' }], selector: 'not os:linux' });
   assert.equal(actual.entries.length, 1);
@@ -134,6 +150,15 @@ test('environment preflight never changes a plan', async () => {
   assert.equal(bad.ok, false);
   assert.equal(JSON.stringify(p), snapshot);
   assert.equal((await preflight(p, { platform: 'linux', arch: 'x64', env: {} })).ok, true);
+});
+test('task delegation capability is backend-neutral while Swarm-native requirements stay specific', async () => {
+  const requested = ['category:e2e', 'os:linux', 'arch:amd64', 'model:none'];
+  const entry = item({ runner: 'playwright', requirements: ['task-delegation'], tags: requested });
+  const hyperbot = plan([entry], { execution: { backend: 'hyperbot' } });
+  const context = { platform: 'linux', arch: 'x64', env: { SCIENCE_E2E_HYPERBOT_HOME: '/tmp/hyperbot' } };
+  assert.equal((await preflight(hyperbot, context)).ok, true);
+  const swarmSpecific = plan([item({ ...entry, requirements: ['swarm-task'] })], { execution: { backend: 'hyperbot' } });
+  assert.ok((await preflight(swarmSpecific, context)).problems.some(problem => problem.code === 'UNSUPPORTED_BACKEND_CAPABILITY'));
 });
 test('real subject and live judge requirements remain orthogonal', async () => {
   const jt = tags.filter(t => t !== 'judge:none').concat('judge:llm');

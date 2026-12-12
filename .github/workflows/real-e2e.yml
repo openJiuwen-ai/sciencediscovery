@@ -24,8 +24,11 @@ on:
         description: "Independent execution backend"
         required: true
         type: string
+      e2e-model:
+        description: "Optional generator model for this Real E2E run"
+        type: string
       max-parallel:
-        description: "Maximum concurrent isolated real workers (allowed: 1, 2, 4)"
+        description: "Maximum concurrent isolated real workers (allowed: 1, 2, 4, 8)"
         type: number
         default: 2
 
@@ -49,7 +52,7 @@ jobs:
     env:
       CI_PROFILE: ${{ inputs.profile }}
       CI_E2E_BACKEND: ${{ inputs.backend }}
-      E2E_LLM_MODEL: ${{ vars.E2E_LLM_MODEL }}
+      E2E_LLM_MODEL: ${{ inputs.e2e-model || vars.E2E_LLM_MODEL }}
       E2E_JUDGE_MODEL: ${{ vars.E2E_JUDGE_MODEL }}
     steps:
       - name: Validate real worker concurrency
@@ -58,8 +61,8 @@ jobs:
           CI_REAL_MAX_PARALLEL: ${{ inputs.max-parallel }}
         run: |
           case "$CI_REAL_MAX_PARALLEL" in
-            1|2|4) echo "max-parallel=$CI_REAL_MAX_PARALLEL" >> "$GITHUB_OUTPUT" ;;
-            *) echo "::error::max-parallel must be 1, 2 or 4"; exit 1 ;;
+            1|2|4|8) echo "max-parallel=$CI_REAL_MAX_PARALLEL" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::max-parallel must be 1, 2, 4, or 8"; exit 1 ;;
           esac
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -117,6 +120,12 @@ jobs:
       CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
       SCIENCE_AGENT_INVALID_TOOL_ARGUMENTS_FILE: ${{ github.workspace }}/.ci-results/model-invalid-arguments.jsonl
       CI_RUNTIME_DIR: ${{ github.workspace }}/.ci-runtime/real-e2e
+      SCIENCE_E2E_HYPERBOT_HOME: ${{ github.workspace }}/.ci-runtime/real-e2e/hyperbot-home
+      SCIENCE_E2E_HYPERBOT_PYTHON: ${{ github.workspace }}/.ci-runtime/real-e2e/hyperbot-home/.venv/bin/python
+      # Real Hyperbot web_search uses Hyperbot's DeepSeek plugin; run-e2e.sh maps
+      # E2E_LLM_TOKEN → DEEPSEEK_API_KEY when SCIENCE_E2E_HYPERBOT_WEB_SEARCH=1.
+      # Optional dedicated secret overrides that mapping when present.
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       CI_BIOMNI_CASE_ID: ${{ matrix.biomni_case }}
       # Allow long research turns to go up to fifteen minutes without progress.
       SCIENCE_AGENT_GATEWAY_IDLE_TIMEOUT_MS: '900000'
@@ -124,7 +133,7 @@ jobs:
       # Forty GiB covers the largest pinned input plus the required output reserve.
       SCIENCE_AGENT_MAX_WORKSPACE_BYTES: ${{ matrix.biomni_case != '' && '42949672960' || '' }}
       E2E_LLM_BASE_URL: ${{ vars.E2E_LLM_BASE_URL }}
-      E2E_LLM_MODEL: ${{ vars.E2E_LLM_MODEL }}
+      E2E_LLM_MODEL: ${{ inputs.e2e-model || vars.E2E_LLM_MODEL }}
       E2E_LLM_TOKEN: ${{ secrets.E2E_LLM_TOKEN }}
       E2E_LLM_API_VARIANT: ${{ vars.E2E_LLM_API_VARIANT || 'deepseek' }}
       E2E_LLM_THINKING_MODE: ${{ matrix.biomni_case != '' && 'enabled' || vars.E2E_LLM_THINKING_MODE || 'enabled' }}
@@ -162,11 +171,12 @@ jobs:
       # Self-hosted runners use their local /ci-cache instead of the remote caches.
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.19.0
+          node-version: ${{ inputs.backend == 'hyperbot' && '24.22.3' || '22.19.0' }}
           cache: ${{ env.CI_SELF_HOSTED != 'true' && 'pnpm' || '' }}
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: ${{ env.CI_SELF_HOSTED != 'true' }}
+          python-version: "3.12"
       - name: Prepare real-research prerequisites (no model calls)
         if: ${{ matrix.shard != 'basic' }}
         run: bash .ci/prepare-real-research.sh
@@ -174,18 +184,34 @@ jobs:
       - name: Provision sandbox
         run: |
           if ! bwrap --unshare-user --ro-bind / / --dev /dev true 2>/dev/null; then
-            sudo apt-get update
-            sudo apt-get install --yes --no-install-recommends bubblewrap
+            bash .ci/install-real-e2e-bubblewrap.sh
             sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
           fi
           bwrap --ro-bind / / --dev /dev true
       - name: Use local JiuwenSwarm cache
-        if: ${{ env.CI_SELF_HOSTED == 'true' }}
+        if: ${{ env.CI_SELF_HOSTED == 'true' && inputs.backend != 'hyperbot' }}
         env:
           CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
         run: bash .ci/use-local-swarm-cache.sh
+      - name: Resolve the official Hyperbot pin
+        if: ${{ inputs.backend == 'hyperbot' }}
+        id: hyperbot-pin
+        run: echo "revision=$(node .ci/hyperbot-revision.mjs)" >> "$GITHUB_OUTPUT"
+      - name: Check out pinned Hyperbot backend
+        if: ${{ inputs.backend == 'hyperbot' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ThinkFlowLab/hyperbot
+          ref: ${{ steps.hyperbot-pin.outputs.revision }}
+          path: hyperbot
+      - name: Build Hyperbot Worker and server
+        if: ${{ inputs.backend == 'hyperbot' }}
+        run: bash .ci/provision-hyperbot-e2e.sh
       - name: Run the frozen real E2E shard
-        run: pnpm ci:e2e:real -- --profile "$CI_PROFILE" --shard "$CI_REAL_SHARD"
+        # observe-real-shard.sh writes host journal events and resource samples
+        # to the step log, which is all a shard leaves behind when GitHub stops
+        # its runner before the evidence upload steps can run.
+        run: bash .ci/observe-real-shard.sh -- pnpm ci:e2e:real -- --profile "$CI_PROFILE" --shard "$CI_REAL_SHARD"
       - name: Summarize actual planned and executed cases
         if: always()
         run: node .ci/tagged-summary.mjs
@@ -226,8 +252,11 @@ jobs:
     env:
       CI_SELF_HOSTED: ${{ github.event_name == 'merge_group' && vars.CI_SELF_HOSTED_MERGE_QUEUE == 'true' && vars.CI_SELF_HOSTED_REAL_E2E == 'true' }}
       CI_ALLOW_REAL: "1"
+      CI_E2E_BACKEND: ${{ inputs.backend }}
+      SCIENCE_E2E_HYPERBOT_HOME: ${{ github.workspace }}/.ci-runtime/desktop-hyperbot
+      SCIENCE_E2E_HYPERBOT_PYTHON: ${{ github.workspace }}/.ci-runtime/desktop-hyperbot/.venv/bin/python
       E2E_LLM_BASE_URL: ${{ vars.E2E_LLM_BASE_URL }}
-      E2E_LLM_MODEL: ${{ vars.E2E_LLM_MODEL }}
+      E2E_LLM_MODEL: ${{ inputs.e2e-model || vars.E2E_LLM_MODEL }}
       E2E_LLM_TOKEN: ${{ secrets.E2E_LLM_TOKEN }}
       E2E_LLM_API_VARIANT: ${{ vars.E2E_LLM_API_VARIANT || 'deepseek' }}
       SCIENCE_AGENT_MODEL_CONNECTIVITY_TIMEOUT_MS: "30000"
@@ -237,7 +266,7 @@ jobs:
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.19.0
+          node-version: ${{ inputs.backend == 'hyperbot' && '24.22.3' || '22.19.0' }}
           cache: ${{ env.CI_SELF_HOSTED != 'true' && 'pnpm' || '' }}
       - run: pnpm install --frozen-lockfile
       - run: node test/sync-e2e.mjs --write
@@ -254,12 +283,30 @@ jobs:
       - name: Provision sandbox for the real permission smoke
         run: |
           if ! bwrap --unshare-user --ro-bind / / --dev /dev true 2>/dev/null; then
-            sudo apt-get update
-            sudo apt-get install --yes --no-install-recommends bubblewrap
+            bash .ci/install-real-e2e-bubblewrap.sh
             sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
           fi
           bwrap --ro-bind / / --dev /dev true
       - run: pnpm --filter @sciencediscovery/api... --filter @sciencediscovery/runner... --filter @sciencediscovery/desktop^... build
+      - uses: astral-sh/setup-uv@v6
+        if: inputs.backend == 'hyperbot'
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - name: Resolve Hyperbot revision for Desktop
+        if: inputs.backend == 'hyperbot'
+        id: desktop-hyperbot-pin
+        run: echo "revision=$(node .ci/hyperbot-revision.mjs)" >> "$GITHUB_OUTPUT"
+      - name: Check out Hyperbot for Desktop
+        if: inputs.backend == 'hyperbot'
+        uses: actions/checkout@v4
+        with:
+          repository: ThinkFlowLab/hyperbot
+          ref: ${{ steps.desktop-hyperbot-pin.outputs.revision }}
+          path: hyperbot
+      - name: Provision Hyperbot for Desktop
+        if: inputs.backend == 'hyperbot'
+        run: bash .ci/provision-hyperbot-e2e.sh
       - name: Run Desktop smoke against an isolated API and two Runners
         run: node .ci/run-desktop-real-isolated.mjs
       - name: Reconcile Desktop real execution
@@ -281,7 +328,7 @@ jobs:
       # job-completed hook clears; its evidence directory stays in the workspace.
       - name: Remove credentialed state from the self-hosted workspace
         if: ${{ always() && env.CI_SELF_HOSTED == 'true' }}
-        run: rm -rf .ci-desktop-real .tmp
+        run: rm -rf .ci-desktop-real .ci-runtime/desktop-hyperbot .tmp hyperbot
 
   real-report:
     name: Account for real cases

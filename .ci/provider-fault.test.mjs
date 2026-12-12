@@ -94,6 +94,16 @@ test('a gateway 500 with the gateway own codes is a provider fault, not a produc
   assert.equal(detectProviderFault('No available channel for model deepseek-v4-flash').code, 'provider-unavailable');
 });
 
+test('a missing model route requires gateway evidence', () => {
+  const unavailable = { code: 'provider-unavailable', status: null };
+  assert.deepEqual(detectProviderFault('Model request failed with status 422: {"error":{"message":"model not found: deepseek-flash"}}'), unavailable);
+  assert.deepEqual(detectProviderFault('[181001] model call failed: model not found: deepseek-flash'), unavailable);
+  assert.deepEqual(detectProviderFault('Model HTTP 422: {"error":{"type":"invalid_model_error"}}'), unavailable);
+  assert.equal(detectProviderFault('GET /api/models/saved-model -> 404: {"error":"Model not found"}'), null);
+  assert.equal(detectProviderFault('Model request failed with status 422: {"error":"Invalid model message history"}'), null);
+  assert.equal(detectProviderFault('Expected: "Model request failed with status 422: invalid_model_error"\nReceived: "ready"'), null);
+});
+
 test('an unauthorized, rate-limited or semantic failure is never a transient gateway fault', () => {
   assert.equal(detectProviderFault(UNAUTHORIZED), null);
   assert.equal(detectProviderFault(RATE_LIMITED), null);
@@ -117,6 +127,16 @@ test('an assertion beside a gateway outage does not hide the outage', () => {
   // gateway text recorded beside it.
   assert.equal(detectProviderFaultFromErrors([GATEWAY_500, DELIVERY_MISS]), null);
   assert.equal(detectProviderFaultFromErrors([]), null);
+});
+
+
+test('an NGHTTP2 mid-stream reset classifies as provider-transport', () => {
+  // Same class as ECONNRESET: provider answered 200, streamed, then the HTTP/2
+  // session died (Release CI research-33/34: NGHTTP2_INTERNAL_ERROR).
+  const nghttp2 = '[181001] model call failed, reason: openAI API async stream error: '
+    + 'Stream closed with error code NGHTTP2_INTERNAL_ERROR';
+  assert.deepEqual(detectProviderFault(nghttp2), { code: 'provider-transport', status: null });
+  assert.deepEqual(detectProviderFaultFromErrors([nghttp2]), { code: 'provider-transport', status: null });
 });
 
 test('a stream that broke after a 200 classifies at case level too', () => {
@@ -304,6 +324,21 @@ test('the reporter records a live-model gateway fault apart from a product failu
   assert.equal(verdict.failed, 0);
   assert.equal(verdict.passed, 0);
   assert.equal(verdict.providerFaults, 1);
+});
+
+test('a live model routing error with an appended assertion still fails the real E2E gate', t => {
+  const error = 'Model request failed with status 422: {"error":{"message":"model not found: deepseek-flash","type":"invalid_model_error"}}'
+    + '\nexpect(received).toBe(expected) // Object.is equality\nExpected: true\nReceived: false';
+  const { plan, written } = report(t, {
+    title: 'missing provider model route', tags: realCaseTags, status: 'failed', errors: [error], duration: 700,
+  });
+  assert.equal(written.results[0].outcome, PROVIDER_FAULT);
+  assert.deepEqual(written.results[0].errors, [error]);
+  const verdict = verifyResults(plan, written.results);
+  assert.equal(verdict.status, PROVIDER_FAULT);
+  assert.equal(verdict.exitCode, 1);
+  assert.equal(verdict.providerFaults, 1);
+  assert.equal(verdict.passed, 0);
 });
 
 test('a live-model case that carries the assertion block with the 503 counts as a fault', t => {

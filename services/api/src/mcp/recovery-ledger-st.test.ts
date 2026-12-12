@@ -141,7 +141,8 @@ async function fixture(context: { after: (fn: () => Promise<void>) => void }) {
     fault.release();
     await closeApiServer(server);
     await new Promise<void>((done) => fault.server.close(() => done()));
-    await rm(root, { force: true, recursive: true });
+    // Retry transient removal errors while pending log writes settle.
+    await rm(root, { force: true, recursive: true, maxRetries: 5, retryDelay: 100 });
   });
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const call = async (path: string, init: RequestInit = {}) => {

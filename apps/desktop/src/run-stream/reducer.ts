@@ -49,6 +49,10 @@ const DEFERRED_EVENT_TYPES: ReadonlySet<string> = new Set([
   // recomputed from its stream (#1109). The transcript shows tokens through the
   // turn summary, not through this record, and nothing in the fold consumes it.
   "model.usage",
+  // Stream diagnostics with no dedicated transcript card yet; the matching
+  // tool / fallback path already surfaces the useful fact when it matters.
+  "mcp.readiness",
+  "skill.fallback",
   "plan.updated",
   "remote_job.proposed",
   "reviewer_checkpoint.updated",
@@ -313,6 +317,19 @@ export function reduceRunStream(
 
     case "run.history.truncated":
       return { ...advanced, droppedEvents: advanced.droppedEvents + event.droppedEvents };
+
+    case "model.input": {
+      // Capability observation at the model-client boundary (#1808 / Hyperbot).
+      // Fold it into the run so the transcript can show schema/prompt/tool
+      // counts instead of counting the record as an unrecognised event.
+      return {
+        ...advanced,
+        modelInputs: [
+          ...advanced.modelInputs,
+          { agentId: event.agentId, metrics: event.metrics },
+        ],
+      };
+    }
 
     case "turn.continued": {
       // The first event is the continuation itself; a later one carrying

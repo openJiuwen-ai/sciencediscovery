@@ -136,7 +136,8 @@ test.describe("OpenEvolve on a real model", {
       const tutorial = doc.match(/```text\n([\s\S]*?)\n```/)?.[1];
       if (!tutorial?.startsWith("/evolve-design ")) throw new Error("Tutorial task prompt is missing");
       const task = tutorial.slice("/evolve-design ".length).trim()
-        + "\n按文档推荐规模运行：16 次扩展、4 个 worker；OpenEvolve 要保留它评估过的不同候选。";
+        + "\n按文档推荐规模运行：16 次扩展、4 个 worker；OpenEvolve 要保留它评估过的不同候选。"
+        + "\n搜索沿用当前会话的模型思考模式和强度，调用预算和启动工具时都不要覆盖这两个设置。";
       metrics.document = "docs/zh/domains/evolve-a-solution.md";
       metrics.task = task;
 
@@ -244,6 +245,11 @@ test.describe("OpenEvolve on a real model", {
 
         expect(searches.length, "The design must call create_evolve_run within the run budget").toBeGreaterThan(0);
         const latest = [...searches].sort((left, right) => String(left.createdAt).localeCompare(String(right.createdAt))).at(-1)!;
+        // Catch a model-authored override at creation, before spending this case on a different configuration.
+        if (thinking.thinkingMode !== "disabled") {
+          expect(latest.goal?.thinking, "The search must inherit the session thinking mode").toBe(thinking.thinkingMode);
+          expect(latest.goal?.thinkingEffort, "The search must inherit the session thinking effort").toBe(thinking.thinkingEffort);
+        }
         const terminal = new Set(["succeeded", "budget_exhausted", "failed", "stopped"]);
         let events: any[] = [];
         await expect.poll(async () => {

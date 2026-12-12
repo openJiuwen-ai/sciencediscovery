@@ -63,6 +63,7 @@ export type RunnerInstallEnvironmentRequest = InstallEnvironmentRequest & { work
  * HTTP status is always preserved and drives retryability in the API.
  */
 const RUNNER_ERROR_CODE_MESSAGES: Readonly<Record<string, string>> = {
+  ENVIRONMENT_READ_ONLY: "Starter environments are read-only. Use environment_create with the starter ID as baseEnvironmentId, then use the returned task environment ID for package changes and execution.",
   RESULT_DIGEST_MISMATCH: "Runner execution result digest mismatch",
   EXECUTION_RESULT_CONFLICT: "Runner execution result conflict",
   EXECUTION_ID_CONFLICT: "Runner execution identity conflict",

@@ -302,13 +302,19 @@ export const COMPONENT_NAMES = PAIRS.map((p) => p.component);
  * components do not add up" look like a measurement bug instead of the
  * honest accounting it always was.
  */
-const FIRST_CHAT_PARTITION = [
+const FIRST_CHAT_BEFORE_BUILD = [
   { key: "run-enqueue", kind: "segment", from: "run-enqueue-enter", to: "run-enqueue-done" },
   { key: "idle:enqueue->schedule", kind: "gap", from: "run-enqueue-done", to: "run-schedule-enter" },
   { key: "run-schedule", kind: "segment", from: "run-schedule-enter", to: "run-schedule-done" },
+];
+
+const FIRST_CHAT_BUILD = [
   { key: "idle:schedule->build", kind: "gap", from: "run-schedule-done", to: "agent-build-enter" },
   { key: "agent-build", kind: "segment", from: "agent-build-enter", to: "agent-build-done" },
   { key: "idle:build->first-byte", kind: "gap", from: "agent-build-done", to: "first-byte-enter" },
+];
+
+const FIRST_CHAT_AFTER_BUILD = [
   { key: "first-byte", kind: "segment", from: "first-byte-enter", to: "first-byte-done" },
   // Everything after the first answer byte: remaining turns, recording,
   // run finalisation. A FIRST-pair read on purpose — turn 2..N are absorbed
@@ -327,6 +333,13 @@ const FIRST_CHAT_NESTED = [
   { key: "skills-import", inside: "agent-build", from: "skills-import-enter", to: "skills-import-done" },
   { key: "model-dispatch", inside: "first-byte", from: "model-dispatch-enter", to: "model-dispatch-done" },
   { key: "recording-done", inside: "tail:first-byte->run-end", from: "recording-done-enter", to: "recording-done-done" },
+];
+
+const FIRST_CHAT_PARTITION = [...FIRST_CHAT_BEFORE_BUILD, ...FIRST_CHAT_BUILD, ...FIRST_CHAT_AFTER_BUILD];
+const FIRST_CHAT_WITHOUT_AGENT_BUILD = [
+  ...FIRST_CHAT_BEFORE_BUILD,
+  { key: "idle:schedule->first-byte", kind: "gap", from: "run-schedule-done", to: "first-byte-enter" },
+  ...FIRST_CHAT_AFTER_BUILD,
 ];
 
 export const FIRST_CHAT_PARTITION_KEYS = FIRST_CHAT_PARTITION.map((p) => p.key);
@@ -360,11 +373,16 @@ function apiSpanMs(session, from, to) {
  */
 export function firstChatAccounting(session) {
   const window = apiSpanMs(session, "run-enqueue-enter", "first-chat-run-end-mark");
-  const parts = FIRST_CHAT_PARTITION.map((p) => {
+  // The non-Swarm path has no adapter-build span. An explicit stack marker
+  // authorizes joining those intervals, but a partial build still fails.
+  const withoutAgentBuild = session.some((e) => e.domain === "stack" && e.event === "jw-skipped")
+    && !session.some((e) => e.domain === "api" && ["agent-build-enter", "agent-build-done"].includes(e.event));
+  const partition = withoutAgentBuild ? FIRST_CHAT_WITHOUT_AGENT_BUILD : FIRST_CHAT_PARTITION;
+  const parts = partition.map((p) => {
     const span = apiSpanMs(session, p.from, p.to);
     return { key: p.key, kind: p.kind, ms: span.ms, ...(span.missing ? { missing: span.missing } : {}) };
   });
-  const nested = FIRST_CHAT_NESTED.map((p) => {
+  const nested = FIRST_CHAT_NESTED.filter((p) => !withoutAgentBuild || p.inside !== "agent-build").map((p) => {
     const span = apiSpanMs(session, p.from, p.to);
     return { key: p.key, inside: p.inside, ms: span.ms, ...(span.missing ? { missing: span.missing } : {}) };
   });

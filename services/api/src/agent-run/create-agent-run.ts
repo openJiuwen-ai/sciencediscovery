@@ -24,6 +24,8 @@ import type { WorkspaceAgentOptions } from "@sciencediscovery/workspace";
 import type { PlanStore } from "@sciencediscovery/plan";
 
 import { createJiuwenSwarmAgentFactory, jiuwenSwarmConfigFromEnv } from "./jiuwenswarm-agent.js";
+import { createHyperbotAgentFactory, hyperbotConfigFromEnv } from "./hyperbot-agent.js";
+import { hyperbotConnectionMissing, resolveHyperbotConnection } from "./hyperbot-connection.js";
 import {
   createNativeAgent,
   type NativeAgentHandle,
@@ -55,10 +57,65 @@ export interface AgentRunHandle {
   readonly enforcedMaxModelTurns?: number;
 }
 
-/** The native loop, unless the deployment selected the JiuwenSwarm executor. */
-function defaultAgentFactory(): (options: NativeAgentOptions) => NativeAgentHandle {
-  const jiuwenswarm = jiuwenSwarmConfigFromEnv();
-  return jiuwenswarm ? createJiuwenSwarmAgentFactory(jiuwenswarm) : createNativeAgent;
+/** Human names for the fields the connection form leaves empty. */
+const HYPERBOT_MISSING_LABELS: Record<string, string> = {
+  url: "SCIENCE_AGENT_HYPERBOT_URL",
+  token: "SCIENCE_AGENT_HYPERBOT_TOKEN",
+  modelRoute: "SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE",
+  model: "SCIENCE_AGENT_HYPERBOT_MODEL or SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN",
+};
+
+/** The error a run raises while the Hyperbot connection is incomplete. The
+ *  stable `code` lets the desktop show its own actionable wording; the message
+ *  stays readable on its own for logs and non-desktop clients. */
+function hyperbotUnconfiguredError(reason?: string, env: NodeJS.ProcessEnv = {}): Error {
+  const missing = hyperbotConnectionMissing(env).map((field) => HYPERBOT_MISSING_LABELS[field] ?? field);
+  const detail = reason ?? (missing.length
+    ? `missing ${missing.join(", ")}`
+    : "its connection settings are incomplete");
+  const error = new Error(
+    `Hyperbot needs its connection settings: ${detail}. Open Settings › Hyperbot connection and add them.`,
+  ) as Error & { code: string };
+  error.code = "hyperbot-unconfigured";
+  return error;
+}
+
+export function configuredAgentExecutor(
+  env: NodeJS.ProcessEnv = process.env,
+  options: { dataDir?: string; repositoryRoot?: string } = {},
+) {
+  const selected = env.SCIENCE_AGENT_EXECUTOR?.trim();
+  if (selected && !["native", "jiuwenswarm", "hyperbot"].includes(selected)) {
+    throw new Error("SCIENCE_AGENT_EXECUTOR must be native, jiuwenswarm, or hyperbot");
+  }
+  // The connection may come from the product's settings file instead of the
+  // environment. Reading it here (per call, not once at startup) is what makes
+  // a save from the settings page apply to the next message.
+  const dataDir = options.dataDir ?? env.SCIENCE_DISCOVERY_DATA_DIR?.trim() ?? env.SCIENCE_AGENT_DATA_DIR?.trim();
+  let hyperbotEnv = env;
+  let connectionError: string | undefined;
+  if (selected === "hyperbot" && dataDir) {
+    const resolved = resolveHyperbotConnection({ dataDir, env, ...(options.repositoryRoot ? { repositoryRoot: options.repositoryRoot } : {}) });
+    hyperbotEnv = resolved.env;
+    connectionError = resolved.error;
+  }
+  const hyperbot = connectionError ? undefined : hyperbotConfigFromEnv(hyperbotEnv);
+  if (hyperbot) return { name: "hyperbot" as const, factory: createHyperbotAgentFactory(hyperbot) };
+  if (selected === "hyperbot") {
+    // Hyperbot selected without connection settings: keep reporting hyperbot
+    // (never fall through to JiuwenSwarm/native) and fail only when a run is
+    // created, with the configuration error the operator can act on.
+    return {
+      name: "hyperbot" as const,
+      factory: (): NativeAgentHandle => {
+        throw hyperbotUnconfiguredError(connectionError, hyperbotEnv);
+      },
+    };
+  }
+  const jiuwenswarm = jiuwenSwarmConfigFromEnv(env);
+  return jiuwenswarm
+    ? { name: "jiuwenswarm" as const, factory: createJiuwenSwarmAgentFactory(jiuwenswarm) }
+    : { name: "native" as const, factory: createNativeAgent };
 }
 
 export function createAgentRun(
@@ -67,7 +124,7 @@ export function createAgentRun(
   input: AgentRunInput,
 ): AgentRunHandle {
   const gatewayHistory = structuredClone(input.history);
-  const agent = (bindings.createAgent ?? defaultAgentFactory())({
+  const agent = (bindings.createAgent ?? configuredAgentExecutor().factory)({
     ...bindings.workspace,
     ...(bindings.pluginSettings ? { pluginSettings: structuredClone(bindings.pluginSettings) } : {}),
     ...(bindings.disabledPlugins ? { disabledPlugins: bindings.disabledPlugins } : {}),

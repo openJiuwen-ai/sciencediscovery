@@ -12,7 +12,7 @@ export const columns = [
   ['order', '#'], ['case', 'case'], ['status', 'status'], ['score', 'score'],
   ['peak_memory_gb', 'peak memory GB'], ['generated_tokens', 'generated tokens'],
   ['judge_tokens', 'judge tokens'], ['total_tokens', 'total tokens'],
-  ['tool_calls', 'tool calls'], ['duration_min', 'duration min'],
+  ['tool_calls', 'tool calls'], ['duration_min', 'duration min'], ['evaluation_min', 'evaluation min'],
 ].map(([key, label]) => ({ key, label }));
 const finite = value => typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 const number = value => finite(value) !== undefined && value >= 0 ? value : undefined;
@@ -103,6 +103,7 @@ export function caseExecutionSummary(plan, root, verdict) {
       const tokenNote = lowerBound && unknown !== undefined ? ` (${unknown} attempts unknown)` : '';
       const score = first(finite(evaluation?.overall_score), finite(evaluation?.total_score), finite(evaluation?.score));
       const duration = number(doc.generation_duration_ms);
+      const evaluationDuration = number(evaluation?.duration_seconds);
       const started = typeof doc.started_at === 'string' ? Date.parse(doc.started_at) : NaN;
       rows.push({ started: Number.isFinite(started) ? started : Infinity, row: {
         case: id,
@@ -112,6 +113,7 @@ export function caseExecutionSummary(plan, root, verdict) {
         generated_tokens: compactTokens(m.generated_tokens), judge_tokens: tokens(m.judge_tokens),
         total_tokens: tokens(m.total_tokens) + tokenNote, tool_calls: m.tool_calls === undefined ? 'n/a' : String(m.tool_calls),
         duration_min: duration === undefined ? 'n/a' : (duration / 60000).toFixed(1),
+        evaluation_min: evaluationDuration === undefined ? 'n/a' : (evaluationDuration / 60).toFixed(1),
       } });
     }
   }

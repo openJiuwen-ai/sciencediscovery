@@ -32,7 +32,8 @@ export function positiveNumber(name: string, fallback: number): number {
 }
 
 export async function drbApi<T>(page: Page, path: string): Promise<T> {
-  const response = await page.request.get(`${apiBaseUrl()}${path}`, { headers: authorizationHeader() });
+  // Playwright only replays this read on ECONNRESET. Writes and HTTP failures keep their original result.
+  const response = await page.request.get(`${apiBaseUrl()}${path}`, { headers: authorizationHeader(), maxRetries: 2 });
   if (!response.ok()) throw new Error(`GET ${path}: HTTP ${response.status()}`);
   return response.json();
 }

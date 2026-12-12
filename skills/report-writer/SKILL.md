@@ -1,6 +1,6 @@
 ---
 name: report-writer
-description: Receives Domain Summaries (Knowledge Summary, Analysis Summary, or both) from the science-research-team orchestrator, performs cross-domain synthesis (identifying SUPPORTS/CONTRADICTS/INFORMS/INDEPENDENT connections), surfaces contradictions verbatim, and produces a formatted output per user requirements (or the default 7-section template if no format specified). NOT for performing research, conducting analysis, evaluating results, or resolving contradictions.
+description: Synthesize supplied domain summaries into a report in the requested format. Surface cross-domain connections and contradictions; do not research, analyze, evaluate results or resolve contradictions.
 ---
 
 # Report Writer Skill
@@ -154,7 +154,7 @@ Never resolve, merge, or silently drop conflicting claims. The user is the sole 
 
 If user's format lacks sections for contradictions or cross-domain insights, append them before the Verdict rather than silently dropping them.
 
-**Write the report body** — populate each section with findings from Phase 2, cite originating sub-agents, insert cross-domain connections and verbatim contradictions.
+**Write the report body** — populate each section with findings from Phase 2, cite originating sub-agents, insert cross-domain connections and verbatim contradictions. When a length range is specified, draft the complete report to hit the target length on the first pass with `write_file`, and run at most one `run_shell` character/format check plus one `edit_file` pass if needed — avoid iterative sentence-by-sentence edit-and-recount loops.
 
 **Verdict assignment**:
 
@@ -174,6 +174,7 @@ Self-check before delivery:
 - **Contradiction preservation**: all contradictions surfaced verbatim — none resolved, merged, or dropped
 - **No invention**: no claims beyond input Domain Summaries — Recommendations derive from findings only
 - **Format compliance**: follows user format or default template; single-domain annotations present when applicable; Verdict included
+- **Pre-declare filename & heading check**: before calling `declare_artifact`, verify the output filename/path matches the requested name verbatim and all required ATX headings (e.g., exact `## Methods`, `## Results`, `## References` outside code fences) are present so downstream delivery audit passes on the first try without re-audit.
 
 ### Step 3: Document Results
 

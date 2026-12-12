@@ -15,6 +15,7 @@ export function skillPlugin<M extends RuntimeMessage>(ports: {
   proposeSkillLibraryUpdate?: WorkspaceToolOptions["proposeSkillLibraryUpdate"];
   publishSkillLibraryUpdate?: WorkspaceToolOptions["publishSkillLibraryUpdate"];
   toolPolicy?: WorkspaceToolOptions["toolPolicy"];
+  loadedSkillIds?: WorkspaceToolOptions["loadedSkillIds"];
   durable: DurableContextStore;
   scope: AgentScope;
 }): PluginDefinition<RuntimeContribution<M>> {

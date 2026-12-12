@@ -7,7 +7,6 @@ This document records implementation details for local source mode, Docker, and 
 Local mode starts through:
 
 ```bash
-scripts/jiuwenswarm.sh setup
 ./scripts/start-stack.sh --mode local
 ```
 
@@ -17,7 +16,7 @@ The launcher:
 2. validates dependencies;
 3. installs and builds as needed;
 4. selects Bubblewrap on Linux or Seatbelt on macOS;
-5. starts the JiuwenSwarm, adapter, API/Web, and Runner components;
+5. starts the API/Web and Runner components, using the configured Hyperbot deployment for agent turns;
 6. prints the `Open to sign in` URL and local service access token.
 
 Historical entry points `./scripts/run-local.sh [--no-build]`, `pnpm start`, and `pnpm server` remain compatibility wrappers.

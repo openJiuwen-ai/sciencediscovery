@@ -103,7 +103,7 @@ async function stopProcess(child, outcomePromise) {
   return await outcomePromise;
 }
 
-async function runServe(binary, context, timeoutMs, verifyPersisted = false) {
+async function runServe(binary, context, timeoutMs, verifyPersisted, manifest) {
   const [port, runnerPort, gatewayPort, memoryPort] = await availablePorts(4);
   const memoryToken = randomBytes(32).toString("hex");
   const args = [
@@ -164,6 +164,22 @@ async function runServe(binary, context, timeoutMs, verifyPersisted = false) {
     }
     if (healthStatus === undefined || healthStatus < 200 || healthStatus >= 300) {
       throw new Error(`serve did not become ready within ${timeoutMs} ms.\n${output}`);
+    }
+    if (manifest.agentBackend === "hyperbot") {
+      const response = await fetch(`http://127.0.0.1:${port}/api/health`, {
+        headers: { authorization: `Bearer ${context.env.SCIENCE_AGENT_AUTH_TOKEN}` },
+        signal: AbortSignal.timeout(5_000),
+      });
+      const executorHealth = response.ok ? await response.json() : undefined;
+      if (executorHealth?.agentExecutor !== "hyperbot") {
+        throw new Error("Hyperbot binary did not start with the packaged executor.");
+      }
+      // The control API can start even when the bundled service fails. A
+      // successful UI health check alone cannot verify the shipped executor.
+      if (manifest.hyperbot?.home && (executorHealth.hyperbotConfigured !== true
+        || !/^Bundled Hyperbot is ready at http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/m.test(output))) {
+        throw new Error("Bundled Hyperbot did not become ready through the packaged serve entry point.");
+      }
     }
     const memoryUrl = `http://127.0.0.1:${memoryPort}`;
     const headers = { authorization: `Bearer ${memoryToken}`, "content-type": "application/json" };
@@ -235,10 +251,67 @@ export async function smokeBinary(options) {
 
     const extractDirectory = join(smokeRoot, "extract");
     const extract = await runCommand(options.binary, ["extract", "--to", extractDirectory], context);
-    await access(join(extractDirectory, "manifest.json"));
+    const manifest = JSON.parse(await readFile(join(extractDirectory, "manifest.json"), "utf8"));
+    if (manifest.agentBackend === "hyperbot") {
+      if (manifest.jiuwenswarm) throw new Error("Hyperbot payload advertises embedded JiuwenSwarm.");
+      for (const name of ["jiuwenswarm", "adapter"]) {
+        const exists = await access(join(extractDirectory, name)).then(() => true, (error) => {
+          if (error.code !== "ENOENT") throw error;
+          return false;
+        });
+        if (exists) throw new Error(`Hyperbot payload contains ${name}.`);
+      }
+      await access(join(extractDirectory, "app", "config", "hyperbot", "profile.json"));
+      const bundledHome = manifest.hyperbot?.home
+        ? join(extractDirectory, manifest.hyperbot.home)
+        : join(extractDirectory, "hyperbot");
+      const bundledRuntime = await access(join(bundledHome, "bin", "node")).then(() => true, (error) => {
+        if (error.code !== "ENOENT") throw error;
+        return false;
+      });
+      if (manifest.hyperbot?.home && !bundledRuntime) {
+        throw new Error("Hyperbot payload declares a bundled runtime that is missing its Node executable.");
+      }
+      Object.assign(context.env, {
+        SCIENCE_AGENT_AUTH_TOKEN: randomBytes(32).toString("hex"),
+      });
+      delete context.env.SCIENCE_AGENT_EXECUTOR;
+      if (bundledRuntime) {
+        for (const relative of [
+          "bin/node",
+          "server/dist/headless.js",
+          "worker/worker.py",
+          "worker/site-packages",
+          "scripts/hyperbot-identity.mjs",
+          "revision",
+        ]) {
+          await access(join(bundledHome, relative));
+        }
+        if (!manifest.hyperbot?.home) {
+          throw new Error("Hyperbot payload embeds the runtime but omits manifest.hyperbot.home.");
+        }
+        // Let serve start the embedded runtime; do not inject a stub URL.
+        delete context.env.SCIENCE_AGENT_HYPERBOT_URL;
+        delete context.env.SCIENCE_AGENT_HYPERBOT_TOKEN;
+        delete context.env.SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN;
+        delete context.env.SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE;
+        process.stdout.write("PASS Hyperbot payload: bundled runtime present, JiuwenSwarm and adapter absent\n");
+      } else {
+        // Legacy profile-only payloads still need an external Hyperbot stub.
+        Object.assign(context.env, {
+          SCIENCE_AGENT_HYPERBOT_URL: "http://127.0.0.1:1",
+          SCIENCE_AGENT_HYPERBOT_TOKEN: randomBytes(32).toString("hex"),
+          SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN: randomBytes(32).toString("hex"),
+          SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE: "science-smoke",
+        });
+        process.stdout.write("PASS Hyperbot payload: profile included (external headless), JiuwenSwarm and adapter absent\n");
+      }
+    }
     const extractLine = firstMatchingLine(extract.output, /Unpacked the runtime payload into/)
       ?? "payload manifest extracted";
     process.stdout.write(`PASS extract exit=0: ${extractLine}\n`);
+
+    if (!options.keepWork) await rm(extractDirectory, { recursive: true, force: true });
 
     // run --help: USAGE 现在带 run 选项段
     const runHelp = await runCommand(options.binary, ["run", "--help"], context);
@@ -260,8 +333,11 @@ export async function smokeBinary(options) {
       process.stdout.write(`PASS run no-serve: reported ECONNREFUSED\n`);
     }
 
-    const serve = await runServe(options.binary, context, options.timeoutMs);
-    await runServe(options.binary, context, options.timeoutMs, true);
+    const serve = await runServe(options.binary, context, options.timeoutMs, false, manifest);
+    await runServe(options.binary, context, options.timeoutMs, true, manifest);
+    if (manifest.agentBackend === "hyperbot" && manifest.hyperbot?.home) {
+      process.stdout.write("PASS bundled Hyperbot: cold and warm starts reached readiness without an external service\n");
+    }
     process.stdout.write("PASS memory graph: bundled service, authentication, write/query, restart persistence and shutdown cleanup\n");
     process.stdout.write(
       `PASS serve exit=0 after SIGTERM, health=${serve.healthStatus}: ${serve.readyLine}\n`,

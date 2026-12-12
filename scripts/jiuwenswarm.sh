@@ -136,8 +136,10 @@ import re, sys
 path = sys.argv[1]
 window = sys.argv[2].strip()
 text = open(path, encoding="utf-8").read()
-# MCP tools must be direct tools: the adapter reaches the model through its own proxy under
-# the tool names ScienceDiscovery defined, and a deferred tool would need tool_search first.
+# Keep SDK ProgressiveToolRail disabled: ScienceDiscovery's model gateway owns
+# run-scoped tool_search and visible-schema promotion while executor registration stays fixed.
+# Enabling both creates independent catalogs/promotion states. This intentionally rewrites
+# hand-edited instance config on setup/start; it does not disable gateway discovery.
 text, count = re.subn(r"^progressive_tool_enabled:.*$", "progressive_tool_enabled: false", text, flags=re.M)
 if count == 0:
     text = "progressive_tool_enabled: false\n" + text

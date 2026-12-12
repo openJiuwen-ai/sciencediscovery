@@ -234,13 +234,19 @@ export function classifyModelWireError(error: unknown): ModelWireErrorClass {
   }
   const code = details.map(detail => detail.code ?? "").join(" ");
   if (/TIMEOUT|TIMEDOUT/i.test(code)) return "timeout";
-  if (/(?:^|\s)UND_ERR_/.test(code) || /(?:^|\s)(?:ECONN|EHOST|ENET|EAI_|EPIPE)/.test(code)) return "network";
+  // Mid-stream HTTP/2 resets from Node/undici (Release CI research-33/34:
+  // `Stream closed with error code NGHTTP2_INTERNAL_ERROR` / `ERR_HTTP2_*`)
+  // are the same class as UND_ERR_SOCKET / ECONNRESET: retryable transport.
+  if (/(?:^|\s)UND_ERR_/.test(code)
+    || /(?:^|\s)ERR_HTTP2_/.test(code)
+    || /(?:^|\s)NGHTTP2_/.test(code)
+    || /(?:^|\s)(?:ECONN|EHOST|ENET|EAI_|EPIPE)/.test(code)) return "network";
   const name = details.map(detail => detail.name ?? "").join(" ");
   const message = details.map(detail => detail.message).join(" ");
   if (name === "AbortError" || name === "TimeoutError" || /\baborted\b/i.test(message)) return "aborted";
   if (/timed? ?out/i.test(message)) return "timeout";
   if (/malformed|unparseable|JSON/i.test(message)) return "parse";
-  if (/model endpoint is unavailable|fetch failed|socket|connection|terminated/i.test(message)) return "network";
+  if (/model endpoint is unavailable|fetch failed|socket|connection|terminated|NGHTTP2_|ERR_HTTP2_|Stream closed with error code/i.test(message)) return "network";
   if (/model stream|model returned|chat completion|completion omitted|changed an already streamed/i.test(message)) return "invalid_response";
   return "unknown";
 }
@@ -282,10 +288,14 @@ export interface ModelClientPolicy {
   fetchImpl?: typeof fetch;
   /** Auxiliary completions may normalize a provider JSON response to a stream request. */
   acceptJsonResponse?: boolean;
+  /** The caller's token budget depends on the explicit thinking control reaching the provider. */
+  preserveThinkingControl?: boolean;
   maxRetries: number;
   maxTokens: number;
   requestTimeoutMs: number;
   maxResponseBytes?: number;
+  /** Optional wire limit for text/event-stream framing. JSON keeps maxResponseBytes. */
+  maxEventStreamBytes?: number;
   temperature?: number;
   topP?: number;
   thinking?: { type: string };
@@ -328,7 +338,7 @@ export function isModelInputTooLargeError(error: unknown): boolean {
   return CONTEXT_OVERFLOW_MARKERS.some((marker) => message.includes(marker));
 }
 
-export const DEFAULT_MODEL_MAX_TOKENS = 16_384;
+export const DEFAULT_MODEL_MAX_TOKENS = 65_536;
 
 export function resolveModelClientPolicy(env: NodeJS.ProcessEnv = process.env): ModelClientPolicy {
   // Mirrors the reserved minimal LLM config surface: request timeout and retry
@@ -397,7 +407,7 @@ export function modelEndpointIdentity(endpoint: ModelEndpoint): string {
   try { return new URL(endpoint.baseUrl).origin; } catch { return "invalid"; }
 }
 
-const UPSTREAM_REQUEST_ID_HEADERS = ["x-request-id", "request-id", "openai-request-id", "x-oneapi-request-id", "x-amzn-requestid"] as const;
+const UPSTREAM_REQUEST_ID_HEADERS = ["x-request-id", "request-id", "openai-request-id", "x-oneapi-request-id", "x-amzn-requestid", "cf-ray"] as const;
 
 function upstreamRequestIdOf(headers: Record<string, string | string[] | undefined>): string | undefined {
   for (const key of UPSTREAM_REQUEST_ID_HEADERS) {
@@ -651,7 +661,9 @@ async function requestWithRetry(options: RequestOptions, recorder: ModelWireReco
       throw new Error(`Model endpoint is unavailable: ${lastError.message}`);
     }
     if (statusCode >= 200 && statusCode < 300) {
-      const body = boundedModelBody(responseBody, dispatcher, options.policy.maxResponseBytes);
+      const isEventStream = /^text\/event-stream(?:\s*;|$)/i.test(contentType);
+      const cap = isEventStream ? options.policy.maxEventStreamBytes ?? options.policy.maxResponseBytes : options.policy.maxResponseBytes;
+      const body = boundedModelBody(responseBody, dispatcher, cap);
       if (options.policy.acceptJsonResponse && /^application\/(?:[\w.-]+\+)?json(?:\s*;|$)/i.test(contentType ?? "")) {
         const chunks: Uint8Array[] = [];
         for await (const chunk of body) {
@@ -696,12 +708,18 @@ async function requestWithRetry(options: RequestOptions, recorder: ModelWireReco
   throw lastError ?? new Error("Model request failed");
 }
 
+export class ModelResponseSizeError extends Error {
+  constructor(limit: number) {
+    super(`Model response exceeds the byte limit (${limit} bytes)`);
+  }
+}
+
 async function* boundedModelBody(body: AsyncIterable<Uint8Array>, dispatcher?: Dispatcher, cap = 16 * 1024 * 1024) {
   let bytes = 0;
   try {
     for await (const chunk of body) {
       bytes += chunk.byteLength;
-      if (bytes > cap) throw new Error("Model response exceeds the byte limit");
+      if (bytes > cap) throw new ModelResponseSizeError(cap);
       yield chunk;
     }
   } finally {
@@ -1066,9 +1084,10 @@ function rejectedFieldsFallback(request: ThinkingControlRequest, status: number 
   return { fallback, fields };
 }
 
-function withoutKnownRejectedFields(endpoint: ModelEndpoint, request: ThinkingControlRequest): ThinkingControlRequest {
-  const fields = rejectedFieldsByEndpoint.get(rejectedFieldEndpointKey(endpoint));
-  return (fields?.size ? withoutFields(request, [...fields]) : undefined) ?? request;
+function withoutKnownRejectedFields(endpoint: ModelEndpoint, request: ThinkingControlRequest, preserveThinkingControl: boolean): ThinkingControlRequest {
+  const known = rejectedFieldsByEndpoint.get(rejectedFieldEndpointKey(endpoint));
+  const fields = [...(known ?? [])].filter(field => !preserveThinkingControl || !thinkingControlFields.includes(field));
+  return (fields.length ? withoutFields(request, fields) : undefined) ?? request;
 }
 
 function rememberRejectedFields(endpoint: ModelEndpoint, fields: Iterable<string>): void {
@@ -1154,7 +1173,8 @@ async function streamOpenAiTurn(
   recorder: ModelWireRecorder,
 ): Promise<ModelTurn> {
   const variant = endpointVariant(endpoint);
-  let request = withoutKnownRejectedFields(endpoint, createModelRequest(endpoint, systemPrompt, history, tools, policy, true));
+  const preserveThinkingControl = policy.preserveThinkingControl === true;
+  let request = withoutKnownRejectedFields(endpoint, createModelRequest(endpoint, systemPrompt, history, tools, policy, true), preserveThinkingControl);
   // A provider may report unknown fields one 400 at a time, so each 400 strips
   // only the fields it names and the request is reissued. The memory is written
   // once such a request actually succeeds: a fallback that itself fails (429,
@@ -1169,7 +1189,7 @@ async function streamOpenAiTurn(
     } catch (error) {
       lastError = error;
       const retry = retryWithoutRejectedFields(request, error);
-      if (!retry) throw error;
+      if (!retry || (preserveThinkingControl && [...retry.fields].some(field => thinkingControlFields.includes(field)))) throw error;
       for (const field of retry.fields) rejectedHere.add(field);
       recorder.retry("provider_http");
       request = retry.fallback;

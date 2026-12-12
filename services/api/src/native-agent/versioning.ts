@@ -194,7 +194,8 @@ export class AgentVersionRecorder<M extends RuntimeMessage, I, U> implements Tur
     await this.refs.commit(this.store, `agents/${encodeURIComponent(this.options.agentId)}/trajectories/${encodeURIComponent(this.options.trajectoryId)}`, null, start);
   }
 
-  async beforeTurn({ turn, history }: Parameters<TurnLifecycle<M, I, U>["beforeTurn"]>[0]): Promise<void> {
+  async beforeTurn({ turn, history }: Parameters<TurnLifecycle<M, I, U>["beforeTurn"]>[0],
+    captureInputView?: () => Promise<StateView | undefined>): Promise<void> {
     this.turnObservations = [];
     this.currentTurn = turn;
     this.activeContext = undefined;
@@ -202,7 +203,8 @@ export class AgentVersionRecorder<M extends RuntimeMessage, I, U> implements Tur
     this.responseIdTurn = undefined;
     this.children = [];
     this.assemblyTrace = null;
-    this.before = await this.state(turn, "before", history);
+    this.inputView = captureInputView ? await captureInputView() : undefined;
+    this.before = await this.state(turn, "before", history, this.inputView);
   }
 
   trace(record: unknown): void { this.assemblyTrace = jsonValue(record); }

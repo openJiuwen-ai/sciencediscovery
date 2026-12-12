@@ -91,6 +91,33 @@ test('PRs without selected Web cases require builds; merge requires E2E; daily a
   }
 });
 
+test('all distribution profiles require the JiuwenSwarm Docker image independently of the test backend',()=>{
+  for (const profile of ['pr','daily','release']) {
+    for (const backend of ['hyperbot', 'jiuwenswarm', 'legacy']) {
+      const policy = route('workflow_dispatch', profile, backend);
+      assert.equal(policy.backend, backend);
+      assert.equal(policy.distribution, true);
+      assert.equal(policy.binary, true);
+      assert.equal(policy.docker, true);
+    }
+    const hyperbot = route('workflow_dispatch', profile, undefined, null, undefined, {
+      desktopSpecFiles: ['system-readiness.spec.ts'],
+    });
+    const needs = Object.fromEntries(['policy','l1','ut','st','st-legacy','st-real','e2e-plan','e2e','desktop-mocked','desktop-system','real-merge','real-scheduled','binary','docker','windows-desktop','macos-desktop'].map(n=>[n,{result:'success'}]));
+    needs.policy = { result: 'success', outputs: Object.fromEntries(Object.entries(hyperbot).map(([k,v])=>[k,String(v)])) };
+    if (profile === 'pr') {
+      for (const name of ['real-merge','real-scheduled','windows-desktop','macos-desktop','st-real']) needs[name] = { result: 'skipped' };
+    } else {
+      needs['real-merge'] = { result: 'skipped' };
+    }
+    assert.deepEqual(gate(profile, needs), [], profile);
+    for (const result of ['skipped', 'failure', 'cancelled', undefined]) {
+      assert.ok(gate(profile, { ...needs, docker: { result } }).some(problem => problem.startsWith('docker:')), profile);
+    }
+  }
+  assert.equal(route('workflow_dispatch', 'pr').backend, 'hyperbot');
+});
+
 test('backend changes execution identity but never selects a different case',()=>{
   const a=plan(),b=plan('legacy');
   assert.deepEqual(a.entries.map(e=>e.id),b.entries.map(e=>e.id));

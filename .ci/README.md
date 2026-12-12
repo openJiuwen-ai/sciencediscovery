@@ -8,6 +8,10 @@ Evolve distribution journey honor `SCIENCE_AGENT_PYPI_INDEX`; the distribution
 journey also honors `BINARY_CACHE_DIR` for checksum-verified runtime archives
 and `evolve-<pinned-commit>.tar.gz` release sources; the installer verifies the
 source's pinned size and hash before using cached bytes.
+To use package mirrors in disposable real E2E stacks, set `CI_E2E_PIP_SOURCE`
+and/or `CI_E2E_CONDA_SOURCE` to an environment source preset (for example,
+`tsinghua`). The fixture saves and reads back the application settings before
+starting journeys. Omit a setting to keep that package manager's preset.
 Here the `e2e` layer is the mocked browser subset, not the definition of all
 E2E: public API, CLI and local-stack user journeys also qualify when they use
 the real product entry path and assert user outcomes. Their separate driver
@@ -84,11 +88,18 @@ configuration uses one worker and zero retries. Real runs require
 `E2E_LLM_TOKEN` credentials, and every repetition incurs model usage.
 Omitting `CI_E2E_REPEAT_EACH` leaves normal gate execution unchanged.
 
-Use `--backend jiuwenswarm|legacy`, `CI_E2E_BACKEND`, or the workflow's `backend`
-input. `legacy` means the native loop; JiuwenSwarm is the default. The backend
-changes execution identity, not selection. Run each backend explicitly if both
-must gate; one backend's pass never certifies another. An explicit CLI backend
-wins over the environment. No automatic second backend or fallback is added.
+Use `--backend jiuwenswarm|legacy|hyperbot` or `CI_E2E_BACKEND` locally.
+`legacy` selects the native loop. The local test CLI defaults to JiuwenSwarm.
+An explicit CLI backend wins over the environment. In GitHub Actions, an
+explicit `backend` input takes precedence over the `CI_E2E_BACKEND` repository
+variable, followed by the Hyperbot default. The repository variable can restore
+JiuwenSwarm validation in automatic CI and Nightly runs. Version-tag Release
+gates explicitly select Hyperbot. Each run selects one test backend.
+
+The test backend sets execution identity while preserving the case selection.
+Run each backend explicitly to obtain evidence for both. Distribution binaries
+and installers default to Hyperbot regardless of the test backend. To build
+JiuwenSwarm installers, use the Package workflow's `package-backend` input.
 
 A browser identity contains case ID, OS/architecture and backend. The plan also
 records candidate SHA, model and judge names and an evaluator/input fingerprint.
@@ -97,9 +108,28 @@ An unsupported required capability fails preflight without dropping the case.
 Mock fixtures (`standard`, `research`, `literature`) still own separate stacks;
 no fake research fixture is injected into real tests.
 
+For Hyperbot, set `SCIENCE_E2E_HYPERBOT_HOME` to an unpacked, compatible
+deployment on the test host. Set `SCIENCE_E2E_HYPERBOT_PYTHON` when using a
+separate Worker environment. The E2E launcher checks the Worker, model-route,
+catalog and claim contracts and uses an isolated Hyperbot database for each
+batch. Playwright checks the authenticated API's configured executor before
+reporting Hyperbot results. Plans retain cases that require the Swarm-specific
+research and literature fixtures, and preflight reports those requirements.
+
+```bash
+pnpm test:list --profile pr --slice e2e --backend hyperbot
+pnpm ci:e2e -- --backend hyperbot --shard standard-journeys
+```
+
+Use **Full Hyperbot E2E** in Actions to dispatch the full platform journeys.
+Hyperbot Real E2E search uses repository `JINA_API_KEY` through the SD gateway
+(before DeepSeek's process-key relay). Hyperbot's DeepResearchBench citation
+reader still uses `DEEPSEEK_API_KEY`; the Hyperbot CI launcher reuses
+`E2E_LLM_TOKEN` when a separate DeepSeek key is omitted.
+
 The real matrix is generated from the frozen catalog: one serialized worker holds
 all L3 cases; each research case gets a separate job, with at most two workers
-running concurrently by default. Manual runs can explicitly select 1, 2 or 4
+running concurrently by default. Manual runs can explicitly select 1, 2, 4, or 8
 via `max-parallel`; other values fail planning before any worker starts.
 The aggregate compares every shard to the parent plan's
 SHA, configuration and exact identities, then requires
@@ -289,6 +319,8 @@ Require approval of the current PR head and dismiss stale approvals. Start
 with queue build concurrency 1 and **Only merge non-failing pull requests**.
 Allow enough queue status-check time for L1/UT/ST + mocked and real setup/testing.
 Linux binary and Docker distribution jobs run in PR and daily/release profiles.
+Docker checks the shipped JiuwenSwarm image independently of the selected test
+backend and verifies JiuwenSwarm through the authenticated health endpoint.
 The `daily` and `release` gates also build and verify the ad-hoc signed macOS
 ARM64 DMG and updater ZIP. The Actions installer artifact contains only the DMG.
 The Windows desktop installer runs in `daily`, `release`, and the
@@ -555,6 +587,13 @@ prepare one task selected by the frozen plan, at dataset revision
 The DRB evaluator remains pinned to `852f4022d1f98fb707222e395405136e8f0e8d52`.
 Missing prerequisites fail before model calls; they do not filter selection.
 
+`observe-real-shard.sh` wraps the shard command of every real worker. It
+writes a host baseline, the system journal lines that name privilege use,
+memory exhaustion or a shutdown, and a memory, disk and load sample every five
+minutes to the step log. They are the only record left when GitHub stops a
+hosted runner before a worker finishes, because that job's upload steps never
+run. The observation is best effort and never changes the shard's exit status.
+
 Research preparation and `run-research-python.sh unit` share the exact pins in
 `research-requirements.txt` and require binary wheels, including on Python 3.14.
 Both default to Python 3.14 independently of the product service environments;
@@ -685,7 +724,7 @@ concurrency group, independent of the branch's ordinary CI.
 The release profile runs the cumulative CI gates and complete real E2E suite,
 including the L3/L4 cases and all 45 active public BiomniBench-DA tasks.
 The shared real E2E workflow defaults to two concurrent workers across the
-whole matrix. The Release dispatch accepts `max-parallel` values of 1, 2 or 4.
+whole matrix. Manual runs accept `max-parallel` values of 1, 2, 4, or 8.
 Invalid reusable-workflow inputs fail planning before any worker starts.
 Merge queue, nightly and release-tag runs use two workers.
 
@@ -776,7 +815,8 @@ Rows include every selected identity, ordered by recorded `started_at`, then
 untimed cases by case ID. Score uses only `evaluation.overall_score`,
 `evaluation.total_score`, or `evaluation.score`, in that order. Duration uses
 only `generation_duration_ms / 60000`; it never falls back to end-to-end or
-worker wall time. Generated tokens use recorded completion/output tokens,
+worker wall time. Evaluation duration uses only `evaluation.duration_seconds / 60`
+(`evaluation min`). Generated tokens use recorded completion/output tokens,
 judge tokens and totals retain their recorded scopes, and no split is inferred
 from a total. Peak RSS bytes are divided by `1024 ** 3` for the fixed memory
 column. Missing optional measurements display `n/a` and do not affect gating.

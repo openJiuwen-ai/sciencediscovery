@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { EvolveGoal, SessionRun } from "@sciencediscovery/schema";
 import { nativeArtifactFixture, waitFor } from "./native-artifact.fixture.js";
-import { ownedHttp } from "./http.fixture.js";
+import { ownedHttp, ownedModelToolNames } from "./http.fixture.js";
 import { EvolutionStore } from "./evolution/store.js";
 import { CandidateSources } from "./evolution/candidates.js";
 
@@ -29,10 +29,12 @@ test("R2-SAPI-003 real Native get_evolve_run scopes explicit, prefixed and impli
   const aRun = await seed(f.sessionId, "FOREIGN_OWNED_CANDIDATE_A", 0.987654321);
   const invoke = async (sessionId: string, runId?: string) => {
     const before = f.modelRequests.length;
-    f.planned.push({ name: "get_evolve_run", arguments: runId ? { runId } : {} });
+    f.planned.push({ name: "get_evolve_run", arguments: runId ? { runId } : {}, discover: true });
     const response = await f.api.json(`/api/sessions/${sessionId}/runs`, { content: "Read the owned evolution result through its tool." }, "POST"); assert.equal(response.status, 201); const run = await response.json() as SessionRun;
     const final = await waitFor(async () => await (await f.api.request(`/api/sessions/${sessionId}/runs/${run.id}`)).json() as SessionRun, value => !["queued", "running"].includes(value.status)); assert.equal(final.status, "completed");
-    const sent = f.modelRequests.slice(before); assert.ok((sent[0]?.tools as Array<{ function: { name: string } }>).some(row => row.function.name === "get_evolve_run")); assert.equal(f.planned.length, 0);
+    const sent = f.modelRequests.slice(before);
+    assert.ok(sent.some(request => ownedModelToolNames(request).includes("get_evolve_run")));
+    assert.equal(f.planned.length, 0);
     return JSON.stringify(sent);
   };
   for (const id of [aRun.id, `subtask:evolve:${aRun.id}`, undefined]) {

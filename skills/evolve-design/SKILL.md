@@ -1,6 +1,6 @@
 ---
 name: evolve-design
-description: Use when the user wants to improve something by repeated search rather than one edit — a program, a prompt, a document, a pipeline, a configuration, an experimental protocol. Triggers on `/evolve-design`, "把这个做得更好", "搜索一个更好的方案", or any request to optimise against a measurable target. Runs a short checkpointed design conversation, verifies the scoring can rank candidates, then calls `create_evolve_run`. Not for a single fix, a refactor, or a question about existing code.
+description: Design iterative searches over programs, prompts, documents or other candidates against a measurable target. Use for /evolve-design or requested repeated optimization; not one-off fixes, refactors or code questions.
 metadata:
   version: 1.3.0
 ---
@@ -316,6 +316,8 @@ does. Set one only for a reason you can give in a line:
 > **Checkpoint 3** (`step: 3`). Show the shape in the card: what one unit is, how much is held
 > out, how many expansions with how many workers, and roughly what that costs in time and model
 > calls.
+> Keep the parent Run's thinking mode and effort unless the user asked to change them. Omit those
+> fields from both tools when inheriting, so the budget preview and the search use the same settings.
 > Call `get_evolve_budget` first and read the money line off it — the per-call token ceiling you
 > will actually get, times the expansion count, against the run's total token cap. Call it rather
 > than guessing: the ceiling depends on whether this endpoint can turn thinking off at all, and

@@ -55,7 +55,7 @@ NDJSON export.
 
 ## Components and data flow
 
-The diagram and `ProviderModelClient.invoke` details below describe the **native recorder path**. JiuwenSwarm model calls travel through the adapter and API model gateway and are recorded by `jiuwenswarm-trajectory.ts`; its flattened system prompt does not provide the native context-section provenance. See [Agent backends](../reference/agent-backends.md).
+The diagram and `ProviderModelClient.invoke` details below describe the **native recorder path**. The API model gateway records JiuwenSwarm and Hyperbot calls through `external-agent-trajectory.ts`. The trajectory attributes the assembled system prompt to the selected executor as a single section. For Hyperbot, this covers executions that use the ScienceDiscovery model gateway. See [Agent backends](../reference/agent-backends.md).
 
 ```text
 NativeAgent / AgentVersionRecorder ── existing SessionStore Run-event JSONL

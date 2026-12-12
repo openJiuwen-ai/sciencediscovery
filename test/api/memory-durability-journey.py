@@ -1245,10 +1245,10 @@ def memory_log_process_restart_appends_without_overwriting(sidecar):
 def web_attachment_canonicalizes_tracking_variants(sidecar):
     sidecar.start()
     observed_products(sidecar, "lookup", [web_note("HTTP://Example.Test/owned-note/?utm_source=owned#notes", title="Original note")])
-    assert web_content(sidecar, "url:" + WEB_NOTE) == {"content_hash": None, "reason": None}
+    assert web_content(sidecar, "url:" + WEB_NOTE) == {"content_hash": None, "found": True, "reason": None}
     reopen_graph(sidecar)
     observed_products(sidecar, "fetch", [web_note(content_hash="hash-of-owned-data")])
-    assert web_content(sidecar, "url:" + WEB_NOTE) == {"content_hash": "hash-of-owned-data", "reason": None}
+    assert web_content(sidecar, "url:" + WEB_NOTE) == {"content_hash": "hash-of-owned-data", "found": True, "reason": None}
     pages = [row for row in sidecar.snapshot()["nodes"] if "WebPage" in row["labels"]]
     assert len(pages) == 1 and pages[0]["properties"]["url"] == WEB_NOTE
     assert pages[0]["properties"]["title"] == "Original note"
@@ -1298,23 +1298,25 @@ def web_attachment_cleanup_keeps_another_sessions_same_url(sidecar):
     assert web_content(sidecar, "url:" + WEB_NOTE, "second")["content_hash"] == "secondary-content"
     sidecar.call("/cleanup/session", {"session_id": "owned-session"})
     reopen_graph(sidecar)
-    assert web_content(sidecar, "url:" + WEB_NOTE) == {"content_hash": None, "reason": None}
-    assert web_content(sidecar, "url:" + WEB_NOTE, "second")["content_hash"] == "secondary-content"
+    assert web_content(sidecar, "url:" + WEB_NOTE) == {"content_hash": None, "found": False, "reason": None}
+    assert web_content(sidecar, "url:" + WEB_NOTE, "second") == {
+        "content_hash": "secondary-content", "found": True, "reason": None,
+    }
 
 
 def web_attachment_distinguishes_provider_outage_and_missing_content(sidecar):
     sidecar.start()
     observed_products(sidecar, "owned-found-page", [web_note(content_hash="dated-reading")])
-    assert web_content(sidecar, "missing-page") == {"content_hash": None, "reason": None}
+    assert web_content(sidecar, "missing-page") == {"content_hash": None, "found": False, "reason": None}
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))
         endpoint = f"http://127.0.0.1:{reserved.getsockname()[1]}"
         sidecar.call("/internal/neo4j-password", {"password": "owned-unsupported", "http_uri": endpoint, "user": "neo4j"})
         assert sidecar.call("/internal/backend", {"backend": "neo4j"})["status"] == "degraded"
     degraded = web_content(sidecar, "url:" + WEB_NOTE)
-    assert degraded == {"content_hash": None, "reason": "memory_graph_unreachable"}
+    assert degraded == {"content_hash": None, "found": None, "reason": "memory_graph_unreachable"}
     reopen_graph(sidecar)
-    assert web_content(sidecar, "url:" + WEB_NOTE) == {"content_hash": "dated-reading", "reason": None}
+    assert web_content(sidecar, "url:" + WEB_NOTE) == {"content_hash": "dated-reading", "found": True, "reason": None}
 
 
 def web_attachment_discards_keyless_products_but_keeps_valid_owned_output(sidecar):

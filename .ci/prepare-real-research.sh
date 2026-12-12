@@ -2,8 +2,13 @@
 # Copyright (C) 2026 Huawei Technologies Co., Ltd
 # SPDX-License-Identifier: Apache-2.0
 set -euo pipefail
-required=(E2E_LLM_BASE_URL E2E_LLM_MODEL E2E_LLM_TOKEN E2E_JUDGE_BASE_URL E2E_JUDGE_MODEL E2E_JUDGE_TOKEN)
-if [[ -n "${CI_BIOMNI_CASE_ID:-}" ]]; then required+=(HF_TOKEN); else required+=(JINA_API_KEY HF_TOKEN); fi
+required=(E2E_LLM_BASE_URL E2E_LLM_MODEL E2E_LLM_TOKEN E2E_JUDGE_BASE_URL E2E_JUDGE_MODEL E2E_JUDGE_TOKEN HF_TOKEN)
+# Hyperbot Real E2E (including Biomni shards) searches via env JINA_API_KEY.
+# JiuwenSwarm research workers still need it for the DRB reader; Biomni-only
+# Jiuwen shards do not.
+if [[ "${CI_E2E_BACKEND:-jiuwenswarm}" == "hyperbot" || -z "${CI_BIOMNI_CASE_ID:-}" ]]; then
+  required+=(JINA_API_KEY)
+fi
 for name in "${required[@]}"; do
   if [[ -z "${!name:-}" ]]; then echo "BLOCKED: missing $name" >&2; exit 2; fi
 done

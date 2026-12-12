@@ -31,6 +31,8 @@ export interface RunChainPollOptions<R extends RunChainRun> {
   sleep?: (ms: number) => Promise<void>;
   /** One read-only observation of the Session, given the timeout it may use. */
   read: (timeoutMs: number) => Promise<RunChainPollRead<R>>;
+  /** Lets the journey process pending test permissions after a successful read. */
+  afterRead?: () => Promise<unknown>;
 }
 
 export interface RunChainPollResult<R extends RunChainRun> {
@@ -72,6 +74,7 @@ export async function waitForRunChainSettled<R extends RunChainRun>(
       const { runs, activity } = await options.read(requestTimeout);
       recovery.succeeded();
       lastReadError = undefined;
+      await options.afterRead?.();
       const settled = settler.observe(runs, activity.executions ?? [], rootRunId, now(), quietMs, activity.timers ?? []);
       if (settled) return settled;
     } catch (error) {

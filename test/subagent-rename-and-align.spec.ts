@@ -18,6 +18,7 @@ import type { AddressInfo } from "node:net";
 import { expect, type Page } from "@playwright/test";
 
 import { test } from "./helpers/e2e.ts";
+import { chunkToolNames, replyWithDiscovery, scenarioMessages } from "./helpers/tool-discovery.mjs";
 import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 
 // Static suite metadata is inherited by each framework-expanded journey.
@@ -61,12 +62,14 @@ function startMockLlmServer(): Promise<{ baseUrl: string; stop: () => Promise<vo
     request.on("end", async () => {
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
         messages?: Array<{ content?: string; role?: string }>;
+        tools?: Array<{ function?: { name?: string } }>;
       };
       const systemPrompt = body.messages?.find((m) => m.role === "system")?.content ?? "";
-      const hasToolResult = body.messages?.some((m) => m.role === "tool") ?? false;
+      const hasToolResult = scenarioMessages(body.messages ?? []).some((m) => m.role === "tool");
       const isSubagent = systemPrompt.includes("Applied subagent preset general-purpose");
 
       const sse = (chunks: unknown[]) => {
+        if (replyWithDiscovery(body, chunkToolNames(chunks), response)) return;
         response.writeHead(200, {
           "content-type": "text/event-stream",
           "cache-control": "no-cache",
@@ -426,11 +429,13 @@ test.describe("Subagent rename and align user scenario E2E", () => {
       request.on("end", async () => {
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
           messages?: Array<{ content?: string; role?: string }>;
+          tools?: Array<{ function?: { name?: string } }>;
         };
         const systemPrompt = body.messages?.find((m) => m.role === "system")?.content ?? "";
         const isSubagent = systemPrompt.includes("Applied subagent preset general-purpose");
-        const hasToolResult = body.messages?.some((m) => m.role === "tool") ?? false;
+        const hasToolResult = scenarioMessages(body.messages ?? []).some((m) => m.role === "tool");
 
+        if (!isSubagent && !hasToolResult && replyWithDiscovery(body, ["task"], response)) return;
         response.writeHead(200, { "content-type": "text/event-stream" });
         if (isSubagent) {
           // Delay longer than the 5-second subagent timeout to force a timeout

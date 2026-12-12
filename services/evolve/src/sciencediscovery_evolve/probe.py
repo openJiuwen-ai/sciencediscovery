@@ -93,6 +93,18 @@ class ProbeError(RuntimeError):
     """The probe could not be taken, which is not the same as failing it."""
 
 
+#: How many of a judged probe's gradings are in flight at once.
+#:
+#: The probe blocks the call that asked for it for its whole length, and a
+#: judged one is a model call per gate shard — for the starting point, and
+#: again for its damaged copy. Taken one after another, sixteen slow gradings
+#: are minutes of a turn that can do nothing else: long enough, on a slow
+#: judge, to outlast the request that was waiting for the answer. The search
+#: keeps grading one shard at a time; it already has ``workers`` candidates in
+#: flight, and this is only the one answer everything else waits for.
+PROBE_GRADING_CONCURRENCY = 4
+
+
 class _SelfDeadline:
     """A stop predicate the probe sets for itself, on the search's own clock.
 
@@ -359,6 +371,7 @@ def run_probe(spec: RunSpec) -> Dict[str, Any]:
                 spec.rubric, _scale_of(spec), spec.source_material,
             ),
             baseline_text=spec.baseline_code,
+            concurrency=PROBE_GRADING_CONCURRENCY,
         )
         shards = tuple(range(_gate_count(spec)))
         damaged, label = _EMPTY_WORDS, "content replaced with empty phrases"

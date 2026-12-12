@@ -24,7 +24,7 @@ node scripts/perf-gate.mjs <log> --json
 node scripts/perf-gate.mjs <log> --fail-on-regression   # 发布跑或两连击时用
 node scripts/perf-gate.mjs <log> --hang-only             # CI 机器无本机基线时
 
-# 单测（46 项，fixture 钉死 2026-11-24 真机实数）
+# 单测（48 项，fixture 钉死 2026-11-24 真机实数）
 node --experimental-strip-types --no-warnings --test test/perf-budget.test.ts
 ```
 
@@ -288,3 +288,31 @@ dataDir（重启后短路跳过解包）、有首次解包 1.0G、有人在 UI �
   hang-only）的 regression 行才进链。runner 本机基线（P3-2）落地后，
   换回全量判定，timing 的 regression 行才会进链。PR/README 承诺的
   “同一回归两连击升 fail”在 timing 侧到时生效，当前只对 size 生效。
+
+## Linux 单文件二进制（看板可 ingest 子集）
+
+Linux **没有** Electron 桌面安装包：`application/electron-builder.yml` 只有
+win (NSIS) + mac (DMG/zip)。产品线是 `scripts/package-binary-release.sh`
+产出的单文件 `ScienceDiscovery-*-linux-{x86_64|aarch64}`（`./ScienceDiscovery serve`）。
+
+因此六指标里 **③首次初始化 / ④热启动 / ⑤首对话**（依赖 Electron shell
+timeline + `perf-smoke-*.sh|ps1`）在 Linux 上**客观上做不到**，禁止用假
+sessions 凑看板。
+
+已接线的最小可合并路径（`ci.yml` Binary release job）：
+
+```bash
+node application/scripts/perf-linux-binary-metrics.mjs --binary <built-binary>
+# SD_PERF_JSON_DIR → size.json / install.json / uninstall.json / capability.json
+# artifact: perf-metrics-linux-{x64|arm64}-<sha>
+```
+
+| 看板格 | Linux 现状 |
+| --- | --- |
+| ① 安装包大小 | 二进制文件 MB（component `installer`） |
+| ② 安装时长 | `ScienceDiscovery extract --to` 墙钟（`install-extract`） |
+| ③④⑤ 启动态 / 首对话 | **未测**（无桌面壳；见 capability.json） |
+| ⑥ 卸载残留 | extract 目录删除后的进程/足迹扫描（ports 在 extract-only 路径记 ok） |
+
+后续若要三端六指标对齐：给 electron-builder 加 linux 目标 +
+`perf-smoke-linux`，再上传 sessions.json。

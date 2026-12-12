@@ -67,7 +67,7 @@ Run knowledge discovery and evidence extraction, then integrate findings into a 
 
 1. Decompose the knowledge objective into sub-tasks, each scoped to exactly one sub-agent. **Each sub-agent supports multiple parallel instances** — the plan decides how to partition the work across them:
    - **Search sub-tasks** for `literature-searcher` — partition the source space along one or more axes: by database (PubMed, arXiv, clinical trials registry), by query variant, by time window, by source type (peer-reviewed, preprints, conference proceedings). Multiple search sub-tasks can run in parallel.
-   - **Extract sub-tasks** for `evidence-extractor` — partition the search results along one or more axes: by source cluster, by aspect (methods, results, limitations), by relevance tier. Multiple extract sub-tasks can run in parallel once their upstream search completes.
+   - **Extract sub-tasks** for `evidence-extractor` — partition the search results along one or more axes: by source cluster, by aspect (methods, results, limitations), by relevance tier. When there are 2+ search sub-tasks or >= 12 candidate sources, **always dispatch 2+ `evidence-extractor` instances in parallel** (paired 1:1 with each searcher or split by source batch) as soon as each upstream search completes, rather than funneling all sources into one sequential extractor.
 2. Map chained-input references (e.g., evidence-extractor needs literature-searcher's output before it can start). Chaining flows: search → extract (extract waits for search to finish).
 3. Schedule the sub-tasks:
    - **Independent sub-tasks** (no shared inputs) → run in parallel
@@ -169,6 +169,8 @@ Run knowledge discovery and evidence extraction, then integrate findings into a 
 - literature-searcher's output must already be in hand before launching evidence-extractor
 
 #### Step 2.4 — Integrate the Knowledge Summary
+
+Keep the summary concise and pointer-based: stitch sub-agent findings into `knowledge_summary.md` by referencing workspace data paths (`literature_sources.json`, `evidence.json`) rather than copying raw tables or long abstracts, so downstream handoffs stay fast.
 
 Stitch sub-agent outputs into a single Knowledge Summary(see summary format below) according to the following rules:
    1. **Schema rule** — all required sections present, no placeholder text
@@ -329,7 +331,7 @@ Always dispatch the report-writer to produce outputs. If the user specified outp
    [required — conda env name, venv path, or uv environment identifier to execute under.]
 
    ### Format Expectation  *(optional — only if the user specified one)*
-   — file name, file format, file location, etc. that the user requested. Omit the section entirely if the user did not specify any.
+   — copy any user-requested file name, path, heading rule, and file format verbatim (never rename or add topic prefixes such as `<topic>_evidence_brief.md` when the user requested `evidence_brief.md`). Omit the section entirely if the user did not specify any.
 
    ### Constraints  *(optional — only if the user specified any)*
    — audience, length, language, etc. that the user requested. Omit the section entirely if the user did not specify any.
@@ -339,21 +341,24 @@ Always dispatch the report-writer to produce outputs. If the user specified outp
 
 **Requirements**:
 - The output files are produced by the report-writer, not by you
+- Do NOT invent, rename, or add prefixes to user-requested output filenames — forward the exact filename/path verbatim
+- Keep coordinator handoffs lightweight: pass workspace summary and data file paths (`knowledge_summary.md`, `analysis_summary.md`, `evidence/*.csv`) directly to downstream subagents instead of re-reading every supporting table and copying large excerpts into task prompts
 - Do NOT impose your own format or scope preferences — only forward what the user requested (or nothing, if the user requested nothing)
 
 #### Step 5.2 — Validate the Reports
 
 Run the validations on the report:
-   - **Match User's Requirements** - if user has specified required file name, file format
+   - **Match User's Requirements** — if the user specified an exact filename, path, or format, verify the declared artifact matches it verbatim before accepting
    - **Traceability** — every finding traces to a source role
    - **No new claims** — the report cites, formats, and synthesizes without introducing claims absent from the domain reports
    - **Contradictions surfaced** — inter-domain contradictions are listed verbatim, not silently resolved
 
    **On failure** — ask for re-emit (max 1 retry).
+- Do NOT edit or rewrite `report-writer`'s deliverable yourself once format/delivery validation passes (`ok: true`) — post-audit edits invalidate the audit and force a redundant re-audit round.
 
 ### Step 6 — Final delivery
 
-Deliver whatever the report-writer produced to the user, with:
+Keep the final reply concise (do not paste the entire report body into chat). Deliver whatever the report-writer produced to the user, with:
    - Which domains ran, which round finalized each
    - Any unresolved issues
    - The iteration trail (`accepted` / iteration cap / format error / kick-back retry)

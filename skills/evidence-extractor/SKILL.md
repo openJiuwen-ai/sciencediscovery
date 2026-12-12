@@ -1,6 +1,6 @@
 ---
 name: evidence-extractor
-description: Use this skill when a research workflow needs source-grounded evidence extraction from a `literature_sources.json` package or compatible source list. Produces an integration-ready evidence package with claims, evidence, citations, confidence/strength labels, quality notes, and partial results when some sources cannot be processed. Not for literature search, deduplication, final report writing, cross-source synthesis, or workflow coordination.
+description: Extract cited claims, findings and confidence labels from supplied source lists. Use for source-grounded evidence packages, including partial results; not search, deduplication, report writing, final synthesis or coordination.
 ---
 
 # Evidence Extractor
@@ -9,7 +9,7 @@ description: Use this skill when a research workflow needs source-grounded evide
 
 Evidence Extractor reads provided source metadata and available source content, then extracts structured evidence items aligned to the research objective.
 
-This skill receives a source package or a compatible user-provided list, processes sources one by one, and returns structured evidence that a downstream synthesis step can integrate into a knowledge summary. It does not coordinate additional workers, search for additional literature, or require downstream consumers to reconstruct results from intermediate messages.
+This skill receives a source package or a compatible user-provided list, processes sources in parallel batches when possible (issuing independent `fetch_webpage` or `read_tool_result` calls together in one turn rather than one-by-one), and returns structured evidence that a downstream synthesis step can integrate into a knowledge summary. It does not coordinate additional workers, search for additional literature, or require downstream consumers to reconstruct results from intermediate messages.
 
 Core principle: the extractor reads and mines provided sources. It extracts evidence; it does not discover new sources or synthesize final conclusions.
 

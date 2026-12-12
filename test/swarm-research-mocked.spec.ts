@@ -5,6 +5,8 @@
 
 import { expect } from "@playwright/test";
 import { test } from "./helpers/e2e.ts";
+import { isHyperbotBackend, requireTaskDelegation } from "./helpers/task-delegation.ts";
+import { summarizeFixtureHistory } from "./helpers/model-compaction.ts";
 import { artifactTree, cleanupJourney, createProjectAndSession, openProjectSession,
   readRunActivity, scriptedModel, sendUserMessage, waitForRunTerminal } from "./helpers/journeys.ts";
 
@@ -26,14 +28,15 @@ import { artifactTree, cleanupJourney, createProjectAndSession, openProjectSessi
  * CostSideEffects: No billable API calls; temporary project and model removed in finally.
  */
 test("Swarm child tool failure recovers and parent delivers report", { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"] }, async ({ page, journey }, testInfo) => {
-  expect(process.env.E2E_SWARM_TASK !== "1", "BLOCKED: requires Swarm backend with platform task delegation (E2E_SWARM_TASK=1)").toBe(false);
+  requireTaskDelegation("BLOCKED: requires backend task delegation (E2E_SWARM_TASK=1 or Hyperbot E2E_TASK_DELEGATION=1)");
   test.setTimeout(240_000);
   journey.scenario({ goal: "Recover from a child tool error without losing the parent research run",
     preconditions: ["Swarm-backed isolated stack", "platform task delegation", "local sandbox"] });
+  const projectArtifactReadTool = isHyperbotBackend() ? "read_project_artifact" : "read_artifact";
   const stub = await scriptedModel([[
     { tool: "task", arguments: { description: "Collect fixture source notes", subagent_type: "general-purpose",
       prompt: "Prepare fixture-sources.md and return the declared source notes.", max_turns: 8, timeout_seconds: 120 } },
-    { tool: "read_artifact", arguments: { name: "fixture-sources.md", version: 1 } },
+    { tool: projectArtifactReadTool, arguments: { name: "fixture-sources.md", version: 1 } },
     { tool: "run_shell", arguments: { command: "printf '# Research report\n\nSynthesis based on fixture source notes.\n\n## Limitations\nSynthetic data only.\n' > fixture-report.md" } },
     { tool: "declare_artifact", arguments: { path: "fixture-report.md" } },
     { text: "Research complete. fixture-report.md synthesizes the child notes in fixture-sources.md; these are synthetic fixtures, not scientific evidence." },
@@ -42,7 +45,7 @@ test("Swarm child tool failure recovers and parent delivers report", { tag: ["@m
     { tool: "run_shell", arguments: { command: "printf '# Fixture source notes\n\nRecovery succeeded. Synthetic bird-navigation source.\n' > fixture-sources.md" } },
     { tool: "declare_artifact", arguments: { path: "fixture-sources.md" } },
     { text: "Recovered from the failed command and declared fixture-sources.md." },
-  ]);
+  ], { summary: summarizeFixtureHistory, captureContext: true });
   let fixture: Awaited<ReturnType<typeof createProjectAndSession>> | undefined;
   try {
     fixture = await createProjectAndSession(page, { approvalMode: "always_allow",
@@ -59,7 +62,7 @@ test("Swarm child tool failure recovers and parent delivers report", { tag: ["@m
     await expect(page.locator(".message.assistant").last()).toContainText("Research complete");
     expect(stub.calls.filter((call) => call.route === "subagent" && call.tool === "run_shell")).toHaveLength(2);
     expect(stub.calls.some((call) => call.route === "main" && call.tool === "declare_artifact")).toBe(true);
-    expect(stub.calls.some((call) => call.route === "main" && call.tool === "read_artifact")).toBe(true);
+    expect(stub.calls.some((call) => call.route === "main" && call.tool === projectArtifactReadTool)).toBe(true);
     await readRunActivity(page, { expandTools: true });
     // Tool output is lazy-rendered inside its own disclosure, independently
     // of the outer tool card. Open it before checking the visible content.
@@ -71,7 +74,7 @@ test("Swarm child tool failure recovers and parent delivers report", { tag: ["@m
     }
     // Expanding starts asynchronous child-stream reads. The terminal run and
     // the disclosure being open do not mean those results have rendered yet.
-    await expect.poll(async () => (await readRunActivity(page)).tools.some((tool) => /read_artifact/.test(tool.summary)
+    await expect.poll(async () => (await readRunActivity(page)).tools.some((tool) => tool.summary.includes(projectArtifactReadTool)
       && /Recovery succeeded/.test(tool.details)), { timeout: 30_000 }).toBe(true);
     await expect.poll(async () => (await readRunActivity(page)).tools.some((tool) => /task/.test(tool.summary)
       && /artifact_id/.test(tool.details) && /fixture-sources.md/.test(tool.details)), { timeout: 30_000 }).toBe(true);
@@ -86,6 +89,7 @@ test("Swarm child tool failure recovers and parent delivers report", { tag: ["@m
     expect((await waitForRunTerminal(page, fixture.session.id, followup.id, 60_000)).status).toBe("completed");
     await expect(page.locator(".message.assistant").last()).toContainText("Follow-up complete");
   } finally {
+    await testInfo.attach("scripted-model-calls", { body: JSON.stringify(stub.calls), contentType: "application/json" });
     try { if (fixture) await cleanupJourney(page, fixture); } finally { await stub.stop(); }
   }
 });

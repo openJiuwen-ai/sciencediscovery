@@ -16,7 +16,8 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
 import { Check } from "typebox/value";
@@ -96,7 +97,7 @@ test("run_shell describes the target-specific Windows shell contract", () => {
   assert.match(tools.find((tool) => tool.name === "check_runner")!.description, /platform, Shell, guaranteed utilities/);
 });
 
-test("Runner waiting instructions distinguish a requested card from repair authorization", async () => {
+test("Runner waiting tool documents automatic recovery and retains unresolved-operation compatibility", async () => {
   const calls: string[] = [];
   const tools = createWorkspaceTools(process.cwd(), {
     enabledConnectorIds: [], executePython: async () => ({}) as PythonExecutionResult,
@@ -106,10 +107,10 @@ test("Runner waiting instructions distinguish a requested card from repair autho
     },
   });
   const wait = tools.find(tool => tool.name === "wait_for_runner")!;
-  assert.match(wait.description, /does NOT create a pending operation/);
-  assert.match(wait.description, /does NOT repair the host/);
-  assert.match(wait.description, /do not ask for extra permission/);
-  assert.match(wait.description, /explain the blocker and finish/);
+  assert.match(wait.description, /readiness failures already pause automatically/);
+  assert.match(wait.description, /do not call this tool again for a completed recovery decision/);
+  assert.match(wait.description, /never repairs the host, grants permissions, executes or replays code/);
+  assert.match(wait.description, /unresolved failures/);
   assert.deepEqual(calls, []);
   await wait.execute("call", { operation_id: "blocked-operation" });
   assert.deepEqual(calls, ["blocked-operation"]);
@@ -928,12 +929,17 @@ test("read_file returns metadata for a binary file and never its bytes", async (
 
   const binary = await read.execute("read-binary", { path: "plot.png" });
   const binaryText = binary.content[0]?.type === "text" ? binary.content[0].text : "";
-  const payload = JSON.parse(binaryText) as { binary: boolean; mediaType: string; size: number };
-  assert.equal(payload.binary, true);
-  assert.equal(payload.mediaType, "image/png");
-  assert.equal(payload.size, png.length);
+  assert.match(binaryText, /attached to the next model request/);
+  assert.match(binaryText, /\[\[sd-vision-image:[0-9a-f-]{36}\]\]/);
   assert.equal(binaryText.includes(png.toString("base64").slice(0, 24)), false, "no base64 body");
   assert.equal(binaryText.includes("ZZZZZZZZ"), false, "no raw body");
+
+  await writeFile(resolve(root, "blob.bin"), Buffer.from([0x00, 0x01, 0x02, 0x03, 0xff, 0xfe]));
+  const opaque = await read.execute("read-opaque", { path: "blob.bin" });
+  const opaqueText = opaque.content[0]?.type === "text" ? opaque.content[0].text : "";
+  const payload = JSON.parse(opaqueText) as { binary: boolean; mediaType: string; size: number };
+  assert.equal(payload.binary, true);
+  assert.equal(payload.size, 6);
 
   const structure = await read.execute("read-pdb", { path: "5FHC.pdb" });
   assert.equal(
@@ -941,6 +947,23 @@ test("read_file returns metadata for a binary file and never its bytes", async (
     "HEADER    HYDROLASE   5FHC\nATOM      1  N   MET A   1\nEND\n",
     "a PDB file is read as text, not rejected as binary",
   );
+});
+
+test("read_file extracts text from a binary PDF instead of sending the model to run_shell", async (context) => {
+  const root = resolve(process.cwd(), ".tmp", `workspace-read-pdf-${process.pid}-${Date.now()}`);
+  await mkdir(root, { recursive: true });
+  context.after(() => rm(root, { force: true, recursive: true }));
+  await writeFile(resolve(root, "paper.pdf"), Buffer.from("JVBERi0xLjQKJeLjz9MKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCAyMDAgMjAwXSAvQ29udGVudHMgNCAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgNSAwIFIgPj4gPj4gPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCA0OCAvRmlsdGVyIC9GbGF0ZURlY29kZSA+PgpzdHJlYW0KeJxzClHQdzNUMDRSCElTMDJQMDQwUAhJUdDwSM3JyVcIcHHTVAjJUnANAQC7Qwm7CmVuZHN0cmVhbQplbmRvYmoKNSAwIG9iago8PCAvVHlwZSAvRm9udCAvU3VidHlwZSAvVHlwZTEgL0Jhc2VGb250IC9IZWx2ZXRpY2EgPj4KZW5kb2JqCnhyZWYKMCA2CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAxNSAwMDAwMCBuIAowMDAwMDAwMDY0IDAwMDAwIG4gCjAwMDAwMDAxMjEgMDAwMDAgbiAKMDAwMDAwMDI0NyAwMDAwMCBuIAowMDAwMDAwMzY2IDAwMDAwIG4gCnRyYWlsZXIKPDwgL1NpemUgNiAvUm9vdCAxIDAgUiA+PgpzdGFydHhyZWYKNDM2CiUlRU9GCg==", "base64"));
+  const tools = createWorkspaceTools(root, {
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("not used"); },
+  });
+  const read = tools.find((candidate) => candidate.name === "read_file");
+  assert.ok(read);
+  const result = await read.execute("read-pdf", { path: "paper.pdf" });
+  const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+  assert.match(text, /Hello PDF/);
+  assert.doesNotMatch(text, /run_shell/);
 });
 
 test("read_artifact forwards pagination and keeps a binary version out of model text", async () => {
@@ -1126,6 +1149,9 @@ test("project artifact tools declare, list, and read catalog entries", async () 
           version: foreignVersion,
         };
       }
+      if (input.path === "outputs/warned") {
+        return { artifact, unverifiedCitations: ["https://unread.example/x"], version };
+      }
       return { artifact, version };
     },
     enabledConnectorIds: [],
@@ -1227,6 +1253,8 @@ test("project artifact tools declare, list, and read catalog entries", async () 
     /at most 50 paths/,
   );
   await assert.rejects(declare.execute("revision", { artifact_id: "artifact-1", path: "edit.dat" }), /required together/);
+  await assert.rejects(declare.execute("new-report", { artifact_id: "nightly-report", path: "report.md" }),
+    /For a new output, omit artifact_id and base_version_id.*actual Artifact ID.*do not use filenames or invented versions/su);
   await assert.rejects(declare.execute("revision", { artifact_id: "artifact-1", base_version_id: "version-1", paths: ["edit.dat"] }), /cannot rename or batch/);
   await assert.rejects(declare.execute("revision", { artifact_id: "artifact-1", base_version_id: "version-1", ...alias }), /cannot rename or batch/);
   await declare.execute("revision", { artifact_id: "artifact-1", base_version_id: "version-1", path: "edit.dat" });
@@ -1256,6 +1284,43 @@ test("project artifact tools declare, list, and read catalog entries", async () 
   const readResult = await read.execute("read", { name: "result" });
   assert.match(readResult.content[0]?.type === "text" ? readResult.content[0].text : "", /"content":"ok"/);
   await assert.rejects(read.execute("read", {}), /artifact_id or name is required/);
+  const warned = await declare.execute("declare-warned", { path: "outputs/warned" });
+  const warnedPayload = JSON.parse(warned.content[0]?.type === "text" ? warned.content[0].text : "{}") as Record<string, unknown>;
+  assert.deepEqual(warnedPayload.unverified_citations, ["https://unread.example/x"]);
+  assert.match(String(warnedPayload.citation_warning), /neither a successfully read page nor a source in the evidence graph/);
+  assert.equal(warned.isError, undefined, "unverified report citations remain a warning");
+});
+
+test("declare_evidence rejects missing locators before dispatch and marks source failures as errors", async () => {
+  const calls: unknown[] = [];
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("not used"); },
+    declareEvidence: async input => {
+      calls.push(input);
+      return input.locator === "missing source" ? { status: "error", code: "source_webpage_content_unavailable", message: "No source text" }
+        : { status: "ok", evidenceId: "registered-evidence" };
+    },
+  });
+  const evidence = tools.find(tool => tool.name === "declare_evidence");
+  assert.ok(evidence);
+  const args = { content: "Observed result", source_webpage_link: "https://example.test/article", evidence_type: "article", confidence: "high", strength: "strong" };
+  for (const locator of [undefined, null, 12, "", "  "]) {
+    // The SDK may relax the schema; runtime admission must still reject the call.
+    const result = await evidence.execute("missing-locator", { ...args, locator });
+    assert.equal(result.isError, true);
+    const error = JSON.parse(result.content[0]?.text ?? "{}");
+    assert.equal(error.code, "invalid_tool_arguments");
+    assert.match(error.instruction, /actual section, page or paragraph/);
+  }
+  assert.equal(calls.length, 0);
+  const ok = await evidence.execute("valid", { ...args, locator: "Abstract" });
+  assert.equal(ok.isError, undefined);
+  assert.match(ok.content[0]?.text ?? "", /registered-evidence/);
+  const missing = await evidence.execute("no-source", { ...args, locator: "missing source" });
+  assert.equal(missing.isError, true);
+  assert.match(missing.content[0]?.text ?? "", /source_webpage_content_unavailable/);
+  assert.equal(calls.length, 2);
 });
 
 test("declare_claim surfaces an instruction reminder to write alias tokens inline", async () => {
@@ -2188,20 +2253,21 @@ test("subagent tools preserve structured governance inputs", async () => {
     "tools",
   ]);
   assert.deepEqual(taskProperties.subagent_type, {
+    description: "Legacy preset or skill label. Use specialistId to select a specialist. Omit this label or use general or general-purpose to apply smaller explicit max_turns and timeout_seconds. Other labels retain at least the preset defaults and may match a scoped skill. An unknown label creates no role.",
     maxLength: 80,
     minLength: 1,
     type: "string",
   });
   assert.deepEqual(taskProperties.max_turns, {
     default: DEFAULT_SUBAGENT_MAX_TURNS,
-    description: "Optional model-turn budget for this subagent. Set a smaller value for focused work or increase it for unusually deep delegated work.",
+    description: "Model-turn budget; independent of the wall-clock timeout.",
     maximum: MAX_SUBAGENT_MAX_TURNS,
     minimum: 1,
     type: "integer",
   });
   assert.deepEqual(taskProperties.timeout_seconds, {
     default: DEFAULT_SUBAGENT_TIMEOUT_SECONDS,
-    description: "Optional hard wall-clock runtime budget in seconds for this subagent, including model and tool waits.",
+    description: "Hard wall-clock limit in seconds, including model and tool waits.",
     maximum: MAX_SUBAGENT_TIMEOUT_SECONDS,
     minimum: 1,
     type: "integer",
@@ -2209,14 +2275,17 @@ test("subagent tools preserve structured governance inputs", async () => {
   assert.match(JSON.stringify(taskProperties.specialistId), /specialist-evidence/);
   assert.match(JSON.stringify(taskProperties.specialistId), /specialist-code/);
   assert.match(JSON.stringify(taskProperties.specialistId), /Reviews biomedical evidence and citation quality/);
-  assert.match(task.description, /id: specialist-code; description: Builds and debugs analysis code/);
-  assert.doesNotMatch(task.description, /Code implementer/);
-  assert.match(task.description, /semantic match against specialist descriptions/);
-  assert.match(task.description, /Always include both description \(a short label\) and prompt/);
-  assert.match(task.description, /Do not also request the complete report or source package/);
-  assert.match(JSON.stringify(taskProperties.prompt), /concise handoff with its ID\/version/);
-  assert.match(JSON.stringify(taskProperties.prompt), /description is only a short label and never substitutes for prompt/);
+  assert.equal(JSON.stringify(task.parameters).split("Reviews biomedical evidence and citation quality.").length - 1, 1);
+  assert.doesNotMatch(task.description, /Available specialists|specialist-code|specialist-evidence/);
+  assert.match(task.description, /wait for its terminal result/);
+  assert.match(task.description, /artifact ID\/version/);
+  assert.match(JSON.stringify(taskProperties.prompt), /description never substitutes for prompt/);
+  const briefSchema = taskProperties.brief as { properties: Record<string, unknown> };
+  assert.equal(Object.hasOwn(briefSchema.properties, "version"), false, "version is server-owned, not model-authored");
+  assert.match(JSON.stringify(taskProperties.brief), /takes precedence over conflicting prompt/);
+  assert.match(JSON.stringify(taskProperties.tools), /omitted uses the preset; null adds no caller restriction; \[\] allows no tools/);
   assert.equal(Check(task.parameters, { description: "Compare method A" }), false, "prompt remains required by the task schema");
+  assert.equal(Check(task.parameters, { description: "Compare method A", prompt: "Run method A." }), true, "minimal delegation remains valid");
   const result = await task.execute("task-call", {
     brief: {
       collaborationRules: ["Work independently", "Return one final JSON object"],
@@ -2232,6 +2301,8 @@ test("subagent tools preserve structured governance inputs", async () => {
       version: 1,
     },
     description: "Compare method A",
+    inputPaths: ["data/results.csv"],
+    tools: [],
     max_turns: 900,
     prompt: "Read the inputs, run method A, and summarize the result.",
     specialistId: "specialist-evidence",
@@ -2242,6 +2313,8 @@ test("subagent tools preserve structured governance inputs", async () => {
   assert.equal(subagentSpecialistId, "specialist-evidence");
   assert.equal(subagentMaxTurns, 900);
   assert.equal(subagentTimeoutSeconds, 12_000);
+  assert.deepEqual((result.details as { subagent: Subagent }).subagent.input.inputPaths, ["data/results.csv"]);
+  assert.deepEqual((result.details as { subagent: Subagent }).subagent.input.tools, []);
   assert.equal((result.details as { subagent: Subagent }).subagent.input.subagentType, "method-a-worker");
   assert.equal((result.details as { subagent: Subagent }).subagent.input.brief?.goal, "Evaluate method A independently");
   assert.equal((result.details as { subagent: Subagent }).subagent.input.prompt, "Read the inputs, run method A, and summarize the result.");
@@ -2319,10 +2392,22 @@ test("a task call that leaves out a required argument is answered before any sub
   assert.equal(emptyPrompt.isError, true);
   assert.match((emptyPrompt.details as { error: { message: string } }).error.message, /"prompt" is required/);
 
+  const withoutDescription = await task.execute("task-call", { prompt: "Read the CSV." } as never);
+  assert.equal(started, 0);
+  assert.equal(withoutDescription.isError, true);
+  assert.match((withoutDescription.details as { error: { message: string } }).error.message, /"description" is required/);
+
   // A complete call still delegates.
   const complete = await task.execute("task-call", { description: "Check the uploaded CSV", prompt: "Read the CSV and report its quality." } as never);
   assert.equal(started, 1, "a complete call starts exactly one subagent");
   assert.equal(complete.isError, undefined);
+  const inheritedInput = (complete.details as { subagent: Subagent }).subagent.input;
+  assert.equal(Object.hasOwn(inheritedInput, "tools"), false);
+  assert.equal(Object.hasOwn(inheritedInput, "specialistId"), false);
+  const unrestricted = await task.execute("task-null-tools", {
+    description: "Inspect", prompt: "Inspect inputs.", tools: null,
+  } as never);
+  assert.equal((unrestricted.details as { subagent: Subagent }).subagent.input.tools, null);
 });
 
 test("subagent result joins adjacent streamed assistant fragments", () => {
@@ -2402,7 +2487,7 @@ test("two task tool calls can run subagents concurrently", async () => {
   const summaries = results.map((result) => JSON.parse((result.content[0] as { text: string }).text));
   assert.deepEqual(summaries[0].artifacts, [{ artifact_id: "artifact-a", name: "sources.md", version: 2 }]);
   assert.deepEqual(summaries[1].artifacts, [{ artifact_id: "artifact-b", name: "sources.md", version: 1 }]);
-  assert.match(task.description, /isolated workspaces/);
+  assert.match(task.description, /child workspace is isolated/);
 });
 
 test("task tool summarizes failed subagents with status contract metadata", async () => {
@@ -2602,16 +2687,24 @@ test("Shell background mode and management tools do not start additional Shells"
   const shell = tools.find((tool) => tool.name === "run_shell")!;
   const background = await shell.execute("background", { command: "python -m sample", background: true, runner_id: "remote", environment_id: "env", cwd: "input" });
   assert.equal(calls.length, 1, "background returns on acceptance without waiting");
-  assert.deepEqual(JSON.parse(calls[0]!), { code: "python -m sample", input: { environmentId: "env", cwd: "input" }, call: "background", runner: "remote" });
+  assert.deepEqual(JSON.parse(calls[0]!), { code: "python -m sample", input: { background: true, environmentId: "env", cwd: "input" }, call: "background", runner: "remote" });
   assert.match((background.content[0] as { text: string }).text, /still running/);
   await shell.execute("foreground", { command: "echo next", wait_ms: 5 });
+  assert.equal(JSON.parse(calls[1]!).input.background, false);
   assert.equal(calls.at(-1), "wait:job:5");
-  const status = await tools.find((tool) => tool.name === "execution_status")!.execute("status", { execution_id: "job", wait_ms: 0 });
+  assert.equal((shell.parameters as { properties?: { wait_ms?: { maximum?: number } } }).properties?.wait_ms?.maximum, 120_000);
+  await shell.execute("foreground-default-wait", { command: "echo next" });
+  assert.equal(calls.at(-1), "wait:job:30000");
+  const statusTool = tools.find((tool) => tool.name === "execution_status")!;
+  assert.equal((statusTool.parameters as { properties?: { wait_ms?: { maximum?: number } } }).properties?.wait_ms?.maximum, 300_000);
+  const status = await statusTool.execute("status", { execution_id: "job", wait_ms: 0 });
   const statusText = (status.content[0] as { text: string }).text;
   assert.doesNotMatch(statusText, /runner-secret|large stdout|large stderr|environmentVariables/);
+  await statusTool.execute("status-default-wait", { execution_id: "job" });
+  await statusTool.execute("status-long-wait", { execution_id: "job", wait_ms: 300_000 });
   await tools.find((tool) => tool.name === "execution_logs")!.execute("logs", { execution_id: "job", cursor: 3 });
   await tools.find((tool) => tool.name === "execution_cancel")!.execute("cancel", { execution_id: "job" });
-  assert.deepEqual(calls.slice(-3), ["wait:job:0", "logs:job:3", "cancel:job"]);
+  assert.deepEqual(calls.slice(-5), ["wait:job:0", "wait:job:60000", "wait:job:300000", "logs:job:3", "cancel:job"]);
 });
 
 test("run_shell exposes a compact model result without execution internals or environment secrets", async () => {
@@ -2866,7 +2959,7 @@ test("foreground Shell forwards incremental logs before completion without losin
     shellExecutions: {
       start: async () => job,
       wait: async (_id, ms) => {
-        assert.ok(ms <= 250);
+        assert.ok(typeof ms === "number" && ms <= 250);
         waits++;
         if (waits === 2) {
           assert.deepEqual(chunks, ["Searching PubMed\nError: source unavailable\n"]);
@@ -2969,7 +3062,11 @@ test("run_shell foreground wait preserves the full wait_ms budget across a clock
     executeShell: async () => { throw new Error("unused"); },
     shellExecutions: {
       start: async () => job,
-      wait: async (_id, ms) => { waits.push(ms); return waitResult; },
+      wait: async (_id, ms) => {
+        assert.ok(typeof ms === "number");
+        waits.push(ms);
+        return waitResult;
+      },
       logs: async () => ({ chunks: [], nextCursor: 0, retentionTruncated: false, truncated: false }),
       get: async () => waitResult, list: () => [waitResult], cancel: async () => waitResult,
     },
@@ -3010,6 +3107,7 @@ test("run_shell foreground progress polling clamps waits to 250 ms and decrement
     shellExecutions: {
       start: async () => job,
       wait: async (_id, ms) => {
+        assert.ok(typeof ms === "number");
         waits.push(ms);
         now += ms;
         return job;
@@ -3167,4 +3265,67 @@ test("a child that stopped on its turn budget says so even when it reports compl
   assert.equal(belowCeiling.status, "completed");
   assert.equal(belowCeiling.stopReason, "completed");
   assert.equal(belowCeiling.subagent_stop_reason, "completed");
+});
+
+test("write_file and edit_file manage workspace scripts safely without run_shell", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "write-edit-file-"));
+  const outside = await mkdtemp(resolve(tmpdir(), "write-edit-outside-"));
+  try {
+    await writeFile(resolve(outside, "secret.txt"), "outside\n", "utf8");
+    await symlink(resolve(outside, "secret.txt"), resolve(root, "escape.txt"));
+    const tools = createWorkspaceTools(root, {
+      enabledConnectorIds: [],
+      executePython: async () => { throw new Error("not used"); },
+    });
+    const writeTool = tools.find((candidate) => candidate.name === "write_file");
+    const editTool = tools.find((candidate) => candidate.name === "edit_file");
+    assert.ok(writeTool);
+    assert.ok(editTool);
+    assert.equal(writeTool.isConcurrencySafe, undefined);
+    assert.equal(editTool.isConcurrencySafe, undefined);
+
+    await writeTool.execute("write-1", {
+      content: "alpha = 1\nbeta = 2\nalpha = 1\n",
+      path: "scripts/analyze.py",
+    });
+    assert.equal(await readFile(resolve(root, "scripts/analyze.py"), "utf8"), "alpha = 1\nbeta = 2\nalpha = 1\n");
+
+    await assert.rejects(
+      () => editTool.execute("edit-ambiguous", { new_text: "alpha = 3", old_text: "alpha = 1", path: "scripts/analyze.py" }),
+      /matched 2 times/,
+    );
+    await editTool.execute("edit-unique", {
+      new_text: "beta = 20",
+      old_text: "alpha = 1\nbeta = 2",
+      path: "scripts/analyze.py",
+    });
+    assert.equal(await readFile(resolve(root, "scripts/analyze.py"), "utf8"), "beta = 20\nalpha = 1\n");
+
+    await editTool.execute("edit-all", {
+      new_text: "gamma = $1",
+      old_text: "alpha = 1",
+      path: "scripts/analyze.py",
+      replace_all: true,
+    });
+    assert.equal(await readFile(resolve(root, "scripts/analyze.py"), "utf8"), "beta = 20\ngamma = $1\n");
+
+    const sameText = await editTool.execute("edit-noop", { new_text: "x", old_text: "x", path: "scripts/analyze.py" });
+    assert.equal(sameText.isError, true);
+
+    await assert.rejects(
+      () => editTool.execute("edit-missing", { new_text: "b", old_text: "a", path: "scripts/missing.py" }),
+      /File does not exist/,
+    );
+    await assert.rejects(
+      () => writeTool.execute("write-escape", { content: "nope", path: "../outside.txt" }),
+      /escapes the workspace/,
+    );
+    await assert.rejects(
+      () => writeTool.execute("write-symlink-escape", { content: "nope", path: "escape.txt" }),
+      /escapes the workspace/,
+    );
+  } finally {
+    await rm(root, { force: true, recursive: true });
+    await rm(outside, { force: true, recursive: true });
+  }
 });

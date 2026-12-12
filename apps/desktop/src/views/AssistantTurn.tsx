@@ -829,6 +829,7 @@ function useRunClock(active: boolean): number {
  * title carries its full text as a tooltip: a narrow column truncates a stage
  * name, and the time beside it has to stay readable either way.
  */
+
 function RunFoldSummary({ run }: { run: RunStreamState }) {
   const label = foldLabel(run, useRunClock(!run.terminal));
   return (

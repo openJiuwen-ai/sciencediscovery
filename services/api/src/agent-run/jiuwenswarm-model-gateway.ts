@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import { randomUUID } from "node:crypto";
+import { stripVisionImageMarkers, visionImageDataUrl, visionImageMarkers } from "@sciencediscovery/workspace";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { recordingStage, waitForRecording } from "./recording-wait.js";
@@ -38,6 +39,7 @@ import {
   type WireToolSpec,
 } from "@sciencediscovery/model";
 import { missingRequiredArguments, retiredToolGuidance } from "@sciencediscovery/tools";
+import { blockedWebContentReason } from "@sciencediscovery/data-source";
 
 /**
  * The model, as JiuwenSwarm sees it: an OpenAI chat-completions endpoint on loopback.
@@ -155,12 +157,59 @@ const turnKey = (message: Record<string, unknown>) => {
   return calls.length ? `calls:${calls.map((call) => String(call.id)).join(",")}` : `text:${textOf(message.content)}`;
 };
 
-export function toModelRequest(body: ChatRequest, restore: ModelGateway["restore"] = (message) => message): { history: HistoryMessage[]; systemPrompt: string; tools: WireToolSpec[] } {
+
+async function attachRegisteredVisionImages(history: HistoryMessage[]): Promise<HistoryMessage[]> {
+  const attached: HistoryMessage[] = [];
+  // Images from a tool result must follow the whole tool-result block. A user
+  // message between two tool results breaks providers that require every tool
+  // result to stay next to the assistant tool call it answers.
+  let pending: Array<Record<string, unknown>> = [];
+  const flush = () => {
+    if (pending.length > 1) attached.push({ role: "user", content: pending });
+    pending = [];
+  };
+  for (const message of history) {
+    if (message.role !== "tool") flush();
+    const text = typeof message.content === "string" ? message.content : textOf(message.content);
+    const tokens = visionImageMarkers(text);
+    if (!tokens.length) {
+      attached.push(message);
+      continue;
+    }
+    const cleaned = stripVisionImageMarkers(text);
+    attached.push({ ...message, content: cleaned || "Image attached for inspection." });
+    if (!pending.length) pending.push({ type: "text", text: "The image from the previous tool result is attached here." });
+    for (const token of tokens) {
+      const url = await visionImageDataUrl(token);
+      if (url) pending.push({ type: "image_url", image_url: { url, detail: "high" } });
+    }
+    if (message.role !== "tool") flush();
+  }
+  flush();
+  return attached;
+}
+
+export function toModelRequest(body: ChatRequest, restore: ModelGateway["restore"] = (message) => message, allowImages = false): { history: HistoryMessage[]; systemPrompt: string; tools: WireToolSpec[] } {
   const messages = body.messages ?? [];
+  const nativeFetchCalls = new Set<string>();
+  const feedback = (message: Record<string, unknown>) => {
+    if (message.role === "assistant" && Array.isArray(message.tool_calls)) {
+      for (const call of message.tool_calls) {
+        if (typeof call?.id === "string" && call.function?.name === "fetch_webpage") nativeFetchCalls.add(call.id);
+      }
+    }
+    if (message.role !== "tool" || typeof message.tool_call_id !== "string" || !nativeFetchCalls.has(message.tool_call_id)
+      || blockedWebContentReason(textOf(message.content)) !== "access_challenge") return message;
+    return { ...message, content: JSON.stringify({ ok: false, error: {
+      code: "WEB_FETCH_ACCESS_CHALLENGE", retryable: false,
+      message: "The source returned an access-verification page, not article content. HTTP 200 does not indicate a successful content fetch.",
+      guidance: "Do not cite this response as evidence or retry the same URL unchanged. Use another accessible source or report the source gap. Other URLs remain available.",
+    } }) };
+  };
   const systemPrompt = messages.filter((message) => message.role === "system").map((message) => textOf(message.content)).join("\n\n");
-  const history = messages.filter((message) => message.role !== "system").map((message) => restore({
+  const history = messages.filter((message) => message.role !== "system").map(feedback).map((message) => restore({
     ...message,
-    ...(Array.isArray(message.content) ? { content: textOf(message.content) } : {}),
+    ...(Array.isArray(message.content) && !allowImages ? { content: textOf(message.content) } : {}),
   })) as HistoryMessage[];
   const tools = (body.tools ?? []).map((tool) => {
     if (!tool.function?.name) throw new Error("Gateway requires named function tools");
@@ -260,8 +309,8 @@ export interface ModelCallIdentity {
  * its exact input before it is made, the answer after. The run's trajectory is recorded from these.
  */
 export interface ModelCallObserver {
-  request(input: { history: unknown[]; systemPrompt: string; tools: WireToolSpec[]; call?: ModelCallIdentity }): Promise<void>;
-  completed(turn: ModelTurn, history: unknown[], call?: ModelCallIdentity): Promise<void>;
+  request(input: { history: HistoryMessage[]; systemPrompt: string; tools: WireToolSpec[]; call?: ModelCallIdentity }): Promise<void>;
+  completed(turn: ModelTurn, history: HistoryMessage[], call?: ModelCallIdentity, thinking?: string): Promise<void>;
 }
 
 /** Header carrying the call's response id back to the adapter that proxies the request (#1133). */
@@ -270,10 +319,21 @@ export const MODEL_RESPONSE_ID_HEADER = "x-sciencediscovery-response-id";
 /** Run control is independent of optional, best-effort trajectory logging. */
 export interface ModelGatewayLifecycle {
   progress(): void;
+  onTextDelta?(delta: string): void;
+  onThinkingDelta?(delta: string): void;
+  /** Preserve a bounded, credential-redacted provider error when an external Worker only returns a generic failure code. */
+  onFailure?(message: string): void;
+  /** Previous conversation owned by the host, supplied separately from the active Worker conversation. */
+  historyPrefix?: readonly HistoryMessage[];
+  agentCoreCompaction?: boolean;
+  /** Applied before recording and dispatch; executor registration remains unchanged. */
+  exposeTools?(tools: WireToolSpec[], systemPrompt: string): { tools: WireToolSpec[]; systemPrompt: string; deferredToolNames?: readonly string[] };
   /** Original provider usage, before Swarm can replace unreported fields with zero. Task calls only. */
   onUsage?(usage: ModelUsage | undefined): void;
   /** Synchronous admission, before sending a task model request upstream. */
   beforeTurn?(): void;
+  /** Final visible task input for each gateway stream attempt (including retries). */
+  onRequest?(input: { tools: WireToolSpec[]; systemPrompt: string; responseId?: string; deferredToolNames: readonly string[] }): void;
   onToolBatch?(calls: readonly ModelTurn["toolCalls"][number][]): void;
   turnReviewFeedback?: string;
   /**
@@ -289,6 +349,13 @@ export interface ModelGatewayLifecycle {
    * withheld response for a final answer, so with them unparseable arguments fail the request.
    */
   recoversWithheldCalls?: boolean;
+  /**
+   * When true, a truncated tool-argument turn is retried inside this gateway
+   * request (up to MAX_RECOVERY_ATTEMPTS) before the client sees a withheld
+   * finish. Hyperbot has no Swarm output-recovery boundary, so it uses this
+   * path instead of recoversWithheldCalls.
+   */
+  recoverTruncatedTurns?: boolean;
   /**
    * The tools whose call must carry every one of these arguments, by tool name.
    *
@@ -312,21 +379,21 @@ export function isSwarmCompaction(body: ChatRequest): boolean {
     && content.includes("<coverage_check>") && content.includes("<state_snapshot>");
 }
 
-export async function startModelGateway(
+export function prepareModelGateway(
   endpoint: ModelEndpoint,
   policy: ModelClientPolicy,
   signal: AbortSignal,
   streamer: Streamer = streamModelTurn,
   observer?: ModelCallObserver,
   lifecycle?: ModelGatewayLifecycle,
-  /** The token for the next upstream request. Read per request so a run
-   *  follows a credential rotated while it is running. */
+  token: string = randomUUID(),
+  // Resolve the bearer credential for each provider request so rotation reaches in-flight runs.
   resolveToken?: () => string | undefined,
+  allowImages = false,
   /** How long an expired-credential 401 may wait for the client's write.
    *  Zero for a custom key, which no client will rotate while the run waits. */
   renewalWaitMs?: number,
-): Promise<ModelGateway> {
-  const token = randomUUID();
+) {
   const produced = new Map<string, Record<string, unknown>>();
   let last: ReturnType<ModelGateway["lastTurn"]>;
   let lastFailure: ReturnType<ModelGateway["lastFailure"]>;
@@ -346,7 +413,7 @@ export async function startModelGateway(
     const own = message.role === "assistant" ? produced.get(turnKey(message)) : undefined;
     return (own ?? message) as typeof message;
   };
-  const server: Server = createServer(async (request: IncomingMessage, response: ServerResponse) => {
+  const handle = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const fail = (status: number, message: string, code?: string) => {
       if (!response.headersSent) response.writeHead(status, { "content-type": "application/json" });
       response.end(JSON.stringify({ error: { message, type: "model_gateway_error", ...(code ? { code } : {}) } }));
@@ -377,7 +444,7 @@ export async function startModelGateway(
       // text question and the object `reasoning: {"enabled": false}` from
       // `_THINKING_DISABLED_EXTRA_BODY` — passes every check above and reaches this one, which
       // in turn sits before the capability-control checks that refuse that object shape.
-      if (body.messages.some(hasNonText)) throw new GatewayRejection("images are not supported by this gateway", UNSUPPORTED_IMAGE_INPUT);
+      if (!allowImages && body.messages.some(hasNonText)) throw new GatewayRejection("images are not supported by this gateway", UNSUPPORTED_IMAGE_INPUT);
       if ((body.enable_thinking !== undefined && typeof body.enable_thinking !== "boolean")
         || (body.reasoning !== undefined && typeof body.reasoning !== "boolean")) {
         throw new Error("Gateway capability controls must be boolean");
@@ -411,15 +478,20 @@ export async function startModelGateway(
         ...(currentToken ? { apiToken: currentToken } : {}),
         ...(thinkingMode ? { thinkingMode } : {}),
       };
-      translated = toModelRequest(body, restore);
+      translated = toModelRequest(body, restore, allowImages);
     } catch (error) {
       fail(400, error instanceof Error ? error.message : "Invalid gateway request",
         error instanceof GatewayRejection ? error.code : undefined);
       return;
     }
-    const { history, systemPrompt, tools } = translated;
+    const { history: requestHistory } = translated;
+    const visionHistory = allowImages ? await attachRegisteredVisionImages(requestHistory) : requestHistory;
+    const exposed = lifecycle?.exposeTools?.(translated.tools, translated.systemPrompt);
+    const { systemPrompt, tools } = exposed ?? translated;
+    const history = lifecycle?.historyPrefix?.length ? [...lifecycle.historyPrefix, ...visionHistory] : visionHistory;
     const housekeeping = request.headers["x-sciencediscovery-model-purpose"] === "housekeeping";
-    const auxiliary = housekeeping || isSwarmCompaction(body);
+    const auxiliary = housekeeping || isSwarmCompaction(body) ||
+      (lifecycle?.agentCoreCompaction && request.headers["x-hyperbot-model-purpose"] === "context-compaction");
     // The Adapter sends the original prompt to the SDK. Add feedback on the
     // model wire only, so a consumed diagnostic cannot reappear in saved history.
     const feedback = auxiliary ? undefined : lifecycle?.turnReviewFeedback;
@@ -613,14 +685,16 @@ export async function startModelGateway(
       const recordingStartedAt = Date.now();
       if (!auxiliary) { recordingEntered = true; sdPerfApi("recording-done", "enter", 0); }
       try {
-        if (observed) await observe("completion", () => observed.completed(turn, history, call));
+        if (observed) await observe("completion", () => observed.completed(turn, history, call, completedThinking || undefined));
       } finally {
         if (!auxiliary) { pairDone.recorded = true; sdPerfApi("recording-done", "done", Date.now() - recordingStartedAt); }
       }
     };
+    let completedThinking = "";
     const streamTurn = async (
       callbacks: ModelStreamRetryCallbacks,
       state: { text: boolean },
+      turnHistory: typeof history = history,
     ): Promise<ModelTurn> => {
       // The bounded replay of an empty terminal turn is shared with the native
       // model client; the gateway only adds its own request log and its own
@@ -635,7 +709,17 @@ export async function startModelGateway(
       let authRenewals = 0;
       for (let attempt = 0; ; attempt += 1) {
         try {
-          return await streamer(requestEndpoint, systemPrompt, history, tools, requestPolicy, controller.signal, replay.callbacksFor(attempt, callbacks));
+          if (!auxiliary) lifecycle?.onRequest?.({ tools, systemPrompt, responseId: call?.responseId, deferredToolNames: exposed?.deferredToolNames ?? [] });
+          let thinking = "";
+          const turn = await streamer(requestEndpoint, systemPrompt, turnHistory, tools, requestPolicy, controller.signal, replay.callbacksFor(attempt, {
+            ...callbacks,
+            onThinkingDelta: (delta) => {
+              if (observed) thinking += delta;
+              callbacks.onThinkingDelta?.(delta);
+            },
+          }));
+          completedThinking = thinking;
+          return turn;
         } catch (error) {
           // A model stream can fail after sending hidden reasoning or partial
           // tool arguments. Tool calls are withheld until the stream reaches a
@@ -714,11 +798,18 @@ export async function startModelGateway(
         await prepare();
         controller.signal.throwIfAborted();
         const visible = { text: false };
-        const turn = await streamTurn({
+        const streamCallbacks = {
           onProgress: () => { upstream(); trace("receive"); },
-          onTextDelta: (delta) => { if (delta.length > 0) visible.text = true; writeDelta({ content: delta }); },
-          onThinkingDelta: (delta) => writeDelta({ reasoning_content: delta }),
-          onToolCallDelta: (delta) => {
+          onTextDelta: (delta: string) => {
+            if (delta.length > 0) visible.text = true;
+            if (!auxiliary && delta.length > 0) lifecycle?.onTextDelta?.(delta);
+            writeDelta({ content: delta });
+          },
+          onThinkingDelta: (delta: string) => {
+            if (!auxiliary && delta.length > 0) lifecycle?.onThinkingDelta?.(delta);
+            writeDelta({ reasoning_content: delta });
+          },
+          onToolCallDelta: (delta: { index: number; id?: string; name?: string; arguments: string }) => {
             // Keep tool arguments behind the finish boundary: even valid JSON
             // can be semantically incomplete when the response hits its cap.
             controller.signal.throwIfAborted();
@@ -732,13 +823,42 @@ export async function startModelGateway(
           // the run, so the transport classifies its one record accordingly.
           rejectEmptyTerminalTurn: !auxiliary,
           onWireDiagnostics: logWire,
-        }, visible);
+        };
+        let turn = await streamTurn(streamCallbacks, visible);
+        let turnHistory = history;
+        let gatewayRecoveryAttempts = 0;
+        while (
+          lifecycle?.recoverTruncatedTurns
+          && !auxiliary
+          && turn.truncated
+          && turn.toolCalls.length
+          && gatewayRecoveryAttempts < MAX_RECOVERY_ATTEMPTS
+        ) {
+          gatewayRecoveryAttempts += 1;
+          console.warn(`[output-recovery] ${JSON.stringify({
+            event: "model.output_limit", kind: "tool_arguments", maxTokens: requestPolicy.maxTokens,
+            recoveryAttempts: gatewayRecoveryAttempts, withheldToolCount: turn.toolCalls.length,
+            usage: turn.usage, path: "gateway-internal",
+          })}`);
+          turnHistory = [
+            ...turnHistory,
+            { role: "assistant", content: `${textOf(turn.assistantMessage.content)}${turn.toolCalls.length ? `\n\n${WITHHELD_TOOLS}` : ""}`.trim() },
+            { role: "user", content: `[Output limit recovery ${gatewayRecoveryAttempts}/2; tool_arguments] Re-issue the complete tool call with shorter arguments. Do not repeat the truncated call.` },
+          ];
+          visible.text = false;
+          turn = await streamTurn(streamCallbacks, visible, turnHistory);
+        }
         controller.signal.throwIfAborted();
         await recordInvalidArguments(turn, id);
         const invalid = invalidCalls(turn);
         publishToolBatch(turn, invalid);
         start();
-        if (!auxiliary) remember(turn, body);
+        if (!auxiliary) {
+          const recoveryBody = gatewayRecoveryAttempts
+            ? { ...body, messages: [...(body.messages ?? []), { role: "user", content: `[Output limit recovery ${gatewayRecoveryAttempts}/2; tool_arguments] Re-issue.` }] }
+            : body;
+          remember(turn, recoveryBody);
+        }
         if (turn.truncated) {
           if (turn.toolCalls.length) writeDelta({ content: WITHHELD_TOOLS });
         } else if (invalid.length) {
@@ -770,6 +890,10 @@ export async function startModelGateway(
       const invalid = invalidCalls(turn);
       publishToolBatch(turn, invalid);
       if (!auxiliary) remember(turn, body);
+      if (!auxiliary) {
+        const content = textOf(turn.assistantMessage.content);
+        if (content) lifecycle?.onTextDelta?.(content);
+      }
       await record(turn);
       const content = typeof turn.assistantMessage.content === "string" ? turn.assistantMessage.content : textOf(turn.assistantMessage.content);
       const withheld = turn.truncated && turn.toolCalls.length ? WITHHELD_TOOLS : invalid.length ? withheldNotice(turn, invalid) : "";
@@ -821,7 +945,10 @@ export async function startModelGateway(
       trace(controller.signal.aborted ? "cancelled" : "error", true);
       const status = failure instanceof ModelRequestError && failure.statusCode >= 400 && failure.statusCode < 600 ? failure.statusCode : 502;
       const original = failure instanceof Error ? failure.message : String(failure);
-      const message = endpoint.apiToken ? original.split(endpoint.apiToken).join("[redacted]") : original;
+      const message = [requestEndpoint.apiToken, endpoint.apiToken].reduce<string>(
+        (text, token) => token ? text.split(token).join("[redacted]") : text, original,
+      );
+      if (!auxiliary && !controller.signal.aborted) lifecycle?.onFailure?.(message);
       if (response.headersSent) {
         // Mid-stream: tell the client the way OpenAI does, then stop.
         response.write(`data: ${JSON.stringify({ error: { message, type: "model_gateway_error" } })}\n\n`);
@@ -833,17 +960,39 @@ export async function startModelGateway(
       active.delete(id);
       signal.removeEventListener("abort", abort);
     }
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
+  };
   return {
-    url: `http://127.0.0.1:${port}/v1`,
+    handle,
     token,
     restore,
     lastTurn: () => last,
     lastFailure: () => lastFailure,
     lastStreamFailure: () => lastStreamFailure,
     diagnostics: () => [...active.values()].map(snapshot => snapshot()),
+  };
+}
+
+export async function startModelGateway(
+  endpoint: ModelEndpoint,
+  policy: ModelClientPolicy,
+  signal: AbortSignal,
+  streamer: Streamer = streamModelTurn,
+  observer?: ModelCallObserver,
+  lifecycle?: ModelGatewayLifecycle,
+  resolveToken?: () => string | undefined,
+  renewalWaitMs?: number,
+): Promise<ModelGateway> {
+  const { handle, ...gateway } = prepareModelGateway(endpoint, policy, signal, streamer, observer, lifecycle,
+    undefined, resolveToken, false, renewalWaitMs);
+  const server: Server = createServer(handle);
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => { server.off("error", reject); resolve(); });
+  });
+  const { port } = server.address() as AddressInfo;
+  return {
+    ...gateway,
+    url: `http://127.0.0.1:${port}/v1`,
     close: () => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }),
   };
 }

@@ -112,6 +112,7 @@ export type {
   MemorySubgraph,
   ModelConnectivityTestRecord,
   ModelConnectivityTestResult,
+  ModelInputMetrics,
   ModelProfile,
   ModelProvider,
   ModelProviderPreset,

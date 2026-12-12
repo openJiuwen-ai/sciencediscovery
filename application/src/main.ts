@@ -12,8 +12,9 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync
 import { realpath, stat } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { dirname, isAbsolute, join, basename, relative, resolve } from "node:path";
-import { bootstrapPackaged, buildIdentity, needsUnpack, packagedEnv, packagedPaths, type PackagedPaths } from "./bootstrap.ts";
-import { healthUrl, resolveDataDir, resolveRepoRoot, tokenFilePath, uiUrl } from "./config.ts";
+import { parseEnv } from "node:util";
+import { bootstrapPackaged, buildIdentity, needsUnpack, packagedEnv, packagedPaths, readBuildManifest, type PackagedPaths } from "./bootstrap.ts";
+import { healthUrl, resolveDataDir, resolveRepoRoot, tokenFilePath, uiUrl, usesJiuwenAdapter } from "./config.ts";
 import {
   darwinRoleMenu, IS_DARWIN, shellLogDirFor, shouldInstallRoleMenu, shouldQuitOnAllWindowsClosed, wantsTray,
 } from "./shell-platform.ts";
@@ -59,6 +60,14 @@ const distDir = join(shellDir, "dist");
 // Packaged layout: <install>\resources\{backend,python,envs-template,...}.
 const packagedRoot = app.isPackaged ? process.resourcesPath : null;
 const packaged: PackagedPaths | null = packagedRoot ? packagedPaths(packagedRoot) : null;
+const packagedBackend = packagedRoot
+  ? readBuildManifest(packagedRoot)?.agentBackend ?? "jiuwenswarm"
+  : undefined;
+const sourceEnvPath = join(resolveRepoRoot(process.env, shellDir, packagedRoot), ".env");
+const sourceExecutor = !packagedRoot && process.env.SCIENCE_AGENT_EXECUTOR === undefined && existsSync(sourceEnvPath)
+  ? parseEnv(readFileSync(sourceEnvPath, "utf8")).SCIENCE_AGENT_EXECUTOR
+  : process.env.SCIENCE_AGENT_EXECUTOR;
+const useJiuwenAdapter = usesJiuwenAdapter({ SCIENCE_AGENT_EXECUTOR: sourceExecutor }, packagedBackend);
 const log = (line: string): void => {
   console.log(`[sd-shell] ${line}`);
   logToDisk(line);
@@ -242,7 +251,7 @@ interface Endpoints {
 
 function epochEndpoints(epoch: number): Endpoints {
   const p = portsForEpoch(epoch);
-  return { ui: uiUrlForPorts(p), health: healthUrlForPorts(p), epoch };
+  return { ui: uiUrlForPorts(p), health: healthUrlForPorts(p, useJiuwenAdapter), epoch };
 }
 
 function readTokenForDir(dir: string): string | null {
@@ -401,8 +410,7 @@ interface JiuwenState {
   message?: string;
 }
 
-/** Poll the adapter's /agent/info and push JiuwenSwarm state to the renderer so
- * the UI can disable chat until the cluster is actually reachable. */
+/** Direct executors are ready once the control API is up. JiuwenSwarm also needs its adapter check. */
 function watchAgentReady(endpoints: Endpoints, dataDir: string | null): void {
   clearAgentWatch();
   const url = `${new URL(endpoints.ui).origin}/agent/info`;
@@ -414,6 +422,28 @@ function watchAgentReady(endpoints: Endpoints, dataDir: string | null): void {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     mainWindow.webContents.send("sd-shell:jiuwenswarm-state", state);
   };
+
+  const ready = () => {
+    SD_PERF("AGENT-READY", `watchAttempts=${attempt}`);
+    // [first-message-latency] fire-and-forget MCP catalog warmup: the
+    // catalog load (stdio spawn + tools/list) overlaps the ready screen
+    // instead of the first chat run. Best-effort, off the critical path;
+    // failures are logged only and never surface to the user.
+    const warmupStartedAt = Date.now();
+    // Record the attempt even if the perf smoke stops before the response.
+    logToDisk(`[warmup] first-chat ${FIRST_CHAT_WARMUP_PATH} start`);
+    void runFirstChatWarmup(endpoints.ui, token).then(
+      (status) => logToDisk(`[warmup] first-chat ${FIRST_CHAT_WARMUP_PATH} -> ${status} elapsed=${Date.now() - warmupStartedAt}ms`),
+      (err: unknown) => logToDisk(`[warmup] first-chat ${FIRST_CHAT_WARMUP_PATH} failed after ${Date.now() - warmupStartedAt}ms: ${String(err)}`),
+    );
+    send({ ready: true });
+    clearAgentWatch();
+  };
+
+  if (!useJiuwenAdapter) {
+    ready();
+    return;
+  }
 
   send({ ready: false, elapsed: 0, attempt: 0, message: "智能体集群正在启动中…" });
 
@@ -436,25 +466,7 @@ function watchAgentReady(endpoints: Endpoints, dataDir: string | null): void {
       if (res.ok) {
         const body = (await res.json()) as AgentInfo;
         if (body.jiuwenswarm?.reachable) {
-          SD_PERF("AGENT-READY", `watchAttempts=${attempt}`);
-          // [first-message-latency] fire-and-forget MCP catalog warmup: the
-          // catalog load (stdio spawn + tools/list) overlaps the ready screen
-          // instead of the first chat run. Best-effort, off the critical path;
-          // failures are logged only and never surface to the user.
-          const warmupStartedAt = Date.now();
-          // Issued, not only landed: the perf smoke can terminate this app a
-          // second after AGENT-READY, and a warmup whose response never arrives
-          // otherwise leaves no line at all — "never issued" and "issued and
-          // lost" then read exactly alike (#1770 finding 1). This line is
-          // diagnostic only; the gate still pairs `warmup-done` on the `-> 200`
-          // line below, which is the contract parse-perf-timeline.mjs holds.
-          logToDisk(`[warmup] first-chat ${FIRST_CHAT_WARMUP_PATH} start`);
-          void runFirstChatWarmup(endpoints.ui, token).then(
-            (status) => logToDisk(`[warmup] first-chat ${FIRST_CHAT_WARMUP_PATH} -> ${status} elapsed=${Date.now() - warmupStartedAt}ms`),
-            (err: unknown) => logToDisk(`[warmup] first-chat ${FIRST_CHAT_WARMUP_PATH} failed after ${Date.now() - warmupStartedAt}ms: ${String(err)}`),
-          );
-          send({ ready: true });
-          clearAgentWatch();
+          ready();
           return;
         }
       }
@@ -634,7 +646,7 @@ async function readSystemProxy(): Promise<SystemProxySettingsT | null> {
 
 /** True when a healthy epoch's API accepts this token (⇒ same data dir). */
 async function stackMatchesToken(epoch: number, token: string): Promise<boolean> {
-  const apiBase = new URL(healthUrlForPorts(portsForEpoch(epoch))).origin;
+  const apiBase = new URL(healthUrlForPorts(portsForEpoch(epoch), useJiuwenAdapter)).origin;
   try {
     const res = await fetch(`${apiBase}/api/settings`, {
       headers: { authorization: `Bearer ${token}` },
@@ -654,7 +666,7 @@ async function findOurStack(token: string | null): Promise<number | null> {
       // The API bounds its health answer, but a degraded stack (e.g. wedged
       // runner) still needs ~2s to answer; an 800ms probe skipped it,
       // forcing a pointless respawn onto occupied ports.
-      const res = await fetch(healthUrlForPorts(portsForEpoch(epoch)), {
+      const res = await fetch(healthUrlForPorts(portsForEpoch(epoch), useJiuwenAdapter), {
         signal: AbortSignal.timeout(2500),
       });
       if (!res.ok) continue;
@@ -690,7 +702,7 @@ async function probeHealthSnapshot(url: string): Promise<string | null> {
  */
 async function startupEndpoints(dataDir: string | null): Promise<Endpoints> {
   if (process.env.SD_SHELL_UI_URL || process.env.SD_SHELL_HEALTH_URL) {
-    return { ui: uiUrl(process.env), health: healthUrl(process.env), epoch: null };
+    return { ui: uiUrl(process.env), health: healthUrl(process.env, useJiuwenAdapter), epoch: null };
   }
   const pinned = epochFromEnv(process.env);
   if (pinned !== null) return epochEndpoints(pinned);
@@ -702,7 +714,7 @@ async function startupEndpoints(dataDir: string | null): Promise<Endpoints> {
     }
   } else {
     // Legacy dev path (no wizard state): reuse any healthy stack.
-    const running = await probeHealthyEpoch(fetch);
+    const running = await probeHealthyEpoch(fetch, undefined, undefined, useJiuwenAdapter);
     if (running !== null) {
       log(`reusing already-running stack on port epoch ${running}`);
       return epochEndpoints(running);
@@ -711,7 +723,7 @@ async function startupEndpoints(dataDir: string | null): Promise<Endpoints> {
   // Bind semantics — see isPortBindFree. A TIME_WAIT port must read as busy
   // here or the shell hands start-stack a port the stack's own bind-based
   // fail-fast will reject.
-  const free = await firstFreeEpoch(isPortBindFree);
+  const free = await firstFreeEpoch(isPortBindFree, MAX_PORT_EPOCH, useJiuwenAdapter);
   if (free === null) {
     log(`no free port epoch in 0..${MAX_PORT_EPOCH}; defaulting to epoch 0 and letting the stack report the conflict`);
     return epochEndpoints(0);
@@ -1126,7 +1138,7 @@ async function startWizardBackend(dataDir: string, proxyEnv: NodeJS.ProcessEnv |
     && (wizardBackend.status === "starting" || wizardBackend.status === "healthy")) return;
 
   if (process.env.SD_SHELL_UI_URL || process.env.SD_SHELL_HEALTH_URL) {
-    currentEndpoints = { ui: uiUrl(process.env), health: healthUrl(process.env), epoch: null };
+    currentEndpoints = { ui: uiUrl(process.env), health: healthUrl(process.env, useJiuwenAdapter), epoch: null };
     wizardBackendDir = dataDir;
     wizardBackend = { status: "healthy", epoch: null };
     return;
@@ -1160,13 +1172,13 @@ async function startWizardBackend(dataDir: string, proxyEnv: NodeJS.ProcessEnv |
       // signal stronger against pid reuse.
       const anyBound = !(await isPortFree(p.publicPort))
         || !(await isPortFree(p.runnerPort))
-        || !(await isPortFree(p.legacyPort))
+        || (useJiuwenAdapter && !(await isPortFree(p.legacyPort)))
         || !(await isPortFree(p.memoryGraphPort))
         || !(await isPortFree(p.evolvePort));
       if (anyBound) {
         currentEndpoints = epochEndpoints(wizardData.epoch);
         log(`wizard: waiting for recorded spawn (pid ${wizardData.stackPid}, epoch ${wizardData.epoch})`);
-        if (await waitHealthy(healthUrlForPorts(p), WIZARD_BACKEND_TIMEOUT_MS, fetch)) {
+        if (await waitHealthy(healthUrlForPorts(p, useJiuwenAdapter), WIZARD_BACKEND_TIMEOUT_MS, fetch)) {
           settle("healthy", wizardData.epoch);
           return;
         }
@@ -1197,7 +1209,7 @@ async function startWizardBackend(dataDir: string, proxyEnv: NodeJS.ProcessEnv |
     }
     // Bind semantics (isPortBindFree) — same reasoning as startupEndpoints;
     // the wizard's fresh spawn must not get a TIME_WAIT port.
-    const free = await firstFreeEpoch(isPortBindFree);
+    const free = await firstFreeEpoch(isPortBindFree, MAX_PORT_EPOCH, useJiuwenAdapter);
     const epoch = free ?? 0;
     const ports = portsForEpoch(epoch);
     const loopbackGuard: NodeJS.ProcessEnv = proxyEnv ? {} : {
@@ -1244,7 +1256,7 @@ async function startWizardBackend(dataDir: string, proxyEnv: NodeJS.ProcessEnv |
     // the health port for the full 1200s budget while start-stack had
     // already fail-fasted (observed: 654s frozen on "step 8" with zero
     // feedback). The stderr tail names the failing step.
-    const up = await waitHealthyOrExited(handle, healthUrlForPorts(ports), WIZARD_BACKEND_TIMEOUT_MS, fetch);
+    const up = await waitHealthyOrExited(handle, healthUrlForPorts(ports, useJiuwenAdapter), WIZARD_BACKEND_TIMEOUT_MS, fetch);
     if (up.kind === "healthy") {
       settle("healthy", epoch);
       log(`wizard: backend healthy on epoch ${epoch}`);
@@ -1269,7 +1281,7 @@ async function startWizardBackend(dataDir: string, proxyEnv: NodeJS.ProcessEnv |
     // component checks), so one final snapshot names the state for field
     // debugging — "starting" vs "unreachable" vs a component-level answer,
     // no data-dir api.log needed.
-    const snapshot = await probeHealthSnapshot(healthUrlForPorts(ports));
+    const snapshot = await probeHealthSnapshot(healthUrlForPorts(ports, useJiuwenAdapter));
     log(`wizard: final health probe: ${snapshot}`);
     settle(
       "failed",
@@ -2592,6 +2604,14 @@ app.on("window-all-closed", () => {
   // activate handler recreates the window (decision in shell-platform.ts).
   if (shouldQuitOnAllWindowsClosed(IS_DARWIN ? "darwin" : "win32", tray !== null)) app.quit();
 });
+
+if (IS_DARWIN) {
+  process.on("SIGTERM", () => {
+    if (quitConfirmed) return;
+    quitConfirmed = true;
+    app.quit();
+  });
+}
 
 app.on("will-quit", event => {
   // An export still streaming when the app quits leaves no one to finish it: drop the

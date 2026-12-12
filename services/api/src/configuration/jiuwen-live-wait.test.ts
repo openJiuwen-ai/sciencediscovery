@@ -21,7 +21,7 @@ async function fixture(context: { after(fn: () => Promise<void>): void }) {
   await store.replaceSessionSettings(session.id, { enabledConnectorIds: [] });
   const run = await store.createSessionRun({ sessionId: session.id, prompt: "Original research", settingsSnapshot: store.resolveRuntimeSettings(session.id).effective });
   await store.updateSessionRun(session.id, run.id, { status: "running" });
-  const framework = configurationFramework(store, { nativeExecutor: false, jiuwenLiveWait: true,
+  const framework = configurationFramework(store, { nativeExecutor: false, liveToolWait: true,
     connector: () => ({ name: "PubMed", ready: true }),
     resume: async () => { throw new Error("Must never enqueue Native or another task"); } });
   return { store, session, run, framework };
@@ -140,13 +140,13 @@ test("Jiuwen next-run settings are saved while the current run stays frozen; too
 test("Jiuwen activation preserves actual mounted sources when frozen settings include unavailable sources", async context => {
   const f = await fixture(context);
   const { recordNativeRunChoiceContext, nativeRuntimeConnectorIds } = await import("./native-choices.js");
-  const { activateJiuwenConnector } = await import("./jiuwen-activation.js");
+  const { activateLiveConnector } = await import("./live-connector-activation.js");
   await f.store.updateSessionRun(f.session.id, f.run.id, { settingsSnapshot: { ...f.run.settingsSnapshot, enabledConnectorIds: ["arxiv", "web"] } });
   recordNativeRunChoiceContext({ store: f.store, sessionId: f.session.id, runId: f.run.id,
     enabledConnectorIds: [], webSearchAvailable: false, toolCatalogFingerprint: "empty-runtime" });
   const view = await proposal(f); let invoked = 0;
   const waiting = f.framework.waitForDecision(f.session.id, view.id, undefined, async (record, receipt) =>
-    activateJiuwenConnector({ store: f.store, sessionId: f.session.id, runId: f.run.id, record, receipt,
+    activateLiveConnector({ store: f.store, sessionId: f.session.id, runId: f.run.id, record, receipt,
       initialTools: [], activatedTools: new Map(), activateSource: sourceId => {
         invoked++; assert.equal(sourceId, "pubmed");
         return [{ name: "mcp__pubmed__search", sourceId, toolId: "search", description: "Fixture", displayName: "Search", routing: { mode: "prefer", keywords: [], priority: 1 }, inputSchema: {} }];

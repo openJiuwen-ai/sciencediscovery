@@ -28,6 +28,7 @@
  * `packages/tools`; history compaction comes from `packages/context`.
  */
 
+import { measureModelInput } from "../agent-run/capability-observations.js";
 import { createHash, randomUUID } from "node:crypto";
 
 import {
@@ -115,6 +116,7 @@ export function configuredMaxParallelToolCalls(
 }
 
 export interface NativeAgentOptions extends WorkspaceAgentOptions {
+  projectArtifactReadTool?: import("@sciencediscovery/workspace").WorkspaceToolOptions["projectArtifactReadTool"];
   versioning?: AgentVersioningOptions;
   /** Stable identity for logging/tracing; use the session id. */
   sessionId: string;
@@ -284,7 +286,7 @@ export function createToolRegistry(
   options: NativeAgentOptions,
   plugins: Awaited<ReturnType<typeof startPluginScope>>,
   durable: DurableContextStore,
-  hooks: { onProgress?: (call: import("@sciencediscovery/runtime-core").RuntimeToolCall, chunk: string) => void; recordResult?: (input: Parameters<NonNullable<ConstructorParameters<typeof ToolRegistry<WireMessage>>[1]["recordResult"]>>[0]) => Promise<void> } = {},
+  hooks: { deferTool?: (name: string) => boolean; onProgress?: (call: import("@sciencediscovery/runtime-core").RuntimeToolCall, chunk: string) => void; recordResult?: (input: Parameters<NonNullable<ConstructorParameters<typeof ToolRegistry<WireMessage>>[1]["recordResult"]>>[0]) => Promise<void> } = {},
 ): ToolRegistry<WireMessage> {
   const executionTools = buildTools(options);
   const errorGuidance = executionTools.some((tool) => tool.name === "configuration")
@@ -302,7 +304,7 @@ export function createToolRegistry(
     ...createToolOutputTools(toolOutputStore, {
       tracker: new ToolOutputReadTracker(toolOutputSettings.readPolicy),
     }),
-  ], {
+  ].map((tool) => hooks.deferTool?.(tool.name) ? { ...tool, deferred: true } : tool), {
     batchPolicies: plugins.contributions.flatMap((item) => item.batchPolicies),
     createResultMessage: (call, content, output) => ({
       role: "tool", tool_call_id: call.id, name: call.name, content,
@@ -335,8 +337,12 @@ export function composeSystemPrompt(
   toolNames: ReadonlySet<string>,
   promptSkills: RuntimeSkill[],
   toolPromptSections: readonly string[] = [],
+  visibleToolNames?: ReadonlySet<string>,
 ): { parts: WorkspacePromptPart[]; systemPrompt: string } {
   const governance = {
+    projectArtifactReadTool: options.projectArtifactReadTool,
+    ...(visibleToolNames ? { visibleToolNames } : {}),
+    ...(options.disclosedToolNames ? { disclosedToolNames: options.disclosedToolNames } : {}),
     localRunnerAllowed: options.localRunnerAllowed,
     ...(options.approvalMode ? { approvalMode: options.approvalMode } : {}),
     ...(options.memoryGraphEnabled ? { memoryGraphEnabled: options.memoryGraphEnabled } : {}),
@@ -735,6 +741,8 @@ class NativeAgent implements NativeAgentHandle {
         modelClient: {
           isInputTooLargeError: error => modelClient.isInputTooLargeError(error),
           invoke: async (input, signal, observer) => {
+            this.emit({ type: "model_input", metrics: measureModelInput(input.systemPrompt, input.tools,
+              this.toolRegistry.deferredNames(), this.options.skills?.length ?? 0) });
             const result = await modelClient.invoke(input, signal, observer);
             await this.versionRecorder?.modelCompleted(result);
             return result;
@@ -991,6 +999,7 @@ function toolOutputStoreFor(options: NativeAgentOptions): ToolOutputStore {
 
 export function buildTools(options: NativeAgentOptions): AgentTool[] {
   return createWorkspaceTools(options.workspaceRoot, {
+    projectArtifactReadTool: options.projectArtifactReadTool,
     // An oversized child result is stored where `read_tool_output` can serve it,
     // so the handoff can publish a ref instead of only a cut body (#1107).
     saveSubagentResult: async (text) => {
@@ -1014,6 +1023,7 @@ export function buildTools(options: NativeAgentOptions): AgentTool[] {
     ...(options.paperExtractPdf ? { paperExtractPdf: options.paperExtractPdf } : {}),
     ...(options.readOnlyWorkspaceRoot ? { readOnlyWorkspaceRoot: options.readOnlyWorkspaceRoot } : {}),
     ...(options.skillPackagesRoot ? { skillPackagesRoot: options.skillPackagesRoot } : {}),
+    ...(options.loadedSkillIds ? { loadedSkillIds: options.loadedSkillIds } : {}),
     ...(options.webFetch ? { webFetch: options.webFetch } : {}),
     ...(options.webSearch ? { webSearch: options.webSearch } : {}),
     ...(options.queryGraph ? { queryGraph: options.queryGraph } : {}),

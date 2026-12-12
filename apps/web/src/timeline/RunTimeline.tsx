@@ -531,7 +531,13 @@ export function reduceRunTimeline(
   }
 
   if (event.type === "tool.started") {
-    const finished = finishThinking(entries);
+    // A model response is complete once it hands off to a tool. Some external
+    // executors do not emit assistant.response.settled at that boundary, so
+    // close any streamed answer here as well; otherwise its cursor remains
+    // visible while the tool is running or waiting for approval.
+    const finished = finishThinking(entries).map((entry) => entry.type === "assistant" && entry.streaming
+      ? { ...entry, streaming: false }
+      : entry);
     if (isGraphToolTrace(event.trace)) return finished;
     const index = finished.findIndex((entry) => entry.type === "tool" && entry.trace.id === event.trace.id);
     if (index >= 0) {
@@ -596,7 +602,10 @@ export function reduceRunTimeline(
       const index = findAssistantByResponseId(finished, event.responseId);
       if (index >= 0) {
         return replaceEntry(finished, index, (entry) => entry.type === "assistant"
-          ? { ...entry, content: entry.content + event.delta, streaming: entry.streaming ?? true }
+          // More text on this response reopens the cursor even if tool.started
+          // closed streaming at a hand-off boundary (executors that omit
+          // assistant.response.settled).
+          ? { ...entry, content: entry.content + event.delta, streaming: true }
           : entry);
       }
       return [...finished, {

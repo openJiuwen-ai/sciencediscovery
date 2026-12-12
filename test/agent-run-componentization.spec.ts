@@ -18,6 +18,7 @@ import type { AddressInfo } from "node:net";
 import { expect, type Page } from "@playwright/test";
 
 import { test } from "./helpers/e2e.ts";
+import { chunkToolNames, replyWithDiscovery, scenarioMessages } from "./helpers/tool-discovery.mjs";
 import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 
 // Static suite metadata is inherited by each framework-expanded journey.
@@ -121,7 +122,7 @@ async function createProjectAndSession(
 }
 
 type ChatMessage = { content?: string; role?: string };
-type ChatBody = { messages?: ChatMessage[] };
+type ChatBody = { messages?: ChatMessage[]; tools?: Array<{ function?: { name?: string } }> };
 
 function sseChunk(id: string, model: string, delta: Record<string, unknown>, finishReason: string | null, usage?: unknown) {
   return {
@@ -164,12 +165,14 @@ function startMockLlm(
     request.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
     request.on("end", async () => {
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as ChatBody;
+      const scenarioBody = { ...body, messages: scenarioMessages(body.messages ?? []) };
       const systemPrompt = body.messages?.find((m) => m.role === "system")?.content ?? "";
       const ctx = {
-        hasToolResult: body.messages?.some((m) => m.role === "tool") ?? false,
+        hasToolResult: scenarioBody.messages.some((m) => m.role === "tool"),
         isSubagent: systemPrompt.includes(SUBAGENT_PRESET_MARKER),
       };
-      const payload = await handler(body, ctx);
+      const payload = await handler(scenarioBody, ctx);
+      if (replyWithDiscovery(body, chunkToolNames(payload), response)) return;
       response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
       for (const chunk of payload) {
         response.write(`data: ${JSON.stringify(chunk)}\n\n`);
@@ -330,8 +333,9 @@ test.describe("AgentRun/RequestExecution 组件化用户场景 E2E", () => {
       const permissionCard = timeline.locator(".timeline-permission.pending").first();
       await expect(permissionCard).toBeVisible({ timeout: 30000 });
       await expect(permissionCard).toContainText("Permission required");
-      // The gate names the tool and the exact command the user is approving.
-      await expect(permissionCard).toContainText("run_shell");
+      // The ScienceDiscovery approval uses its localized product label and
+      // shows the exact command that the user is authorizing.
+      await expect(permissionCard).toContainText("Run a shell script");
       await expect(permissionCard).toContainText("printf 'hello from sandbox'");
       // 运行仍在等待用户决策
       await expect(page.getByRole("button", { name: "Stop the current run" })).toBeVisible();
@@ -428,7 +432,7 @@ test.describe("AgentRun/RequestExecution 组件化用户场景 E2E", () => {
       const timeline = page.getByRole("region", { name: "Agent activity" });
       const permissionCard = timeline.locator(".timeline-permission.pending").first();
       await expect(permissionCard).toBeVisible({ timeout: 30000 });
-      await expect(permissionCard).toContainText("run_shell");
+      await expect(permissionCard).toContainText("Run a shell script");
       await expect(permissionCard).toContainText("printf 'subagent sandbox'");
       await expect(page.locator(".subagent-card .permission-card")).toHaveCount(0);
       await permissionCard.scrollIntoViewIfNeeded();
@@ -506,7 +510,11 @@ test.describe("AgentRun/RequestExecution 组件化用户场景 E2E", () => {
       const timeline = page.getByRole("region", { name: "Agent activity" });
       // Both sibling calls in the assistant message reach their gate and wait.
       const pendingCards = timeline.locator(".timeline-permission.pending");
-      await expect(pendingCards).toHaveCount(2, { timeout: 30000 });
+      // Hyperbot's persistent Worker pauses at the first user gate and exposes
+      // the sibling after that call resolves; JiuwenSwarm publishes both waits
+      // together. In either case Once must leave the other call unapproved.
+      const simultaneousWaits = process.env.CI_E2E_BACKEND === "hyperbot" ? 1 : 2;
+      await expect(pendingCards).toHaveCount(simultaneousWaits, { timeout: 30000 });
       await pendingCards.first().scrollIntoViewIfNeeded();
       await screenshot(page, "s3-01-concurrent-pending-cards");
 
@@ -723,17 +731,17 @@ test.describe("AgentRun/RequestExecution 组件化用户场景 E2E", () => {
       await page.locator(".composer textarea").fill("Delegate a task with a very small turn limit.");
       await page.getByRole("button", { name: "Run analysis" }).click();
 
-      const card = page.locator(".subagent-card").first();
-      await expect(card).toBeVisible({ timeout: 30000 });
-
-      // 截断终态:卡片进入 timed_out 且给出 maxTurns 原因
-      await expect(card).toHaveClass(/timed_out/, { timeout: 90000 });
+      // 两轮工具调用可能在首次渲染前结束，直接检查用户能看到的终态摘要。
+      const record = page.locator("details.process-agent-record.timed_out");
+      const summary = record.locator(":scope > summary");
+      await expect(summary).toBeVisible({ timeout: 90000 });
       await expect(page.getByRole("button", { name: "Run analysis" })).toBeVisible({ timeout: 90000 });
-      // 终态记录折叠卡片本体,但摘要行保留终止原因,用户无需展开即可读。
-      const record = page.locator("details.process-record.timed_out").first();
-      await expect(record.locator(":scope > summary")).toContainText(/Looping inspection/i);
-      await expect(record.locator(":scope > summary")).toContainText(/timed out/i);
-      await expect(record.locator(":scope > summary")).toContainText(/maxTurns/i);
+      await expect(record).toHaveJSProperty("open", false);
+      await expect(summary).toContainText(/Looping inspection/i);
+      await expect(summary).toContainText(/timed out/i);
+      await expect(summary).toContainText(/maxTurns/i);
+      await summary.click();
+      await expect(record.locator(".subagent-card.timed_out")).toBeVisible();
       await screenshot(page, "s5-01-maxturns-truncated-card");
 
       // 父运行收到截断结果后正常收尾

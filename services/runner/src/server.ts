@@ -81,7 +81,7 @@ import { resolveEgressInterpreter } from "./egress-bridge.js";
 import { assertUnixSocketPathFits, EgressGatewayRegistry } from "./egress-gateway.js";
 import { resolveEgressSocketDirectory } from "./egress-socket-root.js";
 import { SECCOMP_BASELINE_VERSION } from "./seccomp.js";
-import { EnvironmentStore } from "./environment-store.js";
+import { EnvironmentStore, ReadOnlyEnvironmentError } from "./environment-store.js";
 import { collectRunnerResources } from "./resources.js";
 import { KernelManager } from "./kernel-manager.js";
 import { SessionEnvProfileStore } from "./session-env-profile.js";
@@ -1272,7 +1272,7 @@ export function createRunnerServer(
       if (response.headersSent) response.destroy();
       else sendJson(response, error instanceof ExecutionManagerError ? error.statusCode : 400, {
         error: error instanceof Error ? error.message : "Runner request failed",
-        ...(error instanceof ExecutionManagerError ? { code: error.code } : {}),
+        ...(error instanceof ExecutionManagerError || error instanceof ReadOnlyEnvironmentError ? { code: error.code } : {}),
       } satisfies ApiError);
     }
   });

@@ -763,9 +763,10 @@ export class ShellExecutions {
   }
 
   /** Return only after the Runner acknowledges acceptance (or an explicit unknown outcome). */
-  async start(owner: ExecutionOwner, identity: { runnerId: string; workspaceId: string; turnId: string },
+  async start(owner: ExecutionOwner, { ownerSignal, background, ...identity }: { runnerId: string; workspaceId: string; turnId: string; ownerSignal?: AbortSignal; background?: boolean },
     runner: () => RunnerClient, recordExecution: RecordExecution, contextOrAttempt?: ((id: string) => ShellExecutionContext) | RecoveryAttempt,
     finalizeFailure?: ExecutionRecoveryHandlers["finalizeFailure"], continuation?: RecoveryAttempt): Promise<AgentShellExecution> {
+    ownerSignal?.throwIfAborted();
     const context = typeof contextOrAttempt === "function" ? contextOrAttempt : undefined;
     const recoveryAttempt = typeof contextOrAttempt === "function" ? continuation : contextOrAttempt;
 
@@ -789,6 +790,7 @@ export class ShellExecutions {
     }
     const execution: Record = { ...owner, ...identity, id: randomUUID(), state: "queued",
       queuedAt: new Date().toISOString(), accepted: false, provenance: "pending", dispatchPhase: "prepared", finalization: "pending",
+      ...(background !== undefined ? { background } : {}),
       ...(recoveryAttempt ? { recoveryContext: recoveryAttempt.context } : {}) };
     if (context) {
       execution.originalExecutionContext = context(execution.id);
@@ -867,6 +869,10 @@ export class ShellExecutions {
     const accepted = new Promise<void>((resolve) => { acknowledge = resolve; });
     let observed: ManagedExecution | undefined;
     let stage: "submission" | "observation" | "finalization" = "submission";
+    const stopOwnedExecution = () => {
+      void Promise.resolve().then(() => runner().cancelShellExecution(execution.id, owner, AbortSignal.timeout(RUNNER_REQUEST_TIMEOUT_MS)))
+        .catch(error => this.log.warn("shell_execution_owner_cancel_failed", { ...correlation(execution), ...failureFields(error) }));
+    };
     const work = Promise.resolve().then(async () => {
       try {
         const result = await recordExecution(execution.id, async (request) => {
@@ -878,6 +884,12 @@ export class ShellExecutions {
           this.save(execution);
           observed = await runner().startShellExecution(request, AbortSignal.timeout(10_000));
           this.observed(execution, observed);
+          if (ownerSignal && !terminal(observed.state)) {
+            // A timeout may race the Runner's acceptance. Cancel by the accepted ID
+            // and keep observing until the Runner confirms the process outcome.
+            if (ownerSignal.aborted) stopOwnedExecution();
+            else ownerSignal.addEventListener("abort", stopOwnedExecution, { once: true });
+          }
           acknowledge();
           stage = "observation";
           observed = await this.follow(execution, runner, observed, (value) => { observed = value; });
@@ -924,7 +936,10 @@ export class ShellExecutions {
           // run alive forever.
           this.failUnreadableResult(execution, error);
         } else this.unavailable(execution, error, !execution.accepted ? "SUBMIT_OUTCOME_UNKNOWN" : observed && terminal(observed.state) ? "PROVENANCE_COMMIT_FAILED" : "OBSERVATION_UNAVAILABLE");
-      } finally { acknowledge(); }
+      } finally {
+        ownerSignal?.removeEventListener("abort", stopOwnedExecution);
+        acknowledge();
+      }
     }).catch(() => {
       // Storage failures must not become an unhandled rejection or a successful completion.
       acknowledge();

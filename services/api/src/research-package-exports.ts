@@ -99,9 +99,14 @@ export class ResearchPackageExports {
           await this.persist(task);
         }
         if (task.status === "completed") {
-          // A failed row must not report bytes for a file that no longer exists.
-          try { await stat(resolve(this.root, `${task.id}.sdresearch`)); task.outputPath = resolve(this.root, `${task.id}.sdresearch`); }
-          catch { task = { ...task, status: "failed", error: "导出文件已过期，请重新导出。", bytesWritten: undefined }; }
+          const outputPath = resolve(this.root, `${task.id}.sdresearch`);
+          try {
+            task.bytesWritten = (await stat(outputPath)).size;
+            task.outputPath = outputPath;
+          } catch {
+            // A failed row must not report bytes for a file that no longer exists.
+            task = { ...task, status: "failed", error: "导出文件已过期，请重新导出。", bytesWritten: undefined };
+          }
         }
         this.tasks.set(task.id, task);
       }

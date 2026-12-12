@@ -452,7 +452,7 @@ test("web_fetch applies the same judgement to resolved addresses, not only liter
 });
 
 test("normalizers reduce each vendor payload to its documented shape", async () => {
-  const { normalizeBraveResults, normalizeExaResults, normalizeTavilyResults } = await import("./search.js");
+  const { normalizeBraveResults, normalizeExaResults, normalizeJinaResults, normalizeTavilyResults } = await import("./search.js");
   const { renderExaContents, renderTavilyExtract } = await import("./fetch.js");
 
   assert.deepEqual(
@@ -474,6 +474,12 @@ test("normalizers reduce each vendor payload to its documented shape", async () 
     normalizeExaResults(JSON.stringify({ results: [{ highlights: ["one", "two"], title: "E", url: "https://b.test" }] }), 5),
     [{ content: "one\ntwo", title: "E", url: "https://b.test" }],
   );
+
+  assert.deepEqual(
+    normalizeJinaResults(JSON.stringify({ data: [{ description: "<b>SERP</b>", title: "J", url: "https://j.test" }] }), 5),
+    [{ content: "SERP", title: "J", url: "https://j.test" }],
+  );
+  assert.deepEqual(normalizeJinaResults(JSON.stringify({}), 5), []);
 
   assert.equal(renderTavilyExtract({ failed_results: [{ error: "paywalled" }] }), "Error: paywalled");
   assert.equal(renderTavilyExtract({ results: [] }), "Error: No results found");

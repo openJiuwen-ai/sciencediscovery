@@ -14,7 +14,10 @@ import { RefStore, VersionStore } from "@sciencediscovery/cas";
 import { RunnerClient } from "@sciencediscovery/executor";
 import type { AgentShellExecution, ManagedExecution, ShellExecutionRequest, ShellExecutionResult } from "@sciencediscovery/schema";
 import { AgentNotifications } from "./agent-notifications.js";
+import { NotificationDispatcher } from "./notification-dispatch.js";
+import { collectForegroundExecutionDelivery } from "./runs/subagent-foreground-executions.js";
 import { ShellExecutions } from "./shell-executions.js";
+import type { SessionStore } from "./store.js";
 import { ResearchPackageIds, remapRunEvent } from "./research-package-history.js";
 import { verifyResearchCopy } from "./research-snapshot-integrity.js";
 
@@ -112,6 +115,70 @@ test("accepted background work outlives waiting and publishes a notice only afte
   assert.equal(f.notices.unread(owner).length, 1);
   assert.ok(f.service.snapshot(owner.sessionId)[0]!.resultRef);
   assert.equal("result" in f.service.snapshot(owner.sessionId)[0]!, false, "result/log bytes live in State Pool, not catalog JSON");
+});
+
+test("a child confirms timed-out foreground waits before completion and only background work wakes it", async (context) => {
+  const f = await fixture(context);
+  const childOwner = { ...owner, agentId: "subagent:child" };
+  const startExecution = async (background: boolean) => {
+    const finish = deferred<void>();
+    let id = "";
+    const runner = {
+      startShellExecution: async (input: ShellExecutionRequest) => {
+        id = input.executionId;
+        return { ...childOwner, id, state: "running", queuedAt: "now" };
+      },
+      getShellExecution: async () => {
+        await finish.promise;
+        return { ...childOwner, id, state: "completed", queuedAt: "now", result: f.result, version: f.ref };
+      },
+    } as unknown as RunnerClient;
+    const job = await f.service.start(childOwner, { ...identity, background }, () => runner,
+      (executionId, dispatch) => dispatch(request(executionId)));
+    return { job, finish };
+  };
+  const early = await startExecution(false);
+  const late = await startExecution(false);
+  const background = await startExecution(true);
+  const child = { id: "child", contextRef: {}, status: "running" };
+  const parent = { status: "running" };
+  const store = {
+    notifications: f.notices, shellExecutions: f.service,
+    getSession: () => ({}), listSubagents: () => [child], listSessionRuns: async () => [parent],
+  } as unknown as SessionStore;
+  const wakeSources: string[][] = [];
+  const dispatcher = new NotificationDispatcher(store, async (batch) => {
+    wakeSources.push(batch.notifications.map((notice) => notice.sourceId));
+    assert.equal(f.notices.acknowledge(batch), true);
+    return { status: "queued" } as Awaited<ReturnType<SessionStore["createSessionRun"]>>;
+  }, () => {});
+  try {
+    assert.equal((await f.service.wait(early.job.id, childOwner, 1)).state, "running");
+    early.finish.resolve();
+    await f.service.wait(early.job.id, childOwner, 1000);
+    assert.deepEqual(f.notices.unread(childOwner).map((notice) => notice.sourceId), [early.job.id]);
+
+    const pending = collectForegroundExecutionDelivery(store, childOwner, AbortSignal.timeout(3000));
+    late.finish.resolve();
+    const { delivery } = await pending;
+    assert.ok(delivery);
+    assert.deepEqual(delivery.notifications.map((notice) => notice.sourceId), [early.job.id, late.job.id]);
+    assert.equal(f.service.find(background.job.id, childOwner).state, "running");
+    assert.equal(f.notices.acknowledge(delivery), true);
+    child.status = "completed";
+    parent.status = "completed";
+    await dispatcher.tick();
+    assert.deepEqual(wakeSources, []);
+
+    background.finish.resolve();
+    assert.equal((await f.service.wait(background.job.id, childOwner, 1000)).state, "completed");
+    await dispatcher.tick();
+    await dispatcher.tick();
+    assert.deepEqual(wakeSources, [[background.job.id]]);
+  } finally {
+    for (const execution of [early, late, background]) execution.finish.resolve();
+    await Promise.all([early, late, background].map(({ job }) => f.service.wait(job.id, childOwner, 1000)));
+  }
 });
 
 test("four consecutive Runner status transport failures do not turn accepted work unknown or replay it", async (context) => {
@@ -412,6 +479,39 @@ test("explicit cancellation retains committed result and stopped Agent inbox wit
   assert.equal(f.notices.prepareDelivery(owner), undefined);
   assert.equal(f.notices.unread(owner).length, 1);
   assert.equal(f.notices.timers(owner)[0]!.state, "cancelled");
+});
+
+test("child timeout during Runner acceptance cancels only the accepted child command and waits for its receipt", async context => {
+  const f = await fixture(context);
+  const child = { ...owner, agentId: "subagent:test" };
+  const controller = new AbortController();
+  const entering = deferred<void>(), accept = deferred<void>(), stop = deferred<void>();
+  let id = "";
+  const runner = {
+    startShellExecution: async (request: ShellExecutionRequest) => {
+      id = request.executionId;
+      entering.resolve();
+      await accept.promise;
+      return { ...child, id, state: "running", queuedAt: "now" };
+    },
+    cancelShellExecution: async (target: string, scope: typeof owner) => {
+      assert.equal(target, id);
+      assert.deepEqual(scope, child);
+      stop.resolve();
+    },
+    getShellExecution: async () => {
+      await stop.promise;
+      return { ...child, id, state: "cancelled", queuedAt: "now", result: f.result, version: f.ref };
+    },
+  } as unknown as RunnerClient;
+  const started = f.service.start(child, { ...identity, ownerSignal: controller.signal }, () => runner,
+    async (executionId, dispatch) => dispatch(request(executionId)));
+  await entering.promise;
+  controller.abort();
+  accept.resolve();
+  const job = await started;
+  assert.equal((await f.service.wait(job.id, child, 1000)).state, "cancelled");
+  assert.deepEqual(f.service.list(owner), []);
 });
 
 test("cancelling an unconfirmed execution settles it instead of blocking the workspace forever", async (context) => {

@@ -977,6 +977,36 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   display: block;
 }
 
+/* The picture the reader uploaded, in place of the image family's page icon.
+ *  Same footprint as the 32px glyph so a row of mixed cards stays aligned; the
+ *  cover crop keeps a landscape or portrait shot readable at that size. */
+.upload-card-thumb {
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  display: block;
+  border-radius: 6px;
+  object-fit: cover;
+  background: #f5f5f5;
+}
+
+/* An image card is a button so the picture opens in the panel; reset the
+ *  browser button chrome so it still reads as the same card as a PDF. */
+button.upload-card {
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.upload-card:hover {
+  background: #fafafa;
+}
+
+button.upload-card:focus-visible {
+  outline: 2px solid #c9c9c9;
+  outline-offset: 1px;
+}
+
 .upload-card-text {
   flex: 1;
   min-width: 0;

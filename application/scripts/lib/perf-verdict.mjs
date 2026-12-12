@@ -88,6 +88,13 @@ function copyPathSkipped(session) {
 const SKIPPABLE = {
   "memory-graph-ready": { domain: "stack", event: "memory-graph-skipped" },
   "evolve-ready":       { domain: "stack", event: "evolve-skipped" },
+  // Hyperbot/native: start-stack emits stack jw-skipped when JiuwenSwarm is
+  // not started. jw-ready and the Jiuwen-adapter-only first-chat segments
+  // (agent-build / skills-list / skills-import) share that evidence.
+  "jw-ready":           { domain: "stack", event: "jw-skipped" },
+  "agent-build":        { domain: "stack", event: "jw-skipped" },
+  "skills-list":        { domain: "stack", event: "jw-skipped" },
+  "skills-import":      { domain: "stack", event: "jw-skipped" },
 };
 
 function componentSkipped(session, component) {

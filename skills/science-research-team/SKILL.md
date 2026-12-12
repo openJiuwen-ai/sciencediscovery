@@ -1,6 +1,6 @@
 ---
 name: science-research-team
-description: Use this skill to orchestrate a multi-domain research team for literature/evidence research and data analysis. Dispatches the right domain(s) based on the user's request, runs each domain to completion with its own loop, then synthesizes into reports. Load when the user needs rigorous research with knowledge or data analysis.
+description: Coordinate retrieval, evidence, analysis, independent evaluation and reporting. Use only for explicitly requested research teams, systematic research workflows or iterative analysis with independent evaluation; not Q&A, literature scans, evidence briefs, single analyses or report formatting.
 ---
 
 # Science Research Team Skill
@@ -11,16 +11,22 @@ A research-and-analysis orchestrator: takes a research question, runs the right 
 
 ## When to Use This Skill
 
-**Use this skill when:**
+**Use this skill when the user explicitly requests:**
 
-- The user asks a research question that benefits from rigorous literature / evidence work — knowledge domain activated.
-- The user asks for data analysis, statistical testing, modeling, or visualization — data domain activated.
-- The user wants both knowledge and data combined, with the knowledge findings informing the analysis — both domains activated, knowledge runs first.
+- A research team or a systematic workflow with specialist work and verification.
+- Iterative analysis with independent evaluation and revision before final reporting.
+- A coordinated literature/evidence and data-analysis workflow.
+
+Select only the requested domains. A knowledge-only or data-only workflow is valid when explicitly requested.
 
 **Do NOT use this skill for:**
 
-- Pure single-turn Q&A, planning, or reasoning that doesn't need execution or evidence gathering.
-- Tasks where the user just wants raw code run with no verification
+- Ordinary scientific Q&A, gene/protein summaries, literature scans, or short cited evidence briefs. Use `life-science-evidence-brief` when its source scope fits.
+- A single retrieval, extraction, analysis, evaluation, or report-formatting task. Use the matching individual skill.
+- A request described as "rigorous", "research", or "report" without a request for this coordinated workflow.
+- Planning or reasoning that does not need execution or evidence gathering.
+
+Do not upgrade a lightweight request into a team workflow merely because team tools are available.
 
 ## Core Principle
 
@@ -40,7 +46,7 @@ pip install [python package] -i https://pypi.tuna.tsinghua.edu.cn/simple
 
 ## Methodology
 
-The team runs in 5 high-level steps. **You MUST read [references/workflow.md](references/workflow.md) in full before executing any step** — it owns each step's detailed execution flow, input formats, validation rules, and iteration rules, and the overview below is not a substitute.
+The team runs in 5 high-level steps. **You MUST read [references/workflow.md](references/workflow.md) in full before executing any step** (via `read_file` on `$SCIENCEDISCOVERY_SKILLS_DIR/science-research-team/references/workflow.md` when mounted, or the resource paths listed by `read_skill`) — it owns each step's detailed execution flow, input formats, validation rules, and iteration rules, and the overview below is not a substitute.
 
 1. **Coarse-grained intent parsing** — identify active domains (knowledge, data, report), capture scope constraints, and verify sub-agents + skills are present (pause and ask the user for any missing). Knowledge runs first when both data and knowledge are activated.
 2. **Knowledge domain** (if activated) — you plan sub-tasks → dispatches `literature-searcher` / `evidence-extractor` → integrates outputs and applies the schema + content rules as integration principles in one step.
@@ -58,6 +64,7 @@ The team run is sound when:
 - [ ] Report: every finding traces to its source role; no new claims introduced; contradictions surfaced verbatim.
 - [ ] No new scope was injected by you across iterations; only revision guidance changed between data rounds.
 - [ ] report-writer did NOT re-run analysis, did NOT add claims, did NOT resolve contradictions on its own.
+- [ ] report-writer produced and declared the exact user-requested filename/path (never renamed or prefixed).
 - [ ] You never wrote code, evaluated results, or produced user-required outputs — all were delegated to the respective sub-agents / report-writer.
 
 ## Common Mistakes to Avoid

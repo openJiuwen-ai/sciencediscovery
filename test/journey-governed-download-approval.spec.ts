@@ -198,7 +198,10 @@ test("researcher can allow a manual MCP download from its card", { tag: ["@mocke
       expect(saved.ok()).toBeTruthy();
       const run = await sendUserMessage(page, fixture.session.id, "Prepare the arXiv PDF 2401.00001 for download.");
       await expect.poll(() => stub.calls.length, { message: "the run should reach the scripted model", timeout: 60_000 }).toBeGreaterThan(0);
-      expect(stub.calls[0]?.offeredTools ?? [], "the arXiv download tool must be offered to the run").toContain("mcp__arxiv__prepare_paper_download");
+      // Hyperbot defers MCP tools behind tool_search; the first stub call may be
+      // discovery (step -1). Assert the tool appears on some model turn once promoted.
+      expect(stub.calls.some((call) => (call.offeredTools ?? []).includes("mcp__arxiv__prepare_paper_download")),
+        "the arXiv download tool must be offered to the run").toBeTruthy();
       const terminal = await waitForRunTerminal(page, fixture.session.id, run.id, 120_000);
       expect(terminal.status, terminal.error).toBe("completed");
       const modelResults = stub.calls.flatMap((call) => call.toolResults ?? []);

@@ -19,6 +19,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import type {
   CommitSkillLibraryVersionRequest,
   CommitSkillLibraryVersionResult,
+  ConfirmSkillReviewDraftResult,
   EnabledSkillLibrary,
   ProposeSkillLibraryUpdateRequest,
   PublishSkillLibraryUpdateProposalResult,
@@ -43,7 +44,7 @@ import type {
 import { BUILT_IN_SKILL_LIBRARY_ID } from "@sciencediscovery/schema";
 
 import { BUNDLED_SKILL_IDS, SKILL_LIMITS, validateSkillPackage } from "@sciencediscovery/specialist";
-import type { RuntimeSkillSnapshot } from "@sciencediscovery/specialist";
+import type { PreparedSkillReviewDraft, RuntimeSkillSnapshot } from "@sciencediscovery/specialist";
 
 import { apiLog } from "./logging.js";
 
@@ -691,6 +692,58 @@ export class SkillLibraryCatalog {
         dryRun: false,
         version: structuredClone(built.version),
       };
+    });
+  }
+
+  async publishReviewedDraft(
+    libraryId: string,
+    draftId: string,
+    prepared: PreparedSkillReviewDraft,
+    sourceVersionId?: string,
+  ): Promise<ConfirmSkillReviewDraftResult> {
+    return await this.mutate(async () => {
+      this.assertLoaded();
+      const library = this.index.libraries[libraryId];
+      if (!library) throw new SkillLibraryCatalogError("SKILL_LIBRARY_NOT_FOUND", `Skill library not found: ${libraryId}`);
+      if (libraryId === BUILT_IN_SKILL_LIBRARY_ID) throw validationError("Built-in Skill Library is read-only");
+      const { id: skillId, hash } = prepared.detail;
+      const authorName = "Reviewed Skill draft";
+      // Publication is durable before installation. Find a matching receipt
+      // along the current head's ancestry without changing the current head.
+      const visited = new Set<string>();
+      for (let id = library.headVersionId; id;) {
+        if (visited.has(id)) throw new Error(`Circular version ancestry in Skill Library ${libraryId}`);
+        visited.add(id);
+        const version = await this.getVersion(libraryId, id);
+        const review = version.evaluation?.review;
+        if (!version.rollbackOfVersionId && version.author.kind === "user" && version.author.name === authorName
+          && review && typeof review === "object" && "draftId" in review && review.draftId === draftId
+          && version.skills.some((skill) => skill.id === skillId && skill.hash === hash)) {
+          return { contentHash: version.contentHash, libraryId, skillId, versionId: version.id };
+        }
+        id = version.parentVersionId;
+      }
+
+      const { source, sessionId } = prepared.provenance;
+      const { conflicts, version, packages } = await this.buildCommit(libraryId, {
+        author: { ...(sessionId ? { id: sessionId } : {}), kind: "user", name: authorName },
+        baseVersionId: library.headVersionId,
+        evaluation: { review: { draftId, source, ...(sessionId ? { sessionId } : {}), ...(sourceVersionId ? { sourceVersionId } : {}) } },
+        operations: [{
+          package: { files: [...prepared.files].map(([path, bytes]) => ({
+            content: bytes.toString("base64"), encoding: "base64" as const, path,
+          })) },
+          type: "upsert",
+        }],
+      });
+      if (conflicts.length) {
+        throw new SkillLibraryCatalogError("SKILL_LIBRARY_CONFLICT", conflicts.map((conflict) => conflict.message).join(" "));
+      }
+      if (!version.skills.some((skill) => skill.id === skillId && skill.hash === hash)) {
+        throw new Error(`Published Skill is missing from library version: ${skillId}`);
+      }
+      await this.publishVersion(libraryId, version, packages);
+      return { contentHash: version.contentHash, libraryId, skillId, versionId: version.id };
     });
   }
 

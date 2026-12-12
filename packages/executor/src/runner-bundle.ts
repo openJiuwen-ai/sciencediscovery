@@ -20,10 +20,9 @@ import { gzipSync } from "node:zlib";
 
 /**
  * The runner the product deploys to an SSH host is the runner it ships with:
- * its built JavaScript plus the built JavaScript of the workspace packages it
- * imports, including the source-loaded network transport and its HTTP client.
- * The deployable tree can be shipped over
- * the same SSH session that starts it — no package manager runs on the target.
+ * its JavaScript and the runtime files of the packages it imports. The
+ * deployable tree is shipped over the same SSH session that starts it, so no
+ * package manager runs on the target.
  */
 const RUNNER_PACKAGE = "@sciencediscovery/runner";
 const WORKSPACE_SCOPE = "@sciencediscovery/";
@@ -37,8 +36,12 @@ const WORKSPACE_SCOPE = "@sciencediscovery/";
 const RUNNER_BUNDLE_PREFIX = "services/runner";
 
 /** Directories of a package that a running runner actually reads. */
-const PACKAGE_DIRECTORIES = new Map([[RUNNER_PACKAGE, ["dist", "workloads"]],
-  ["@sciencediscovery/network", ["src"]], ["undici", ["lib"]]]);
+const PACKAGE_DIRECTORIES = new Map([
+  [RUNNER_PACKAGE, ["dist", "workloads"]],
+  ["@sciencediscovery/network", ["src"]],
+  ["undici", ["lib"]],
+]);
+const PACKAGE_ROOT_FILES = new Map([["undici", ["index.js", "index-fetch.js", "LICENSE"]]]);
 const DEFAULT_PACKAGE_DIRECTORIES = ["dist"];
 
 /** The runner entry point, relative to the deploy root. */
@@ -173,18 +176,21 @@ export async function packRunnerBundle(from = import.meta.url): Promise<RunnerBu
     // Package-root JSON beside the manifest is data the built code imports
     // (the external URL configuration is one), so it travels with the package.
     for (const entry of await readdir(root, { withFileTypes: true })) {
-      if (!entry.isFile() || entry.name === "package.json"
-        || !(/\.(?:json|[cm]?js)$/.test(entry.name) || /^LICENSE(?:\.|$)/i.test(entry.name))) continue;
+      if (!entry.isFile() || !entry.name.endsWith(".json") || entry.name === "package.json") continue;
       files.push({ content: await readFile(join(root, entry.name)), path: `${prefix}/${entry.name}` });
     }
     for (const directory of PACKAGE_DIRECTORIES.get(name) ?? DEFAULT_PACKAGE_DIRECTORIES) {
       files.push(...await collectFiles(root, directory, prefix));
     }
+    for (const file of PACKAGE_ROOT_FILES.get(name) ?? []) {
+      files.push({ content: await readFile(join(root, file)), path: `${prefix}/${file}` });
+    }
     const manifest = JSON.parse(manifestSource) as { dependencies?: Record<string, string> };
     for (const dependency of Object.keys(manifest.dependencies ?? {})) {
-      if (dependency.startsWith(WORKSPACE_SCOPE) || PACKAGE_DIRECTORIES.has(dependency)) {
-        pending.push({ name: dependency, resolveFrom: join(root, "package.json") });
+      if (!dependency.startsWith(WORKSPACE_SCOPE) && !PACKAGE_ROOT_FILES.has(dependency)) {
+        throw new Error(`Runner bundle does not package dependency ${dependency} required by ${name}`);
       }
+      pending.push({ name: dependency, resolveFrom: join(root, "package.json") });
     }
   }
   const archive = gzipSync(tarArchive(files), { level: 9 });

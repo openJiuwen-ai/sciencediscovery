@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import type { ArtifactReviewRun, ScientificArtifact, ScientificArtifactVersion, ExecutionRun, SessionRun, ReviewerAuditTask, ReviewFeedback } from "@sciencediscovery/schema";
 import { startRunnerServer } from "@sciencediscovery/runner/server";
-import { apiFixture, ownedHttp } from "./http.fixture.js";
+import { apiFixture, discoverOwnedModelTool, ownedHttp } from "./http.fixture.js";
 
 export async function waitRunnerReview<T>(read: () => Promise<T>, accepts: (value: T) => boolean, description: string) {
   const deadline = Date.now() + 30_000;
@@ -35,6 +35,7 @@ export async function runnerReviewFixture(context: { after(callback: () => Promi
     }
   });
   const planned: Array<{ name: string; arguments: Record<string, unknown> }> = [];
+  const discoveryAttempts = new WeakSet<object>();
   const control = { mode: "all" as "all" | "data-only" | "forged" };
   const semanticCalls: Array<{ mode: string; issued: IssuedLocator[]; returned: string[]; prompt: string }> = [];
   const modelCalls: Array<Record<string, unknown>> = [];
@@ -53,7 +54,8 @@ export async function runnerReviewFixture(context: { after(callback: () => Promi
       semanticCalls.push({ mode: control.mode, issued, returned, prompt });
       output = JSON.stringify({ computation: { assessment: "SUPPORTED", status: "COMPLETED", findings: [], locatorIds: returned, rationale: "Only the supplied immutable evidence was compared." } });
     } else output = JSON.stringify({ title: "Owned real Runner review", citation: { status: "COMPLETED", findings: [] }, computation: { status: "COMPLETED", findings: [] } });
-    const tool = body.stream !== false && !issuedText ? planned.shift() : undefined;
+    const queued = body.stream !== false && !issuedText ? planned[0] : undefined;
+    const tool = queued ? discoverOwnedModelTool(body, queued, discoveryAttempts) ?? planned.shift() : undefined;
     const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: randomUUID(), type: "function", function: { name: tool.name, arguments: JSON.stringify(tool.arguments) } }] }
       : { role: "assistant", content: output };
     response.setHeader("content-type", body.stream === false ? "application/json" : "text/event-stream");

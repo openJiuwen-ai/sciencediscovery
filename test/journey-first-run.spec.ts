@@ -18,6 +18,7 @@ import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 import { expect, type Page } from "@playwright/test";
 
 import { test } from "./helpers/e2e.ts";
+import { isHyperbotBackend } from "./helpers/task-delegation.ts";
 import {
   cleanupJourney,
   expandToolStep,
@@ -399,9 +400,15 @@ test("J1 首次进入即可完成并恢复两轮分析", { tag: "@mocked" }, asy
         // 每条消息显示发送时间（本地时间，YYYY-MM-DD HH:MM:SS），刷新后仍可读。
         await expect(page.locator(".message.user").filter({ hasText: firstPrompt })
           .locator(".message-time")).toHaveText(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
-        // Both shell steps, the MCP call and the artifact declaration survive the reload.
-        await expect(page.getByRole("region", { name: "Agent 活动" }).locator("details.timeline-disclosure.tool"))
-          .toHaveCount(4);
+        // Discovery is retained too; verify the exact tool identities after reload.
+        // Hyperbot offers deferred names in its host catalog and discloses the
+        // schema natively, so a mounted connector needs no tool_search turn.
+        const toolNames = page.getByRole("region", { name: "Agent 活动" })
+          .locator("details.timeline-disclosure.tool > summary .timeline-label > small");
+        const expectedTools = [echoStep.tool, "run_shell", "run_shell", "declare_artifact",
+          ...(isHyperbotBackend() ? [] : ["tool_search"])];
+        await expect.poll(async () => (await toolNames.allTextContents()).sort())
+          .toEqual(expectedTools.sort());
         await expect(await expandToolStep(page, { contains: secondMarker })).toContainText(persistedFileValue);
       },
     );

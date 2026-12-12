@@ -1,0 +1,68 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "version": 1,
+  "metadata": {
+    "component": {
+      "type": "application",
+      "name": "ScienceDiscovery vendored Hyperbot dependencies",
+      "bom-ref": "sciencediscovery:vendored-hyperbot"
+    }
+  },
+  "components": [
+    {
+      "type": "library",
+      "group": "@hyperbot",
+      "name": "contracts",
+      "version": "0.0.2",
+      "bom-ref": "pkg:npm/%40hyperbot/contracts@0.0.2",
+      "purl": "pkg:npm/%40hyperbot/contracts@0.0.2",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "58866633e658479fd61109b7ec77ca37b468d8c76b9cfed45477148fb1fff89c"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/ThinkFlowLab/hyperbot/tree/1f13db33df26698a9f89b94243f83f71c2d2a54d/packages/contracts"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "group": "@hyperbot",
+      "name": "sdk",
+      "version": "0.0.2",
+      "bom-ref": "pkg:npm/%40hyperbot/sdk@0.0.2",
+      "purl": "pkg:npm/%40hyperbot/sdk@0.0.2",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "3a0a81e835f80255d40d0637e7e5ec7682620d1e75e0a44600aff202f42f62cc"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/ThinkFlowLab/hyperbot/tree/1f13db33df26698a9f89b94243f83f71c2d2a54d/packages/sdk"
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "sciencediscovery:vendored-hyperbot",
+      "dependsOn": ["pkg:npm/%40hyperbot/contracts@0.0.2", "pkg:npm/%40hyperbot/sdk@0.0.2"]
+    },
+    {
+      "ref": "pkg:npm/%40hyperbot/contracts@0.0.2",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:npm/%40hyperbot/sdk@0.0.2",
+      "dependsOn": ["pkg:npm/%40hyperbot/contracts@0.0.2"]
+    }
+  ]
+}

@@ -4,6 +4,7 @@ import { expect } from "@playwright/test";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { blockNonLocalRequests, test } from "./helpers/e2e.ts";
+import { requireTaskDelegation } from "./helpers/task-delegation.ts";
 import { apiBaseUrl, authorizationHeader, browserStorageState } from "./e2e-auth.js";
 import { cleanupJourney, createProjectAndSession, openProjectSession, scriptedModel,
   sendUserMessage, waitForRunTerminal } from "./helpers/journeys.ts";
@@ -27,9 +28,11 @@ const expectedError = fault === "disconnect" ? /read|connection|transport|unknow
  * Credentials: E2E_API_TOKEN only; model uses a local fixture token.
  * CostSideEffects: No paid calls; temporary project/model removed in finally.
  */
-test(`${fault === "disconnect" ? "LR-07 " : ""}Swarm ${fault} child failure is visible after recovery`, { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"] }, async ({ browser, page, journey }, info) => {
-  expect(process.env.E2E_SWARM_TASK !== "1", "Requires isolated Swarm stack with platform task delegation").toBe(false);
-  expect(transportFault && process.env.E2E_MCP_FAULT_PROXY !== "1", "Requires isolated loopback MCP fault proxy").toBe(false);
+test(`${fault === "disconnect" ? "LR-07 " : ""}Swarm ${fault} child failure is visible after recovery`, { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"], annotation: { type: "capability", description: "swarm-task" } }, async ({ browser, page, journey }, info) => {
+  requireTaskDelegation("Requires isolated stack with platform task delegation");
+  // Transport injection rides the Jiuwen Swarm→platform MCP bridge proxy.
+  expect(transportFault && process.env.CI_E2E_BACKEND !== "hyperbot" && process.env.E2E_MCP_FAULT_PROXY !== "1", "Requires isolated loopback MCP fault proxy").toBe(false);
+  expect(transportFault && process.env.CI_E2E_BACKEND === "hyperbot", "BLOCKED: MCP bridge fault injection is Jiuwen-only; Hyperbot uses host-execution").toBe(false);
   test.setTimeout(420_000);
   journey.scenario({ goal: "Show pre-bridge tool errors without losing the recovered child result",
     preconditions: ["Swarm stack", "platform task delegation", "local sandbox"] });

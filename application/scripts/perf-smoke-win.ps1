@@ -1,4 +1,4 @@
-﻿# perf-smoke-win.ps1 - packaged setup.exe install first-launch smoke run
+# perf-smoke-win.ps1 - packaged setup.exe install first-launch smoke run
 # (the Windows twin of perf-smoke-mac.sh; timing-gate step 6 for the win
 # chain).
 #
@@ -58,6 +58,12 @@
 #                         at a warmed dir to measure the steady-state path.
 #                         Cleanup still removes only the throwaway smoke dir,
 #                         never this one.
+#   SD_SMOKE_HYPERBOT=0   skip the Windows Hyperbot stub even on a hyperbot
+#                         package (launch-only / debugging)
+#
+# The smoke uses the installed Hyperbot runtime when present. To measure
+# older Hyperbot packages, it can supply a loopback fixture if there is no
+# bundled runtime or operator-provided endpoint.
 #
 # Usage:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File perf-smoke-win.ps1 [-ExePath <ScienceDiscovery.exe>] [-GateArgs <string[]>]
@@ -73,6 +79,9 @@ param(
 $ErrorActionPreference = "Stop"
 function Die([string]$Message, [int]$Code) {
   Write-Host "[perf-smoke-win] FAIL: $Message" -ForegroundColor Red
+  # Evidence before exit: first-chat-sse / judged delta must leave the throwaway
+  # dir before Cleanup wipes it (Package 48001338203 lost the SSE log this way).
+  try { Preserve-Evidence } catch {}
   exit $Code
 }
 function Step([string]$Message) { Write-Host "`n[perf-smoke-win] $Message" -ForegroundColor Cyan }
@@ -242,7 +251,11 @@ New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
 # --- state the cleanup needs ------------------------------------------------------
 $script:AppProc = $null
 $script:MockProc = $null
+$script:HyperbotProc = $null
+$script:HyperbotEnvKeys = @()
 $script:Backups = @()   # @{ UserData; Backup } pairs - restore first, wipe second
+$script:JudgeLogPath = $null
+$script:SseLogPath = $null
 
 function Kill-AppTree {
   # taskkill /T walks the whole tree (the mac smoke's BFS descendant kill
@@ -266,18 +279,113 @@ function Restore-Wizard {
     }
   }
 }
+function Preserve-Evidence {
+  # Copy failure/success evidence out of the throwaway smoke dir. Safe to call
+  # more than once; missing sources are skipped.
+  if ($env:SD_PERF_JSON_DIR) {
+    New-Item -ItemType Directory -Force -Path $env:SD_PERF_JSON_DIR -ErrorAction SilentlyContinue | Out-Null
+    if ($script:SseLogPath -and (Test-Path $script:SseLogPath)) {
+      Copy-Item $script:SseLogPath (Join-Path $env:SD_PERF_JSON_DIR "first-chat-sse.log") -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-Path -LiteralPath (Join-Path $InstallRoot "resources\backend\hyperbot\bin\node.exe")) {
+    Write-Host "[perf-smoke-win] Using the bundled Hyperbot runtime"
+    return
+  }
+  $hbLog = Join-Path $SmokeDir "mock-hyperbot.log"
+    if (Test-Path $hbLog) {
+      Copy-Item $hbLog (Join-Path $env:SD_PERF_JSON_DIR "mock-hyperbot.log") -Force -ErrorAction SilentlyContinue
+    }
+  }
+  if ($env:SD_SMOKE_LOG_OUT -and $script:JudgeLogPath -and (Test-Path $script:JudgeLogPath)) {
+    $parent = Split-Path -Parent $env:SD_SMOKE_LOG_OUT
+    if ($parent -and -not (Test-Path $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+    Copy-Item $script:JudgeLogPath $env:SD_SMOKE_LOG_OUT -Force -ErrorAction SilentlyContinue
+  }
+}
+
+function Test-HyperbotPackage([string]$InstallRoot) {
+  $manifest = Join-Path $InstallRoot "resources\version.json"
+  if (-not (Test-Path $manifest)) { return $false }
+  try {
+    $v = Get-Content -Raw $manifest | ConvertFrom-Json
+    return ($v.agentBackend -eq "hyperbot")
+  } catch { return $false }
+}
+
+function Start-HyperbotFixture([string]$InstallRoot) {
+  if ($env:SD_SMOKE_HYPERBOT -eq "0") {
+    Write-Host "[perf-smoke-win] SD_SMOKE_HYPERBOT=0 - skipping Hyperbot stub"
+    return
+  }
+  if ($env:SCIENCE_AGENT_HYPERBOT_URL) {
+    Write-Host "[perf-smoke-win] SCIENCE_AGENT_HYPERBOT_URL already set - using the operator's Hyperbot"
+    return
+  }
+  if (-not (Test-HyperbotPackage $InstallRoot)) {
+    Write-Host "[perf-smoke-win] package is not hyperbot - no Hyperbot stub"
+    return
+  }
+  if (Test-Path -LiteralPath (Join-Path $InstallRoot "resources\backend\hyperbot\bin\node.exe")) {
+    Write-Host "[perf-smoke-win] Using the bundled Hyperbot runtime"
+    return
+  }
+  $hbLog = Join-Path $SmokeDir "mock-hyperbot.log"
+  $hbErr = Join-Path $SmokeDir "mock-hyperbot-err.log"
+  $hbScript = Join-Path $ScriptDir "sd-mock-hyperbot.mjs"
+  if (-not (Test-Path $hbScript)) { Die "sd-mock-hyperbot.mjs missing at $hbScript" 2 }
+  $env:SD_MOCK_HYPERBOT_MODEL = "sd-mock"
+  $script:HyperbotProc = Start-Process -FilePath "cmd" -ArgumentList "/c", "node `"$hbScript`" 0" `
+    -PassThru -RedirectStandardOutput $hbLog -RedirectStandardError $hbErr -WindowStyle Hidden
+  $hbPort = $null
+  for ($w = 0; $w -lt 50; $w++) {
+    if ($script:HyperbotProc.HasExited) { break }
+    if (Test-Path $hbLog) {
+      $txt = Get-Content -Raw $hbLog -ErrorAction SilentlyContinue
+      if ($txt) {
+        $m = [regex]::Match($txt, "listening on 127\.0\.0\.1:(\d+)")
+        if ($m.Success) { $hbPort = $m.Groups[1].Value; break }
+      }
+    }
+    Start-Sleep -Milliseconds 200
+  }
+  if (-not $hbPort -or $script:HyperbotProc.HasExited) {
+    Die "Hyperbot stub failed to start (see $hbLog / $hbErr)" 7
+  }
+  # Token must be 24+ printable ASCII (hyperbotConfigFromEnv).
+  $token = "sd-smoke-hyperbot-fixture-token"
+  $pairs = @{
+    SCIENCE_AGENT_HYPERBOT_URL = "http://127.0.0.1:$hbPort"
+    SCIENCE_AGENT_HYPERBOT_TOKEN = $token
+    SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE = "science-text"
+    SCIENCE_AGENT_HYPERBOT_MODEL = "sd-mock"
+  }
+  foreach ($k in $pairs.Keys) {
+    Set-Item -Path "Env:$k" -Value $pairs[$k]
+    $script:HyperbotEnvKeys += $k
+  }
+  Write-Host "[perf-smoke-win] Hyperbot stub ready at 127.0.0.1:$hbPort (injected SCIENCE_AGENT_HYPERBOT_* for the app process)"
+}
+
 function Cleanup {
-  # app first (a live Electron child would re-write wizard-state.json
-  # AFTER the restore and re-point the real install at the throwaway dir
-  # the next line deletes), mock second (tree-kill: the mock node runs
-  # under a cmd host, Stop-Process on the host pid would orphan it),
-  # wizard third, wipe last.
+  # Evidence first (Die may already have copied; success path relies on this
+  # before the throwaway wipe). Then app -> model mock -> hyperbot stub ->
+  # clear injected env -> wizard restore -> wipe.
+  try { Preserve-Evidence } catch {}
   if ($script:AppProc) { Kill-AppTree $script:AppProc }
   if ($script:MockProc -and -not $script:MockProc.HasExited) {
     cmd /c "taskkill /PID $($script:MockProc.Id) /T /F 2>nul" | Out-Null
     Start-Sleep -Seconds 1
     try { if (-not $script:MockProc.HasExited) { Stop-Process -Id $script:MockProc.Id -Force -ErrorAction SilentlyContinue } } catch {}
   }
+  if ($script:HyperbotProc -and -not $script:HyperbotProc.HasExited) {
+    cmd /c "taskkill /PID $($script:HyperbotProc.Id) /T /F 2>nul" | Out-Null
+    Start-Sleep -Seconds 1
+    try { if (-not $script:HyperbotProc.HasExited) { Stop-Process -Id $script:HyperbotProc.Id -Force -ErrorAction SilentlyContinue } } catch {}
+  }
+  foreach ($k in $script:HyperbotEnvKeys) {
+    Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue
+  }
+  Remove-Item -Path "Env:SD_MOCK_HYPERBOT_MODEL" -ErrorAction SilentlyContinue
   Restore-Wizard
   if ($Keep -eq "1") {
     Write-Host "[perf-smoke-win] KEEP=1 - kept for debugging: $SmokeDir"
@@ -332,9 +440,14 @@ try {
   # DirectoryNotFoundException on the deepest .xsd. After: target root 49 ->
   # deepest 245, all 29639 files copied.
   $targetRoot = $AppDir
-  $rc = robocopy $installRoot $targetRoot /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1
-  # robocopy exit codes: 0-7 are success (1 = files copied), 8+ are failures.
-  if ($LASTEXITCODE -ge 8) { Die "copying the install tree failed (robocopy exit $LASTEXITCODE): $installRoot -> $targetRoot" 2 }
+  $copyTimer = [System.Diagnostics.Stopwatch]::StartNew()
+  & {
+    $PSNativeCommandUseErrorActionPreference = $false
+    $rc = robocopy $installRoot $targetRoot /E /COPY:DAT /DCOPY:DA /SL /SJ /MT:8 /R:1 /W:1 /NFL /NDL /NJH /NJS /NP
+    # Robocopy exit codes 0-7 are successful.
+    if ($LASTEXITCODE -ge 8) { Die "copying the install tree failed (robocopy exit $LASTEXITCODE): $installRoot -> $targetRoot" 2 }
+  }
+  Step "install copy completed in $($copyTimer.ElapsedMilliseconds) ms"
   $Bin = Join-Path $targetRoot "ScienceDiscovery.exe"
   if (-not (Test-Path $Bin)) { Die "copied install lost its exe at $Bin" 2 }
 
@@ -367,6 +480,10 @@ try {
       Write-Host "[perf-smoke-win] removed the install probe's $stamp from the copy - metric 3 judges the full first-install hash"
     }
   }
+
+  # Use the installed Hyperbot runtime when it is present.
+  Start-HyperbotFixture $targetRoot
+
   # rail 2: the smoke's copied install logs to <copy>\logs\shell.log
   $LogPath = Join-Path $targetRoot "logs\shell.log"
   $LogDir = Join-Path $targetRoot "logs"
@@ -382,6 +499,7 @@ try {
 
   # --- the judge log (delta accumulates here; api folds in) ----------------------------
   $JudgeLog = Join-Path $SmokeDir "smoke-shell.log"
+  $script:JudgeLogPath = $JudgeLog
   function Get-LogDelta {
     param([string]$Path, [long]$Offset)
     if (-not (Test-Path $Path)) { return "" }
@@ -425,6 +543,10 @@ try {
     $delta = Get-LogDelta $LogPath $LogOffset
     if ($delta -match "AGENT-READY") { $state = "ready"; break }
     if ($script:AppProc.HasExited) { $state = "exited"; break }
+    # The shell stays up on its error page when the backend stack dies, so
+    # HasExited never trips; the shell's own "backend stack exited early" line
+    # is the evidence. Stop waiting and let the gate judge the log.
+    if ($delta -match "backend stack exited early") { $state = "stack-exited"; break }
     Start-Sleep -Seconds 2
   }
 
@@ -583,6 +705,7 @@ try {
     $budgetS = [int]($budgetMsVal / 1000)
     Step "first chat: session=$sessionId model=$($model.id) mock=127.0.0.1:$mockPort (budget ${budgetS}s)"
     $sseLog = Join-Path $SmokeDir "first-chat-sse.log"
+    $script:SseLogPath = $sseLog
     # SSE streaming: Invoke-WebRequest buffers by default - use a raw
     # HttpClient with ReadAsStream + StreamReader to drain as it arrives
     # (the terminal status event is the done signal; the mock closes fast,
@@ -746,7 +869,7 @@ try {
     # leaves 0 in the out parameter, so `-lt 0` made this WARN unreachable and a
     # broken read silently shortened the window from jw-ready's own 120 s to the
     # 20 s floor. The measured round-2 probe loop takes ~17 s, so that floor
-    # leaves ~3 s of margin and a loaded runner would truncate the pair again  -- 
+    # leaves ~3 s of margin and a loaded runner would truncate the pair again  --
     # reproducing the very false HANG this function exists to remove.
     $jwBudget = -1
     $null = [int]::TryParse([string]$jwRaw, [ref]$jwBudget)
@@ -782,12 +905,23 @@ try {
       $noChat = $env:SD_SMOKE_NO_CHAT -eq "1"
       if (-not $noChat) {
         $ok = Send-FirstChat
-        if (-not $ok) { Die "first chat failed - the 5 api segments cannot be measured (fix the chain or set SD_SMOKE_NO_CHAT=1 for a launch-only smoke)" 7 }
+        if (-not $ok) {
+          # Partial log so Upload the Windows perf smoke log still has a file
+          # when Die runs (full hand-off below is skipped on this exit).
+          $partial = Get-LogDelta $LogPath $LogOffset
+          if ($partial) { [System.IO.File]::WriteAllText($JudgeLog, $partial, $script:utf8NoBom) }
+          Fold-ApiDelta $ApiLogOffset
+          Die "first chat failed - the 5 api segments cannot be measured (fix the chain or set SD_SMOKE_NO_CHAT=1 for a launch-only smoke)" 7
+        }
       }
       Kill-AppTree $script:AppProc
     }
     "exited" {
       Step "app exited during the smoke window - judging whatever it logged"
+    }
+    "stack-exited" {
+      Step "backend stack exited early - no AGENT-READY can follow; judging the log now instead of waiting out ${timeoutMs}ms"
+      Kill-AppTree $script:AppProc
     }
     default {
       Step "no AGENT-READY within ${timeoutMs}ms - judging the log (a hang the gate should name)"
@@ -840,6 +974,7 @@ try {
       $d2 = Get-LogDelta $LogPath $LogOffset
       if ($d2 -match "AGENT-READY") { $r2State = "ready"; break }
       if ($script:AppProc.HasExited) { $r2State = "exited"; break }
+      if ($d2 -match "backend stack exited early") { $r2State = "stack-exited"; break }
       Start-Sleep -Seconds 2
     }
     switch ($r2State) {
@@ -855,6 +990,7 @@ try {
         Step "round 2: AGENT-READY seen - terminating"
       }
       "exited" { Step "round 2: app exited early - the delta still reaches the gate" }
+      "stack-exited" { Step "round 2: backend stack exited early - the delta still reaches the gate" }
       default { Step "round 2: no AGENT-READY within ${timeoutMs}ms - judging the log" }
     }
     Kill-AppTree $script:AppProc

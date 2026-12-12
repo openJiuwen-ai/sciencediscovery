@@ -288,7 +288,7 @@ test.describe("Wave0+1 Linux Web literature review E2E", () => {
     test.setTimeout(180_000);
     await page.addInitScript(() => window.localStorage.setItem("sciencediscovery-locale", "zh-CN"));
     const stub = await scriptedModel([
-      [{ tool: "mcp__arxiv__search", arguments: { query: "CRISPR TP53" } }, { text: "arXiv 连接器未启用，无法检索。请先在连接器中启用 arXiv。" }],
+      [{ tool: "mcp__arxiv__search", arguments: { query: "CRISPR TP53" }, allowUnavailable: true }, { text: "arXiv 连接器未启用，无法检索。请先在连接器中启用 arXiv。" }],
       [{ text: "arXiv 已可用。" }],
     ]);
     const fixture = await createProjectAndSession(page, {
@@ -323,8 +323,13 @@ test.describe("Wave0+1 Linux Web literature review E2E", () => {
         expect((await waitForRunTerminal(page, fixture.session.id, run.id)).status).toBe("completed");
         expect(offeredArxiv(0)).toEqual([]);
         const failed = page.locator(".timeline-disclosure.tool.failed").filter({ hasText: /arxiv/i });
-        await expect(failed).toHaveCount(1);
-        await expect(failed.locator(":scope > summary")).toContainText("失败");
+        // JiuwenSwarm records an attempted call to the disabled source as a
+        // failed tool card. Hyperbot does not expose a disabled tool to the
+        // model, so the same failure is communicated in the assistant reply.
+        await expect(failed).toHaveCount(process.env.CI_E2E_BACKEND === "hyperbot" ? 0 : 1);
+        if (process.env.CI_E2E_BACKEND !== "hyperbot") {
+          await expect(failed.locator(":scope > summary")).toContainText("失败");
+        }
         await expect(page.getByText("arXiv 连接器未启用，无法检索。请先在连接器中启用 arXiv。", { exact: true }).first()).toBeVisible();
         const response = await page.request.get(`${apiBaseUrl()}/api/sessions/${fixture.session.id}/mcp/invocations`, { headers: authorizationHeader() });
         expect(response.ok()).toBe(true);

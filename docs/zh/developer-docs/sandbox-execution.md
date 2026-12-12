@@ -33,11 +33,15 @@ Runner 是无 root 的代码执行器：Agent 的常规执行统一使用 `run_s
 
 每个 Runner 在自己的进程中探测可执行文件及沙箱配置。携带有效 bearer token 的 `GET /health` 响应中，`execution` 包含 `instanceId`、`checkedAt`、依赖可用性、沙箱可用性、就绪状态与原因。带鉴权的 `GET /execution-capability` 读取缓存；`POST` 在修复后刷新，同时刷新共用的沙箱配置缓存。API 对应入口为 `/api/runners/{runnerId}/execution-capability`。没有此接口的旧 Runner 视为能力未知，需要升级，不能直接视为安全可用。
 
-Runner 设置保留能力状态与**重新检查**按钮。Agent 可调用 `check_runner(runner_id?)`，直接刷新目标 Runner 的同一份能力报告，不依赖沙箱。该工具只诊断，不执行代码、不挂起等待。执行前发现 Runner 不可用时，工具返回 `RUNNER_UNAVAILABLE`、`dispatched: false`、`operationId`、原因与修复建议；本次调用已结束，不进入执行队列。Agent 自行决定继续其他工作、说明阻塞并结束本轮，或显式调用 `wait_for_runner(operation_id)`。
+Runner 设置保留能力状态与**重新检查**按钮。Agent 可调用 `check_runner(runner_id?)`，不依赖沙箱即可刷新目标 Runner 的能力报告。该工具只诊断，不执行代码、不挂起等待。
 
-Agent 决定等待用户选择时，须调用等待工具；仅最终回复“已暂停”不会创建待处理操作。展示卡片不执行修复、安装、切换机器或代码，因此即使用户禁止这些操作，也无需为展示用户请求的选项再次确认。收到选择后仍须遵守用户约束。框架不会把每次 Runner 失败都强制变为等待状态。
+会话字段 `runnerRecovery` 控制派发前受阻的处理方式，主 Agent 与子 Agent 共用。未配置或设为 `"fail"` 时保留原行为：立即返回 `RUNNER_UNAVAILABLE`，不自动弹卡，Agent 可说明阻塞后结束、继续无关工作或显式调用 `wait_for_runner`。创建会话或通过 `PATCH /api/sessions/{sessionId}` 设置 `runnerRecovery: "ask"`，可为后续任务启用框架等待；该字段不授予执行权限，目前没有设置界面入口。
 
-只有 `wait_for_runner` 才会创建对话卡片并暂停 Agent 的外部等待计时。卡片展示 Agent、待执行操作、原因和建议，提供修复后重检、选择可用且已授权的其他 Runner、取消本次操作（非整个任务）。不同操作的选择彼此独立。所有选择均返回 Agent；重试与切换会重新探测，但**绝不执行或重放旧调用**，须由 Agent 重新调用执行工具；换机器时先准备目标工作区、输入与环境。重检失败也返回诊断，是否再次等待仍由 Agent 决定，不自动轮询修复状态。任务取消、进程关闭或十分钟未决定会清理等待。刷新浏览器通过 `GET /api/sessions/{sessionId}/execution-blocks` 恢复卡片，响应经 `POST /api/sessions/{sessionId}/execution-blocks/{id}` 提交；重复或过期响应不会下发代码。等待存于内存，不提供 API 重启后的任务恢复。设置页定期读取能力缓存，也能反映 Agent 发起检查后的状态。
+设为 `"ask"` 后，执行派发前确认 Runner 不可用时，框架暂停执行工具及其外部等待计时，并显示恢复卡，无需模型发现或调用 `wait_for_runner`，也不依赖模型口头表示等待。卡片展示 Agent、待执行操作、原因和建议，提供修复后重检、选择可用且已授权的其他 Runner、取消本次操作。展示卡片不执行修复、安装、切换机器或代码；不同操作的选择彼此独立。
+
+重检与切换会刷新执行能力。所选执行路径仍不可用时，框架更新诊断并继续等待用户选择，不自动轮询。恢复就绪或取消后，原调用返回 `RUNNER_UNAVAILABLE`、`dispatched: false`、`operationId`、诊断与 `recovery` 决策，**绝不执行或重放旧调用**。后续执行须由 Agent 发起新工具调用，仍需正常授权；换机器时先准备目标工作区、输入与环境。取消后，Agent 不得在没有用户新请求时重新提交该操作。`wait_for_runner` 保留用于 `"fail"` 路径返回的尚未处理的 operationId。
+
+任务取消、进程关闭或十分钟未决定会清理等待。刷新浏览器通过 `GET /api/sessions/{sessionId}/execution-blocks` 恢复卡片，响应经 `POST /api/sessions/{sessionId}/execution-blocks/{id}` 提交；重复或过期响应不会下发代码。等待存于内存，不提供 API 重启后的任务恢复。设置页定期读取能力缓存，也能反映 Agent 发起检查后的状态。
 
 Runner 自身也会在占用执行 ID 前，以 HTTP 503 和 `EXECUTION_UNAVAILABLE` 拒绝不可用的沙箱执行，读取/取消/管理接口仍可使用。**没有无沙箱兜底**，Always Allow 也不会关闭沙箱。探测成功仅证明沙箱可以构建，不保证每个科学依赖包或 GPU 配置正确。检查与受阻结果记录在工具轨迹中；API 操作日志记录 `runner_wait_requested`、`execution_decision`，Runner 记录 `execution_unavailable`。宿主机执行与扩大授权范围属于后续独立特性。
 

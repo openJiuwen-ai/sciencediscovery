@@ -226,7 +226,12 @@ function InterruptionNotice({ notice, runId }: { notice: RuntimeNotice; runId: s
  * reflows the prompt it copies. Every turn owns the same column whether or not
  * it carries files, so the bare prompt is wrapped too.
  */
-export function UserRow({ content, files }: { content: string; files?: readonly UploadedFile[] }) {
+export function UserRow({ content, files, workspaceMedia }: {
+  content: string;
+  files?: readonly UploadedFile[];
+  /** Lets image upload cards draw a thumbnail and open the file in the panel. */
+  workspaceMedia?: WorkspaceMedia;
+}) {
   // A `/evolve-design` message carries the flags the setup dialog collected.
   // They are the agent's input, not the reader's words: the row prints the
   // command with the flags that describe the design, minus the acceptance
@@ -235,7 +240,7 @@ export function UserRow({ content, files }: { content: string; files?: readonly 
   return (
     <div className="message user">
       <div className="user-turn">
-        {files === undefined || files.length === 0 ? null : <UploadCards files={files} />}
+        {files === undefined || files.length === 0 ? null : <UploadCards files={files} media={workspaceMedia} />}
         <div className="body">
           <div className="text">{shown}</div>
         </div>
@@ -284,7 +289,7 @@ function MessageRow({
   // above — so the second kind in the set is a guard for any other entry point.
   if (message.kind !== undefined && HIDDEN_NOTICE_KINDS.has(message.kind)) return null;
   if (message.kind && message.kind !== "message") return <NoticeRow message={message} />;
-  if (message.role === "user") return <UserRow content={message.content} files={uploads} />;
+  if (message.role === "user") return <UserRow content={message.content} files={uploads} workspaceMedia={workspaceMedia} />;
   return (
     <div className="message assistant">
       {/* The handoff puts the mark and the name on their own line, with the
@@ -958,7 +963,7 @@ export function Conversation({
             length of the turn, so the pending echo carries its kind. */}
         {pending ? (pending.kind !== undefined && pending.kind !== "message"
           ? <NoticeRow message={{ content: pending.content, kind: pending.kind }} />
-          : <UserRow content={pending.content} files={uploads.trailing} />) : null}
+          : <UserRow content={pending.content} files={uploads.trailing} workspaceMedia={workspaceMedia} />) : null}
         {/* A queued turn begins before its question is a message: the hand-off
             replays the run's own `run.queued` snapshot, which carries the
             sentence as it was sent, and the answer that follows starts

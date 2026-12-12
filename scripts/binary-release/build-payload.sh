@@ -41,30 +41,25 @@
 # gateway's deps get).
 # Docker is never involved: every architecture-specific piece is downloaded
 # from a pinned manifest, so both architectures build on any x86_64 or
-# aarch64 host.
+# aarch64 host for the JiuwenSwarm path. The Hyperbot path additionally embeds
+# a full Hyperbot headless runtime and must run on the target architecture
+# (CI builds each matrix entry on a native runner).
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repository_root="$(cd -- "$script_dir/../.." && pwd)"
 
-# Keep in step with scripts/jiuwenswarm.sh, which installs the same pinned tag
-# for source-mode development (there, by cloning; the git tag and the PyPI
-# release below are the same publish, just reached two different ways).
-jiuwenswarm_tag="${JIUWENSWARM_TAG:-workswarm0.2.6}"
-case "$jiuwenswarm_tag" in
-  workswarm*) jiuwenswarm_pypi_version="${jiuwenswarm_tag#workswarm}" ;;
-  *) echo "JIUWENSWARM_TAG must look like workswarm<version> (its PyPI package+version) to embed from PyPI; got: $jiuwenswarm_tag" >&2; exit 1 ;;
-esac
-
 architecture=""
 output=""
 version=""
 shared_dir=""
+backend="jiuwenswarm"
 
 usage() {
   cat <<'EOF'
-Usage: scripts/binary-release/build-payload.sh --arch <x86_64|aarch64> --output <dir> --version <version> [--shared <dir>]
+Usage: scripts/binary-release/build-payload.sh --arch <x86_64|aarch64> --output <dir> --version <version> [--shared <dir>] [--backend <jiuwenswarm|hyperbot>]
 
+  --backend <name>  Agent backend to package (default: jiuwenswarm).
   --shared <dir>  Reuse architecture-independent stages (workspace deploy, Web
                   assets, Python wheels) prepared by a previous invocation.
 EOF
@@ -72,6 +67,7 @@ EOF
 
 while (($#)); do
   case "$1" in
+    --backend) backend="${2:?--backend requires a value}"; shift 2 ;;
     --arch) architecture="${2:?--arch requires a value}"; shift 2 ;;
     --output) output="${2:?--output requires a value}"; shift 2 ;;
     --shared) shared_dir="${2:?--shared requires a value}"; shift 2 ;;
@@ -88,6 +84,21 @@ case "$architecture" in
 esac
 [[ -n "$output" ]] || { echo "--output is required" >&2; exit 2; }
 [[ -n "$version" ]] || { echo "--version is required" >&2; exit 2; }
+
+case "$backend" in
+  jiuwenswarm)
+    # Keep in step with scripts/jiuwenswarm.sh, which installs the same pinned tag
+    # for source-mode development (there, by cloning; the git tag and the PyPI
+    # release below are the same publish, just reached two different ways).
+    jiuwenswarm_tag="${JIUWENSWARM_TAG:-workswarm0.2.6}"
+    case "$jiuwenswarm_tag" in
+      workswarm*) jiuwenswarm_pypi_version="${jiuwenswarm_tag#workswarm}" ;;
+      *) echo "JIUWENSWARM_TAG must look like workswarm<version> (its PyPI package+version) to embed from PyPI; got: $jiuwenswarm_tag" >&2; exit 1 ;;
+    esac
+    ;;
+  hyperbot) ;;
+  *) echo "--backend must be jiuwenswarm or hyperbot" >&2; exit 2 ;;
+esac
 
 for tool in node pnpm uv tar; do
   command -v "$tool" >/dev/null || { echo "$tool is required to build a release payload." >&2; exit 1; }
@@ -152,20 +163,20 @@ assert_no_build_paths() { # <payload root>
   # Protocol's own `/roots/list_changed` on the right and a fixture path like
   # `/workspace/root script.sh` on the left. Neither discloses anything.
   #
-  # jiuwenswarm/ and adapter/ hold JiuwenSwarm's own huge, unmodified PyPI
-  # dependency closure (transformers, google-adk, lxml, ...). At that scale,
-  # the needles below that are only ever generic words rather than specific
-  # build-machine identifiers turn up constantly in unrelated upstream source
-  # and stop meaning anything: a bare $HOME like this build's /root inside an
-  # XML `</root>` tag or SSH tooling's default `/root/.ssh`; JiuwenSwarm's own
-  # git-worktree-based agent sandboxing feature literally uses a `.worktrees`
+  # jiuwenswarm/, adapter/, and hyperbot/ hold third-party (or upstream-vendor)
+  # trees whose generic-word needles are noise rather than build-machine
+  # disclosure: a bare $HOME like this build's /root inside an XML `</root>`
+  # tag or SSH tooling's default `/root/.ssh`; JiuwenSwarm's and Hyperbot's
+  # openjiuwen git-worktree agent sandboxing literally uses a `.worktrees`
   # directory, coincidentally the same convention this check otherwise polices
-  # for this build agent's own workspace. install_flat_python already strips
-  # the one thing a --target install of a *local* wheel can leak there
-  # (direct_url.json), and $repository_root/$shared_dir/$output — genuinely
-  # specific to this build, never a plausible coincidence — stay fully
-  # scanned everywhere, so excluding those two trees from the generic needles
-  # only drops noise, not coverage.
+  # for this build agent's own workspace; and Hyperbot's worker wheel SBOMs
+  # embed upstream `path+file:///home/runner/...` references the same way
+  # memory-graph's approved pydantic_core/watchfiles SBOMs do. install_flat_python
+  # (and Hyperbot's scrubHyperbotBuildMetadata) already strip the one thing a
+  # --target install of a *local* wheel can leak there (direct_url.json), and
+  # $repository_root/$shared_dir/$output — genuinely specific to this build,
+  # never a plausible coincidence — stay fully scanned everywhere, so excluding
+  # those three trees from the generic needles only drops noise, not coverage.
   for needle in "$repository_root" "$shared_dir" "$output"; do
     if [[ -n "$needle" ]]; then
       pattern="$(printf '%s' "$needle" | sed 's/[][\\.*^$(){}?+|/]/\\&/g')"
@@ -178,11 +189,11 @@ assert_no_build_paths() { # <payload root>
       # Known upstream SBOM references may share GitHub's /home/runner with
       # this builder. Filter only those reference values, never entire files;
       # the exact build-root scan above remains unconditional.
-      leaks+="$( { grep -rIlE --exclude-dir=jiuwenswarm --exclude-dir=adapter -- "(^|[^[:alnum:]])$pattern([^[:alnum:]]|\$)" "$root" || true; } \
+      leaks+="$( { grep -rIlE --exclude-dir=jiuwenswarm --exclude-dir=adapter --exclude-dir=hyperbot -- "(^|[^[:alnum:]])$pattern([^[:alnum:]]|\$)" "$root" || true; } \
         | node "$repository_root/scripts/binary-release/filter-upstream-sbom-paths.mjs" "$root" "$needle")"$'\n'
     fi
   done
-  leaks+="$(grep -rIlE --exclude-dir=jiuwenswarm --exclude-dir=adapter '\.missioncrew|MissionCrew|\.worktrees' "$root" || true)"
+  leaks+="$(grep -rIlE --exclude-dir=jiuwenswarm --exclude-dir=adapter --exclude-dir=hyperbot '\.missioncrew|MissionCrew|\.worktrees' "$root" || true)"
   leaks="$(printf '%s\n' "$leaks" | sed '/^$/d' | sort -u)"
   if [[ -n "$leaks" ]]; then
     echo "Payload files leak build-machine paths:" >&2
@@ -207,7 +218,7 @@ prune_pnpm_build_metadata() { # <deployed app root>
 }
 
 prepare_shared() {
-  if [[ -f "$shared_dir/.complete" ]]; then
+  if [[ -f "$shared_dir/.complete" && "$(cat "$shared_dir/.complete")" == "$backend" ]]; then
     echo "Reusing the architecture-independent stage in $shared_dir" >&2
     return
   fi
@@ -272,14 +283,16 @@ prepare_shared() {
   (cd services/gateway && uv export --frozen --no-dev --no-emit-project --no-header \
     --format requirements.txt -o "$shared_dir/requirements-gateway.txt")
 
-  # The adapter is our own code too, same treatment as the gateway: a prebuilt
-  # wheel plus a locked third-party requirements export, installed per
-  # architecture below (its deps include compiled extensions, e.g. uvloop,
-  # httptools, pydantic-core).
-  echo "Building the adapter wheel..." >&2
-  uv build --wheel --out-dir "$shared_dir/wheels" services/adapter
-  (cd services/adapter && uv export --frozen --no-dev --no-emit-project --no-header \
-    --format requirements.txt -o "$shared_dir/requirements-adapter.txt")
+  if [[ "$backend" == jiuwenswarm ]]; then
+    # The adapter is our own code too, same treatment as the gateway: a prebuilt
+    # wheel plus a locked third-party requirements export, installed per
+    # architecture below (its deps include compiled extensions, e.g. uvloop,
+    # httptools, pydantic-core).
+    echo "Building the adapter wheel..." >&2
+    uv build --wheel --out-dir "$shared_dir/wheels" services/adapter
+    (cd services/adapter && uv export --frozen --no-dev --no-emit-project --no-header \
+      --format requirements.txt -o "$shared_dir/requirements-adapter.txt")
+  fi
 
   uv build --wheel --out-dir "$shared_dir/wheels" services/memory-graph
   (cd services/memory-graph && uv export --frozen --no-dev --no-emit-project --no-header \
@@ -293,7 +306,7 @@ prepare_shared() {
   # resolves cleanly with plain version pins, including its own transitive
   # dependency that upstream's lockfile pins from git.
 
-  touch "$shared_dir/.complete"
+  printf '%s\n' "$backend" > "$shared_dir/.complete"
 }
 
 # --------------------------------------------------------------------------
@@ -309,6 +322,28 @@ prune_escaping_symlinks() { # <root>
       rm -f -- "$link"
     fi
   done < <(find "$root" -type l -print0)
+}
+
+# pnpm copies the Runner SEA binaries into the API dependency as well as
+# the standalone Runner service. Keep both paths and architectures, but
+# let tar store byte-identical executables only once.
+link_duplicate_runner_binaries() { # <payload app root>
+  local app="$1" copy runner arch temporary
+  local store="$app/services/api/node_modules/.pnpm"
+  [[ -d "$store" ]] || return 0
+  while IFS= read -r -d '' copy; do
+    arch="$(basename -- "$(dirname -- "$copy")")"
+    runner="$app/services/runner/dist/sea/$arch/sciencediscovery-runner"
+    [[ -f "$runner" && ! -L "$runner" && ! "$runner" -ef "$copy" ]] || continue
+    [[ "$(stat -c %a -- "$runner")" == "$(stat -c %a -- "$copy")" ]] || continue
+    cmp -s -- "$runner" "$copy" || continue
+    temporary="$(mktemp -- "${copy}.link.XXXXXX")"
+    if ln -f -- "$runner" "$temporary"; then
+      mv -f -- "$temporary" "$copy"
+    else
+      rm -f -- "$temporary"
+    fi
+  done < <(find "$store" -type f -path '*/@sciencediscovery/runner/dist/sea/linux-*/sciencediscovery-runner' -print0)
 }
 
 # A runtime downloaded for the wrong platform would only fail at start-up on
@@ -330,21 +365,35 @@ verify_extension_architecture() { # <python prefix> <expected `file` fragment>
 
 prepare_shared
 assert_requirements_clean "$shared_dir/requirements-gateway.txt"
-assert_requirements_clean "$shared_dir/requirements-adapter.txt"
+if [[ "$backend" == jiuwenswarm ]]; then
+  assert_requirements_clean "$shared_dir/requirements-adapter.txt"
+fi
 assert_requirements_clean "$shared_dir/requirements-memory-graph.txt"
 
 echo "Assembling the $architecture payload in $output" >&2
 rm -rf -- "$output"
 mkdir -p "$output"
 
-node "$script_dir/fetch-runtime.mjs" --runtime node --arch "$architecture" --output "$output/node-dist"
+# Keep the verified archives beside the payload, where the SEA build can also
+# reuse the Node download. The payload only needs the extracted runtimes.
+runtime_archive_cache="${BINARY_CACHE_DIR:-}"
+if [[ "$runtime_archive_cache" != *[![:space:]]* ]]; then
+  runtime_archive_cache="$(dirname -- "$output")/.downloads"
+fi
+BINARY_CACHE_DIR="$runtime_archive_cache" node "$script_dir/fetch-runtime.mjs" \
+  --runtime node --arch "$architecture" --output "$output/node-dist"
 mkdir -p "$output/node/bin"
 cp "$output/node-dist/bin/node" "$output/node/bin/node"
 cp "$output/node-dist/LICENSE" "$output/node/LICENSE"
 # Only the interpreter is needed; npm and the C++ headers are build-host tools.
 rm -rf -- "$output/node-dist"
 
-node "$script_dir/fetch-runtime.mjs" --runtime python --arch "$architecture" --output "$output/python"
+BINARY_CACHE_DIR="$runtime_archive_cache" node "$script_dir/fetch-runtime.mjs" \
+  --runtime python --arch "$architecture" --output "$output/python"
+if [[ -e "$output/.downloads" ]]; then
+  echo "The runtime download cache must be outside the release payload: $output/.downloads" >&2
+  exit 1
+fi
 
 mkdir -p "$output/provisioner"
 node "$repository_root/scripts/fetch-managed-micromamba.mjs" \
@@ -353,8 +402,33 @@ chmod 0755 "$output/provisioner/micromamba"
 
 # -a keeps the executable bits and the pnpm store symlinks intact.
 cp -a "$shared_dir/app" "$output/app"
+if [[ "$backend" == hyperbot ]]; then
+  cp -a config/hyperbot "$output/app/config/"
+  # Hyperbot headless must be built on the target architecture: the bundler
+  # runs the target Node to install and deploy the server workspace.
+  host_machine="$(uname -m)"
+  case "$host_machine" in
+    amd64|x86_64) host_architecture=x86_64 ;;
+    aarch64|arm64) host_architecture=aarch64 ;;
+    *) echo "Unsupported host architecture for Hyperbot bundling: $host_machine" >&2; exit 1 ;;
+  esac
+  if [[ "$architecture" != "$host_architecture" ]]; then
+    echo "Hyperbot runtime must be bundled on the target architecture ($architecture); this host is $host_architecture." >&2
+    exit 1
+  fi
+  # Keep the cache outside the artifact directory so CI uploads stay clean.
+  hyperbot_cache="$repository_root/dist/.hyperbot-cache"
+  mkdir -p "$hyperbot_cache"
+  echo "Bundling the Hyperbot headless runtime for linux-$runtime_architecture..." >&2
+  node "$script_dir/bundle-payload-hyperbot.mjs" \
+    --arch "$architecture" \
+    --destination "$output/hyperbot" \
+    --cache "$hyperbot_cache" \
+    --python "$output/python/bin/python3"
+fi
 prune_escaping_symlinks "$output/app"
 prune_pnpm_build_metadata "$output/app"
+link_duplicate_runner_binaries "$output/app"
 
 # The gateway's dependency tree is not embedded. The payload instead carries
 # the inputs the first-launch bootstrap needs: the hash-locked requirements
@@ -420,33 +494,35 @@ install_flat_python() { # <target dir> <requirements file> <own-wheel glob> [mor
   find "$target" -name '__pycache__' -type d -exec rm -rf -- {} + 2>/dev/null || true
 }
 
-echo "Installing the adapter (target: $python_platform)..." >&2
-install_flat_python "$output/adapter/site-packages" "$shared_dir/requirements-adapter.txt" \
-  "$shared_dir"'/wheels/sciencediscovery_adapter-*.whl'
-
 echo "Installing memory-graph (target: $python_platform)..." >&2
 install_flat_python "$output/memory-graph/site-packages" "$shared_dir/requirements-memory-graph.txt" \
   "$shared_dir"'/wheels/sciencediscovery_memory_graph-*.whl'
 
-echo "Installing JiuwenSwarm $jiuwenswarm_tag from PyPI (target: $python_platform)..." >&2
-mkdir -p "$output/jiuwenswarm/site-packages"
-uv pip install --target "$output/jiuwenswarm/site-packages" \
-  --python-platform "$python_platform" --python 3.12 \
-  "workswarm==$jiuwenswarm_pypi_version"
-swarm_wheels="$(mktemp -d)"
-bash "$repository_root/scripts/build-swarm-wheel.sh" "$swarm_wheels" "$jiuwenswarm_tag"
-uv pip install --target "$output/jiuwenswarm/site-packages" --no-deps --reinstall \
-  --python-platform "$python_platform" --python 3.12 "$swarm_wheels"/*.whl
-# The wheel is already fully patched; drop its apply receipt (exported by
-# build-swarm-wheel.sh next to the wheel) into site-packages so the apply
-# below recognizes the patched state via the digest short-circuit instead
-# of dying in per-patch reverse checks (later patches rewrite earlier hunks).
-cp "$swarm_wheels/jiuwenswarm-patches-manifest.json" \
-  "$output/jiuwenswarm/site-packages/.sciencediscovery-patches.json"
-python3 "$repository_root/scripts/swarm-patches.py" apply "$output/jiuwenswarm/site-packages" "$jiuwenswarm_tag"
-python3 "$repository_root/scripts/swarm-patches.py" verify "$output/jiuwenswarm/site-packages" "$jiuwenswarm_tag"
-find "$output/jiuwenswarm/site-packages" -maxdepth 1 -name bin -type d -exec rm -rf -- {} +
-find "$output/jiuwenswarm/site-packages" -name '__pycache__' -type d -exec rm -rf -- {} + 2>/dev/null || true
+if [[ "$backend" == jiuwenswarm ]]; then
+  echo "Installing the adapter (target: $python_platform)..." >&2
+  install_flat_python "$output/adapter/site-packages" "$shared_dir/requirements-adapter.txt" \
+    "$shared_dir"'/wheels/sciencediscovery_adapter-*.whl'
+
+  echo "Installing JiuwenSwarm $jiuwenswarm_tag from PyPI (target: $python_platform)..." >&2
+  mkdir -p "$output/jiuwenswarm/site-packages"
+  uv pip install --target "$output/jiuwenswarm/site-packages" \
+    --python-platform "$python_platform" --python 3.12 \
+    "workswarm==$jiuwenswarm_pypi_version"
+  swarm_wheels="$(mktemp -d)"
+  bash "$repository_root/scripts/build-swarm-wheel.sh" "$swarm_wheels" "$jiuwenswarm_tag"
+  uv pip install --target "$output/jiuwenswarm/site-packages" --no-deps --reinstall \
+    --python-platform "$python_platform" --python 3.12 "$swarm_wheels"/*.whl
+  # The wheel is already fully patched; drop its apply receipt (exported by
+  # build-swarm-wheel.sh next to the wheel) into site-packages so the apply
+  # below recognizes the patched state via the digest short-circuit instead
+  # of dying in per-patch reverse checks (later patches rewrite earlier hunks).
+  cp "$swarm_wheels/jiuwenswarm-patches-manifest.json" \
+    "$output/jiuwenswarm/site-packages/.sciencediscovery-patches.json"
+  python3 "$repository_root/scripts/swarm-patches.py" apply "$output/jiuwenswarm/site-packages" "$jiuwenswarm_tag"
+  python3 "$repository_root/scripts/swarm-patches.py" verify "$output/jiuwenswarm/site-packages" "$jiuwenswarm_tag"
+  find "$output/jiuwenswarm/site-packages" -maxdepth 1 -name bin -type d -exec rm -rf -- {} +
+  find "$output/jiuwenswarm/site-packages" -name '__pycache__' -type d -exec rm -rf -- {} + 2>/dev/null || true
+fi
 
 micromamba_version="$(node "$repository_root/scripts/fetch-managed-micromamba.mjs" \
   --arch "$architecture" --print-tsv | cut -f1)"
@@ -470,6 +546,7 @@ cat >"$output/manifest.json" <<EOF
   "formatVersion": 2,
   "product": "sciencediscovery",
   "version": "$version",
+  "agentBackend": "$backend",
   "architecture": "$architecture",
   "runtimeArchitecture": "$runtime_architecture",
   "node": { "version": "$node_version", "path": "node/bin/node" },
@@ -495,12 +572,26 @@ cat >"$output/manifest.json" <<EOF
     "requirementsPath": "bootstrap/requirements-gateway.txt",
     "gatewayWheelPath": "bootstrap/wheels/$gateway_wheel_name"
   },
-  "memoryGraph": { "sitePackages": "memory-graph/site-packages" },
+EOF
+if [[ "$backend" == jiuwenswarm ]]; then
+  cat >>"$output/manifest.json" <<EOF
   "jiuwenswarm": {
     "tag": "$jiuwenswarm_tag",
     "sitePackages": "jiuwenswarm/site-packages",
     "adapterSitePackages": "adapter/site-packages"
-  }
+  },
+EOF
+elif [[ "$backend" == hyperbot ]]; then
+  cat >>"$output/manifest.json" <<EOF
+  "hyperbot": {
+    "home": "hyperbot",
+    "profile": "app/config/hyperbot/profile.json",
+    "identityScript": "hyperbot/scripts/hyperbot-identity.mjs"
+  },
+EOF
+fi
+cat >>"$output/manifest.json" <<'EOF'
+  "memoryGraph": { "sitePackages": "memory-graph/site-packages" }
 }
 EOF
 

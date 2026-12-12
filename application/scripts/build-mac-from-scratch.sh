@@ -103,11 +103,13 @@ step "2. application/ workspace deps (own pnpm-lock, root install misses it)"
   ) || die "application pnpm install failed"
 echo "application deps OK"
 
-# --- 3. jw source + venv (idempotent: cmdSetup skips a finished clone) ---------
-step "3. jw source + venv (first run downloads ~966 MB from PyPI)"
-( cd "$REPO_ROOT" && node scripts/jiuwenswarm.mjs setup \
-  ) || die "jw setup failed (check network to gitcode.com and PyPI; SCIENCE_AGENT_PYPI_INDEX can speed this up)"
-echo "jw ready: $DATA_DIR/jiuwenswarm/src/.venv"
+if [ "${SD_PACKAGE_BACKEND:-hyperbot}" = "jiuwenswarm" ]; then
+  # --- 3. jw source + venv (idempotent: cmdSetup skips a finished clone) ---------
+  step "3. jw source + venv (first run downloads ~966 MB from PyPI)"
+  ( cd "$REPO_ROOT" && node scripts/jiuwenswarm.mjs setup \
+    ) || die "jw setup failed (check network to gitcode.com and PyPI; SCIENCE_AGENT_PYPI_INDEX can speed this up)"
+  echo "jw ready: $DATA_DIR/jiuwenswarm/src/.venv"
+fi
 
 # --- 4. shared sd-services venv (same command start-stack runs) ---------------
 step "4. shared sd-services venv (uv sync --locked --extra candidates)"

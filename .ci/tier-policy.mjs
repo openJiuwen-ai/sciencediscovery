@@ -65,7 +65,7 @@ export function pullRequestTrust(payload, actor) {
 export function route(
   event,
   requested = 'pr',
-  backend = 'jiuwenswarm',
+  backend = 'hyperbot',
   paths = null,
   packagePlatform = 'linux-windows',
   { selfHostedMergeQueue = false, trustedPr = false, desktopSpecFiles, signMacos = false } = {},
@@ -97,6 +97,9 @@ export function route(
   const web_ui_st_specs = packaging || docs_only || profile !== 'pr' ? 'none' : webUiStSelection(paths);
   const distribution = distributionProfiles.includes(profile);
   const desktop = desktopProfiles.includes(profile);
+  const selectedBackend = backendName(backend);
+  // The shipped Docker image uses JiuwenSwarm and has its own distribution
+  // contract, independent of the backend selected for the E2E cases.
   // A signed desktop build needs the Developer ID and notary credentials, and
   // only the repo holds them. `desktop` is the clamp: a pull_request or
   // merge_group event is routed to pr/merge above, where desktop is false, so
@@ -107,13 +110,13 @@ export function route(
     ? packagePlatform === 'macos-signed' || packagePlatform === 'all'
     : signMacos === true && desktop;
   return {
-    profile, backend: backendName(backend), test_layers: !packaging,
+    profile, backend: selectedBackend, test_layers: !packaging,
     desktop_specs, desktop_ui_st, web_ui_st_specs,
     st_paths: JSON.stringify(stPaths), st_suites: JSON.stringify(stSuites), desktop_system: JSON.stringify(system),
     mocked: !packaging && (profile !== 'pr' || web_ui_st_specs !== 'none'), real: !packaging && profile !== 'pr',
     package_platform: packaging ? packagePlatform : '',
     macos_signed,
-    binary: distribution || selected.includes('binary'), distribution,
+    binary: distribution || selected.includes('binary'), distribution, docker: distribution,
     windows_desktop: desktop || selected.includes('windows-desktop'),
     macos_desktop: desktop || selected.includes('macos-desktop'), docs_only,
     self_hosted_merge_queue, self_hosted_pr, self_hosted, ut_runner, light_runner,
@@ -271,7 +274,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const result = route(
       process.env.GITHUB_EVENT_NAME,
       process.env.CI_REQUESTED_PROFILE || 'pr',
-      process.env.CI_REQUESTED_BACKEND || 'jiuwenswarm',
+      process.env.CI_REQUESTED_BACKEND || 'hyperbot',
       paths,
       process.env.CI_REQUESTED_PACKAGE_PLATFORM || undefined,
       routing,

@@ -50,20 +50,30 @@ if (-not $Installer) {
 if (-not (Test-Path $Installer)) { Die "installer not found: $Installer" }
 
 $hangMs = if ($env:SD_INSTALL_BUDGET) { [int]$env:SD_INSTALL_BUDGET } else { 300000 }
-# Baseline for the regression line (baseline x 1.4). Measured 2026-12-10 on the
-# v0.4.0 Windows package, silent /S install of 29639 files / 1531.4 MB:
-#   70878 ms  installed to a data volume (D:\ProgramData\SD\ScienceDiscovery)
-#   90243 ms  installed to %TEMP% on the system volume, with Defender scanning
-# The old value was 90000 ms, which put the regression line at 126 s -- above
-# every measurement taken here, so the regression verdict could not fire on a
-# real slowdown and the metric was effectively hang-only. The data-volume
-# figure is the baseline because it is the one a developer's own install
-# resembles; the %TEMP% path is what CI measures, and it is slower for reasons
-# that have nothing to do with the installer (system volume, real-time scan).
-# CI therefore sits closer to its line than a local run does, which is the
-# intended direction: a CI run that crosses 99 s is reporting a real change.
-$baselineMs = 71000
-$tolerance = 1.4
+
+# The upstream silent-install baseline is 71 s. Hyperbot's shared CI runner
+# baseline comes from perf-budget.json, which records the measured package.
+$budgetFile = Join-Path $PSScriptRoot "perf-budget.json"
+$installBudget = $null
+$globalTolerance = $null
+if ($env:SD_PACKAGE_BACKEND -ne "jiuwenswarm" -and (Test-Path -LiteralPath $budgetFile)) {
+  try {
+    $parsed = Get-Content -Raw -LiteralPath $budgetFile | ConvertFrom-Json
+    if ($parsed.install) { $installBudget = $parsed.install }
+    if ($parsed.toleranceRatio) { $globalTolerance = [double]$parsed.toleranceRatio }
+  } catch {
+    Die "perf-budget.json is unreadable: $($_.Exception.Message)"
+  }
+}
+$defaultBaselineMs = 71000
+$defaultTolerance = 1.4
+$baselineMs = if ($env:SD_INSTALL_BASELINE_MS) { [int]$env:SD_INSTALL_BASELINE_MS }
+  elseif ($installBudget -and $installBudget.baselineMs) { [int]$installBudget.baselineMs }
+  else { $defaultBaselineMs }
+$tolerance = if ($env:SD_INSTALL_TOLERANCE) { [double]$env:SD_INSTALL_TOLERANCE }
+  elseif ($installBudget -and $installBudget.toleranceRatio) { [double]$installBudget.toleranceRatio }
+  elseif ($globalTolerance) { $globalTolerance }
+  else { $defaultTolerance }
 
 if (-not $InstallDir) { $InstallDir = Join-Path $env:TEMP ("sd-install-gate." + [guid]::NewGuid().ToString("N").Substring(0, 8)) }
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
@@ -167,6 +177,24 @@ if ($timedOut) {
 # --- emit the timeline line + JSON ------------------------------------------------
 $iso = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
 Write-Output "$iso [perf] install-nsis elapsed=${elapsedMs}ms"
+
+# Collect optional installer markers after timing while the temporary install
+# is still available.
+$installLog = Join-Path $InstallDir "logs\install-diagnostics.log"
+# NSIS GetTime can write the hour without zero padding.
+$installMarker = '^\[\d{4}-\d{2}-\d{2} \d{1,2}:\d{2}:\d{2}\] install (?:start: old-install-present=(?:yes|no)|section end: extraction\+tail done)$'
+$archiveMarker = '^\[\d{4}-\d{2}-\d{2} \d{1,2}:\d{2}:\d{2}\] install archive: write-start=(?<write>\d{1,16}) extract-start=(?<extract>\d{1,16}) extract-end=(?<done>\d{1,16}) fallback=(?<fallback>[01])$'
+foreach ($line in (Get-Content -LiteralPath $installLog -Tail 16 -ErrorAction SilentlyContinue)) {
+  if ($line -match $installMarker) {
+    Write-Output "$iso [perf] install-nsis-marker $line"
+  } elseif ($line -match $archiveMarker) {
+    $writeMs = [long]$Matches.extract - [long]$Matches.write
+    $extractMs = [long]$Matches.done - [long]$Matches.extract
+    if ($writeMs -ge 0 -and $extractMs -ge 0) {
+      Write-Output "$iso [perf] install-nsis-archive write=${writeMs}ms extract=${extractMs}ms fallback=$($Matches.fallback)"
+    }
+  }
+}
 
 $machine = if ($env:SD_PERF_MACHINE) { $env:SD_PERF_MACHINE } else { "unknown" }
 $doc = [ordered]@{

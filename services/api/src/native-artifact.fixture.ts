@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import type { ReviewerAuditTask, ReviewFeedback, ScientificArtifact, ScientificArtifactVersion, SessionRun } from "@sciencediscovery/schema";
-import { apiFixture, ownedHttp } from "./http.fixture.js";
+import { apiFixture, discoverOwnedModelTool, ownedHttp } from "./http.fixture.js";
 import type { ApiServerDependencies, ServerConfig } from "./http/index.js";
 
 
@@ -13,9 +13,11 @@ export async function waitFor<T>(read: () => Promise<T>, matches: (value: T) => 
 }
 
 export async function nativeArtifactFixture(context: { after(fn: () => Promise<unknown>): void }, overrides: Partial<ServerConfig> = {},
-  respondToModelRequest?: (body: Record<string, unknown>, response: ServerResponse) => boolean | Promise<boolean>, dependencies?: ApiServerDependencies) {
-  type PlannedTool = { name: string; arguments: Record<string, unknown>; rawArguments?: string; id?: string };
+  respondToModelRequest?: (body: Record<string, unknown>, response: ServerResponse) => boolean | Promise<boolean>, dependencies?: ApiServerDependencies,
+  { discoverDeferredTools = false } = {}) {
+  type PlannedTool = { name: string; arguments: Record<string, unknown>; rawArguments?: string; id?: string; discover?: boolean };
   const planned: Array<PlannedTool | PlannedTool[]> = [];
+  const discoveryAttempts = new WeakSet<object>();
   const modelRequests: Array<Record<string, unknown>> = [];
   const modelAuthorizations: Array<string | undefined> = [];
   const wireReplies = new Map<number, { text: string; finishReason?: string; status?: number }>();
@@ -38,7 +40,15 @@ export async function nativeArtifactFixture(context: { after(fn: () => Promise<u
       response.end(JSON.stringify({ error: { message: reply.text } }));
       return;
     }
-    const next = reply ? undefined : planned.shift();
+    const queued = planned[0];
+    let discovery: ReturnType<typeof discoverOwnedModelTool>;
+    if (!reply && queued) {
+      for (const tool of Array.isArray(queued) ? queued : [queued]) {
+        if (discoverDeferredTools || tool.discover) discovery = discoverOwnedModelTool(body, tool, discoveryAttempts);
+        if (discovery) break;
+      }
+    }
+    const next: PlannedTool | PlannedTool[] | undefined = reply ? undefined : discovery ?? planned.shift();
     const tools = Array.isArray(next) ? next : next ? [next] : [];
     const delta = tools.length
       ? { role: "assistant", tool_calls: tools.map((tool, index) => ({

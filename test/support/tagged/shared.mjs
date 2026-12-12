@@ -253,7 +253,7 @@ export function pythonSourcesForCategories(categories, repositoryRoot = root) {
 }
 
 export async function main(args=process.argv.slice(2)) {
-  const action=args.shift()??'run';let slice,output,profileName='pr',coverage=false,backend,shard,targetArch,labelName;const query={};
+  const action=args.shift()??'run';let slice,output,profileName='pr',coverage=false,backend,shard,targetArch,labelName,excludeReason;const query={},excludeSources=[];
   let webUiSt = process.env.CI_WEB_UI_ST_SPECS;
   let combinationBrowser = false;
   while(args.length){
@@ -270,6 +270,8 @@ export async function main(args=process.argv.slice(2)) {
     else if(flag==='--combination-browser')combinationBrowser=true;
     else if(flag==='--backend')backend=args.shift();
     else if(flag==='--shard')shard=args.shift();
+    else if(flag==='--exclude-source')excludeSources.push(args.shift());
+    else if(flag==='--exclude-reason')excludeReason=args.shift();
     else if(flag==='--target-arch'){
       targetArch=args.shift();
       if(!['amd64','arm64'].includes(targetArch))throw new Error('Invalid --target-arch; use amd64 or arm64');
@@ -313,6 +315,9 @@ export async function main(args=process.argv.slice(2)) {
   const workers=slice==='ut'?utWorkers(process.env.CI_UT_WORKERS):1;
   const categories=query.category??(light?['ut']:slice==='shared'?['ut','st','e2e']:[slice === 'e2e-real' ? 'e2e' : slice]);
   const needUT=!light&&categories.includes('ut'), needPW=categories.includes('e2e');
+  // Playwright's default transform cache is per OS user. Independent shards
+  // can collect an incomplete suite when they compile the same spec at once.
+  if (needPW) env.PWTEST_CACHE_DIR ??= resolve(process.env.CI_RUNTIME_DIR || outputDir, 'playwright-cache');
   const pythonSuites = light ? [] : pythonSourcesForCategories(categories);
   env.CI_E2E_BACKEND=execution.backend;
   // The E2E group can split preparation from execution: a host installs
@@ -359,6 +364,16 @@ export async function main(args=process.argv.slice(2)) {
     const problems = await sourceTestIdentityProblems(root, catalog, categories);
     if (problems.length) throw new Error(`SOURCE_TEST_IDENTITY_INVALID:\n${problems.join('\n')}`);
   }
+  if(excludeSources.length){
+    if(excludeSources.some(source=>!source||source.startsWith('--')))throw new Error('--exclude-source requires a source path');
+    const unknown=excludeSources.filter(source=>!catalog.some(entry=>entry.source===source));
+    if(unknown.length)throw new Error(`Unknown --exclude-source value(s): ${unknown.join(', ')}`);
+    const excludedEntries=catalog.filter(entry=>excludeSources.includes(entry.source));
+    catalog=catalog.filter(entry=>!excludeSources.includes(entry.source));
+    const reason=excludeReason?.trim()||'Explicitly excluded by command-line selection';
+    json(join(outputDir,'source-exclusions.json'),{schema_version:1,reason,sources:excludeSources.map(source=>({source,identities:excludedEntries.filter(entry=>entry.source===source).map(entry=>entry.id)}))});
+    console.log(`Excluded sources: ${excludeSources.join(', ')} (${reason})`);
+  } else if(excludeReason!==undefined) throw new Error('--exclude-reason requires at least one --exclude-source');
   catalog.push(...checks.filter(check=>categories.some(c=>check.tags.includes(`category:${c}`))).map(check=>({...check,source:'test/support/tagged/checks.mjs',sourceHash:fileDigest(readFileSync(join(root,'test/support/tagged/checks.mjs'))),runner:'command'})));
   // A source that declares `npu:required` or `model:real` is selected by the
   // policy that asks for that capability, so the identity carries the argv that
@@ -379,6 +394,17 @@ export async function main(args=process.argv.slice(2)) {
     ?(requestedOs??[profile.targets[0].os]).flatMap(os=>(requestedArch??[profile.targets[0].arch]).map(arch=>({os,arch})))
     :profile.targets.map(t=>targetArch?{...t,arch:targetArch}:t);
   let plan=createPlan(catalog,{revision,selector:selector||'',targets,execution,...(dimensions.length?{}:{profile:profileName})});
+  // Hyperbot supports research/literature fixtures via E2E_TASK_DELEGATION and
+  // the offline literature API entrypoint. Keep dropping swarm-task identities
+  // (actual Jiuwen MAIN/reviewer consumption) so those stay Jiuwen-only.
+  if (execution.backend === 'hyperbot') {
+    const kept = plan.entries.filter(entry => !(entry.requirements ?? []).includes('swarm-task'));
+    if (kept.length !== plan.entries.length) {
+      const dropped = plan.entries.length - kept.length;
+      console.log(`Hyperbot plan: dropped ${dropped} swarm-task identities`);
+      plan = subplan(plan, kept);
+    }
+  }
   if (slice === 'st' && !dimensions.length && ['pr', 'merge'].includes(profileName) && process.env.CI_ST_PATHS) {
     const paths = JSON.parse(process.env.CI_ST_PATHS);
     if (paths !== null) {
@@ -402,6 +428,25 @@ export async function main(args=process.argv.slice(2)) {
   }
   if (slice === 'e2e' && webUiSt && webUiSt !== 'none') {
     plan = subplan({ ...plan, suite: 'web-ui-st' }, webUiStEntries(plan.entries, webUiSt));
+  }
+  // Manual validation biomni-cases → CI_BIOMNI_CASE_FILTER. Apply before realShards
+  // so research-N indexes the filtered list (same keys/digest the account job expects).
+  // Without this, workers re-slice the full L5 catalog and hit SHARD_IDENTITY_MISMATCH.
+  if (slice === 'e2e-real' && process.env.CI_BIOMNI_CASE_FILTER?.trim()) {
+    const { parseBiomniCaseFilter, applyBiomniCaseFilter } = await import('../../../.ci/real-matrix.mjs');
+    const filterIds = parseBiomniCaseFilter();
+    if (filterIds) {
+      plan = applyBiomniCaseFilter(plan, filterIds);
+      console.log(`Biomni case filter: ${filterIds.join(',')} (${plan.entries.length} identities)`);
+    }
+  }
+  if (slice === 'e2e-real' && process.env.CI_REAL_CASE_FILTER?.trim()) {
+    const { parseRealCaseFilter, applyRealCaseFilter } = await import('../../../.ci/real-matrix.mjs');
+    const filterIds = parseRealCaseFilter();
+    if (filterIds) {
+      plan = applyRealCaseFilter(plan, filterIds);
+      console.log(`Real case filter: ${filterIds.join(',')} (${plan.entries.length} identities)`);
+    }
   }
   let selectedShard;
   if (slice === 'e2e') mockedShards(plan); // Reject unclassified cases even in a serial local run.

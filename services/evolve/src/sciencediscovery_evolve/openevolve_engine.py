@@ -268,7 +268,7 @@ class OpenEvolveEngine:
         reporter = _Reporter(spec, archive, domain, store, usage, emit, should_stop)
         archive.on_event = reporter.on_event
 
-        complete = self._model_call(spec, usage, reporter, should_stop)
+        complete = self._model_call(spec, reporter, should_stop)
         if isinstance(direction, dict) and direction.get("editable"):
             complete = redraw_known(
                 complete, memory, lambda message: reporter.emit(events.log("info", message)),
@@ -355,7 +355,6 @@ class OpenEvolveEngine:
     def _model_call(
         self,
         spec: RunSpec,
-        usage: _Usage,
         reporter: "_Reporter",
         should_stop: Callable[[], bool],
     ) -> Callable[[str, int], Tuple[str, str]]:
@@ -382,11 +381,7 @@ class OpenEvolveEngine:
                              lambda reason: reporter.note_cancelled(iteration, reason))
             code, summary = extract_program_reply(reply)
             if not code.strip():
-                spent = usage.of(iteration)
-                reason = (f"the model spent {spent.completion} output tokens on hidden thinking, "
-                          f"reaching the per-call ceiling of {spec.max_tokens_per_call}"
-                          if spent is not None and spent.capped else "the model returned an empty reply")
-                reporter.note_empty(iteration, reason)
+                reporter.note_empty(iteration)
             return code, summary
 
         return call
@@ -494,7 +489,7 @@ class _Reporter:
             return False
         return bool(getattr(gate, "is_set", gate)())
 
-    def note_empty(self, iteration: int, reason: str = "") -> None:
+    def note_empty(self, iteration: int) -> None:
         """Empty reply. Emit once; skip if note_failure already emitted."""
         with self._lock:
             if iteration in self._empty or iteration in self._cancelled:
@@ -506,18 +501,16 @@ class _Reporter:
                 # calling it an empty reply would blame the model for the stop.
                 self._cancelled[iteration] = self._cancellation_reason()
                 return
-            if reason:
-                self._empty[iteration] = reason
+            spent = self.usage.of(iteration)
+            if spent is not None and spent.capped:
+                reasoning = (f", including {spent.reasoning} reported reasoning tokens"
+                             if spent.reasoning is not None else "")
+                self._empty[iteration] = (
+                    f"the model returned no candidate code after using {spent.completion} output tokens"
+                    f"{reasoning}, reaching the per-call ceiling of {self.spec.max_tokens_per_call}"
+                )
             else:
-                spent = self.usage.of(iteration)
-                if spent is not None and spent.capped:
-                    self._empty[iteration] = (
-                        f"the model spent {spent.completion} output tokens on hidden thinking, "
-                        f"reaching the per-call ceiling of {self.spec.max_tokens_per_call}. "
-                        "raise the ceiling or disable thinking"
-                    )
-                else:
-                    self._empty[iteration] = "the model returned an empty reply"
+                self._empty[iteration] = "the model returned an empty reply"
         self.emit(events.expanded(
             iteration, None, self._attempt_depth(iteration), None, False,
             error=self._empty[iteration],

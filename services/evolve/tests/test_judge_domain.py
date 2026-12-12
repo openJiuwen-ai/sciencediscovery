@@ -21,6 +21,8 @@ recorded as a bad candidate, or a judge told which version it is looking at.
 
 from __future__ import annotations
 
+import threading
+import time
 from typing import Any, Dict, List, Optional
 
 import pytest
@@ -151,6 +153,45 @@ def test_two_identical_candidates_can_be_graded_to_the_same_number() -> None:
     built.evaluate("the same text", (0, 1))
 
     assert seeds == first
+
+
+def test_gradings_taken_together_give_the_answer_taken_one_at_a_time() -> None:
+    # The probe holds a whole turn for this one answer, so it asks for a
+    # candidate's gradings together. Only the time may change: every grading
+    # keeps its seed, and the median and the spread are taken over the same
+    # numbers.
+    by_seed = {0: 5.0, 1000: 6.0, 2000: 7.0, 3000: 8.0}
+    counted = threading.Lock()
+
+    def recorder():
+        seen = {"seeds": [], "in_flight": 0, "most": 0}
+
+        def grade(candidate: str, seed: int) -> Optional[float]:
+            with counted:
+                seen["seeds"].append(seed)
+                seen["in_flight"] += 1
+                seen["most"] = max(seen["most"], seen["in_flight"])
+            # Long enough for the other gradings to be sent before this one answers.
+            time.sleep(0.05)
+            with counted:
+                seen["in_flight"] -= 1
+            return by_seed[seed]
+
+        return seen, grade
+
+    answers = []
+    for concurrency in (1, 4):
+        seen, grade = recorder()
+        built = judge_domain(scorecard=CARD, rubric=RUBRIC, grade=grade, concurrency=concurrency)
+        answers.append((seen, built.evaluate("candidate", (0, 1, 2, 3))))
+
+    (one_at_a_time, first), (together, second) = answers
+    assert first == second
+    # The median of 5, 6, 7, 8 on a 0-9 scale.
+    assert first[1]["quality"] == pytest.approx(6.5 / 9)
+    assert one_at_a_time["most"] == 1
+    assert together["most"] > 1
+    assert sorted(together["seeds"]) == [0, 1000, 2000, 3000]
 
 
 def test_the_scale_is_normalised_into_zero_to_one() -> None:

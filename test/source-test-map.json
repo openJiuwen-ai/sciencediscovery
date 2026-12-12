@@ -5858,6 +5858,11 @@
           "source": "services/api/src/subagents-external-workspace.test.ts",
           "layer": "ut",
           "complexity": "C1"
+        },
+        {
+          "source": "services/api/src/server.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
         }
       ]
     },
@@ -5870,6 +5875,11 @@
           "source": "services/api/src/workspace-transfers.test.ts",
           "layer": "ut",
           "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/server.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
         }
       ]
     },
@@ -5923,6 +5933,371 @@
           "source": "apps/desktop/e2e/session-environment.spec.ts",
           "layer": "ui-st",
           "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/runs/subagent-foreground-executions.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/shell-executions.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "packages/workspace/src/document-text.ts",
+      "risk": "P2",
+      "owner": "workspace",
+      "tests": [
+        {
+          "source": "packages/workspace/src/document-text.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "packages/workspace/src/pdf-text-node.ts",
+      "risk": "P2",
+      "owner": "workspace",
+      "tests": [
+        {
+          "source": "packages/workspace/src/document-text.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "packages/workspace/src/vision-image.ts",
+      "risk": "P2",
+      "owner": "workspace",
+      "tests": [
+        {
+          "source": "packages/workspace/src/workspace.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/usage-reporter.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/hyperbot-agent.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/external-agent-trajectory.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/hyperbot-agent.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/hyperbot-agent.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/hyperbot-agent.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/hyperbot-model-gateway.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/hyperbot-agent.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/hyperbot-run-recovery.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/hyperbot-agent.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/hyperbot-tools.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/hyperbot-agent.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/http/hyperbot-search.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/http/hyperbot-search.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/configuration/live-connector-activation.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/configuration/native-activation.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "packages/tools/src/deferred-tools.ts",
+      "risk": "P2",
+      "owner": "tools",
+      "tests": [
+        {
+          "source": "packages/tools/src/registry.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/jiuwenswarm-skill-catalog.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/jiuwenswarm-skill-catalog.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/jiuwenswarm-tool-descriptions.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/jiuwenswarm-tool-descriptions.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/native-agent/index.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/native-agent/native-agent.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/agent-run/jiuwenswarm-agent.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "packages/specialist/src/skill-markdown.ts",
+      "risk": "P1",
+      "owner": "specialist",
+      "tests": [
+        {
+          "source": "packages/specialist/src/skills.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/capability-observations.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/capability-observations.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "packages/specialist/src/bundled-skills.ts",
+      "risk": "P2",
+      "owner": "specialist",
+      "tests": [
+        {
+          "source": "packages/specialist/src/builtins.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
+      "source": "packages/tools/src/tool-visibility.ts",
+      "risk": "P2",
+      "owner": "tools",
+      "tests": [
+        {
+          "source": "packages/tools/src/tool-visibility.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
+        }
+      ]
+    },
+    {
+      "source": "packages/data-source/src/web/content-quality.ts",
+      "risk": "P1",
+      "owner": "data-source",
+      "tests": [
+        {
+          "source": "packages/data-source/src/web/content-quality.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "packages/workspace/src/publication-error.ts",
+      "risk": "P2",
+      "owner": "workspace",
+      "tests": [
+        {
+          "source": "packages/workspace/src/publication-error.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/hyperbot-connection.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/hyperbot-connection.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/runs/report-citations.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/runs/report-citations.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/runs/report-references.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/runs/report-references.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/runs/webpage-evidence.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/runs/webpage-evidence.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/api/hyperbot.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/hyperbot-connection.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/HyperbotSetupScreen.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/hyperbot-connection.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/settings/HyperbotSettings.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/hyperbot-connection.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "apps/desktop/src/views/settings/hyperbot-copy.ts",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/hyperbot-copy.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     }

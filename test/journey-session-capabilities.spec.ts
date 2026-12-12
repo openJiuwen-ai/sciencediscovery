@@ -80,7 +80,8 @@ test("Session checkboxes turn custom MCP and Web access on and off for the Agent
   const echo = await waitForMcpTool(page, server.id, "echo");
   const mcpTool = `mcp__${server.id}__${echo.id}`;
   // Turn 2 tries whichever web search tool turn 1 was offered, so the attempt names a real tool of this executor.
-  const searchAttempt = { tool: "web_search", arguments: { query: "latest perovskite stability results" } };
+  // Web access is off then: the journey wants the product's rejection, not a discovery turn first.
+  const searchAttempt = { tool: "web_search", arguments: { query: "latest perovskite stability results" }, allowUnavailable: true };
   const stub = await scriptedModel([
     [
       { tool: "tool_search", arguments: { query: `select:${mcpTool}` } },

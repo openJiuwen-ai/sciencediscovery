@@ -27,7 +27,7 @@ import { sizeInUnit } from "./size-units.js";
  */
 
 /** The ceiling the design sets for one turn's attachments. */
-export const MAX_ATTACHMENTS = 20;
+export { MAX_MESSAGE_ATTACHMENTS as MAX_ATTACHMENTS } from "@sciencediscovery/schema";
 
 /**
  * How a file is drawn: a page in the type's colour with the type's glyph.

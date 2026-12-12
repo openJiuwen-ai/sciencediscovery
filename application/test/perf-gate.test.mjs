@@ -7,16 +7,11 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { accountingVerdict } from "../scripts/lib/perf-verdict.mjs";
 import { metricFileName, writerPlatform, CHAT_ROWS } from "../scripts/lib/perf-metrics-files.mjs";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> application/
-
-// The accounting verdict lives in the verdict library so both the gate and this
-// test drive the SAME function; a copy here could drift from the one CI runs.
-// pathToFileURL: import() takes a URL, and a bare `D:\...` path is not one on
-// Windows, so the file would fail before its first case ran.
-const { accountingVerdict } = await import(pathToFileURL(join(here, "scripts", "lib", "perf-verdict.mjs")).href);
 
 // F1: writerPlatform() throws on any host that is neither win32 nor darwin
 // unless SD_PERF_MACHINE names a platform, and the tag below is derived inside

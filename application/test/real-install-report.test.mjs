@@ -33,29 +33,14 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  installRows, realMetrics, renderHtml, sizeFailureCount, sizeRows, sizeVerdict,
+  windowsInstallDuration, worstOf,
+} from "../scripts/real-install-report.mjs";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url))); // test/ -> application/
 
-// ①'s judgement, imported rather than re-implemented: the card and the exit code
-// run this same function, and a copy here could agree with itself while the
-// script it is supposed to pin drifted away.
-// pathToFileURL for the same reason as in the perf-gate test: import() takes a
-// URL, and a bare `D:\...` path is not one on Windows.
-const { sizeVerdict, sizeRows, sizeFailureCount, worstOf, windowsInstallDuration, installRows, renderHtml, realMetrics } = await import(pathToFileURL(join(here, "scripts", "real-install-report.mjs")).href);
 const SCRIPT = join(here, "scripts", "real-install-report.mjs");
-
-/**
- * process.env for a child that must see `home` as its home directory.
- *
- * The script finds logs and the downloaded DMG through os.homedir(), and
- * which variable that reads depends on the platform: HOME on macOS and Linux,
- * USERPROFILE on Windows. Setting the wrong one leaves the child looking in
- * the real home directory — the fixture is never found, and the assertions
- * fail on the real machine's contents instead of on the script.
- */
-function envWithHome(home) {
-  return { ...process.env, [process.platform === "win32" ? "USERPROFILE" : "HOME"]: home };
-}
 
 /**
  * Run the script with an ISOLATED history tree.
@@ -71,6 +56,11 @@ function envWithHome(home) {
 function run(args, historyRoot) {
   const root = historyRoot ?? mkdtempSync(join(tmpdir(), "sd-real-hist-"));
   return spawnSync(process.execPath, [SCRIPT, "--history-root", root, ...args], { encoding: "utf8" });
+}
+
+function fixtureHomeEnv(home) {
+  // os.homedir() uses USERPROFILE on Windows and HOME on POSIX.
+  return { ...process.env, HOME: home, USERPROFILE: home };
 }
 
 /** A temp dir holding <root>/app/logs/api.log and <root>/logs/shell.log. */
@@ -253,7 +243,7 @@ test("finds the logs under both userData names, biggest tree wins", { skip: IS_W
   writeFileSync(join(shellDir, "shell.log"), launchLog());
 
   // --data-dir/--logs-dir are the "explicit" path; to exercise the default
-  // probe, run with HOME pointing at a tree laid out like macOS's.
+  // probe, point the child's home directory at a tree laid out like macOS's.
   const home = join(root, "home");
   const appSupport = join(home, "Library", "Application Support");
   mkdirSync(join(appSupport, "sd-shell", "logs"), { recursive: true });
@@ -266,7 +256,7 @@ test("finds the logs under both userData names, biggest tree wins", { skip: IS_W
 
   const r = spawnSync(process.execPath, [SCRIPT, "--json"], {
     encoding: "utf8",
-    env: envWithHome(home),
+    env: fixtureHomeEnv(home),
   });
   assert.equal(r.status, 0, r.stderr);
   const data = JSON.parse(r.stdout);
@@ -885,18 +875,11 @@ test("F9: reaching the script through a symlink still runs it", (t) => {
   // to /private/..., which this PR's own shell script already had to handle.
   const dir = mkdtempSync(join(tmpdir(), "sd-real-link-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const link = join(dir, "rr-link.mjs");
-  // Creating a symlink is a privilege on Windows: without it the call fails
-  // with EPERM and there is no link to reach the script through, so the case
-  // cannot be exercised here. Where it is allowed (Developer Mode, or an
-  // elevated shell) the case runs unchanged.
-  try {
-    symlinkSync(SCRIPT, link);
-  } catch (e) {
-    if (e.code !== "EPERM" && e.code !== "EACCES") throw e;
-    t.skip(`creating a symlink is not permitted on this machine (${e.code}); the symlink case needs it`);
-    return;
-  }
+  const linkedApplication = join(dir, "linked-application");
+  // A directory junction exercises the same realpath check on Windows
+  // without requiring the privilege to create file symlinks.
+  symlinkSync(here, linkedApplication, "junction");
+  const link = join(linkedApplication, "scripts", "real-install-report.mjs");
 
   const viaLink = spawnSync(process.execPath, [link, "--help"], { encoding: "utf8" });
   // --help exits 2 (usage is the "you asked for nothing" path here), so the
@@ -1007,7 +990,7 @@ test("F6: a DMG over the hang line fails the run, with no launch or chat overrun
 
   const r = spawnSync(process.execPath, [
     SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--json",
-  ], { encoding: "utf8", env: envWithHome(home) });
+  ], { encoding: "utf8", env: fixtureHomeEnv(home) });
 
   assert.equal(r.status, 1, "① over its line is a failing report; exit 0 is the bug this pins");
   const data = JSON.parse(r.stdout);
@@ -1037,7 +1020,7 @@ test("F6: the card and the exit code cannot disagree about ①", (t) => {
   const out = join(f.root, "r.html");
   const r = spawnSync(process.execPath, [
     SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--out", out,
-  ], { encoding: "utf8", env: envWithHome(home) });
+  ], { encoding: "utf8", env: fixtureHomeEnv(home) });
 
   assert.equal(r.status, 1, "the run that renders a red ① must exit non-zero");
   const html = readFileSync(out, "utf8");
@@ -1064,7 +1047,7 @@ test("F6: the text breakdown accounts for every failure it totals", (t) => {
 
   const r = spawnSync(process.execPath, [
     SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--no-html",
-  ], { encoding: "utf8", env: envWithHome(home) });
+  ], { encoding: "utf8", env: fixtureHomeEnv(home) });
   assert.equal(r.status, 1, r.stderr);
   assert.match(r.stdout, /安装包 1/, "the size failure must be named in the breakdown, not only counted");
 });
@@ -1105,7 +1088,7 @@ test("F6: a regression-sized DMG also fails, and a DMG under the line still pass
 
   const over = spawnSync(process.execPath, [
     SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--json",
-  ], { encoding: "utf8", env: envWithHome(home) });
+  ], { encoding: "utf8", env: fixtureHomeEnv(home) });
   assert.equal(over.status, 1, "a regression-sized DMG is a failing report too");
   assert.equal(JSON.parse(over.stdout).failures.size, 1);
 
@@ -1115,7 +1098,7 @@ test("F6: a regression-sized DMG also fails, and a DMG under the line still pass
   t.after(() => rmSync(under, { recursive: true, force: true }));
   const ok = spawnSync(process.execPath, [
     SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--json",
-  ], { encoding: "utf8", env: envWithHome(under) });
+  ], { encoding: "utf8", env: fixtureHomeEnv(under) });
   assert.equal(ok.status, 0, "700MB is under the gate's 776 line, so nothing failed");
   const okData = JSON.parse(ok.stdout);
   assert.equal(okData.failures.size, 0);
@@ -1126,7 +1109,7 @@ test("F6: a regression-sized DMG also fails, and a DMG under the line still pass
   const okOut = join(f.root, "ok.html");
   const rendered = spawnSync(process.execPath, [
     SCRIPT, "--data-dir", f.dataDir, "--logs-dir", f.logsDir, "--history-root", hist, "--out", okOut,
-  ], { encoding: "utf8", env: envWithHome(under) });
+  ], { encoding: "utf8", env: fixtureHomeEnv(under) });
   assert.equal(rendered.status, 0, rendered.stderr);
   assert.match(installerRow(readFileSync(okOut, "utf8")), /通过/,
     "700MB is under the regression line, so the card must say 通过");

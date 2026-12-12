@@ -483,6 +483,32 @@ test("the evolve twin of the skipped exemption works the same (F7)", () => {
   assert.equal(judged.summary.skipped, 1);
 });
 
+test("jw-skipped marks jw-ready and Jiuwen-only first-chat segments skipped (Hyperbot F7)", () => {
+  const warm = syntheticWarmSession();
+  // Drop jw spawn/IS-UP and the Jiuwen-adapter-only api pairs, then plant the
+  // start-stack skip marker Hyperbot/native emit when JiuwenSwarm is off.
+  const filtered = warm
+    .filter((e) => !(
+      (e.domain === "jw") ||
+      (e.domain === "api" && /^(agent-build|skills-list|skills-import)-/.test(e.event))
+    ))
+    .concat([{
+      domain: "stack",
+      event: "jw-skipped",
+      atMs: warm[0]!.atMs,
+      offsetMs: 1,
+      raw: "[SD-PERF] stack jw-skipped +1ms feature-off",
+    }]);
+  const judged = judgeSession(filtered);
+  for (const component of ["jw-ready", "agent-build", "skills-list", "skills-import"]) {
+    const row = judged.rows.find((r) => r.component === component);
+    assert.equal(row?.verdict, "skipped", component);
+  }
+  assert.equal(judged.summary.hang, 0);
+  assert.equal(exitCode([judged]), 0);
+});
+
+
 test("a skipped marker never hides a real measurement (round 6 nit)", () => {
   // A session carrying BOTH a *-skipped marker and a live measured pair
   // keeps its measurement: the marker exempts only a MISSING pair, so a
@@ -978,6 +1004,20 @@ test("a missing interior event names the part it broke", () => {
   const acct = firstChatAccounting(session);
   assert.equal(acct.complete, false);
   assert.ok(acct.missing.some((m) => /run-schedule/.test(m)), "the broken part is named in missing[]");
+});
+
+test("non-Swarm first-chat accounting reconciles without adapter build markers", () => {
+  const events = syntheticFirstSession().filter(({ event }) => !["agent-build-enter", "agent-build-done"].includes(event));
+  const marker = { ...events[0]!, domain: "stack", event: "jw-skipped" };
+  const accounting = firstChatAccounting([...events, marker]);
+  assert.equal(accounting.complete, true);
+  assert.equal(accounting.residualMs, 0);
+  assert.equal(accounting.windowMs, 12000);
+  assert.ok(accounting.parts.find((part) => part.key === "idle:schedule->first-byte")?.ms);
+  assert.equal(firstChatAccounting(events).complete, false);
+  assert.equal(firstChatAccounting([...events.filter(({ event }) => event !== "first-chat-run-end-mark"), marker]).complete, false);
+  const interruptedBuild = syntheticFirstSession().filter(({ event }) => event !== "agent-build-done");
+  assert.equal(firstChatAccounting([...interruptedBuild, marker]).complete, false);
 });
 
 test("the e2e window is judged against its own budget line", () => {

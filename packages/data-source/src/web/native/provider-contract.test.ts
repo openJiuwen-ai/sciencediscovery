@@ -2,6 +2,8 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 
 import assert from "node:assert/strict";
+import { getGlobalDispatcher, MockAgent, setGlobalDispatcher } from "undici";
+import { externalUrl } from "@sciencediscovery/schema";
 import { createTest } from "../../../../../test/support/tagged/compat.mjs";
 import { searchDeepSeek } from "./deepseek.js";
 import { renderExaContents, renderTavilyExtract } from "./fetch.js";
@@ -55,4 +57,22 @@ test("DeepSeek rejects an oversized query before any network call", async () => 
     searchDeepSeek("x".repeat(129), { apiKey: "key", maxResults: 3, timeoutMs: 1000 } as never),
     /at most 128 Unicode characters/,
   );
+});
+
+test("DeepSeek preserves the HTTP status of a search policy refusal", async () => {
+  const endpoint = new URL(externalUrl("web.deepseek_search_endpoint"));
+  const dispatcher = new MockAgent();
+  dispatcher.disableNetConnect();
+  dispatcher.get(endpoint.origin).intercept({ method: "POST", path: endpoint.pathname + endpoint.search })
+    .reply(403, "fixture provider response");
+  const original = getGlobalDispatcher();
+  setGlobalDispatcher(dispatcher);
+  try {
+    await assert.rejects(searchDeepSeek("sample", { apiKey: "test-key", maxResults: 3, timeoutMs: 1_000 }),
+      { code: "semantic-error", statusCode: 403, message: /security policy/ });
+    dispatcher.assertNoPendingInterceptors();
+  } finally {
+    setGlobalDispatcher(original);
+    await dispatcher.close();
+  }
 });

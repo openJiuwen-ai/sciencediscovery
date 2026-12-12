@@ -24,13 +24,20 @@ export async function ideaResearchModel() {
         res.end(JSON.stringify({ choices: [{ message, finish_reason: finishReason }], usage }));
       }
     };
-    // Streaming is a transport choice for both the lead and research roles.
-    // Only the lead advertises the tool; research calls carry a JSON payload.
+    // The lead discovers the schema before handing off to the research engine.
     const hasTool = body.tools?.some((t: any) => t.function?.name === 'create_idea_research');
+    if (!hasTool && system.includes('create_idea_research')
+      && body.tools?.some((t: any) => t.function?.name === 'tool_search')) {
+      reply({ role: 'assistant', tool_calls: [{ index: 0, id: 'discover-research', type: 'function',
+        function: { name: 'tool_search', arguments: JSON.stringify({ query: 'select:create_idea_research' }) } }] }, 'tool_calls');
+      return;
+    }
+    // Streaming is a transport choice for both the lead and research roles.
+    // Research calls carry a JSON payload and no lead tool schema.
     if (hasTool) {
       const lastUser = [...body.messages].reverse().find((m: any) => m.role === 'user');
       const latestUserIndex = body.messages.lastIndexOf(lastUser);
-      const handedOff = body.messages.slice(latestUserIndex + 1).some((m: any) => m.role === 'tool');
+      const handedOff = body.messages.slice(latestUserIndex + 1).some((m: any) => m.role === 'tool' && m.tool_call_id === 'create-research');
       const objective = typeof lastUser?.content === 'string' ? lastUser.content : JSON.stringify(lastUser?.content);
       const action = !handedOff;
       const message = action ? {role: 'assistant', tool_calls: [{index: 0, id: 'create-research', type: 'function', function: {name: 'create_idea_research', arguments: JSON.stringify({objective, materials: 'User supplied: near-neutral water, recovery and leaching matter. Retrieval explicitly skipped for this demo.'})}}]} : {role: 'assistant', content: '已启动研究思路树，请查看研究思路树卡片。'};

@@ -70,6 +70,7 @@ export function WebSearchSettings({ client, onConfirm }: {
     // when a JiuwenSwarm run keeps the product Web tools.
     const webBackend = settings.webBackend ?? settings.backend;
     const swarm = webBackend === "jiuwenswarm";
+    const hyperbot = webBackend === "hyperbot";
     const disabled = write.busy || loaded.loading;
     const hasKey = (provider: WebKeyProvider) =>
       settings.providers.some(item => item.provider === provider && item.hasApiKey);
@@ -78,6 +79,7 @@ export function WebSearchSettings({ client, onConfirm }: {
       (provider === "tavily" || provider === "exa" || provider === "deepseek") && settings.fetchProvider === provider;
     /** Removing DeepSeek's key also releases the switch and the reader that depended on it. */
     const removalPatch = (provider: WebKeyProvider): UpdateWebSettingsRequest => {
+      if (hyperbot) return { providerApiKeys: { [provider]: null } };
       const reader = releasesReader(provider) ? { fetchProvider: "jina" as const } : {};
       if (provider !== "deepseek") return { providerApiKeys: { [provider]: null }, ...reader };
       return {
@@ -109,7 +111,7 @@ export function WebSearchSettings({ client, onConfirm }: {
         onClick={() => { setKey(""); setEditing({ id: provider, name: KEY_LABELS[provider] }); }}>{text.configure}</button>
       {hasKey(provider) ? <button className="danger-button" type="button" disabled={disabled}
         aria-label={`${KEY_LABELS[provider]} · ${common.remove}`} onClick={() => onConfirm({
-          title: text.removeTitle, body: text.removeBody, eyebrow: KEY_LABELS[provider], accept: common.remove,
+          title: text.removeTitle, body: hyperbot ? text.hyperbotRemoveBody : text.removeBody, eyebrow: KEY_LABELS[provider], accept: common.remove,
           onAccept: async () => { await save(removalPatch(provider)); },
         })}>{common.remove}</button> : null}
     </>;
@@ -153,11 +155,11 @@ export function WebSearchSettings({ client, onConfirm }: {
           if (await save(swarmCredentialPatch(editing.id, value || undefined))) { setKey(""); setEditing(undefined); }
           return;
         }
-        // The native matrix keeps its own switches: saving a key never turns a provider on.
+        // Native and Hyperbot save credentials independently of provider switches.
         if (!value) { setEditing(undefined); return; }
         if (await save({ providerApiKeys: { [editing.id]: value } })) { setKey(""); setEditing(undefined); }
       }}>
-        <p className="settings-note">{swarm && editing.id === "deepseek" ? text.deepseekKeyHint : text.keyHint}</p>
+        <p className="settings-note">{hyperbot ? text.hyperbotKeyHint : swarm && editing.id === "deepseek" ? text.deepseekKeyHint : text.keyHint}</p>
         <Row title={text.key} tone="stack"><input aria-label={text.key} className="field-input" type="password"
           autoComplete="new-password" value={key} disabled={write.busy} onChange={event => setKey(event.target.value)} /></Row>
         <WriteStatus state={write} />
@@ -167,18 +169,31 @@ export function WebSearchSettings({ client, onConfirm }: {
       </form>
     </SettingsModal> : null;
 
+    const freeSearchGroup = (engines: readonly FreeSearchEngine[], hint: string) => <Group heading={text.free}>
+      <p className="settings-note">{hint}</p>
+      {engines.map(engine => <Row key={engine} title={ENGINE_LABELS[engine]}>
+        <Switch label={ENGINE_LABELS[engine]} disabled={disabled} value={settings.freeSearchEngines[engine]}
+          onChange={enabled => void save({ freeSearchEngines: { ...settings.freeSearchEngines, [engine]: enabled } })} />
+      </Row>)}
+    </Group>;
+
+    if (hyperbot) return <>
+      <Group heading={text.hyperbotHeading}>
+        <p className="settings-note">{settings.hyperbotSearchGateway ? text.hyperbotHelp : text.hyperbotGatewayRequired}</p>
+        <Row title={KEY_LABELS.deepseek}><div className="row-inline-control">{credentialButton("deepseek")}</div></Row>
+        <Row title={KEY_LABELS.jina}><div className="row-inline-control">{credentialButton("jina")}</div></Row>
+      </Group>
+      {freeSearchGroup(["duckduckgo", "bing"], text.hyperbotFreeHint)}
+      <WriteStatus state={write} />
+      <p className="settings-note">{text.activation}</p>
+      {keyModal}
+    </>;
+
     if (swarm) {
       const hasDeepseekKey = hasKey("deepseek");
       const fetchProvider = settings.deepseekEnabled && settings.fetchProvider === "deepseek" ? "deepseek" : "jina";
       return <>
-        <Group heading={text.free}>
-          <p className="settings-note">{text.freeHint}</p>
-          {([{ id: "duckduckgo", name: "DuckDuckGo" }, { id: "bing", name: "Bing" }] as const).map(engine =>
-            <Row key={engine.id} title={engine.name}><Switch disabled={disabled} label={engine.name}
-              value={settings.freeSearchEngines[engine.id]} onChange={enabled => void save({
-                freeSearchEngines: { ...settings.freeSearchEngines, [engine.id]: enabled },
-              })} /></Row>)}
-        </Group>
+        {freeSearchGroup(["duckduckgo", "bing"], text.freeHint)}
         <Group heading={text.paid}><p className="settings-note">{text.paidHint}</p>{SWARM_PROVIDERS.map(provider => swarmProviderRow(provider))}</Group>
         <Group heading={text.fetchHeading}>
           <Row hintVisible={!hasDeepseekKey} title={text.fetchProvider} hint={!hasDeepseekKey ? text.keyRequired : undefined}>
@@ -208,13 +223,7 @@ export function WebSearchSettings({ client, onConfirm }: {
       || (hasKey(provider) && (provider !== "deepseek" || settings.deepseekEnabled));
     const storedFetchAvailable = fetchAvailable(settings.fetchProvider);
     return <>
-      <Group heading={text.free}>
-        <p className="settings-note">{text.freeHint}</p>
-        {FREE_SEARCH_ORDER.map(engine => <Row key={engine} title={ENGINE_LABELS[engine]}>
-          <Switch label={ENGINE_LABELS[engine]} disabled={disabled} value={settings.freeSearchEngines[engine]}
-            onChange={enabled => void save({ freeSearchEngines: { ...settings.freeSearchEngines, [engine]: enabled } })} />
-        </Row>)}
-      </Group>
+      {freeSearchGroup(FREE_SEARCH_ORDER, text.freeHint)}
       <Group heading={text.paid}>
         <p className="settings-note">{text.paidNativeHint}</p>
         {PAID_SEARCH_ORDER.map(provider => nativePaidRow(provider))}

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { INBOX_PROJECT_KIND, type ChatMessage, type ComposerReference, type Project, type Session, type WorkbenchSearchResponse, type WorkbenchSearchResult } from "@sciencediscovery/schema";
+import { INBOX_PROJECT_KIND, MAX_MESSAGE_ATTACHMENTS, type ChatMessage, type ComposerReference, type Project, type Session, type WorkbenchSearchResponse, type WorkbenchSearchResult } from "@sciencediscovery/schema";
 
 import { SkillCatalog } from "@sciencediscovery/specialist";
 import { MAX_SCAN_ARTIFACTS, scanArtifacts, type ArtifactScanCandidate } from "../search/artifact-scan.js";
@@ -300,13 +300,24 @@ export async function resolveComposerReferences(
   skillCatalog: SkillCatalog,
 ): Promise<ComposerReference[]> {
   if (!references?.length) return [];
-  if (references.length > 16) throw new Error("A message can contain at most 16 context references");
+  const attachmentCount = references.filter((reference) => reference?.kind === "workspace_file").length;
+  if (references.length - attachmentCount > 16) throw new Error("A message can contain at most 16 context references");
+  if (attachmentCount > MAX_MESSAGE_ATTACHMENTS) throw new Error(`A message can contain at most ${MAX_MESSAGE_ATTACHMENTS} workspace attachments`);
   const resolved: ComposerReference[] = [];
   const currentSession = store.getSession(sessionId);
   if (!currentSession) throw new Error("Session not found");
   for (const reference of references) {
     if (!reference || typeof reference.id !== "string" || typeof reference.kind !== "string") {
       throw new Error("Composer reference is malformed");
+    }
+    if (reference.kind === "workspace_file") {
+      const requestedPath = reference.path ?? reference.id;
+      if (typeof requestedPath !== "string") throw new Error("Workspace attachment path is malformed");
+      const provenance = store.getWorkspaceFileProvenance(sessionId, requestedPath);
+      if (!provenance) throw new Error(`Attached file is unavailable in this Session: ${requestedPath}`);
+      const { id, path } = provenance.file;
+      resolved.push({ id, kind: "workspace_file", label: path, path, sessionId });
+      continue;
     }
     if (reference.kind === "artifact") {
       const artifact = store.getProjectArtifact(currentSession.projectId, reference.id)
@@ -357,8 +368,11 @@ export function messagePromptContent(message: Pick<ChatMessage, "annotations" | 
     : message.content;
   if (!message.references?.length && !message.annotations?.length) return body;
   const lines = (message.references ?? []).map((reference) => {
+    if (reference.kind === "workspace_file") {
+      return `- Uploaded workspace file: ${JSON.stringify(reference.path ?? reference.label)} (pass this exact path to read_file to inspect it)`;
+    }
     if (reference.kind === "artifact") {
-      return `- Artifact: ${reference.label} (artifact_id=${reference.id}, origin=${reference.origin ?? "unknown"}, created in session ${reference.createdInSessionTitle ?? reference.sessionId ?? "unknown"}); use read_artifact to read its content`;
+      return `- Artifact: ${reference.label} (artifact_id=${reference.id}, origin=${reference.origin ?? "unknown"}, created in session ${reference.createdInSessionTitle ?? reference.sessionId ?? "unknown"}); use the Project artifact reader to read its content`;
     }
     if (reference.kind === "session") return `- Session: ${reference.label} (id: ${reference.id})`;
     return `- Attached skill: ${reference.label} (id: ${reference.id})`;

@@ -60,7 +60,7 @@
 // appears — a silent pass ships a stale manifest that reddens every
 // first launch.
 
-const { readdirSync, statSync, existsSync, writeFileSync } = require("node:fs");
+const { readdirSync, readFileSync, statSync, existsSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { execFileSync } = require("node:child_process");
 
@@ -80,7 +80,6 @@ const ONEDIR_MAP = [
 exports.ONEDIR_MAP = ONEDIR_MAP;
 exports.snapshotResources = snapshotResources;
 exports.verifyManifest = verifyManifest;
-exports.buildManifest = buildManifest;
 
 function findApp(appOutDir) {
   for (const entry of readdirSync(appOutDir)) {
@@ -124,20 +123,27 @@ async function snapshotOnedir(rootKey, onedirDir) {
   return entries;
 }
 
-/** Snapshot every frozen onedir under a Resources root. Returns null when
- *  the payload carries no manifest (a non-frozen staging — Windows and
- *  non-packaged paths). Throws when a manifest exists but a mapped onedir
- *  is missing: that is a payload shape change the hook must hear about. */
+/** Re-snapshot the onedirs the assembler recorded for this package backend. */
 async function snapshotResources(resourcesPath) {
+  const manifestPath = join(resourcesPath, "frozen-manifest.json");
+  if (!existsSync(manifestPath)) return null;
+  const staged = JSON.parse(readFileSync(manifestPath, "utf8"));
+  const roots = Object.keys(staged?.onedirs ?? {});
+  if (staged?.schemaVersion !== 1 || !Array.isArray(staged.files) || roots.length === 0
+    || roots.some((key) => !ONEDIR_MAP.some((rail) => rail.key === key))) {
+    throw new Error("[afterSign] invalid staged frozen manifest");
+  }
+
   const files = [];
   const onedirs = {};
   for (const { key, dir } of ONEDIR_MAP) {
     const onedirDir = join(resourcesPath, dir);
+    if (!Object.hasOwn(staged.onedirs, key)) {
+      if (existsSync(onedirDir)) throw new Error(`[afterSign] frozen onedir absent from staged manifest: ${dir}`);
+      continue;
+    }
     if (!existsSync(onedirDir)) {
-      // The manifest's absence decides: a payload without frozen onedirs
-      // has nothing to re-snapshot (return null), one WITH a manifest but
-      // a missing tree is a broken payload (throw).
-      return existsSync(join(resourcesPath, "frozen-manifest.json")) ? "missing-onedir:" + dir : null;
+      throw new Error(`[afterSign] frozen onedir missing: ${dir}`);
     }
     const entries = await snapshotOnedir(key, onedirDir);
     files.push(...entries);
@@ -146,6 +152,11 @@ async function snapshotResources(resourcesPath) {
       totalBytes: entries.reduce((n, e) => n + e.size, 0),
     };
   }
+  // Signing can change sizes and hashes. The file paths must still match.
+  const stagedPaths = new Set(staged.files.map(({ path }) => path));
+  if (files.length !== staged.files.length || files.some(({ path }) => !stagedPaths.has(path))) {
+    throw new Error("[afterSign] frozen file list differs from the staged manifest");
+  }
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return {
     schemaVersion: 1,
@@ -153,18 +164,6 @@ async function snapshotResources(resourcesPath) {
     onedirs,
     files,
   };
-}
-
-async function buildManifest(resourcesPath) {
-  const manifest = await snapshotResources(resourcesPath);
-  if (typeof manifest === "string") {
-    throw new Error(
-      `[afterSign] frozen onedir missing: ${manifest.replace("missing-onedir:", "")} — ` +
-      `the manifest re-snapshot walks the same trees assemble 5.5c snapshotted; a missing tree means the payload changed shape`
-    );
-  }
-  if (manifest === null) return null;
-  return manifest;
 }
 
 async function verifyManifest(manifest, resourcesPath) {
@@ -205,19 +204,8 @@ exports.default = async function afterSignRefreeze(context) {
     return;
   }
   const resourcesPath = join(appPath, "Contents", "Resources");
-  const manifestPath = join(resourcesPath, "frozen-manifest.json");
-  if (!existsSync(manifestPath)) {
-    // A darwin payload without a manifest is a pre-D3 / non-frozen shape;
-    // the assembler (and frozen-verify.ts) treat that as legitimate.
-    return;
-  }
-
-  const manifest = await buildManifest(resourcesPath);
+  const manifest = await snapshotResources(resourcesPath);
   if (manifest === null) return;
-  const covered = Object.keys(manifest.onedirs);
-  if (covered.length !== ONEDIR_MAP.length) {
-    throw new Error(`[afterSign] manifest covered ${covered.length} onedirs, expected ${ONEDIR_MAP.length}`);
-  }
 
   const problems = await verifyManifest(manifest, resourcesPath);
   if (problems.length > 0) {
@@ -226,7 +214,7 @@ exports.default = async function afterSignRefreeze(context) {
     );
   }
 
-  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
+  writeFileSync(join(resourcesPath, "frozen-manifest.json"), JSON.stringify(manifest, null, 2), "utf8");
 
   // Re-seal the bundle so CodeResources covers the rewritten manifest.
   // codesign --force on the outer .app replaces the bundle signature; the

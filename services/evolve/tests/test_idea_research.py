@@ -1778,6 +1778,21 @@ def test_transport_still_retries_500_then_succeeds(monkeypatch):
     assert sum(sleeps) == pytest.approx(0.5)
 
 
+@pytest.mark.parametrize("persistent", [False, True])
+def test_transport_retries_bad_gateway_twice_with_bounded_backoff(monkeypatch, persistent):
+    def bad_gateway(url):
+        return urllib.error.HTTPError(url, 502, 'Bad Gateway', {}, io.BytesIO(b'error code: 502'))
+
+    engine, attempts, sleeps = transport_with_faults(monkeypatch, [bad_gateway] * (3 if persistent else 2))
+    if persistent:
+        with pytest.raises(RuntimeError, match='Model HTTP 502: retry budget exhausted after 3 attempts: error code: 502'):
+            engine.transport('system', dict(a=1))
+    else:
+        assert engine.transport('system', dict(a=1)) == ('{}', 7)
+    assert len(attempts) == 3
+    assert sum(sleeps) == pytest.approx(6.0)
+
+
 def test_a_fenced_json_answer_is_read_as_json():
     # Kimi answers the ideation prompt with ```json ... ```.
     assert parse_json('```json\n{"candidates": []}\n```') == {'candidates': []}

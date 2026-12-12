@@ -80,9 +80,11 @@ test("[W39-L2] the gate is defined BEFORE the api spawn (no self-deadlock)", () 
   const apiSpawn = stackSrc.indexOf("const apiChild = spawnService(");
   assert.ok(gateDef > 0 && apiSpawn > gateDef, "the gate must be defined before the api child is spawned");
   // And the gate only PROBES the port — it must not depend on anything that
-  // the api child itself waits on (sidecarPromises settle AFTER the spawn).
-  const sidecarAwait = stackSrc.indexOf("await Promise.all(sidecarPromises)");
-  assert.ok(sidecarAwait > apiSpawn, "sidecar promises must still settle after the api spawn (ordering intact)");
+  // the api child itself waits on. Sidecars settle after the spawn via
+  // Promise.all(...).then / Promise.race (not a bare await that would block
+  // the api child from starting).
+  const sidecarSettle = stackSrc.indexOf("Promise.all(sidecarPromises)", apiSpawn);
+  assert.ok(sidecarSettle > apiSpawn, "sidecar promises must still settle after the api spawn (ordering intact)");
 });
 
 /** Grab the source window around a marker line (for local assertions). */

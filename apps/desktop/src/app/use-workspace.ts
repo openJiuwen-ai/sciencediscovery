@@ -282,6 +282,9 @@ export interface WorkspaceState {
   /** The per-file upload ceiling `/api/health` reported, in bytes. `undefined`
    *  while it is unknown, which is not the same as no limit. */
   uploadLimit?: number;
+  /** The Hyperbot connection state `/api/health` reported. Present only on the
+   *  Hyperbot backend: `configured === false` is what opens the setup guide. */
+  hyperbot?: { configured: boolean; error?: string; missing: string[] };
   /** True while a batch of files is being sent, so the composer can say so and
    *  a second drop cannot start a second upload. */
   uploading: boolean;
@@ -516,6 +519,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
   const [boot, setBoot] = useState<BootState>("loading");
   const [attempt, setAttempt] = useState(0);
   const [connection, setConnection] = useState<Connection>("online");
+  const [hyperbot, setHyperbot] = useState<WorkspaceState["hyperbot"]>();
   const [activeProjectId, setActiveProjectId] = useState<string>();
   const [projects, setProjects] = useState<Project[]>([]);
   const [inboxProject, setInboxProject] = useState<Project>();
@@ -941,6 +945,13 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       try {
         const health = await getHealth(client);
         if (cancelled) return;
+        // Only the Hyperbot backend includes this field; another backend leaves
+        // the guide closed rather than guessing from an absent setting.
+        setHyperbot(health.hyperbotConfigured === undefined ? undefined : {
+          configured: health.hyperbotConfigured,
+          missing: health.hyperbotMissing ?? [],
+          ...(health.hyperbotError ? { error: health.hyperbotError } : {}),
+        });
         setConnection(resolveConnection(health));
       } catch (reason) {
         if (cancelled) return;
@@ -2307,13 +2318,16 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         if (!queuedBehindActiveRun) setPendingMessage(undefined);
         return;
       }
+      // Automatic turns leave the composer's pending files for the next user message.
+      const sentAttachments = clientOrigin !== undefined ? [] : attachmentsRef.current.flatMap((card) => card.status === "uploaded" && card.path
+        ? [{ cardId: card.id, reference: { id: card.path, kind: "workspace_file" as const, label: card.name } }]
+        : []);
+      if (sentAttachments.length) {
+        const sentIds = new Set(sentAttachments.map(({ cardId }) => cardId));
+        commitAttachments((current) => current.filter((card) => !sentIds.has(card.id)));
+      }
       if (!queuedBehindActiveRun) {
         resetRun();
-        // The tray was what this message carried. The files it managed to send
-        // are in the session's workspace now, and the card has done its job; a
-        // failed one stays, because the only way to put it right is to retry it
-        // and a card that vanished would take that away.
-        commitAttachments((current) => current.filter((item) => item.status !== "uploaded"));
         runningRef.current = true;
         setRunning(true);
       }
@@ -2326,7 +2340,11 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       // client disconnect — so this only reclaims the connection.
       if (queuedBehindActiveRun) queueWiresRef.current.add(controller);
       try {
-        await streamMessage(client, session, { content: text, ...(clientOrigin === undefined ? {} : { clientOrigin }) }, applyEvent(session, queuedBehindActiveRun), controller.signal, {
+        await streamMessage(client, session, {
+          content: text,
+          ...(clientOrigin === undefined ? {} : { clientOrigin }),
+          ...(sentAttachments.length ? { references: sentAttachments.map(({ reference }) => reference) } : {}),
+        }, applyEvent(session, queuedBehindActiveRun), controller.signal, {
           // One low-key notice for the whole stream, and only when something
           // was actually missing: the run went on, so this is not an error.
           onSkippedFrames: (count) => toast(TEXT.conversation.malformedFrames(count), "info"),
@@ -3915,6 +3933,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
     attachments,
     connection,
     confirm,
+    hyperbot,
     defaultModelId,
     defaultApprovalMode,
     detail,

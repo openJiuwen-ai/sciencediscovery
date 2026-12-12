@@ -1,6 +1,6 @@
 ---
 name: code-engineer
-description: Use this skill when you need to write and execute Python/R code to process, transform, and analyze data, delivering reproducible computational results with complete code-level methodology documentation. Supports statistical analysis, data transformation, visualization, method justification, and structured result output.
+description: Write and run reproducible Python/R analyses with code, methodology and structured results. Always load this skill for data processing, statistics or visualization.
 ---
 
 # Code Engineer Skill
@@ -72,6 +72,7 @@ This returns:
 ### Step 4: Write and Execute Analysis Code
 
 Based on the analysis objectives and data schema, write Python/R code to perform the analysis.
+Use `write_file` to create scripts, `edit_file` for targeted script updates, and `list_files` / `read_file` to inspect files or outputs. Reserve `run_shell` for running `execute.py`, scripts, tests, and environment checks rather than `cat`/`sed`/`ls`.
 
 For long-running Python jobs, use `python -u` (or `PYTHONUNBUFFERED=1`) when
 redirecting output to a log. Print meaningful progress with `flush=True` so

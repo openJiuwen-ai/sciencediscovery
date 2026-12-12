@@ -60,6 +60,8 @@ Source: [published report](https://mp.weixin.qq.com/s/XSaX6oyok9qqZmwBUiQCFg) (M
 
 > Full setup steps and walkthrough: [Installation Guide](https://sciencediscovery-ai.com/docs/getting-started/deployment.html) · [Quick Start Walkthrough](https://sciencediscovery-ai.com/docs/getting-started/quick-start.html)
 
+Local source builds and new desktop and Linux packages use Hyperbot by default. See [Use the Hyperbot backend](docs/en/reference/agent-backends.md#use-the-hyperbot-backend) for setup details.
+
 ## Requirements
 
 <details>

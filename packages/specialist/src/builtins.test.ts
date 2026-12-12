@@ -17,7 +17,8 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 
 
-import { BUILTIN_SPECIALISTS } from "./builtins.js";
+import { BUNDLED_SKILL_IDS } from "./skills.js";
+import { BUILTIN_SPECIALISTS, validateBuiltinSpecialistSkills } from "./builtins.js";
 
 test("literature Specialist instructions require governed MCP retrieval", () => {
   const literature = BUILTIN_SPECIALISTS.find(({ id }) => id === "builtin-literature-searcher");
@@ -25,4 +26,14 @@ test("literature Specialist instructions require governed MCP retrieval", () => 
   assert.match(literature.instructions, /only the governed literature MCP tools/u);
   assert.match(literature.instructions, /Do not run retrieval scripts or call literature APIs directly/u);
   assert.doesNotMatch(literature.instructions, /Prefer available scripts and real API calls/u);
+});
+
+
+test("all built-in specialist roles resolve their bundled methodology, including the stable screening alias", () => {
+  assert.deepEqual(validateBuiltinSpecialistSkills(BUILTIN_SPECIALISTS, new Set(BUNDLED_SKILL_IDS)), []);
+  const missing = new Set<string>(BUNDLED_SKILL_IDS);
+  missing.delete("assessment-screening");
+  assert.deepEqual(validateBuiltinSpecialistSkills(BUILTIN_SPECIALISTS, missing), ["builtin-assessment-screener: expected bundled skill assessment-screening"]);
+  const drifted = BUILTIN_SPECIALISTS.map(item => ({ ...item, enabledSkillIds: ["unknown"] }));
+  assert.equal(validateBuiltinSpecialistSkills(drifted, new Set(BUNDLED_SKILL_IDS)).length, BUILTIN_SPECIALISTS.length);
 });

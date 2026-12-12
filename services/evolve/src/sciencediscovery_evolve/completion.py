@@ -54,12 +54,26 @@ def _is_truncated_stream(detail: str) -> bool:
         return False
     return isinstance(payload, dict) and payload.get("code") == "model_stream_truncated"
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Optional
 
 from .cancellation import stop_reason_of
 from .logging_config import get_logger
 
 log = get_logger("completion")
+
+
+def _retry_after_seconds(value: str) -> float:
+    """Read delay-seconds or an HTTP-date, falling back to normal backoff."""
+    try:
+        seconds = float(value.strip())
+    except ValueError:
+        try:
+            date = parsedate_to_datetime(value)
+            seconds = date.timestamp() - time.time() if date.tzinfo is not None else 0.0
+        except (ValueError, OverflowError, OSError):
+            return 0.0
+    return max(0.0, seconds) if math.isfinite(seconds) else 0.0
 
 
 class CompletionUnavailable(RuntimeError):
@@ -81,6 +95,7 @@ class CompletionUsage:
     total: int
     completion: int
     capped: bool
+    reasoning: Optional[int] = None
 
 
 def completion_for(
@@ -290,13 +305,22 @@ def completion_for(
                         raise
                     # Everything else keeps the existing pre-completion rule: a valid
                     # empty/capped response is never sent again with the same token
-                    # ceiling, and a client error is not transient.
-                    if error.code not in {502, 503, 504, 524} or attempt >= retry_limit:
+                    # ceiling, and a client error is not transient (429 rate-limit is).
+                    if error.code not in {429, 502, 503, 504, 524} or attempt >= retry_limit:
                         raise
                     attempt += 1
+                    delay = max(0.0, retry_backoff) * 2 ** (attempt - 1)
+                    if error.code == 429 and error.headers is not None:
+                        raw_after = error.headers.get("retry-after")
+                        if raw_after is not None:
+                            delay = max(delay, _retry_after_seconds(raw_after))
+                            # Leave the original 429 visible when the provider's cooldown
+                            # cannot fit. Waiting to the deadline would send no retry.
+                            if delay >= deadline - time.monotonic():
+                                raise
                     error.close()
                     log.warning("completion transient HTTP %s; retry %s/2", error.code, attempt)
-                    if not wait(max(0.0, retry_backoff) * 2 ** (attempt - 1)):
+                    if not wait(delay):
                         return "", True
         except urllib.error.HTTPError as error:
             detail = body_seen["detail"] if body_seen["code"] == error.code \
@@ -324,12 +348,15 @@ def completion_for(
             usage = usage if isinstance(usage, dict) else {}
             completion = usage.get("completion_tokens")
             total = usage.get("total_tokens")
+            details = usage.get("completion_tokens_details")
+            reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
             valid = lambda value: (isinstance(value, (int, float)) and not isinstance(value, bool)
                                    and 0 <= value <= 2**53 - 1 and int(value) == value and (isinstance(value, int) or math.isfinite(value)))
             if valid(total) and valid(completion) and total >= completion:
                 try:
                     report(CompletionUsage(total=int(total), completion=int(completion),
-                                           capped=completion >= max_tokens - 2))
+                                           capped=completion >= max_tokens - 2,
+                                           reasoning=int(reasoning) if valid(reasoning) and reasoning <= completion else None))
                 except Exception:  # Accounting is best effort; retain the already-paid answer.
                     log.warning("completion usage could not be recorded")
         return _first_text(body), False

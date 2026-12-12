@@ -44,6 +44,7 @@ import type { MemoryGraphSink } from "@sciencediscovery/memory";
 import type { AgentPermissionRuntime } from "@sciencediscovery/governance";
 import { proxyEnvOverlay, type ProxyEnvironment } from "../proxy/index.js";
 import { WebCache, webCacheKey } from "./cache.js";
+import { blockedWebContentReason } from "./content-quality.js";
 import { NativeWebProviderClient, WebProviderError, isPaidSearchProvider } from "./native/index.js";
 
 /** Secrets and settings boundary consumed by governed web providers. */
@@ -263,7 +264,7 @@ export class WebBroker {
     invocation: WebInvocation,
     context: WebCallContext,
   ): Promise<void> {
-    if (!this.memoryGraphSink) return;
+    if (!this.memoryGraphSink || blockedWebContentReason(content)) return;
     try {
       const graphType = toolGraphType("web_fetch");
       if (graphType === undefined) return;
@@ -305,6 +306,7 @@ export class WebBroker {
    */
   async recordExternalResult(result: ExternalWebResult, context: WebCallContext): Promise<void> {
     if (!this.memoryGraphSink) return;
+    if (result.kind === "fetch" && blockedWebContentReason(result.content)) return;
     try {
       if (result.kind === "search") {
         const graphType = toolGraphType("web_search");
@@ -686,6 +688,16 @@ export class WebBroker {
     }
   }
 
+  private assertFetchedContent(content: string, invocation: WebInvocation): void {
+    const reason = blockedWebContentReason(content);
+    if (!reason) return;
+    invocation.status = "failed";
+    invocation.error = { code: "FETCH_FAILED", retryable: false,
+      upstreamCode: "WEB_CONTENT_BLOCKED", message: `Page content unavailable: ${reason}; an access/error page is not source text.` };
+    this.save(invocation);
+    throw new WebInvocationError(invocation.error.message, invocation);
+  }
+
   async fetch(
     url: string,
     context: WebCallContext,
@@ -740,6 +752,7 @@ export class WebBroker {
       const cached = this.cache.get(key);
       if (cached) {
         invocation.cacheHit = true;
+        this.assertFetchedContent(cached.content, invocation);
         invocation.casObjectId = cached.snapshot.hash;
         invocation.status = "succeeded";
         invocation.attempts.push({
@@ -765,6 +778,7 @@ export class WebBroker {
       this.save(invocation);
       throw new WebInvocationError(invocation.error.message, invocation);
     }
+    this.assertFetchedContent(result.content, invocation);
     const snapshot = await this.cas.put(result.content);
     invocation.casObjectId = snapshot.hash;
     invocation.status = "succeeded";

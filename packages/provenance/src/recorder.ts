@@ -330,6 +330,7 @@ export class ProvenanceRecorder {
   }
 
   async registerWorkspaceArtifact(options: {
+    beforeCreateVersion?: (candidate: Readonly<ArtifactVersionInput>) => void | Promise<void>;
     artifactId?: string;
     baseVersionId?: string;
     publicationId?: string;
@@ -353,6 +354,7 @@ export class ProvenanceRecorder {
     workspaceRoot: string;
   }): Promise<{ artifact: ScientificArtifact; version: ScientificArtifactVersion }> {
     const registered = await this.artifactRegistry.registerWorkspaceArtifact({
+      beforeCreateVersion: options.beforeCreateVersion,
       artifactId: options.artifactId, baseVersionId: options.baseVersionId, publicationId: options.publicationId,
       ...(options.forceNewVersion ? { forceNewVersion: true } : {}),
       ...(options.description ? { description: options.description } : {}),
@@ -427,6 +429,12 @@ export class ProvenanceRecorder {
   }
 
   async declareWorkspaceArtifact(options: {
+    /** Non-destructive run-scoped snapshot; commit only after successful publication. */
+    referenceSnapshot?: (turnId?: string) => {
+      references: ComposerReference[]; claimIds: string[]; commit(): void;
+    };
+    /** Validate fixed CAS bytes and the exact references about to be persisted. */
+    validateReport?: (report: { kind: ScientificArtifactKind; body: string; references: readonly ComposerReference[] }) => void | Promise<void>;
     artifactId?: string;
     baseVersionId?: string;
     publicationId?: string;
@@ -498,10 +506,10 @@ export class ProvenanceRecorder {
     // Older remote runs may carry a Runner-owned digest in this field. Only
     // local snapshots can establish which catalog version the execution used.
     const remoteExecution = Boolean(run?.remoteHostAlias) || (run?.runnerId ?? "local") !== "local";
-    const snapshot = run?.workspaceSnapshot && !remoteExecution
+    const executionSnapshot = run?.workspaceSnapshot && !remoteExecution
       ? await workspaceSnapshotManifest(this.versions, run.workspaceSnapshot)
       : undefined;
-    const inputHashes = snapshot && new Map(snapshot.files.map(file => [file.path, file.content.digest.slice(7)]));
+    const inputHashes = executionSnapshot && new Map(executionSnapshot.files.map(file => [file.path, file.content.digest.slice(7)]));
     const inputs = remoteExecution
       ? { versionIds: [], compositeKeys: [] }
       : this.inferredArtifactInputs(options.sessionId, options.name, code, run?.id, inputHashes);
@@ -513,14 +521,13 @@ export class ProvenanceRecorder {
     // revised text; otherwise unchanged [evidenceN] markers become dead links.
     let inheritedReferences: ComposerReference[] | undefined;
     if (isReportKind) {
-      const existing = (await this.store.listArtifacts(options.sessionId)).find((item) =>
-        options.artifactId ? item.id === options.artifactId : item.name === options.name);
-      if (existing) {
-        const versions = (await this.store.listArtifactVersions(options.sessionId, existing.id))
-          .filter((version) => version.sessionId === options.sessionId);
+      const existingId = options.forceNewArtifact ? undefined : options.artifactId
+        ?? (await this.store.listArtifacts(options.sessionId)).find(item => item.name === options.name)?.id;
+      if (existingId) {
+        const versions = await this.store.listArtifactVersions(options.sessionId, existingId);
         const previous = options.baseVersionId
           ? versions.find((version) => version.id === options.baseVersionId)
-          : versions.at(-1);
+          : versions.filter((version) => version.sessionId === options.sessionId).at(-1);
         if (previous?.references?.length) {
           const source = await readFile(resolveWorkspaceFile(options.workspaceRoot, options.path), "utf8");
           const aliases = new Set([...source.matchAll(/\[([a-z]+\d+)\]/gi)].map((match) => match[1]!.toLowerCase()));
@@ -539,7 +546,15 @@ export class ProvenanceRecorder {
     // chips onto itself. Drain is scoped by turnId so a report in one
     // execution context (leader run vs. report-writer subagent) drains only
     // the chip references that context's declare_claim calls pushed.
+    const snapshot = isReportKind ? options.referenceSnapshot?.(options.turnId) : undefined;
+    const publicationReferences = snapshot
+      ? [...new Map([...(inheritedReferences ?? []), ...snapshot.references].map(ref => [ref.label, ref])).values()]
+      : inheritedReferences;
     const { artifact, version } = await this.registerWorkspaceArtifact({
+      ...(isReportKind && options.validateReport ? { beforeCreateVersion: async (candidate: Readonly<ArtifactVersionInput>) => {
+        const body = (await this.dataCas.read(candidate.content.hash)).toString("utf8");
+        await options.validateReport?.({ kind, body, references: candidate.references ?? [] });
+      } } : {}),
       artifactId: options.artifactId, baseVersionId: options.baseVersionId, publicationId: options.publicationId,
       ...(options.forceNewVersion ? { forceNewVersion: true } : {}),
       ...(options.description ? { description: options.description } : {}),
@@ -558,15 +573,15 @@ export class ProvenanceRecorder {
       },
       parentSubagentId: options.parentSubagentId,
       path: options.path,
-      ...(inheritedReferences !== undefined ? { references: inheritedReferences } : {}),
+      ...(publicationReferences !== undefined ? { references: publicationReferences } : {}),
       sessionId: options.sessionId,
       sourcePath: options.sourcePath,
       turnId: options.turnId,
       workspaceRoot: options.workspaceRoot,
     });
-    const drained = isReportKind && options.referencesProvider
+    const drained = snapshot ?? (isReportKind && options.referencesProvider
       ? options.referencesProvider(options.turnId)
-      : { references: [] as ComposerReference[], claimIds: [] as string[] };
+      : { references: [], claimIds: [] });
     if (drained.references.length) {
       // Write chips onto the persisted version (updateArtifactVersionReferences
       // finds the catalog record by id and persists immediately) AND mirror them
@@ -576,6 +591,7 @@ export class ProvenanceRecorder {
       this.store.updateArtifactVersionReferences(options.sessionId, version.id, references);
       version.references = structuredClone(references);
     }
+    snapshot?.commit();
     if (drained.claimIds.length && this.memoryGraphSink) {
       this.memoryGraphSink.linkClaimsToReport(artifact.id, version.version, drained.claimIds, options.sessionId);
     }

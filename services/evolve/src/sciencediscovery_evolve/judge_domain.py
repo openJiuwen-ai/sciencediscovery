@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import re
 import statistics
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, List, Mapping, MutableMapping, Optional, Sequence, Tuple
 
 from .cancellation import cancelled_text, mark_cancelled, stop_reason_of
@@ -80,6 +81,7 @@ def judge_domain(
     baseline_text: str = "",
     baseline: Optional[MutableMapping[str, float]] = None,
     should_stop: Optional[Callable[[], bool]] = None,
+    concurrency: int = 1,
 ) -> Domain:
     """Build a domain that scores text by asking a model.
 
@@ -87,6 +89,13 @@ def judge_domain(
     makes repeated gradings independent rather than the same call three times.
     ``None`` means the judge did not answer, which is different from a low
     score and is carried through as such.
+
+    ``concurrency`` is how many of one candidate's gradings may be in flight at
+    once. It changes how long the answer takes, never what it is: every grading
+    keeps its own seed, and the median and the spread are taken over the same
+    numbers. A search grades one at a time, because it already has ``workers``
+    candidates in flight; the probe, which is one answer a whole turn waits
+    on, asks for them together.
     """
     reference: MutableMapping[str, float] = {} if baseline is None else baseline
     criteria = list(scorecard.get("criteria") or [])
@@ -102,15 +111,19 @@ def judge_domain(
         if not text.strip():
             return False, {SCORE_KEY: float("-inf")}, "the candidate is empty"
 
-        gradings: List[float] = []
-        for shard in shards:
-            for repeat in range(samples):
-                # The seed is the shard and the repetition, not the candidate:
-                # two identical candidates must be gradable to the same number,
-                # and a seed derived from the text would make that impossible.
-                value = grade(text, shard * 1000 + repeat)
-                if value is not None:
-                    gradings.append(_normalise(value, scale))
+        # The seed is the shard and the repetition, not the candidate: two
+        # identical candidates must be gradable to the same number, and a seed
+        # derived from the text would make that impossible.
+        seeds = [shard * 1000 + repeat for shard in shards for repeat in range(samples)]
+        if concurrency > 1 and len(seeds) > 1:
+            # `map` keeps each reply with its seed whichever finishes first, and
+            # a grading that raises surfaces here, as the sequential loop's
+            # would have.
+            with ThreadPoolExecutor(max_workers=min(concurrency, len(seeds))) as pool:
+                replies = list(pool.map(lambda seed: grade(text, seed), seeds))
+        else:
+            replies = [grade(text, seed) for seed in seeds]
+        gradings = [_normalise(value, scale) for value in replies if value is not None]
 
         if len(gradings) < min(MIN_GRADINGS, len(shards) * samples):
             if should_stop is not None and should_stop():

@@ -139,7 +139,7 @@ test("a latest run waiting for a configuration decision stays an ordinary wake",
   const run = await interruptedRun(store, session.id, "Set up the connector");
   // :2750-2751 reports the legacy `interrupted` status while this request is
   // still pending, long before the turn is an unfinished task.
-  const framework = configurationFramework(store, { jiuwenLiveWait: true, nativeExecutor: false,
+  const framework = configurationFramework(store, { liveToolWait: true, nativeExecutor: false,
     connector: () => ({ name: "Offline connector", ready: true }) });
   const request = await framework.propose(session.id, { protocolVersion: 3, runId: run.id,
     capabilityId: "connector.enable", values: { connectorId: "pubmed" } });

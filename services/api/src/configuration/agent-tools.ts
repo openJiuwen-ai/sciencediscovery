@@ -9,7 +9,7 @@ import type { ConfigurationCapabilityId } from "@sciencediscovery/schema";
 import type { SessionStore } from "../store.js";
 import { configurationFramework } from "./framework.js";
 import { ConfigurationError, object, string } from "./validation.js";
-import { nativeApprovedRunConnectorIds, nativeRuntimeConnectorIds } from "./native-choices.js";
+import { nativeApprovedRunConnectorIds, nativeRuntimeConnectorIds, validatePersistedNativeChoice } from "./native-choices.js";
 import { discoverConfiguration } from "./discovery.js";
 import { CONFIGURATION_CONTEXT_LIMITS } from "./context-budget.js";
 
@@ -59,7 +59,7 @@ export function createConfigurationAgentTools(input: { store: SessionStore; sess
       runId,
       ...(args.scope ? { scope: args.scope === "project" ? { kind: "project" as const, id: session.projectId } : { kind: "session" as const, id: sessionId } } : {}),
       reason: typeof args.reason === "string" ? args.reason : "Requested configuration for the user's task" });
-    if (!framework.options.nativeExecutor && framework.options.jiuwenLiveWait) {
+    if (!framework.options.nativeExecutor && framework.options.liveToolWait) {
       const release = input.beginExternalWait?.();
       try {
         const waiting = framework.waitForDecision(sessionId, request.id, signal, input.activateConnector);
@@ -67,12 +67,19 @@ export function createConfigurationAgentTools(input: { store: SessionStore; sess
         // live binding is queryable so the existing conversation can load the card.
         void input.onWaitReady?.().catch(() => undefined);
         const settled = await waiting;
+        const choice = settled.choiceReceipt?.kind;
+        if (choice === "alternative")
+          validatePersistedNativeChoice(store, framework.service.getRecord(sessionId, request.id));
         return { content: [{ type: "text", text: JSON.stringify({ requestId: settled.id, capabilityId: settled.capabilityId,
           state: settled.state, activationMode: settled.activation.mode, activationState: settled.activation.state,
+          ...(choice ? { choice } : {}),
           ...(settled.settingsConfirmation ? { settingsConfirmation: settled.settingsConfirmation } : {}),
-          instruction: settled.settingsConfirmation ? settingsConfirmationInstruction(settled.settingsConfirmation) : settled.state === "dismissed" ? "The user declined this change. Continue this original task using available alternatives; do not repeat the proposal."
+          instruction: settled.settingsConfirmation ? settingsConfirmationInstruction(settled.settingsConfirmation)
+            : choice === "alternative" ? "The user selected the verified existing Web search alternative. Use web_search and continue the original task. Keep the requested connector disabled and do not repeat this proposal."
+            : settled.state === "dismissed" ? "The user declined this change. Continue this original task using available alternatives; do not repeat the proposal."
             : settled.state !== "applied" ? "This proposal expired or was cancelled. No configuration was authorized. Explain the limitation without retrying this proposal."
-            : settled.activation.mode === "same_run" && settled.activation.state !== "active" ? "The settings were saved but could not be activated in this task. Do not call the new connector or repeat this proposal; explain the limitation."
+            : settled.activation.mode === "same_run" && settled.activation.state !== "active" ? "The approved connector could not be activated in this task. Do not call it or repeat this proposal; explain the limitation."
+            : choice === "run_overlay" ? "The connector is approved for the original task only. Discover its exact tools with mcp_readiness(action=check) and call them through mcp_recovered_call. Normal execution permissions still apply."
             : settled.activation.mode === "same_run" ? "The approved connector is now callable through mcp_recovered_call. Use mcp_readiness(action=check) to discover its exact tools. Normal execution permissions still apply. Continue the original task."
             : "The reviewed settings were saved for the declared activation time, not hot-swapped into this task. Continue the original task with its current settings; explain if a new run or restart is required." }) }] };
       } finally { release?.(); }
@@ -102,6 +109,8 @@ export function createConfigurationAgentTools(input: { store: SessionStore; sess
         return result({ error: error instanceof ConfigurationError ? error.code : "INVALID_CONFIGURATION_INPUT",
           instruction: error instanceof ConfigurationError && error.code === "CONFIGURATION_DECISION_PENDING"
             ? "An existing configuration decision is pending. Yield at the safe boundary and wait; do not make more proposals or finish the task."
+            : error instanceof ConfigurationError && error.code === "CONFIGURATION_ALTERNATIVE_UNAVAILABLE"
+            ? "The selected Web search is no longer available. Respect the user's choice and explain the limitation without repeating the configuration proposal."
             : error instanceof ConfigurationError && error.code === "CONFIGURATION_NEED_ALREADY_DECIDED"
             ? "Respect the recorded choice or refusal. Continue using available alternatives; do not repeat this configuration need."
             : "Use search/describe for supported targets and fields. Do not write configuration files, bypass permissions or collect credentials in chat." }, CONFIGURATION_CONTEXT_LIMITS.propose);

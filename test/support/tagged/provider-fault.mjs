@@ -95,7 +95,7 @@ const SERVER_STATUS = [
  * it returns and the wording of a routing failure. These name a provider
  * fault on their own, without a status beside them.
  */
-const ROUTING_FAILURE = /\bno available channel\b|\bmodel_not_found\b|\bnew_api_error\b/i;
+const ROUTING_FAILURE = /\bno available channel\b|\bmodel_not_found\b|\binvalid_model_error\b|\bnew_api_error\b/i;
 
 /**
  * A provider context strong enough to place a server status at the gateway.
@@ -107,6 +107,11 @@ const ROUTING_FAILURE = /\bno available channel\b|\bmodel_not_found\b|\bnew_api_
  * model call, the API it answers on.
  */
 const GATEWAY_CONTEXT = /\b181001\b|\bmodel call failed\b|\bopenai api\b|\bchat\/completions\b/i;
+
+// The local API also says "Model not found" when a saved model is missing.
+const ROUTING_RESPONSE = /\bmodel (?:request failed with status\s+422|http\s+422)\b/i;
+const isRoutingFailure = text => ROUTING_FAILURE.test(text)
+  || (/\bmodel not found\b/i.test(text) && (GATEWAY_CONTEXT.test(text) || ROUTING_RESPONSE.test(text)));
 
 /**
  * Idea Tree's own reporter for the status the model endpoint answered.
@@ -186,7 +191,7 @@ const namesProvider = text => GATEWAY_CONTEXT.test(text)
  * no HTTP status to read: the gateway said `200`, streamed for a while and then
  * the connection died. The words are the only evidence, so they must be exact.
  */
-const TRANSPORT_BREAK = /\bread\s+econnreset\b|\beconnreset\b|\bother side closed\b|\bsocket hang up\b|\bund_err_socket\b/i;
+const TRANSPORT_BREAK = /\bread\s+econnreset\b|\beconnreset\b|\bother side closed\b|\bsocket hang up\b|\bund_err_socket\b|\bnghttp2_\w+\b|\berr_http2_\w+\b|\bstream closed with error code\b/i;
 
 /**
  * The product's delivery verdict, which outranks the gateway.
@@ -256,14 +261,17 @@ export function detectProviderFault(text) {
   // A delivery miss is the product's own verdict, even when the provider's
   // words were recorded beside it: the product ran and did not deliver.
   if (DELIVERY_MISS.test(text)) return null;
-  const routing = ROUTING_FAILURE.test(text);
+  const routing = isRoutingFailure(text);
   const status = serverStatus(text);
   const gatewayStatus = status !== null && namesProvider(text);
-  // The gateway naming its own server status outranks the assertion wrapper
-  // that carries it: `[181001] model call failed … 503` followed by
-  // `Expected: "completed" / Received: "failed"` is the outage, not the
-  // assertion. A text that only quotes a status still belongs to the product.
-  if (PRODUCT_REPORT.test(text) && !gatewayStatus) return null;
+  // Playwright appends its assertion to a provider error. For a routing 422,
+  // require the provider response before the assertion so a quoted 422 or
+  // routing error inside Expected/Received cannot turn into a provider fault.
+  const productReport = PRODUCT_REPORT.exec(text);
+  if (productReport && !gatewayStatus) {
+    const response = text.slice(0, productReport.index);
+    if (!ROUTING_RESPONSE.test(response) || !isRoutingFailure(response)) return null;
+  }
   // A status alone belongs to the product until something places it at the
   // gateway: the local API answering 500 is a product failure, not an outage.
   if (!routing && !status) return null;
@@ -318,7 +326,7 @@ function vetoesCase(text) {
   if (!TIMED_OUT.test(text)) return false;
   const status = serverStatus(text);
   const gatewayStatus = status !== null && namesProvider(text);
-  return !ROUTING_FAILURE.test(text) && !gatewayStatus;
+  return !isRoutingFailure(text) && !gatewayStatus;
 }
 
 /**

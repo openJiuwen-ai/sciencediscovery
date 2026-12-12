@@ -23,7 +23,7 @@ export async function handleConfigurationHttp(input: {
   const operation = match[4];
   const project = (view: ConfigurationRequestView): ConfigurationRequestView => {
     const projected = { ...view }; delete projected.liveWait;
-    return { ...projected, ...(framework.options.jiuwenLiveWait && view.runId
+    return { ...projected, ...(framework.options.liveToolWait && view.runId
       ? { liveWait: framework.liveWaitRunId(sessionId, view.id) === view.runId } : {}) };
   };
   try {
@@ -34,10 +34,10 @@ export async function handleConfigurationHttp(input: {
       throw new ConfigurationError("CONFIGURATION_REQUEST_NOT_FOUND", "Configuration request not found", 404);
     }
     if (request.method === "GET" && match[2] === "configuration/capabilities") {
-      sendJson(response, 200, { items: framework.service.registry.list(), executor: framework.options.nativeExecutor ? "native" : "jiuwenswarm",
-        sameRunCapabilities: framework.options.nativeExecutor || framework.options.jiuwenLiveWait ? ["connector.enable"] : [],
-        interaction: framework.options.jiuwenLiveWait ? "live_tool_wait" : "checkpoint",
-        unavailableReasons: framework.options.nativeExecutor || framework.options.jiuwenLiveWait ? [] : ["No live configuration wait adapter is installed."] });
+      sendJson(response, 200, { items: framework.service.registry.list(), executor: framework.executor,
+        sameRunCapabilities: framework.options.nativeExecutor || framework.options.liveToolWait ? ["connector.enable"] : [],
+        interaction: framework.options.liveToolWait ? "live_tool_wait" : "checkpoint",
+        unavailableReasons: framework.options.nativeExecutor || framework.options.liveToolWait ? [] : ["No live configuration wait adapter is installed."] });
       return true;
     }
     if (request.method === "GET" && !requestId) {

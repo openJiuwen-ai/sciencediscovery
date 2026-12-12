@@ -38,6 +38,7 @@ import { fetchExa, fetchJina, fetchTavily } from "./fetch.js";
 import { fetchDeepSeek, searchDeepSeek } from "./deepseek.js";
 import { searchBing, searchBraveHtml, searchDuckDuckGoWithRelay, searchKeenable } from "./free-engines.js";
 import { searchBraveApi, searchExa, searchTavily } from "./search.js";
+export { normalizeJinaResults, searchJina } from "./search.js";
 import { PublicUrlError, assertPublicUrl } from "./url-guard.js";
 import type { ProviderCallOptions, SearchRow } from "./types.js";
 
@@ -132,6 +133,17 @@ export function renderSearchDocument(query: string, rows: SearchRow[]): string {
   return JSON.stringify({ query, total_results: rows.length, results: rows }, null, 2);
 }
 
+/** Return structured rows for a search tool that already handles its own presentation. */
+export async function searchWebProviderRows(
+  provider: WebSearchProvider,
+  query: string,
+  options: ProviderCallOptions,
+): Promise<SearchRow[]> {
+  const runner = PAID_RUNNERS[provider as PaidSearchProvider] ?? FREE_RUNNERS[provider as FreeSearchEngine];
+  if (!runner) throw new WebProviderError(`${provider} does not support search`, "invalid-input", false);
+  return runner(validateQuery(query), options);
+}
+
 export class NativeWebProviderClient {
   /** Run one named search engine and return its document. */
   async search(
@@ -174,12 +186,7 @@ export class NativeWebProviderClient {
 
     try {
       if (input.operation === "search") {
-        const runner = PAID_RUNNERS[input.provider as PaidSearchProvider]
-          ?? FREE_RUNNERS[input.provider as FreeSearchEngine];
-        if (!runner) {
-          throw new WebProviderError(`${input.provider} does not support search`, "invalid-input", false);
-        }
-        const rows = await runner(argument, options);
+        const rows = await searchWebProviderRows(input.provider as WebSearchProvider, argument, options);
         if (!rows.length) {
           if (input.provider === "deepseek") return { content: "", durationMs: Date.now() - started, errorCode: "no-results", errorMessage: "No search results found", isError: true };
           throw new ProviderRequestError("No results found", "semantic-error");
