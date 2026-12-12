@@ -1,6 +1,11 @@
 ---
 name: derivation-planning
 description: Answer a mathematical or theoretical question as a derivation in numbered, self-contained steps, each labelled derived, remembered, assumed or defined, with the dependencies between steps stated - first a quick answer when it is known at once, otherwise a thorough one with tools - or write a proof plan whose steps can each be checked on their own. Use for derivations, proof sketches, "why does this hold", "what would you try". NOT a proof - what it writes is unchecked until something else checks it.
+metadata:
+  version: 1.0.0
+  source: https://github.com/ThinkFlowLab/stevin
+  source-commit: 0f92d16397bd502486b8657eae187e8142e7fa05
+  source-prompts: GENIUS GENIUS_QUICK GENIUS_IDEAS GENIUS_REVISE VERIFIER_PLAN
 ---
 
 # Derivation Planning

@@ -1,6 +1,11 @@
 ---
 name: adversarial-review
 description: Review a written answer, derivation or claim by trying to break it before agreeing - small and extreme cases, a counterexample by program, each hypothesis dropped in turn, the claim read against its own definitions, then each step checked only against what it states. Ends in a verdict with what was found and what was covered. Use before a theoretical result, a derivation or a claim is relied on. NOT a proof of anything, and NOT for scoring data analyses (use result-evaluator).
+metadata:
+  version: 1.0.0
+  source: https://github.com/ThinkFlowLab/stevin
+  source-commit: 0f92d16397bd502486b8657eae187e8142e7fa05
+  source-prompts: ATTACK ATTACK_WITHDRAWN VERIFIER_REFUTE VERIFIER_STEPS VERIFIER_PLAN VERIFIER_QUICK
 ---
 
 # Adversarial Review

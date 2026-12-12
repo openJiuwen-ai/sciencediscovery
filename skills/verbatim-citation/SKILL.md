@@ -1,6 +1,11 @@
 ---
 name: verbatim-citation
 description: Cite a source for a statement only with the passage quoted word for word from the source's own text and its locator, a restatement of what the passage asserts, and a second reading that decides whether the passage states the statement, negates it, or neither. A theorem known by name is looked up before it is used. Use whenever a claim, a step or a named result is to rest on the literature. NOT for finding papers (use literature-searcher) and NOT for checking a paper's identity (use citation-reviewer).
+metadata:
+  version: 1.0.0
+  source: https://github.com/ThinkFlowLab/stevin
+  source-commit: 0f92d16397bd502486b8657eae187e8142e7fa05
+  source-prompts: LIBRARIAN SENSE_CHECK SENSE_CHECK_NAMED EXPERIMENTER_SAME
 ---
 
 # Verbatim Citation

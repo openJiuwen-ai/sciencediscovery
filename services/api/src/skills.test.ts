@@ -93,7 +93,16 @@ test("the Skills written from Stevin's method validate as bundled packages and l
       assert.ok(bytes.length <= SKILL_LIMITS.skillMarkdownBytes);
       const loaded = validateSkillPackage(new Map([["SKILL.md", bytes]]), { directoryName: id });
       assert.equal(loaded.detail.name, id);
-      assert.deepEqual(Object.keys(loaded.detail.frontmatter).sort(), ["description", "name"]);
+      assert.deepEqual(Object.keys(loaded.detail.frontmatter).sort(), ["description", "metadata", "name"]);
+      // The manifest a refresh from Stevin starts from: the commit checked against and what the Skill rests on.
+      const metadata = loaded.detail.metadata ?? {};
+      assert.equal(metadata.version, "1.0.0");
+      assert.equal(metadata.source, "https://github.com/ThinkFlowLab/stevin");
+      assert.match(String(metadata["source-commit"]), /^[0-9a-f]{40}$/);
+      const prompts = String(metadata["source-prompts"]).split(" ");
+      assert.ok(prompts.length > 0 && prompts.every((name) => /^[A-Z][A-Z_]*$/.test(name)), id);
+      for (const name of prompts) assert.ok(loaded.detail.instructions.includes(`\`${name}\``), `${id} credits ${name}`);
+      for (const value of Object.values(metadata)) assert.equal(typeof value, "string");
       assert.deepEqual(loaded.detail.diagnostics, []);
       assert.ok(loaded.detail.description.trim());
     }

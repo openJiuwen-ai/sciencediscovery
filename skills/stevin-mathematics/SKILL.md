@@ -1,6 +1,13 @@
 ---
 name: stevin-mathematics
 description: Conduct a page of the user's Stevin workspace through the Stevin connector - state definitions, assumptions and claims as rows, ask for their Lean statements, tell the person where to read and sign them, ask for proofs, follow the work, report what the Lean kernel accepted, export and cite the record. Use when a mathematical claim should be machine-checked or the user names Stevin, Lean or Mathlib. NOT for writing the mathematical argument itself (use derivation-planning) and NOT a substitute for the kernel's verdict.
+metadata:
+  version: 1.0.0
+  source: https://github.com/ThinkFlowLab/stevin
+  source-commit: 0f92d16397bd502486b8657eae187e8142e7fa05
+  source-prompts: CHAIR
+  source-files: agents/workspace.md
+  source-tools: stevin_status page_list page_create page_read row_write row_request row_read row_adopt job_stop page_changes page_export formalise mathlib_search lean_compile row_offer_proof archive_recheck
 ---
 
 # Stevin Mathematics

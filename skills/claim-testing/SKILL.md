@@ -1,6 +1,11 @@
 ---
 name: claim-testing
 description: Test a mathematical or theoretical statement by a program - exact arithmetic, small cases exhaustively and then larger ones by seeded sampling, the size raised step by step under a time limit, and a machine-readable verdict on the program's last line that says exactly what was covered. A counterexample counts only after a second program, written without seeing the first, has confirmed it at the witness. Use to look for counterexamples, to check a worked example or to compute a requested value. Evidence, never proof.
+metadata:
+  version: 1.0.0
+  source: https://github.com/ThinkFlowLab/stevin
+  source-commit: 0f92d16397bd502486b8657eae187e8142e7fa05
+  source-prompts: EXPERIMENTER EXPERIMENTER_FIX EXPERIMENTER_CONFIRM EXPERIMENTER_WITHDRAWN
 ---
 
 # Claim Testing
