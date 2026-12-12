@@ -467,3 +467,48 @@ test("JSON on a stream request retains strict shape, byte and cancellation limit
     assert.equal(disconnected, true);
   } finally { server.closeAllConnections(); await new Promise<void>(r => server.close(() => r())); }
 });
+
+
+test("Evolve completion diagnostics report actual controls after rejection and cached stripping", async () => {
+  const requests: Record<string, unknown>[] = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const wire = JSON.parse(body);
+    requests.push(wire);
+    if ("reasoning_effort" in wire) {
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "Unsupported parameter: reasoning_effort", param: "reasoning_effort" } }));
+    } else {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end('data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+    }
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no fixture address");
+    const endpoint = { baseUrl: `http://127.0.0.1:${address.port}/v1`, model: "synthetic-wire-policy",
+      apiVariant: "deepseek" as const, apiToken: "secret-wire-token", thinkingMode: "enabled" as const,
+      thinkingEffort: "low" as const, proxy: { mode: "direct" as const } };
+    const diagnostics: import("./client.js").ModelWireDiagnostics[] = [];
+    for (let i = 0; i < 2; i++) {
+      await completeChatRequest(endpoint, { max_tokens: 128000, thinking: { type: "enabled" },
+        messages: [{ role: "user", content: "private-wire-prompt" }] }, AbortSignal.timeout(5000), undefined, undefined, true,
+        value => diagnostics.push(value));
+    }
+    assert.equal(requests.length, 3);
+    assert.equal(requests[0]!.reasoning_effort, "low");
+    assert.deepEqual(diagnostics[0]!.wireRequests, [
+      { parameters: { max_tokens: 128000, "thinking.type": "enabled", reasoning_effort: "low" }, removedFields: [] },
+      { parameters: { max_tokens: 128000, "thinking.type": "enabled" }, removedFields: ["reasoning_effort"] },
+    ]);
+    assert.deepEqual(diagnostics[1]!.wireRequests, [diagnostics[0]!.wireRequests![1]]);
+    const log = JSON.stringify(diagnostics);
+    assert.ok(!log.includes("private-wire-prompt"));
+    assert.ok(!log.includes("secret-wire-token"));
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});

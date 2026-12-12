@@ -509,6 +509,26 @@ test("a frozen search keeps low effort after the model profile changes", async (
   assert.deepEqual(seen[0].thinking, { type: "enabled" });
 });
 
+test("frozen auto and disabled searches do not send an enabled thinking override", async () => {
+  const tokens = new RunTokenRegistry();
+  const model = { ...MODEL, apiVariant: "deepseek", thinkingMode: "enabled", thinkingEffort: "high" };
+  const { store } = fakeStore({ model });
+  const seen: Array<Record<string, unknown>> = [];
+  const { origin } = await mount({ store, tokens, fetchImpl: (async (_url, init) => {
+    seen.push(JSON.parse(String(init?.body)));
+    return Response.json({ choices: [{ message: { content: "program" } }] });
+  }) as typeof fetch });
+
+  const auto = tokens.issue("auto", "s1", model.id, { thinkingMode: "auto", thinkingEffort: "high" });
+  const disabled = tokens.issue("disabled", "s1", model.id, { thinkingMode: "disabled" });
+  assert.equal((await completion(origin, "auto", auto)).status, 200);
+  assert.equal((await completion(origin, "disabled", disabled)).status, 200);
+  assert.equal(seen[0]?.thinking, undefined);
+  assert.equal(seen[0]?.reasoning_effort, undefined);
+  assert.deepEqual(seen[1]?.thinking, { type: "disabled" });
+  assert.equal(seen[1]?.reasoning_effort, undefined);
+});
+
 test("revoking a run token aborts its active upstream request", async () => {
   const tokens = new RunTokenRegistry();
   const { store } = fakeStore();

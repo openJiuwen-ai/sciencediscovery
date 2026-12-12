@@ -336,7 +336,7 @@ export class EvolveOrchestrator {
     // one-model-per-token rule the run follows. Revoked in `finally`, because a
     // probe that leaked a token would leave one alive with no run to end it.
     const judgeToken = judged
-      ? this.runTokens?.issue(probeId, sessionId, judged.judgeModelId)
+      ? this.runTokens?.issue(probeId, sessionId, judged.judgeModelId, { thinkingMode: "enabled", thinkingEffort: "low" })
       : undefined;
     try {
       return await this.sidecar.probe({
@@ -699,7 +699,7 @@ export class EvolveOrchestrator {
       // run and revoked with it.
       const judged = judgeSetup(run.goal);
       const judgeToken = judged
-        ? this.runTokens?.issue(run.id, run.sessionId, judged.judgeModelId)
+        ? this.runTokens?.issue(run.id, run.sessionId, judged.judgeModelId, { thinkingMode: "enabled", thinkingEffort: "low" })
         : undefined;
       const rubric = judged ? await this.readRubric(judged.rubricCas) : "";
       const scripted = scriptCas(run.goal);

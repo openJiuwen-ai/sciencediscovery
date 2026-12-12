@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { appendFile, copyFile, mkdir, mkdtemp, readFile, readdir, rm, rmdir, symlink, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, rmdir, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
@@ -29,6 +29,7 @@ async function stage(t: TestContext) {
     copyFile(repositoryPath("application/scripts/nsh-syntax-check.mjs"), script),
     copyFile(repositoryPath("application/build/nsh-syntax-check-stub.nsi"), stub),
     copyFile(repositoryPath("application/build/installer.nsh"), installer),
+    cp(repositoryPath("application/build/extra"), join(build, "extra"), { recursive: true }),
   ]);
   const deps = repositoryPath("application/node_modules");
   if (existsSync(deps)) await symlink(deps, join(root, "node_modules"), "junction");

@@ -92,13 +92,13 @@ def spec(**overrides: Any) -> RunSpec:
 def test_default_completion_inherits_low_effort_and_judge_remains_independent(monkeypatch):
     captured = {}
     monkeypatch.setattr(puct_engine, "completion_for", lambda *_args, **kwargs: captured.update(kwargs))
-    frozen = spec(thinking="enabled", thinking_effort="low", judge_url="http://judge", judge_token="judge")
+    frozen = spec(thinking="disabled", thinking_effort="", judge_url="http://judge", judge_token="judge")
     puct_engine._default_completion(frozen, None, lambda: False)
-    assert captured["thinking"] == "enabled" and captured["thinking_effort"] == "low"
+    assert captured["thinking"] == "disabled" and captured["thinking_effort"] is None
     judge = puct_engine._judge_spec(frozen)
     assert judge.llm_token == "judge"
-    assert judge.thinking == "" and judge.thinking_effort == ""
-    assert frozen.thinking_effort == "low"
+    assert judge.thinking == "enabled" and judge.thinking_effort == "low"
+    assert frozen.thinking == "disabled" and frozen.thinking_effort == ""
 
 
 class Harness:

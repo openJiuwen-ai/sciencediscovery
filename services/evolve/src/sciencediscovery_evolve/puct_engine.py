@@ -1370,7 +1370,7 @@ def _judge_spec(spec: RunSpec) -> RunSpec:
 
     if not spec.judge_url or not spec.judge_token:
         raise _Refusal("this scorecard is graded by a model, but this search was given no access to one")
-    return replace(spec, llm_url=spec.judge_url, llm_token=spec.judge_token, thinking="", thinking_effort="")
+    return replace(spec, llm_url=spec.judge_url, llm_token=spec.judge_token, thinking="enabled", thinking_effort="low")
 
 
 def _mode(spec: RunSpec) -> str:

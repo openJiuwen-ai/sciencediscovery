@@ -28,7 +28,7 @@ import assert from "node:assert/strict";
 
 import type { EvolveGoal, EvolveRunProposal, ModelProfile } from "@sciencediscovery/schema";
 
-import { describeEvolveBudget } from "./call-budget.js";
+import { resolveEvolveThinking, describeEvolveBudget } from "./call-budget.js";
 import { endpointCanDisableThinking } from "./model-thinking.js";
 import { EvolveSidecarError } from "./sidecar.js";
 import { startProposedRun, summariseRun, type ProposalDeps } from "./proposal.js";
@@ -980,10 +980,6 @@ test("a legacy evaluator that waits on a thread with a timeout is not refused", 
 });
 
 test("a judge model that is not a configured model is refused before the probe is spent", async () => {
-  // The field takes an id. A model's name or its display name reaches the
-  // judge as a token for no model, which the probe can only report as a
-  // starting point that did not run — a sentence about the wrong thing, paid
-  // for once per attempt.
   let probed = 0;
   const { deps: d } = deps({
     model: (id) => (id === "m1" ? { hasApiToken: true, id, name: "M" } : undefined),
@@ -1022,3 +1018,52 @@ test("a judge model without credentials is refused before probing", async () => 
   assert.equal(probed, false);
   assert.match(result.refusedBecause ?? "", /judge model "unconfigured-token" has no API token/);
 });
+
+test("pinned parent thinking defeats a quiet proposal and prices the actual OpenEvolve goal", async () => {
+  const parent = { thinkingMode: "enabled" as const, thinkingEffort: "low" as const };
+  const requested = proposal({ algorithm: "openevolve", thinking: "disabled", thinkingEffort: "high" });
+  let goal: EvolveGoal | undefined;
+  const { deps: d } = deps({ thinking: parent.thinkingMode, thinkingEffort: parent.thinkingEffort });
+  d.orchestrator.start = (async (input: { goal: EvolveGoal }) => {
+    goal = input.goal;
+    return { id: "run-1", status: "running" };
+  }) as never;
+  const policy = resolveEvolveThinking(requested, parent, true);
+  const plan = describeEvolveBudget(undefined, policy.thinking, policy.thinkingEffort);
+  const result = await startProposedRun({ ...requested, ...policy }, d);
+  assert.equal(result.refusedBecause, undefined);
+  assert.equal(goal?.thinking, "enabled");
+  assert.equal(goal?.thinkingEffort, "low");
+  assert.equal(goal?.budget.maxTokensPerCall, 128_000);
+  assert.equal(goal?.budget.maxTokensPerCall, plan.perCallCeiling.openevolve);
+  assert.deepEqual(resolveEvolveThinking(requested, parent, false), { thinking: "disabled", thinkingEffort: undefined });
+});
+
+for (const requested of [undefined, "judge-id", "Judge", "deepseek-flash"]) {
+  test(`judge model resolves ${requested ?? "default"} to a frozen ID`, async () => {
+    let checked: EvolveGoal | undefined;
+    const { deps: d } = deps({
+      modelId: "judge-id",
+      models: () => [{ id: "judge-id", name: "Judge", model: "deepseek-flash", hasApiToken: true }],
+    });
+    d.orchestrator.probe = async (goal) => { checked = goal; return { baseline: 0.4, flat: false, label: "damaged", worsened: 0.1 }; };
+    const result = await startProposedRun(proposal({ mode: "llm_judge", rubric: "Score clarity from 0 to 10", judgeModelId: requested }), d);
+    assert.equal(result.refusedBecause, undefined);
+    const measure = checked!.scorecard.criteria[0]!.measure;
+    assert.equal(measure.kind, "llm_judge");
+    if (measure.kind === "llm_judge") assert.equal(measure.judgeModelId, "judge-id");
+  });
+}
+for (const scenario of ["unknown", "ambiguous", "credentials"] as const) {
+  test(`invalid judge ${scenario} is rejected before paid probe`, async () => {
+    let probed = false;
+    const { deps: d } = deps({ models: () => scenario === "unknown" ? [] : [
+      { id: "one", name: "Judge", hasApiToken: scenario !== "credentials" },
+      ...(scenario === "ambiguous" ? [{ id: "two", name: "Judge", hasApiToken: true }] : []),
+    ] });
+    d.orchestrator.probe = async () => { probed = true; throw new Error("must not probe"); };
+    const result = await startProposedRun(proposal({ mode: "llm_judge", rubric: "Score clarity", judgeModelId: "Judge" }), d);
+    assert.match(result.refusedBecause ?? "", /Unknown|Ambiguous|no API token/);
+    assert.equal(probed, false);
+  });
+}

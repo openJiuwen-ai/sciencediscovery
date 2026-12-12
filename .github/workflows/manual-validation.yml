@@ -126,6 +126,7 @@ jobs:
       E2E_LLM_BASE_URL: ${{ vars.E2E_LLM_BASE_URL }}
       E2E_LLM_MODEL: ${{ vars.E2E_LLM_MODEL }}
       E2E_LLM_TOKEN: ${{ secrets.E2E_LLM_TOKEN }}
+      SCIENCE_AGENT_EVOLVE_INHERIT_THINKING: "1"
       E2E_LLM_API_VARIANT: ${{ vars.E2E_LLM_API_VARIANT || 'deepseek' }}
       E2E_LLM_THINKING_MODE: ${{ matrix.biomni_case != '' && 'enabled' || vars.E2E_LLM_THINKING_MODE || 'enabled' }}
       E2E_LLM_THINKING_EFFORT: ${{ matrix.biomni_case != '' && 'low' || vars.E2E_LLM_THINKING_EFFORT || 'low' }}

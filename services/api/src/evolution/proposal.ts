@@ -72,6 +72,7 @@ export interface ProposalDeps {
   readText: (hash: string) => Promise<string>;
   casHas?: (hash: string) => Promise<boolean>;
   model?: (id: string) => unknown;
+  models?: () => Array<{ id: string; name: string; model?: string; hasApiToken?: boolean }>;
   modelId: string;
   orchestrator: EvolveOrchestrator;
   /** Whether the user's own `/evolve-design` command carried `--allow-direct`.
@@ -772,6 +773,20 @@ function targetOf(proposal: EvolveRunProposal, startCas: string): EvolveGoal["ta
   };
 }
 
+/** Resolve names before freezing the scorecard; the proxy accepts IDs only. */
+function resolveJudgeModel(requested: string | undefined, deps: ProposalDeps): string {
+  const value = requested?.trim() || deps.modelId;
+  const models = deps.models?.();
+  if (!models) return value;
+  const exact = models.find(model => model.id === value);
+  const matches = exact ? [exact] : models.filter(model => model.name === value || model.model === value);
+  if (matches.length !== 1) {
+    throw new ProposalRefusal(`${matches.length ? "Ambiguous" : "Unknown"} judgeModelId: ${value}. Use a registered model ID: ${models.map(model => `${model.id} (${model.name})`).join(", ")}`);
+  }
+  if (!matches[0]!.hasApiToken) throw new ProposalRefusal(`Judge model ${matches[0]!.id} has no API token. Configure its credentials before starting.`);
+  return matches[0]!.id;
+}
+
 async function measureOf(
   proposal: EvolveRunProposal,
   deps: ProposalDeps,
@@ -801,7 +816,7 @@ async function measureOf(
     case "llm_judge":
       return {
         blind: true,
-        judgeModelId: proposal.judgeModelId || deps.modelId,
+        judgeModelId: resolveJudgeModel(proposal.judgeModelId, deps),
         kind: "llm_judge",
         rubricCas: scoringCas,
         samplesPerCandidate: 1,

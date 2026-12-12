@@ -178,7 +178,9 @@ export async function handleEvolveCompletion(
     const controller = new AbortController();
     response.on("close", () => { if (!response.writableEnded) controller.abort(); });
     upstream = await completeChatRequest({ ...model, ...grant.thinking, ...stageThinking, apiToken, proxy: resolveProxyForUrl(deps.store.resolveProxy(model.proxyPolicy), model.baseUrl) }, body,
-      AbortSignal.any([controller.signal, grant.controller.signal, AbortSignal.timeout(CALL_CEILING_MS)]), deps.fetchImpl, undefined, true);
+      AbortSignal.any([controller.signal, grant.controller.signal, AbortSignal.timeout(CALL_CEILING_MS)]), deps.fetchImpl, undefined, true, diagnostics => {
+        apiLog.info("evolve_llm_wire", { runId, ...diagnostics });
+      });
   } catch (error) {
     inFlight.delete(began);
     const invalidResponse = error instanceof InvalidModelResponseError;

@@ -12137,10 +12137,67 @@ test("Reviewer HTTP routes refuse invalid starts and expose filtered, stale, and
 
 // --- External environment routes (#2252, PR2) ---------------------------
 
+async function cleanUpExternalEnvironmentFixture(
+  root: string,
+  closeApi: () => Promise<void>,
+  closeRunner: () => Promise<void>,
+): Promise<void> {
+  const errors: unknown[] = [];
+  for (const close of [closeApi, closeRunner]) {
+    try {
+      await close();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) throw new AggregateError(errors, "External environment fixture shutdown failed");
+  await rm(root, { force: true, recursive: true });
+}
+
+test("external environment fixture keeps its data until API and Runner shutdown complete", async (context) => {
+  const root = resolve(process.cwd(), ".tmp", `external-cleanup-${randomUUID()}`);
+  await mkdir(root, { recursive: true });
+  const apiMayClose = Promise.withResolvers<void>();
+  const runnerClosing = Promise.withResolvers<void>();
+  const runnerMayClose = Promise.withResolvers<void>();
+  let startedClosingRunner = false;
+  const cleanup = cleanUpExternalEnvironmentFixture(root, async () => {
+    await apiMayClose.promise;
+    await writeFile(resolve(root, "last-api-write"), "closed");
+  }, async () => {
+    startedClosingRunner = true;
+    runnerClosing.resolve();
+    await runnerMayClose.promise;
+  });
+  context.after(async () => {
+    apiMayClose.resolve();
+    runnerMayClose.resolve();
+    await cleanup;
+  });
+
+  assert.equal(startedClosingRunner, false);
+  await access(root);
+  apiMayClose.resolve();
+  await Promise.race([runnerClosing.promise, cleanup]);
+  assert.equal(await readFile(resolve(root, "last-api-write"), "utf8"), "closed");
+  runnerMayClose.resolve();
+  await cleanup;
+  await assert.rejects(access(root), { code: "ENOENT" });
+});
+
 test("API validates, creates, defaults and deletes external environments without a managed starter", async (context) => {
   const root = resolve(process.cwd(), ".tmp", `external-api-${randomUUID()}`);
   await mkdir(root, { recursive: true });
-  context.after(() => rm(root, { force: true, recursive: true }));
+  let runner: ReturnType<typeof createHttpServer> | undefined;
+  let server: ReturnType<typeof createApiServer> | undefined;
+  context.after(() => cleanUpExternalEnvironmentFixture(root, async () => {
+    if (server) await closeApiServer(server);
+  }, async () => {
+    const activeRunner = runner;
+    if (!activeRunner?.listening) return;
+    await new Promise<void>((done, fail) => activeRunner.close(error => error ? fail(error) : done()));
+  }));
 
   const now = new Date().toISOString();
   const makeExternal = (id: string, revisionId: string, name: string): { environment: Environment; revision: EnvironmentRevision; snapshot: Buffer } => {
@@ -12182,7 +12239,7 @@ test("API validates, creates, defaults and deletes external environments without
   const snapshots = new Map<string, Buffer>([[first.revision.id, first.snapshot]]);
   let created = 0;
 
-  const runner = createHttpServer(async (request, response) => {
+  runner = createHttpServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://runner.test");
     const send = (status: number, body: unknown) => {
       response.writeHead(status, { "content-type": "application/json" });
@@ -12246,13 +12303,11 @@ test("API validates, creates, defaults and deletes external environments without
     }
     return send(404, { error: "not found" });
   });
-  await new Promise<void>((done) => runner.listen(0, "127.0.0.1", done));
-  context.after(() => new Promise<void>((done) => runner.close(() => done())));
+  await new Promise<void>((done, fail) => runner!.once("error", fail).listen(0, "127.0.0.1", done));
   const runnerUrl = `http://127.0.0.1:${(runner.address() as AddressInfo).port}`;
 
-  const server = createApiServer(testConfig(root, runnerUrl));
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  context.after(() => closeApiServer(server));
+  server = createApiServer(testConfig(root, runnerUrl));
+  await new Promise<void>((done, fail) => server!.once("error", fail).listen(0, "127.0.0.1", done));
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
   const listed = await fetch(`${origin}/api/environments`, { headers: authorization });
