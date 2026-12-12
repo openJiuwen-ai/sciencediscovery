@@ -635,3 +635,37 @@ test("the hook reports whether three columns fit, and follows a resize", async (
     shell.restore();
   }
 });
+
+test("the running queue key refuses to shrink and falls back to an icon (#2271)", () => {
+  // The e2e case at 1280/1440 proves the rendering; this guard is the cheap
+  // half: a future edit that restores `flex: 0 1 auto` or an explicit
+  // `min-width` would put the key back under its own label, and a fallback
+  // that is not a container query would never fire for a narrow transcript in
+  // a wide window.
+  const design = stylesheet("design.css");
+  const queue = declarations(design, ".send-button-icon.is-queue");
+  assert.equal(declaration(queue, "flex"), "0 0 auto");
+  assert.equal(declaration(queue, "min-width"), undefined, "an explicit min-width lets the key shrink below its label");
+
+  const label = declarations(design, ".send-queue-label");
+  assert.equal(declaration(label, "overflow"), "hidden");
+  assert.equal(declaration(label, "text-overflow"), "ellipsis");
+
+  // A size query on the footer measures the column the key lives in, which is
+  // the dimension the panel changes; a viewport `@media` query cannot see it.
+  const footer = declarations(design, ".composer-footer");
+  assert.equal(declaration(footer, "container-type"), "inline-size");
+  assert.match(
+    design,
+    /@container \(max-width: 344px\) \{[\s\S]*?\.send-button-icon\.is-queue \{[\s\S]*?flex: 0 0 32px;[\s\S]*?padding: 0;[\s\S]*?\.send-button-icon\.is-queue \.send-queue-label \{[\s\S]*?display: none;[\s\S]*?\.send-button-icon\.is-queue \.send-queue-glyph \{[\s\S]*?display: block;/u,
+    "the icon-only fallback is driven by the footer's container query",
+  );
+  // On a wide font stack the permission word is what starves the queue pill
+  // first. Its icon-only form must be scoped to the running footer so an idle
+  // composer is unchanged.
+  assert.match(
+    design,
+    /@container \(max-width: 420px\) \{[\s\S]*?\.composer-footer:has\(\.send-button-icon\.is-queue\) \.composer-permission \{[\s\S]*?width: 28px;[\s\S]*?\.composer-footer:has\(\.send-button-icon\.is-queue\) \.composer-permission-label \{[\s\S]*?display: none;/u,
+    "the permission word is dropped first in the narrow running footer",
+  );
+});

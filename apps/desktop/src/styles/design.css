@@ -2187,6 +2187,11 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   align-items: center;
   gap: 8px;
   padding: 8px 12px 12px 16px;
+  /* The footer spans exactly the row the queue pill has to fit, so its inline
+     size is the container to query: with the right panel open a 1280px window
+     gives the transcript only 428px, and a viewport `@media` query would still
+     see the wide window (#2271). */
+  container-type: inline-size;
   /* composer.css separates the input from the footer with a rule and fills the
      row with white. Neither belongs on this card: it is one white surface, and a
      child with a square white background paints over the card's own rounded
@@ -2331,24 +2336,93 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 }
 
 /* The send key while a run is going: the act is queueing, so the key says so
-   in words — and the disc must widen to fit them. The icon rules above pin
-   the key to a 32 px square; the queue state relaxes that into a pill so the
-   label ("Add to queue" / 加入队列) stays inside the key instead of drawing
-   over the Stop button beside it. */
+   in words — and the disc must widen to fit them. The icon rules above pin the
+   key to a 32 px square; the queue state relaxes that into a pill so the label
+   ("Add to queue" / 加入队列) stays inside the key instead of drawing over the
+   Stop button beside it.
+
+   The pill does not shrink. `flex: 0 1 auto` with `min-width: 32px` used to let
+   it collapse below its own label, which then painted outside the key and was
+   clipped by `.main-area` (#2271). With the panel open the row is short, so the
+   space comes from the items that can give it up: the model name, then — as in
+   the container queries below — the permission word, and finally the queue
+   words themselves. */
 .send-button-icon.is-queue {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   width: auto;
-  min-width: 32px;
   padding: 0 12px;
   border-radius: 999px;
 }
 
+/* The label stays inside the key by construction, even if a future copy change
+   makes it longer than the pill: it is clipped with an ellipsis instead of
+   drawing over the edges. */
 .send-queue-label {
   display: inline-block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 12px;
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
+}
+
+/* The icon-only form of the queue key. Below the footer's measured threshold
+   the words do not fit; the control keeps the sending glyph and its
+   `aria-label`/`title` carry the name. Hidden by default so a pill wide enough
+   for the label is never wider than it needs to be. */
+.send-button-icon.is-queue .send-queue-glyph {
+  display: none;
+}
+
+/* While a run is going the footer also carries the permission mode's word.
+   On a font stack where that word is wide, keeping it leaves the queue pill no
+   room at the 1280 three-column width (#2271). Below 420px of footer content
+   the permission control takes the icon-only form composer.css already uses
+   below 640px: its shield stays, the word moves to aria-label/title, and the
+   row keeps enough width for the queue label and the model pill. This is a
+   container query, not a viewport query, because the window can be wide while
+   the transcript column is narrow. */
+@container (max-width: 420px) {
+  .composer-footer:has(.send-button-icon.is-queue) .composer-permission {
+    width: 28px;
+    padding: 0;
+    justify-content: center;
+    border-radius: 8px;
+  }
+
+  .composer-footer:has(.send-button-icon.is-queue) .composer-permission-label {
+    display: none;
+  }
+}
+
+/* 344px is the footer's content box where the queue key itself gives up its
+   words. It is not a measurement of the English label: at 1280 the footer's
+   content box is 350px, and the queue label stays there because the 420px rule
+   above has already dropped the larger permission word. Below 344px the queue
+   label is the next control to go, as at the 348px three-column floor (a 270px
+   content box). The two thresholds are separate because the permission word is
+   the larger block and can be given up first without hiding the act.
+
+   The fallback keeps the idle key's 32px footprint rather than keeping the
+   label pill's 12px side padding, so the narrow row is no wider than it was
+   when the same key was a disc. */
+@container (max-width: 344px) {
+  .send-button-icon.is-queue {
+    flex: 0 0 32px;
+    width: 32px;
+    padding: 0;
+  }
+
+  .send-button-icon.is-queue .send-queue-label {
+    display: none;
+  }
+
+  .send-button-icon.is-queue .send-queue-glyph {
+    display: block;
+  }
 }
 
 /* ── the queue's seat (W3, the WorkBuddy shape) ──────────────────────────── */
