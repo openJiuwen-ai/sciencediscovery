@@ -4097,7 +4097,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
-  margin: 6px 0 6px 6px;
+  margin: 6px 0;
   background: #fff;
   overflow-y: auto;
 }
