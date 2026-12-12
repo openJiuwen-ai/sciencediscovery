@@ -1043,16 +1043,18 @@ export function ModelMenu({
                 className="model-option-icon"
                 data-brand={modelBrand(model, providers)}
               />
-              <span className="model-option-label">{name}</span>
-              {credits ? (
-                <span
-                  aria-hidden="true"
-                  className="model-option-badge"
-                  title={TEXT.composer.creditsModelHint}
-                >
-                  {TEXT.composer.creditsModel}
-                </span>
-              ) : null}
+              <span className="model-option-text">
+                <span className="model-option-label">{name}</span>
+                {credits ? (
+                  <span
+                    aria-hidden="true"
+                    className="model-option-badge"
+                    title={TEXT.composer.creditsModelHint}
+                  >
+                    {TEXT.composer.creditsModel}
+                  </span>
+                ) : null}
+              </span>
               {current ? (
                 <span className="model-option-check">
                   <CheckGlyph />
