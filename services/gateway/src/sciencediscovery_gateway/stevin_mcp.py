@@ -71,7 +71,7 @@ def _refusal(message: str) -> CallToolResult:
 
 
 def _not_running() -> CallToolResult:
-    return _refusal(f"Stevin is not running at {ENDPOINT}; start it with ./stevinctl mcp start")
+    return _refusal(f"Stevin is not running at {ENDPOINT}; start it with ./stevinctl start in Stevin's checkout, which starts its MCP server too")
 
 
 def _stevin_said(data: Any, fallback: str) -> str:
@@ -117,7 +117,8 @@ async def _call(name: str, arguments: dict[str, Any]) -> CallToolResult:
     if status == 401:
         return _refusal(
             f"Stevin at {ENDPOINT} {'did not accept the token' if token else 'needs a token'} (HTTP 401); "
-            "set SCIENCE_AGENT_STEVIN_TOKEN to the output of ./stevinctl mcp token and restart ScienceDiscovery")
+            "set SCIENCE_AGENT_STEVIN_TOKEN to Stevin's MCP token (Copy token in Stevin's gear, Services tab, section MCP, "
+            "or the output of ./stevinctl mcp token) and restart ScienceDiscovery")
     if status == 403:
         return _refusal(
             f"Stevin at {ENDPOINT} refused this caller (HTTP 403); "
