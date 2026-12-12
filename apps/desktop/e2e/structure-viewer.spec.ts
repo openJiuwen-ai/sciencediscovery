@@ -142,6 +142,52 @@ async function modelFrame(page: Page, viewer: Locator): Promise<Buffer> {
   });
 }
 
+/** Whether the canvas has anything but the page's own paper on it yet. */
+async function modelDrawn(canvas: Locator): Promise<boolean> {
+  return canvas.evaluate((element) => {
+    const source = element as HTMLCanvasElement;
+    const scratch = document.createElement("canvas");
+    scratch.width = source.width;
+    scratch.height = source.height;
+    const context = scratch.getContext("2d");
+    if (context === null) return false;
+    context.drawImage(source, 0, 0);
+    const { data } = context.getImageData(0, 0, scratch.width, scratch.height);
+    // Mol* paints onto white, so anything darker than the paper is the model.
+    for (let index = 0; index < data.length; index += 4 * 53) {
+      if ((data[index] ?? 255) < 240) return true;
+    }
+    return false;
+  });
+}
+
+/**
+ * The frame the camera has come to rest on.
+ *
+ * Mol* draws in an animation loop and every camera change is a transition, so a
+ * screenshot taken too early is either an empty box or a frame nobody ever sees
+ * again. The answer is a poll, not a sleep: a drawn canvas whose last two grabs
+ * match is a still picture, and how long the transition takes is the machine's
+ * business, not this file's.
+ */
+async function settledFrame(page: Page, viewer: Locator, canvas: Locator): Promise<Buffer> {
+  let previous: Buffer | undefined;
+  let settled: Buffer | undefined;
+  await expect.poll(async () => {
+    if (!(await modelDrawn(canvas))) {
+      previous = undefined;
+      return false;
+    }
+    const next = await modelFrame(page, viewer);
+    const still = previous !== undefined && next.equals(previous);
+    previous = next;
+    if (still) settled = next;
+    return still;
+  }, { message: "Mol* never came to rest on a drawn frame", timeout: 20_000 }).toBe(true);
+  assert.ok(settled !== undefined);
+  return settled;
+}
+
 test("the reset button puts the model back where it opened, without opening full screen", async ({ page }) => {
   await installMockApi(page, {
     fileContents: { "crystal.pdb": PDB },
@@ -159,9 +205,9 @@ test("the reset button puts the model back where it opened, without opening full
   const canvas = viewer.locator(".molstar-canvas canvas");
   if (await canvas.count() === 0) test.skip(true, "BLOCKED: this browser gave Mol* no WebGL context, so there is no frame to compare");
 
-  // The component settles the view twice after the load; let both land.
-  await page.waitForTimeout(1500);
-  const opening = await modelFrame(page, viewer);
+  // The component settles the view twice after the load, and each settle is a
+  // camera transition: wait for a frame instead of guessing how long one takes.
+  const opening = await settledFrame(page, viewer, canvas);
 
   // Turn the model the way a reader does: a left-button drag across it.
   const box = await canvas.boundingBox();
@@ -172,15 +218,16 @@ test("the reset button puts the model back where it opened, without opening full
   await page.mouse.down();
   await page.mouse.move(startX + 70, startY + 25, { steps: 12 });
   await page.mouse.up();
-  await page.waitForTimeout(800);
-  const turned = await modelFrame(page, viewer);
-  assert.ok(!turned.equals(opening), "the drag did not turn the model, so the reset below would prove nothing");
+  await expect
+    .poll(async () => (await modelFrame(page, viewer)).equals(opening), { message: "the drag did not turn the model, so the reset below would prove nothing" })
+    .toBe(false);
 
   await reset.click();
 
-  // The camera transition is animated, so the frame is the finished one.
-  await page.waitForTimeout(1200);
-  assert.ok((await modelFrame(page, viewer)).equals(opening), "the reset did not put the camera back where the file opened");
+  // Back to the opening frame, whenever the camera transition finishes.
+  await expect
+    .poll(async () => (await modelFrame(page, viewer)).equals(opening), { message: "the reset did not put the camera back where the file opened", timeout: 20_000 })
+    .toBe(true);
 
   // The button sits inside the box, and the box is one big "open full screen"
   // target: the click must reach the button and stop there.
