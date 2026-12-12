@@ -1959,6 +1959,22 @@ export const ZH = {
       sandbox: {
         heading: "沙箱网络",
         mode: "沙箱网络模式",
+        noneDescription: "禁止沙箱访问外部网络，仅允许在本地环境中执行任务。",
+        allowlistDescription: "仅允许沙箱访问白名单中的域名，其他外部网络请求将被拦截。",
+        openDescription: "允许沙箱访问外部网络，不限制访问的目标域名。开放网络可能增加敏感数据外传的风险。",
+        listTitle: "允许的白名单",
+        listHint: "仅允许沙箱访问白名单中的域名",
+        addEntry: "新增白名单",
+        editEntry: "编辑白名单",
+        address: "网站地址",
+        addressHint: "输入域名或网址；网址会提取域名，规则适用于整个域名，不限制路径。",
+        note: "备注（非必填）",
+        notePlaceholder: "填写备注",
+        cancelEntry: "取消",
+        deleteEntry: "删除白名单",
+        duplicateEntry: "该域名已在白名单中。",
+        invalidAddress: "请输入域名，例如 example.org 或 *.example.org:443。",
+        confirmEntry: "确定",
         modeNone: "无网络",
         modeAllowlist: "域名白名单",
         modeOpen: "开放网络",
@@ -1981,11 +1997,11 @@ export const ZH = {
          *  (#1383): an approval widens one execution, a denial and 完全访问
          *  change nothing here, and host execution ignores the policy. */
         approvalNote:
-          "对话中批准网络访问只会把这些主机临时加入使用该授权的那一次执行的允许域名，不会写回这里的设置；"
-          + "在本次 Agent 运行内持续允许同类请求，才让相同主机不再弹卡片。"
-          + "拒绝不会改动这里的设置，而且只阻止沙箱内的通道——主机直执行不受沙箱网络策略约束。"
-          + "「完全访问」批准方式下，这类请求不会弹卡片、会被自动批准；"
-          + "「无网络」模式下一次批准也会让那次执行临时获得仅含这些主机的允许域名。",
+          "当 Agent 需要访问受限域名时，将根据当前批准方式请求授权。「开放网络」模式下，网络访问请求将自动批准，无需手动确认。"
+          + "\n"
+          + "授权仅对当次执行有效。若选择在本次 Agent 运行内持续允许，后续同类域名访问请求将不再重复弹出授权卡片。以上授权均不会修改此处的网络设置。"
+          + "\n"
+          + "本设置只作用于 run_shell 与沙箱内的代码。「完全访问」批准方式下，这类请求不会弹出卡片、会被自动批准。拒绝不会改动这里的设置，只阻止沙箱内的通道——主机直执行不受沙箱网络策略约束；「无网络」模式下一次批准也会让该次执行临时获得仅含这些主机的允许域名。",
         /** [mac-direct] 安装级 opt-in。开启后本地代码执行不再经过沙箱：
          *  影响范围是整个本地执行栈——Agent 的临时 Shell/Python 与程序
          *  演进的候选程序都以你本人的文件、网络与环境权限运行；持久
@@ -2269,7 +2285,7 @@ export const ZH = {
         skills: { label: "技能", description: "创建、导入、编辑、启用或停用技能" },
         mcp: { label: "MCP 服务器", description: "管理内置与自定义 MCP 服务，选择会话默认使用的工具来源" },
         specialists: { label: "专家", description: "可复用的指令与工具组合" },
-        "sandbox-network": { label: "沙箱网络", description: "run_shell 的网络访问" },
+        "sandbox-network": { label: "沙箱网络", description: "设置命令（run_shell）的网络访问权限" },
         remote: { label: "运行环境", description: "Runner 连接、资源、科学环境与全局软件包源" },
         quotas: { label: "运行配额", description: "并发、输出、工作区与上传上限" },
         web: { label: "联网搜索", description: "搜索、网页抓取与缓存（按当前后端）" },

@@ -1459,26 +1459,37 @@ describe("the sandbox network disclosure", () => {
     }
   }
 
-  it("states the starting policy, the per-execution widening and what a denial does", async () => {
+  // [SB-T2] The disclosure is now the design's two lines; a third line keeps
+  // the facts the shorter wording would drop (host execution is outside this
+  // policy, and No network still widens one execution).
+  it("states the per-execution scope, the open-network behaviour and what a denial does", async () => {
     const previous = getLanguage();
     try {
       setLanguage("zh-CN");
       const chinese = await paint();
-      assert.ok(chinese.includes("起始策略"), `the starting-policy wording is missing: ${chinese.slice(0, 400)}`);
-      assert.ok(chinese.includes("临时加入使用该授权的那一次执行的允许域名"), "the per-execution widening is not stated");
+      assert.ok(chinese.includes("当 Agent 需要访问受限域名时，将根据当前批准方式请求授权"), `the request-per-mode wording is missing: ${chinese.slice(0, 400)}`);
+      assert.ok(chinese.includes("「开放网络」模式下，网络访问请求将自动批准，无需手动确认"), "open network auto-approval is not disclosed");
+      assert.ok(chinese.includes("授权仅对当次执行有效"), "the per-execution scope is not stated");
+      assert.ok(chinese.includes("本次 Agent 运行内持续允许"), "the Agent-run-wide allowance is not stated");
+      assert.ok(chinese.includes("以上授权均不会修改此处的网络设置"), "the no-writeback rule is missing");
+      assert.ok(chinese.includes("本设置只作用于 run_shell 与沙箱内的代码"), "the run_shell scope is missing");
+      assert.ok(chinese.includes("「完全访问」批准方式下，这类请求不会弹出卡片、会被自动批准"), "Full access auto-approval is not disclosed");
       assert.ok(chinese.includes("拒绝不会改动这里的设置"), "a denial still reads as editing the setting");
       assert.ok(chinese.includes("主机直执行不受沙箱网络策略约束"), "host execution is not scoped out of the policy");
-      assert.ok(chinese.includes("「完全访问」批准方式下，这类请求不会弹卡片"), "完全访问 auto-approval is not disclosed");
       assert.ok(chinese.includes("仅含这些主机的允许域名"), "无网络 is still described as absolute");
       assert.ok(!chinese.includes("只放行列出的域名"), "the old absolute-boundary sentence survived");
 
       setLanguage("en");
       const english = await paint();
-      assert.ok(english.includes("starting policy for each execution"), "the starting-policy wording is missing in English");
-      assert.ok(english.includes("adds those exact hosts to the single execution that uses that authorization"));
+      assert.ok(english.includes("When an Agent needs a restricted domain, authorization is requested according to the current approval mode"));
+      assert.ok(english.includes("In Open network mode, network requests are approved automatically without confirmation"));
+      assert.ok(english.includes("An authorization applies to that one execution only"));
+      assert.ok(english.includes("If you keep allowing it for this Agent run"));
+      assert.ok(english.includes("None of these authorizations change the network settings here"));
+      assert.ok(english.includes("This policy applies only to run_shell and code inside the sandbox"));
+      assert.ok(english.includes("Under Full access approval mode these requests are approved without a card"));
       assert.ok(english.includes("Denying leaves this setting unchanged"));
       assert.ok(english.includes("host execution is not subject to the sandbox network policy"));
-      assert.ok(english.includes("Under Full access approval mode these requests are approved without a card"));
       assert.ok(english.includes("temporary allowlist of exactly those hosts"));
     } finally { setLanguage(previous); }
   });

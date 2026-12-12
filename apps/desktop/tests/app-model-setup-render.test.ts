@@ -16,7 +16,12 @@ for (const language of ["zh-CN", "en"]) {
       // App imports CSS through unrelated artifact views. Keep the CSS loader,
       // classic-JSX React global, and browser globals out of the shared UT process.
       const { stdout } = await run(process.execPath, [
-        "--import", "tsx", fileURLToPath(new URL("./support/app-model-setup-render.ts", import.meta.url)),
+        // The harness mounts App, whose views import their CSS and their
+      // illustrations; without the asset loader the child dies on the first
+      // `.png` import before any scenario renders (#2409 review F8).
+      "--import", "tsx",
+      "--import", fileURLToPath(new URL("./support/css-preload.mjs", import.meta.url)),
+      fileURLToPath(new URL("./support/app-model-setup-render.ts", import.meta.url)),
         language, scenario,
       ], {
         cwd: fileURLToPath(new URL("../../../", import.meta.url)),

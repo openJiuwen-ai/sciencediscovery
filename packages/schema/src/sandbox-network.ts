@@ -59,6 +59,14 @@ export interface SandboxNetworkSettings {
    * either form with a `:port` suffix restricting the entry to that port.
    */
   allowedDomains: string[];
+  /** Optional display notes keyed by normalized domain; never used for matching. */
+  domainNotes?: Record<string, string>;
+  /**
+   * The address as the person wrote it (`https://www.doubao.com/chat`), keyed by
+   * the normalized host it resolved to. Display only: enforcement, matching and
+   * the permission revision keep using `allowedDomains` (#2426 SL-T1).
+   */
+  domainAddresses?: Record<string, string>;
   /**
    * How the egress gateway reaches an already-allowed target: the same policy
    * shape every other outbound module uses (`inherit` | `none` | `proxy:<id>`,

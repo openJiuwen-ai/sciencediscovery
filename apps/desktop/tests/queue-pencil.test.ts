@@ -14,7 +14,11 @@ test("the pencil's recall never replaces the reader's draft (F31)", async () => 
   // classic-JSX React global, and browser globals out of the shared UT
   // process, exactly as the app render suite does.
   const { stdout } = await run(process.execPath, [
-    "--import", "tsx", fileURLToPath(new URL("./support/queue-pencil-draft-render.ts", import.meta.url)),
+    // The harness mounts App; its views import CSS and illustrations, so the
+    // child needs the same asset loader the suite itself registers (#2409 F8).
+    "--import", "tsx",
+    "--import", fileURLToPath(new URL("./support/css-preload.mjs", import.meta.url)),
+    fileURLToPath(new URL("./support/queue-pencil-draft-render.ts", import.meta.url)),
   ], {
     cwd: fileURLToPath(new URL("../../../", import.meta.url)),
     timeout: 90_000,
