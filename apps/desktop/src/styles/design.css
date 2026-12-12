@@ -4016,6 +4016,13 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   font-size: 13px;
 }
 
+/* The design's table rows are 32.5px tall: the 26px line with 3px above and
+   below it (#2393). */
+.doc-body .text th,
+.doc-body .text td {
+  padding: 3px 10px;
+}
+
 /* A generated page is sandboxed in a frame, so it scrolls inside the document
    rather than stretching the panel; the canvas around it keeps the frame off
    the document's own padding. */
