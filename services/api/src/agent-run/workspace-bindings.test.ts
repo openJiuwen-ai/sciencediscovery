@@ -1531,8 +1531,12 @@ test("a token is spent at the same boundary whichever route started the shell", 
 test("two outstanding tickets are never guessed: only the named one widens the execution", async t => {
   const f = await networkReuseFixture(t);
   const binding = f.make();
-  const alpha = await binding.sandboxNetwork.request({ hosts: ["alpha.example.org"], purpose: "alpha retrieval" });
-  const beta = await binding.sandboxNetwork.request({ hosts: ["beta.example.org"], purpose: "beta retrieval" });
+  // The binding's consent surface is optional in the type because not every
+  // Agent gets one; this fixture's binding does, which the assertions below rely on.
+  const consent = binding.sandboxNetwork;
+  assert.ok(consent, "this fixture's binding exposes sandbox network consent");
+  const alpha = await consent.request({ hosts: ["alpha.example.org"], purpose: "alpha retrieval" });
+  const beta = await consent.request({ hosts: ["beta.example.org"], purpose: "beta retrieval" });
   assert.ok(alpha.authorizationId && beta.authorizationId);
   assert.notEqual(alpha.authorizationId, beta.authorizationId);
   f.cards.length = 0;
