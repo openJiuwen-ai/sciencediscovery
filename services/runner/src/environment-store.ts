@@ -1065,7 +1065,22 @@ export class EnvironmentStore {
         }
       }
     }
-    await runPip([...pipArguments, ...installed]);
+    try {
+      await runPip([...pipArguments, ...installed]);
+    } catch (error) {
+      // pip may have written before failing; record the attempt rather than
+      // leaving an inventory that no longer matches what the user asked for.
+      details.installAudit = [...(details.installAudit ?? []), {
+        after: [],
+        at: new Date().toISOString(),
+        before,
+        error: error instanceof Error ? error.message : String(error),
+        packages: inputs,
+      }].slice(-20);
+      environment.updatedAt = new Date().toISOString();
+      await this.saveExternalEnvironments();
+      throw error;
+    }
     let inventory: Awaited<ReturnType<typeof externalEnvironmentInventory>>;
     try {
       inventory = await externalEnvironmentInventory({

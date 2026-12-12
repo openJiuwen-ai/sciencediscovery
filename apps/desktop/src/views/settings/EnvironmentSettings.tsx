@@ -185,7 +185,7 @@ export function RunnerEnvironmentPane({ client, runnerId, onConfirm }: {
           </>
           : <p className="settings-note">{text.base}</p>}
           <WriteStatus state={write} />
-          <Row title={text.installedPackages} hint={text.installedPackagesHint} tone="stack"><p className="environment-package-list">{revisions.find(item => item.id === selected.currentRevisionId)?.packages.join(" · ") || text.noSnapshot}</p></Row>
+          {external ? null : <Row title={text.installedPackages} hint={text.installedPackagesHint} tone="stack"><p className="environment-package-list">{revisions.find(item => item.id === selected.currentRevisionId)?.packages.join(" · ") || text.noSnapshot}</p></Row>}
         </div>
       </SettingsModal> : null}
     </Group>;

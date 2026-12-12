@@ -24,6 +24,7 @@ import { basename, dirname, resolve } from "node:path";
 import { PathBudgetExceededError } from "./environment-paths.js";
 import {
   EnvironmentStore,
+  type EnvironmentStoreConfig,
   executeEnvironmentCommand,
   describeFetchFailure,
   installManagedMicromamba,
@@ -1284,11 +1285,12 @@ async function externalEnvironmentFixture(context: { after: (callback: () => Pro
   return { interpreter, prefix, root, storeRoot: resolve(root, "scientific-envs") };
 }
 
-function externalStore(root: string, platform = "linux"): EnvironmentStore {
+function externalStore(root: string, platform = "linux", overrides: Partial<EnvironmentStoreConfig> = {}): EnvironmentStore {
   return new EnvironmentStore({
     allowedChannels: ["conda-forge"],
     bwrapPath: process.env.SCIENCE_AGENT_BWRAP_PATH?.trim() || "bwrap",
     enabled: true,
+    ...overrides,
     platform,
     root,
     runnerVersion: "test",
@@ -1426,6 +1428,21 @@ test("an external pip child does not inherit Runner credentials", async (context
   assert.match(dumped, /^PATH=/mu);
   assert.equal(existsSync(resolve(fixture.root, "inventory-env.log")), false,
     "the post-install inventory probe must not see Runner credentials either");
+});
+
+test("an external install with an offline cache passes --no-index --find-links", async (context) => {
+  const fixture = await externalEnvironmentFixture(context);
+  const cache = resolve(fixture.root, "wheel-cache");
+  await mkdir(cache, { recursive: true });
+  const store = externalStore(fixture.storeRoot, "linux", { packageCacheDir: cache });
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  await store.setExternalInstallAuthorization(environment.id, true);
+  await store.install(environment.id, ["numpy"], undefined, "pip");
+
+  const log = (await readFile(resolve(fixture.root, "interpreter.log"), "utf8")).trim();
+  assert.match(log, new RegExp(`--no-index --find-links ${cache}`.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "u"));
+  assert.doesNotMatch(log, /--index-url/u);
 });
 
 test("a SOCKS-routed external install without PySocks is refused before pip runs", async (context) => {

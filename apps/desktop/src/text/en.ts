@@ -2611,7 +2611,7 @@ export const EN: Text = {
           externalAuthorize: "Allow package installation",
           externalAuthorized: "External · installs allowed",
           externalAuthorizeTitle: "Allow package installation into this environment?",
-          externalAuthorizeBody: "The platform writes directly into your environment and may upgrade, overwrite or conflict with existing packages. Turning it off stops further writes.",
+          externalAuthorizeBody: "The platform runs pip, package build backends and the post-install inventory directly on your machine, and writes into your environment; it may upgrade, overwrite or conflict with existing packages. Turning it off stops further writes.",
           externalAuthorizeHint: "Read-only by default; only an explicit authorization lets platform installs write here.",
           externalSetDefault: "Set as default",
           externalClearDefault: "Clear default",
