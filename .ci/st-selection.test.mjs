@@ -99,6 +99,17 @@ test('PR and merge gates include first-run setup when model display dependencies
   }
 });
 
+test('PR and merge gates include reviewer when shared capability navigation changes', () => {
+  const desktop = { desktopSpecFiles: ['reviewer.spec.ts', 'ui-st-smoke.spec.ts'] };
+  for (const source of ['apps/desktop/src/App.tsx', 'apps/desktop/src/views/Rail.tsx',
+    'apps/desktop/src/views/SystemSettingsDialog.tsx', 'apps/desktop/e2e/capability-navigation.ts']) {
+    for (const [event, profile] of [['pull_request', 'pr'], ['merge_group', 'merge']]) {
+      const policy = route(event, profile, 'jiuwenswarm', [source], undefined, desktop);
+      assert.ok(JSON.parse(policy.desktop_specs).includes('apps/desktop/e2e/reviewer.spec.ts'), `${event}: ${source}`);
+    }
+  }
+});
+
 test('Desktop gate selects system suites only when the suite files are installed', () => {
   const paths = ['package.json'];
   const desktopAbsent = { desktopSpecFiles: ['ui-st-smoke.spec.ts'] };

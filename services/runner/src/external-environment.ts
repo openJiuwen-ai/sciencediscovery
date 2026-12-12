@@ -16,7 +16,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, existsSync } from "node:fs";
 import { access, realpath, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, resolve } from "node:path";
+import { posix, resolve, win32 } from "node:path";
 import { promisify } from "node:util";
 
 import {
@@ -35,6 +35,11 @@ const execFileAsync = promisify(execFile);
 export const RECOMMENDED_PYTHON = "3.12";
 
 const SANDBOX_PROBE_TIMEOUT_MS = 10_000;
+
+/** Windows refuses paths at/over MAX_PATH unless long paths are enabled. */
+export const WINDOWS_MAX_PATH = 260;
+
+export type ExternalPlatformPath = typeof posix;
 
 /**
  * Runs inside the selected interpreter. Kept on one line so the argv never
@@ -66,6 +71,68 @@ export interface ExternalEnvironmentProbeOptions {
   bwrapPath?: string;
   platform?: string;
   timeoutMs?: number;
+}
+
+/** Windows-style path handling; POSIX rules everywhere else. */
+function platformPaths(platform: ExternalEnvironmentPlatform): ExternalPlatformPath {
+  return platform === "windows" ? win32 : posix;
+}
+
+/**
+ * Where an environment root keeps its interpreter, in probe order.
+ *
+ * Windows has two layouts: conda puts `python.exe` at the root, while
+ * `python -m venv` (and uv) puts it under `Scripts\`; the root itself must
+ * also be accepted. POSIX environments use `bin/python`.
+ */
+export function externalInterpreterCandidates(
+  environmentRoot: string,
+  platform: ExternalEnvironmentPlatform,
+): string[] {
+  const paths = platformPaths(platform);
+  return platform === "windows"
+    ? [paths.resolve(environmentRoot, "python.exe"), paths.resolve(environmentRoot, "Scripts", "python.exe")]
+    : [paths.resolve(environmentRoot, "bin", "python")];
+}
+
+/** The primary interpreter location for the platform (the first candidate). */
+export function externalInterpreterCandidate(
+  environmentRoot: string,
+  platform: ExternalEnvironmentPlatform,
+): string {
+  return externalInterpreterCandidates(environmentRoot, platform)[0]!;
+}
+
+/**
+ * The environment root for an interpreter path. A venv keeps `pyvenv.cfg` and
+ * `conda-meta` one level above `bin`/`Scripts`, never inside it.
+ */
+export function externalPrefixPath(
+  interpreterPath: string,
+  platform: ExternalEnvironmentPlatform,
+): string {
+  const paths = platformPaths(platform);
+  const directory = paths.dirname(interpreterPath);
+  if (platform === "windows") {
+    return paths.basename(directory).toLowerCase() === "scripts" ? paths.dirname(directory) : directory;
+  }
+  return paths.basename(directory) === "bin" ? paths.dirname(directory) : directory;
+}
+
+/** True when Windows would refuse the path without long-path support. */
+export function windowsPathExceedsLimit(path: string): boolean {
+  return path.length >= WINDOWS_MAX_PATH;
+}
+
+/** Windows paths are case-insensitive, so identity and coalescing key on that. */
+export function externalPathKey(interpreterPath: string, platform: ExternalEnvironmentPlatform): string {
+  return platform === "windows" ? interpreterPath.toLowerCase() : interpreterPath;
+}
+
+/** The Microsoft Store's app-execution alias rather than a real interpreter. */
+function isWindowsStoreAlias(interpreterPath: string, size: number): boolean {
+  const normalized = interpreterPath.replace(/\//gu, "\\").toLowerCase();
+  return size === 0 || normalized.includes("\\microsoft\\windowsapps\\");
 }
 
 interface HostProbeOutput {
@@ -111,10 +178,11 @@ export async function resolveExternalInterpreter(
   if (/^~(?:\/|\\|$)/u.test(inputPath)) {
     throw new Error("Enter an absolute path; ~ is not expanded");
   }
-  if (!isAbsolute(inputPath)) {
+  const platformName = externalPlatformName(platform);
+  const paths = platformPaths(platformName);
+  if (!paths.isAbsolute(inputPath)) {
     throw new Error(`Interpreter path must be absolute: ${inputPath}`);
   }
-  const platformName = externalPlatformName(platform);
   if (platformName === "windows" && /^[\\/]{2}/u.test(inputPath)) {
     throw new Error("Network (UNC) interpreter paths are not supported; copy the environment to a local disk");
   }
@@ -122,28 +190,42 @@ export async function resolveExternalInterpreter(
   // Normalize the path but keep the final symlink. `python -m venv` makes
   // `bin/python` a symlink to the base interpreter; executing the resolved
   // target would silently leave the venv.
-  let interpreterPath = resolve(inputPath);
+  let interpreterPath = paths.resolve(inputPath);
+  if (platformName === "windows" && windowsPathExceedsLimit(interpreterPath)) {
+    throw new Error(
+      `This path is ${interpreterPath.length} characters, over the Windows limit of ${WINDOWS_MAX_PATH}; `
+      + "move the environment to a shorter directory",
+    );
+  }
   const inputStats = await stat(interpreterPath).catch(() => undefined);
   if (!inputStats) throw new Error(`Interpreter path does not exist: ${inputPath}`);
   if (inputStats.isDirectory()) {
-    const candidate = platformName === "windows"
-      ? resolve(interpreterPath, "python.exe")
-      : resolve(interpreterPath, "bin", "python");
-    const candidateStats = await stat(candidate).catch(() => undefined);
-    if (!candidateStats) {
+    let found: string | undefined;
+    for (const candidate of externalInterpreterCandidates(interpreterPath, platformName)) {
+      const candidateStats = await stat(candidate).catch(() => undefined);
+      if (candidateStats?.isFile()) { found = candidate; break; }
+    }
+    if (!found) {
       throw new Error(
         platformName === "windows"
           ? `This directory has no python.exe; choose the environment root or its python.exe: ${interpreterPath}`
           : `This directory has no bin/python; choose the environment root or its bin/python: ${interpreterPath}`,
       );
     }
-    interpreterPath = candidate;
+    interpreterPath = found;
+  }
+  if (platformName === "windows" && windowsPathExceedsLimit(interpreterPath)) {
+    throw new Error(
+      `The interpreter path is ${interpreterPath.length} characters, over the Windows limit of ${WINDOWS_MAX_PATH}; `
+      + "move the environment to a shorter directory",
+    );
   }
   const interpreterStats = await stat(interpreterPath);
   if (!interpreterStats.isFile()) {
     throw new Error(`Interpreter path is not a file: ${interpreterPath}`);
   }
-  if (platformName === "windows" && (interpreterStats.size === 0 || isReparsePoint(interpreterStats))) {
+  if (platformName === "windows"
+    && (isWindowsStoreAlias(interpreterPath, interpreterStats.size) || isReparsePoint(interpreterStats))) {
     throw new Error("This looks like the Microsoft Store python.exe alias, not a real interpreter");
   }
   if (platformName !== "windows") {
@@ -154,12 +236,9 @@ export async function resolveExternalInterpreter(
     }
   }
 
-  const directory = dirname(interpreterPath);
-  const prefixPath = platformName === "windows"
-    ? dirname(interpreterPath)
-    : basename(directory) === "bin" ? dirname(directory) : directory;
-  const isConda = await pathExists(resolve(prefixPath, "conda-meta"));
-  const isVenv = await pathExists(resolve(prefixPath, "pyvenv.cfg"));
+  const prefixPath = externalPrefixPath(interpreterPath, platformName);
+  const isConda = await pathExists(paths.resolve(prefixPath, "conda-meta"));
+  const isVenv = await pathExists(paths.resolve(prefixPath, "pyvenv.cfg"));
   if (!isConda && !isVenv) {
     throw new Error(
       "This interpreter is not inside a venv or conda environment "
@@ -213,9 +292,11 @@ export function externalEnvironmentSnapshotRef(details: ExternalEnvironmentDetai
 }
 
 /**
- * Save-time validation. The host probe reports version and packages; on Linux a
- * second probe runs inside bubblewrap with the environment mounted read-only,
- * so "valid" means execution will not fail on a missing bind.
+ * Save-time validation. The probe reports version and packages. On Windows the
+ * interpreter runs directly, because there is no sandbox to run it inside; the
+ * UI states that read-only reuse cannot be enforced there. On Linux a second
+ * probe runs inside bubblewrap with the environment mounted read-only, so
+ * "valid" means execution will not fail on a missing bind.
  */
 export async function probeExternalEnvironment(
   input: string,
@@ -234,6 +315,23 @@ export async function probeExternalEnvironment(
     location = await resolveExternalInterpreter(input, hostPlatform);
   } catch (error) {
     return invalid(input.trim(), platform, errorMessage(error), checkedAt);
+  }
+
+  if (platform === "windows") {
+    // No sandbox exists on Windows, so validation is the execution the product
+    // will perform anyway: run the already-identified interpreter with a
+    // minimal environment and the same `-I` isolation.
+    try {
+      const inventory = await externalEnvironmentInventory(location, options.timeoutMs ?? SANDBOX_PROBE_TIMEOUT_MS);
+      return validatedResult(location, platform, inventory, checkedAt);
+    } catch (error) {
+      return invalid(
+        location.inputPath,
+        platform,
+        `The interpreter could not be run: ${errorMessage(error)}`,
+        checkedAt,
+      );
+    }
   }
 
   // The selected executable comes from the caller. Run it only inside the
@@ -274,19 +372,31 @@ export async function probeExternalEnvironment(
   const architecture = typeof inventory.machine === "string" && inventory.machine.trim()
     ? inventory.machine.trim()
     : process.arch;
-  const packages = parsePackages(inventory.packages);
+  return validatedResult(
+    location,
+    platform,
+    { architecture, packages: parsePackages(inventory.packages), pythonVersion },
+    checkedAt,
+  );
+}
 
-  const warning = versionWarning(pythonVersion);
+function validatedResult(
+  location: ExternalInterpreterLocation,
+  platform: ExternalEnvironmentPlatform,
+  inventory: { architecture: string; packages: ExternalEnvironmentPackage[]; pythonVersion: string },
+  checkedAt: string,
+): ExternalEnvironmentValidationResult {
+  const warning = versionWarning(inventory.pythonVersion);
   return {
     ...(warning ? { warning } : {}),
-    architecture,
+    architecture: inventory.architecture,
     checkedAt,
     inputPath: location.inputPath,
     interpreterPath: location.interpreterPath,
-    packages,
+    packages: inventory.packages,
     platform,
     prefixPath: location.prefixPath,
-    pythonVersion,
+    pythonVersion: inventory.pythonVersion,
     status: warning ? "warning" : "valid",
   };
 }
@@ -327,10 +437,21 @@ export async function externalEnvironmentInventory(
   location: ExternalInterpreterLocation,
   timeoutMs = 5_000,
 ): Promise<{ architecture: string; packages: ExternalEnvironmentPackage[]; pythonVersion: string }> {
+  const paths = platformPaths(location.platform);
+  // The host environment is not the interpreter's environment: drop Python's
+  // own search overrides so the inventory describes the selected prefix.
+  const environment: NodeJS.ProcessEnv = externalHostEnvironment(location.prefixPath);
+  delete environment.PYTHONHOME;
+  delete environment.PYTHONPATH;
+  delete environment.PYTHONUSERBASE;
+  delete environment.PYTHONSTARTUP;
   try {
     const result = await execFileAsync(location.interpreterPath, ["-I", "-c", INVENTORY_SCRIPT], {
       encoding: "utf8",
-      env: externalHostEnvironment(location.prefixPath),
+      env: {
+        ...environment,
+        ...(await pathExists(paths.resolve(location.prefixPath, "conda-meta")) ? { CONDA_PREFIX: location.prefixPath } : {}),
+      },
       killSignal: "SIGTERM",
       maxBuffer: 8 * 1024 * 1024,
       timeout: timeoutMs,

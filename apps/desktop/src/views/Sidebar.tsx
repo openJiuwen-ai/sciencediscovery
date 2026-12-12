@@ -30,6 +30,8 @@ import { RowMenu, type MenuState } from "./RowMenu.js";
 import { sessionTitle } from "../app/session-title.js";
 import { SidebarToggle } from "./SidebarToggle.js";
 
+const searchIcon = new URL("../assets/icons/search.svg", import.meta.url).href;
+const newSessionIcon = new URL("../assets/icons/new-session.svg", import.meta.url).href;
 const migrationIcon = new URL("../assets/icons/migration.svg", import.meta.url).href;
 
 /** One rename in progress, whichever kind of row it started from. A Project
@@ -219,8 +221,7 @@ export function Sidebar({
    *  others. */
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const stars = useGithubStars();
-  /** Whether the dialog is open. The column spends no row on search any more:
-   *  the magnifier in the title row opens it over the page. */
+  /** Whether the sidebar Search row has opened the workspace dialog. */
   const [searchOpen, setSearchOpen] = useState(false);
 
   // The shell ends the panel's full screen while this palette is open: the
@@ -471,34 +472,30 @@ export function Sidebar({
       <aside className="sidebar">
       <div className="side-head">
         <span className="side-title">{TEXT.sidebar.title}</span>
-        {onSearch === undefined ? null : (
-          <button
-            aria-keyshortcuts="Control+K Meta+K"
-            aria-label={TEXT.sidebar.searchLabel}
-            className="side-head-button"
-            onClick={() => setSearchOpen(true)}
-            title={TEXT.sidebar.searchLabelWithShortcut(searchShortcutLabel())}
-            type="button"
-          >
-            <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" strokeLinecap="round"
-              strokeWidth="1.8" viewBox="0 0 24 24" width="16">
-              <circle cx="11" cy="11" r="7" />
-              <path d="m16.5 16.5 4 4" />
-            </svg>
-          </button>
-        )}
         {onToggleSidebar ? <SidebarToggle onClick={onToggleSidebar} open /> : null}
       </div>
 
       <div className="side-new-split"><button className="side-new" onClick={() => actions.newSession()} type="button">
-        <svg aria-hidden="true" fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" viewBox="0 0 24 24" width="16">
-          <path d="M12 5v14M5 12h14" />
-        </svg>
+        <img alt="" aria-hidden="true" src={newSessionIcon} />
         <span>{TEXT.sidebar.newTask}</span>
       </button>
         <button className="side-new side-import-button" onClick={() => onImportSession?.()} type="button">
           <img alt="" aria-hidden="true" src={migrationIcon} /><span>{TEXT.researchPackage.import}</span>
         </button>
+        {onSearch === undefined ? null : (
+          <button
+            aria-keyshortcuts="Control+K Meta+K"
+            aria-label={TEXT.sidebar.searchLabel}
+            className="side-new side-search-entry"
+            onClick={() => setSearchOpen(true)}
+            title={TEXT.sidebar.searchLabelWithShortcut(searchShortcutLabel())}
+            type="button"
+          >
+            <img alt="" aria-hidden="true" src={searchIcon} />
+            <span>{TEXT.sidebar.searchLabel}</span>
+          </button>
+        )}
+
       </div>
 
       <div className="side-scroll">
@@ -687,6 +684,8 @@ export function Sidebar({
           <span>{TEXT.feedback.entry}</span>
         </button>
       </div>
+
+
 
       {creating ? (
         <NewProjectDialog

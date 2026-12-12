@@ -243,6 +243,8 @@ body.is-resizing-sidebar .sidebar-splitter::after {
 
 .sidebar-splitter:focus-visible { outline: none; }
 
+.app-shell > .sidebar { gap: 0; }
+
 .side-head {
   display: flex;
   align-items: center;
@@ -302,6 +304,7 @@ body.is-resizing-sidebar .sidebar-splitter::after {
   margin-top: 2px;
 }
 
+.side-new img,
 .side-new svg,
 .side-project-toggle svg {
   width: 16px;
@@ -1420,6 +1423,24 @@ button.upload-card:focus-visible {
   flex: none;
 }
 
+.msg-collapse.run-fold > summary > .collapse-icon .run-spinner {
+  border-color: #dedede;
+  border-top-color: #8c8c8c;
+}
+
+.msg-collapse.run-fold > summary > .collapse-chev {
+  display: inline-flex;
+  width: 14px;
+  height: 14px;
+  align-items: center;
+  justify-content: center;
+  color: #8c8c8c;
+}
+
+.msg-collapse.run-fold[open] > summary > .collapse-chev {
+  transform: rotate(-90deg);
+}
+
 /* The hint is still in the markup for the language switch, but the handoff's
  *  line says it with the chevron instead of printing 展开 beside it. */
 .msg-collapse .collapse-meta {
@@ -1447,13 +1468,11 @@ button.upload-card:focus-visible {
   border-left: 0;
 }
 
-/* The one line the run draws: a hairline under the summary, so the folded
- *  line and the work it stands for are two things rather than one paragraph.
- *  Everything inside is a single stream, so nothing down there draws a line. */
+/* The run summary and its expanded stream share the white page surface. */
 .run-fold > .collapse-body {
   margin-top: 12px;
-  padding-top: 4px;
-  border-top: 1px solid var(--border-soft);
+  padding-top: 18px;
+  border-top: 0;
 }
 
 /* One rhythm for the run's parts. The model's prose, every tool call, every
@@ -1549,20 +1568,17 @@ button.upload-card:focus-visible {
   line-height: 18px;
 }
 
-/* ── a tool call's input and result ────────────────────────────────────────
-   The expanded card is the call's own small sheet: one rounded frame with a
-   quiet label and a gray code tile for the input and for each slice of the
-   result. The tiles are previews — the panel is where the full text is read —
-   so they are clipped to a few lines rather than scrolling inside a column
-   that is already narrow. */
+/* Expanded input/results continue the white transcript behind a left rule.
+   Long previews still open their complete text in the tool panel. */
 .tool-card > .tool-io-sections {
   display: flex;
   flex-direction: column;
   gap: 8px;
   margin-top: 6px;
-  padding: 12px 14px 14px;
-  border: 1px solid #ececec;
-  border-radius: 10px;
+  padding: 12px 0 14px 8px;
+  border: 0;
+  border-left: 2px solid #d0d0d0;
+  border-radius: 0;
   background: #fff;
 }
 
@@ -1652,6 +1668,18 @@ button.upload-card:focus-visible {
   line-height: 1.65;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* The inline preview uses the page surface; open/copy actions remain intact. */
+.tool-card .tool-io-code {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.tool-card .tool-io-code.is-openable:hover { background: transparent; }
+.tool-card .tool-io-code.is-clipped::after {
+  border-radius: 0;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0), #fff);
 }
 
 /* In the panel there is nothing to clip and nowhere further to go. */
@@ -6553,7 +6581,7 @@ button.upload-card:focus-visible {
 .landing-inner > .session-archived-banner { align-self: stretch; }
 
 /* The title row: 科研会话, then the two controls that belong to the column — the
-   搜索 magnifier and the collapse toggle. Eight pixels keeps them a pair rather
+   collapse toggle. Eight pixels keeps controls a pair rather
    than scattering them across the row. */
 .side-head { align-items: center; display: flex; gap: 8px; }
 .side-head .side-title { flex: 1 1 auto; min-width: 0; }

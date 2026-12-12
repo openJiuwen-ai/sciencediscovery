@@ -83,22 +83,24 @@ test("a project lists its sessions most recently used first", () => {
   assert.ok(markup.indexOf("较新的会话") < markup.indexOf("较早的会话"));
 });
 
-test("the title row carries the 搜索 magnifier, and the column spends no row on it", () => {
+test("Search follows Import in the new-session group and retains its dialog shortcut", () => {
   const markup = render({ onSearch: () => {}, recent: [session("s1", "结构比对")] });
-  const button = markup.indexOf('class="side-head-button"');
-  assert.ok(button >= 0, "the magnifier is missing from the title row");
+  const button = markup.indexOf('class="side-new side-search-entry"');
+  assert.ok(button >= 0, "the labelled Search row is missing");
   assert.match(markup.slice(Math.max(0, button - 240), button + 240), /aria-label="搜索"/u, "it is named for a screen reader");
   // #1864: the only global shortcut used to be invisible — no label said it
   // existed, so only people who read the source could find it.
   assert.match(markup.slice(Math.max(0, button - 240), button + 300), /aria-keyshortcuts="Control\+K Meta\+K"/u, "the key is announced to assistive tech");
   assert.ok(markup.includes(`title="${TEXT.sidebar.searchLabelWithShortcut("Ctrl+K")}"`), "and the tooltip names it");
-  assert.doesNotMatch(markup, /side-search-entry/, "the old 搜索 row is gone");
+  assert.ok(button < markup.indexOf('class="side-scroll"'), "Search stays in the top action group");
+  assert.ok(markup.indexOf('class="side-new side-import-button"') < button, "Import precedes Search in the original action group");
+  assert.match(markup.slice(button, button + 700), /<span>搜索<\/span>/u);
   assert.doesNotMatch(markup, /type="search"/, "and no field is drawn in the column at all");
   assert.doesNotMatch(markup, /search-panel/, "the dialog is not part of the resting markup");
 
   // A column rendered without a workspace has nothing to search.
   const bare = render({ recent: [session("s1", "结构比对")] });
-  assert.doesNotMatch(bare, /side-head-button/);
+  assert.doesNotMatch(bare, /side-search-entry/);
 });
 
 test("a session row carries the double-click rename as its own tooltip", () => {
@@ -472,14 +474,14 @@ test("the active project is an edge mark, so the selected session stays the only
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\.side-spinner\s*\{[\s\S]*?animation:\s*none;/u);
 });
 
-test("the project row's add control is the same 16px glyph as 新建会话", () => {
+test("the project add control stays a 16px plus beside the designed new-session icon", () => {
   // It used to be a text `+` sized by font-size, which paints ~10px of ink
   // beside the 16px stroked icon and read a size smaller (#1708).
   const markup = render({ projects: [project("p1", "Catalyst")] });
 
   const newTask = /<button class="side-new"[^>]*>(.*?)<span>/u.exec(markup);
   assert.ok(newTask, "the new-session button renders");
-  assert.match(newTask![1]!, /<svg[^>]*height="16"[^>]*width="16"/u, "its glyph is 16x16");
+  assert.match(newTask![1]!, /<img[^>]*src="[^"]*new-session\.svg"/u, "New session uses the supplied design asset");
 
   // The label row has its own `is-add` (新projects); the one that belongs to a
   // project names it in its aria-label, so select by that, not by class.
