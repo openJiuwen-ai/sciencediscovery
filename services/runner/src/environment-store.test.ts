@@ -1265,7 +1265,7 @@ async function externalEnvironmentFixture(context: { after: (callback: () => Pro
     "#!/bin/sh",
     "case \"$*\" in",
     "  *\"import socks\"*) exit 1 ;;",
-    `  *"-m pip"*) printf '%s\\n' "$*" >> ${JSON.stringify(resolve(root, "interpreter.log"))}; exit 0 ;;`,
+    `  *"-m pip"*) printf '%s\\n' "$*" >> ${JSON.stringify(resolve(root, "interpreter.log"))}; env >> ${JSON.stringify(resolve(root, "pip-env.log"))}; exit 0 ;;`,
     "  *\"print('ok')\"*) echo ok ;;",
     `  *) printf '%s\\n' '${JSON.stringify({
       version,
@@ -1404,6 +1404,26 @@ test("an authorized external install records the revision and audit", async (con
   assert.equal(saved.currentRevisionId, revision.id);
   assert.equal(saved.external?.installAudit?.length, 1);
   assert.deepEqual(saved.external?.installAudit?.[0]?.packages, ["numpy"]);
+});
+
+test("an external pip child does not inherit Runner credentials", async (context) => {
+  const previous = process.env.SCIENCE_AGENT_RUNNER_TOKEN;
+  process.env.SCIENCE_AGENT_RUNNER_TOKEN = "runner-secret-sentinel";
+  context.after(() => {
+    if (previous === undefined) delete process.env.SCIENCE_AGENT_RUNNER_TOKEN;
+    else process.env.SCIENCE_AGENT_RUNNER_TOKEN = previous;
+  });
+  const fixture = await externalEnvironmentFixture(context);
+  const store = externalStore(fixture.storeRoot);
+  await store.initialize();
+  const environment = await store.createExternal({ interpreterPath: fixture.interpreter, name: "sci" });
+  await store.setExternalInstallAuthorization(environment.id, true);
+  await store.install(environment.id, ["numpy"], undefined, "pip");
+
+  const dumped = await readFile(resolve(fixture.root, "pip-env.log"), "utf8");
+  assert.doesNotMatch(dumped, /runner-secret-sentinel/u);
+  assert.match(dumped, /^PIP_DEFAULT_TIMEOUT=20$/mu);
+  assert.match(dumped, /^PATH=/mu);
 });
 
 test("a SOCKS-routed external install without PySocks is refused before pip runs", async (context) => {
