@@ -1267,7 +1267,7 @@ async function externalEnvironmentFixture(context: { after: (callback: () => Pro
     "  *\"import socks\"*) exit 1 ;;",
     `  *"-m pip"*) printf '%s\\n' "$*" >> ${JSON.stringify(resolve(root, "interpreter.log"))}; env >> ${JSON.stringify(resolve(root, "pip-env.log"))}; exit 0 ;;`,
     "  *\"print('ok')\"*) echo ok ;;",
-    `  *) printf '%s\\n' '${JSON.stringify({
+    `  *) if [ -n "$SCIENCE_AGENT_RUNNER_TOKEN" ]; then env >> ${JSON.stringify(resolve(root, "inventory-env.log"))}; fi; printf '%s\\n' '${JSON.stringify({
       version,
       platform: "linux",
       machine: "x86_64",
@@ -1424,6 +1424,8 @@ test("an external pip child does not inherit Runner credentials", async (context
   assert.doesNotMatch(dumped, /runner-secret-sentinel/u);
   assert.match(dumped, /^PIP_DEFAULT_TIMEOUT=20$/mu);
   assert.match(dumped, /^PATH=/mu);
+  assert.equal(existsSync(resolve(fixture.root, "inventory-env.log")), false,
+    "the post-install inventory probe must not see Runner credentials either");
 });
 
 test("a SOCKS-routed external install without PySocks is refused before pip runs", async (context) => {

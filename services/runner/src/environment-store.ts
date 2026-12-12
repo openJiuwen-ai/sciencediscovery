@@ -45,6 +45,7 @@ import {
   externalEnvironmentRevisionId,
   externalEnvironmentSnapshot,
   externalEnvironmentSnapshotRef,
+  externalHostEnvironment,
   probeExternalEnvironment,
 } from "./external-environment.js";
 
@@ -1016,29 +1017,17 @@ export class EnvironmentStore {
       pipArguments.push("--index-url", normalizedIndexUrl);
     }
     // pip runs on the host and executes third-party build backends for source
-    // distributions, so the child gets an allowlist — never the Runner's whole
-    // environment, whose credentials include the Runner API token.
-    const childEnvironment: NodeJS.ProcessEnv = {};
-    for (const [name, value] of Object.entries(process.env)) {
-      const system = /^(?:SYSTEMROOT|WINDIR|SYSTEMDRIVE|COMSPEC|PATHEXT|TEMP|TMP|TMPDIR|LANG|LC_[A-Z_]+|TZ)$/i.test(name);
-      const windowsProfile = process.platform === "win32"
-        && /^(?:USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES(?:\(X86\))?|PROGRAMW6432)$/i.test(name);
-      if (value !== undefined && (system || windowsProfile)) childEnvironment[name] = value;
-    }
-    if (process.env.PATH !== undefined) childEnvironment.PATH = process.env.PATH;
-    const home = process.env.HOME ?? process.env.USERPROFILE;
-    if (home !== undefined) childEnvironment.HOME = home;
-    // Only the resolved proxy variables cross over; the helper's other keys
-    // are copies of the Runner's own environment.
+    // distributions, so the child gets the shared allowlist — never the
+    // Runner's whole environment, whose credentials include the API token.
     const proxyEnvironment = proxyProcessEnvironment(this.networkProxy);
+    const pipEnvironment: NodeJS.ProcessEnv = {};
     for (const name of ["http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"]) {
       const value = proxyEnvironment[name];
-      if (value !== undefined) childEnvironment[name] = value;
+      if (value !== undefined) pipEnvironment[name] = value;
     }
-    childEnvironment.PIP_DEFAULT_TIMEOUT = process.env.PIP_DEFAULT_TIMEOUT || "20";
-    childEnvironment.PIP_RETRIES = process.env.PIP_RETRIES || "1";
-    if (existsSync(resolve(details.prefixPath, "conda-meta"))) childEnvironment.CONDA_PREFIX = details.prefixPath;
-    childEnvironment.PYTHONNOUSERSITE = "1";
+    pipEnvironment.PIP_DEFAULT_TIMEOUT = process.env.PIP_DEFAULT_TIMEOUT || "20";
+    pipEnvironment.PIP_RETRIES = process.env.PIP_RETRIES || "1";
+    const childEnvironment = externalHostEnvironment(details.prefixPath, pipEnvironment);
     const runPip = async (arguments_: string[], timeout = 300_000): Promise<void> => {
       try {
         await execFileAsync(details.interpreterPath, arguments_, {
