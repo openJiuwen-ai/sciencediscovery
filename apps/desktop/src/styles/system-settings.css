@@ -68,7 +68,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 27px 14px 12px 24px;
+  padding: 20px 14px 12px 24px;
 }
 
 .settings-nav-head h2 {
@@ -137,7 +137,7 @@
 
 .settings-group-nav ul {
   display: grid;
-  gap: 3px;
+  gap: 8px;
   margin: 4px 0 0;
   padding: 0;
   list-style: none;
@@ -169,7 +169,6 @@
   background: #e6e6e6;
   color: #191919;
   font-weight: 500;
-  min-height: 32px;
 }
 
 /* ── pane ───────────────────────────────────────────────────────────────── */
@@ -221,7 +220,7 @@
 }
 
 .settings-detail-header p {
-  margin-top: 4px;
+  margin-top: 6px;
   color: #808080;
   font-size: 14px;
   line-height: 1.5;
@@ -710,12 +709,12 @@
 
 /* Settings handoff: aligned outline icons and centered content. */
 .config-panel.is-nav-collapsed .settings-group-detail { padding-inline: max(24px, calc((100% - 1400px) / 2)); }
-.settings-nav-scroll { padding-inline: 16px; }
+.settings-nav-scroll { padding-inline: 15px; }
 .settings-tree-category + .settings-tree-category { margin-top: 24px; padding-top: 0; border-top: 0; }
 .settings-tree-heading > button { color: #777; font-size: 12px; font-weight: 400; }
 .settings-tree-heading strong { font-weight: 400; }
-.settings-group-nav li button { display: flex; align-items: center; gap: 10px; padding: 8px; }
-.settings-group-nav li button svg { flex: 0 0 20px; }
+.settings-group-nav li button { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 8px; }
+.settings-group-nav li button svg { flex: 0 0 18px; width: 18px; height: 18px; }
 .settings-detail-header { margin-bottom: 32px; }
 @media (max-width: 820px) {
   .config-panel.is-nav-collapsed { grid-template-rows: minmax(0, 1fr); }
