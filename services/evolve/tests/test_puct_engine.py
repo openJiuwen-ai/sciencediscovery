@@ -1648,3 +1648,26 @@ def test_an_unclosed_fence_still_yields_importable_code() -> None:
     assert code2 == "z = 3"
     code3, _ = extract_program("```\nw = 4")
     assert code3 == "w = 4"
+
+
+def test_unstable_baseline_is_reported_as_a_judge_failure() -> None:
+    harness = JudgeHarness(marks=[0, 9, 0, 9])
+    harness.run(judged_spec(expansions=1))
+    assert harness.of("search_finished")[0]["status"] == "failed"
+    messages = " ".join(event.get("message", "") for event in harness.of("log"))
+    assert "baseline judge is unstable" in messages
+    assert "normalized grades" in messages
+    assert "initial program failed to run" not in messages
+    assert harness.of("expanded") == []
+
+
+def test_stddev_judged_search_can_expand_after_one_baseline_outlier() -> None:
+    card = json.loads(json.dumps(JUDGED_CARD))
+    measure = card["criteria"][0]["measure"]
+    measure.update(dispersion="stddev", varianceThreshold=0.2)
+    measure["split"]["gateShards"] = 20
+    harness = JudgeHarness(marks=[0.063] + [6.3] * 19 + [7] * 60)
+    harness.run(judged_spec(expansions=1, scorecard=card))
+    assert harness.of("search_finished")[0]["status"] == "succeeded"
+    assert len(harness.of("expanded")) == 1
+    assert harness.of("expanded")[0]["valid"]

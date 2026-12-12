@@ -72,7 +72,7 @@ from .measurement import (
     missing_candidate_runtime,
     shard_indices,
 )
-from .judge_domain import grader, judge_domain
+from .judge_domain import GRADING_CONCURRENCY, grader, judge_domain
 from .outcome import SCORE_KEY, normalized_criteria, raw_measurements
 from .scorecard import KNOWN_NORMALIZE
 from .scorecard_domain import scorecard_domain
@@ -289,6 +289,8 @@ class PuctEngine:
                 statement=str(spec.statement or ""),
                 baseline_text=spec.baseline_code,
                 baseline=baseline,
+                concurrency=GRADING_CONCURRENCY,
+                should_stop=should_stop,
             )
         elif mode == "npu_job":
             from .npu_job import NpuJobError, npu_client_from_spec, npu_domain

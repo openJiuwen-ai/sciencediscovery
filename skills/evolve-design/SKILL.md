@@ -288,14 +288,17 @@ spends the search space. A starting point no obvious variation beats is a *good*
 3. **How many in the gate — and make it the biggest of the three.** Every candidate's score, the
    one the tree ranks and selects on, is measured on the **gate**. Too few and the tree ranks on
    noise for the whole run, and the reported improvement does not survive a re-run. Deterministic
-   scoring 8–12 units; anything with randomness 16–24. **Rollout** drives the search's own
+   scoring over data or test cases: 8–12 units, or 16–24 when measurements are random.
+   **For `llm_judge`, use 4–6 gate gradings instead**: each repeats the same paid reading;
+   use the dispersion check and probe below to assess stability. **Rollout** drives the search's own
    trajectory: four or more, never one (five candidates all scoring exactly 0.6000 was one), and
    no more than the gate. **Test** never takes part and is read once at the end: 4–8.
 4. **Does the candidate learn from data?** If it fits before it produces, the fitting volume must
    match the evaluation volume. Skip when nothing is fitted.
 
-If the total will not fit, shrink each unit — do not cut the gate, which is the only number the
-search steers by.
+For data and test cases, if the total will not fit, shrink each unit — do not cut the gate,
+which is the only number the search steers by. A judge has one artifact per grading;
+keep its initial repetition count small rather than multiplying paid calls.
 
 `expansions` must be at least `4 × workers`, or the first sweep forks only the root and the tree
 is flat. By search space: a known defect 4–6; swapping approach or restructuring 12–20; writing
@@ -401,6 +404,15 @@ the candidate as a Python module when the user confirmed a JSON baseline.
 - **Only another model can judge it** → `llm_judge`. For prose and explanations, anything whose
   quality is a reading. The most gameable and the only non-deterministic mode; ask once whether it
   could be a `custom_script` instead.
+  Start with `gateShards: 4`, `rolloutShards: 4`, and `samplesPerCandidate: 1`;
+  each shard is another paid grading, not a dataset partition. For new cards use
+  `dispersion: "stddev"` and `varianceThreshold: 0.2` (population standard
+  deviation on normalized 0-1 scores). The proposal tool supplies these defaults.
+  Probe must still show that the rubric distinguishes the baseline from damaged
+  text. If unstable, inspect the individual grades and make the rubric more
+  mechanical before changing its tolerance. Stored cards without `dispersion`
+  use max-minus-min: adding gradings can widen that range and does not cure it.
+  Do not repeatedly increase shard counts or loosen thresholds just to pass.
 
 **Score on a gradient, not a cliff.** For hard limits prefer "stop and score what you have" over
 "violation scores zero": zeroing lands every failure on the same 0 and leaves nothing to climb.
