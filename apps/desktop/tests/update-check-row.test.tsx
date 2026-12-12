@@ -128,12 +128,15 @@ test("D2 place 5: without the shell the reason is named, and it is printed once"
     "the sentence must name the cause instead of a blanket \"not supported\"");
   const occurrences = html.split(t.unavailable).length - 1;
   assert.equal(occurrences, 1, `the reason must be printed once, got ${occurrences}:\n${html}`);
-  // It is the outcome line under the version row, in the muted colour with a
-  // "!" sign, and it stays: unlike a check's result it states a standing
-  // fact about this page, so withdrawing it would hide the reason.
+  // It is the outcome line under the version row, drawn like a failed check —
+  // the bad tone, with a dot that the stylesheet draws on an empty mark — and
+  // it stays: unlike a check's result it states a standing fact about this
+  // page, so withdrawing it would hide the reason. (Design D5: it used to be
+  // muted with a "!" of its own, a third style on one line.)
   const line = html.match(/<span class="about-update-result[^"]*"[^>]*>.*?<\/span><\/span>/u)?.[0] ?? "";
-  assert.match(line, /about-update-result is-neutral/u, `the reason is not on a muted outcome line:\n${html}`);
-  assert.match(line, /about-update-sign">!<\/span>/u, `the outcome line has no "!" sign:\n${html}`);
+  assert.match(line, /about-update-result is-bad/u, `the reason is not drawn like a failed check:\n${html}`);
+  assert.match(line, /about-update-sign"><\/span>/u, `the outcome line's mark is not the empty span a failure's dot is drawn on:\n${html}`);
+  assert.equal(line.includes("is-neutral"), false, `the reason is still drawn in the muted tone:\n${html}`);
   assert.match(line, new RegExp(`about-update-sentence">${t.unavailable}<`, "u"),
     `the reason is not the outcome line's sentence:\n${html}`);
 });
@@ -147,7 +150,7 @@ test("D2 place 5: every outcome is a sentence of its own, worded as agreed", () 
     [t.available("v0.4.2"), "发现新版本 v0.4.2，左下角已显示提示"],
     [t.networkFailed, "无法连接更新服务器：网络已断开，或代理不可用。请检查网络后重试"],
     [t.timeout, "更新服务器没有及时响应：请稍后重试"],
-    [t.feedMissing, "发布页缺少更新文件：这不是你的网络问题，请联系发布者重新上传安装包"],
+    [t.feedMissing, "发布页缺少更新文件：非本机网络问题，请联系发布者重新上传安装包"],
     [t.unknown, "更新服务器返回了无法识别的内容：请稍后重试，仍不行请联系发布者"],
     [t.inactive, "当前运行的是开发版，没有可用的更新来源"],
     [t.unavailable, "没有连接到桌面程序，无法检查更新"],
@@ -213,22 +216,28 @@ test("D2 place 2: a running check says only that it is checking", async (context
   assert.equal(running.props.disabled, true, "the button cannot be pressed again while the check runs");
 });
 
-test("D2 place 2: each outcome carries its sign — a tick for good news, a cross for a failure", async () => {
-  // The confirmed design draws a green ✓ before a successful outcome and a
-  // red × before a failed one, so the result can be told apart before it is
-  // read. The sign sits in a column of its own, so a sentence that wraps
-  // stays aligned under its first line.
+test("D2 place 2: each outcome carries its mark — a tick for good news, a dot for everything else", async () => {
+  // The design draws a green ✓ before a successful outcome and a dot before
+  // every other one (design D5 replaced the cross, which in this app means
+  // "close"), so the result can be told apart before it is read. The mark
+  // sits in a column of its own, so a sentence that wraps stays aligned
+  // under its first line.
+  // A dot carries no character: it is drawn by the stylesheet on the empty
+  // span, and the tone is what gives it its colour — `is-bad` a red dot for a
+  // failure, `is-neutral` a muted one for "wait a moment". So for both the
+  // mark must be empty, and it must still be there — its column is what keeps
+  // the sentence at the same x as the other marks.
   const cases = [
     [{ kind: "up-to-date", current: "0.4.2" }, "✓", "ok"],
     [{ kind: "available", version: "0.4.3" }, "✓", "ok"],
-    [{ kind: "error", reason: "network" }, "×", "bad"],
-    [{ kind: "error", reason: "timeout" }, "×", "bad"],
-    [{ kind: "error", reason: "feed-missing" }, "×", "bad"],
-    [{ kind: "error", reason: "unknown" }, "×", "bad"],
-    [{ kind: "error", reason: "inactive" }, "×", "bad"],
-    [{ kind: "busy" }, "!", "neutral"],
+    [{ kind: "error", reason: "network" }, "", "bad"],
+    [{ kind: "error", reason: "timeout" }, "", "bad"],
+    [{ kind: "error", reason: "feed-missing" }, "", "bad"],
+    [{ kind: "error", reason: "unknown" }, "", "bad"],
+    [{ kind: "error", reason: "inactive" }, "", "bad"],
+    [{ kind: "busy" }, "", "neutral"],
   ] as const;
-  for (const [result, sign, tone] of cases) {
+  for (const [result, mark, tone] of cases) {
     withBridge({ checkNow: async () => result, checkResult: async () => null });
     const renderer = await act(async () => create(React.createElement(UpdateCheckRow, { version: VERSION })));
     const [button] = actionButtons(renderer);
@@ -238,10 +247,54 @@ test("D2 place 2: each outcome carries its sign — a tick for good news, a cros
     assert.ok(line, `${JSON.stringify(result)}: no outcome line was drawn`);
     assert.ok(String(line.props.className).includes(`is-${tone}`),
       `${JSON.stringify(result)}: the outcome line is not ${tone}, got ${String(line.props.className)}`);
-    const marks = line.findAllByType("span").filter((node) => node.props.className === "about-update-sign");
-    assert.equal(marks.length, 1, `${JSON.stringify(result)}: the outcome needs exactly one sign`);
-    assert.equal(marks[0].children.join(""), sign, `${JSON.stringify(result)}: the sign is wrong`);
+    const marks = line.findAllByProps({ className: "about-update-sign" });
+    assert.equal(marks.length, 1, `${JSON.stringify(result)}: the outcome needs exactly one mark`);
+    assert.equal(marks[0].children.join(""), mark, `${JSON.stringify(result)}: the mark is wrong`);
   }
+});
+
+test("D5: the outcome is drawn outside the card, right under it", async () => {
+  // The outcome used to be handed to `Row` as its note, and so was drawn
+  // INSIDE the card: a third line of it, 24px under the version and only
+  // 14px above the card's bottom edge, stretching the card whenever it
+  // appeared. It now belongs under the card, as the card's next sibling.
+  const result = { kind: "error", reason: "feed-missing" } as const;
+  withBridge({ checkNow: async () => result, checkResult: async () => null });
+  const renderer = await act(async () => create(React.createElement(UpdateCheckRow, { version: VERSION })));
+  const [button] = actionButtons(renderer);
+  await act(async () => { (button.props as { onClick: () => void }).onClick(); });
+
+  const card = renderer.root.find((node) => node.props.className === "settings-row");
+  // Inside the card there is no outcome, and the card is not laid out as a
+  // row that wraps a note onto a second line.
+  assert.equal(card.findAllByProps({ role: "status" }).length, 0,
+    "the outcome is still drawn inside the card");
+  assert.equal(String(card.props.className).includes("has-note"), false,
+    "the card is still laid out as a row with a note");
+  assert.equal(renderer.root.findAllByProps({ className: "row-note-line" }).length, 0,
+    "the card still has a note line inside it");
+
+  // The outcome is on a line of its own, outside the card.
+  const notes = renderer.root.findAllByProps({ className: "about-update-note" });
+  assert.equal(notes.length, 1, "the outcome needs exactly one line under the card");
+  assert.equal(notes[0].findAllByProps({ role: "status" }).length, 1, "the outcome is not on the line under the card");
+});
+
+test("D5: the outcome line comes right after the card, with nothing between them", () => {
+  // Read off the static markup, where the order of the elements is plain
+  // text. The card closes (its last three elements: the control, the title
+  // line and the card itself), and the very next thing that opens is the
+  // outcome line.
+  setWindow({});
+  const html = renderToStaticMarkup(React.createElement(UpdateCheckRow, { version: VERSION }));
+  const cardEndAt = html.indexOf("</button></div></div>", html.indexOf('class="settings-row'));
+  const noteAt = html.indexOf('<div class="about-update-note"');
+  assert.ok(cardEndAt >= 0, `the card is not where the test expects it:\n${html}`);
+  assert.ok(noteAt > cardEndAt, `the outcome line must come after the card has closed:\n${html}`);
+  assert.equal(html.slice(cardEndAt + "</button></div></div>".length, noteAt), "",
+    "something is drawn between the card and the outcome line");
+  assert.equal(html.includes("has-note"), false, "the card must not be laid out as a row with a note");
+  assert.equal(html.includes("row-note-line"), false, "the card must not have a note line inside it");
 });
 
 test("W42: bridge present — the row offers the button", () => {
@@ -314,13 +367,17 @@ test("W42: each failure reason gets its own wording, and none is the network lin
     const sentence = sentences.get(reason)!;
     assert.ok(sentence.length > 0, `${reason} must say something`);
     if (reason !== "network") {
-      assert.ok(!/网络连接/.test(sentence) || /不是你的网络/.test(sentence),
+      assert.ok(!/网络连接/.test(sentence) || /非本机网络问题/.test(sentence),
         `${reason} must not tell the user to check the network: ${sentence}`);
     }
   }
   // The feed-missing line has to release the user from the network theory
   // explicitly, because that is the one they will otherwise keep chasing.
-  assert.match(t.feedMissing, /不是你的网络/);
+  assert.match(t.feedMissing, /非本机网络问题/);
+  // The English line says the same thing (design D5): the wording was
+  // changed in both dictionaries, so the two are pinned together.
+  assert.equal(EN.settings.about.update.feedMissing,
+    "The release page has no update file: this is not a problem with this computer's network. Ask the publisher to upload the installer again");
 });
 
 test("W42: null means 'probe running' — the verdict is polled until it lands", async (context) => {

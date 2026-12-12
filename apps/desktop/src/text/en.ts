@@ -1548,7 +1548,7 @@ export const EN: Text = {
         // the network line names both.
         networkFailed: "Could not reach the update server: the network is down, or the proxy is not working. Check the connection and try again",
         timeout: "The update server did not answer in time. Try again later",
-        feedMissing: "The release page has no update file: this is not a problem with your network. Ask the publisher to upload the installer again",
+        feedMissing: "The release page has no update file: this is not a problem with this computer's network. Ask the publisher to upload the installer again",
         unknown: "The update server returned something the app could not read. Try again later; if it keeps happening, contact the publisher",
         inactive: "This is a development build, so there is no update source to check",
       },

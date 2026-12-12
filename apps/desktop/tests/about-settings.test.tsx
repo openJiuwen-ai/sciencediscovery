@@ -264,7 +264,10 @@ test("D2 place 5: without the shell the reason stays and the button cannot be pr
   assert.equal(markup.split(update.unavailable).length - 1, 1, "the reason is not printed exactly once");
   const button = markup.match(/<button[^>]*about-update-button[^>]*>/u)?.[0] ?? "";
   assert.match(button, /\bdisabled=""/u, "the button can be pressed with nothing behind it");
-  assert.match(markup, /about-update-result is-neutral/u, "the reason is not drawn as a muted outcome line");
+  // The line is drawn like a failed check (design D5): red, with a dot. It
+  // used to be muted with a "!" of its own.
+  assert.match(markup, /about-update-result is-bad/u, "the reason is not drawn like a failed check");
+  assert.equal(markup.includes("about-update-result is-neutral"), false, "the reason is still drawn in the muted tone");
 });
 
 test("the page asks the shell first, then the authenticated /health build", async () => {

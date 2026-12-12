@@ -35,13 +35,16 @@
  * message rather than a spinner forever.
  *
  * The row is the first line of the About page (design D2 places 2, 5, 6): the
- * running version on the left, the button on the right, and the outcome on a
- * line of its own underneath. The outcome is shown for a few seconds and then
+ * running version on the left, the button on the right. The outcome goes on a
+ * line of its own OUTSIDE the card, right under it and flush with the card's
+ * left edge (design D5): inside the card it sat 24px under the version and
+ * only 14px above the card's bottom, close to neither, and it stretched the
+ * card whenever it appeared. The outcome is shown for a few seconds and then
  * withdrawn, so a stale "you are up to date" from an hour ago is never left
  * on the page as if it were news.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { TEXT, withV } from "../../text.js";
 import { Row } from "./rows.js";
@@ -100,17 +103,18 @@ export function outcomeTone(result: CheckResult): "ok" | "bad" | "neutral" {
   return "ok";
 }
 
-/** The sign in front of an outcome: a tick for good news, a cross for a
- *  failure, an exclamation mark for everything that is neither. It is drawn in
- *  its own column, so a sentence that wraps stays aligned under its first
- *  line. Read before the sentence, it tells the result of a check apart. */
-export function outcomeSign(result: CheckResult): "✓" | "×" | "!" {
-  if (result.kind === "error") return "×";
-  if (result.kind === "busy") return "!";
-  return "✓";
+/** The mark in front of an outcome, so the result can be told apart before
+ *  the sentence is read: good news is a green tick, everything else a dot in
+ *  the line's own colour. A dot rather than a cross: in this app a cross
+ *  means "close", and it read as one here. The dot is drawn by the
+ *  stylesheet on an empty span (no character of its own), so this returns an
+ *  empty string for a failure and for a busy answer alike; the tone is what
+ *  tells the two apart (red for a failure, grey for "wait a moment"). */
+export function outcomeSign(result: CheckResult): "✓" | "" {
+  return result.kind === "up-to-date" || result.kind === "available" ? "✓" : "";
 }
 
-/** The outcome line: its sign and its sentence, side by side. The caller
+/** The outcome line: its mark and its sentence, side by side. The caller
  *  works out the three parts, because one outcome — no shell behind this page
  *  — is not an answer the shell gave and so is not a `CheckResult`. */
 function Outcome({ sentence, sign, tone }: { sentence: string; sign: string; tone: "ok" | "bad" | "neutral" }) {
@@ -118,7 +122,7 @@ function Outcome({ sentence, sign, tone }: { sentence: string; sign: string; ton
     // Two columns of a grid. The class carries the display, so this is a span
     // like everything else on the line.
     <span className={`about-update-result is-${tone}`} role="status">
-      {/* The sign is decoration: a screen reader hears the sentence, and the
+      {/* The mark is decoration: a screen reader hears the sentence, and the
           sentence already says whether it is good news. */}
       <span aria-hidden="true" className="about-update-sign">{sign}</span>
       <span className="about-update-sentence">{sentence}</span>
@@ -224,43 +228,56 @@ export function UpdateCheckRow({ version }: { version: string }) {
   // The version is printed right after the label, with a leading "v" the way
   // the update card writes it.
   const versionLabel = <span className="about-version">{withV(version)}</span>;
+  // The outcome is NOT handed to `Row` as its `note`. A note is drawn inside
+  // the card, as a third line of it; the outcome belongs under the card, so
+  // it is rendered as the card's next sibling (design D5). The page wraps
+  // this row in `.about-update` (AboutSettings.tsx), which is what ties the
+  // card and the line together. `Row` itself is left as it is, and no other
+  // settings page is affected. `control` is the button, which differs
+  // between the two cases below, so each case passes its own.
+  const line = (control: ReactNode, outcome: ReactNode) => (
+    <>
+      <Row after={versionLabel} title={TEXT.settings.about.currentVersion}>
+        {control}
+      </Row>
+      {outcome}
+    </>
+  );
   // Without the shell there is nothing to check with. The button stays on the
   // page but cannot be pressed, and the reason is the outcome line under the
-  // row — printed once, and left there: unlike the result of a check it is a
+  // card — printed once, and left there: unlike the result of a check it is a
   // standing fact about this page, so withdrawing it would leave a grey
   // button with no explanation. (It used to be printed a second time beside
   // the label, and the line read the same words twice over.)
+  // It is drawn like a failed check (red dot, red sentence) and not in the
+  // muted tone with a "!" of its own: it says the same kind of thing — this
+  // cannot be done right now — and an error look of its own read as a third
+  // style (design D5).
   if (!available) {
-    return (
-      <Row
-        after={versionLabel}
-        note={<Outcome sentence={text.unavailable} sign="!" tone="neutral" />}
-        title={TEXT.settings.about.currentVersion}
-      >
-        <button className="secondary-button about-update-button" disabled type="button">
-          {text.action}
-        </button>
-      </Row>
+    return line(
+      <button className="secondary-button about-update-button" disabled type="button">
+        {text.action}
+      </button>,
+      <div className="about-update-note">
+        <Outcome sentence={text.unavailable} sign="" tone="bad" />
+      </div>,
     );
   }
 
   const result = status.kind === "done" ? status.result : null;
-  return (
-    <Row
-      after={versionLabel}
-      note={result === null ? undefined : (
-        <Outcome sentence={describe(result)} sign={outcomeSign(result)} tone={outcomeTone(result)} />
-      )}
-      title={TEXT.settings.about.currentVersion}
+  return line(
+    <button
+      className="secondary-button about-update-button"
+      disabled={status.kind === "checking"}
+      onClick={() => void check()}
+      type="button"
     >
-      <button
-        className="secondary-button about-update-button"
-        disabled={status.kind === "checking"}
-        onClick={() => void check()}
-        type="button"
-      >
-        {status.kind === "checking" ? text.checking : text.action}
-      </button>
-    </Row>
+      {status.kind === "checking" ? text.checking : text.action}
+    </button>,
+    result === null ? null : (
+      <div className="about-update-note">
+        <Outcome sentence={describe(result)} sign={outcomeSign(result)} tone={outcomeTone(result)} />
+      </div>
+    ),
   );
 }
