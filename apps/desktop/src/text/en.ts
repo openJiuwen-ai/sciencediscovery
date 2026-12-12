@@ -2853,6 +2853,9 @@ export const EN: Text = {
     atoms: (count: number) => `${count} atoms`,
     expand: "Expand to full screen",
     close: "Exit full screen",
+    reset: "Reset the view",
+    hint: "Drag with the left mouse button to rotate, the right to pan, and scroll to zoom",
+    hintShort: "Left-drag rotates · right-drag pans · scroll zooms",
   },
 
   /** Program evolution: a search that improves itself against a scorecard.

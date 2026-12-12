@@ -2908,6 +2908,12 @@ export const ZH = {
     expand: "放大到全屏",
     /** The ✕ in the corner of that view. Esc does the same thing. */
     close: "退出全屏",
+    /** The button that puts the camera back where the file opened. */
+    reset: "还原初始位置",
+    /** What the mouse does, in the box's bottom right corner: three gestures
+     *  in one sentence, and the short form for the narrow column. */
+    hint: "按下鼠标左键拖动可以旋转角度，按下鼠标右键拖动可以平移，滚轮可以缩放",
+    hintShort: "左键拖动旋转 · 右键拖动平移 · 滚轮缩放",
   },
 
   /** 程序演进：一次在评分卡上自我改进的搜索。

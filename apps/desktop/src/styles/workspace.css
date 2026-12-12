@@ -1069,12 +1069,16 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   background: var(--surface);
 }
 
+/* Square corners: the model is a plate, not a card. Its width is also the
+   measure the controls' own container query answers to, which is why the box
+   declares one — the panel beside it is resizable, so the box cannot ask the
+   window how much room it has. */
 .molstar-shell {
   position: relative;
   aspect-ratio: 16 / 10;
   border: 1px solid var(--border);
-  border-radius: var(--radius-m);
   background: linear-gradient(160deg, #f8fafc 0%, #e8eef7 60%, #dbe6f5 100%);
+  container-type: inline-size;
   overflow: hidden;
 }
 /* Soft-render fallback: the container has a real aspect box so switching the renderer does
@@ -1171,6 +1175,61 @@ button.tree-filecount:hover { color: var(--primary-strong); }
   box-shadow: var(--shadow-1);
 }
 .molstar-close:hover { background: var(--surface-hover); color: var(--text); }
+/* The box's own controls, bottom right: the hint, and the way back to the
+   opening view. The column is only as wide as its widest line, so a narrow
+   panel grows it upwards instead of pushing it off the edge, and the badge
+   keeps the opposite corner. `pointer-events` is off on the wrapper and on the
+   hint: they say what the mouse does, they do not take the mouse. */
+.molstar-controls {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: calc(100% - 20px);
+  pointer-events: none;
+}
+.molstar-hint {
+  padding: 2px 8px;
+  border-radius: var(--radius-s);
+  background: rgba(255, 255, 255, .88);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  line-height: 1.55;
+  pointer-events: none;
+  text-align: right;
+  text-wrap: balance;
+  box-shadow: var(--shadow-1);
+}
+/* Both lengths are written out and the container decides; `display: none` is
+   also what keeps the one that is not shown out of the accessibility tree. */
+.molstar-hint-short { display: none; }
+/* One gesture per run: the column's floor wraps the hint between gestures, and
+   never inside one. */
+.molstar-hint-clause { white-space: nowrap; }
+@container (max-width: 400px) {
+  .molstar-hint-long { display: none; }
+  .molstar-hint-short { display: inline; }
+}
+/* Same button as the ✕ in the full-screen header — size, hairline, radius,
+   paper and shadow — because it is the same kind of thing. It sits inside a
+   box whose cursor says `zoom-in`; that cursor belongs to the model. */
+.molstar-reset {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  background: rgba(255, 255, 255, .92);
+  color: var(--text-secondary);
+  cursor: pointer;
+  box-shadow: var(--shadow-1);
+  pointer-events: auto;
+}
+.molstar-reset:hover { background: var(--surface-hover); color: var(--text); }
 /* Reading the file and, if it fails, saying so — over the canvas rather than
    beside it, and under the badge. */
 .molstar-status {
