@@ -21,11 +21,13 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
-import { environmentPrefixBindArguments } from "./executor.js";
+import { environmentPrefixBindArguments, externalShellPrefix } from "./executor.js";
 import {
   externalEnvironmentProvenanceId,
   externalEnvironmentRevisionId,
   externalInterpreterCandidate,
+  externalInterpreterCandidates,
+  externalPrefixPath,
   externalPathKey,
   probeExternalEnvironment,
   RECOMMENDED_PYTHON,
@@ -187,10 +189,25 @@ test("probeExternalEnvironment rejects a platform this release does not support"
   assert.match(result.error ?? "", /not supported/);
 });
 
-test("externalInterpreterCandidate follows each platform's environment layout", () => {
-  assert.equal(externalInterpreterCandidate("/opt/venv", "linux"), "/opt/venv/bin/python");
-  assert.equal(externalInterpreterCandidate("/opt/venv", "macos"), "/opt/venv/bin/python");
+test("externalInterpreterCandidates follows each platform's environment layout", () => {
+  assert.deepEqual(externalInterpreterCandidates("/opt/venv", "linux"), ["/opt/venv/bin/python"]);
+  assert.deepEqual(externalInterpreterCandidates("/opt/venv", "macos"), ["/opt/venv/bin/python"]);
+  assert.deepEqual(externalInterpreterCandidates("C:\\envs\\sci", "windows"),
+    ["C:\\envs\\sci\\python.exe", "C:\\envs\\sci\\Scripts\\python.exe"]);
   assert.equal(externalInterpreterCandidate("C:\\envs\\sci", "windows"), "C:\\envs\\sci\\python.exe");
+});
+
+test("a Windows shell borrows the managed m2-bash only when the external prefix has none", () => {
+  assert.equal(externalShellPrefix("C:\\envs\\sci", "C:\\managed", true), "C:\\envs\\sci");
+  assert.equal(externalShellPrefix("C:\\envs\\sci", "C:\\managed", false), "C:\\managed");
+  assert.equal(externalShellPrefix("C:\\envs\\sci", undefined, false), undefined);
+});
+
+test("the prefix is the directory above bin/Scripts, not the interpreter's own directory", () => {
+  assert.equal(externalPrefixPath("C:\\envs\\sci\\Scripts\\python.exe", "windows"), "C:\\envs\\sci");
+  assert.equal(externalPrefixPath("C:\\envs\\sci\\python.exe", "windows"), "C:\\envs\\sci");
+  assert.equal(externalPrefixPath("/opt/venv/bin/python", "linux"), "/opt/venv");
+  assert.equal(externalPrefixPath("/opt/conda/bin/python", "macos"), "/opt/conda");
 });
 
 test("Windows is enabled without a read-only promise; macOS stays refused", () => {
