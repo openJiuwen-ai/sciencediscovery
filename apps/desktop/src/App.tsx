@@ -2283,6 +2283,28 @@ export function App({ initialToken }: Props) {
             </>
           )}
           <ResearchPackage client={client} request={packageRequest} projects={state.projects} detail={state.detail} onOpen={(id) => void actions.openSession(id)} onRefresh={actions.refreshSessions} />
+
+          {/* The drop overlay belongs to the conversation column, not the
+              whole shell: the rail and workspace panel stay readable while a
+              file is dragged over the session. */}
+          {dragging ? (
+            <div className="drop-overlay">
+              <div className={`drop-card${canUpload ? "" : " is-blocked"}`}>
+                <span className="drop-mark" aria-hidden="true">
+                  {canUpload ? (
+                    <svg fill="none" height="48" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.2" viewBox="0 0 40 48" width="40">
+                      <path d="M7 1h18l8 8v36H7z" fill="currentColor" stroke="none" />
+                      <path d="M25 1v8h8" stroke="#fff" />
+                      <path d="M14 25h14M14 33h14M14 41h9" stroke="#fff" />
+                    </svg>
+                  ) : "⊘"}
+                </span>
+                <strong className="drop-title">
+                  {canUpload ? TEXT.upload.dropTitle : attachBlocked}
+                </strong>
+              </div>
+            </div>
+          ) : null}
         </main>
 
         <WorkspacePanel
@@ -2459,22 +2481,6 @@ export function App({ initialToken }: Props) {
           status={evolve.status}
         />
       )}
-
-      {/* The whole window is the drop target, so the whole window is what has
-          to say so. It is drawn only while a file is actually over the app,
-          and it repeats the reason when there is no session — a drop that does
-          nothing is the one outcome the user cannot diagnose. */}
-      {dragging ? (
-        <div className="drop-overlay">
-          <div className={`drop-card${canUpload ? "" : " is-blocked"}`}>
-            <span className="drop-mark" aria-hidden="true">{canUpload ? "⬇" : "⊘"}</span>
-            <strong className="drop-title">
-              {canUpload ? TEXT.upload.dropTitle : attachBlocked}
-            </strong>
-            {canUpload ? <span className="drop-body">{TEXT.upload.dropBody(attachLimit)}</span> : null}
-          </div>
-        </div>
-      ) : null}
 
       <Toasts onDismiss={actions.dismissToast} toasts={state.toasts} />
 

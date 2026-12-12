@@ -872,10 +872,7 @@ export const EN: Text = {
   },
 
   upload: {
-    dropTitle: "Drop to upload",
-    dropBody: (limit?: string) => limit === undefined
-      ? "The files go into the workspace, where the agent can read them."
-      : `The files go into the workspace, where the agent can read them. A single file may be up to ${limit}.`,
+    dropTitle: "Release to upload files",
     archived: "This session is archived and cannot be written to.",
     readOnly: "This session is read-only and cannot be written to.",
     /** The shell has not opened its Session yet: nothing is read-only, the

@@ -876,10 +876,7 @@ export const ZH = {
   /** Getting files into the workspace: the composer's button, and the overlay
    *  the whole window turns into while a file is being dragged over it. */
   upload: {
-    dropTitle: "松开即上传",
-    dropBody: (limit?: string) => limit === undefined
-      ? "文件会放进工作区，智能体就能读到。"
-      : `文件会放进工作区，智能体就能读到。单个文件最大 ${limit}。`,
+    dropTitle: "松开即可上传文件",
     archived: "这个会话已经归档，不能再写入。",
     readOnly: "这个会话是只读的，不能再写入。",
     /** The shell has not opened its Session yet: nothing is read-only, the
