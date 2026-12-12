@@ -1323,7 +1323,7 @@ test("shell and direct-host approvals carry the structured description a client 
  * recorder is the only thing that "runs": it reports the host as denied until
  * the one-use token adds it.
  */
-async function networkReuseFixture(t: TestContext) {
+async function networkReuseFixture(t: TestContext, options: { denial?: boolean } = {}) {
   const root = await mkdtemp(resolve(tmpdir(), "network-reuse-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   let runActive = true, revoked = false, denyNetwork = false, alwaysAllow = false, managedExecutions = 0, staleEnvironment = false;
@@ -1387,7 +1387,7 @@ async function networkReuseFixture(t: TestContext) {
       const policy = (input.permissionEpoch as { networkPolicy: string }).networkPolicy;
       dispatched.push({ code: String(input.code), cwd: String(input.cwd ?? ""), networkPolicy: policy,
         allowedDomains: [...access.allowedDomains] });
-      const denied = !access.allowedDomains.includes("example.com:443");
+      const denied = (options.denial ?? true) && !access.allowedDomains.includes("example.com:443");
       return { createdFiles: [], exitCode: denied ? 1 : 0, networkDeniedHosts: denied ? ["example.com:443"] : [],
         stderr: denied ? "CONNECT tunnel failed" : "", stdout: denied ? "" : "HTTP 200" };
     },
@@ -1506,6 +1506,64 @@ test("a changed cwd re-asks shell approval instead of reusing it", async t => {
   assert.deepEqual(f.cards.map((card) => card.action), ["code"], "the same command in another cwd must be reviewed again");
   assert.equal(second.exitCode, 0);
   assert.equal(f.dispatched[1]!.cwd, "elsewhere");
+});
+
+test("a token is spent at the same boundary whichever route started the shell", async t => {
+  const f = await networkReuseFixture(t);
+  const binding = f.make();
+  // Issued by a managed run, so the token belongs to this binding rather than to
+  // one entry point: the consume call sits in prepareShell, behind both.
+  const first = await f.runManaged(binding, blockedCommand, { cwd: "retrieval" });
+  const token = (first.result as { networkPermission?: { authorizationId?: string } }).networkPermission?.authorizationId;
+  assert.ok(token);
+  f.cards.length = 0;
+
+  const managed = await f.runManaged(binding, blockedCommand, { cwd: "retrieval", token });
+  assert.equal((managed.result as { exitCode?: number }).exitCode, 0);
+
+  // The same ticket is refused by the other route before it dispatches anything.
+  const before = f.dispatched.length;
+  await assert.rejects(f.run(binding, blockedCommand, { cwd: "retrieval", token }), /Unknown, consumed or foreign/);
+  assert.equal(f.dispatched.length, before, "a consumed ticket must not start an execution on the other route");
+  assert.equal(f.cards.length, 0);
+});
+
+test("two outstanding tickets are never guessed: only the named one widens the execution", async t => {
+  const f = await networkReuseFixture(t);
+  const binding = f.make();
+  const alpha = await binding.sandboxNetwork.request({ hosts: ["alpha.example.org"], purpose: "alpha retrieval" });
+  const beta = await binding.sandboxNetwork.request({ hosts: ["beta.example.org"], purpose: "beta retrieval" });
+  assert.ok(alpha.authorizationId && beta.authorizationId);
+  assert.notEqual(alpha.authorizationId, beta.authorizationId);
+  f.cards.length = 0;
+
+  await f.run(binding, blockedCommand, { cwd: "retrieval", token: alpha.authorizationId });
+  const last = f.dispatched.at(-1)!;
+  assert.equal(last.networkPolicy, "domain-allowlist");
+  assert.ok(last.allowedDomains.includes("alpha.example.org"), `alpha host missing: ${JSON.stringify(last.allowedDomains)}`);
+  assert.equal(last.allowedDomains.includes("beta.example.org"), false,
+    "an unmentioned outstanding ticket must not be folded into the execution");
+
+  // Beta is still unused, so it can be spent on its own — and only then.
+  f.cards.length = 0;
+  await f.run(binding, blockedCommand, { cwd: "retrieval", token: beta.authorizationId });
+  assert.ok(f.dispatched.at(-1)!.allowedDomains.includes("beta.example.org"));
+});
+
+test("an offline command runs without a ticket and is given no network", async t => {
+  // A command that touches no network: the recorder reports nothing denied, so
+  // this test sees only what the shell path itself does.
+  const f = await networkReuseFixture(t, { denial: false });
+  const binding = f.make();
+  // This fixture's recorder reports its simulated denial for every command, so
+  // the command's own exit code says nothing here; what matters is that the
+  // execution starts with no consent card and no network at all.
+  const result = await f.run(binding, "printf offline", { cwd: "retrieval" });
+  assert.equal(result.exitCode, 0);
+  assert.deepEqual(f.cards.map(card => card.action), ["code"],
+    "an offline command asks for its own execution approval and never for network consent");
+  assert.equal(f.dispatched.at(-1)!.networkPolicy, "none");
+  assert.deepEqual(f.dispatched.at(-1)!.allowedDomains, []);
 });
 
 test("a consumed token is rejected before another shell card and never starts an execution", async t => {
