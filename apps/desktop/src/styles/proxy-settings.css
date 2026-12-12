@@ -39,13 +39,15 @@
   gap: 12px; margin: 0 0 16px;
 }
 .proxy-settings .settings-list-heading > .row-inline-control { flex-wrap: wrap; gap: 16px; }
-.proxy-card { padding-inline: 16px; border-radius: 16px; background: #f8f8f8; }
+/* The design's grey panel: rgb(250,250,250), no border, 6 px corners measured
+   from the 2x design crop (issue #2425, PX-V1). */
+.proxy-card { padding-inline: 16px; border-radius: 6px; background: #fafafa; }
 .proxy-settings .proxy-card > .settings-row {
   min-height: 80px; margin: 0; padding: 16px 0; border: 0; border-radius: 0; background: transparent;
 }
 .proxy-settings .proxy-card > .settings-row + .settings-row,
 .proxy-server-row + .proxy-server-row,
-.proxy-bypass-row + .proxy-bypass-row { border-top: 1px solid #e9e9e9; }
+.proxy-bypass-row + .proxy-bypass-row { border-top: 1px solid #ededed; }
 .proxy-settings .proxy-card .row-title strong { font-size: 14px; font-weight: 400; line-height: 22px; }
 .proxy-settings .proxy-card .row-title small { margin-top: 8px; font-size: 14px; line-height: 22px; }
 .proxy-settings .proxy-card .row-control { flex: 0 1 280px; width: 280px; min-width: 0; }
@@ -67,7 +69,7 @@
 .proxy-text-button:focus-visible, .proxy-icon-button:focus-visible { outline: 2px solid #1677ff; outline-offset: 3px; }
 .proxy-text-button:disabled, .proxy-icon-button:disabled { opacity: .4; cursor: default; }
 .proxy-settings > .settings-section > .settings-note,
-.proxy-section-note { margin: 8px 0 16px; color: var(--text-hint); font-size: 14px; line-height: 22px; overflow-wrap: anywhere; }
+.proxy-section-note { margin: 8px 0 16px; color: #808080; font-size: 14px; line-height: 22px; overflow-wrap: anywhere; }
 .proxy-settings .proxy-card > .settings-note, .proxy-settings .proxy-card > .settings-empty { padding-block: 16px; margin: 0; }
 @media (max-width: 900px) {
   .settings-group-detail.is-proxy-page { padding-inline: 24px; }
@@ -79,16 +81,16 @@
 /* Each route reports its own result, drawn before its action icons, so running
    a test no longer pushes the sections below it down (issue #2425, PT-L1). */
 .proxy-status { flex-shrink: 0; font-size: 13px; line-height: 20px; }
-/* All four states clear the 4.5:1 floor the repository documents for text on
-   this surface (tokens.css). --text-hint is #666666 on #f8f8f8 = 5.41:1; the
-   success and danger tokens are the same two colours the rest of the settings
-   surface uses for the same meanings (issue #2425 review B1). */
-.proxy-status.is-untested { color: var(--text-hint); }
-.proxy-status.is-testing { display: inline-flex; align-items: center; gap: 6px; color: var(--text-hint); }
-/* --success (#1a8a5a) measures 4.10:1 on #f8f8f8, just under the floor, so the
-   success text takes the same green one step darker: #157d4c is 4.86:1. */
-.proxy-status.is-ok { color: #157d4c; }
-.proxy-status.is-failed { color: var(--danger); display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 6px; min-width: 0; }
+/* The design's four state colours, as the UI owner required (design first).
+   Measured on the panel's #fafafa: untested #8c8c8c = 3.22:1, success
+   #0f9d58 = 3.36:1, failure #d93026 = 4.57:1, secondary grey #808080 =
+   3.78:1. The first three greys/greens sit below the 4.5:1 floor the
+   repository documents; the owner chose design fidelity and accepted the gap
+   explicitly on #2425 and in the PR (issue #2425 review B1, second round). */
+.proxy-status.is-untested { color: #8c8c8c; }
+.proxy-status.is-testing { display: inline-flex; align-items: center; gap: 6px; color: #8c8c8c; }
+.proxy-status.is-ok { color: #0f9d58; }
+.proxy-status.is-failed { color: #d93026; display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .proxy-status-reason { font-size: 12px; line-height: 18px; overflow-wrap: anywhere; max-width: 32ch; }
 .proxy-status-spinner {
   width: 12px; height: 12px; border: 1.5px solid currentColor;
@@ -102,7 +104,7 @@
    (issue #2425, PT-C1). */
 .proxy-server-text { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; }
 .proxy-server-text > .proxy-server-name { flex: none; }
-.proxy-server-url { color: var(--text-hint); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
+.proxy-server-url { color: #808080; font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
 
 /* The design's controls on this page are 30 CSS px tall (issue #2425, PX-V3).
    Both dimensions: the rule above sets `min-height: 32px` at the same
