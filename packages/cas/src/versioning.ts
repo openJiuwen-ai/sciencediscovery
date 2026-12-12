@@ -89,6 +89,13 @@ interface ObjectIdentity {
 /** Stored-object identity; mediaType only decides whether the bytes are parsed as a record. */
 const admissionKey = (ref: ObjectRef): string => `${ref.pool}:${ref.digest}:${ref.size}`;
 
+/** Size is only an allocation hint: always read through EOF and hash the bytes.
+ * Large inputs amortize read scheduling; small files keep the usual 64 KiB buffer. */
+function fileContentStream(file: FileHandle, sizeHint: number | bigint) {
+  return file.createReadStream({ autoClose: false, start: 0,
+    highWaterMark: Math.min(1024 * 1024, Math.max(64 * 1024, Number(sizeHint))) });
+}
+
 /** Each pool is a standalone OCI image layout. Live refs are owned by SQLite, not index.json. */
 export class VersionStore {
   private initialized?: Promise<void>;
@@ -125,7 +132,7 @@ export class VersionStore {
       const source = await this.unchangedWorkspaceBytes(file, before, cached.ref);
       if (source) { this.workspaceFiles.set(key, { source, ref: cached.ref }); return cached.ref; }
     }
-    const ref = await this.publishWorkspaceFile(file);
+    const ref = await this.publishWorkspaceFile(file, before.size);
     const after = await file.stat({ bigint: true });
     if (!this.sameIdentity(before, after)) throw new Error("Workspace changed during snapshot");
     this.workspaceFiles.set(key, { source: after, ref });
@@ -141,11 +148,11 @@ export class VersionStore {
    * digest decides now: a present object is verified once per instance, an
    * absent one is copied from a second pass over the same handle.
    */
-  private async publishWorkspaceFile(file: FileHandle): Promise<DataRef> {
+  private async publishWorkspaceFile(file: FileHandle, sizeHint: bigint): Promise<DataRef> {
     await this.initialize();
     const digest = createHash("sha256");
     let size = 0;
-    for await (const chunk of file.createReadStream({ autoClose: false, start: 0 })) {
+    for await (const chunk of fileContentStream(file, sizeHint)) {
       const bytes = chunk as Buffer; digest.update(bytes); size += bytes.length;
     }
     const ref: DataRef = { pool: "data", digest: `sha256:${digest.digest("hex")}`, size, mediaType: "application/octet-stream" };
@@ -170,7 +177,7 @@ export class VersionStore {
       const output = await open(temporary, "wx", 0o600);
       try {
         const digest = createHash("sha256");
-        for await (const chunk of file.createReadStream({ autoClose: false, start: 0 })) {
+        for await (const chunk of fileContentStream(file, ref.size)) {
           const bytes = chunk as Buffer;
           digest.update(bytes);
           await output.writeFile(bytes);
@@ -204,7 +211,7 @@ export class VersionStore {
    */
   private async unchangedWorkspaceBytes(file: FileHandle, before: ObjectIdentity, ref: DataRef): Promise<ObjectIdentity | undefined> {
     const digest = createHash("sha256"); let size = 0;
-    for await (const chunk of file.createReadStream({ autoClose: false, start: 0 })) {
+    for await (const chunk of fileContentStream(file, before.size)) {
       const bytes = chunk as Buffer; digest.update(bytes); size += bytes.length;
     }
     if (size !== ref.size || digest.digest("hex") !== ref.digest.slice(7)) return undefined;
@@ -340,7 +347,7 @@ export class VersionStore {
       const file = await open(this.objectPath(ref), "r");
       const digest = createHash("sha256"); let size = 0;
       try {
-        for await (const chunk of file.createReadStream({ autoClose: false })) {
+        for await (const chunk of fileContentStream(file, ref.size)) {
           const bytes = chunk as Buffer; size += bytes.length; digest.update(bytes);
         }
       } finally { await file.close(); }

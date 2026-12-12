@@ -316,6 +316,49 @@ test("unchanged workspace snapshots reuse verified bytes but mutations and CAS t
   await assert.rejects(snapshotWorkspace(store, workspace), /integrity/);
 }));
 
+test("large workspace snapshots hash every block and the partial tail on cache hits", async (t) => fixture(async (store, root) => {
+  const path = resolve(root, "large-input");
+  const bytes = Buffer.alloc(2 * 1024 * 1024 + 17, 0x61);
+  await writeFile(path, bytes);
+  const copies = t.mock.method(store, "publishWorkspaceObject");
+  const file = await open(path, "r+");
+  try {
+    const first = await store.putWorkspaceFile(Buffer.from(path), file);
+    assert.equal(first.digest, `sha256:${sha256(bytes)}`);
+    assert.deepEqual(await store.putWorkspaceFile(Buffer.from(path), file), first);
+    assert.equal(copies.mock.callCount(), 1, "unchanged inputs are hashed but not copied again");
+  } finally { await file.close(); }
+  for (const offset of [0, 1024 * 1024 - 1, 1024 * 1024, 2 * 1024 * 1024, bytes.length - 1]) {
+    const changedFile = await open(path, "r+");
+    try {
+      bytes[offset] = 0x62;
+      await changedFile.write(bytes.subarray(offset, offset + 1), 0, 1, offset);
+      const changed = await store.putWorkspaceFile(Buffer.from(path), changedFile);
+      assert.equal(changed.size, bytes.length);
+      assert.equal(changed.digest, `sha256:${sha256(bytes)}`, `missed byte at ${offset}`);
+      assert.deepEqual(await store.readData(changed), bytes);
+    } finally { await changedFile.close(); }
+  }
+}));
+
+test("large workspace publication rejects a same-size rewrite between hashing and copying", async (t) => fixture(async (store, root) => {
+  const path = resolve(root, "changing-input");
+  const bytes = Buffer.alloc(2 * 1024 * 1024 + 17, 0x61);
+  await writeFile(path, bytes);
+  const publish = store.publishWorkspaceObject.bind(store);
+  t.mock.method(store, "publishWorkspaceObject", async (file, ref) => {
+    await file.write(Buffer.from("b"), 0, 1, 1024 * 1024);
+    await publish(file, ref);
+  });
+  const file = await open(path, "r+");
+  try {
+    await assert.rejects(store.putWorkspaceFile(Buffer.from(path), file), /Workspace changed during snapshot/);
+    const expected: DataRef = { pool: "data", digest: `sha256:${sha256(bytes)}`, size: bytes.length,
+      mediaType: "application/octet-stream" };
+    assert.equal(existsSync(store.objectPath(expected)), false, "changed bytes must not be published under the original digest");
+  } finally { await file.close(); }
+}));
+
 test("a same-size in-place rewrite never reuses stale workspace bytes", async () => fixture(async (store, root) => {
   const path = resolve(root, "same-size");
   for (let i = 0; i < 50; i++) {
