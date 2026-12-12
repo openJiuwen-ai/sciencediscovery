@@ -476,8 +476,11 @@ test("the ceiling counts both gutters and stops at the panel's own maximum", () 
   // is 12px too generous: 1500 - 84 - 512 = 904, and 1280 - 84 - 512 = 684.
   assert.equal(panelCeiling(1500), 904);
   assert.equal(panelCeiling(1280), 684);
-  // Wide enough, and the panel's own maximum is the ceiling instead.
-  assert.equal(panelCeiling(1800), PANEL_MAX_WIDTH);
+  // #2393: the design's panel takes about 70% of a 1920px window, so the
+  // panel's own maximum no longer stops it there; the transcript still keeps
+  // its minimum. Wide enough, and the maximum is the ceiling instead.
+  assert.equal(panelCeiling(1920), 1920 - PANEL_SHELL_RESERVE - PANEL_MIN_CHAT_WIDTH);
+  assert.equal(panelCeiling(2000), PANEL_MAX_WIDTH);
   assert.equal(clampPanelWidth(PANEL_MAX_WIDTH, 1500), 904);
 });
 
@@ -579,7 +582,7 @@ test("a wider remembered width survives a press against the ceiling", async () =
     assert.equal(latest?.width, 904);
     await act(async () => { latest?.nudge(PANEL_NUDGE_STRIDE); });
     assert.equal(shell.remembered(), PANEL_MAX_WIDTH);
-    await shell.resizeTo(1800);
+    await shell.resizeTo(2000);
     assert.equal(latest?.width, PANEL_MAX_WIDTH);
     await act(async () => { renderer.unmount(); });
   } finally {
