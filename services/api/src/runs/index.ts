@@ -107,6 +107,7 @@ import type {
   RuntimeSessionRun,
   RuntimeSettingsOverrides,
   RuntimeStatus,
+  ClientTurnOrigin,
   CreateSkillEvolutionRunRequest,
   SendMessageRequest,
   Session,
@@ -547,6 +548,17 @@ export function firstUserAuthoredMessage(previousMessages: ChatMessage[], curren
     message.role === "user" && (message.kind === undefined || message.kind === "message"));
 }
 
+/** The client's own continuation origin a request may declare, or `undefined`.
+ *
+ *  Only the two evolve endings are accepted. An unknown value must not be able
+ *  to hide a typed message from the transcript — or turn a person's turn into a
+ *  client notice — so anything else is treated as a message a person wrote. */
+export function clientTurnOrigin(body: SendMessageRequest): ClientTurnOrigin | undefined {
+  return body.clientOrigin === "auto_continue" || body.clientOrigin === "auto_resume"
+    ? body.clientOrigin
+    : undefined;
+}
+
 function writeSse(response: ServerResponse, event: RunStreamEvent, sequence?: number): void {
   if (!response.destroyed && !response.writableEnded) {
     if (sequence !== undefined) response.write(`id: ${sequence}\n`);
@@ -965,6 +977,11 @@ async function executeAgentRun(
   if (!modelContent) {
     throw new ApiStatusError(400, "Message content is required");
   }
+  // A client may declare that it sent this turn itself, and which of its own
+  // automatic continuations sent it. Only the two known origins are accepted: an
+  // unknown value must not be able to hide a typed message from the transcript,
+  // so anything else stays recorded as the person's own turn.
+  const clientOrigin = clientTurnOrigin(body);
   const session = store.getSession(sessionId);
   if (!session) {
     throw new ApiStatusError(404, "Session not found");
@@ -1240,12 +1257,16 @@ async function executeAgentRun(
   const quotaSettings = checkpointExecutionSettings?.quotas ?? store.getQuotaSettings();
   // A turn the runtime woke on its own has no user-authored body, so it is
   // recorded as a wake notice rather than as something the researcher typed.
+  // The same holds for a turn the client sent to carry a design forward: it is
+  // stored with its own kind, so the transcript, the conversation export and the
+  // Session's research goal can all tell it from a message a person wrote.
   const userMessage = configurationResume
     ? { id: persistedRun!.userMessageId!, role: "user" as const, content: "", createdAt: new Date().toISOString(),
       kind: "configuration_notice" as const, runtimeNotice: deliveredNotice }
     : await store.appendMessage(sessionId, "user", visibleContent, undefined,
       composerReferences, body.annotationIds, configurationContinuation ? "configuration_notice"
-        : deliveredNotice && !visibleContent ? "wake_notice" : "message",
+        : deliveredNotice && !visibleContent ? "wake_notice"
+        : clientOrigin === undefined ? "message" : "auto_continue_notice",
       undefined, deliveredNotice);
   if (!configurationResume && persistedRun) {
     // The queue hand-off drew the question as a leading row from the run's
@@ -3890,8 +3911,10 @@ async function createQueuedRunInner(
   if (skillAuthoringCommandPrompt(prompt)) {
     settingsSnapshot.enabledSkillIds = [...new Set([...settingsSnapshot.enabledSkillIds, "skill-creator"])];
   }
+  const queuedOrigin = clientTurnOrigin(body);
   let run = await store.createSessionRun({
     annotationIds: body.annotationIds,
+    ...(queuedOrigin ? { clientOrigin: queuedOrigin } : {}),
     prompt,
     references,
     sessionId,
@@ -4264,6 +4287,9 @@ export function scheduleSessionRuns(
             next.id,
             {
               annotationIds: next.annotationIds,
+              // The origin has to survive queueing: the write that marks the
+              // message happens here, after this rebuild, not at enqueue time.
+              ...(next.clientOrigin ? { clientOrigin: next.clientOrigin } : {}),
               // An automatic wake contributes no user-authored text; a delivery
               // riding along with a real request must not be glued onto it.
               content: next.automaticWake || next.configurationContinuation || next.configurationResume ? "" : next.prompt,

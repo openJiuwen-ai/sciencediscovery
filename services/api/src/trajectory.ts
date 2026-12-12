@@ -6,7 +6,7 @@ import {
 import {
   alignModelInput, object, redact,
   subagentUsageOf,
-  type TrajectoryAgent, type TrajectoryDetail, type TrajectoryInputRequest, type TrajectoryInputRows,
+  type TrajectoryAgent, type TrajectoryClientOrigin, type TrajectoryDetail, type TrajectoryInputRequest, type TrajectoryInputRows,
 } from "@sciencediscovery/trajectory";
 import type { SessionStore } from "./store.js";
 import { readPackageTrajectory, type PackageTrajectory } from "./research-package-trajectory.js";
@@ -52,7 +52,11 @@ interface RequestEntry {
   /** The recorded entry that opens this request's input. */
   entryId?: string;
   turn?: number;
+  /** The per-Agent trajectory id, not the Session Run id. */
   runId?: string;
+  /** The Session Run this request executed, from the Agent revision's
+   *  `requestExecutionId`; it is what a Run's own record is keyed by. */
+  requestExecutionId?: string;
   /** Present for imported requests; live requests read it from the version store. */
   input?: unknown;
   compaction?: unknown;
@@ -98,6 +102,9 @@ function packageInputRequests(archived: PackageTrajectory | undefined): RequestE
       id: entry.contextId, agentId: entry.agentId, entryId: entry.id,
       ...(typeof turn === "number" ? { turn } : {}),
       ...(typeof entry.runId === "string" ? { runId: entry.runId } : {}),
+      // Imported requests carry the execution id only when the package recorded
+      // it; without one the row simply stays unmarked rather than guessed at.
+      ...(typeof entry.requestExecutionId === "string" ? { requestExecutionId: entry.requestExecutionId } : {}),
       input: redact(context.input),
       compaction: object(rendered.compaction),
     });
@@ -113,6 +120,7 @@ function requestOrder(live: readonly TrajectoryRequestRef[], archived: readonly 
       id: request.id, agentId: request.agentId,
       ...(request.turn === undefined ? {} : { turn: request.turn }),
       ...(request.runId === undefined ? {} : { runId: request.runId }),
+      ...(request.requestExecutionId === undefined ? {} : { requestExecutionId: request.requestExecutionId }),
     })),
   ];
 }
@@ -126,6 +134,10 @@ function requestOrder(live: readonly TrajectoryRequestRef[], archived: readonly 
  */
 async function trajectoryInputRows(input: {
   sessionId: string;
+  /** Runs the client sent on its own, by id. The model input carries no
+   *  origin — the turn's text is deliberately unchanged — so this record is
+   *  what lets the ledger label the turn as the client's own. */
+  clientRuns: ReadonlyMap<string, TrajectoryClientOrigin>;
   live: {
     requests: readonly TrajectoryRequestRef[];
     modelInput(id: string): Promise<TrajectoryModelInput | undefined>;
@@ -144,6 +156,7 @@ async function trajectoryInputRows(input: {
         id: request.id, agentId: request.agentId,
         ...(request.turn === undefined ? {} : { turn: request.turn }),
         ...(request.runId === undefined ? {} : { runId: request.runId }),
+        ...(request.requestExecutionId === undefined ? {} : { requestExecutionId: request.requestExecutionId }),
       });
     }
   }
@@ -210,6 +223,22 @@ async function trajectoryInputRows(input: {
       continue;
     }
     const aligned = alignModelInput(prior?.input, current.input, { compaction: current.compaction });
+    // The turn this Run submitted is the *last* user row of its delta: one turn
+    // adds one user message, and the model input carries it last. Marking the
+    // whole delta would also mark earlier typed messages, because a request with
+    // no readable predecessor (the first request, or an imported/pruned history)
+    // reads its entire body as added — the same misclassification in the other
+    // direction. A person's Run carries no origin and keeps the plain user row.
+    // A Run's own record (and so its origin) is keyed by the Session Run id, not
+    // by the per-Agent trajectory id the request itself is named by; the Agent
+    // revision's `requestExecutionId` is the join.
+    const origin = request.requestExecutionId === undefined
+      ? undefined
+      : input.clientRuns.get(request.requestExecutionId);
+    let submitted = -1;
+    if (origin !== undefined) aligned.rows.forEach((row, position) => { if (row.kind === "user") submitted = position; });
+    const rows = submitted < 0 ? aligned.rows
+      : aligned.rows.map((row, position) => position === submitted ? { ...row, clientOrigin: origin } : row);
     requests.push({
       id, agentId: request.agentId,
       ...(request.turn === undefined ? {} : { turn: request.turn }),
@@ -222,7 +251,7 @@ async function trajectoryInputRows(input: {
       toolCount: toolCountOf(current.input),
       messageCount: messageCountOf(current.input),
       ...(first ? {} : { systemChanged: aligned.systemChanged === true, toolsChanged: aligned.toolsChanged === true }),
-      rows: aligned.rows, total: aligned.total, truncated: aligned.truncated,
+      rows, total: aligned.total, truncated: aligned.truncated,
     });
   }
   return { schemaVersion: 1, sessionId: input.sessionId, requests };
@@ -269,7 +298,9 @@ export async function sessionTrajectory(
     }
   };
   const recordedSteps = new Set<string>();
+  const clientRuns = new Map<string, TrajectoryClientOrigin>();
   for (const run of await store.listSessionRuns(sessionId)) {
+    if (run.clientOrigin !== undefined) clientRuns.set(run.id, run.clientOrigin);
     if (archivedRuns.has(run.id)) { archivedRunIds.add(run.id); continue; }
     signal.throwIfAborted();
     const streams = [{ id: "main", agentId: mainId }, ...children.map(child => ({ id: `subagent-${child.id}`, agentId: `subagent:${child.id}` }))];
@@ -339,7 +370,7 @@ export async function sessionTrajectory(
     live.index.warnings.push(`Only the newest ${maxEvents.toLocaleString("en-US")} recorded Run events are shown; ${omittedEvents.toLocaleString("en-US")} older events were left out to keep this view within its budget. Raise ${TRAJECTORY_MAX_EVENTS_ENV} to include more.`);
   }
   const inputRows = (ids: readonly string[]): Promise<TrajectoryInputRows> =>
-    trajectoryInputRows({ sessionId, live, archived, ids, signal });
+    trajectoryInputRows({ sessionId, clientRuns, live, archived, ids, signal });
   if (!archived) return { ...live, eventCounts, archivedRunIds, visitedStreams, inputRows };
   const untimed = [...(archived.index.untimedEntries ?? archived.index.historicalEntries ?? []), ...(live.index.untimedEntries ?? [])];
   const index = { ...live.index, agents: [...new Map([...archived.index.agents, ...live.index.agents].map((agent) => [agent.id, agent])).values()],

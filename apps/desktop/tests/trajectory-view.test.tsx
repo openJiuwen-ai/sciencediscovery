@@ -1139,6 +1139,40 @@ describe("trajectory board", () => {
     }
   });
 
+  it("labels a client-sent turn by its origin instead of with the reader's role", async () => {
+    // A continuation reaches the model as a user message, and the board draws
+    // model input. Labelling it "用户" would claim the reader wrote it, so the
+    // row's own origin decides the label; a typed row keeps the user label.
+    const entries = [{ id: "entry-a1", agentId: "main:s", kind: "output", eventType: "model.completed",
+      label: "model.completed", timestamp: "2026-12-04T10:00:02.000Z", turn: 1, contextId: "context:one" }];
+    const stub = new StubClient()
+      .reply({ schemaVersion: 1, sessionId: "s", capturedAt: "2026-12-04T10:05:00.000Z",
+        agents: [{ id: "main:s", label: "Main" }], entries, warnings: [] })
+      .reply({ schemaVersion: 1, sessionId: "s", requests: [{
+        id: "context:one", agentId: "main:s", turn: 1, first: true,
+        rows: [
+          { kind: "user", text: "typed question", position: 0 },
+          { kind: "user", text: "继续步骤 1/4。", position: 1, clientOrigin: "auto_continue" },
+        ],
+      }] })
+      .reply({ entry: entries[0], value: {}, context: { input: { history: [] } } });
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
+    });
+    try {
+      await settle();
+      const labels = view.root.findAll((node) => node.props?.className === "trajectory-kind"
+        && node.props["data-kind"] === "user").map((node) => node.children.join(""));
+      assert.deepEqual(labels, [TEXT.trajectoryView.kind.user, TEXT.trajectoryView.kind.clientContinuation]);
+      assert.ok(markup(view).includes("继续步骤 1/4。"), "the turn itself is still on the board");
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
   it("marks the requests that sit between the first page and the loaded tail", async () => {
     const entries = Array.from({ length: 25 }, (_, index) => ({
       id: `entry-${index}`, agentId: "main:s", kind: "output", eventType: "model.completed",

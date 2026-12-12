@@ -27,6 +27,10 @@ import type { RunReplay } from "../run-stream/replay.js";
  * `undefined` when the anchor is gone, is not a user message, or is a synthetic
  * one (a wake or a configuration resume with no visible text). Sending a guess —
  * or nothing at all — is exactly what this feature avoids.
+ *
+ * A client auto-continuation is re-sendable, but only on the client's own
+ * channel: the caller reads the run's `clientOrigin` and routes it there. The
+ * text is returned here so the failure card keeps its retry after settle.
  */
 export function retryAnchorContent(
   replay: RunReplay,
@@ -38,8 +42,10 @@ export function retryAnchorContent(
   // An automatic wake and a configuration resume are persisted as user-role
   // messages with a synthetic body, sometimes empty. Sending one of those would
   // press a control that does nothing (the send path refuses an empty prompt)
-  // or repeat text the reader never wrote, so neither is re-sendable.
-  if (anchor.kind !== undefined && anchor.kind !== "message") return undefined;
+  // or repeat text the reader never wrote, so neither is re-sendable. A client
+  // auto-continuation is different: it is a real instruction the design still
+  // owes, and the caller re-sends it through the client channel that marked it.
+  if (anchor.kind !== undefined && anchor.kind !== "message" && anchor.kind !== "auto_continue_notice") return undefined;
   if (anchor.content.trim() === "") return undefined;
   return anchor.content;
 }

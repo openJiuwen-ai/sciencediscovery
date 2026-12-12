@@ -28,6 +28,11 @@
  * ending is answered once per design, with a sentence that names the one thing
  * the turn owed.
  *
+ * Neither sentence is the reader's. Both leave through
+ * `sendAutoContinuation`, which marks the turn as the client's own, so the
+ * transcript, the conversation export and the research package say who wrote
+ * it instead of growing a user bubble nobody typed.
+ *
  * A design started *with* pauses is never pushed: it is waiting for a reader by
  * construction. It still has an ending that needs saying, though. When such a
  * turn stops on a checkpoint the model wrote as prose, there is no card and no
@@ -42,7 +47,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import type { EvolveCheckpointMode } from "@sciencediscovery/schema";
+import type { ClientTurnOrigin, EvolveCheckpointMode } from "@sciencediscovery/schema";
 
 import type { RunStreamState } from "../run-stream/model.js";
 import { TEXT } from "../text.js";
@@ -143,7 +148,16 @@ export interface AutoContinueInput {
   running: boolean;
   /** The run that just ended — the answer it wrote lives here. */
   run: RunStreamState;
-  send: (text: string) => void;
+  /** The one channel this hook may send a continuation on.
+   *
+   *  It is deliberately not the ordinary user send: what a person types is
+   *  stored as their own message, and a turn the client writes on its own must
+   *  be stored with its own marker so the transcript, the exports and the
+   *  Session's research goal can tell it apart. `origin` names the ending that
+   *  sent it. Two call sites — the automatic card and the cardless stall — and
+   *  any automatic continuation added later go through here, which is what
+   *  keeps a new one from bypassing the marker. */
+  sendAutoContinuation: (text: string, origin: ClientTurnOrigin) => void;
   sessionId?: string;
 }
 
@@ -213,7 +227,7 @@ function lastTurnCalled(run: RunStreamState, name: string): boolean {
 }
 
 export function useAutoContinue({
-  checkpointMode, design, running, run, searchStarted, send, sessionId,
+  checkpointMode, design, running, run, searchStarted, sendAutoContinuation, sessionId,
 }: AutoContinueInput): AutoContinueState {
   const wasRunning = useRef(false);
   /** The ending already carried forward, as `autoContinueKey` spells it. A
@@ -275,11 +289,11 @@ export function useAutoContinue({
     writeRefused(undefined);
     writeNotice(undefined);
   }, [sessionId]);
-  // Read at fire time so a new `send` identity does not re-run the check.
-  const latestSend = useRef(send);
+  // Read at fire time so a new `sendAutoContinuation` identity does not re-run the check.
+  const latestAutoSend = useRef(sendAutoContinuation);
   useEffect(() => {
-    latestSend.current = send;
-  }, [send]);
+    latestAutoSend.current = sendAutoContinuation;
+  }, [sendAutoContinuation]);
   useEffect(() => {
     if (checkpointMode !== undefined) observedPace.current = { pace: checkpointMode, sessionId };
   }, [checkpointMode, sessionId]);
@@ -322,7 +336,7 @@ export function useAutoContinue({
       writeRefused(undefined);
       writeNotice(undefined);
       carried.current = key;
-      latestSend.current(TEXT.evolve.checkpoint.autoContinue(next.step, next.total));
+      latestAutoSend.current(TEXT.evolve.checkpoint.autoContinue(next.step, next.total), "auto_continue");
       return;
     }
     // The same stall, one shape later, for a design started *with* pauses: the
@@ -391,7 +405,7 @@ export function useAutoContinue({
     }
     carried.current = key;
     writeNotice(undefined);
-    latestSend.current(TEXT.evolve.checkpoint.autoResume);
+    latestAutoSend.current(TEXT.evolve.checkpoint.autoResume, "auto_resume");
   }, [checkpointMode, design, run, running, searchStarted, sessionId]);
 
   return { notice, refusedStep };

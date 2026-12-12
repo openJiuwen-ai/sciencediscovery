@@ -97,6 +97,7 @@ import type {
   ApprovalMode,
   ArtifactReviewRun,
   ChatMessage,
+  ClientTurnOrigin,
   ExecutionRun,
   ModelProfile,
   ModelProvider,
@@ -179,9 +180,15 @@ export interface ConfirmRequest {
 
 /** The composer's optimistic echo of the message being sent. It is replaced by
  *  the server's persisted copy at the post-run refresh, so the timeline shows
- *  the question while it is still streaming. */
+ *  the question while it is still streaming.
+ *
+ *  `kind` is set only for a turn the client sent on its own: the echo is then
+ *  drawn the way the server will store it (a client notice, not the reader's
+ *  bubble). Without it the live transcript would still impersonate the reader
+ *  for the length of the turn, even though the stored row is marked. */
 export interface PendingMessage {
   content: string;
+  kind?: ChatMessage["kind"];
 }
 
 export type { PreviewSlot, TabState } from "./preview-tabs.js";
@@ -390,7 +397,7 @@ export interface WorkspaceActions {
   /** Ask the coordinator to stop whatever it is running for this session. */
   stopReview: () => Promise<void>;
   selectModel: (modelId: string) => Promise<void>;
-  send: (content: string) => Promise<void>;
+  send: (content: string, clientOrigin?: ClientTurnOrigin) => Promise<void>;
   /** Cancel one queued run of the open session. The server refuses it once
    *  the run has started, so the answer's status decides the notice: a
    *  cancelled queue slot is quiet, anything else tells the reader to use
@@ -2257,7 +2264,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
 
   // ── sending ──────────────────────────────────────────────────────────────
   const send = useCallback(
-    async (content: string) => {
+    async (content: string, clientOrigin?: ClientTurnOrigin) => {
       const text = content.trim();
       if (text === "") return;
       // A run in flight does not swallow this message: the server queues it
@@ -2277,8 +2284,12 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
         configurationRefreshEpoch.current += 1;
         // Shown from the press, before the Session exists: the composer clears
         // its box on submit, and a message that disappears for the length of a
-        // create request reads as a press that was dropped.
-        setPendingMessage({ content: text });
+        // create request reads as a press that was dropped. A client-sent turn
+        // carries the note the server will store it with, so the live echo is
+        // already drawn as the client's own rather than as the reader's.
+        setPendingMessage(clientOrigin === undefined
+          ? { content: text }
+          : { content: text, kind: "auto_continue_notice" });
       }
       // A Session created for this message starts empty: the sentence is on its
       // way to the transcript, so carrying it as the new Session's draft would
@@ -2315,7 +2326,7 @@ export function useWorkspace(client: ApiClient, onAuthRejected: () => void): Wor
       // client disconnect — so this only reclaims the connection.
       if (queuedBehindActiveRun) queueWiresRef.current.add(controller);
       try {
-        await streamMessage(client, session, { content: text }, applyEvent(session, queuedBehindActiveRun), controller.signal, {
+        await streamMessage(client, session, { content: text, ...(clientOrigin === undefined ? {} : { clientOrigin }) }, applyEvent(session, queuedBehindActiveRun), controller.signal, {
           // One low-key notice for the whole stream, and only when something
           // was actually missing: the run went on, so this is not an error.
           onSkippedFrames: (count) => toast(TEXT.conversation.malformedFrames(count), "info"),

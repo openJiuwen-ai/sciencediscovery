@@ -217,7 +217,7 @@ import { SkillManager } from "./SkillManager.js";
 import { RunnerEnvironmentSettings } from "./RunnerEnvironmentSettings.js";
 import { OrchestrationPanel, SpecialistManager, SubagentCards } from "./Orchestration.js";
 import { SubagentConversation } from "./SubagentConversation.js";
-import { WakeNotice, type ActivityRecordTarget } from "./WakeNotice.js";
+import { ClientContinuationNotice, WakeNotice, type ActivityRecordTarget } from "./WakeNotice.js";
 import {
   QuotaSettingsEditor,
   RuntimeStatusPanel,
@@ -5801,6 +5801,11 @@ export function App({ initialToken }: { initialToken?: string } = {}) {
                         />
                       ) : block.message.kind === "wake_notice" && block.message.runtimeNotice ? (
                         <WakeNotice agentLabel={wakeNoticeAgentLabel} notice={block.message.runtimeNotice} onOpenRecord={revealActivityRecord} />
+                      ) : block.message.kind === "auto_continue_notice" ? (
+                        // A client continuation is a user-role message the model
+                        // reads, but the reader did not write it. It gets the
+                        // system record's role and shape, not the researcher's.
+                        <ClientContinuationNotice content={block.message.content} />
                       ) : (
                         <article id={messageAnchorId(block.message.id)} tabIndex={-1} className={`message ${block.message.role}${block.message.kind === "review_notice" ? " review-notice" : block.message.kind === "timeout_notice" ? " timeout-notice" : ""}`}>
                           <div className="avatar">{block.message.role === "user" ? t("app.roleYou") : block.message.kind === "review_notice" ? <CheckIcon size={16} /> : <BrandIcon size={19} />}</div>

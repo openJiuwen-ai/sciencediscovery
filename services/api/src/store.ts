@@ -8319,6 +8319,7 @@ export class SessionStore {
     wakeAfterRunId?: string;
     wakeAttempt?: number;
     annotationIds?: string[];
+    clientOrigin?: SessionRun["clientOrigin"];
     prompt: string;
     references?: ComposerReference[];
     retryOfRunId?: string;
@@ -8340,6 +8341,7 @@ export class SessionStore {
         ...(input.automaticWake ? { automaticWake: true } : {}),
         ...(input.wakeAfterRunId ? { wakeAfterRunId: input.wakeAfterRunId } : {}),
         ...(input.wakeAttempt !== undefined ? { wakeAttempt: input.wakeAttempt } : {}),
+        ...(input.clientOrigin ? { clientOrigin: input.clientOrigin } : {}),
         annotationIds: [...new Set(input.annotationIds ?? [])],
         createdAt: new Date().toISOString(),
         id: randomUUID(),

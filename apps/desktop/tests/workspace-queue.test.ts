@@ -128,6 +128,9 @@ function queuedRun(id: string, prompt: string, queueOrder: number) {
 function queueBackend(options: { runs?: unknown[]; streams?: Array<(server: { recordQueued: (run: { id: string; status: string }) => void }, index: number) => Response> } = {}) {
   const streams = options.streams ?? [];
   const seen: string[] = [];
+  /** The body of every message wire opened, in order: what the client actually
+   *  posted, which is where the marked channel is visible on the wire. */
+  const bodies: string[] = [];
   let streamCount = 0;
   /** The runs the server holds: the case's declarations, plus whatever a
    *  stream confirmed queued — the honest read after a queued submit. */
@@ -168,13 +171,15 @@ function queueBackend(options: { runs?: unknown[]; streams?: Array<(server: { re
       }
       return Promise.reject(new Error(`unexpected ${path}`));
     },
-    fetchStream: () => {
+    fetchStream: (_path: string, init?: { body?: string }) => {
+      bodies.push(init?.body ?? "");
       const respond = streams[streamCount] ?? (() => new Response(""));
       streamCount += 1;
       return Promise.resolve(respond({ recordQueued }, streamCount - 1));
     },
   };
   return {
+    bodies,
     client: client as unknown as ApiClient,
     seen,
     /** The wire's own record: a frame that confirms a queue slot is also the
@@ -386,6 +391,50 @@ test("a send while a run is live joins the queue and leaves the live run alone",
   // wire's end must find nothing to follow, or the case would hand a spinning
   // follow→settle loop to whichever test runs next.
   backend.runs = [];
+  closeWires();
+  await act(async () => {
+    await tick();
+  });
+  close();
+});
+
+test("the client's own channel marks the wire and its echo; a typed send does neither", async () => {
+  // The reader's channel and the client's own channel share one send path, and
+  // only the origin distinguishes them. Both halves matter: the request body
+  // decides how the server stores the turn, and the optimistic echo decides how
+  // the live transcript draws it while the turn streams.
+  const backend = queueBackend({
+    streams: [
+      () => liveSse([{ run: queuedRun("auto", "继续步骤 1/4。", 1), type: "run.queued" }]).response,
+      () => liveSse([{ run: queuedRun("typed", "typed question", 2), type: "run.queued" }]).response,
+    ],
+  });
+  const harness = mount(backend.client);
+  const close = await harness.open();
+
+  void harness.workspace.actions.send("继续步骤 1/4。", "auto_continue");
+  await act(async () => {
+    await tick();
+  });
+  assert.deepEqual(harness.workspace.state.pendingMessage, { content: "继续步骤 1/4。", kind: "auto_continue_notice" },
+    "the client's own turn is echoed as a notice, not as the reader's bubble");
+  assert.deepEqual(JSON.parse(backend.bodies.at(-1)!), { clientOrigin: "auto_continue", content: "继续步骤 1/4。" },
+    "the wire carries the origin the server stores the turn with");
+
+  closeWires();
+  await act(async () => {
+    await tick();
+  });
+  assert.equal(harness.workspace.state.pendingMessage, undefined, "the turn's echo is cleared when it settles");
+
+  void harness.workspace.actions.send("typed question");
+  await act(async () => {
+    await tick();
+  });
+  assert.deepEqual(harness.workspace.state.pendingMessage, { content: "typed question" },
+    "a typed send keeps the ordinary echo");
+  assert.deepEqual(JSON.parse(backend.bodies.at(-1)!), { content: "typed question" },
+    "a typed send declares no origin");
   closeWires();
   await act(async () => {
     await tick();

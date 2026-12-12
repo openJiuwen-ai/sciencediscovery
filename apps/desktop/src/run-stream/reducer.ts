@@ -107,6 +107,7 @@ export function reduceRunStream(
       return {
         ...advanced,
         blockedReason: undefined,
+        clientOrigin: event.run.clientOrigin,
         prompt: event.run.prompt,
         runId: event.run.id,
         userMessageId: event.run.userMessageId ?? advanced.userMessageId,
@@ -247,6 +248,7 @@ export function reduceRunStream(
       return {
         ...advanced,
         ...runTimes(advanced, event.run),
+        clientOrigin: event.run?.clientOrigin ?? advanced.clientOrigin,
         // The snapshot the scheduler's takeover carries names the question
         // and its persisted message the same way the queue's own confirmation
         // did — the hand-off replays both events from cursor 0, and either

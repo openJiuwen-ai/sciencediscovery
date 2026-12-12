@@ -481,6 +481,9 @@ export const ZH = {
       system: "系统",
       context: "上下文",
       user: "用户",
+      /* 模型输入里这句话的文本没变，但它不是用户打的：客户端自己把停在
+         半路的自动设计推下去。板上必须写出来，否则又变成冒充用户。 */
+      clientContinuation: "客户端自动续跑",
       assistant: "助手",
       tool: "工具",
       toolResult: "工具结果",
@@ -934,6 +937,9 @@ export const ZH = {
       timeout_notice: "超时",
       configuration_notice: "配置更新",
       wake_notice: "中断恢复",
+      /* 这一回合不是用户打的：客户端自己把停在半路的自动设计推下去。
+         它照旧进模型上下文，但读的人必须看得出话不是自己说的。 */
+      auto_continue_notice: "客户端自动续跑",
     } as Record<string, string>,
     /** Fills in a cancellation whose reason the stream did not carry. */
     cancelledReason: "运行已取消",

@@ -67,8 +67,16 @@ export interface LedgerIndex {
   warnings?: readonly string[];
 }
 
+/** Where a user row came from when the application sent it rather than a
+ *  person: the evolve automatic continuations. The server derives it from the
+ *  Run's own record, never from the row text. */
+export type LedgerClientOrigin = "auto_continue" | "auto_resume";
+
 export interface LedgerInputRow {
   kind: "user" | "context" | "compacted" | "trimmed";
+  /** User rows: the application sent this turn itself, so the view must not
+   *  label it with the reader's own role. */
+  clientOrigin?: LedgerClientOrigin;
   text?: string;
   source?: string;
   position?: number;
@@ -117,6 +125,8 @@ export type LedgerRowKind =
 export interface LedgerRow {
   key: string;
   kind: LedgerRowKind;
+  /** User rows: the application sent the turn, not the reader. */
+  clientOrigin?: LedgerClientOrigin;
   /** Source text: a message preview, a tool name or a marker. The view adds labels. */
   text: string;
   /** Context rows: stable source key from the server (`durable:…`, `attachment:…`). */
@@ -464,6 +474,7 @@ export function buildLedger(
             key: `input:${request.id}:${position}`,
             kind: row.kind,
             text: row.text ?? "",
+            ...(row.clientOrigin === undefined ? {} : { clientOrigin: row.clientOrigin }),
             ...(row.source === undefined ? {} : { source: row.source }),
             requestId: request.id,
             ...(entryRepresentative.get(request.id) === undefined ? {} : { entryId: entryRepresentative.get(request.id) }),

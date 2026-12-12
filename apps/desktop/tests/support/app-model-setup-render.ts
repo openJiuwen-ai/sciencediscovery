@@ -7,6 +7,7 @@ import React from "react";
 import { DEFAULT_REVIEWER_SPECIALIST_LEVEL } from "@sciencediscovery/schema";
 import { act, create, type ReactTestInstance } from "./dom-renderer.js";
 import type {
+  ChatMessage,
   ModelProfile,
   ModelProvider,
   ModelUsageBucket,
@@ -15,6 +16,8 @@ import type {
   ScientificArtifactVersion,
   Session,
   SessionArtifactOutput,
+  SessionRun,
+  SessionRunEvent,
   SessionUsageSummary,
   WorkbenchSearchResult,
 } from "../../src/api/types.js";
@@ -104,6 +107,15 @@ const data: { models: ModelProfile[]; projects: Project[]; sessions: Session[]; 
 };
 const inbox: Project = { id: "inbox", name: "Inbox", kind: "inbox", createdAt: now, remoteRunnerHostIds: [], settingsOverrides: {} };
 const calls: string[] = [];
+/** The message posts of the auto-continuation scenario, in order: the client's
+ *  own turn is asserted on the wire it actually posts. */
+const messageBodies: string[] = [];
+let releaseContinuation: (() => void) | undefined;
+/** One SSE response body from the frames a run emits. */
+function sseResponse(events: unknown[]): Response {
+  return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""),
+    { status: 200, headers: { "content-type": "text/event-stream" } });
+}
 const providerTokens: string[] = [];
 let renewedToken: string | undefined;
 let refreshGate: Promise<void> | undefined;
@@ -149,8 +161,17 @@ const SEARCH_SCENARIOS = new Set([
   "search-artifact-hit-cross-session",
   "search-artifact-hit-no-session",
 ]);
+/** One stored message of a seeded session. The detail route answers with these
+ *  objects as they are, so `kind` reaches the transcript unchanged. */
+type SeededMessage = {
+  content: string;
+  createdAt: string;
+  id: string;
+  kind?: ChatMessage["kind"];
+  role: "user" | "assistant";
+};
 /** Session details whose transcript is not empty; an empty one is the welcome page (#2217). */
-const sessionDetails = new Map<string, Array<{ content: string; createdAt: string; id: string; role: "user" | "assistant" }>>();
+const sessionDetails = new Map<string, SeededMessage[]>();
 let searchHit: WorkbenchSearchResult | undefined;
 let searchOtherSessionId: string | undefined;
 let searchArtifacts = (_sessionId: string): SessionArtifactOutput[] => [];
@@ -229,10 +250,80 @@ if (SEARCH_SCENARIOS.has(scenario)) {
   if (scenario === "search-artifact-hit-no-session") searchHit = { ...searchHit, sessionId: undefined };
 }
 
+/**
+ * The retry scenario's two conversations: the client's own continuation failed
+ * in one, the reader's typed question in the other. Both runs are finished, so
+ * the App rebuilds them from their event logs — the path a reload takes — and
+ * each failure card's 重试 has to leave on the channel its turn came from.
+ */
+const retryRuns = new Map<string, SessionRun[]>();
+const retryEvents = new Map<string, SessionRunEvent[]>();
+let retrySessions: { client: Session; typed: Session } | undefined;
+if (scenario === "evolve-auto-retry") {
+  data.models = [first];
+  const project: Project = { ...inbox, id: "retry-project", name: "Retry project", kind: undefined };
+  data.projects.push(project);
+  const continuation = TEXT.evolve.checkpoint.autoContinue(1, 4);
+  const answer = ["```evolve-checkpoint", "step: 1", "total: 4", "pace: auto", "title: 度量", "---", "body", "```"].join("\n");
+  const snapshot = (id: string, sessionId: string, prompt: string, status: SessionRun["status"], clientOrigin?: "auto_continue") => ({
+    annotationIds: [], clientOrigin, createdAt: now, id, prompt, queueOrder: 1,
+    references: [], sessionId, settingsSnapshot: {} as SessionRun["settingsSnapshot"], status,
+  });
+  /** The event log one failed run left behind: queued with its own question, then
+   *  the failure. The queue frame is where the reducer reads `clientOrigin`. */
+  const seed = (
+    session: Session,
+    runId: string,
+    prompt: string,
+    questions: SeededMessage[],
+    clientOrigin?: "auto_continue",
+  ): void => {
+    sessionDetails.set(session.id, questions);
+    const run: SessionRun = {
+      ...snapshot(runId, session.id, prompt, "failed", clientOrigin),
+      error: "gateway stalled",
+      userMessageId: questions[questions.length - 1]?.id,
+    };
+    retryRuns.set(session.id, [run]);
+    retryEvents.set(`${session.id}/${runId}`, [
+      {
+        createdAt: now, runId, sessionId: session.id, sequence: 1,
+        event: { type: "run.queued", run: snapshot(runId, session.id, prompt, "queued", clientOrigin) },
+      },
+      {
+        createdAt: now, runId, sessionId: session.id, sequence: 2,
+        event: { type: "run.failed", error: "gateway stalled", errorCode: "server-error" },
+      },
+    ]);
+  };
+  const clientSession = newSession(project.id);
+  clientSession.title = "Stalled design";
+  seed(clientSession, "run-client", continuation, [
+    { content: "开始", createdAt: now, id: "client-question", role: "user" },
+    { content: `第一步记录完成。\n\n${answer}`, createdAt: now, id: "client-answer", kind: "message", role: "assistant" },
+    // The client's own turn, stored marked: no person typed it.
+    { content: continuation, createdAt: now, id: "client-notice", kind: "auto_continue_notice", role: "user" },
+  ], "auto_continue");
+  const typedSession = newSession(project.id);
+  typedSession.title = "Typed question";
+  typedSession.updatedAt = new Date(Date.parse(now) - 1_000).toISOString();
+  seed(typedSession, "run-typed", "把结果整理成表格", [
+    { content: "把结果整理成表格", createdAt: now, id: "typed-question", role: "user" },
+  ]);
+  retrySessions = { client: clientSession, typed: typedSession };
+}
+
 globalThis.fetch = async (input, init = {}) => {
   const url = new URL(String(input), "http://render.example.test");
   const path = url.pathname;
   const method = init.method ?? "GET";
+  // The continuation scenario needs the settle that follows a finished turn to
+  // take a moment, as a real read does: the auto-continue hook decides in the
+  // effect that follows the turn ending, and an instant re-read would reset the
+  // run state before that effect runs (the live app sees a real round trip).
+  if (scenario === "evolve-auto-continue" && method === "GET" && /^\/api\/sessions\/[^/]+(?:\/runs)?$/u.test(path)) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
   calls.push(`${method} ${path}`);
   let result: unknown;
   if (url.hostname === "api.github.com") result = { stargazers_count: 1 };
@@ -317,6 +408,11 @@ const state = url.searchParams.get("state") ?? "active";
     return new Response(artifactContents.get(versionId) ?? "", {
       headers: { "content-type": "text/markdown" },
     });
+  } else if (method === "GET" && /^\/api\/sessions\/[^/]+\/runs$/u.test(path) && retryRuns.has(path.split("/")[3] ?? "")) {
+    // A finished run of this Session still has a failure card to press.
+    result = retryRuns.get(path.split("/")[3]!) ?? [];
+  } else if (method === "GET" && /^\/api\/sessions\/[^/]+\/runs\/[^/]+\/events$/u.test(path)) {
+    result = retryEvents.get(`${path.split("/")[3]}/${path.split("/")[5]}`) ?? [];
   } else if (/^\/api\/sessions\/[^/]+\/(artifact-outputs|artifacts|execution-runs|files|runs)$/u.test(path)) result = [];
   // Opening a session reads its Idea Tree researches, and asks the legacy graph
   // route when there are none; both are product calls rather than unexpected
@@ -341,7 +437,37 @@ const state = url.searchParams.get("state") ?? "active";
   } else if (method === "GET" && /^\/api\/sessions\/[^/]+\/configuration-requests$/u.test(path)) result = { items: [] };
   else if (/^\/api\/sessions\/[^/]+\/settings$/u.test(path)) result = settings(data.sessions.find(session => path.includes(session.id)));
   else if (method === "POST" && /^\/api\/sessions\/[^/]+\/messages$/u.test(path)) {
-    // A run's message post opens an event stream. This scenario only asserts
+    const body = String(init.body ?? "{}");
+    messageBodies.push(body);
+    if (scenario === "evolve-auto-continue") {
+      // The send is posted before the App's effect has recorded its Session, and
+      // a wire that answered in this same tick would have every frame dropped.
+      // A real request does not come back that fast.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const sessionId = path.split("/")[3]!;
+      const snapshot = (prompt: string, status: string) => ({
+        annotationIds: [], createdAt: now, id: "run-evolve", prompt, queueOrder: 1,
+        references: [], sessionId, settingsSnapshot: {}, status,
+      });
+      if (messageBodies.length === 1) {
+        // A no-confirm design ends its turn on an automatic card. Nobody is
+        // typing, and the card offers nothing to press.
+        const card = ["```evolve-checkpoint", "step: 1", "total: 4", "pace: auto", "title: 度量", "---", "body", "```"].join("\n");
+        return sseResponse([
+          { run: snapshot("开始", "queued"), type: "run.queued" },
+          { model: { name: first.name }, runId: "run-evolve", settings: {}, type: "run.started" },
+          { files: [], message: { content: `第一步记录完成。\n\n${card}`, createdAt: now, id: "answer-evolve", kind: "message", role: "assistant" }, type: "run.completed" },
+        ]);
+      }
+      // The client's own continuation: hold its wire open so the optimistic
+      // echo is on screen, then end it like any other turn.
+      return new Promise<Response>((resolve) => {
+        releaseContinuation = () => resolve(sseResponse([
+          { run: { ...snapshot("继续步骤 1/4。", "completed"), id: "run-continuation" }, status: "completed", type: "run.status" },
+        ]));
+      });
+    }
+    // A run's message post opens an event stream. These scenarios only assert
     // that the post happened after the token refresh, not what the run said.
     return new Response("", { status: 200, headers: { "content-type": "text/event-stream" } });
   }
@@ -429,6 +555,15 @@ async function typeDraft(value: string): Promise<void> {
 }
 function classNames(className: unknown): string[] {
   return String(className ?? "").split(" ").filter(Boolean);
+}
+/** The failure card's 重试, as the reader would press it. */
+function retryButton(): ReactTestInstance | undefined {
+  const found = root().findAll((node) => node.type === "button" && node.props.className === "run-failure-retry");
+  if (found.length > 1) assert.fail(`expected one retry control, found ${found.length}`);
+  const control = found[0];
+  if (control === undefined) return undefined;
+  assert.equal(control.props.disabled, false, "the retry control is offered");
+  return control;
 }
 function activeGroupText(): string {
   const active = root().findAllByType("button").filter(node => classNames(node.props.className).includes("is-active")
@@ -520,6 +655,59 @@ try {
     await act(async () => { closeSettings(); });
     assert.equal(root().findByType(Composer).props.specialistsEpoch, before + 1,
       "visiting Experts from another settings pane must refresh the composer catalog");
+  } else if (scenario === "evolve-auto-continue") {
+    assertModel();
+    // A no-confirm design ends on an automatic card, and the client is the only
+    // participant that can start the next turn. That turn has to leave on the
+    // client's own channel, marked, and its live echo must not be a bubble the
+    // reader appears to have typed.
+    const onSend = root().findByType(Composer).props.onSend;
+    assert.ok(typeof onSend === "function");
+    await act(async () => { onSend("开始"); });
+    // One `act` per tick: a single long act batches the whole turn, and the
+    // effect that decides the continuation never sees the run start. Real
+    // frames arrive across many commits.
+    for (let tick = 0; tick < 120 && messageBodies.length < 2; tick += 1) {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    }
+    assert.ok(messageBodies.length >= 2, "the client's own continuation was not posted; requests: " + calls.slice(-8).join(", "));
+    const typed = JSON.parse(messageBodies[0]!) as { clientOrigin?: string };
+    const continuation = JSON.parse(messageBodies[1]!) as { clientOrigin?: string; content?: string };
+    assert.equal(typed.clientOrigin, undefined, "the reader's own send declares no origin");
+    assert.equal(continuation.clientOrigin, "auto_continue", "the App's auto channel marks its turn on the wire");
+    assert.equal(continuation.content, TEXT.evolve.checkpoint.autoContinue(1, 4));
+    const hasClass = (node: ReactTestInstance, name: string) => classNames(node.props.className).includes(name);
+    const notices = root().findAll((node) => hasClass(node, "is-notice"));
+    assert.ok(notices.some((node) => text(node).includes(TEXT.evolve.checkpoint.autoContinue(1, 4))),
+      "the pending echo is drawn as the client's notice");
+    const userRows = root().findAll((node) => hasClass(node, "message") && hasClass(node, "user"));
+    assert.ok(!userRows.some((node) => text(node).includes(TEXT.evolve.checkpoint.autoContinue(1, 4))),
+      "no user bubble is drawn for the continuation");
+    releaseContinuation?.();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+  } else if (scenario === "evolve-auto-retry") {
+    assertModel();
+    const continuation = TEXT.evolve.checkpoint.autoContinue(1, 4);
+    // The continuation's run failed, and the App rebuilt it from its event log:
+    // the failure card carries the control the reader presses after a reload.
+    await waitFor(() => retryButton() !== undefined, "the failed continuation's retry control");
+    await click(retryButton()!);
+    await waitFor(() => messageBodies.length === 1, "the retried continuation's post");
+    const retried = JSON.parse(messageBodies[0]!) as { clientOrigin?: string; content?: string };
+    assert.equal(retried.content, continuation, "the retry sends the same instruction again");
+    assert.equal(retried.clientOrigin, "auto_continue",
+      "a retried client turn goes back out on the client's channel, not the reader's");
+    // The reader's own question is retried as the reader's own message.
+    assert.ok(retrySessions !== undefined);
+    retrySessions.typed.updatedAt = new Date(Date.parse(retrySessions.client.updatedAt) + 5_000).toISOString();
+    await act(async () => { renderer?.unmount(); });
+    await act(async () => { renderer = create(React.createElement(App, { initialToken: randomUUID() })); });
+    await waitFor(() => retryButton() !== undefined, "the typed turn's retry control");
+    await click(retryButton()!);
+    await waitFor(() => messageBodies.length === 2, "the retried typed message");
+    const typedRetry = JSON.parse(messageBodies[1]!) as { clientOrigin?: string; content?: string };
+    assert.equal(typedRetry.content, "把结果整理成表格");
+    assert.equal(typedRetry.clientOrigin, undefined, "a typed turn's retry declares no origin");
   } else if (scenario === "new-project") {
     assertModel();
     // Exercise the real Composer -> App -> create-project API callback; the

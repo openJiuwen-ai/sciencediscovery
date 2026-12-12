@@ -12,7 +12,17 @@ export interface SessionTrajectorySource {
   agentAliases?: Record<string, string>;
 }
 /** One recorded request in the order the Agent made it. */
-export interface TrajectoryRequestRef { id: string; agentId: string; turn?: number; runId?: string }
+export interface TrajectoryRequestRef {
+  id: string;
+  agentId: string;
+  turn?: number;
+  /** The per-Agent trajectory id this request belongs to (`AgentStateSnapshot.trajectoryId`). */
+  runId?: string;
+  /** The Session Run this request executed, from the Agent revision's
+   *  `requestExecutionId`. Distinct from `runId`; absent when the record
+   *  predates the revision or an imported package does not carry it. */
+  requestExecutionId?: string;
+}
 /** The exact model input of one request, plus the compaction policy statistics it recorded. */
 export interface TrajectoryModelInput { input: unknown; config?: unknown; compaction?: unknown }
 interface Assembly { capturedAt?: string; state: AgentStateRef; modelContext: AgentStateRef; turn: number; trace?: unknown }
@@ -451,6 +461,7 @@ export async function openSessionTrajectory(dataDir: string, source: SessionTraj
       id, agentId: context.agentId,
       ...(Number.isFinite(context.assembly.turn) ? { turn: context.assembly.turn } : {}),
       ...(context.runId === undefined ? {} : { runId: context.runId }),
+      ...(context.requestId === undefined ? {} : { requestExecutionId: context.requestId }),
     };
   });
   const inputs = new Map<string, Promise<TrajectoryModelInput | undefined>>();

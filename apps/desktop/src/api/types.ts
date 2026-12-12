@@ -59,6 +59,7 @@ export type {
   ArtifactReviewRun,
   ArtifactVersionProvenance,
   ChatMessage,
+  ClientTurnOrigin,
   ComposerReference,
   ComposerReferenceKind,
   ConnectorManifest,
