@@ -199,15 +199,23 @@ python -c "import importlib.util; print(importlib.util.find_spec('sciencediscove
 - **It prints `True`** (source/dev install, the package is importable): stage the file from the
   package as before — `python -c "import shutil, sciencediscovery_evolve.evaluator_support as s;
   shutil.copy(s.__file__, '.')"`.
-- **It prints `False`, packaged app**: the frozen services launcher (`sd-services.exe` on Windows,
-  `sd-services` on macOS) carries the readable file as data. Probe for the launcher and, when it is
-  reachable, run `<services-exe> evaluator-support --copy-to .` — it writes a byte-identical
-  `./evaluator_support.py`, replacing any older copy. `<services-exe> evaluator-support
-  --print-path` prints the source path without writing anything.
+- **It prints `False`, packaged app**: the frozen services launcher carries the readable file as
+  data. Its path is fixed by the installer payload, so look in these two places and use the first
+  one that exists:
+  - `<install>/resources/envs-template/frozen/sd-services/sd-services/sd-services.exe` on Windows,
+    the same path with a bare `sd-services` on macOS (the install root is wherever the app was
+    installed; this is the `envs-template` onedir the shell hands the backend as
+    `SCIENCE_AGENT_SD_SERVICES_EXE`);
+  - the dev rail, `<dataDir>/frozen/sd-services/sd-services/sd-services(.exe)`, or
+    `<repo>/.tmp-freeze-dist/sd-services/sd-services.exe` in the freeze sandbox.
+
+  With a reachable launcher, run `<services-exe> evaluator-support --copy-to .` — it writes a
+  byte-identical `./evaluator_support.py`, replacing any older copy. `<services-exe>
+  evaluator-support --print-path` prints the source path without writing anything.
 - **Neither is reachable** (the usual packaged `run_shell`: a different interpreter with no access
   to the install tree): skip the local rehearsal of the deadline and rely on the probe. That is the
-  normal state, not "evolve is not initialised" — do not retry it and do not report it as a
-  failure.
+  **expected** outcome there, not "evolve is not initialised" — do not retry it, do not report it
+  as a failure, and do not spend turns hunting for another way in.
 
 Whichever way the probe goes, write the evaluator against the facility, never against a wait
 timeout: it must use `call_with_deadline`, `pristine` and `candidate_copy` even when the local

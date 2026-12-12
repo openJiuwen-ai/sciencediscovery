@@ -26,7 +26,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,9 +54,21 @@ function sha256(path: string): string {
 }
 
 /** Run the dispatcher unfrozen: a bare checkout must be enough (that is the
- * whole point of dispatching this entry above the static import surface). */
-function runEntry(args: string[]) {
-  return spawnSync(PY as string, [ENTRY, ...args], { encoding: "utf8" });
+ * whole point of dispatching this entry above the static import surface).
+ * `env` is layered over this process's environment, so a case can pin (or
+ * delete) SD_EXEC_TREE without losing TMPDIR/PATH. */
+function runEntry(args: string[], env: NodeJS.ProcessEnv = {}) {
+  return spawnSync(PY as string, [ENTRY, ...args], {
+    encoding: "utf8",
+    env: { ...process.env, ...env },
+  });
+}
+
+/** The environment a child needs to PLAY a frozen exe of the given tree: the
+ * services runtime hook pins SD_EXEC_TREE=services at build time, and the jw
+ * spec pins "jw", so these are the two frozen shapes the dispatcher can see. */
+function frozenEnv(tree: "jw" | "services"): NodeJS.ProcessEnv {
+  return { ...process.env, SD_EXEC_TREE: tree };
 }
 
 /** A scratch directory outside the checkout, removed even when an assert throws. */
@@ -92,12 +104,21 @@ test("the services entry table lists evaluator-support, and the usage names both
 
   // Placement: the handler has to precede the static import surface, or the
   // contract's own verification command dies on a checkout with no sd packages.
-  const handlerIdx = src.indexOf('if __name__ == "__main__" and sys.argv[1:2] == [_EVALUATOR_SUPPORT_ENTRY]');
+  // The gate function and its use in the module-level dispatch are both above
+  // the imports, so a frozen jw exe reaches main() and the unfrozen command
+  // never loads a tree at all.
+  const gateIdx = src.indexOf("def _evaluator_support_serviceable()");
+  const dispatchIdx = src.indexOf("and _evaluator_support_serviceable()");
   const importIdx = src.indexOf("from sciencediscovery_evolve.server import main as _e_evolve");
-  assert.ok(handlerIdx > 0, "the entry must dispatch itself at module level");
+  assert.ok(gateIdx > 0, "the gate must exist");
+  assert.ok(dispatchIdx > 0, "the module-level dispatch must consult the gate");
+  assert.ok(
+    src.includes('sys.argv[1:2] == [_EVALUATOR_SUPPORT_ENTRY]'),
+    "the module-level dispatch must still key on the entry name",
+  );
   assert.ok(importIdx > 0, "the services static import surface must still exist");
   assert.ok(
-    handlerIdx < importIdx,
+    gateIdx < importIdx && dispatchIdx < importIdx,
     "the data-only entry must dispatch BEFORE the static import surface, or it cannot run on a bare checkout",
   );
 });
@@ -227,7 +248,7 @@ test("frozen (_MEIPASS) serves the staged data file, not evaluator_support.__fil
     ].join("\n"),
     "utf8",
   );
-  const res = spawnSync(PY as string, [wrapper], { encoding: "utf8" });
+  const res = spawnSync(PY as string, [wrapper], { encoding: "utf8", env: frozenEnv("services") });
   assert.equal(res.status, 0, `the frozen-shaped run must succeed (stderr: ${res.stderr})`);
   assert.equal(
     readFileSync(join(out, "evaluator_support.py"), "utf8"),
@@ -249,7 +270,7 @@ test("frozen (_MEIPASS) serves the staged data file, not evaluator_support.__fil
     ].join("\n"),
     "utf8",
   );
-  const printed = spawnSync(PY as string, [pathWrapper], { encoding: "utf8" });
+  const printed = spawnSync(PY as string, [pathWrapper], { encoding: "utf8", env: frozenEnv("services") });
   assert.equal(printed.status, 0, `the frozen --print-path must succeed (stderr: ${printed.stderr})`);
   assert.equal(
     printed.stdout.trim(),
@@ -277,11 +298,108 @@ test("a frozen payload without the staged file fails with `sd-entry:`, not a tra
     ].join("\n"),
     "utf8",
   );
-  const res = spawnSync(PY as string, [wrapper], { encoding: "utf8" });
+  const res = spawnSync(PY as string, [wrapper], { encoding: "utf8", env: frozenEnv("services") });
   assert.notEqual(res.status, 0, "a missing payload file must fail");
   assert.match(res.stderr, /sd-entry: evaluator-support: no readable source at /, "the error must name the entry and the missing path");
   assert.match(res.stderr, /evaluator_support\.py/, "the error must name the missing file");
   assert.ok(!/Traceback/.test(res.stderr), `no traceback: ${res.stderr}`);
+});
+
+// ---------------------------------------------------------------------------
+// 4b. which runs may serve the entry at all
+// ---------------------------------------------------------------------------
+
+test("a frozen jw exe does NOT accept evaluator-support: unknown entry, exit 3", (t) => {
+  if (!PY) { t.skip(NO_PY); return; }
+  // Only the services payload stages the data file, so a frozen sd-jw exe must
+  // fall through to the ordinary entry flow. Accepting the name there could
+  // only fail later with "no readable source", which reads like a broken
+  // install rather than a command that exe never had. The payload here DOES
+  // contain a sentinel, so a wrongly-dispatched entry would succeed and fail
+  // the assertion below.
+  //
+  // The jw static import surface (`from jiuwenswarm... import main`) cannot be
+  // satisfied from a bare checkout, so the wrapper stubs it: this case is about
+  // the argv gate, not about whether jiuwenswarm is installed.
+  const dir = scratch(t, "frozen-jw");
+  const payload = join(dir, "payload");
+  mkdirSync(join(payload, "sciencediscovery_evolve"), { recursive: true });
+  writeFileSync(
+    join(payload, "sciencediscovery_evolve", "evaluator_support.py"),
+    "SENTINEL = 'must-not-be-served-by-jw'\n",
+    "utf8",
+  );
+
+  for (const tree of [undefined, "jw"] as const) {
+    const label = tree ?? "unset";
+    const out = join(dir, `out-${label}`);
+    const wrapper = join(dir, `run_frozen_${label}.py`);
+    writeFileSync(
+      wrapper,
+      [
+        "import importlib.abc, importlib.machinery, runpy, sys, types",
+        "",
+        "class _Stub(importlib.abc.MetaPathFinder, importlib.abc.Loader):",
+        "    def find_spec(self, fullname, path=None, target=None):",
+        '        if fullname.split(".")[0] in ("jiuwenswarm", "jiuwenbox"):',
+        "            return importlib.machinery.ModuleSpec(fullname, self)",
+        "        return None",
+        "    def create_module(self, spec):",
+        "        module = types.ModuleType(spec.name)",
+        "        module.__path__ = []  # a package, so submodule imports resolve",
+        "        module.main = lambda *args, **kwargs: None",
+        "        return module",
+        "    def exec_module(self, module):",
+        "        pass",
+        "",
+        "sys.meta_path.insert(0, _Stub())",
+        `sys._MEIPASS = ${JSON.stringify(payload)}`,
+        `sys.argv = [${JSON.stringify(ENTRY)}, "evaluator-support", "--copy-to", ${JSON.stringify(out)}]`,
+        `runpy.run_path(${JSON.stringify(ENTRY)}, run_name="__main__")`,
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const env = { ...process.env };
+    if (tree === undefined) delete env.SD_EXEC_TREE; else env.SD_EXEC_TREE = tree;
+    const res = spawnSync(PY as string, [wrapper], { encoding: "utf8", env });
+    assert.equal(res.status, 3, `frozen/${label} must exit 3, not dispatch (stderr: ${res.stderr})`);
+    assert.match(
+      res.stderr,
+      /sd-entry: unknown entry 'evaluator-support'/,
+      `frozen/${label} must report the name as unknown, the pre-entry contract`,
+    );
+    assert.ok(!/Traceback/.test(res.stderr), `frozen/${label} must not leak a traceback: ${res.stderr}`);
+    assert.equal(
+      existsSync(out),
+      false,
+      `frozen/${label} must not write anything -- the sentinel was there and must stay unused`,
+    );
+  }
+});
+
+test("unfrozen dispatch ignores SD_EXEC_TREE: the bare-checkout command always copies", (t) => {
+  if (!PY) { t.skip(NO_PY); return; }
+  // The contract's own verification command runs this file directly with the
+  // DEFAULT `jw` tree, so the gate must never apply when nothing is frozen.
+  const dir = scratch(t, "unfrozen-tree");
+  for (const tree of ["jw", "services"] as const) {
+    const out = join(dir, tree);
+    const res = runEntry(["evaluator-support", "--copy-to", out], { SD_EXEC_TREE: tree });
+    assert.equal(res.status, 0, `unfrozen/${tree} must copy (stderr: ${res.stderr})`);
+    assert.equal(sha256(join(out, "evaluator_support.py")), sha256(SOURCE), `unfrozen/${tree} bytes`);
+  }
+  // ... and with the variable absent altogether, which is the documented
+  // invocation in the issue.
+  const env = { ...process.env };
+  delete env.SD_EXEC_TREE;
+  const out = join(dir, "unset");
+  const res = spawnSync(PY as string, [ENTRY, "evaluator-support", "--copy-to", out], {
+    encoding: "utf8",
+    env,
+  });
+  assert.equal(res.status, 0, `unfrozen/unset must copy (stderr: ${res.stderr})`);
+  assert.equal(sha256(join(out, "evaluator_support.py")), sha256(SOURCE), "unfrozen/unset bytes");
 });
 
 // ---------------------------------------------------------------------------
