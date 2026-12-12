@@ -40,6 +40,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 const SANDBOX_NETWORK_FIELDS = [
   "allowPrivateNetwork",
   "allowedDomains",
+  "domainNotes",
+  "domainAddresses",
   "egressProxyPolicy",
   "mode",
 ] as const satisfies readonly (keyof SandboxNetworkSettings)[];
@@ -99,7 +101,33 @@ export function normalizeSandboxNetworkSettings(value: unknown): SandboxNetworkS
   }
   // Catalogs written before this field existed behave as the shared default.
   const egressProxyPolicy = normalizeEgressProxyPolicy(value.egressProxyPolicy ?? PROXY_POLICY_INHERIT);
-  return { allowPrivateNetwork, allowedDomains, egressProxyPolicy, mode };
+  const domainNotes: Record<string, string> = {};
+  if (value.domainNotes !== undefined) {
+    if (!isRecord(value.domainNotes) || Object.values(value.domainNotes).some(note => typeof note !== "string")) {
+      throw rejectSandboxNetworkSettings("Domain notes must be an object of strings");
+    }
+    for (const [domain, note] of Object.entries(value.domainNotes)) {
+      const key = normalizeSandboxAllowedDomains([domain])[0]!;
+      if (allowedDomains.includes(key) && (note as string).trim()) domainNotes[key] = (note as string).trim();
+    }
+  }
+  // The address as typed, kept for display only. It must name an allowed host;
+  // anything else is dropped rather than rejected, so an old client's payload
+  // still saves (#2426 SL-T1).
+  const domainAddresses: Record<string, string> = {};
+  if (value.domainAddresses !== undefined) {
+    if (!isRecord(value.domainAddresses) || Object.values(value.domainAddresses).some(address => typeof address !== "string")) {
+      throw rejectSandboxNetworkSettings("Domain addresses must be an object of strings");
+    }
+    for (const [domain, address] of Object.entries(value.domainAddresses)) {
+      const key = normalizeSandboxAllowedDomains([domain])[0]!;
+      const typed = (address as string).trim();
+      if (allowedDomains.includes(key) && typed) domainAddresses[key] = typed.slice(0, 2048);
+    }
+  }
+  return { allowPrivateNetwork, allowedDomains, egressProxyPolicy, mode,
+    ...(Object.keys(domainNotes).length ? { domainNotes } : {}),
+    ...(Object.keys(domainAddresses).length ? { domainAddresses } : {}) };
 }
 
 /** Fill missing fields from the fallback (catalog migration / partial PUT). */
@@ -112,6 +140,8 @@ export function resolveSandboxNetworkSettings(
   return normalizeSandboxNetworkSettings({
     allowPrivateNetwork: value.allowPrivateNetwork ?? fallback.allowPrivateNetwork,
     allowedDomains: value.allowedDomains ?? fallback.allowedDomains,
+    domainNotes: value.domainNotes ?? fallback.domainNotes,
+    domainAddresses: value.domainAddresses ?? fallback.domainAddresses,
     egressProxyPolicy: value.egressProxyPolicy ?? fallback.egressProxyPolicy,
     mode: value.mode ?? fallback.mode,
   });

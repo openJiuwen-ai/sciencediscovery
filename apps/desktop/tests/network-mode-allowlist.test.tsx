@@ -32,7 +32,7 @@ import { TEXT } from "../src/text.js";
 import { NetworkSettings } from "../src/views/settings/NetworkSettings.js";
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from "./support/dom-renderer.js";
 
-const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:windows", "arch:amd64", "arch:arm64"] });
 Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
 
 const sandbox = TEXT.settings.network.sandbox;
@@ -106,217 +106,76 @@ async function mount(client: Client, onConfirm: (request: ConfirmRequest) => voi
 }
 
 function pill(view: ReactTestRenderer, label: string): ReactTestInstance {
-  const node = view.root
-    .findAllByType("button")
-    .find((item) => typeof item.props["aria-pressed"] === "boolean" && item.children.includes(label));
-  assert.ok(node, `Missing pill: ${label}`);
-  return node;
+  return view.root.findByProps({ "aria-label": label });
+}
+async function press(node: ReactTestInstance) {
+  await act(async () => { await node.props.onClick(); await flush(); });
 }
 
-function button(view: ReactTestRenderer, label: string): ReactTestInstance {
-  const node = view.root.findAllByType("button").find((item) => item.children.includes(label));
-  assert.ok(node, `Missing button: ${label}`);
-  return node;
-}
-
-async function press(node: ReactTestInstance): Promise<void> {
-  await act(async () => {
-    (node.props.onClick as () => void)();
-    await flush();
-  });
-}
-
-const domainsBox = (view: ReactTestRenderer) => view.root.findByProps({ "aria-label": sandbox.domains });
-
-/** Typing into the box is the draft and nothing else: no request leaves the page. */
-async function typeDomains(view: ReactTestRenderer, text: string): Promise<void> {
-  await act(async () => {
-    (domainsBox(view).props.onChange as (event: { target: { value: string } }) => void)({ target: { value: text } });
-    await flush();
-  });
-}
-
-test("无网络 keeps the saved allowlist on the wire and in the draft (#1399)", async () => {
+test("none preserves saved domains and selecting allowlist restores them", async () => {
   const client = new Client(settings());
   const view = await mount(client);
   try {
-    assert.equal(domainsBox(view).props.value, savedDomains.join("\n"));
-
     await press(pill(view, sandbox.modeNone));
-
-    // The regression: `none` used to be sent as `{ mode: "none", allowedDomains: [] }`.
-    assert.equal(puts(client).length, 1);
-    assert.deepEqual(puts(client)[0], { ...settings(), mode: "none" });
-
-    // A toggle is not the save button: it must not raise the empty-list hint.
-    assert.ok(!JSON.stringify(view.toJSON()).includes(sandbox.emptyDomains));
-
-    // Back to 域名白名单: the draft still carries the same hosts, and 保存 is
-    // the only thing that writes them.
+    assert.deepEqual(client.settings.allowedDomains, savedDomains);
     await press(pill(view, sandbox.modeAllowlist));
-    assert.equal(puts(client).length, 1, "picking 域名白名单 stages the mode instead of writing");
-    assert.equal(domainsBox(view).props.value, savedDomains.join("\n"));
-
-    await press(button(view, sandbox.saveDomains));
-    assert.equal(puts(client).length, 2);
-    assert.deepEqual(puts(client)[1], { ...settings(), mode: "domain-allowlist" });
-  } finally {
-    await act(async () => view.unmount());
-  }
+    assert.equal(client.settings.mode, "domain-allowlist");
+    assert.deepEqual(client.settings.allowedDomains, savedDomains);
+  } finally { await act(async () => view.unmount()); }
 });
 
-test("开放网络 still clears the allowlist behind its confirmation (#1399)", async () => {
+test("open requires confirmation and clears domains only after acceptance", async () => {
   const client = new Client(settings());
   const confirms: ConfirmRequest[] = [];
-  const view = await mount(client, (request) => confirms.push(request));
+  const view = await mount(client, request => confirms.push(request));
   try {
     await press(pill(view, sandbox.modeOpen));
-
-    // 开放网络 keeps its confirmation, and nothing is written until it is accepted.
+    assert.equal(puts(client).length, 0);
     assert.equal(confirms.length, 1);
+    await act(async () => { await confirms[0]!.onAccept(); await flush(); });
+    assert.equal(client.settings.mode, "open");
+    assert.deepEqual(client.settings.allowedDomains, []);
+  } finally { await act(async () => view.unmount()); }
+});
+
+test("empty allowlist is staged without enabling access; deleting its final entry disables access", async () => {
+  const client = new Client({ ...settings("none"), allowedDomains: [] });
+  const view = await mount(client);
+  try {
+    await press(pill(view, sandbox.modeAllowlist));
     assert.equal(puts(client).length, 0);
-
-    await act(async () => {
-      await confirms[0]!.onAccept();
-      await flush();
-    });
-
-    assert.deepEqual(puts(client)[0], { ...settings(), allowedDomains: [], mode: "open" });
-    assert.equal(domainsBox(view).props.value, "");
-  } finally {
-    await act(async () => view.unmount());
-  }
+    assert.equal(client.settings.mode, "none");
+  } finally { await act(async () => view.unmount()); }
+  const saved = new Client({ ...settings(), allowedDomains: ["example.org"], domainNotes: { "example.org": "note" } });
+  const list = await mount(saved);
+  try {
+    await press(list.root.findByProps({ "aria-label": `${sandbox.deleteEntry}: example.org` }));
+    assert.equal(saved.settings.mode, "none");
+    assert.deepEqual(saved.settings.allowedDomains, []);
+    assert.deepEqual(saved.settings.domainNotes, {});
+  } finally { await act(async () => list.unmount()); }
 });
 
-test("无网络 keeps domains the service already stores while the box stays inert (#1399)", async () => {
-  // A catalog that already holds `none` with domains: the page must show the
-  // saved hosts once 域名白名单 is picked, without a write in between.
-  const client = new Client({ ...settings("none") });
+test("the list shows the address as typed while the rule stays the host", async () => {
+  const client = new Client({ ...settings(), allowedDomains: ["example.org"],
+    domainAddresses: { "example.org": "https://example.org/research" } } as never);
   const view = await mount(client);
   try {
-    assert.equal(domainsBox(view).props.value, "", "the box is disabled outside the allowlist mode");
-
-    await press(pill(view, sandbox.modeAllowlist));
-
-    assert.equal(puts(client).length, 0);
-    assert.equal(domainsBox(view).props.value, savedDomains.join("\n"));
-  } finally {
-    await act(async () => view.unmount());
-  }
+    const text = JSON.stringify(view.toJSON());
+    assert.ok(text.includes("https://example.org/research"), `the typed address is not shown: ${text.slice(0, 400)}`);
+    // Deleting drops the display address with the rule.
+    await press(view.root.findByProps({ "aria-label": `${sandbox.deleteEntry}: example.org` }));
+    assert.equal(JSON.stringify(client.settings).includes("example.org/research"), false);
+  } finally { await act(async () => view.unmount()); }
 });
 
-test("a 无网络 press keeps allowlist text that was typed but not saved (#1399)", async () => {
-  // The refetch a successful 无网络 write triggers must not replace the box
-  // with the server's (unchanged) list: the text is the user's.
+test("a failed deletion preserves the entry and reports the failure", async () => {
   const client = new Client(settings());
-  const view = await mount(client);
-  const typed = `${savedDomains.join("\n")}\ntyped-but-unsaved.example`;
-  try {
-    await typeDomains(view, typed);
-    assert.equal(puts(client).length, 0, "typing is a draft, not a write");
-
-    await press(pill(view, sandbox.modeNone));
-    assert.deepEqual(puts(client)[0], { ...settings(), mode: "none" });
-
-    await press(pill(view, sandbox.modeAllowlist));
-    assert.equal(domainsBox(view).props.value, typed, "the unsaved entry came back with the rest");
-
-    await press(button(view, sandbox.saveDomains));
-    assert.equal(puts(client).length, 2);
-    assert.deepEqual(puts(client)[1], {
-      ...settings(),
-      allowedDomains: [...savedDomains, "typed-but-unsaved.example"],
-      mode: "domain-allowlist",
-    });
-  } finally {
-    await act(async () => view.unmount());
-  }
-});
-
-test("a half-typed list survives 无网络 from 开放网络 and 保存 writes it (#1399)", async () => {
-  // The state the desktop E2E fixture starts from — 开放网络 with no domains —
-  // plus one entry typed into the box and never saved. 无网络 must not turn
-  // that into the empty-list hint.
-  const client = new Client(openSettings());
+  client.rejectNextPut = "save failed";
   const view = await mount(client);
   try {
-    await press(pill(view, sandbox.modeAllowlist));
-    assert.equal(puts(client).length, 0, "opening the box is a stage, not a write");
-    assert.equal(domainsBox(view).props.value, "");
-
-    await typeDomains(view, "pypi.org");
-    await press(pill(view, sandbox.modeNone));
-    assert.deepEqual(puts(client)[0], { ...openSettings(), mode: "none" });
-
-    await press(pill(view, sandbox.modeAllowlist));
-    assert.equal(domainsBox(view).props.value, "pypi.org", "the half-typed list came back");
-    assert.ok(!JSON.stringify(view.toJSON()).includes(sandbox.emptyDomains));
-
-    await press(button(view, sandbox.saveDomains));
-    assert.equal(puts(client).length, 2);
-    assert.deepEqual(puts(client)[1], {
-      ...openSettings(),
-      allowedDomains: ["pypi.org"],
-      mode: "domain-allowlist",
-    });
-    assert.ok(!JSON.stringify(view.toJSON()).includes(sandbox.emptyDomains), "保存 accepted the typed host");
-  } finally {
-    await act(async () => view.unmount());
-  }
-});
-
-test("a failed refetch after 无网络 cannot leak stale text into a later 保存 (#1399)", async () => {
-  // The read that follows the 无网络 write fails, so the parked text never meets
-  // the answer it was parked for. The next successful read — the one 保存 asks
-  // for — is a newer policy and must replace it.
-  const client = new Client(settings());
-  const view = await mount(client);
-  const stale = `${savedDomains.join("\n")}\nTYPED-OLD.example`;
-  try {
-    await typeDomains(view, stale);
-    client.failGets = 1;
-    await press(pill(view, sandbox.modeNone));
-    assert.deepEqual(puts(client)[0], { ...settings(), mode: "none" });
-
-    await press(pill(view, sandbox.modeAllowlist));
-    await typeDomains(view, "NEW-SAVED.example");
-    await press(button(view, sandbox.saveDomains));
-
-    assert.deepEqual(puts(client)[1]?.allowedDomains, ["NEW-SAVED.example"]);
-    assert.equal(domainsBox(view).props.value, "NEW-SAVED.example", "the box shows the list that was saved");
-    assert.ok(!String(domainsBox(view).props.value).includes("TYPED-OLD"), "no stale text survived the failed read");
-
-    // A second press cannot silently write the abandoned list back either.
-    await press(button(view, sandbox.saveDomains));
-    assert.deepEqual(puts(client)[2]?.allowedDomains, ["NEW-SAVED.example"]);
-  } finally {
-    await act(async () => view.unmount());
-  }
-});
-
-test("a refused 无网络 write keeps the typed list and can still be saved (#1399)", async () => {
-  const client = new Client(settings());
-  const view = await mount(client);
-  const typed = `${savedDomains.join("\n")}\ntyped-but-unsaved.example`;
-  try {
-    await typeDomains(view, typed);
-    client.rejectNextPut = "sandbox policy is locked";
-    await press(pill(view, sandbox.modeNone));
-
-    // The pill is back on the policy the server still holds, the reason is on
-    // screen, and the text is the user's — the press was refused, not the entry.
-    assert.equal(pill(view, sandbox.modeAllowlist).props["aria-pressed"], true);
-    assert.ok(JSON.stringify(view.toJSON()).includes("sandbox policy is locked"));
-    assert.equal(domainsBox(view).props.value, typed);
-
-    await press(button(view, sandbox.saveDomains));
-    assert.deepEqual(puts(client)[1], {
-      ...settings(),
-      allowedDomains: [...savedDomains, "typed-but-unsaved.example"],
-      mode: "domain-allowlist",
-    });
-    assert.ok(!JSON.stringify(view.toJSON()).includes("sandbox policy is locked"));
-  } finally {
-    await act(async () => view.unmount());
-  }
+    await press(view.root.findByProps({ "aria-label": `${sandbox.deleteEntry}: example.org` }));
+    assert.deepEqual(client.settings.allowedDomains, savedDomains);
+    assert.ok(JSON.stringify(view.toJSON()).includes("save failed"));
+  } finally { await act(async () => view.unmount()); }
 });

@@ -1922,6 +1922,22 @@ export const EN: Text = {
       sandbox: {
         heading: "Sandbox network",
         mode: "Sandbox network mode",
+        noneDescription: "Prevent external network access. Tasks can only run in the local environment.",
+        allowlistDescription: "Allow only domains in the allowlist. Other external network requests are blocked.",
+        openDescription: "Allow external network access without restricting target domains. This may increase the risk of sensitive data leaving the sandbox.",
+        listTitle: "Allowed domains",
+        listHint: "Only domains in this list are allowed.",
+        addEntry: "Add allowed domain",
+        editEntry: "Edit allowed domain",
+        address: "Website address",
+        addressHint: "Enter a domain or URL. URLs are converted to domains; rules cover the entire domain, not a URL path.",
+        note: "Note (optional)",
+        notePlaceholder: "Add a note",
+        cancelEntry: "Cancel",
+        deleteEntry: "Delete allowed domain",
+        duplicateEntry: "This domain is already in the allowlist.",
+        invalidAddress: "Enter a domain such as example.org or *.example.org:443.",
+        confirmEntry: "Confirm",
         modeNone: "No network",
         modeAllowlist: "Domain allowlist",
         modeOpen: "Open network",
@@ -1944,10 +1960,11 @@ export const EN: Text = {
         saveDomains: "Save",
         scope: "Applies only to run_shell and code inside the sandbox; this is the starting policy for each execution, and an approval only widens that one execution.",
         approvalNote:
-          "Approving a network request in a conversation adds those exact hosts to the single execution that uses that authorization and never writes them into this setting;"
-          + " allowing the same hosts for the rest of this Agent run is what stops the card from reappearing."
-          + " Denying leaves this setting unchanged and blocks only the sandbox channel, because host execution is not subject to the sandbox network policy."
-          + " Under Full access approval mode these requests are approved without a card, and under No network one approval still gives that execution a temporary allowlist of exactly those hosts.",
+          "When an Agent needs a restricted domain, authorization is requested according to the current approval mode. In Open network mode, network requests are approved automatically without confirmation."
+          + "\n"
+          + "An authorization applies to that one execution only. If you keep allowing it for this Agent run, later requests for the same domain will not show another card. None of these authorizations change the network settings here."
+          + "\n"
+          + "This policy applies only to run_shell and code inside the sandbox. Under Full access approval mode these requests are approved without a card. Denying leaves this setting unchanged and blocks only the sandbox channel, because host execution is not subject to the sandbox network policy; under No network, one approval still gives that execution a temporary allowlist of exactly those hosts.",
         /** [mac-direct] Installation-level opt-in. With it on, local code
          *  execution leaves the sandbox: the full local execution stack is
          *  affected — the Agent's own ephemeral Shell/Python and evolution
@@ -2232,7 +2249,7 @@ export const EN: Text = {
         skills: { label: "Skills", description: "Create, import, edit, enable, or disable skills" },
         mcp: { label: "MCP servers", description: "Manage built-in and custom MCP services and choose the tool sources sessions use by default" },
         specialists: { label: "Specialists", description: "Reusable instructions and tool bundles" },
-        "sandbox-network": { label: "Sandbox network", description: "Network access for run_shell" },
+        "sandbox-network": { label: "Sandbox network", description: "Network access permissions for commands (run_shell)" },
         remote: { label: "Runtime environments", description: "Runner connections, resources, scientific environments and global package sources" },
         quotas: { label: "Run quotas", description: "Concurrency, output, workspace and upload limits" },
         web: { label: "Web search", description: "Search, webpage fetching and cache for the active backend" },

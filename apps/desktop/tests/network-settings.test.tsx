@@ -117,7 +117,7 @@ function label(node: ReactTestInstance): string {
 }
 
 function pill(root: ReactTestInstance, text: string): ReactTestInstance {
-  const found = root.findAll((node) => node.type === "button" && label(node).trim() === text);
+  const found = root.findAll((node) => node.type === "button" && (node.props["aria-label"] ?? label(node).trim()) === text);
   assert.equal(found.length, 1, `expected one button labelled ${text}`);
   return found[0]!;
 }
