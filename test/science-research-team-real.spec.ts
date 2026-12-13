@@ -101,14 +101,23 @@ test("TC-E2E-01 research team with custom Specialist and MCP signoff", { tag: ["
     expect(specialistResponse.ok()).toBe(true); specialist = (await specialistResponse.json()).id;
     const skillResponse = await page.request.post(`${apiBaseUrl()}/api/skills`, { headers, data: {
       name: "science-research-team-plus-signoff", description: "Use for combined scientific literature and data research with final delivery audit. Extends the built-in science-research-team.",
-      instructions: extension(specialist!), metadata: { version: "1.0.0" },
+      instructions: extension(specialist!), metadata: { version: "1.0.0", execution_contract: {
+        version: 1, required_specialist_ids: [...roles.map(role => `builtin-${role}`), specialist!],
+        after: {
+          "builtin-evidence-extractor": ["builtin-literature-searcher"],
+          "builtin-code-engineer": ["builtin-evidence-extractor"],
+          "builtin-result-evaluator": ["builtin-code-engineer"],
+          "builtin-report-writer": ["builtin-result-evaluator"],
+          [specialist!]: ["builtin-report-writer"],
+        },
+      } },
     } });
     expect(skillResponse.ok()).toBe(true); const skillRecord = await skillResponse.json(); skill = skillRecord.id;
     metrics.configuration = { connector, specialist, toolName, skill: skillRecord, builtins: builtins.filter(s => roles.some(r => s.id === `builtin-${r}`)) };
     fixture = await createProjectAndSession(page, { approvalMode: "always_allow", ...realModelThinking(), projectName: `TC-E2E-01 ${Date.now()}`, sessionTitle: "BRCA1 team signoff",
       ...(modelId ? { modelId } : { model: { apiToken: real!.E2E_LLM_TOKEN!, baseUrl: real!.E2E_LLM_BASE_URL!, model: real!.E2E_LLM_MODEL!, name: "TC-E2E-01 generator", apiVariant: realModelApiVariant(), ...realModelThinking() } }) });
     const prefix = `/api/sessions/${fixture.session.id}`;
-    const selection = await page.request.patch(`${apiBaseUrl()}${prefix}`, { headers, data: { enabledSkillIds: [skill, "science-research-team"] } });
+    const selection = await page.request.patch(`${apiBaseUrl()}${prefix}`, { headers, data: { skillSelectionMode: "selected", enabledSkillIds: [skill, "science-research-team"] } });
     expect(selection.ok()).toBe(true);
     await openProjectSession(page, fixture);
     const started = Date.now();
