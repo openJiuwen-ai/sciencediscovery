@@ -152,11 +152,12 @@ describe("the settings rows that keep their explanation painted", () => {
 
   it("leaves every other hinted row behind the mark", () => {
     const rows = allRowTags().filter((row) => WITH_HINT(row.tag));
-    // 设置 › 关于 has no row with an explanation at all any more (design D4):
-    // its only row is the version line, whose outcomes go on a note, not a hint.
-    // The build-identity group that held the two it used to have is gone.
-    assert.equal(rows.filter((row) => row.file.endsWith("/AboutSettings.tsx")).length, 0,
-      "the About page drew a row with a hint again");
+    // 设置 › 关于: the install-check line keeps its outcome on a note, but the
+    // merged About page (#2401) also carries the build-identity group again:
+    // its rows pass their words to `Row hint=`, so it contributes two hidden
+    // hints (one from the `row()` helper, one from the hand-written commit row).
+    assert.equal(rows.filter((row) => row.file.endsWith("/AboutSettings.tsx")).length, 2,
+      "the About page's build-identity rows lost their hints");
     // (The 33rd `hint=` the issue counted is `SettingsModal`'s title subtitle in
     // ModelSettings, which is a dialog's one-line purpose, not a row control's
     // explanation — it is not a Row and stays where it is.) The native Web
@@ -165,13 +166,12 @@ describe("the settings rows that keep their explanation painted", () => {
     // choice cannot run (a prerequisite) and when DeepSeek fetch costs money
     // (the answer to "why is this different"), so it counts as a visible row.
     // The Hyperbot connection and external-environment settings add hidden hints.
-    // 设置 › 关于 has no row with an explanation at all any more (design D4):
-    // its only row is the version line, whose outcomes go on a note, not a hint.
-    // The build-identity group that held the two it used to have is gone, so
-    // the count is two below main's.
-    // That is 49: the 12 above stay painted, the other 37 stay behind the mark.
-    assert.equal(rows.length, 49, "a Row gained or lost a hint");
+    // The merged About page's two build-identity hints put the total two above
+    // the version that dropped that group: the always-visible allowance is
+    // unchanged (12), and all 39 other hinted rows stay behind the mark.
+    // That is 51: the 12 above stay painted, the other 39 stay behind the mark.
+    assert.equal(rows.length, 51, "a Row gained or lost a hint");
     const hidden = rows.filter((row) => !VISIBLE(row.tag));
-    assert.equal(hidden.length, 37, "a hint escaped the mark without joining the allowance");
+    assert.equal(hidden.length, 39, "a hint escaped the mark without joining the allowance");
   });
 });

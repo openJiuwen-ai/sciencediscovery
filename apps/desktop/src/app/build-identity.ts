@@ -136,3 +136,48 @@ export async function loadBuildIdentity(client?: Pick<ApiClient, "request">): Pr
   }
   return { identity: null, source: "none" };
 }
+
+export const COMMIT_BASE_URL = "https://github.com/openJiuwen-ai/sciencediscovery/commit/";
+
+export function commitUrl(value: string | undefined | null): string | null {
+  const commit = validCommit(value);
+  return commit === null ? null : `${COMMIT_BASE_URL}${commit}`;
+}
+
+export interface FormattedBuildTime {
+  /** The instant in the reader's time zone, formatted for the interface
+   *  language. Null when the recorded value is not a date we can parse. */
+  local: string | null;
+  /** The manifest's own UTC text, shown verbatim so a bug report can quote a
+   *  value that does not depend on the reporter's clock. */
+  utc: string;
+}
+
+export function formatBuildTime(
+  builtAt: string | undefined | null,
+  languageTag: string,
+): FormattedBuildTime | null {
+  const raw = text(builtAt);
+  if (raw === undefined) return null;
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) return { local: null, utc: raw };
+  return {
+    local: date.toLocaleString(languageTag, {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    }),
+    utc: raw,
+  };
+}
+
+export function buildSummaryLine(identity: BuildIdentity | null, unknown: string): string {
+  const version = text(identity?.appVersion) ?? unknown;
+  const platform = text(identity?.platform) ?? unknown;
+  const commit = shortCommit(identity?.repoCommit) ?? unknown;
+  const built = text(identity?.builtAt) ?? unknown;
+  return `ScienceDiscovery ${version} (${platform}) | commit ${commit} | built ${built}`;
+}

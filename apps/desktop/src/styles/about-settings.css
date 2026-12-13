@@ -1,4 +1,4 @@
-﻿/* 璁剧疆 鈥?鍏充簬 鈥?褰撳墠鐗堟湰: the page's one line (design D2 places 2, 5 and 6,
+/* 设置 › 关于 › 当前版本: the page's one line (design D2 places 2, 5 and 6,
    design D4). The label and the version sit on the left and the button on the
    right. The outcome of a check goes on a line of its own OUTSIDE the card,
    right under it (design D5).
@@ -36,7 +36,7 @@
 .about-update-result.is-neutral { color: var(--muted); }
 /* The dot is pinned to the top of the line, not centred in it: centring
    would follow the sentence down as it wraps onto more lines, and leave the
-   dot beside its second line. The offset is half of (line box 鈭?dot), so the
+   dot beside its second line. The offset is half of (line box − dot), so the
    dot's centre is the centre of the sentence's FIRST line, whatever comes
    after it. 1.5em is the line box: the inherited font size times 1.5.
    `currentColor` is the line's colour, set by the tone rules above, so one
@@ -56,6 +56,21 @@
 .about-update-result.is-neutral .about-update-sign { color: var(--muted); }
 .about-update-sentence { overflow-wrap: anywhere; }
 
+/* 设置 › 关于: label on the left, the value and its copy control on the right.
+   Long SHAs and timestamps may wrap inside the value instead of pushing the
+   copy button out of the pane. */
+.about-value {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  min-width: 0;
+}
+.about-value > span,
+.about-value > a {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
 .about-value > a {
   color: var(--primary);
   text-decoration: none;
@@ -80,11 +95,17 @@
   color: var(--text-secondary);
   cursor: pointer;
 }
-.about-copy:hover,
+.about-copy:hover {
+  background: var(--surface-hover);
+  color: var(--text-heading);
+}
+/* Keyboard focus keeps a real ring: the hover surface alone is ~1.1:1 on this
+   panel, which is not a visible indicator. */
 .about-copy:focus-visible {
   background: var(--surface-hover);
   color: var(--text-heading);
-  outline: none;
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
 }
 .about-copy:disabled {
   cursor: not-allowed;

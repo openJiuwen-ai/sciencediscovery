@@ -64,15 +64,14 @@ test("R2-ISSUE-1823 About reads the installed build from the authenticated Contr
   const readHealth = page.waitForResponse(response => new URL(response.url()).pathname === "/api/health" && response.ok());
   const settings = await openSettings("About");
   expect((await (await readHealth).json()).build).toMatchObject(build);
-  // The page is the version line (design D4): the label, the running version
-  // with its leading "v", and the button that checks for an update. The commit
-  // and the build time are no longer drawn here; the authenticated Control API
-  // above is where they are read.
+  // The page keeps both surfaces: the version line with its update check, and
+  // the build-identity rows whose copy actions are icons (#2401 merged into the
+  // installer's one-line page).
   await expect(settings.getByText("Current version", { exact: true })).toBeVisible();
   await expect(settings.getByText(`v${build.appVersion}`, { exact: true })).toBeVisible();
   await expect(settings.getByRole("button", { name: "Check for updates", exact: true })).toBeAttached();
-  await expect(settings.getByRole("link", { name: build.repoCommit.slice(0, 8), exact: true })).toHaveCount(0);
-  await expect(settings.getByText(build.builtAt, { exact: false })).toHaveCount(0);
+  await expect(settings.getByRole("link", { name: build.repoCommit.slice(0, 8), exact: true })).toHaveCount(1);
+  await expect(settings.getByText(build.builtAt, { exact: false })).toHaveCount(1);
 });
 
 test("R2-ISSUE-1833 copying a persisted Desktop prompt preserves the original user text", { tag }, async ({ page, product, workspace }) => {

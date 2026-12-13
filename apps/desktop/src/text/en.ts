@@ -1590,6 +1590,7 @@ export const EN: Text = {
       },
       unknown: "Unknown",
       loading: "Reading build information…",
+      /** Build identity and its copy actions (#2401). */
       heading: "Build identity",
       appVersion: "Version",
       appVersionHint: "The application version the installer declares, matching the release note.",
@@ -1604,11 +1605,11 @@ export const EN: Text = {
       copied: "Copied",
       copyFailed: "Copy failed",
       copySummary: "Copy version information",
-      builtAtValue: (local: string, utc: string) => `${local} (local time) · ${utc} (UTC)`,
-    },
+      builtAtValue: (local: string, utc: string) => `${local} (local time) | ${utc} (UTC)`,
       noShell: "Unknown (this page is not running inside the desktop shell)",
       healthSource: "This page is not running inside the desktop shell; the build information below comes from the local /health service.",
       shellSource: "From the desktop package's resources/version.json.",
+
     },
     loading: "Loading…",
     retry: "Retry",

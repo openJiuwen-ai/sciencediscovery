@@ -1628,7 +1628,7 @@ export const ZH = {
         inactive: "当前运行的是开发版，没有可用的更新来源",
       },
       unknown: "未知",
-      loading: "正在读取构建信息…",
+      /** 构建身份与复制动作（#2401）。 */
       heading: "构建身份",
       appVersion: "版本号",
       appVersionHint: "安装包声明的应用版本，与 Release note 一致。",
@@ -1643,11 +1643,12 @@ export const ZH = {
       copied: "已复制",
       copyFailed: "复制失败",
       copySummary: "复制版本信息",
-      builtAtValue: (local: string, utc: string) => `${local}（本地时区） · ${utc}（UTC）`,
-    },
+      builtAtValue: (local: string, utc: string) => `${local} (local) | ${utc} (UTC)`,
+      loading: "正在读取构建信息…",
       noShell: "未知（当前页面不经过桌面端 shell）",
       healthSource: "当前页面不经过桌面端 shell；以下构建信息来自本地服务 /health。",
       shellSource: "来自桌面端安装包的 resources/version.json。",
+
     },
     loading: "正在读取…",
     retry: "重试",

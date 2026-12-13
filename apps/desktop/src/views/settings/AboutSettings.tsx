@@ -95,8 +95,7 @@ export function AboutSettingsView({
   loading: boolean;
   onAutoCheck?: () => void;
   source?: BuildIdentitySource;
-}) {
-  const t = TEXT.settings.about;
+}) {  const t = TEXT.settings.about;
   const [copied, setCopied] = useState<CopyState | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -162,7 +161,7 @@ export function AboutSettingsView({
       <div className="about-update">
         <UpdateCheckRow autoCheck={autoCheck} onAutoCheck={onAutoCheck} version={identity?.appVersion ?? t.unknown} />
       </div>
-      {source === "none"
+      {source === undefined ? null : source === "none"
         ? <p className="settings-hint is-warn">{t.noShell}</p>
         : <p className="settings-hint">{source === "health" ? t.healthSource : t.shellSource}</p>}
       <Group

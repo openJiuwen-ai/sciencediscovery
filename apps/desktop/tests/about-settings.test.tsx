@@ -123,70 +123,47 @@ test("D4: 设置 › 关于 is one click away at the bottom of the menu, and the
   assert.ok(markup.includes(t().loading));
 });
 
-test("D4: the About page is the version line and nothing else", () => {
+test("D4 (merged): the About page keeps the version line and the build identity panel", () => {
+  // Both sides are in the page now: the installer's version line with its
+  // update check, and the build-identity rows whose copy actions are icons.
   const markup = renderToStaticMarkup(
-    <AboutSettingsView identity={FULL} loading={false} />,
+    <AboutSettingsView identity={FULL} loading={false} source="shell" />,
   );
-
-  // What stays (design D4): the running version and the button that asks
-  // whether a newer one exists.
-  const update = TEXT.settings.about.update;
-  assert.ok(markup.includes(TEXT.settings.about.currentVersion), "the line is not labelled 当前版本");
-  assert.ok(markup.includes("v0.4.0"), "the version is not shown with a leading v");
-  assert.ok(markup.includes(`>${update.action}</button>`), "the check button is missing");
-
-  // What goes (the three red boxes): the sentence saying where the values come
-  // from, and the whole build-identity group — its heading, the button that
-  // copied the one-line summary, and the four rows with their copy buttons.
-  // Their words are written out here: they are no longer in the dictionary.
-  for (const removed of ["构建身份", "版本号", "构建提交", "构建时间", "平台", "复制版本信息", ">复制<"]) {
-    assert.equal(markup.includes(removed), false, `the page still writes ${removed}`);
-  }
-  assert.equal(markup.includes(">0.4.0<"), false, "a second, bare version number is still drawn");
-  assert.equal(markup.includes(SHA.slice(0, 8)), false, "the commit is still on the page");
-  assert.equal(markup.includes(BUILT_AT), false, "the build time is still on the page");
-  assert.equal(markup.includes("win32"), false, "the platform is still on the page");
-  assert.equal(markup.includes("/commit/"), false, "the commit link is still on the page");
-  assert.equal(markup.includes("about-copy"), false, "a copy control is still on the page");
-  assert.equal(markup.includes("about-value"), false, "a build-identity value cell is still on the page");
-
-  // The page is one row: nothing but the version line sits in the pane.
-  assert.equal(occurrences(markup, 'class="settings-row'), 1, "the page has more than one row");
-  assert.equal(markup.includes("<section"), false, "the page still has a group of its own");
+  const t = TEXT.settings.about;
+  assert.ok(markup.includes(t.currentVersion), "the version line lost its label");
+  assert.ok(markup.includes("v0.4.0"), "the version is not shown");
+  assert.ok(markup.includes(`>${t.update.action}</button>`), "the check button is missing");
+  assert.ok(markup.includes(t.heading), "the build-identity heading is missing");
+  assert.ok(markup.includes(SHA.slice(0, 8)), "the commit row is missing");
+  assert.ok(markup.includes(BUILT_AT), "the build-time row is missing");
+  assert.ok(markup.includes("win32"), "the platform row is missing");
+  assert.ok(markup.includes("about-copy"), "a copy control is missing");
 });
 
-test("D4: no data source adds a line to the page", () => {
-  // The line that named the source (the shell's version.json, or /health) is
-  // gone for every source, and so is the warning for a page with no source.
-  // What each source contributes is the version it knows, or the word for
-  // "unknown" when it knows nothing.
-  const shell = renderToStaticMarkup(<AboutSettingsView identity={FULL} loading={false} />);
+test("D4 (merged): every data source reads the same page", () => {
+  const shell = renderToStaticMarkup(<AboutSettingsView identity={FULL} loading={false} source="shell" />);
   const health = renderToStaticMarkup(
-    <AboutSettingsView identity={{ ...FULL, platform: "linux" }} loading={false} />,
+    <AboutSettingsView identity={{ ...FULL, platform: "linux" }} loading={false} source="health" />,
   );
-  const none = renderToStaticMarkup(<AboutSettingsView identity={null} loading={false} />);
-
+  const none = renderToStaticMarkup(<AboutSettingsView identity={null} loading={false} source="none" />);
   assert.ok(shell.includes("v0.4.0"));
   assert.ok(health.includes("v0.4.0"), "/health's build is not shown");
-  assert.ok(none.includes(t().unknown), "a page with no source does not say the version is unknown");
+  assert.ok(none.includes(TEXT.settings.about.unknown), "a page with no source does not say the version is unknown");
   assert.ok(!none.includes("0.0.0"), "the bundle constant leaked into the About page");
-  for (const [name, markup] of [["shell", shell], ["health", health], ["none", none]] as const) {
-    assert.equal(occurrences(markup, 'class="settings-row'), 1, `the ${name} page has more than one row`);
-    assert.equal(markup.includes("settings-hint"), false, `the ${name} page still carries a note`);
-    assert.equal(markup.includes("is-warn"), false, `the ${name} page still carries a warning`);
+  for (const markup of [shell, health, none]) {
+    assert.ok(markup.includes(TEXT.settings.about.heading), "the identity panel is missing");
   }
 });
 
-test("D4: the English page is the same one line", () => {
-  // Design D4 holds in both languages: the same page, the same removals.
+test("D4 (merged): the English page keeps both surfaces", () => {
   setLanguage("en");
-  const page = renderToStaticMarkup(<AboutSettingsView identity={FULL} loading={false} />);
+  const page = renderToStaticMarkup(<AboutSettingsView identity={FULL} loading={false} source="shell" />);
   const update = EN.settings.about.update;
   assert.ok(page.includes(EN.settings.about.currentVersion), "the line is not labelled Current version");
   assert.ok(page.includes(">v0.4.0<"), "the version is not shown");
-  assert.equal(occurrences(page, 'class="settings-row'), 1, "the page has more than one row");
-  for (const removed of ["Build identity", "Build commit", "Build time", "Platform", "Copy version information"]) {
-    assert.equal(page.includes(removed), false, `the page still writes ${removed}`);
+  assert.ok(page.includes(EN.settings.about.heading), "the identity panel is missing");
+  for (const kept of ["Build commit", "Build time", "Platform", "Copy version information"]) {
+    assert.ok(page.includes(kept), `the page lost ${kept}`);
   }
 
   const markup = dialog("about");
@@ -312,20 +289,17 @@ test("both dictionaries carry the About page's whole key set", () => {
   const en = EN.settings.about as Record<string, unknown>;
   assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort());
 
-  // Design D4 removed the build-identity group and the line naming the source,
-  // so none of their words is part of the page any more.
-  const required = ["currentVersion", "update", "unknown", "loading"];
+  // Both surfaces are on the page here: the installer's version line with its
+  // update check, and the build-identity rows whose copy actions are icons.
+  const required = [
+    "currentVersion", "update", "unknown", "loading",
+    "heading", "appVersion", "appVersionHint", "repoCommit", "repoCommitHint", "builtAt",
+    "builtAtHint", "platform", "platformHint", "copy", "copyRow", "copied", "copyFailed",
+    "copySummary", "builtAtValue", "noShell", "healthSource", "shellSource",
+  ];
   for (const key of required) {
     assert.ok(key in zh, `zh is missing settings.about.${key}`);
     assert.ok(key in en, `en is missing settings.about.${key}`);
-  }
-  for (const key of [
-    "heading", "appVersion", "appVersionHint", "repoCommit", "repoCommitHint", "builtAt",
-    "builtAtHint", "platform", "platformHint", "copy", "copyRow", "copied", "copyFailed",
-    "copySummary", "noShell", "healthSource", "shellSource", "builtAtValue",
-  ]) {
-    assert.equal(key in zh, false, `zh still carries settings.about.${key}, which nothing shows`);
-    assert.equal(key in en, false, `en still carries settings.about.${key}, which nothing shows`);
   }
   assert.equal(ZH.settings.system.groups.about.label, "关于");
   assert.equal(EN.settings.system.groups.about.label, "About");
@@ -418,15 +392,27 @@ test("every about copy control is the same icon button, the commit row included 
   const controls = markup.split("<button")
     .filter((chunk) => chunk.includes('class="about-copy"'))
     .map((chunk) => chunk.slice(0, chunk.indexOf("</button>")));
-  assert.ok(controls.length >= 4, "the rows and the summary each offer a copy control");
+  assert.equal(controls.length, 5, "four rows and the summary each offer one copy control");
+  const byLabel = (label: string) => {
+    const found = controls.find((chunk) => chunk.includes(`aria-label="${label}"`));
+    assert.ok(found, `no copy control named "${label}"`);
+    return found!;
+  };
   for (const chunk of controls) {
     const tag = chunk.slice(0, chunk.indexOf(">"));
     assert.ok(chunk.includes("<svg"), `${tag} paints the shared copy glyph, not a word`);
     assert.ok(!/>[^<]*复制</u.test(chunk), `${tag} does not fall back to visible text`);
   }
-  const commit = controls.find((chunk) => chunk.includes(t().copyRow(t().repoCommit)));
-  assert.ok(commit, "the commit row keeps its own name");
-  assert.ok(commit!.includes("<svg"));
+  // All four row controls, the commit row included, carry their own word in
+  // the accessible name and title; the summary keeps the summary word.
+  for (const label of [t().appVersion, t().repoCommit, t().builtAt, t().platform]) {
+    const chunk = byLabel(t().copyRow(label));
+    assert.ok(chunk.includes(`title="${t().copy}"`), `${label} row lost its tooltip word`);
+    assert.ok(chunk.includes("<svg"), `${label} row lost its glyph`);
+  }
+  const summary = byLabel(t().copySummary);
+  assert.ok(summary.includes(`title="${t().copySummary}"`), "the summary control lost its title");
+  assert.ok(summary.includes("<svg"), "the summary control lost its glyph");
 });
 
 test("each row and the summary line copy their own text (#2401)", async () => {
