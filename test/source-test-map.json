@@ -5536,6 +5536,59 @@
       ]
     },
     {
+      "source": "packages/tools/src/loop-guard.ts",
+      "risk": "P1",
+      "owner": "tools",
+      "tests": [
+        {
+          "source": "packages/tools/src/loop-guard.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "packages/tools/src/registry.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/shell-executions.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/shell-executions.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/tool-disposition.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/tool-disposition.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/rejected-creation-hints.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/rejected-creation-hints.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/agent-run/sd-perf.ts",
       "risk": "P1",
       "owner": "api",
