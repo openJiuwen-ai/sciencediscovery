@@ -15,8 +15,16 @@ and a Worker reminder as a run approaches its configured tool-iteration limit
 from [Hyperbot PR #111](https://github.com/ThinkFlowLab/hyperbot/pull/111).
 The server revision also fixes webpage evidence receipts and supports 12 attached
 Skill resources and includes bounded opt-in native reads from
-[Hyperbot PR #120](https://github.com/ThinkFlowLab/hyperbot/pull/120). Repacking
-the client archives at this revision produces the same bytes.
+[Hyperbot PR #120](https://github.com/ThinkFlowLab/hyperbot/pull/120). The contracts archive was repacked from this commit to keep Worker
+validation aligned with the native Skill read limits. Relative to `1f13db3`,
+only `package/worker-protocol-v1.json` changed in the extracted package.
+Its three `maxLength` values changed from 8192 to 36864 for the enclosing
+content, 7168 to 32768 for Markdown, and 4096 to 16384 for resource content.
+The upstream npm manifest still declares `0.0.2`. The revision and SHA-256
+identify this build, since the package version alone is ambiguous.
+The contracts SHA-256 changed from
+`58866633e658479fd61109b7ec77ca37b468d8c76b9cfed45477148fb1fff89c` to
+`92c5cd37d8ef0a0f2b0d049ce3905c099a33e2e688396e65763d70e26172ae2c`.
 The SD extension checks the optional `@hyperbot/skills.skillReadCapabilities`
 export before enabling larger native Skill files. Servers without that export
 keep the legacy split documents. This pinned revision supports the capability

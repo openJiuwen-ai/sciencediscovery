@@ -28,6 +28,16 @@
           "type": "vcs",
           "url": "https://github.com/ThinkFlowLab/hyperbot/tree/1598c88166eedfb6dd45aaf0d3b35e8181556747/packages/contracts"
         }
+      ],
+      "properties": [
+        {
+          "name": "sciencediscovery:repack:previousSha256",
+          "value": "58866633e658479fd61109b7ec77ca37b468d8c76b9cfed45477148fb1fff89c"
+        },
+        {
+          "name": "sciencediscovery:repack:reason",
+          "value": "Upstream 1598c88 retains version 0.0.2. Worker validation now supports bounded native Skill reads. worker-protocol-v1.json maxLength changes from 1f13db3 are SkillLoadReply.content 8192 to 36864, SkillLoadRequest.markdown 7168 to 32768, SkillResource.content 4096 to 16384."
+        }
       ]
     },
     {
