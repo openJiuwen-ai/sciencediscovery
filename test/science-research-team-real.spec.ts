@@ -103,6 +103,7 @@ test("TC-E2E-01 research team with custom Specialist and MCP signoff", { tag: ["
       name: "science-research-team-plus-signoff", description: "Use for combined scientific literature and data research with final delivery audit. Extends the built-in science-research-team.",
       instructions: extension(specialist!), metadata: { version: "1.0.0", execution_contract: {
         version: 1, required_specialist_ids: [...roles.map(role => `builtin-${role}`), specialist!],
+        analysis_preflight: { engineer_id: "builtin-code-engineer", reviewer_id: "builtin-result-evaluator" },
         after: {
           "builtin-evidence-extractor": ["builtin-literature-searcher"],
           "builtin-code-engineer": ["builtin-evidence-extractor"],
@@ -182,7 +183,8 @@ test("TC-E2E-01 research team with custom Specialist and MCP signoff", { tag: ["
     }
     await save("team-metrics.json", metrics);
     children = await api<any[]>(`${prefix}/subagents`).catch(() => children);
-    const completedRoles = new Set(children.filter(child => child.status === "completed" && child.turnCount > 0)
+    const completedRoles = new Set(children.filter(child => child.status === "completed" && child.turnCount > 0
+      && child.input?.analysisPhase !== "plan" && child.input?.analysisPhase !== "review-plan")
       .map(child => child.input?.specialistId ?? child.specialistId));
     const missingRoles = roles.map(role => `builtin-${role}`).filter(id => !completedRoles.has(id));
     const finalReport = required.found.get("evidence_brief.md");
