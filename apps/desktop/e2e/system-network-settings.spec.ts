@@ -3,7 +3,7 @@
  * E2E-META
  * Purpose: Verify network settings through the Desktop product flow.
  * Steps:
- *   1. Verify that a real sandbox settings refusal preserves the Desktop draft until a corrected allowlist is committed.
+ *   1. Verify that a refused allowlist entry preserves the Desktop draft until a corrected entry is committed.
  * Environment: Desktop Chromium with a loopback Control API and an isolated Store. JiuwenSwarm is attached when the system fixture starts.
  * Type: mocked
  * LLM: Deterministic local model responses when a test sends a turn.
@@ -19,7 +19,7 @@
 
 import { test, expect } from "./system-fixture.js";
 
-test("a real sandbox settings refusal preserves the Desktop draft until a corrected allowlist is committed", {
+test("a refused allowlist entry preserves the Desktop draft until a corrected entry is committed", {
   tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@model:mock", "@mocked"],
 }, async ({ page, product, openSettings }) => {
   const settingsPath = "/api/sandbox-network-settings";
@@ -33,37 +33,55 @@ test("a real sandbox settings refusal preserves the Desktop draft until a correc
 
   const settings = await openSettings("Sandbox network");
   const dialog = settings.locator(".settings-group-detail");
-  const input = dialog.getByRole("textbox", { name: "Allowed domains" });
-  const save = dialog.getByRole("button", { name: "Save", exact: true });
+  // The page draws three mode cards now; the allowlist block only exists under
+  // the second one, and entries are added through a dialog instead of a
+  // textarea + Save (#2426).
   await dialog.getByRole("button", { name: "Domain allowlist", exact: true }).click();
-  await expect(input).toBeEditable();
-  await save.click();
-  await expect(dialog.getByText("Add at least one allowed domain.", { exact: true })).toBeVisible();
-  expect(writes).toBe(0);
+  const add = dialog.getByRole("button", { name: "Add allowed domain", exact: true });
+  await expect(add).toBeVisible();
+  await add.click();
 
-  const invalid = "valid.example\ninvalid.example/path";
-  await input.fill(invalid);
-  const rejected = nextWrite();
-  await save.click();
-  const refusal = await rejected;
-  expect(refusal.status()).toBe(400);
-  const { error } = await refusal.json() as { error: string };
-  expect(error).toBeTruthy();
-  await expect(dialog.getByText(error, { exact: true })).toBeVisible();
-  await expect(input).toHaveValue(invalid);
+  const entry = page.getByRole("dialog", { name: "Add allowed domain", exact: true });
+  const address = entry.getByLabel("Website address", { exact: true });
+  const confirm = entry.getByRole("button", { name: "Confirm", exact: true });
+  await expect(address).toBeEditable();
+
+  // A refusal must not discard what the user typed: the dialog stays open with
+  // its value, and nothing reaches the API.
+  const invalid = "not a domain";
+  await address.fill(invalid);
+  await confirm.click();
+  await expect(entry).toBeVisible();
+  await expect(entry.getByText("Enter a domain such as example.org or *.example.org:443.", { exact: true })).toBeVisible();
+  await expect(address).toHaveValue(invalid);
+  expect(writes).toBe(0);
   expect(await product.api(settingsPath)).toEqual(baseline);
 
-  await input.fill("B.example\na.example\nB.example");
+  // Correcting the entry commits it through the new surface: one PUT, the row
+  // appears, and the body carries the normalised domain while the row keeps the
+  // address as typed.
+  const typed = "https://B.example/path";
+  await address.fill(typed);
   const accepted = nextWrite();
-  await save.click();
-  expect((await accepted).status()).toBe(200);
+  await confirm.click();
+  const saved = await accepted;
+  expect(saved.status()).toBe(200);
+  expect(JSON.parse(saved.request().postData() ?? "{}")).toMatchObject({
+    mode: "domain-allowlist",
+    allowedDomains: ["b.example"],
+    domainAddresses: { "b.example": typed },
+  });
+  await expect(entry).toHaveCount(0);
+  await expect(dialog.getByText(typed, { exact: true })).toBeVisible();
   await expect(page.getByText("Sandbox network saved", { exact: true })).toBeVisible();
-  await expect(input).toHaveValue("a.example\nb.example");
-  expect(writes).toBe(2);
+  expect(writes).toBe(1);
 
+  // It survives an API restart and a reload, which is what makes the write
+  // real rather than a render-time echo.
   await product.restartApi();
   await page.reload();
   const reopened = await openSettings("Sandbox network");
-  await expect(reopened.getByRole("textbox", { name: "Allowed domains" })).toHaveValue("a.example\nb.example");
-  expect(await product.api(settingsPath)).toMatchObject({ mode: "domain-allowlist", allowedDomains: ["a.example", "b.example"] });
+  const pane = reopened.locator(".settings-group-detail");
+  await expect(pane.getByText(typed, { exact: true })).toBeVisible();
+  expect(await product.api(settingsPath)).toMatchObject({ mode: "domain-allowlist", allowedDomains: ["b.example"] });
 });
