@@ -188,6 +188,8 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
    *  value is written once when it settles (pointerup / keyup / stop click). */
   const thinkingGestureRef = useRef<{ id: string } | undefined>(undefined);
   const thinkingSaveInFlight = useRef<string | undefined>(undefined);
+  const [visionSaving, setVisionSaving] = useState<string>();
+  const [visionFailure, setVisionFailure] = useState<{ id: string; message: string }>();
 
   const isDefault = (profile: ModelProfile) => profile.id === state.defaultModelId;
 
@@ -328,6 +330,28 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
       setThinkingSaving(undefined);
       setThinkingDraft(undefined);
       thinkingDraftRef.current = undefined;
+    }
+  };
+
+  /**
+   * Save whether the model reads images. A provider's listing or the model
+   * catalog sets it when the model is added; a provider that does not say
+   * (DeepSeek's own listing, a hand-typed model) leaves it off, and this is
+   * where the person turns it on. The sketchpad offers only such models.
+   */
+  const saveVision = async (profile: ModelProfile, vision: boolean) => {
+    setVisionSaving(profile.id);
+    setVisionFailure(undefined);
+    try {
+      await updateModel(client, profile, { model: profile.model, name: profile.name, vision });
+      await actions.refreshCatalog();
+    } catch (reason) {
+      setVisionFailure({
+        id: profile.id,
+        message: reason instanceof Error ? reason.message : TEXT.settings.model.vision.saveFailed,
+      });
+    } finally {
+      setVisionSaving(undefined);
     }
   };
 
@@ -668,6 +692,21 @@ export function ModelSettings({ actions, adding, client, onAddingChange, signedI
             </label>
             <small className="field-help">{TEXT.settings.model.timeoutHint}</small>
             {timeoutFailure ? <small className="row-note is-error">{timeoutFailure}</small> : null}
+            <div className="model-vision">
+              <label className="model-vision-choice">
+                <input
+                  checked={profile.vision === true}
+                  disabled={visionSaving === profile.id}
+                  onChange={(event) => void saveVision(profile, event.target.checked)}
+                  type="checkbox"
+                />
+                <span>{TEXT.settings.model.vision.label}</span>
+              </label>
+              <small className="field-help">{TEXT.settings.model.vision.hint}</small>
+              {visionFailure?.id === profile.id ? (
+                <small className="row-note is-error">{visionFailure.message}</small>
+              ) : null}
+            </div>
             <div className="model-thinking">
               <strong className="model-thinking-title">{TEXT.settings.model.thinking.title}</strong>
               {thinking.controls.supported ? (

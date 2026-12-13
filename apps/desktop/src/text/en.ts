@@ -1000,7 +1000,7 @@ export const EN: Text = {
     empty: "Write or draw something first.",
     full: "The pad is full: read what is there, or clear it.",
     checking: "Checking whether handwriting can be read here…",
-    noVisionModel: "No configured model reads images. Add a model that accepts images (for example one whose provider lists image input) in Settings → Models.",
+    noVisionModel: "No configured model reads images. In Settings → Models, open a model that accepts images and turn on “Reads images”, or add one whose provider lists image input.",
     result: "What was read",
     kinds: { diagram: "Drawing", expression: "Formula", group: "Several lines" } as Record<string, string>,
     shown: "The image the model was shown",
@@ -1792,6 +1792,11 @@ export const EN: Text = {
       saving: "Saving…",
       providerSource: "Provider response",
       /** #2139: the per-model thinking default, its effective value and source. */
+      vision: {
+        label: "Reads images",
+        hint: "Offered for reading handwriting, sketches and photos. Set from the provider's model list when it says; turn it on for a model that accepts images when the list does not say. A model that does not accept images fails the reading with the provider's error.",
+        saveFailed: "Could not save whether the model reads images. Try again.",
+      },
       thinking: {
         title: "Thinking",
         mode: "Thinking mode",
