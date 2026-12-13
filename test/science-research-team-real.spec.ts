@@ -26,6 +26,7 @@ function extension(reviewer: string) {
   return `# Research team with delivery signoff
 Load the built-in science-research-team SKILL.md and read its references/workflow.md completely (via read_file on $SCIENCEDISCOVERY_SKILLS_DIR/science-research-team/references/workflow.md when mounted, or the resource paths returned by read_skill). Follow that workflow, including analysis-principles.md and its five built-in specialists; do not replace the workflow with your own or do their work yourself. Knowledge must feed data. max_engineer_evaluator_iterations=3 per analysis branch. Pass revision guidance verbatim.
 This managed extension adds delivery signoff AFTER report-writer finishes and BEFORE final delivery. Delegate to specialistId=${reviewer}, supplying the exact FULL final report text, artifact ID and version ID. Do not summarize the text. Return the checker's actual ok/missing conclusion with the final report. If the report changes, audit the new version again. Never claim a missing/failed audit passed.
+Select the built-in workflow's knowledge, comparative-data and report profiles with task.workflow on the initial dispatch, following its normal product instructions. This extension declares only the additional delivery signoff; the built-in workflow owns scientific stage enforcement.
 For machine-readable delivery in this test, declare these final artifacts (normal platform artifact handoff, not transient /tmp paths):
 - literature_sources.json: {sources:[{id,title,doi?,pmid?,url?}]} from literature-searcher. Retain the normal source metadata as well.
 - evidence.json: {observations:[{id,source_id,measure,value,group_key,population,comparison,location}]} from evidence-extractor. Numeric values must be supported by the source; location identifies the source table/paragraph. Use distinct observation IDs; don't duplicate the same estimate. If evidence is unavailable, report that rather than inventing it.
@@ -102,13 +103,8 @@ test("TC-E2E-01 research team with custom Specialist and MCP signoff", { tag: ["
     const skillResponse = await page.request.post(`${apiBaseUrl()}/api/skills`, { headers, data: {
       name: "science-research-team-plus-signoff", description: "Use for combined scientific literature and data research with final delivery audit. Extends the built-in science-research-team.",
       instructions: extension(specialist!), metadata: { version: "1.0.0", execution_contract: {
-        version: 1, required_specialist_ids: [...roles.map(role => `builtin-${role}`), specialist!],
-        analysis_preflight: { engineer_id: "builtin-code-engineer", reviewer_id: "builtin-result-evaluator" },
+        version: 1, required_specialist_ids: ["builtin-report-writer", specialist!],
         after: {
-          "builtin-evidence-extractor": ["builtin-literature-searcher"],
-          "builtin-code-engineer": ["builtin-evidence-extractor"],
-          "builtin-result-evaluator": ["builtin-code-engineer"],
-          "builtin-report-writer": ["builtin-result-evaluator"],
           [specialist!]: ["builtin-report-writer"],
         },
       } },
@@ -121,10 +117,13 @@ test("TC-E2E-01 research team with custom Specialist and MCP signoff", { tag: ["
     const selection = await page.request.patch(`${apiBaseUrl()}${prefix}`, { headers, data: { skillSelectionMode: "selected", enabledSkillIds: [skill, "science-research-team"] } });
     expect(selection.ok()).toBe(true);
     await openProjectSession(page, fixture);
+    // Attach the real workflow through the product composer, rather than putting scientific gates in this fixture.
+    await page.locator("form.composer").getByRole("textbox").fill("/science-research-team");
+    await page.getByRole("option").filter({ has: page.locator("strong", { hasText: /^science-research-team$/ }) }).click();
     const started = Date.now();
-    const runPrompt = process.env.E2E_TEAM_CONCURRENCY_HINT === "2"
+    const runPrompt = "/science-research-team\n" + (process.env.E2E_TEAM_CONCURRENCY_HINT === "2"
       ? `${prompt}\n成本控制：保留全部必需专家角色，但任意时刻最多并发执行2个子agent。复用已有证据，不重复执行已完成且有效的步骤。不要跳过审核或伪造结果。`
-      : prompt;
+      : prompt);
     metrics.prompt = runPrompt;
     const run = await sendUserMessage(page, fixture.session.id, runPrompt); runId = run.id;
     metrics.session_id = fixture.session.id; metrics.initial_run_id = runId; metrics.run_id = runId;
