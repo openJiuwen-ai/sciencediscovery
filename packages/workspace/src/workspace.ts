@@ -2763,7 +2763,7 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
           description: "Reuse the exact source files delivered to this finished evaluator/task, even if the source workspace changed. Paths must be a subset of that delivery. This pins inputs; it does not certify approval." })),
         checkpointId: Type.Optional(Type.String({ minLength: 1, maxLength: 128,
           description: "Recover a retained checkpoint returned by subagent_files, even if current files were overwritten. Cannot combine with snapshotFromTaskId. Checkpoint preservation does not certify analysis correctness." })),
-      }), { maxItems: 8, description: "Files from finished tasks in this Session. Each source is copied from one committed workspace snapshot. Reuse retained scripts/results after an interruption; for reports select the accepted revision's data, code and generated summary together. Parent files require explicit inputPaths when inputSources is non-empty. Copied files are unverified until checked." })),
+      }, { not: { required: ["checkpointId", "snapshotFromTaskId"] } }), { maxItems: 8, description: "Files from finished tasks in this Session. Each source is copied from one committed workspace snapshot. Reuse retained scripts/results after an interruption; for reports select the accepted revision's data, code and generated summary together. Parent files require explicit inputPaths when inputSources is non-empty. Copied files are unverified until checked." })),
       max_turns: Type.Optional(Type.Integer({
         default: DEFAULT_SUBAGENT_MAX_TURNS,
         description: "Model-turn budget; independent of the wall-clock timeout.",

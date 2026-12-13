@@ -2253,6 +2253,14 @@ test("subagent tools preserve structured governance inputs", async () => {
     "timeout_seconds",
     "tools",
   ]);
+  const source = { subagentId: "analysis", paths: ["results.csv"] };
+  const acceptsSource = (fields: Record<string, string>) => Check(task.parameters, {
+    description: "Report", prompt: "Use the analysis results", inputSources: [{ ...source, ...fields }],
+  });
+  assert.ok(acceptsSource({}));
+  assert.ok(acceptsSource({ checkpointId: "saved" }));
+  assert.ok(acceptsSource({ snapshotFromTaskId: "judge" }));
+  assert.equal(acceptsSource({ checkpointId: "saved", snapshotFromTaskId: "judge" }), false);
   assert.deepEqual(taskProperties.subagent_type, {
     description: "Legacy preset or skill label. Use specialistId to select a specialist. Omit this label or use general or general-purpose to apply smaller explicit max_turns and timeout_seconds. Other labels retain at least the preset defaults and may match a scoped skill. An unknown label creates no role.",
     maxLength: 80,
