@@ -10,6 +10,7 @@ import { workspaceRulesForTool } from "@sciencediscovery/workspace";
 import { composeSystemPrompt, formatRunContract, createToolRegistry, startPluginScope, type NativeAgentOptions } from "../native-agent/index.js";
 import { stateProvider, type ExternalAgentTrajectory } from "./external-agent-trajectory.js";
 import { waitForRecording } from "./recording-wait.js";
+import { RejectedCreationHints } from "./rejected-creation-hints.js";
 import { ToolDispositionLedger, classifyToolDisposition } from "./tool-disposition.js";
 
 /** Hyperbot rejects a description over this length. */
@@ -186,6 +187,8 @@ export async function prepareHyperbotTools(
   const plugins = await startPluginScope({ ...options, loadedSkillIds }, durable, signal);
   /** One disposition per proposed model call for this run (#2468 A10-01). */
   const dispositions = new ToolDispositionLedger();
+  /** Creation targets refused before dispatch, for a narrow later hint (#2468 A9-04). */
+  const rejectedCreations = new RejectedCreationHints();
   try {
     const nativePageReader = Boolean(options.webFetch && nativeWebTools?.has("fetch_webpage"));
     const nativeSearch = nativeWebTools?.has("web_search");
@@ -384,22 +387,35 @@ export async function prepareHyperbotTools(
           callId: call.callId, tool: call.name, isError: result.isError, details: result.details,
         });
         dispositions.record(disposition);
+        if (disposition.disposition === "validation_rejected") {
+          rejectedCreations.noteRejection({ name: call.name, parameters: call.parameters });
+        }
+        // A later read of a creation target this request already refused keeps
+        // the true ENOENT and adds only the known admission fact (#2468 A9-04).
+        const causalHint = result.isError
+          ? rejectedCreations.explain({ name: call.name, parameters: call.parameters }, result.content)
+          : undefined;
+        const resultContent = causalHint ? `${result.content}\n${causalHint}` : result.content;
         const observedDetails = result.details !== null && typeof result.details === "object" && !Array.isArray(result.details)
-          ? { ...(result.details as Record<string, unknown>), disposition: disposition.disposition }
+          ? { ...(result.details as Record<string, unknown>), disposition: disposition.disposition,
+            ...(causalHint ? { causalHint: "prior_creation_rejected_before_dispatch" } : {}) }
           : (result.details === undefined ? { disposition: disposition.disposition }
             : { disposition: disposition.disposition, result: result.details });
         if (trajectory) {
           const recorded = trajectory.observe({ call: { id: call.modelToolCallId, name: call.name, args: call.parameters },
-            content: result.content, details: observedDetails, isError: result.isError })
+            content: resultContent, details: observedDetails, isError: result.isError })
             .catch(() => console.warn("[hyperbot-agent] could not record the tool observation"));
           await waitForRecording(recorded, signal).catch(() => undefined);
         }
+        const message = causalHint
+          ? { ...result.message, content: `${String(result.message.content ?? result.content)}\n${causalHint}` }
+          : result.message;
         transcript.push({ role: "assistant", content: "", tool_calls: [{
           id: call.callId, type: "function", function: { name: call.name, arguments: JSON.stringify(call.parameters) },
-        }] }, result.message);
+        }] }, message);
         emit({ type: "tool_execution_end", toolCallId: call.callId, toolName: call.name, isError: result.isError,
-          result: { content: [{ type: "text", text: result.content }], details: observedDetails } });
-        return { ok: !result.isError, content: result.content };
+          result: { content: [{ type: "text", text: resultContent }], details: observedDetails } });
+        return { ok: !result.isError, content: resultContent };
       },
       dispose: () => plugins.dispose(),
     };
