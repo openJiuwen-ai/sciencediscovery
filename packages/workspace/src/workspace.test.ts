@@ -2295,6 +2295,12 @@ test("subagent tools preserve structured governance inputs", async () => {
   assert.match(JSON.stringify(taskProperties.tools), /omitted uses the preset; null adds no caller restriction; \[\] allows no tools/);
   assert.equal(Check(task.parameters, { description: "Compare method A" }), false, "prompt remains required by the task schema");
   assert.equal(Check(task.parameters, { description: "Compare method A", prompt: "Run method A." }), true, "minimal delegation remains valid");
+  const acceptance = { collaborationRules: ["Return artifact IDs"], constraints: ["Use verified inputs"],
+    goal: "Publish report", outputRequirements: ["report.md"] };
+  assert.equal(Check(task.parameters, { description: "Report", prompt: "Write report", brief: { ...acceptance, outputJsonSchema: {} } }), false,
+    "the model-facing contract rejects an accidental empty JSON schema before dispatch");
+  assert.equal(Check(task.parameters, { description: "Repair", prompt: "Reuse package",
+    inputSources: [{ subagentId: "analysis", paths: ["scripts/", "data/", "grouping_plan.json"] }] }), true);
   const result = await task.execute("task-call", {
     brief: {
       collaborationRules: ["Work independently", "Return one final JSON object"],

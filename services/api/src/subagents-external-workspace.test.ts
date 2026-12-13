@@ -15,7 +15,7 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
@@ -99,6 +99,86 @@ test("a successor recovers undeclared files from a finished task without implici
     parentSubagentId: successor.id });
   assert.equal((await recorder.cas.read(declared.version.content.hash)).toString(), "print('already executed')\n");
   assert.equal(store.getSubagent(session.id, source.id)?.status, "failed", "copying files does not certify the failed task");
+});
+
+test("a docs repair cannot start without a referenced pipeline entrypoint even without inputRequirements", async context => {
+  const { store, session, source, sourceRoot } = await retainedSource(context);
+  await mkdir(join(sourceRoot, "scripts"));
+  await writeFile(join(sourceRoot, "scripts/run_all.sh"), "python3 analysis.py\n");
+  const sourcePaths = ["summary.md", "analysis.py", "data.csv"];
+  const input = { description: "Documentation-only repair", prompt: "Repair summary.md and rerun bash scripts/run_all.sh to confirm identical results.",
+    inputSources: [{ subagentId: source.id, paths: sourcePaths }] };
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "incomplete-docs", input), /not selected for delivery: scripts\/run_all.sh/);
+  await assert.rejects(access(store.agentWorkspacePath(session.id, "incomplete-docs")), { code: "ENOENT" },
+    "fail before creating or transferring the child's workspace");
+  const handoff = await prepareSubagentHandoff(store, session.id, "complete-docs", {
+    ...input, inputSources: [{ subagentId: source.id, paths: [...sourcePaths, "scripts/"] }],
+  });
+  assert.ok(handoff.inputPaths.includes("inputs/scripts/run_all.sh"));
+  assert.equal(await readFile(join(store.agentWorkspacePath(session.id, "complete-docs"), "scripts/run_all.sh"), "utf8"), "python3 analysis.py\n");
+});
+
+test("an explicit output path need not receive the old source file unless it is also a required input", async context => {
+  const { store, session, source } = await retainedSource(context);
+  const brief = { goal: "Write a new summary", constraints: ["Use data.csv"], collaborationRules: ["Return the summary"],
+    outputRequirements: ["summary.md"] };
+  const input = { description: "New summary", prompt: "Read data.csv and write summary.md.", brief,
+    inputSources: [{ subagentId: source.id, paths: ["data.csv"] }] };
+  const handoff = await prepareSubagentHandoff(store, session.id, "new-summary", input);
+  assert.deepEqual(handoff.inputPaths, ["inputs/data.csv"]);
+  await assert.rejects(access(join(store.agentWorkspacePath(session.id, "new-summary"), "summary.md")), { code: "ENOENT" });
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "repair-summary", {
+    ...input, brief: { ...brief, inputRequirements: ["summary.md"] },
+  }), /Required subagent input.*summary.md/);
+});
+
+test("directory packages remain pinned to delivered versions and cannot widen an evaluator receipt", async context => {
+  const { store, session, source, sourceRoot } = await retainedSource(context);
+  await mkdir(join(sourceRoot, "scripts"));
+  await writeFile(join(sourceRoot, "scripts/run_all.sh"), "verified version\n");
+  await writeFile(join(sourceRoot, "scripts/private.py"), "not delivered\n");
+  const reviewInput = { description: "Evaluate", prompt: "Evaluate delivered inputs",
+    inputSources: [{ subagentId: source.id, paths: ["scripts/run_all.sh", "data.csv", "summary.md"] }] };
+  const review = await store.createSubagent(session.id, "evaluate", reviewInput);
+  const reviewHandoff = await prepareSubagentHandoff(store, session.id, review.id, reviewInput);
+  await store.updateSubagent({ ...review, handoff: reviewHandoff, status: "completed", finishedAt: new Date().toISOString() });
+  await writeFile(join(sourceRoot, "scripts/run_all.sh"), "later unchecked version\n");
+  await writeFile(join(sourceRoot, "scripts/new.py"), "later addition\n");
+  const handoff = await prepareSubagentHandoff(store, session.id, "pinned-package", {
+    description: "Repair", prompt: "Reuse the verified package",
+    inputSources: [{ subagentId: source.id, snapshotFromTaskId: review.id, paths: ["scripts/", "data.csv", "summary.md"] }],
+  });
+  const root = store.agentWorkspacePath(session.id, "pinned-package");
+  assert.equal(await readFile(join(root, "scripts/run_all.sh"), "utf8"), "verified version\n");
+  for (const path of ["scripts/private.py", "scripts/new.py"]) await assert.rejects(access(join(root, path)), { code: "ENOENT" });
+  assert.deepEqual(handoff.sourceSnapshots?.[0].paths, ["scripts/run_all.sh", "data.csv", "summary.md"]);
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "outside-receipt", {
+    description: "Repair", prompt: "Reuse package",
+    inputSources: [{ subagentId: source.id, snapshotFromTaskId: review.id, paths: ["scripts/private.py"] }],
+  }), /not delivered.*snapshot task/);
+});
+
+test("directory packages fail before transfer on overlapping versions or expanded file limits", async context => {
+  const { store, session, source, sourceRoot } = await retainedSource(context);
+  await mkdir(join(sourceRoot, "scripts"));
+  await writeFile(join(sourceRoot, "scripts/run_all.sh"), "verified\n");
+  const second = await store.createSubagent(session.id, "other", { description: "Other", prompt: "Other" });
+  const secondHandoff = await prepareSubagentHandoff(store, session.id, second.id, second.input);
+  await store.updateSubagent({ ...second, handoff: secondHandoff, status: "completed", finishedAt: new Date().toISOString() });
+  const secondRoot = store.agentWorkspacePath(session.id, second.id);
+  await mkdir(join(secondRoot, "scripts"));
+  await writeFile(join(secondRoot, "scripts/run_all.sh"), "different version\n");
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "overlap-package", {
+    description: "Repair", prompt: "Reuse package",
+    inputSources: [{ subagentId: source.id, paths: ["scripts/"] }, { subagentId: second.id, paths: ["scripts/"] }],
+  }), /overlap at scripts\/run_all.sh/);
+  await Promise.all(Array.from({ length: 100 }, (_, i) => writeFile(join(sourceRoot, `scripts/part-${i}.py`), "pass\n")));
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "oversize-package", {
+    description: "Repair", prompt: "Reuse package", inputSources: [{ subagentId: source.id, paths: ["scripts/"] }],
+  }), /file limit/);
+  for (const id of ["overlap-package", "oversize-package"]) {
+    await assert.rejects(access(store.agentWorkspacePath(session.id, id)), { code: "ENOENT" });
+  }
 });
 
 test("report inputs combine explicit parent knowledge with one pinned analysis revision", async (context) => {

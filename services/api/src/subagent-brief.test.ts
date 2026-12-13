@@ -17,7 +17,7 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 
 
-import { assertSubagentRequiredInputs, formatSubagentExecutionPrompt, validateSubagentStructuredResult } from "./subagents/index.js";
+import { assertSubagentDispatchContract, assertSubagentRequiredInputs, formatSubagentExecutionPrompt, validateSubagentStructuredResult } from "./subagents/index.js";
 import { normalizeSubagentBrief, validateSubagentOutputValue } from "./subagent-brief.js";
 
 test("Brief v1 normalization enforces field limits and server-owned version", () => {
@@ -83,6 +83,18 @@ test("Brief outputJsonSchema uses JSON Schema 2020-12 validation instead of a ha
     },
     outputRequirements: ["x"],
   }), /invalid/);
+});
+
+test("dispatch rejects an empty JSON placeholder before a prose report can run", () => {
+  const input = { description: "Write report", prompt: "Publish report.md and return its artifact ID.", brief: {
+    goal: "Write report", constraints: ["Use verified results"], outputRequirements: ["report.md"],
+    collaborationRules: ["Return the published artifact ID"], outputJsonSchema: {},
+  } };
+  assert.throws(() => assertSubagentDispatchContract(input), /Omit outputJsonSchema.*prose\/artifact/);
+  assert.doesNotThrow(() => assertSubagentDispatchContract({ ...input, brief: { ...input.brief, outputJsonSchema: undefined } }));
+  assert.doesNotThrow(() => assertSubagentDispatchContract({ ...input, brief: { ...input.brief, outputJsonSchema: { type: "object" } } }));
+  assert.equal(validateSubagentStructuredResult({ ...input.brief, outputJsonSchema: { type: "object" } }, "Published report").resultValidation?.status, "failed",
+    "a real JSON contract must still fail on prose, even when an artifact was published");
 });
 
 test("delegated prompt preserves execution details and gives the brief acceptance precedence", () => {

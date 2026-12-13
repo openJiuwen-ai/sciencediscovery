@@ -258,6 +258,7 @@ import {
   prepareSubagentHandoff,
   createSubagentFilesTool,
   assertSubagentRequiredInputs,
+  assertSubagentDispatchContract,
   validateSubagentStructuredResult,
 } from "../subagents/index.js";
 import {
@@ -1968,6 +1969,7 @@ async function executeAgentRun(
     })(),
     runSubagent: async (input: SubagentInput, signal?: AbortSignal): Promise<Subagent> => {
       store.assertSessionWritable(sessionId);
+      assertSubagentDispatchContract(input);
       if (ideaTreeRuntime) {
         const activeIdeaTreeExecution = await ideaTreeRuntime.activeExecution();
         if (activeIdeaTreeExecution && activeIdeaTreeExecution.ownerRunId !== runId) {

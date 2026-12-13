@@ -164,6 +164,24 @@ export function normalizeSubagentInputPath(path: string): string {
   return path.trim().replace(/^\/workspace\/+/, "").replace(/^\.\/+/, "");
 }
 
+/** Reject an accidental placeholder before spending a child task on prose output. */
+export function assertSubagentDispatchContract(input: SubagentInput): void {
+  if (input.brief?.outputJsonSchema && Object.keys(input.brief.outputJsonSchema).length === 0) {
+    throw new Error("Empty outputJsonSchema requests JSON validation but defines no result contract. Omit outputJsonSchema for a prose/artifact result, or use an explicit schema such as {type: 'object'} for JSON.");
+  }
+}
+
+function expandSourcePaths(requested: string[], available: string[], allowed?: readonly string[]): string[] {
+  const eligible = allowed ? available.filter(path => allowed.includes(path)) : available;
+  return [...new Set(requested.flatMap(raw => {
+    const path = normalizeSubagentInputPath(raw);
+    if (!path.endsWith("/")) return [path];
+    const matches = eligible.filter(candidate => candidate.startsWith(path));
+    if (!matches.length) throw new Error(`Input source directory is absent or outside the retained delivery: ${path}`);
+    return matches;
+  }))];
+}
+
 export function assertSubagentRequiredInputs(input: SubagentInput | undefined, inputPaths: readonly string[]): void {
   const delivered = new Set(inputPaths.flatMap(path => [path, path.startsWith("inputs/") ? path.slice("inputs/".length) : path]));
   for (const path of input?.brief?.inputRequirements ?? []) {
@@ -209,6 +227,7 @@ export function selectSubagentHandoffInputs(parentInputFiles: WorkspaceFile[], i
 }
 
 export async function prepareSubagentHandoff(store: SessionStore, sessionId: string, subagentId: string, input?: SubagentInput): Promise<NonNullable<Subagent["handoff"]>> {
+  if (input) assertSubagentDispatchContract(input);
   const privateWorkspacePath = `${SUBAGENT_PRIVATE_WORKSPACE_PREFIX}${subagentId}`;
   const manifestPath = `${privateWorkspacePath}/handoff.json`;
   const workspaceRoot = store.workspacePath(sessionId);
@@ -260,6 +279,7 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
     sourceSnapshot: AgentStateRef; sourceSubagentId?: string }> = parentInputFiles.map(file =>
       ({ file, sourceRoot: workspaceRoot, sourceWorkspaceId, sourceSnapshot }));
   const sourceSnapshots: NonNullable<NonNullable<Subagent["handoff"]>["sourceSnapshots"]> = [];
+  const availableReferencedPaths = new Set(sourceFiles.map(file => file.path));
   const destinations = new Set(parentInputFiles.flatMap(file => [file.path, `inputs/${file.path}`]));
   for (const source of inputSources) {
     const assertSettled = () => {
@@ -276,11 +296,11 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
     assertSettled();
     const sourceRoot = store.agentWorkspacePath(sessionId, source.subagentId);
     const workspaceId = store.workspaceIdentity(sessionId, `subagent:${source.subagentId}`).id;
-    const paths = source.paths.map(normalizeSubagentInputPath);
+    let allowedPaths: readonly string[] | undefined;
     let snapshot: AgentStateRef;
     if (source.checkpointId) {
       const checkpoint = await readFileCheckpoint(store, sessionId, source.subagentId, source.checkpointId);
-      if (paths.some(path => !checkpoint.paths.includes(path))) throw new Error("Requested files are outside this checkpoint");
+      allowedPaths = checkpoint.paths;
       snapshot = checkpoint.snapshot;
     } else if (source.snapshotFromTaskId) {
       const witness = store.getSubagent(sessionId, source.snapshotFromTaskId);
@@ -288,15 +308,22 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
         throw new Error("Snapshot source must be a finished task in this Session");
       }
       const receipt = witness.handoff?.sourceSnapshots?.find(item => item.subagentId === source.subagentId);
-      if (!receipt || receipt.workspaceId !== workspaceId || paths.some(path => !receipt.paths.includes(path))) {
+      if (!receipt || receipt.workspaceId !== workspaceId) {
         throw new Error("Requested files were not delivered from this source to the snapshot task");
       }
       snapshot = receipt.snapshot;
+      allowedPaths = receipt.paths;
     } else {
       snapshot = await committedWorkspaceSnapshot(versions, sourceRoot);
     }
     assertSettled();
     const snapshotFiles = await workspaceSnapshotFiles(versions, snapshot);
+    const paths = expandSourcePaths(source.paths, snapshotFiles.map(file => file.path), allowedPaths);
+    if (allowedPaths && paths.some(path => !allowedPaths.includes(path))) {
+      throw new Error(source.checkpointId ? "Requested files are outside this checkpoint"
+        : "Requested files were not delivered from this source to the snapshot task");
+    }
+    for (const file of snapshotFiles) availableReferencedPaths.add(file.path);
     for (const path of paths) {
       if (path === "handoff.json" || path.startsWith("subagents/") || path.startsWith("tracks/")) {
         throw new Error(`Input source path is reserved: ${path}`);
@@ -319,9 +346,34 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
       ...(source.snapshotFromTaskId ? { snapshotFromTaskId: source.snapshotFromTaskId } : {}) });
   }
   const requiredInputs = (input?.brief?.inputRequirements ?? []).map(normalizeSubagentInputPath);
+  // Explicit output-only paths can reuse a source filename without reading its
+  // old contents. A declared input requirement always takes precedence.
+  const outputOnlyPaths = new Set((input?.brief?.outputRequirements ?? [])
+    .map(normalizeSubagentInputPath).filter(path => !requiredInputs.includes(path)));
   const plannedInputs = new Set(files.flatMap(({ file }) => [file.path, `inputs/${file.path}`]));
+  const referenceText = subagentInputReferenceText(input);
+  for (const path of availableReferencedPaths) {
+    if (path === "handoff.json" || path.startsWith("inputs/") || path.startsWith("tracks/") || isSubagentPrivateWorkspacePath(path)) continue;
+    if (outputOnlyPaths.has(path) || !mentionsWorkspacePath(referenceText, path)) continue;
+    requiredInputs.push(path);
+    if (!plannedInputs.has(path)) {
+      throw new Error(`Required subagent input references an existing file that was not selected for delivery: ${path}. Add it to inputPaths or inputSources, preserving the required snapshot version. If it is only a new output, declare the bare path in brief.outputRequirements.`);
+    }
+  }
   for (const path of requiredInputs) {
     if (!plannedInputs.has(path)) throw new Error(`Required subagent input was not selected for delivery: ${path}. Add it to inputPaths or inputSources.`);
+  }
+  // Reject an oversized source package before copying any of it. A source is an
+  // explicit required delivery, unlike optional parent files that can be skipped.
+  const sourcePackageFiles = files.filter(file => file.sourceSubagentId);
+  if (sourcePackageFiles.length) {
+    if (sourcePackageFiles.length > MAX_SUBAGENT_HANDOFF_FILES) throw new Error("Required input source exceeds the handoff file limit");
+    if (sourcePackageFiles.some(({ file }) => file.size > MAX_SUBAGENT_HANDOFF_FILE_BYTES)) {
+      throw new Error("Required input source file exceeds the size limit");
+    }
+    if (sourcePackageFiles.reduce((total, { file }) => total + file.size, 0) > MAX_SUBAGENT_HANDOFF_TOTAL_BYTES) {
+      throw new Error("Required input source exceeds the total handoff size limit");
+    }
   }
   await store.createAgentWorkspace(sessionId, subagentId);
   const owner = { sessionId, agentId: "main" };
@@ -396,6 +448,10 @@ export async function prepareSubagentHandoff(store: SessionStore, sessionId: str
     }
   }
   assertSubagentRequiredInputs(input, inputPaths);
+  const deliveredPaths = new Set(inputPaths.flatMap(path => [path, path.startsWith("inputs/") ? path.slice(7) : path]));
+  for (const path of requiredInputs) {
+    if (!deliveredPaths.has(path)) throw new Error(`Required subagent input could not be delivered: ${path}`);
+  }
   const manifestTarget = resolveWorkspaceFile(childRoot, "handoff.json");
   await withWorkspaceMutation(versions, childRoot, () => writeFile(manifestTarget, `${JSON.stringify({
     createdAt: new Date().toISOString(),

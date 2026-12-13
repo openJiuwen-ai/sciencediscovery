@@ -45,6 +45,7 @@ export interface SubagentInput {
   /** Explicit files from finished tasks in this Session, copied from one committed snapshot per source. */
   inputSources?: Array<{
     subagentId: string;
+    /** File paths or directory prefixes ending in /; expanded from the selected immutable snapshot. */
     paths: string[];
     /** Reuse only files that this finished task received from the named source. */
     snapshotFromTaskId?: string;

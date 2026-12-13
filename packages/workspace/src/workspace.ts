@@ -2743,7 +2743,10 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
         minItems: 1, maxItems: 50,
         description: "Required child-local input files, as bare relative paths. Every file must be delivered through inputPaths/inputSources; missing or skipped files reject the handoff before the child starts. List original result tables for quantitative reports, not only parent summaries.",
       })),
-      outputJsonSchema: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+      outputJsonSchema: Type.Optional(Type.Record(Type.String(), Type.Unknown(), {
+        minProperties: 1,
+        description: "Schema for the final JSON object only. Omit for prose/artifact results; an empty placeholder {} is rejected before execution.",
+      })),
       outputRequirements: Type.Array(Type.String({ maxLength: 1_000, minLength: 1 }), { maxItems: 20, minItems: 1 }),
     }, {
       description: "Optional structured acceptance contract; takes precedence over conflicting prompt details. List required files as bare relative paths with directories (e.g. output/report.md); these are checked for non-empty content. outputJsonSchema validates the final JSON object.",
@@ -2758,7 +2761,8 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
       }), { maxItems: 50 })),
       inputSources: Type.Optional(Type.Array(Type.Object({
         subagentId: Type.String({ minLength: 1, maxLength: 128 }),
-        paths: Type.Array(Type.String({ minLength: 1, maxLength: 2_000 }), { minItems: 1, maxItems: 50 }),
+        paths: Type.Array(Type.String({ minLength: 1, maxLength: 2_000,
+          description: "File path or directory prefix ending in /. For pipeline repairs include scripts/, configuration, original inputs and verified outputs together. Directories expand from the selected snapshot, subject to handoff limits; they never include later revisions." }), { minItems: 1, maxItems: 50 }),
         snapshotFromTaskId: Type.Optional(Type.String({ minLength: 1, maxLength: 128,
           description: "Reuse the exact source files delivered to this finished evaluator/task, even if the source workspace changed. Paths must be a subset of that delivery. This pins inputs; it does not certify approval." })),
         checkpointId: Type.Optional(Type.String({ minLength: 1, maxLength: 128,
