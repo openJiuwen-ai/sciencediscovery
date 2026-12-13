@@ -254,15 +254,17 @@ def bridge_caller(
     return call
 
 
-# How long JiuwenSwarm gets to finish unwinding a cancelled run before the adapter stops reading it.
+# How long JiuwenSwarm gets to finish unwinding a cancelled run before the adapter stops blocking on it.
 # A cancelled execution stays "active" on its session there until it has unwound, and a run that
 # binds its own per-run `run_model` in that window is refused by 0006-run-model-binding.patch
 # ("Cannot replace model binding of an active session"). Reading the run to its terminal frame is
-# what closes that window; a gateway that never reports the end must not hold a session forever, so
-# this is a hard ceiling, not a wait.
+# what closes that window. The ceiling only bounds the *waiting*: a cancelled run that outlasts it
+# keeps its session reserved (see `_LiveRun._drain_to_the_end`), so the follow-up run is refused
+# with a diagnostic instead of binding into a possibly-active session.
 CANCEL_DRAIN_TIMEOUT_S = 5.0
-# How long a run waits for the previous run on its session to reach that terminal frame. Above the
-# drain ceiling, because a run frees its session only once its own drain has ended.
+# How long a run waits for the previous run on its session to be drained, in total. Above the drain
+# ceiling, because a run frees its session only once its own drain has ended. One absolute deadline
+# covers the whole wait, retries included.
 SESSION_WAIT_TIMEOUT_S = 15.0
 
 
@@ -280,15 +282,18 @@ class _SessionSlot:
 
     Registered before its run opens the gateway connection, so a run that arrives while the
     previous one is still cancelling waits instead of racing the teardown. `drained` is what
-    the next run waits for: this run is no longer executing in JiuwenSwarm.
+    the next run waits for: this run is no longer executing in JiuwenSwarm. `stuck` says the
+    previous run outlasted its drain ceiling, so this session is refused at once rather than
+    waited on: JiuwenSwarm may still be executing that run.
     """
 
-    __slots__ = ("session", "run_id", "drained")
+    __slots__ = ("session", "run_id", "drained", "stuck")
 
     def __init__(self, session: str, run_id: str | None) -> None:
         self.session = session
         self.run_id = run_id
         self.drained = asyncio.Event()
+        self.stuck: str | None = None
 
 
 class _LiveRun:
@@ -319,44 +324,58 @@ class _LiveRun:
         self.terminal_status = "completed"
         self._context: Any = None
         self._finishing: asyncio.Task[None] | None = None
+        self._late_drain: asyncio.Task[None] | None = None
+        self._released = False
 
     async def open(self, url: str, params: dict[str, Any]) -> None:
         self._context = self.runner.chat_run(url, params)
         self.run = await self._context.__aenter__()
         trace_boundary("run.gateway.opened", **self.trace_context)
 
-    def finish(self) -> "asyncio.Task[None]":
-        """Start, once, the task that interrupts, drains and releases this run."""
+    def finish(self) -> asyncio.Task[None]:
+        """Start, once, the task that interrupts and drains this run (bounded)."""
         if self._finishing is None:
             self._finishing = asyncio.create_task(self._finish())
+            # The caller may already be gone and never await it; retrieve a failure anyway.
+            self._finishing.add_done_callback(lambda task: task.cancelled() or task.exception())
         return self._finishing
 
     async def _finish(self) -> None:
+        """Settle this run's session within the drain ceiling, or hand the rest to a later reader.
+
+        The closed generator that started this never waits past that ceiling: when the cancelled run
+        is still unwinding in JiuwenSwarm, the session stays reserved and `_drain_to_the_end` keeps
+        reading in a task of its own. Nothing here may free the session on a guess: freeing it early
+        is exactly what lets the next run bind a new `run_model` into an active session.
+        """
+        reason = None
         try:
             if self.run is not None and not self.mapper.finished:
                 self.mapper.request_cancel()
-                await self._interrupt_and_drain()
+                reason = await self._interrupt_and_drain()
         except BaseException:
             # A teardown never loses the cleanup below, but must never wedge the session either.
             logger.warning("run-binding teardown failed run=%s swarm_session=%s",
                            self.request.runId, self.jw_session, exc_info=True)
-        finally:
-            try:
-                if self._context is not None:
-                    await self._context.__aexit__(None, None, None)
-            except BaseException:
-                pass
-            # JiuwenSwarm is no longer executing this session: the next run may start.
-            self.runner.free_session(self.slot)
-            await self._release()
+            reason = "its cancel could not be completed"
+        if self.run is None or self.mapper.finished:
+            await self._close_and_release()
+            return
+        # JiuwenSwarm may still be executing the cancelled run. Keep the session, and this run's
+        # model route, toolset and server slot, reserved: the next run on this session is refused
+        # with a diagnostic instead of binding into a possibly-active session, and the late reader
+        # below frees both once JiuwenSwarm really ends the run.
+        self.runner.hold_session(self.slot, reason or "its teardown did not finish")
+        self._late_drain = asyncio.create_task(self._drain_to_the_end())
+        self._late_drain.add_done_callback(lambda task: task.cancelled() or task.exception())
 
-    async def _interrupt_and_drain(self) -> None:
-        """Ask JiuwenSwarm to stop the run and read until it says the run ended.
+    async def _interrupt_and_drain(self) -> str | None:
+        """Ask JiuwenSwarm to stop the run and read it until it says the run ended.
 
+        Returns `None` once the run is over, otherwise why that was not seen inside the ceiling.
         `ChatRun.cancel()` only sends `chat.interrupt`: the session stays active in JiuwenSwarm
         while the cancelled execution unwinds, and that is exactly the window in which a follow-up
-        run's `run_model` binding is refused. Waiting for the terminal frame closes it, bounded so a
-        gateway that never answers cannot hold the session.
+        run's `run_model` binding is refused.
         """
         try:
             await self.run.cancel()
@@ -372,15 +391,53 @@ class _LiveRun:
                     self.mapper.feed(frame)
         except TimeoutError:
             trace_boundary("run.drain.timeout", **self.trace_context, timeout_s=timeout)
-            logger.warning("run-binding cancel drain timed out after %ss run=%s swarm_session=%s; "
-                           "releasing the session without JiuwenSwarm's end of run",
+            logger.warning("run-binding cancel drain still open after %ss run=%s swarm_session=%s; "
+                           "the session stays reserved until JiuwenSwarm ends that run",
                            timeout, self.request.runId, self.jw_session)
+            return f"its teardown took longer than {timeout:g}s"
         except Exception as error:
-            # Connection gone or protocol fault: no end of run left to read.
+            # The connection is gone: no end of run left to read on this one.
             trace_boundary("run.drain.error", **self.trace_context, error_type=type(error).__name__)
+            return "its end could not be read from the gateway"
+        if self.mapper.finished:
+            return None
+        return "it ended without a terminal event"
+
+    async def _drain_to_the_end(self) -> None:
+        """Read a cancelled run that outlasted the drain ceiling until JiuwenSwarm ends it.
+
+        It owns the session slot and the run's per-run resources meanwhile. When the run ends, both
+        are released and the session is usable again. If the connection is gone with no terminal
+        frame, the run's end cannot be observed: the session stays refused and is logged as
+        unknown, because binding a new `run_model` there could still hit 0006's guard.
+        """
+        try:
+            async for frame in self.run.__aiter__():
+                self.mapper.feed(frame)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            trace_boundary("run.drain.error", **self.trace_context, error_type=type(error).__name__)
+        if self.mapper.finished:
+            await self._close_and_release()
+            return
+        self.runner.hold_session(self.slot, "its end could not be observed")
+
+    async def _close_and_release(self) -> None:
+        """JiuwenSwarm is done with this run: close its connection, free its session, drop its resources."""
+        try:
+            if self._context is not None:
+                await self._context.__aexit__(None, None, None)
+        except BaseException:
+            pass
+        self.runner.free_session(self.slot)
+        await self._release()
 
     async def _release(self) -> None:
-        """Drop what this run owned. Runs after the drain, so it cannot disturb a live run."""
+        """Drop what this run owned. Runs once, after the drain, so it cannot disturb a live run."""
+        if self._released:
+            return
+        self._released = True
         if self.llm_token:
             self.runner.routes.remove(self.llm_token)
         if self.token:
@@ -444,32 +501,60 @@ class AgentRunner:
         The check and the registration have no await between them, so two runs cannot both claim
         an empty slot. Only the previous owner frees a slot, and a cancelled run's owner is its
         drain task, so run N+1 cannot open its `ChatRun` before run N's session is inactive.
+
+        One absolute deadline covers the whole wait, retries included, so a waiter that keeps losing
+        the slot to other claimants still fails with the same diagnostic instead of waiting as long
+        as runs keep arriving. A slot whose run already overran its drain ceiling is refused at
+        once: JiuwenSwarm may still be executing that run (see `hold_session`).
         """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.session_wait_timeout_s
         slot = _SessionSlot(jw_session, run_id)
         while True:
             current = self._session_slots.get(jw_session)
             if current is None:
                 self._session_slots[jw_session] = slot
                 return slot
+            if current.stuck is not None:
+                raise self._session_busy(current, current.stuck)
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise self._session_busy(current, f"waited {self.session_wait_timeout_s:g}s")
             try:
-                await asyncio.wait_for(current.drained.wait(), self.session_wait_timeout_s)
+                await asyncio.wait_for(current.drained.wait(), remaining)
             except TimeoutError:
-                trace_boundary("run.session.busy", session_id=jw_session, run_id=run_id,
-                               previous_run_id=current.run_id, timeout_s=self.session_wait_timeout_s)
-                raise SessionBusyError(
-                    f"JiuwenSwarm session {jw_session!r} is still finishing run {current.run_id or 'unknown'} "
-                    f"after {self.session_wait_timeout_s:g}s; this run was not started, retry once it ends",
-                ) from None
+                raise self._session_busy(current, f"waited {self.session_wait_timeout_s:g}s") from None
             if self._session_slots.get(jw_session) is current:
                 self._session_slots[jw_session] = slot
                 return slot
-            # Another waiting run took the slot first; wait for that one in turn.
+            # Another waiting run took the slot first; the deadline above still applies.
+
+    def _session_busy(self, slot: _SessionSlot, reason: str) -> SessionBusyError:
+        trace_boundary("run.session.busy", session_id=slot.session, previous_run_id=slot.run_id, reason=reason)
+        return SessionBusyError(
+            f"JiuwenSwarm session {slot.session!r} is still finishing run {slot.run_id or 'unknown'} "
+            f"({reason}); this run was not started, retry once that run ends")
 
     def free_session(self, slot: _SessionSlot) -> None:
         """This run no longer executes in JiuwenSwarm: let the next run on its session start."""
         if self._session_slots.get(slot.session) is slot:
             del self._session_slots[slot.session]
+        slot.stuck = None
         slot.drained.set()
+
+    def hold_session(self, slot: _SessionSlot, reason: str) -> None:
+        """Keep this session reserved after its cancelled run outlasted the drain ceiling.
+
+        Freeing it here would let the next run bind a new `run_model` while JiuwenSwarm may still be
+        executing the old one, which 0006-run-model-binding refuses. So the slot stays, and
+        `claim_session` refuses that session with a diagnostic naming it until a later reader sees
+        the run end (`free_session`) or it is logged as never observed (`_drain_to_the_end`).
+        """
+        slot.stuck = reason
+        trace_boundary("run.session.reserved", session_id=slot.session, run_id=slot.run_id, reason=reason)
+        logger.warning("run-binding session reserved run=%s swarm_session=%s (%s): no follow-up run "
+                       "may open until JiuwenSwarm ends that run",
+                       slot.run_id, slot.session, reason)
 
     async def _finish_quietly(self, live: _LiveRun | None) -> None:
         """Finish a run's teardown, or (in a task already being cancelled) at least start it."""
