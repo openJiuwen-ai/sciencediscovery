@@ -72,7 +72,9 @@ test("a successor recovers undeclared files from a finished task without implici
   const input = { description: "Repair and publish", prompt: "Read analysis.py, data.csv and summary.md; verify and publish existing results.",
     inputSources: [{ subagentId: source.id, paths: ["analysis.py", "data.csv", "summary.md"] }] };
   const successor = await store.createSubagent(session.id, "next-run", input);
-  assert.deepEqual(normalizePersistedSubagent(successor).input.inputSources, input.inputSources);
+  const persisted = normalizePersistedSubagent(successor);
+  assert.ok(persisted);
+  assert.deepEqual(persisted.input.inputSources, input.inputSources);
   const handoff = await prepareSubagentHandoff(store, session.id, successor.id, input);
   assert.equal(handoff.skippedInputPaths, undefined);
   const root = store.agentWorkspacePath(session.id, successor.id);
@@ -84,7 +86,7 @@ test("a successor recovers undeclared files from a finished task without implici
   assert.equal(manifest.sourceSnapshots.length, 1);
   const snapshotId = manifest.sourceSnapshots[0].snapshotId;
   assert.match(snapshotId, /^sha256:[a-f0-9]{64}$/);
-  for (const path of input.inputSources[0].paths) {
+  for (const path of input.inputSources.flatMap(source => source.paths)) {
     const revision = store.getWorkspaceFileProvenance(session.id, `subagents/${successor.id}/${path}`)?.currentRevision;
     assert.equal(revision?.originMeta?.sourceSnapshotId, snapshotId);
     assert.equal(revision?.originMeta?.sourceSubagentId, source.id);
@@ -104,8 +106,8 @@ test("report inputs combine explicit parent knowledge with one pinned analysis r
   await writeFile(join(store.workspacePath(session.id), "knowledge.md"), "Knowledge domain\n");
   const wait = store.transfers.wait.bind(store.transfers);
   let sourceChanged = false;
-  context.mock.method(store.transfers, "wait", async (id, owner) => {
-    const transfer = await wait(id, owner);
+  context.mock.method(store.transfers, "wait", async (...args: Parameters<typeof wait>) => {
+    const transfer = await wait(...args);
     if (!sourceChanged && transfer.sourceWorkspaceId === store.workspaceIdentity(session.id, `subagent:${source.id}`).id) {
       sourceChanged = true;
       // Change the source between copying the data and summary. Both must still
@@ -149,8 +151,8 @@ test("a required parent file cannot be silently skipped after a delivery failure
   const { store, session } = await retainedSource(context);
   await writeFile(join(store.workspacePath(session.id), "required.csv"), "value\n44\n");
   const wait = store.transfers.wait.bind(store.transfers);
-  context.mock.method(store.transfers, "wait", async (id, owner) => {
-    await wait(id, owner);
+  context.mock.method(store.transfers, "wait", async (...args: Parameters<typeof wait>) => {
+    await wait(...args);
     throw new Error("Fixture delivery receipt failed");
   });
   await assert.rejects(prepareSubagentHandoff(store, session.id, "failed-required-input", {

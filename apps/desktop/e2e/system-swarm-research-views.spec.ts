@@ -18,6 +18,7 @@
  * CostSideEffects: Uses test-owned loopback services, app state and temporary files.
  */
 
+import { replyWithDiscovery } from "../../../test/helpers/tool-discovery.mjs";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -138,9 +139,10 @@ async function configureProvider(product: Product, sessionId: string, objective:
     const receipt = input.messages.find(message => message.role === "tool" && message.tool_call_id === toolId);
     if (receipt) receipts.push(receipt);
     const invoke = !stage && !score && !rewrite && !toolOffered;
-    if (invoke) toolOffered = true;
     const tool = evolve ? { name: "create_evolve_run", arguments: JSON.stringify(evolve.proposal) }
       : { name: "create_idea_research", arguments: JSON.stringify({ objective, materials: "Compare repeated reference readings." }) };
+    if (invoke && replyWithDiscovery(input, [tool.name], response)) return;
+    if (invoke) toolOffered = true;
     const delta = invoke ? { role: "assistant", tool_calls: [{ index: 0, id: toolId, type: "function", function: tool }] }
       : { role: "assistant", content: answer };
     response.writeHead(200, { "content-type": "text/event-stream" });
