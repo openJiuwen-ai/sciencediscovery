@@ -1,0 +1,104 @@
+// Copyright (C) 2026 Huawei Technologies Co., Ltd
+// SPDX-License-Identifier: Apache-2.0
+
+import type { SessionRun, Subagent } from "@sciencediscovery/schema";
+
+export interface WorkflowContract {
+  required: readonly string[];
+  after: ReadonlyMap<string, readonly string[]>;
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function ids(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > 16 || value.some(id => typeof id !== "string" || !id.trim() || id.length > 128)) {
+    throw new Error("Workflow execution_contract requires at most 16 nonempty Specialist IDs");
+  }
+  return [...new Set(value.map(id => id.trim()))];
+}
+
+/** Only explicit metadata on the selected frozen packages activates enforcement. */
+export function selectedWorkflowContract(skills: readonly { id: string; metadata?: Record<string, unknown> }[], explicitSkillIds?: ReadonlySet<string>): WorkflowContract | undefined {
+  const after = new Map<string, string[]>();
+  for (const skill of skills) {
+    if (explicitSkillIds && !explicitSkillIds.has(skill.id)) continue;
+    const raw = skill.metadata?.execution_contract;
+    if (raw === undefined) continue;
+    if (!record(raw) || raw.version !== 1 || Object.keys(raw).some(key => !["version", "required_specialist_ids", "after"].includes(key))) {
+      throw new Error(`Invalid workflow execution_contract in ${skill.id}`);
+    }
+    const required = ids(raw.required_specialist_ids);
+    if (!required.length) throw new Error(`Workflow execution_contract in ${skill.id} requires at least one Specialist`);
+    for (const id of required) if (!after.has(id)) after.set(id, []);
+    if (raw.after !== undefined) {
+      if (!record(raw.after)) throw new Error("Workflow execution_contract after must map Specialist IDs to prerequisites");
+      for (const [id, value] of Object.entries(raw.after)) {
+        const dependencies = ids(value);
+        if (!required.includes(id) || dependencies.some(dependency => !required.includes(dependency))) {
+          throw new Error("Workflow prerequisites must name required Specialists in the same contract");
+        }
+        after.set(id, [...new Set([...(after.get(id) ?? []), ...dependencies])]);
+      }
+    }
+  }
+  if (!after.size) return undefined;
+  if (after.size > 16) throw new Error("Selected workflow contracts require more than 16 Specialists");
+  const visited = new Set<string>();
+  const visiting = new Set<string>();
+  const visit = (id: string) => {
+    if (visiting.has(id)) throw new Error("Workflow execution_contract prerequisites contain a cycle");
+    if (visited.has(id)) return;
+    visiting.add(id);
+    for (const dependency of after.get(id) ?? []) visit(dependency);
+    visiting.delete(id); visited.add(id);
+  };
+  for (const id of after.keys()) visit(id);
+  return { required: [...after.keys()], after };
+}
+
+/** User follow-ups start a new scope; only host-recorded continuations inherit it. */
+export function workflowRunIds(runs: readonly Pick<SessionRun, "id" | "automaticWake" | "wakeAfterRunId" | "configurationContinuation">[], currentId: string): Set<string> {
+  const byId = new Map(runs.map(run => [run.id, run]));
+  const scope = new Set<string>();
+  let id: string | undefined = currentId;
+  while (id) {
+    if (scope.has(id)) throw new Error("Workflow continuation lineage contains a cycle");
+    const run = byId.get(id);
+    if (!run) throw new Error(`Workflow continuation lineage is unavailable: ${id}`);
+    scope.add(id);
+    id = run.configurationContinuation?.sourceRunId ?? (run.automaticWake ? run.wakeAfterRunId : undefined);
+  }
+  return scope;
+}
+
+type WorkflowTask = Pick<Subagent, "id" | "specialistId" | "status" | "turnCount" | "parentTurnId"> & {
+  input: Pick<Subagent["input"], "specialistId">;
+  resultValidation?: Pick<NonNullable<Subagent["resultValidation"]>, "status">;
+};
+
+function completed(tasks: readonly WorkflowTask[], scope: ReadonlySet<string>) {
+  return tasks.filter(task => scope.has(task.parentTurnId) && task.status === "completed" && task.turnCount > 0
+    && task.resultValidation?.status !== "failed");
+}
+
+export function assertWorkflowDispatch(contract: WorkflowContract | undefined, role: string | undefined,
+  tasks: readonly WorkflowTask[], scope: ReadonlySet<string>): void {
+  if (!contract || !role) return;
+  const roles = new Set(completed(tasks, scope).map(task => task.specialistId ?? task.input.specialistId));
+  const missing = (contract.after.get(role) ?? []).filter(id => !roles.has(id));
+  if (missing.length) throw new Error(`Workflow stage ${role} requires completed experts: ${missing.join(", ")}. Complete the prerequisites first and reuse their outputs.`);
+}
+
+export function workflowCompletionFeedback(contract: WorkflowContract, tasks: readonly WorkflowTask[], scope: ReadonlySet<string>): string | undefined {
+  const finished = completed(tasks, scope);
+  const missing = contract.required.filter(id => !finished.some(task => (task.specialistId ?? task.input.specialistId) === id));
+  if (!missing.length) return undefined;
+  const existing = tasks.filter(task => scope.has(task.parentTurnId) && contract.required.includes(task.specialistId ?? task.input.specialistId ?? "")).slice(-32).map(task => ({
+    task_id: task.id, specialist_id: task.specialistId ?? task.input.specialistId, status: task.status,
+  }));
+  return `Workflow completion is not accepted. Required experts have not completed: ${missing.join(", ")}.\n`
+    + `Recent workflow tasks (at most 32): ${JSON.stringify(existing)}\n`
+    + "Complete only the missing contributions in prerequisite order. Reuse existing artifacts and retained task files; inspect subagent_files for interrupted work. Do not repeat completed research or rebuild working code. Wait for any existing running task instead of creating a duplicate. Delegate to the actual Specialist IDs; doing their work yourself does not satisfy the contract. If a prerequisite cannot be completed, report the blocker honestly instead of claiming success.";
+}

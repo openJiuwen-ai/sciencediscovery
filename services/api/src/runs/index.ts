@@ -221,6 +221,7 @@ import { hyperbotConfigFromEnv, hyperbotWebSearchAvailable } from "../agent-run/
 import { resolveHyperbotConnection } from "../agent-run/hyperbot-connection.js";
 import { createConfigurationAgentTools } from "../configuration/agent-tools.js";
 import { runMainRequestExecution, runSubagentTask } from "../agent-run/orchestrators.js";
+import { assertWorkflowDispatch, selectedWorkflowContract, workflowCompletionFeedback, workflowRunIds } from "../agent-run/workflow-contract.js";
 import { createAgentPermissionRuntime } from "@sciencediscovery/governance";
 import type { EvolveRunProposal } from "@sciencediscovery/schema";
 import { startProposedRun, summariseRun } from "../evolution/proposal.js";
@@ -1162,6 +1163,7 @@ async function executeAgentRun(
     throw new ApiStatusError(400, error instanceof Error ? error.message : "Composer references are invalid");
   }
   let activeSkills: RuntimeSkillSnapshot[];
+  let selectedContract: ReturnType<typeof selectedWorkflowContract>;
   const librarySkillIds = new Set<string>();
   try {
     // `/` attachments must stay inside the Session's effective skill set: in
@@ -1195,12 +1197,25 @@ async function executeAgentRun(
       ...manualSkills,
       ...librarySkills.filter((skill) => !manualSkillIds.has(skill.id)),
     ];
+    const contractSkillIds = new Set(settingsSnapshot.skillSelectionMode === "selected" ? activeSkills.map(skill => skill.id)
+      : [...composerReferences.filter(reference => reference.kind === "skill").map(reference => reference.id), ...librarySkillIds]);
+    selectedContract = selectedWorkflowContract(activeSkills, contractSkillIds);
+    for (const id of selectedContract?.required ?? []) {
+      const role = store.getSpecialist(id);
+      if (!role || role.enabled === false) throw new Error(`Workflow requires unavailable or disabled Specialist: ${id}`);
+    }
   } catch (error) {
     throw new ApiStatusError(400, error instanceof Error ? error.message : "The selected skills are not available");
   }
+  const workflowContract = selectedContract;
   const skillPackagesRoot = activeSkills.length
     ? store.skillPackagesPath(sessionId, skillPackageSetHash(activeSkills))
     : undefined;
+  const workflowRuns = workflowContract ? await store.listSessionRuns(sessionId) : [];
+  const workflowScope = workflowContract ? workflowRunIds(workflowRuns, runId) : new Set([runId]);
+  if (workflowContract && continuation) {
+    for (const id of workflowRunIds(workflowRuns, continuation.parentTurnId)) workflowScope.add(id);
+  }
   if (skillPackagesRoot) {
     await prepareSkillSandbox(skillPackagesRoot, store.workspacePath(sessionId), activeSkills);
   }
@@ -1226,6 +1241,7 @@ async function executeAgentRun(
   const workflowInstructions = [
     CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS,
     ideaTreeLeadInstructions(settingsSnapshot.ideaTreeSettings),
+    ...(workflowContract ? [`Host-enforced workflow experts: ${JSON.stringify(workflowContract.required)}. Prerequisites: ${JSON.stringify(Object.fromEntries(workflowContract.after))}. Delegate these roles in prerequisite order; coordinator substitution does not satisfy completion. Reuse verified outputs and retained task files rather than rebuilding work.`] : []),
   ].filter(Boolean).join("\n\n");
   const systemPrompt = buildWorkspaceSystemPrompt(
     runtimeSkills,
@@ -1980,6 +1996,8 @@ async function executeAgentRun(
       const subagentConfig = resolveSubagentConfig(input);
       if (continuation) subagentConfig.maxTurns = continuation.maxTurns;
       const specialist = resolveSubagentSpecialist(store, session.specialistId, input);
+      if (workflowContract) assertWorkflowDispatch(workflowContract, specialist?.id,
+        store.listSubagentStates(sessionId, workflowScope), workflowScope);
       subagentConfig.tools = specialistToolAllowlist(specialist, subagentConfig.tools) ?? null;
       const codexRuntime = input.specialistId?.trim() && specialist?.runtime && specialist.runtime.kind !== "native" ? specialist.runtime : undefined;
       const effectiveCodexRuntime = continuation?.runtimeOptions ?? codexRuntime;
@@ -2978,6 +2996,15 @@ async function executeAgentRun(
   };
 
   mainExecution = runMainRequestExecution({
+    ...(workflowContract ? {
+      completionCheck: () => workflowCompletionFeedback(workflowContract, store.listSubagentStates(sessionId, workflowScope), workflowScope),
+      onCompletionRejected: async () => {
+        assertRunActive();
+        assistantText = "";
+        turnTruncated = false;
+        await emit({ phase: "thinking", turn: turnNumber, type: "agent.phase" });
+      },
+    } : {}),
     bindings: {
       pluginSettings: settingsSnapshot.plugins,
       abortSignal: requestExecution.abortSignal,

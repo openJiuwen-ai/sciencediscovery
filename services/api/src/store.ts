@@ -5585,6 +5585,17 @@ export class SessionStore {
       .toSorted((left, right) => left.createdAt.localeCompare(right.createdAt));
   }
 
+  /** Workflow admission reads lifecycle fields, never copies full trajectories. */
+  listSubagentStates(sessionId: string, parentTurnIds: ReadonlySet<string>) {
+    if (!this.getSession(sessionId)) throw new Error("Session not found");
+    return this.catalog.subagents.filter(task => task.sessionId === sessionId && parentTurnIds.has(task.parentTurnId))
+      .map(task => ({ id: task.id, createdAt: task.createdAt, parentTurnId: task.parentTurnId,
+        specialistId: task.specialistId, input: { specialistId: task.input.specialistId },
+        status: task.status, turnCount: task.turnCount,
+        ...(task.resultValidation ? { resultValidation: { status: task.resultValidation.status } } : {}),
+      })).toSorted((left, right) => left.createdAt.localeCompare(right.createdAt));
+  }
+
   /** One child of a Session, with its steps.
    *
    * The panel shows one child at a time, so a reader opening a record should

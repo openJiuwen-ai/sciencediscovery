@@ -113,3 +113,23 @@ Task directory entries contain immutable `SubagentAuthority` references rather t
 This isolates snapshot contents, not model prompts or authorization policy. State Pool closure validation still checks referenced objects, including continuation history. Historical closure traversal and duplication of other shared resource snapshots remain separate performance work; this change alone does not establish an end-to-end timeout fix.
 
 `finalText` means **the child's last contiguous run of assistant output**: the streaming runtime splits one answer across adjacent assistant steps and those adjacent fragments are merged, while earlier content separated from it by a tool step is not delivered. A child that needs its whole output to reach the parent must close the answer itself, or the parent reads the full text through `subagent_result_ref`, which is published only when the body was cut.
+
+## 11. Explicit workflow completion contracts
+
+A workflow package can declare required experts and dispatch prerequisites in its metadata:
+
+```json
+{
+  "execution_contract": {
+    "version": 1,
+    "required_specialist_ids": ["builtin-evidence-extractor", "builtin-code-engineer"],
+    "after": {"builtin-code-engineer": ["builtin-evidence-extractor"]}
+  }
+}
+```
+
+This contract applies only to explicitly selected or attached frozen packages; global `all` catalog availability alone does not activate it. Use it on dedicated workflows that always require the declared roles. Cycles, unavailable roles and malformed declarations fail before model work. A prerequisite must have a completed, nonempty task in this request or its host-recorded continuation lineage. Ordinary older user questions do not satisfy it.
+
+Before final completion, the host checks role execution. Missing contributions trigger at most two corrective AgentRuns within the same request, retaining canonical history, the original user contract and existing artifacts. Suspended configuration waits bypass this check until resumed; cancellation prevents further corrective calls. An unmet contract then fails explicitly rather than starting an unbounded restart. Lifecycle checks do not copy task trajectories.
+
+These checks establish role execution and prerequisite order, not scientific approval, statistical comparability or artifact-version consistency. The evaluator and pinned input handoffs remain necessary.
