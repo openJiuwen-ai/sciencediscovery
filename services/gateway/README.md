@@ -20,19 +20,19 @@ It also holds one module that is not an MCP server: the handwriting reader,
 (`python -m sciencediscovery_gateway.ink_read`, a JSON request on stdin, one
 JSON answer on stdout), as it runs the paper worker. It imports the
 `stevin_ink` library (the `stevin-ink` package in
-[Stevin's repository](https://github.com/ThinkFlowLab/stevin/tree/main/ink)), which is not a dependency of this
-package yet; where it
-is missing the module says so (exit 3, and `--profiles` reports
+[Stevin's repository](https://github.com/ThinkFlowLab/stevin/tree/main/ink), published on PyPI), a dependency
+of this package; where it is missing all the same the module says so (exit 3, and `--profiles` reports
 `available: false`). Its model calls go to the API's loopback grant for that
 reading, never to a provider with a key. Everything assumed of the library is
-in those two files; `tests/test_ink_read.py` runs them against a fake library.
+in those two files; `tests/test_ink_read.py` runs them against a fake library, and checks that the installed
+library has the names they use.
 See [Handwriting and sketches](../../docs/en/core/handwriting.md). The Node control plane spawns them as subprocesses
 using this environment's interpreter (`resolveMcpPython()` in
 `services/api/src/mcp/node-client.ts`), and remains authoritative for
 governance, permissions, caching, and downloads.
 
 The package therefore depends only on `mcp` and `httpx` (and, for the
-handwriting reader, on `stevin_ink` where it is installed). It once installed the
+handwriting reader, on `stevin-ink`). It once installed the
 `deerflow-harness` vendor package; that dependency, and the submodule it came
 from, were removed once the agent loop and the web providers had moved into
 Node. `services/gateway/tests/test_architecture_boundaries.py` fails if a

@@ -73,7 +73,7 @@ set -a && source .env && set +a
 | `SCIENCE_AGENT_SAMPLE_SESSION` | `1` | 在没有任何会话的数据目录中写入一个示例项目与示例会话（一次已完成的分析，含过程、运行记录与工作区）。数据目录中的标记文件保证删除示例后不会再次写入；已有会话的数据目录不受影响。设为 `0` 则首次启动为空 |
 | `SCIENCE_AGENT_PAPER_PYTHON_PATH` | `<data dir>/envs/paper/bin/python` | PDF worker Python |
 | `SCIENCE_AGENT_PAPER_WORKER_PATH` | `services/paper/paper_worker.py` | PDF worker 入口 |
-| `SCIENCE_AGENT_INK_PYTHON_PATH` | gateway 环境的解释器 | 运行手写识别 worker（`python -m sciencediscovery_gateway.ink_read`）的 Python；当 `stevin_ink` 库安装在另一个环境中时设置。该解释器也必须能导入 `sciencediscovery_gateway`。参见[手写与草图](../core/handwriting.md) |
+| `SCIENCE_AGENT_INK_PYTHON_PATH` | gateway 环境的解释器 | 运行手写识别 worker（`python -m sciencediscovery_gateway.ink_read`）的 Python；仅在要使用另一个环境中的 `stevin_ink` 时设置，因为 gateway 环境已包含该库。该解释器也必须能导入 `sciencediscovery_gateway`。参见[手写与草图](../core/handwriting.md) |
 
 Ascend NPU Broker 面向需要访问宿主 Ascend 设备的部署，且需要管理员明确开启。没有 Ascend NPU、未安装 CANN/MindSpore，或不希望 Agent 调用宿主 NPU 时，请保持 `SCIENCE_AGENT_NPU_BROKER=0`；此时工具表不会包含 `run_npu_job`。本地模式启用后仍使用正常启动入口。启用 Broker 前，应先创建并验证至少一个可导入所需 CANN/MindSpore 栈的 ScienceDiscovery 包含 Python 的托管科学环境。内置 NPU workload（包括 `npu.smoke_test`）用 `environment_list` 返回的 `environment_id` 选择环境；省略时由 API 解析 Session 所选环境。API 选择该环境最新版 Revision，供 Broker 内部执行与审计；Agent 不能选择历史版本，`environment_revision_id` 会被拒绝。`SCIENCE_AGENT_NPU_WORKLOAD_CONFIG` 留空时使用仓内默认白名单，当前包含 `npu.smoke_test` 与 `antibody.protenix.v1`；如需新增模型，提供自定义 JSON 白名单并固定 entrypoint，而不是让 Agent 传任意命令。`SCIENCE_AGENT_NPU_PYTHON` 仅保留给显式使用 `${python}` 的自定义白名单；仓内默认白名单使用 `${managedPython}`，不会读取它。修改白名单 JSON 等价于修改可执行代码入口，应作为部署变更审查；模型权重、数据库、HMMER、CANN、MindScience checkout 等站点资产不进入仓库，通常通过上面的环境变量或 workload 配置引用。
 

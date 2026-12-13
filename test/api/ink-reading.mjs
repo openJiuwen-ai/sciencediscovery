@@ -2,8 +2,8 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 /** E2E-META
  * Purpose: a researcher draws a formula on the sketchpad and has it read, has an attached photo read the same way, is refused a model that does not read images, and is told plainly where reading is not installed.
- * Steps: owned API with a stand-in reading library; check the reader is available; refuse a text-only model; read strokes; upload a PNG and read it; check the spend and that the Session still answers a turn; restart the API without the library and see the refusal.
- * Environment: immutable compiled Native API, fresh data, ephemeral loopback ports, the gateway Python environment, test/fixtures/stevin-ink-standin on PYTHONPATH.
+ * Steps: owned API with a stand-in reading library; check the reader is available; refuse a text-only model; read strokes; upload a PNG and read it; check the spend and that the Session still answers a turn; restart the API with the library hidden and see the refusal.
+ * Environment: immutable compiled Native API, fresh data, ephemeral loopback ports, the gateway Python environment, test/fixtures/stevin-ink-standin first on PYTHONPATH (test/fixtures/stevin-ink-absent for the last step).
  * Type: mocked. The ink worker, its loopback grant and the API routes are real; the reading library is a stand-in that makes one real chat-completions call with an image; the vision model and the chat model are owned loopback stubs. No real model, library, Runner or memory graph.
  * Credentials: generated own API token and synthetic model keys only; redact all evidence.
  * CostSideEffects: create/delete exact own model/Project fixtures, stop owned processes. No cost.
@@ -67,7 +67,9 @@ async function startProduct(withLibrary) {
   const reservation = createServer(), port = await listen(reservation);
   await new Promise((done) => reservation.close(done));
   origin = 'http://127.0.0.1:' + port;
-  const pythonPath = [...(withLibrary ? [resolve('test/fixtures/stevin-ink-standin')] : []), resolve('services/gateway/src')].join(delimiter);
+  // stevin-ink is a dependency of the gateway, so its environment has the real library: the stand-in is put before it,
+  // and without the library a package that refuses to import hides it.
+  const pythonPath = [resolve(withLibrary ? 'test/fixtures/stevin-ink-standin' : 'test/fixtures/stevin-ink-absent'), resolve('services/gateway/src')].join(delimiter);
   const env = { ...process.env, SCIENCE_AGENT_PORT: String(port), SCIENCE_AGENT_AUTH_TOKEN: token,
     SCIENCE_DISCOVERY_DATA_DIR: resolve(directory, 'data'), SCIENCE_AGENT_DATA_DIR: resolve(directory, 'data'),
     SCIENCE_AGENT_SAMPLE_SESSION: '0', SCIENCE_AGENT_EXECUTOR: 'native', SCIENCE_AGENT_MEMORY_GRAPH_AVAILABLE: '0',
@@ -176,7 +178,7 @@ try {
     assert.equal(settled.status, 'completed', redact(settled.error ?? ''));
   });
 
-  await step('7. Without the library the reader says it is not installed, and a reading is refused with that sentence', async () => {
+  await step('7. With the library hidden the reader says it is not installed, and a reading is refused with that sentence', async () => {
     await stopProduct();
     await startProduct(false);
     const status = await api('/api/ink');
