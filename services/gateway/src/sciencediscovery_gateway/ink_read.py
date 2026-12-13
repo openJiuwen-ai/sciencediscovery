@@ -93,7 +93,9 @@ def _model(ink: ModuleType, environ: dict[str, str]) -> Any:
         raise Refused("The reading model's address must be the API's loopback grant ending in /v1.")
     if not key or not name:
         raise Refused("The reading model's grant and name are missing.")
-    return ink.Model(url=url, key=key, model=name)
+    # The library's own limit per call is 30 seconds; a reading may take the
+    # whole of this module's budget.
+    return ink.Model(url=url, key=key, model=name, timeout=TIMEOUT_SECONDS)
 
 
 def _image(path: str) -> bytes:
