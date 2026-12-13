@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 
 import { ToolOutputGuard } from "./bounded-output.js";
+import { invalidToolArguments } from "./arguments.js";
 import { ToolLoopGuard } from "./loop-guard.js";
 import { isDeferredTool } from "./tool-visibility.js";
 import { redactToolDetails, sanitizeToolDetails, ToolRegistry } from "./registry.js";
@@ -1001,4 +1002,55 @@ test("visible-name feedback uses the current executor snapshot and preserves loc
   registry.setExecutorVisibleToolNames(new Set());
   assert.equal(JSON.parse((await search("select:free_search,sdk_deferred")).content).alreadyVisibleToolNames.includes("free_search"), false,
     "A previous turn's executor visibility cannot leak into the current snapshot");
+});
+
+test("equivalent deterministic validation failures converge after two, while a correction runs (#2468 A9-01)", async () => {
+  let ran = 0;
+  const registry = new ToolRegistry([{
+    name: "run_shell", label: "run", description: "run", parameters: Type.Object({}),
+    async execute(_id, args: Record<string, unknown>) {
+      if (Number(args.wait_ms) > 30_000) {
+        return invalidToolArguments("wait_ms is outside 0..30000.", {
+          constraint: "0..30000", field: "wait_ms", received: args.wait_ms,
+        });
+      }
+      ran += 1;
+      return { content: [{ type: "text" as const, text: "ran" }], details: { executionId: `execution-${String(args.script)}` } };
+    },
+  }], { createResultMessage: resultMessage });
+  const signal = new AbortController().signal;
+
+  const first = await registry.execute({ id: "a", name: "run_shell", args: { script: "a.sh", wait_ms: 60_000 } }, signal);
+  assert.equal((first.details as { error: { code: string } }).error.code, "INVALID_TOOL_ARGUMENTS");
+  const second = await registry.execute({ id: "b", name: "run_shell", args: { script: "b.sh", wait_ms: 90_000 } }, signal);
+  assert.equal((second.details as { error: { code: string } }).error.code, "INVALID_TOOL_ARGUMENTS");
+  assert.match(second.content, /VALIDATION_RETRY_WARNING/u, "the second failure says one more will be blocked");
+
+  const third = await registry.execute({ id: "c", name: "run_shell", args: { script: "c.sh", wait_ms: 90_000 } }, signal);
+  const blocked = (third.details as { error: { code: string; dispatched: boolean; retryable: boolean; field?: string; constraint?: string } }).error;
+  assert.equal(blocked.code, "VALIDATION_RETRY_BLOCKED");
+  assert.equal(blocked.dispatched, false, "the blocked attempt never dispatched");
+  assert.equal(blocked.retryable, false);
+  assert.equal(blocked.field, "wait_ms");
+  assert.equal(blocked.constraint, "0..30000");
+  assert.equal(ran, 0, "none of the invalid attempts ran");
+
+  const corrected = await registry.execute({ id: "d", name: "run_shell", args: { script: "d.sh", wait_ms: 30_000 } }, signal);
+  assert.equal(corrected.isError, false);
+  assert.equal(ran, 1, "a corrected call runs exactly once");
+});
+
+test("a transient execution failure is never converged by the validation guard (#2468 A9-01)", async () => {
+  const registry = new ToolRegistry([{
+    name: "fetch", label: "fetch", description: "fetch", parameters: Type.Object({}),
+    async execute() {
+      return { content: [{ type: "text" as const, text: "eof" }],
+        details: { error: { code: "TOOL_EXECUTION_FAILED", message: "fetch failed: EOF", retryable: true } }, isError: true };
+    },
+  }], { createResultMessage: resultMessage });
+  const signal = new AbortController().signal;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const result = await registry.execute({ id: `t${attempt}`, name: "fetch", args: {} }, signal);
+    assert.equal((result.details as { error: { code: string } }).error.code, "TOOL_EXECUTION_FAILED");
+  }
 });
