@@ -11,6 +11,8 @@ This skill writes and executes Python/R code to process, transform, and analyze 
 
 ## Core Capabilities
 
+When the host assigns a read-only grouping-plan phase, return only its compact JSON proposal. Inspect representative evidence rows and define source or explicitly proposed normalized fields, their derivations, comparable groups and the intended statistics. Skip environment setup, implementation and execution in this phase. The host unlocks implementation only after an independent plan review; use the accepted `grouping_plan.json` unchanged and retain the later full result evaluation.
+
 - Write and execute Python/R code for data processing, transformation, and statistical analysis
 - Inspect data file structure (sheets, columns, types, row counts) before analysis
 - Generate reproducible computational results with method justification

@@ -750,6 +750,8 @@ export interface WorkspaceToolOptions {
     id: string;
     name: string;
   }>;
+  /** Expose phase arguments only for an explicitly selected preflight workflow. */
+  analysisPreflightEnabled?: boolean;
   toolPolicy?: ToolFilterPolicy;
 }
 
@@ -2722,7 +2724,7 @@ const taskArgumentMessage = (missing: readonly string[]): string =>
   + "Re-issue this call with a complete prompt.";
 
 /** Default delegation preserves the established request/result and budget semantics. */
-export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSubagent" | "specialists" | "toolPolicy" | "listArtifacts" | "saveSubagentResult" | "projectArtifactReadTool">): AgentTool[] {
+export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSubagent" | "specialists" | "toolPolicy" | "listArtifacts" | "saveSubagentResult" | "projectArtifactReadTool" | "analysisPreflightEnabled">): AgentTool[] {
   const tools: AgentTool[] = [];
   if (options.runSubagent) {
     const specialistSummary = summarizeSpecialistsForTaskTool(options.specialists);
@@ -2754,7 +2756,15 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
     }, {
       description: "Optional structured acceptance contract; takes precedence over conflicting prompt details. List required files as bare relative paths with directories (e.g. output/report.md); these are checked for non-empty content. outputJsonSchema validates the final JSON object.",
     });
+    const analysisParameters = {
+      analysisPhase: Type.Optional(Type.Union([Type.Literal("plan"), Type.Literal("review-plan"), Type.Literal("implement")], {
+        description: "For workflows with analysis_preflight: plan returns a read-only grouping proposal; review-plan independently reviews planTaskId; implement requires planReviewTaskId. Planning phases do not count as completed analysis.",
+      })),
+      planTaskId: Type.Optional(Type.String({ minLength: 1, maxLength: 128, description: "Completed grouping-plan task to review." })),
+      planReviewTaskId: Type.Optional(Type.String({ minLength: 1, maxLength: 128, description: "Accepted independent plan review; implementation reuses its pinned evidence inputs." })),
+    };
     const taskParameters = Type.Object({
+      ...(options.analysisPreflightEnabled ? analysisParameters : {}),
       brief: Type.Optional(briefParameters),
       description: Type.String({ description: "Short UI label, not task instructions.", maxLength: 80, minLength: 1 }),
       inputPaths: Type.Optional(Type.Array(Type.String({
@@ -2812,7 +2822,21 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
         // add instead of the run carrying a subagent that failed to start.
         const missing = missingRequiredArguments(params as Record<string, unknown>, TASK_REQUIRED_ARGUMENTS);
         if (missing.length) return invalidToolArguments(taskArgumentMessage(missing));
+        const analysis: Pick<SubagentInput, "analysisPhase" | "planTaskId" | "planReviewTaskId"> = {};
+        if (!options.analysisPreflightEnabled && (params.analysisPhase !== undefined || params.planTaskId !== undefined || params.planReviewTaskId !== undefined)) {
+          return invalidToolArguments("Analysis preflight arguments require an explicitly selected preflight workflow.");
+        }
+        const phase = params.analysisPhase;
+        if (phase === "plan" || phase === "review-plan" || phase === "implement") analysis.analysisPhase = phase;
+        else if (phase !== undefined) return invalidToolArguments("Invalid analysisPhase.");
+        for (const name of ["planTaskId", "planReviewTaskId"] as const) {
+          const id = params[name];
+          if (id === undefined) continue;
+          if (typeof id !== "string" || !id.trim() || id.length > 128) return invalidToolArguments(`Invalid ${name}.`);
+          analysis[name] = id.trim();
+        }
         const subagent = await options.runSubagent!({
+          ...analysis,
           ...(params.brief ? { brief: params.brief } : {}),
           description: params.description,
           ...(params.inputPaths ? { inputPaths: params.inputPaths } : {}),

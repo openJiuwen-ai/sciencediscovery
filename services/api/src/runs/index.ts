@@ -222,6 +222,7 @@ import { resolveHyperbotConnection } from "../agent-run/hyperbot-connection.js";
 import { createConfigurationAgentTools } from "../configuration/agent-tools.js";
 import { runMainRequestExecution, runSubagentTask } from "../agent-run/orchestrators.js";
 import { assertWorkflowDispatch, selectedWorkflowContract, workflowCompletionFeedback, workflowRunIds } from "../agent-run/workflow-contract.js";
+import { analysisPreflightContext, assertImplementedPlan, assertPlanningInputs, prepareAnalysisPreflight } from "../agent-run/analysis-preflight.js";
 import { createAgentPermissionRuntime } from "@sciencediscovery/governance";
 import type { EvolveRunProposal } from "@sciencediscovery/schema";
 import { startProposedRun, summariseRun } from "../evolution/proposal.js";
@@ -1203,6 +1204,8 @@ async function executeAgentRun(
     for (const id of selectedContract?.required ?? []) {
       const role = store.getSpecialist(id);
       if (!role || role.enabled === false) throw new Error(`Workflow requires unavailable or disabled Specialist: ${id}`);
+      if (selectedContract?.analysisPreflight && [selectedContract.analysisPreflight.engineerId, selectedContract.analysisPreflight.reviewerId].includes(id)
+        && role.runtime && role.runtime.kind !== "native") throw new Error("Analysis preflight planning and review require native Specialists");
     }
   } catch (error) {
     throw new ApiStatusError(400, error instanceof Error ? error.message : "The selected skills are not available");
@@ -1242,6 +1245,7 @@ async function executeAgentRun(
     CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS,
     ideaTreeLeadInstructions(settingsSnapshot.ideaTreeSettings),
     ...(workflowContract ? [`Host-enforced workflow experts: ${JSON.stringify(workflowContract.required)}. Prerequisites: ${JSON.stringify(Object.fromEntries(workflowContract.after))}. Delegate these roles in prerequisite order; coordinator substitution does not satisfy completion. Reuse verified outputs and retained task files rather than rebuilding work.`] : []),
+    ...(workflowContract?.analysisPreflight ? [`Analysis preflight is mandatory. First task(specialistId=${workflowContract.analysisPreflight.engineerId}, analysisPhase="plan", inputSources=<finished evidence tasks>) returns a read-only grouping proposal. Next task(specialistId=${workflowContract.analysisPreflight.reviewerId}, analysisPhase="review-plan", planTaskId=<plan task>) independently reviews its scientific comparability. Only after ACCEPT with all checks PASS, dispatch task(specialistId=${workflowContract.analysisPreflight.engineerId}, analysisPhase="implement", planReviewTaskId=<review task>). Evidence delivery is pinned automatically. Keep the normal post-implementation result evaluation. Planning/review stages do not satisfy completed analysis roles; at most three planning attempts are allowed.`] : []),
   ].filter(Boolean).join("\n\n");
   const systemPrompt = buildWorkspaceSystemPrompt(
     runtimeSkills,
@@ -1734,6 +1738,7 @@ async function executeAgentRun(
       });
     },
     enabledConnectorIds: settingsSnapshot.enabledConnectorIds,
+    analysisPreflightEnabled: Boolean(workflowContract?.analysisPreflight),
     // A disclosure an earlier run of this Session already paid for stays paid.
     toolDisclosure: disclosureLedger(sessionId),
     ...(bridgeExternalApprovals ? { requestApproval } : {}),
@@ -1993,14 +1998,20 @@ async function executeAgentRun(
           throw new Error(`Idea Tree leaf ${activeIdeaTreeExecution.nodeId} is leased to Run ${activeIdeaTreeExecution.ownerRunId}`);
         }
       }
+      const specialist = resolveSubagentSpecialist(store, session.specialistId, input);
+      const workflowTasks = workflowContract ? store.listSubagentStates(sessionId, workflowScope) : [];
+      input = prepareAnalysisPreflight(input, workflowContract, specialist?.id, id => store.getSubagent(sessionId, id), workflowScope,
+        workflowTasks.filter(task => task.id !== continuation?.id && task.input.analysisPhase === "plan" && task.turnCount > 0).length);
+      if (workflowContract) assertWorkflowDispatch(workflowContract, specialist?.id,
+        workflowTasks, workflowScope, input.analysisPhase);
       const subagentConfig = resolveSubagentConfig(input);
       if (continuation) subagentConfig.maxTurns = continuation.maxTurns;
-      const specialist = resolveSubagentSpecialist(store, session.specialistId, input);
-      if (workflowContract) assertWorkflowDispatch(workflowContract, specialist?.id,
-        store.listSubagentStates(sessionId, workflowScope), workflowScope);
       subagentConfig.tools = specialistToolAllowlist(specialist, subagentConfig.tools) ?? null;
       const codexRuntime = input.specialistId?.trim() && specialist?.runtime && specialist.runtime.kind !== "native" ? specialist.runtime : undefined;
       const effectiveCodexRuntime = continuation?.runtimeOptions ?? codexRuntime;
+      if (effectiveCodexRuntime && (input.analysisPhase === "plan" || input.analysisPhase === "review-plan")) {
+        throw new Error("Analysis preflight planning and review require native Specialists");
+      }
       if (specialist?.allowedTools !== undefined && effectiveCodexRuntime) {
         throw new Error("Specialist allowedTools requires native runtime");
       }
@@ -2200,6 +2211,7 @@ async function executeAgentRun(
         try {
           handoff = continuation?.handoff ?? await prepareSubagentHandoff(store, sessionId, subagent.id, subagent.input);
           assertSubagentRequiredInputs(subagent.input, handoff.inputPaths);
+          assertPlanningInputs(subagent.input, handoff);
           childSignal.throwIfAborted();
           const handoffStep: SubagentStep = {
             content: `Workspace: ${handoff.workspaceId}\nHandoff manifest: handoff.json`,
@@ -2543,7 +2555,8 @@ async function executeAgentRun(
             });
           }
         };
-        const subagentExecutionPrompt = formatSubagentExecutionPrompt(subagent.input, handoff);
+        const subagentExecutionPrompt = [formatSubagentExecutionPrompt(subagent.input, handoff),
+          analysisPreflightContext(subagent.input, workflowContract, id => store.getSubagent(sessionId, id), workflowScope)].filter(Boolean).join("\n\n");
         const versions = new VersionStore(store.dataDir);
         const history = continuation?.contextRef
           ? closedModelContext((await versions.readRecord<{ history: AgentHistoryMessage[] }>(continuation.contextRef, "SubagentContext")).value.history) : [];
@@ -2729,6 +2742,9 @@ async function executeAgentRun(
           steps,
         };
         const validation = validateSubagentStructuredResult(subagent.input.brief, assistantOutput);
+        if (validation.resultValidation?.status !== "failed") await assertImplementedPlan(subagent.input, subagentWorkspaceRoot,
+          workflowContract, id => store.getSubagent(sessionId, id), workflowScope);
+        childSignal.throwIfAborted();
         subagent = {
           ...subagent,
           ...validation,

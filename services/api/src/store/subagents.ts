@@ -64,7 +64,11 @@ export function normalizePersistedSubagent(value: unknown): Subagent | undefined
   }
   let inputSources: SubagentInput["inputSources"];
   try { inputSources = normalizeSubagentInputSources(rawInput?.inputSources); } catch { inputSources = undefined; }
+  let analysisFields: ReturnType<typeof normalizeSubagentAnalysisFields> = {};
+  let invalidAnalysisFields = false;
+  try { analysisFields = normalizeSubagentAnalysisFields(rawInput); } catch { invalidAnalysisFields = true; }
   const input: SubagentInput = {
+    ...analysisFields,
     ...(brief ? { brief } : {}),
     description,
     ...(Array.isArray(rawInput?.inputPaths)
@@ -78,7 +82,7 @@ export function normalizePersistedSubagent(value: unknown): Subagent | undefined
       ? { tools: rawInput.tools.filter((tool): tool is string => typeof tool === "string") }
       : rawInput?.tools === null ? { tools: null } : {}),
   };
-  const persistedStatus = ["cancelled", "completed", "failed", "running", "timed_out"].includes(String(value.status))
+  const persistedStatus = invalidAnalysisFields ? "failed" : ["cancelled", "completed", "failed", "running", "timed_out"].includes(String(value.status))
     ? value.status as Subagent["status"]
     : "failed";
   const interrupted = persistedStatus === "running";
@@ -86,7 +90,7 @@ export function normalizePersistedSubagent(value: unknown): Subagent | undefined
   const status: Subagent["status"] = interrupted ? "failed" : persistedStatus;
   const error = typeof value.error === "string"
     ? value.error
-    : interrupted ? SUBAGENT_RESTART_LOAD_PLACEHOLDER_ERROR : undefined;
+    : invalidAnalysisFields ? "Invalid retained analysis preflight fields" : interrupted ? SUBAGENT_RESTART_LOAD_PLACEHOLDER_ERROR : undefined;
   // A record left `running` by a dead API never reported an outcome, and neither
   // did one an earlier build already closed for the same reason: both carry a
   // placeholder status that a later continuation is allowed to replace.
@@ -231,6 +235,20 @@ export function normalizeSubagentInputSources(value: unknown): SubagentInput["in
     return { subagentId, paths, ...(typeof snapshotFromTaskId === "string" ? { snapshotFromTaskId: snapshotFromTaskId.trim() } : {}),
       ...(typeof checkpointId === "string" ? { checkpointId: checkpointId.trim() } : {}) };
   });
+}
+
+export function normalizeSubagentAnalysisFields(value: unknown): Pick<SubagentInput, "analysisPhase" | "planTaskId" | "planReviewTaskId"> {
+  if (!isRecord(value)) return {};
+  const phase = value.analysisPhase;
+  if (phase !== undefined && phase !== "plan" && phase !== "review-plan" && phase !== "implement") throw new Error("Invalid analysisPhase");
+  const result: Pick<SubagentInput, "analysisPhase" | "planTaskId" | "planReviewTaskId"> = phase === undefined ? {} : { analysisPhase: phase };
+  for (const name of ["planTaskId", "planReviewTaskId"] as const) {
+    const id = value[name];
+    if (id === undefined) continue;
+    if (typeof id !== "string" || !id.trim() || id.length > 128) throw new Error(`Invalid ${name}`);
+    result[name] = id.trim();
+  }
+  return result;
 }
 
 /** Persisted receipts are host metadata; malformed legacy entries cannot grant access. */

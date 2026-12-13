@@ -133,3 +133,24 @@ This contract applies only to explicitly selected or attached frozen packages; g
 Before final completion, the host checks role execution. Missing contributions trigger at most two corrective AgentRuns within the same request, retaining canonical history, the original user contract and existing artifacts. Suspended configuration waits bypass this check until resumed; cancellation prevents further corrective calls. An unmet contract then fails explicitly rather than starting an unbounded restart. Lifecycle checks do not copy task trajectories.
 
 These checks establish role execution and prerequisite order, not scientific approval, statistical comparability or artifact-version consistency. The evaluator and pinned input handoffs remain necessary.
+
+## 12. Analysis preflight before implementation
+
+An explicitly selected execution contract can opt into an independent grouping-plan review:
+
+```json
+{
+  "analysis_preflight": {
+    "engineer_id": "builtin-code-engineer",
+    "reviewer_id": "builtin-result-evaluator"
+  }
+}
+```
+
+Both distinct roles must appear in `required_specialist_ids`. Only opted-in workflows disclose the following task arguments:
+
+1. Engineer: `analysisPhase: "plan"`, with `inputSources` from finished evidence tasks. Read-only tools and a host-owned JSON schema limit this phase to a compact proposal with field derivations, representative source rows, comparable groups, singleton policy and intended statistics. It cannot write files or execute scripts. Evidence must have immutable task-delivery receipts and fit 50 file paths; the proposal is limited to 12 KB, with at most three planning attempts per workflow request.
+2. Evaluator: `analysisPhase: "review-plan", planTaskId: "..."`. The host supplies the proposal, its scientific task context and the exact evidence snapshots seen by the planner. ACCEPT requires PASS on measure, exposure, population, horizon, units, statistical usefulness and dependence. Uncertainty requires revision or an explicit evidence-gap strategy; it must not be resolved by fabricating equivalence.
+3. Engineer: `analysisPhase: "implement", planReviewTaskId: "..."`. Approval binds the plan, scientific task context and evidence versions. The host pins evidence delivery to the review. The engineer saves and uses the approved object as `grouping_plan.json`; completion rejects a changed plan file.
+
+Planning and plan review do not satisfy completed implementation/evaluation roles. The normal evaluator must receive outputs from a completed implementation, including its plan file. It still checks the code, results and reproducibility: matching a plan file does not prove that arbitrary code implements it correctly. Changes to the approved proposal or evidence require another plan review. These read-only phases require native Specialists; Hyperbot uses its model gateway to enforce the tool ceiling.

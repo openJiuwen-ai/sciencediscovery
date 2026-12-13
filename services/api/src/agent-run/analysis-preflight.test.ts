@@ -1,0 +1,167 @@
+// Copyright (C) 2026 Huawei Technologies Co., Ltd
+// SPDX-License-Identifier: Apache-2.0
+
+import assert from "node:assert/strict";
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import type { Subagent, SubagentInput } from "@sciencediscovery/schema";
+import { createTest } from "../../../../test/support/tagged/compat.mjs";
+import { normalizeSubagentBrief } from "../subagent-brief.js";
+import { normalizePersistedSubagent, normalizeSubagentAnalysisFields } from "../store/subagents.js";
+import { validateSubagentStructuredResult } from "../subagents/index.js";
+import { analysisPreflightContext, assertImplementedPlan, assertPlanningInputs, prepareAnalysisPreflight } from "./analysis-preflight.js";
+import { assertWorkflowDispatch, selectedWorkflowContract, workflowCompletionFeedback } from "./workflow-contract.js";
+
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
+const SCOPE = new Set(["request"]);
+const PLAN = {
+  group_by: ["measure", "exposure", "horizon"], comparability_fields: ["measure", "exposure", "population", "horizon", "units"],
+  dimensions: { measure: { fields: ["measure"] }, exposure: { fields: ["exposure"] }, population: { fields: ["population"] },
+    time_horizon: { fields: ["horizon"] }, units: { fields: ["units"] } },
+  normalization_rules: ["Do not equate different interventions or time horizons"],
+  representative_groups: [{ keys: { measure: "HR", exposure: "RRSO vs no RRSO", horizon: "5 years" },
+    source_rows: ["data/evidence.csv:2", "data/evidence.csv:3"], rationale: "Same comparison, population and follow-up; inspect dependence before summarizing" }],
+  statistics: { minimum_group_size: 2, planned_summary: "Describe comparable independent observations only",
+    singleton_policy: "Report individual values; do not invent a multi-observation group", independence_policy: "Keep correlated strata within one study separate" },
+};
+
+function task(id: string, input: SubagentInput): Subagent {
+  return { id, input, specialistId: input.specialistId, status: "completed", turnCount: 1,
+    createdAt: "2026-12-13T00:00:00Z", parentTurnId: "request", sessionId: "session", maxTurns: 10, timeoutSeconds: 60, steps: [] };
+}
+
+function fixture() {
+  const contract = selectedWorkflowContract([{ id: "workflow", metadata: { execution_contract: {
+    version: 1, required_specialist_ids: ["extractor", "engineer", "evaluator"],
+    after: { engineer: ["extractor"], evaluator: ["engineer"] }, analysis_preflight: { engineer_id: "engineer", reviewer_id: "evaluator" },
+  } } }]);
+  assert.ok(contract);
+  const tasks = new Map<string, Subagent>();
+  const get = (id: string) => tasks.get(id);
+  tasks.set("extract", task("extract", { description: "Extract", prompt: "Extract evidence", specialistId: "extractor" }));
+  const planning = prepareAnalysisPreflight({ description: "Plan", prompt: "Compare risk estimates", specialistId: "engineer", analysisPhase: "plan",
+    inputSources: [{ subagentId: "extract", paths: ["data/evidence.csv"] }] }, contract, "engineer", get, SCOPE);
+  planning.brief = normalizeSubagentBrief(planning.brief);
+  const plan = { ...task("plan", planning), ...validateSubagentStructuredResult(planning.brief, JSON.stringify(PLAN)) };
+  plan.handoff = { workspaceId: "plan-ws", privateWorkspacePath: "subagents/plan", manifestPath: "handoff.json", inputPaths: ["inputs/data/evidence.csv"],
+    sourceSnapshots: [{ subagentId: "extract", workspaceId: "evidence-ws", paths: ["data/evidence.csv"],
+      snapshot: { pool: "agent-state", digest: `sha256:${"a".repeat(64)}`, size: 1, mediaType: "application/json" } }] };
+  assert.equal(plan.resultValidation?.status, "passed");
+  tasks.set(plan.id, plan);
+  const reviewing = prepareAnalysisPreflight({ description: "Review plan", prompt: "Check scientific grouping", specialistId: "evaluator",
+    analysisPhase: "review-plan", planTaskId: plan.id }, contract, "evaluator", get, SCOPE);
+  reviewing.brief = normalizeSubagentBrief(reviewing.brief);
+  const context = analysisPreflightContext(reviewing, contract, get, SCOPE);
+  const digest = context?.match(/Plan SHA-256: ([a-f0-9]{64})/)?.[1];
+  assert.ok(digest);
+  const result = { plan_task_id: plan.id, plan_sha256: digest, verdict: "ACCEPT",
+    checks: Object.fromEntries(["measure", "exposure", "population", "time_horizon", "units", "useful_statistics", "independence"].map(name => [name, "PASS"])), reasons: [] };
+  const review = { ...task("review", reviewing), ...validateSubagentStructuredResult(reviewing.brief, JSON.stringify(result)), handoff: structuredClone(plan.handoff) };
+  assert.equal(review.resultValidation?.status, "passed");
+  tasks.set(review.id, review);
+  const implement: SubagentInput = { description: "Implement", prompt: "Build analysis from the accepted plan", specialistId: "engineer", planReviewTaskId: review.id };
+  return { contract, tasks, get, planning, plan, reviewing, review, result, implement };
+}
+
+test("planning is read-only, preserves scientific constraints and does not expand the public prompt", () => {
+  const f = fixture();
+  const original: SubagentInput = { ...f.planning, prompt: "x".repeat(20000), tools: ["run_shell", "write_file", "read_file"],
+    brief: { goal: "BRCA1 only", constraints: ["Exclude combined-gene estimates"], collaborationRules: ["Report uncertainty"], outputRequirements: ["analysis.py"] } };
+  const prepared = prepareAnalysisPreflight(original, f.contract, "engineer", f.get, SCOPE);
+  assert.deepEqual(prepared.tools, ["read_file"]);
+  assert.equal(prepared.prompt.length, 20000);
+  assert.deepEqual(prepared.brief?.constraints, original.brief?.constraints);
+  assert.match(analysisPreflightContext(prepared, f.contract, f.get, SCOPE) ?? "", /over-split/);
+  const handoff = f.plan.handoff;
+  assert.ok(handoff);
+  assertPlanningInputs(prepared, handoff);
+  assert.throws(() => assertPlanningInputs(prepared, { ...handoff, inputPaths: ["inputs/untracked.csv"] }), /immutable delivery receipts/);
+  assert.throws(() => prepareAnalysisPreflight(original, f.contract, "engineer", f.get, SCOPE, 3), /three planning attempts/);
+});
+
+test("implementation cannot start without an accepted independent review bound to the plan and evidence", () => {
+  const f = fixture();
+  assert.throws(() => prepareAnalysisPreflight({ ...f.implement, planReviewTaskId: undefined }, f.contract, "engineer", f.get, SCOPE), /validated review-plan/);
+  const prepared = prepareAnalysisPreflight(f.implement, f.contract, "engineer", f.get, SCOPE);
+  assert.equal(prepared.analysisPhase, "implement");
+  assert.deepEqual(prepared.inputSources, [{ subagentId: "extract", paths: ["data/evidence.csv"], snapshotFromTaskId: "review" }]);
+  assert.match(analysisPreflightContext(prepared, f.contract, f.get, SCOPE) ?? "", /minimum_group_size/);
+  assert.throws(() => prepareAnalysisPreflight({ ...f.implement, planTaskId: "other-plan" }, f.contract, "engineer", f.get, SCOPE), /does not match/);
+  assert.throws(() => prepareAnalysisPreflight(f.implement, f.contract, "engineer", f.get, new Set(["unrelated-request"])), /in this request/);
+});
+
+test("REVISE and uncertain scientific checks cannot be presented as approval", () => {
+  for (const outcome of ["REVISE", "UNCERTAIN"]) {
+    const f = fixture();
+    f.review.structuredResult = outcome === "REVISE" ? { ...f.result, verdict: outcome }
+      : { ...f.result, checks: { ...f.result.checks, exposure: outcome } };
+    assert.throws(() => prepareAnalysisPreflight(f.implement, f.contract, "engineer", f.get, SCOPE), /not passed independent scientific review/);
+  }
+});
+
+test("changed plans, stale evidence receipts and extra evidence require another plan review", () => {
+  const changed = fixture();
+  changed.plan.structuredResult = { ...PLAN, group_by: ["measure"] };
+  assert.throws(() => prepareAnalysisPreflight(changed.implement, changed.contract, "engineer", changed.get, SCOPE), /not passed/);
+  assert.throws(() => analysisPreflightContext(changed.reviewing, changed.contract, changed.get, SCOPE), /changed before review/);
+  const changedObjective = fixture();
+  changedObjective.plan.input.prompt = "Use a different scientific comparison";
+  assert.throws(() => prepareAnalysisPreflight(changedObjective.implement, changedObjective.contract, "engineer", changedObjective.get, SCOPE), /not passed/);
+  const stale = fixture();
+  const [receipt] = stale.review.handoff?.sourceSnapshots ?? [];
+  assert.ok(receipt);
+  receipt.snapshot.digest = `sha256:${"b".repeat(64)}`;
+  assert.throws(() => prepareAnalysisPreflight(stale.implement, stale.contract, "engineer", stale.get, SCOPE), /same evidence snapshot/);
+  const extra = fixture();
+  assert.throws(() => prepareAnalysisPreflight({ ...extra.implement, inputSources: [{ subagentId: "extract", paths: ["new-evidence.csv"] }] },
+    extra.contract, "engineer", extra.get, SCOPE), /outside the approved plan/);
+});
+
+test("plan reviews are not substitutes for implementation and final result evaluation", () => {
+  const f = fixture();
+  const states = [...f.tasks.values()];
+  assert.doesNotThrow(() => assertWorkflowDispatch(f.contract, "evaluator", states, SCOPE, "review-plan"));
+  assert.throws(() => assertWorkflowDispatch(f.contract, "evaluator", states, SCOPE), /requires completed experts: engineer/);
+  assert.match(workflowCompletionFeedback(f.contract, states, SCOPE) ?? "", /not completed: engineer, evaluator/);
+  assert.throws(() => prepareAnalysisPreflight({ description: "Evaluate", prompt: "Audit results", specialistId: "evaluator" }, f.contract, "evaluator", f.get, SCOPE), /completed implementation/);
+  const implemented = task("implementation", prepareAnalysisPreflight(f.implement, f.contract, "engineer", f.get, SCOPE));
+  f.tasks.set(implemented.id, implemented);
+  const evaluation = prepareAnalysisPreflight({ description: "Evaluate", prompt: "Audit results", specialistId: "evaluator",
+    inputSources: [{ subagentId: implemented.id, paths: ["analysis.py", "analysis_results.json"] }] }, f.contract, "evaluator", f.get, SCOPE);
+  assert.equal(evaluation.planReviewTaskId, "review");
+  f.tasks.set("evaluation", task("evaluation", evaluation));
+  assert.equal(workflowCompletionFeedback(f.contract, [...f.tasks.values()], SCOPE), undefined);
+});
+
+test("analysis phase bindings survive reload and malformed records retain evidence without claiming completion", () => {
+  const f = fixture();
+  const restored = normalizePersistedSubagent(f.review);
+  assert.equal(restored?.input.analysisPhase, "review-plan");
+  assert.equal(restored?.input.planTaskId, "plan");
+  for (const fields of [{ analysisPhase: "unknown" }, { planTaskId: "" }, { planReviewTaskId: 1 }]) assert.throws(() => normalizeSubagentAnalysisFields(fields));
+  const malformed = normalizePersistedSubagent({ ...f.review, input: { ...f.review.input, analysisPhase: "unknown" } });
+  assert.equal(malformed?.status, "failed");
+  assert.ok(malformed?.handoff, "input snapshot receipts survive a malformed phase marker");
+  assert.throws(() => prepareAnalysisPreflight(f.planning, undefined, "engineer", f.get, SCOPE), /explicitly selected/);
+  assert.throws(() => selectedWorkflowContract([{ id: "invalid", metadata: { execution_contract: { version: 1,
+    required_specialist_ids: ["engineer"], analysis_preflight: { engineer_id: "engineer", reviewer_id: "engineer" } } } }]), /distinct/);
+});
+
+test("implementation completion checks the actual plan file without following symlinks or accepting a changed grouping", async context => {
+  const root = await mkdtemp(join(tmpdir(), "sd-implemented-plan-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const f = fixture();
+  const input = prepareAnalysisPreflight(f.implement, f.contract, "engineer", f.get, SCOPE);
+  const path = join(root, "grouping_plan.json");
+  const reversed = Object.fromEntries(Object.entries(PLAN).reverse());
+  await writeFile(path, JSON.stringify(reversed, null, 2));
+  await assertImplementedPlan(input, root, f.contract, f.get, SCOPE);
+  await writeFile(path, JSON.stringify({ ...PLAN, group_by: ["measure"] }));
+  await assert.rejects(assertImplementedPlan(input, root, f.contract, f.get, SCOPE), /differs from.*approved plan/);
+  await rm(path);
+  const target = join(root, "other.json");
+  await writeFile(target, JSON.stringify(PLAN));
+  await symlink(target, path);
+  await assert.rejects(assertImplementedPlan(input, root, f.contract, f.get, SCOPE), /regular workspace file/);
+});

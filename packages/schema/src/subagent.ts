@@ -39,6 +39,10 @@ export interface UpdateSubagentBriefRequest {
 }
 
 export interface SubagentInput {
+  /** Optional host-enforced analysis workflow phase. */
+  analysisPhase?: "plan" | "review-plan" | "implement";
+  planTaskId?: string;
+  planReviewTaskId?: string;
   brief?: SubagentBrief;
   description: string;
   inputPaths?: string[];

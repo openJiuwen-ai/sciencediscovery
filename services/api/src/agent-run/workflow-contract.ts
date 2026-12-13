@@ -6,6 +6,7 @@ import type { SessionRun, Subagent } from "@sciencediscovery/schema";
 export interface WorkflowContract {
   required: readonly string[];
   after: ReadonlyMap<string, readonly string[]>;
+  analysisPreflight?: { engineerId: string; reviewerId: string };
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -22,16 +23,30 @@ function ids(value: unknown): string[] {
 /** Only explicit metadata on the selected frozen packages activates enforcement. */
 export function selectedWorkflowContract(skills: readonly { id: string; metadata?: Record<string, unknown> }[], explicitSkillIds?: ReadonlySet<string>): WorkflowContract | undefined {
   const after = new Map<string, string[]>();
+  let analysisPreflight: WorkflowContract["analysisPreflight"];
   for (const skill of skills) {
     if (explicitSkillIds && !explicitSkillIds.has(skill.id)) continue;
     const raw = skill.metadata?.execution_contract;
     if (raw === undefined) continue;
-    if (!record(raw) || raw.version !== 1 || Object.keys(raw).some(key => !["version", "required_specialist_ids", "after"].includes(key))) {
+    if (!record(raw) || raw.version !== 1 || Object.keys(raw).some(key => !["version", "required_specialist_ids", "after", "analysis_preflight"].includes(key))) {
       throw new Error(`Invalid workflow execution_contract in ${skill.id}`);
     }
     const required = ids(raw.required_specialist_ids);
     if (!required.length) throw new Error(`Workflow execution_contract in ${skill.id} requires at least one Specialist`);
     for (const id of required) if (!after.has(id)) after.set(id, []);
+    if (raw.analysis_preflight !== undefined) {
+      const value = raw.analysis_preflight;
+      if (!record(value) || Object.keys(value).some(key => !["engineer_id", "reviewer_id"].includes(key))
+        || typeof value.engineer_id !== "string" || typeof value.reviewer_id !== "string"
+        || value.engineer_id === value.reviewer_id || !required.includes(value.engineer_id) || !required.includes(value.reviewer_id)) {
+        throw new Error("analysis_preflight requires distinct engineer_id and reviewer_id from the required Specialists");
+      }
+      const next = { engineerId: value.engineer_id, reviewerId: value.reviewer_id };
+      if (analysisPreflight && (analysisPreflight.engineerId !== next.engineerId || analysisPreflight.reviewerId !== next.reviewerId)) {
+        throw new Error("Selected workflows declare conflicting analysis preflights");
+      }
+      analysisPreflight = next;
+    }
     if (raw.after !== undefined) {
       if (!record(raw.after)) throw new Error("Workflow execution_contract after must map Specialist IDs to prerequisites");
       for (const [id, value] of Object.entries(raw.after)) {
@@ -55,7 +70,7 @@ export function selectedWorkflowContract(skills: readonly { id: string; metadata
     visiting.delete(id); visited.add(id);
   };
   for (const id of after.keys()) visit(id);
-  return { required: [...after.keys()], after };
+  return { required: [...after.keys()], after, ...(analysisPreflight ? { analysisPreflight } : {}) };
 }
 
 /** User follow-ups start a new scope; only host-recorded continuations inherit it. */
@@ -74,7 +89,7 @@ export function workflowRunIds(runs: readonly Pick<SessionRun, "id" | "automatic
 }
 
 type WorkflowTask = Pick<Subagent, "id" | "specialistId" | "status" | "turnCount" | "parentTurnId"> & {
-  input: Pick<Subagent["input"], "specialistId">;
+  input: Pick<Subagent["input"], "specialistId" | "analysisPhase" | "planReviewTaskId">;
   resultValidation?: Pick<NonNullable<Subagent["resultValidation"]>, "status">;
 };
 
@@ -83,20 +98,35 @@ function completed(tasks: readonly WorkflowTask[], scope: ReadonlySet<string>) {
     && task.resultValidation?.status !== "failed");
 }
 
+function contributions(contract: WorkflowContract, tasks: readonly WorkflowTask[], scope: ReadonlySet<string>) {
+  const finished = completed(tasks, scope);
+  const config = contract.analysisPreflight;
+  const reviews = new Set(finished.filter(task => (task.specialistId ?? task.input.specialistId) === config?.engineerId
+    && task.input.analysisPhase === "implement").map(task => task.input.planReviewTaskId).filter(id => id !== undefined));
+  return finished.filter(task => {
+    if (task.input.analysisPhase === "plan" || task.input.analysisPhase === "review-plan") return false;
+    const role = task.specialistId ?? task.input.specialistId;
+    if (config && role === config.engineerId) return task.input.analysisPhase === "implement";
+    if (config && role === config.reviewerId) return task.input.planReviewTaskId !== undefined && reviews.has(task.input.planReviewTaskId);
+    return true;
+  });
+}
+
 export function assertWorkflowDispatch(contract: WorkflowContract | undefined, role: string | undefined,
-  tasks: readonly WorkflowTask[], scope: ReadonlySet<string>): void {
+  tasks: readonly WorkflowTask[], scope: ReadonlySet<string>, phase?: Subagent["input"]["analysisPhase"]): void {
   if (!contract || !role) return;
-  const roles = new Set(completed(tasks, scope).map(task => task.specialistId ?? task.input.specialistId));
+  const finished = phase === "review-plan" ? completed(tasks, scope) : contributions(contract, tasks, scope);
+  const roles = new Set(finished.map(task => task.specialistId ?? task.input.specialistId));
   const missing = (contract.after.get(role) ?? []).filter(id => !roles.has(id));
   if (missing.length) throw new Error(`Workflow stage ${role} requires completed experts: ${missing.join(", ")}. Complete the prerequisites first and reuse their outputs.`);
 }
 
 export function workflowCompletionFeedback(contract: WorkflowContract, tasks: readonly WorkflowTask[], scope: ReadonlySet<string>): string | undefined {
-  const finished = completed(tasks, scope);
+  const finished = contributions(contract, tasks, scope);
   const missing = contract.required.filter(id => !finished.some(task => (task.specialistId ?? task.input.specialistId) === id));
   if (!missing.length) return undefined;
   const existing = tasks.filter(task => scope.has(task.parentTurnId) && contract.required.includes(task.specialistId ?? task.input.specialistId ?? "")).slice(-32).map(task => ({
-    task_id: task.id, specialist_id: task.specialistId ?? task.input.specialistId, status: task.status,
+    task_id: task.id, specialist_id: task.specialistId ?? task.input.specialistId, status: task.status, analysis_phase: task.input.analysisPhase,
   }));
   return `Workflow completion is not accepted. Required experts have not completed: ${missing.join(", ")}.\n`
     + `Recent workflow tasks (at most 32): ${JSON.stringify(existing)}\n`

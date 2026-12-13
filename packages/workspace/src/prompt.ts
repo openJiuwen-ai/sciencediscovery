@@ -403,6 +403,7 @@ export function buildWorkspaceSystemPrompt(
 }
 
 export interface WorkspaceAgentOptions {
+  analysisPreflightEnabled?: boolean;
   /** Ordinary JiuwenSwarm sessions inherit globally enabled SDK skills; specific experts remain scoped. */
   inheritGlobalSdkSkills?: boolean;
   /** Skill ids a native-Skill executor loaded, shared with create_skill's guard. */

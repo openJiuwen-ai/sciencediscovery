@@ -2,6 +2,18 @@
   "version": 1,
   "entries": [
     {
+      "source": "services/api/src/agent-run/analysis-preflight.ts",
+      "risk": "P2",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/analysis-preflight.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/agent-run/workflow-contract.ts",
       "risk": "P2",
       "owner": "api",

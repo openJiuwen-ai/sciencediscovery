@@ -299,6 +299,7 @@ import {
   normalizePersistedSubagent,
   normalizeSubagentInputPaths,
   normalizeSubagentInputSources,
+  normalizeSubagentAnalysisFields,
 } from "./store/subagents.js";
 import {
   assertValidStreamId,
@@ -5590,7 +5591,7 @@ export class SessionStore {
     if (!this.getSession(sessionId)) throw new Error("Session not found");
     return this.catalog.subagents.filter(task => task.sessionId === sessionId && parentTurnIds.has(task.parentTurnId))
       .map(task => ({ id: task.id, createdAt: task.createdAt, parentTurnId: task.parentTurnId,
-        specialistId: task.specialistId, input: { specialistId: task.input.specialistId },
+        specialistId: task.specialistId, input: { specialistId: task.input.specialistId, analysisPhase: task.input.analysisPhase, planReviewTaskId: task.input.planReviewTaskId },
         status: task.status, turnCount: task.turnCount,
         ...(task.resultValidation ? { resultValidation: { status: task.resultValidation.status } } : {}),
       })).toSorted((left, right) => left.createdAt.localeCompare(right.createdAt));
@@ -5652,6 +5653,7 @@ export class SessionStore {
     const brief = normalizeSubagentBrief(input.brief, input.brief ? { version: 1 } : {});
     const inputPaths = normalizeSubagentInputPaths(input.inputPaths);
     const inputSources = normalizeSubagentInputSources(input.inputSources);
+    const analysisFields = normalizeSubagentAnalysisFields(input);
     const now = new Date().toISOString();
     const normalizedInput = structuredClone(input);
     delete normalizedInput.specialistId;
@@ -5661,6 +5663,7 @@ export class SessionStore {
       id: randomUUID(),
       input: {
         ...normalizedInput,
+        ...analysisFields,
         ...(brief ? { brief } : {}),
         description,
         ...(inputPaths ? { inputPaths } : {}),
