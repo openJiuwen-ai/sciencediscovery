@@ -1,0 +1,79 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+// Licensed under the Apache License, Version 2.0 (the "License");
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
+import assert from "node:assert/strict";
+
+import { ToolDispositionLedger, classifyToolDisposition } from "./tool-disposition.js";
+
+/** The controlled A10-01 run: 2 discoveries, 3 validation rejections, 1 human
+ *  denial, 4 dispatches. */
+function controlledRun(): ToolDispositionLedger {
+  const ledger = new ToolDispositionLedger();
+  const add = (index: number, tool: string, isError: boolean, details: unknown) =>
+    ledger.record(classifyToolDisposition({ callId: `call-${index}`, tool, isError, details }));
+
+  add(1, "tool_search", false, { query: "shell", tools: ["run_shell"] });
+  add(2, "tool_search", false, { query: "file", tools: ["read_file"] });
+  add(3, "run_shell", true, { error: { code: "INVALID_TOOL_ARGUMENTS", phase: "validation",
+    dispatched: false, field: "wait_ms", constraint: "0..30000", message: "wait_ms=90000 is outside 0..30000" } });
+  add(4, "run_shell", true, { error: { code: "INVALID_TOOL_ARGUMENTS", phase: "validation",
+    dispatched: false, field: "wait_ms", constraint: "0..30000", message: "wait_ms=60000 is outside 0..30000" } });
+  add(5, "run_shell", true, { error: { code: "INVALID_TOOL_ARGUMENTS", phase: "validation",
+    dispatched: false, field: "command/scriptPath", message: "exactly one of command or scriptPath" } });
+  add(6, "run_shell", true, { error: { code: "PERMISSION_DENIED", phase: "permission",
+    dispatched: false, retryable: false, message: "The user denied this command" } });
+  for (const index of [7, 8, 9, 10]) {
+    add(index, "run_shell", false, { executionId: `execution-${index}`, state: "completed" });
+  }
+  return ledger;
+}
+
+test("ten proposed calls yield ten unique dispositions in the expected 2/3/1/4 split (#2468 A10-01)", () => {
+  const ledger = controlledRun();
+  const snapshot = ledger.snapshot();
+  assert.equal(snapshot.length, 10);
+  assert.equal(new Set(snapshot.map((entry) => entry.callId)).size, 10, "one record per proposed call");
+  assert.deepEqual(ledger.counts(), {
+    discovered: 2, validation_rejected: 3, permission_rejected: 1, dispatched: 4, outcome_unknown: 0,
+  });
+});
+
+test("a rejection records no execution identity: nothing invents a Runner record (#2468 A10-01)", () => {
+  const ledger = controlledRun();
+  const rejected = ledger.snapshot().filter((entry) => entry.disposition === "validation_rejected"
+    || entry.disposition === "permission_rejected");
+  assert.equal(rejected.length, 4);
+  for (const entry of rejected) {
+    assert.equal(entry.disposition === "dispatched", false);
+    assert.doesNotMatch(JSON.stringify(entry), /execution-/u, "a rejected call carries no execution ID");
+    assert.ok((entry.reason ?? "").length > 0, "the rejection keeps why it was refused");
+    assert.ok((entry.reason ?? "").length <= 160, "the reason is bounded");
+  }
+});
+
+test("re-observing one call does not add a second disposition (#2468 A10-01)", () => {
+  const ledger = controlledRun();
+  const first = ledger.snapshot();
+  for (const entry of first) ledger.record({ ...entry, disposition: "dispatched" });
+  assert.deepEqual(ledger.snapshot(), first, "the first classification of a call ID wins");
+  assert.equal(ledger.counts().dispatched, 4);
+});
+
+test("an unknown outcome is its own disposition, not a dispatch success (#2468 A10-01)", () => {
+  const record = classifyToolDisposition({ callId: "u1", tool: "run_shell", isError: true,
+    details: { error: { code: "PROCESS_STATE_UNVERIFIABLE", message: "Runner cannot verify the process state" } } });
+  assert.equal(record.disposition, "outcome_unknown");
+});
+
+test("a denial that arrives as a bare tool failure is still a permission rejection (#2468 A10-01)", () => {
+  const record = classifyToolDisposition({ callId: "d1", tool: "run_shell", isError: true,
+    details: { error: { code: "TOOL_EXECUTION_FAILED", message: "Permission denied by user" } } });
+  assert.equal(record.disposition, "permission_rejected");
+});
+
+test("a command's non-zero exit is a dispatched result, not a rejection (#2468 A10-01)", () => {
+  const record = classifyToolDisposition({ callId: "x1", tool: "run_shell", isError: true,
+    details: { executionId: "execution-x", exitCode: 17, error: { code: "TOOL_EXECUTION_FAILED", message: "exit 17" } } });
+  assert.equal(record.disposition, "dispatched");
+});
