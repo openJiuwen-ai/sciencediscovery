@@ -389,8 +389,8 @@ test("run_shell missing or dual command/scriptPath returns retryable INVALID_TOO
   assert.equal(executed, 0, "invalid argument shapes never reach the shell");
 });
 
-for (const wait of [0, 30_000, 90_000, -1, 30_001, 60_000, "90000"]) {
-  test(`run_shell wait_ms=${JSON.stringify(wait)} is answered before dispatch, with the bound (#2468 A8)`, async () => {
+test("run_shell answers an out-of-range wait before dispatch and names the bound (#2468 A8)", async () => {
+  for (const wait of [0, 30_000, 90_000, -1, 30_001, 60_000, "90000"] as const) {
     let started = 0;
     let markerWrites = 0;
     const execution = { id: "execution", state: "completed" } as import("@sciencediscovery/schema").AgentShellExecution;
@@ -418,7 +418,7 @@ for (const wait of [0, 30_000, 90_000, -1, 30_001, 60_000, "90000"]) {
       assert.equal(result.isError, false, "a value inside the bound runs normally");
       assert.equal(started, 1);
       assert.equal(markerWrites, 1);
-      return;
+      continue;
     }
     assert.equal(result.isError, true);
     assert.equal(details.error["code"], "INVALID_TOOL_ARGUMENTS");
@@ -431,8 +431,8 @@ for (const wait of [0, 30_000, 90_000, -1, 30_001, 60_000, "90000"]) {
     assert.match(String(details.error["message"]), /No command was dispatched and no file was written/u);
     assert.equal(started, 0, "an out-of-range wait never dispatches");
     assert.equal(markerWrites, 0, "and writes no marker");
-  });
-}
+  }
+});
 
 test("run_shell's schema still names the 0..30000 bound the execute path enforces (#2468 A8)", () => {
   const tools = createWorkspaceTools(process.cwd(), {
