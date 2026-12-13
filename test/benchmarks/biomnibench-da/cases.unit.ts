@@ -78,12 +78,13 @@ test("only da-11-1 requests incremental delivery without shortening the scientif
   for (const item of cases) {
     const prompt = analysisPrompt(item.id, "Original scientific instruction");
     if (item.id === "da-11-1") {
-      assert.match(prompt, /Append one small section per write command/);
-      assert.match(prompt, /less than 2000 characters/);
+      assert.match(prompt, /Write trace\.md and answer\.txt incrementally in substantive sections/);
+      assert.match(prompt, /4000-6000 characters/);
+      assert.match(prompt, /batch independent artifact declarations in parallel/);
       assert.match(prompt, /Preserve the full scientific analysis and required outputs/);
       assert.match(prompt, /inspect the existing file before appending only the missing content/);
     } else {
-      assert.doesNotMatch(prompt, /incrementally|2000 characters|replay successful writes/);
+      assert.doesNotMatch(prompt, /incrementally|4000-6000 characters|replay successful writes/);
     }
   }
 });

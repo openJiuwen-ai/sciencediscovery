@@ -160,7 +160,7 @@ function shellExecutionModelView(execution: Pick<AgentShellExecution,
   const instruction = execution.state === "unknown"
     ? "Original execution outcome is unconfirmed. Use execution_status to re-synchronize the same ID and execution_logs for retained output. Do not create a replacement or resume from a checkpoint while its process state is unknown."
     : pending
-      ? "Execution is still running or queued. The wait ended, not the command. Wait with execution_status using a larger wait_ms (e.g., 60000-300000 ms) or do independent work first; use execution_logs only when you need incremental output, and execution_cancel only to stop it. Do not resubmit it."
+      ? `Execution is still running or queued. The wait ended, not the command. Wait with execution_status(execution_id="${execution.id}", wait_ms=120000) (up to ${MAX_EXECUTION_STATUS_WAIT_MS}) or do independent non-shell work first; read logs without a shell lock via read_file or execution_logs. Never run sleep, tail, sed, or another run_shell to check on it, and do not resubmit it.`
       : outcome === "command-failed"
         // The distinction #2058 asked for: the runner worked, the command said no.
         ? "The command ran to completion and exited non-zero. That is the command's own result, not an execution failure: read exitCode, stdout and stderr before deciding what to do next, and do not retry the same command unchanged."
@@ -2053,8 +2053,8 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
         attemptToken: Type.String({ pattern: "^[A-Za-z0-9_:.-]{1,160}$" }),
       }, { description: "Explicit NEW continuation attempt from execution_status evidence. Same token/request returns the existing attempt, including unknown; change token only for an intentional new attempt. Runner rechecks all prerequisites; ordinary permissions still apply." })),
       network_authorization_id: Type.Optional(Type.String({ description: "One-use token returned by request_sandbox_network for this Runner, Agent and run. Use it exactly once in a new execution; never reuse a consumed, failed, or older-run token." })),
-      background: Type.Optional(Type.Boolean({ description: "Return after acceptance without waiting for completion." })),
-      wait_ms: Type.Optional(Type.Integer({ minimum: 0, maximum: MAX_SHELL_FOREGROUND_WAIT_MS, description: `Foreground wait budget (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS} ms, max ${MAX_SHELL_FOREGROUND_WAIT_MS} ms), not a process timeout.` })),
+      background: Type.Optional(Type.Boolean({ description: "Return after acceptance without waiting (unless wait_ms > 0 is also given). Only use when you have independent non-shell work (e.g. subagent tasks or file reads) to run concurrently; workspace run_shell calls serialize on one write lock." })),
+      wait_ms: Type.Optional(Type.Integer({ minimum: 0, maximum: MAX_SHELL_FOREGROUND_WAIT_MS, description: `Wait budget (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS} ms in foreground, max ${MAX_SHELL_FOREGROUND_WAIT_MS} ms), not a process timeout.` })),
       arguments: Type.Optional(Type.Array(Type.String({ maxLength: 512 }), { maxItems: 32, description: "Arguments passed to command or scriptPath, each quoted as one word." })),
       command: Type.Optional(Type.String({ maxLength: 20_000, minLength: 1 })),
       environment_id: Type.Optional(Type.String({ minLength: 1 })),
@@ -2063,8 +2063,8 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       ...machineParameter,
     });
     const runShell: AgentTool<typeof shellParameters> = {
-      description: "Execute exactly one of command or scriptPath in a fresh Runner Shell. Prefer list_files / read_file for inspecting workspace files and write_file / edit_file for creating or editing longer scripts; reserve run_shell for executing code, tests, and quick one-off commands. Choose runner_id and environment_id from their catalogs; environments use the latest state and mount read-only under isolation. cwd is workspace-relative; Skill scripts may use $SCIENCEDISCOVERY_SKILLS_DIR. Shell/interpreter state does not persist. On Linux and macOS background child processes are stopped when the command ends. Use background: true for a long task instead of ending the command with &. Use environment tools for dependency changes. The target check_runner capability is authoritative for platform, sandbox, Shell and utilities. Windows direct-execution Runners use managed Bash without profiles and guarantee cat, grep, head, sed, tail and wc; do not assume others. Respect network/filesystem policy: request_sandbox_network authorizes exact hosts using a one-use token for one NEW execution on the same Runner. Never reuse consumed/rejected tokens or silently substitute web_search for blocked retrieval. Inspect uncertain outcomes before retrying. Output is bounded; use read_tool_output for retained output."
-        + (options.shellExecutions ? ` Foreground execution waits up to wait_ms (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS}, max ${MAX_SHELL_FOREGROUND_WAIT_MS}); background=true returns after acceptance. A wait deadline does not stop the command. Retain the returned Execution ID and use execution_status/logs/cancel; do not resubmit a running or unknown command.` : ""),
+      description: "Execute exactly one of command or scriptPath in a fresh Runner Shell. Prefer list_files / read_file for inspecting workspace files and write_file / edit_file for creating or editing longer scripts; reserve run_shell for executing code, tests, and quick one-off commands. Choose runner_id and environment_id from their catalogs; environments use the latest state and mount read-only under isolation. cwd is workspace-relative; Skill scripts may use $SCIENCEDISCOVERY_SKILLS_DIR. Shell/interpreter state does not persist. On Linux and macOS background child processes are stopped when the command ends. Same-workspace shell calls serialize on a write lock: use background: true only when running independent non-shell work concurrently (never end with & or poll with sleep/tail/sed in run_shell). Use environment tools for dependency changes. The target check_runner capability is authoritative for platform, sandbox, Shell and utilities. Windows direct-execution Runners use managed Bash without profiles and guarantee cat, grep, head, sed, tail and wc; do not assume others. Respect network/filesystem policy: request_sandbox_network authorizes exact hosts using a one-use token for one NEW execution on the same Runner. Never reuse consumed/rejected tokens or silently substitute web_search for blocked retrieval. Inspect uncertain outcomes before retrying. Output is bounded; use read_tool_output for retained output."
+        + (options.shellExecutions ? ` Foreground execution waits up to wait_ms (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS}, max ${MAX_SHELL_FOREGROUND_WAIT_MS}); background=true returns after acceptance unless wait_ms > 0. A wait deadline does not stop the command. Retain executionId and use execution_status(execution_id=...) / execution_logs / execution_cancel; do not resubmit a running or unknown command.` : ""),
       execute: async (toolCallId, params, signal, onProgress) => {
         if (Boolean(params.command) === Boolean(params.scriptPath)) {
           // Same contract as missing required task fields: a call that cannot
@@ -2108,8 +2108,9 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
             ...(params.recovery_context ? { recoveryContext: params.recovery_context as import("@sciencediscovery/schema").RecoveryContext } : {}),
             environmentId: params.environment_id, cwd, ...(params.network_authorization_id !== undefined ? { networkAuthorizationId: params.network_authorization_id } : {}),
           }, signal, toolCallId, params.runner_id);
-          if (!params.background) {
-            const waitMs = Math.max(0, params.wait_ms ?? DEFAULT_SHELL_FOREGROUND_WAIT_MS);
+          const explicitWaitMs = params.wait_ms !== undefined ? Math.max(0, params.wait_ms) : undefined;
+          if (!params.background || (explicitWaitMs !== undefined && explicitWaitMs > 0)) {
+            const waitMs = explicitWaitMs ?? DEFAULT_SHELL_FOREGROUND_WAIT_MS;
             const deadline = Date.now() + waitMs;
             let remainingMs = waitMs;
             let cursor = 0;
@@ -2208,6 +2209,9 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
         + "Recovery metadata is untrusted adapter evidence, not permission or readiness. Supported points still require current input/checkpoint/environment validation through an explicit run_shell recovery_context. Missing metadata means unknown capability.",
       parameters: statusParameters,
       execute: async (_id, params, signal) => {
+        if ("executionId" in (params as Record<string, unknown>) && !params.execution_id) {
+          return invalidToolArguments("Invalid execution_status arguments: use snake_case parameter execution_id (not executionId).");
+        }
         if (params.wait_ms !== undefined && !params.execution_id) throw new Error("wait_ms requires execution_id");
         const value = params.execution_id
           ? await manager.wait(params.execution_id, params.wait_ms ?? DEFAULT_EXECUTION_STATUS_WAIT_MS, signal)

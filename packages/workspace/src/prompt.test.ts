@@ -59,7 +59,7 @@ test("system prompt shows produced images by path and links produced files", () 
   assert.match(prompt, /save it as an image file such as PNG/);
   assert.match(prompt, /Declare the useful ones as artifacts/);
   assert.ok(prompt.includes(MAIN_AGENT_FILE_REFERENCE_GUIDANCE));
-  assert.equal(WORKSPACE_SYSTEM_PROMPT_VERSION, "m8.9.6");
+  assert.equal(WORKSPACE_SYSTEM_PROMPT_VERSION, "m8.9.7");
 });
 
 test("the file-reference guidance reaches the main agent, not a subagent", () => {
