@@ -572,6 +572,9 @@ class HyperbotAgent implements NativeAgentHandle {
       }
       if (terminal) {
         projectedTools.set(callId, "terminal");
+        // Hyperbot runs some tools itself, so this is the only place their
+        // disposition can be recorded (#2468 F1).
+        tools?.recordNativeCall({ callId, tool: name, status });
         const completion = { callId, name, status };
         // Hyperbot's SSE carries status only. The Worker sends the actual tool
         // reply in its next model request, which can arrive before or after SSE.

@@ -24,7 +24,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { RefStore, VersionStore } from "@sciencediscovery/cas";
 import { createMainAgentProfile, createSubagentProfile, DEFAULT_SUBAGENT_MAX_TURNS, type AgentEvent } from "@sciencediscovery/orchestration";
-import { effectivePermissionWaitMs, PermissionWaitExpiredError, setModelCatalogSnapshot } from "@sciencediscovery/schema";
+import { effectivePermissionWaitMs, MAX_SHELL_FOREGROUND_WAIT_MS, PermissionWaitExpiredError, setModelCatalogSnapshot } from "@sciencediscovery/schema";
 import type { ExternalPermissionWait, PermissionRequest } from "@sciencediscovery/schema";
 import { workspaceRulesForTool } from "@sciencediscovery/workspace";
 
@@ -2436,5 +2436,55 @@ test("a Bot memory pause Hyperbot ends while the card is open closes it as expir
   } finally {
     await fixture.close();
     await rm(dataDir, { recursive: true, force: true });
+test("the run records 10 dispositions for a 10-call mix, and each bridge answer carries its own (#2468 A10-01/F1)", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-dispositions-"));
+  let shells = 0;
+  const shellResult = {
+    cgroupMode: "none" as const, createdFiles: [], environmentRevisionId: "test", environmentVariables: {},
+    executionId: "execution", exitCode: 0, finishedAt: new Date().toISOString(), kernelId: "ephemeral:execution",
+    kernelMode: "ephemeral" as const, language: "shell" as const, modifiedFiles: [], networkPolicy: "none" as const,
+    runnerVersion: "test", sandbox: "none" as const, startedAt: new Date().toISOString(), stderr: "", stdout: "ok",
+    workingDirectory: dataDir,
+  };
+  const events: Array<{ type: string; result?: { details?: Record<string, unknown> } }> = [];
+  const tools = await prepareHyperbotTools({
+    config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir },
+    enabledConnectorIds: [], sessionId: "dispositions", workspaceRoot: dataDir,
+    executeShell: async () => { shells += 1; return shellResult as never; },
+    executePython: async () => { throw new Error("not used"); },
+  }, new AbortController().signal, (event) => { events.push(event as never); });
+  try {
+    // 2 Worker-native discoveries and 1 Worker-side denial never reach the bridge.
+    tools.recordNativeCall({ callId: "discover-1", tool: "tool_search", status: "complete" });
+    tools.recordNativeCall({ callId: "discover-2", tool: "tool_search", status: "complete" });
+    tools.recordNativeCall({ callId: "denied-1", tool: "run_shell", status: "denied" });
+
+    // 3 pre-dispatch validation rejections, one millisecond past the bound.
+    for (const index of [1, 2, 3]) {
+      await tools.execute({ callId: `invalid-${index}`, modelToolCallId: `invalid-${index}`,
+        name: "run_shell", parameters: { command: "printf x >> marker.txt", wait_ms: MAX_SHELL_FOREGROUND_WAIT_MS + 1 } });
+    }
+    // 4 dispatched calls.
+    for (const index of [1, 2, 3, 4]) {
+      await tools.execute({ callId: `dispatch-${index}`, modelToolCallId: `dispatch-${index}`,
+        name: "run_shell", parameters: { command: "echo ok" } });
+    }
+
+    assert.equal(tools.dispositions().length, 10, "one disposition per proposed call");
+    assert.deepEqual(tools.dispositionCounts(), {
+      discovered: 2, validation_rejected: 3, permission_rejected: 1, dispatched: 4, outcome_unknown: 0,
+    });
+    assert.equal(shells, 4, "only the four dispatched calls ran");
+
+    const ends = events.filter((event) => event.type === "tool_execution_end");
+    const dispositionOf = (callId: string) =>
+      (ends.find((event) => (event as { toolCallId?: string }).toolCallId === callId)?.result?.details?.["disposition"]);
+    for (const index of [1, 2, 3]) assert.equal(dispositionOf(`invalid-${index}`), "validation_rejected");
+    for (const index of [1, 2, 3, 4]) assert.equal(dispositionOf(`dispatch-${index}`), "dispatched");
+    const rejected = tools.dispositions().filter((entry) => entry.disposition === "validation_rejected");
+    assert.equal(rejected.some((entry) => /execution/.test(JSON.stringify(entry))), false,
+      "a rejected call never carries an execution identity");
+  } finally {
+    await tools.dispose();
   }
 });

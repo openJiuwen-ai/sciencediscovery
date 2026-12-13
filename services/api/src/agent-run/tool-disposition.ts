@@ -50,9 +50,16 @@ const messageOf = (details: Json): string => {
   return typeof message === "string" ? message : "";
 };
 const VALIDATION_CODES = new Set([
-  "INVALID_TOOL_ARGUMENTS", "DEFERRED_TOOL_NOT_PROMOTED", "RETIRED_TOOL", "UNKNOWN_TOOL",
+  "INVALID_TOOL_ARGUMENTS", "DEFERRED_TOOL_NOT_PROMOTED", "RETIRED_TOOL", "UNKNOWN_TOOL", "TOOL_UNAVAILABLE",
 ]);
-const PERMISSION = /denied|not allowed|may not run|may only run|not authorized|unauthori[sz]ed|forbidden|permission/i;
+/** A refusal of admission, not any permission-flavoured execution error: a
+ *  dispatched 403/EACCES is a failed dispatch, and must stay one (#2468 F2). */
+const DENIAL = /denied by (?:the )?user|user (?:has )?denied|user denied|permission request (?:was )?denied|approval denied|the user declined/i;
+
+/** Whether the payload says anything about an execution having happened. */
+const executionEvidence = (details: Json): boolean =>
+  details !== undefined && !("error" in details)
+  || (details !== undefined && ["executionId", "exitCode", "state", "outcome"].some((key) => key in details));
 
 /** Where a call stopped, from the result the tool returned. */
 export function classifyToolDisposition(input: {
@@ -73,26 +80,49 @@ export function classifyToolDisposition(input: {
   if (!input.isError && (input.tool === (input.discoveryTool ?? "tool_search") || code === "TOOL_SEARCH")) {
     return record("discovered");
   }
-  if (details?.error?.["phase"] === "permission" || code === "PERMISSION_DENIED") {
+  // Structured admission evidence comes first: a result that reports its own
+  // phase or dispatch state is never re-read through its message text (#2468 F2).
+  if (details?.error?.["phase"] === "permission" || code === "PERMISSION_DENIED" || code === "AUTHORIZATION_REVOKED") {
     return record("permission_rejected", message || code);
   }
   if (details?.error?.["phase"] === "validation" || (code !== undefined && VALIDATION_CODES.has(code))) {
     return record("validation_rejected", message || code);
   }
-  // A result that never reached an executor says so itself; a name the run does
-  // not offer is still an admission refusal, not an execution failure.
   if (input.isError && details?.error?.["dispatched"] === false) {
-    return record(PERMISSION.test(message) ? "permission_rejected" : "validation_rejected", message || code);
+    return record(DENIAL.test(message) ? "permission_rejected" : "validation_rejected", message || code);
   }
   if (code === "PROCESS_STATE_UNVERIFIABLE" || details?.["outcome"] === "unknown" || details?.["state"] === "unknown") {
     return record("outcome_unknown", message || code);
   }
-  // Denials reach the bridge as the tool's own failure sentence rather than a
-  // structured phase in older paths; the sentence is the only evidence there.
-  if (input.isError && PERMISSION.test(message)) return record("permission_rejected", message);
+  // A message that says the *user* refused the call is a legacy admission
+  // refusal; a 403 or EACCES from a tool that ran is a dispatch failure.
+  if (input.isError && !executionEvidence(details) && DENIAL.test(message)) {
+    return record("permission_rejected", message);
+  }
   // Everything else reached its tool: a command's non-zero exit is a result,
   // and a tool that ran and failed was dispatched.
   return record("dispatched", input.isError ? message || code : undefined);
+}
+
+/**
+ * Hyperbot runs some tools itself (`tool_search`, `read_skill`, the Worker's
+ * own denial path). They never reach the bridge, so their disposition is read
+ * from the Worker's status instead (#2468 F1).
+ */
+export function classifyNativeDisposition(input: {
+  callId: string;
+  tool: string;
+  /** Hyperbot's SSE status: executing | complete | failed | denied | unknown. */
+  status: string;
+}): ToolDispositionRecord {
+  const record = (disposition: ToolDisposition, reason?: string): ToolDispositionRecord => ({
+    callId: input.callId, tool: input.tool, disposition, ...(reason ? { reason: reason.slice(0, 160) } : {}),
+  });
+  if (input.status === "denied") return record("permission_rejected", "denied by the user");
+  if (input.status === "unknown") return record("outcome_unknown", "the Worker did not report an outcome");
+  if (input.tool === "tool_search" && input.status !== "failed") return record("discovered");
+  if (input.status === "executing") return record("dispatched");
+  return record("dispatched", input.status === "failed" ? "the native tool reported failure" : undefined);
 }
 
 /** Run-scoped ledger: one entry per model call ID, first classification wins. */

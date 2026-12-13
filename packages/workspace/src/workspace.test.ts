@@ -24,6 +24,7 @@ import { Check } from "typebox/value";
 
 import {
   SYSTEM_SHELL_ENVIRONMENT_REVISION_ID,
+  MAX_SHELL_FOREGROUND_WAIT_MS,
   type ConnectorResult,
   type CreateSkillPackageRequest,
   type Subagent,
@@ -390,7 +391,10 @@ test("run_shell missing or dual command/scriptPath returns retryable INVALID_TOO
 });
 
 test("run_shell answers an out-of-range wait before dispatch and names the bound (#2468 A8)", async () => {
-  for (const wait of [0, 30_000, 90_000, -1, 30_001, 60_000, "90000"] as const) {
+  const max = MAX_SHELL_FOREGROUND_WAIT_MS;
+  const legalValues = [0, max, "0", String(max)] as const;
+  const illegalValues = [-1, max + 1, 180_000, "abc"] as const;
+  for (const wait of [...legalValues, ...illegalValues]) {
     let started = 0;
     let markerWrites = 0;
     const execution = { id: "execution", state: "completed" } as import("@sciencediscovery/schema").AgentShellExecution;
@@ -411,30 +415,30 @@ test("run_shell answers an out-of-range wait before dispatch and names the bound
     const tool = tools.find((candidate) => candidate.name === "run_shell");
     assert.ok(tool);
 
-    const legal = wait === 0 || wait === 30_000;
+    const legal = (legalValues as readonly unknown[]).includes(wait);
     const result = await tool.execute("shell-wait", { command: "printf 'x' >> marker.txt", wait_ms: wait } as never);
     const details = result.details as { error: Record<string, unknown> };
     if (legal) {
-      assert.equal(result.isError, false, "a value inside the bound runs normally");
+      assert.equal(result.isError, false, `wait_ms=${String(wait)} is inside the bound and runs normally`);
       assert.equal(started, 1);
       assert.equal(markerWrites, 1);
       continue;
     }
-    assert.equal(result.isError, true);
+    assert.equal(result.isError, true, `wait_ms=${String(wait)} is outside the bound`);
     assert.equal(details.error["code"], "INVALID_TOOL_ARGUMENTS");
     assert.equal(details.error["phase"], "validation");
     assert.equal(details.error["dispatched"], false, "nothing reached the Runner");
     assert.equal(details.error["field"], "wait_ms");
     assert.equal(details.error["received"], wait);
-    assert.equal(details.error["constraint"], "0..30000");
-    assert.match(String(details.error["message"]), /0\.\.30000/u);
+    assert.equal(details.error["constraint"], `0..${max}`);
+    assert.match(String(details.error["message"]), /0\.\.120000/u);
     assert.match(String(details.error["message"]), /No command was dispatched and no file was written/u);
     assert.equal(started, 0, "an out-of-range wait never dispatches");
     assert.equal(markerWrites, 0, "and writes no marker");
   }
 });
 
-test("run_shell's schema still names the 0..30000 bound the execute path enforces (#2468 A8)", () => {
+test("run_shell's schema still names the 0..120000 bound the execute path enforces (#2468 A8)", () => {
   const tools = createWorkspaceTools(process.cwd(), {
     enabledConnectorIds: [],
     executePython: async () => { throw new Error("legacy tool must not run"); },
@@ -443,7 +447,8 @@ test("run_shell's schema still names the 0..30000 bound the execute path enforce
   const tool = tools.find((candidate) => candidate.name === "run_shell");
   assert.ok(tool);
   const wait = (tool.parameters as { properties: { wait_ms: { description?: string } } }).properties.wait_ms;
-  assert.match(wait.description ?? "", /0\.\.30000/u, "the model still sees the contract in the schema");
+  assert.match(wait.description ?? "", /0\.\.120000/u, "the model still sees the contract in the schema");
+  assert.match(wait.description ?? "", /numeric string/u, "and that a numeric string is accepted is stated");
 });
 
 for (const selection of [
@@ -2981,7 +2986,13 @@ test("Shell background mode and management tools do not start additional Shells"
   await shell.execute("foreground", { command: "echo next", wait_ms: 5 });
   assert.equal(JSON.parse(calls[3]!).input.background, false);
   assert.equal(calls.at(-1), "wait:job:5");
-  assert.equal((shell.parameters as { properties?: { wait_ms?: { maximum?: number } } }).properties?.wait_ms?.maximum, 300_000);
+  // A8 moved the bound out of the structural schema into execute: the model
+  // still sees it in the description, and the union no longer carries `maximum`
+  // (a structural maximum would reject before execute again). The expected text
+  // is built from the constant, not written as a literal, so a change to the
+  // bound cannot leave this assertion describing an older one.
+  assert.match((shell.parameters as { properties?: { wait_ms?: { description?: string } } }).properties?.wait_ms?.description ?? "",
+    new RegExp(`0\\.\\.${MAX_SHELL_FOREGROUND_WAIT_MS}`, "u"));
   await shell.execute("foreground-default-wait", { command: "echo next" });
   assert.equal(calls.at(-1), "wait:job:30000");
   const statusTool = tools.find((tool) => tool.name === "execution_status")!;

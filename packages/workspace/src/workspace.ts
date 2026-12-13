@@ -2168,7 +2168,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
           const numeric = typeof raw === "string" ? (/^-?\d+$/u.test(raw.trim()) ? Number(raw) : Number.NaN) : raw;
           if (!Number.isInteger(numeric) || numeric < 0 || numeric > MAX_SHELL_FOREGROUND_WAIT_MS) {
             return invalidToolArguments(
-              `Invalid run_shell arguments: wait_ms=${JSON.stringify(raw)} is outside the allowed 0..${MAX_SHELL_FOREGROUND_WAIT_MS} integer range. `
+              `Invalid run_shell arguments: wait_ms=${JSON.stringify(raw)} is outside the allowed 0..${MAX_SHELL_FOREGROUND_WAIT_MS} range. `
               + "No command was dispatched and no file was written. "
               + `Retry with wait_ms between 0 and ${MAX_SHELL_FOREGROUND_WAIT_MS} (for example wait_ms=${MAX_SHELL_FOREGROUND_WAIT_MS}); background=true returns after acceptance instead.`,
               { constraint: `0..${MAX_SHELL_FOREGROUND_WAIT_MS}`, field: "wait_ms", received: raw },

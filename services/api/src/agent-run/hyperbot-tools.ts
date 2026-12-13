@@ -11,7 +11,7 @@ import { composeSystemPrompt, formatRunContract, createToolRegistry, startPlugin
 import { stateProvider, type ExternalAgentTrajectory } from "./external-agent-trajectory.js";
 import { waitForRecording } from "./recording-wait.js";
 import { RejectedCreationHints } from "./rejected-creation-hints.js";
-import { ToolDispositionLedger, classifyToolDisposition } from "./tool-disposition.js";
+import { ToolDispositionLedger, classifyNativeDisposition, classifyToolDisposition } from "./tool-disposition.js";
 
 /** Hyperbot rejects a description over this length. */
 const DESCRIPTION_LIMIT = 5_000;
@@ -266,6 +266,9 @@ export async function prepareHyperbotTools(
       providers: [
         stateProvider("context.durable", () => durable.snapshot()),
         stateProvider("tools", () => ({ snapshot: registry.snapshot(), promptSections, specs: submitted })),
+        // The ledger leaves memory with the run's own state (#2468 F1): a
+        // proposed call's disposition is part of what the export carries.
+        stateProvider("tools.dispositions", () => ({ counts: dispositions.counts(), records: dispositions.snapshot() })),
         ...plugins.contributions.flatMap((item) => item.stateProviders),
       ], scope: options.sessionId, signal,
     });
@@ -324,6 +327,10 @@ export async function prepareHyperbotTools(
       /** Every proposed call this run answered, with where it stopped. */
       dispositions: () => dispositions.snapshot(),
       dispositionCounts: () => dispositions.counts(),
+      /** Record a call Hyperbot ran natively (tool_search, read_skill, a Worker
+       *  denial), which never reaches this bridge (#2468 F1). */
+      recordNativeCall: (entry: { callId: string; tool: string; status: string }) =>
+        dispositions.record(classifyNativeDisposition(entry)),
       skillCount: options.skills?.length ?? 0,
       async execute(call: { callId: string; modelToolCallId: string; name: string; parameters: Record<string, unknown> }) {
         signal.throwIfAborted();
@@ -345,14 +352,16 @@ export async function prepareHyperbotTools(
           const content = unconnectedConnectorNotice(unconnected, call.name);
           // A connector the user never authorized is a permission refusal that
           // never dispatched; the ledger keeps it apart from a tool failure.
-          dispositions.record(classifyToolDisposition({ callId: call.callId, tool: call.name, isError: true,
-            details: { error: { code: "PERMISSION_DENIED", dispatched: false, message: content, phase: "permission" } } }));
+          const refusal = classifyToolDisposition({ callId: call.callId, tool: call.name, isError: true,
+            details: { error: { code: "PERMISSION_DENIED", dispatched: false, message: content, phase: "permission" } } });
+          dispositions.record(refusal);
           emit({ type: "tool_execution_start", toolCallId: call.callId, toolName: call.name, args: call.parameters });
           transcript.push({ role: "assistant", content: "", tool_calls: [{
             id: call.callId, type: "function", function: { name: call.name, arguments: JSON.stringify(call.parameters) },
           }] }, { role: "tool", tool_call_id: call.callId, name: call.name, content });
           emit({ type: "tool_execution_end", toolCallId: call.callId, toolName: call.name, isError: true,
-            result: { content: [{ type: "text", text: content }], details: { connector: unconnected, connected: false } } });
+            result: { content: [{ type: "text", text: content }],
+              details: { connector: unconnected, connected: false, disposition: refusal.disposition } } });
           return { ok: false, content };
         }
         // A deferred tool the model was never offered: reject once, with the schema
@@ -363,15 +372,16 @@ export async function prepareHyperbotTools(
           options.toolDisclosure?.record(agentId, call.name);
           const { content, schemaBytes } = deferredSchemaDisclosure(submitted.find((item) => item.name === call.name)
             ?? { description: "", name: call.name, parameters: {} });
-          dispositions.record(classifyToolDisposition({ callId: call.callId, tool: call.name, isError: true,
-            details: { error: { code: "DEFERRED_TOOL_NOT_PROMOTED", dispatched: false, message: content, phase: "validation" } } }));
+          const disclosure = classifyToolDisposition({ callId: call.callId, tool: call.name, isError: true,
+            details: { error: { code: "DEFERRED_TOOL_NOT_PROMOTED", dispatched: false, message: content, phase: "validation" } } });
+          dispositions.record(disclosure);
           emit({ type: "tool_schema_disclosed", toolCallId: call.callId, toolName: call.name, schemaBytes });
           emit({ type: "tool_execution_start", toolCallId: call.callId, toolName: call.name, args: call.parameters });
           transcript.push({ role: "assistant", content: "", tool_calls: [{
             id: call.callId, type: "function", function: { name: call.name, arguments: JSON.stringify(call.parameters) },
           }] }, { role: "tool", tool_call_id: call.callId, name: call.name, content });
           emit({ type: "tool_execution_end", toolCallId: call.callId, toolName: call.name, isError: true,
-            result: { content: [{ type: "text", text: content }], details: { deferred: true } } });
+            result: { content: [{ type: "text", text: content }], details: { deferred: true, disposition: disclosure.disposition } } });
           return { ok: false, content };
         }
         if (!deferredNames.has(call.name) || !isModelVisible || isModelVisible(call.name) || disclosed.has(call.name)) {
@@ -387,7 +397,9 @@ export async function prepareHyperbotTools(
           callId: call.callId, tool: call.name, isError: result.isError, details: result.details,
         });
         dispositions.record(disposition);
-        if (disposition.disposition === "validation_rejected") {
+        // A creation refused before dispatch — by validation or by a human/policy
+        // denial — is exactly what a later ENOENT may cite (#2468 A9-04, F4).
+        if (disposition.disposition === "validation_rejected" || disposition.disposition === "permission_rejected") {
           rejectedCreations.noteRejection({ name: call.name, parameters: call.parameters });
         }
         // A later read of a creation target this request already refused keeps
