@@ -1441,6 +1441,8 @@ test("the setup poll pauses while an environment dialog is open", async () => {
     await close(view);
     Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: previousWindow });
   }
+});
+
 proxyTest("proxy bypass add, cancel, failed save and delete preserve other addresses", async () => {
   const settings = proxy(); settings.noProxy = "localhost,.example.test";
   let fail = false;

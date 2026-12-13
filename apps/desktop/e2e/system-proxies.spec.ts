@@ -71,7 +71,7 @@ test.describe("Round2 Desktop real API proxy settings", { tag: ["@category:st", 
     const database = new DatabaseSync(resolve(product.data, "catalog.sqlite"), { readOnly: true });
     const secretBefore = database.prepare("SELECT encrypted_url FROM proxy_server_secrets WHERE server_id = ?").get(server.id);
     const dialog = await openSettings("Network proxies");
-    const row = dialog.locator(".settings-row").filter({ hasText: "Credential route" });
+    const row = dialog.locator(".proxy-server-row").filter({ hasText: "Credential route" });
     const sent: any[] = [];
     await page.route(`**/api/proxy/servers/${server.id}`, route => {
       if (route.request().method() !== "PUT") return route.continue();
@@ -79,7 +79,7 @@ test.describe("Round2 Desktop real API proxy settings", { tag: ["@category:st", 
       return sent.length === 1 ? route.abort("failed") : route.continue();
     });
     try {
-      await row.getByRole("button", { name: "Edit", exact: true }).click();
+      await row.getByRole("button", { name: "Credential route · Edit", exact: true }).click();
       const editor = page.getByRole("dialog", { name: "Edit · Credential route", exact: true });
       await expect(editor.getByRole("textbox", { name: "Proxy URL", exact: true })).toHaveValue("");
       await expect(editor).not.toContainText("owned-secret");
