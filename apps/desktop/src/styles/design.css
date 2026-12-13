@@ -7079,6 +7079,22 @@ button.upload-card:focus-visible {
   opacity: .5;
 }
 
+/* Whether the model reads images: the sketchpad offers only such models. */
+.model-vision {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 14px;
+}
+
+.model-vision-choice {
+  align-items: center;
+  display: flex;
+  font-size: 13px;
+  font-weight: 600;
+  gap: 8px;
+}
+
 /* #2139: the effective thinking pair the next run uses, above the model list. */
 .model-menu-thinking {
   border-bottom: 1px solid var(--border-soft);
