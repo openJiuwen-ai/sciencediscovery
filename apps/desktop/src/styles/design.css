@@ -4475,6 +4475,17 @@ button.upload-card:focus-visible {
   color: #191919;
 }
 
+/* #2401: a disabled icon control has to look disabled. The shared rule above
+   declares size, radius, colour and :hover only, and tokens.css keeps
+   cursor: pointer on every button, so without this a control that is
+   mid-refresh renders pixel-identically to an idle one. Same treatment as the
+   proxy page's icon button. */
+.settings-icon-button:disabled,
+.settings-card-actions .icon-button:disabled {
+  opacity: .4;
+  cursor: default;
+}
+
 .settings-icon-button svg,
 .settings-card-actions .icon-button svg {
   width: 16px;
