@@ -3,7 +3,13 @@
 #
 # S6.1 processes (Win32_Process command lines referencing the install dir
 #      OR the smoke's throwaway paths - shell, start-stack, packaged python
-#      workers, a leaked mock node)
+#      workers, a leaked mock node, a provisioner the app left behind). A
+#      hang prints WHAT is still alive - the matched reference, pid, ppid,
+#      CreationDate and command line - after a bounded re-check; a bare
+#      verdict is not evidence (#2499: the gate printed `pid=<n> <name>` for
+#      one sample, so the survivor could not be attributed). Each round of
+#      the re-check prints the pids it still sees, and only the LAST round
+#      decides (see the S6.1 block below).
 # S6.2 ports      (netstat -ano LISTENING whose owning PID is one of the
 #      S6.1 processes - owner evidence, never blind port numbers)
 # S6.3 data footprint (the install dir still HOLDS DATA after "uninstall"
@@ -87,12 +93,18 @@ if ($InstallDir) {
   }
   Write-Host "perf-6-uninstall-residue-win: install dir ${installReal} $(if (Test-Path -LiteralPath $installReal) { 'still exists' } else { 'already removed - judging residue by reference' })"
 }
-# the swept references: the install dir (classic flow) or the smoke's
-# throwaway pair (chain flow) - by-reference all the same
+# The swept references: the install dir (classic flow) or the smoke's
+# throwaway pair (chain flow) - by-reference all the same. Each one carries
+# the label S6.1 prints, so a hang says WHICH reference matched: install-dir
+# residue and smoke-path residue need different follow-ups.
+$sweepTargets = @()
+if ($installReal) { $sweepTargets += @{ name = "install dir"; ref = $installReal } }
+if ($AppCopy)    { $sweepTargets += @{ name = "appCopy"; ref = $AppCopy } }
+if ($DataDirRef) { $sweepTargets += @{ name = "dataDir"; ref = $DataDirRef } }
 $sweepRefs = @()
-if ($installReal) { $sweepRefs += $installReal }
-if ($AppCopy)    { $sweepRefs += $AppCopy }
-if ($DataDirRef) { $sweepRefs += $DataDirRef }
+foreach ($t in $sweepTargets) {
+  if (-not ($sweepRefs -contains $t.ref)) { $sweepRefs += $t.ref }
+}
 $machine = if ($env:SD_PERF_MACHINE) { $env:SD_PERF_MACHINE } else { "unknown" }
 $iso = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
 $rows = @()
@@ -121,15 +133,68 @@ while ($p) {
   if ($parent -and $myTree.ContainsKey([string]$parent.ProcessId)) { break }
   $p = $parent
 }
-$procHits = Get-CimInstance Win32_Process -Filter "Name != 'System Idle Process'" -ErrorAction SilentlyContinue |
-  Where-Object {
-    $proc = $_
-    $_.CommandLine -and -not $myTree.ContainsKey([string]$proc.ProcessId) -and
-    ($sweepRefs | Where-Object { $_ -and $proc.CommandLine.Contains($_) })
+# One S6.1 scan. Every hit keeps the reference it matched plus the process
+# evidence the verdict has to explain (ppid, start time, command line) -
+# Issue #2499's survivor was printed as `pid=7140 micromamba.exe` and could
+# therefore not be attributed to the install dir or to a smoke path.
+function Get-SweepHits {
+  $hits = @()
+  foreach ($proc in @(Get-CimInstance Win32_Process -Filter "Name != 'System Idle Process'" -ErrorAction SilentlyContinue)) {
+    if (-not $proc.CommandLine) { continue }
+    if ($myTree.ContainsKey([string]$proc.ProcessId)) { continue }
+    foreach ($t in $sweepTargets) {
+      if ($t.ref -and $proc.CommandLine.Contains($t.ref)) {
+        $hits += [pscustomobject]@{
+          arm = $t.name
+          ref = $t.ref
+          pid = $proc.ProcessId
+          ppid = $proc.ParentProcessId
+          created = $proc.CreationDate
+          cmdline = $proc.CommandLine
+        }
+        break
+      }
+    }
   }
-if ($procHits) {
+  return $hits
+}
+
+# Bounded re-check (#2499): one sample must not decide the verdict. The
+# leak this Issue reports outlived the smoke's own tree-kill by ~54 s, but a
+# teardown that is merely slow needs a few samples - 6 x 5 s gives it that
+# window. It does NOT repair that run: a process that is still there on the
+# LAST round is residue, exactly as before, and the rows/exit code do not
+# change. Only the last round's reading is the verdict (no rescan after it).
+$S61_ROUNDS = 6
+$S61_INTERVAL = 5
+$round = 1
+$procHits = @()
+while ($round -le $S61_ROUNDS) {
+  $procHits = @(Get-SweepHits)
+  if ($procHits.Count -gt 0) {
+    $arms = @()
+    foreach ($t in $sweepTargets) {
+      $armPids = @($procHits | Where-Object { $_.arm -eq $t.name } | ForEach-Object { $_.pid })
+      $arms += ("{0} [{1}]" -f $t.name, ($armPids -join ' '))
+    }
+    Write-Host "perf-6-uninstall-residue-win: S6.1 round $round/${S61_ROUNDS}: still referenced - $($arms -join ' ')"
+    if ($round -lt $S61_ROUNDS) { Start-Sleep -Seconds $S61_INTERVAL }
+  } else {
+    Write-Host "perf-6-uninstall-residue-win: S6.1 round $round/${S61_ROUNDS}: clean"
+    break
+  }
+  $round++
+}
+
+# No rescan here: the pids printed below are the ones the verdict is based
+# on, i.e. the final round's own reading.
+if ($procHits.Count -gt 0) {
   Write-Host "perf-6-uninstall-residue-win: RESIDUE processes:"
-  $procHits | ForEach-Object { Write-Host "  pid=$($_.ProcessId) $($_.Name)" }
+  foreach ($hit in $procHits) {
+    $created = "unknown"
+    if ($hit.created) { $created = ([datetime]$hit.created).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ") }
+    Write-Host "  arm=$($hit.arm) ref=$($hit.ref) pid=$($hit.pid) ppid=$($hit.ppid) created=$created cmd=$($hit.cmdline)"
+  }
   $rows += @{ component = "processes"; verdict = "hang" }
   $code = 1
 } else {
@@ -139,7 +204,7 @@ if ($procHits) {
 # --- S6.2 port sweep (owners from S6.1's PID set; LISTENING only) -----------------
 Write-Host "perf-6-uninstall-residue-win: S6.2 port sweep (listeners owned by install-dir processes)"
 $hitPids = @{}
-if ($procHits) { $procHits | ForEach-Object { $hitPids[[string]$_.ProcessId] = $true } }
+if ($procHits.Count -gt 0) { $procHits | ForEach-Object { $hitPids[[string]$_.pid] = $true } }
 $portHits = @()
 if ($hitPids.Count -gt 0) {
   $netstat = netstat -ano -p tcp | Select-String "LISTENING"
