@@ -38,6 +38,7 @@ graph TD
 ### Step 1 — Coarse-grained intent parsing
 
 1. Parse the user's request to identify which domains to activate — knowledge research, data analysis, and/or reports — and capture the scope constraints for each activated domain. If both knowledge and data are needed, knowledge runs first so its report can be passed as feed-forward to the data domain.
+   - When advertised by the host, declare these active stages in `task.workflow` with the first dispatch. Choose `knowledge`, `data` or `comparative-data`, and `report` only as needed. `comparative-data` includes evidence inspection and the independent pre-coding grouping review; ordinary computation uses `data`. Never choose both data profiles. A supplied-data comparative analysis does not need a literature search: dispatch evidence-extractor to inspect the supplied data, then plan/review/implement. The host orders only the selected stages and retains them across continuation; do not add stages merely because their tools exist.
 2. Verify that every required sub-agent and its supporting skill actually exist. Each role is a built-in specialist; dispatch it by passing its `specialistId` to the `task` tool so its fixed instructions, skills, and connectors are applied.
 
 | Domain | Required Sub-agent | specialistId | Required skill |

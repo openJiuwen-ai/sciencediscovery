@@ -750,8 +750,9 @@ export interface WorkspaceToolOptions {
     id: string;
     name: string;
   }>;
-  /** Expose phase arguments only for an explicitly selected preflight workflow. */
+  /** Expose phase arguments when an active or available workflow can require preflight. */
   analysisPreflightEnabled?: boolean;
+  workflowProfiles?: Array<{ skillId: string; profiles: Array<{ id: string; description: string }> }>;
   toolPolicy?: ToolFilterPolicy;
 }
 
@@ -2728,7 +2729,7 @@ const taskArgumentMessage = (missing: readonly string[]): string =>
   + "Re-issue this call with a complete prompt.";
 
 /** Default delegation preserves the established request/result and budget semantics. */
-export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSubagent" | "specialists" | "toolPolicy" | "listArtifacts" | "saveSubagentResult" | "projectArtifactReadTool" | "analysisPreflightEnabled">): AgentTool[] {
+export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSubagent" | "specialists" | "toolPolicy" | "listArtifacts" | "saveSubagentResult" | "projectArtifactReadTool" | "analysisPreflightEnabled" | "workflowProfiles">): AgentTool[] {
   const tools: AgentTool[] = [];
   if (options.runSubagent) {
     const specialistSummary = summarizeSpecialistsForTaskTool(options.specialists);
@@ -2768,6 +2769,10 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
       planReviewTaskId: Type.Optional(Type.String({ minLength: 1, maxLength: 128, description: "Accepted independent plan review; implementation reuses its pinned evidence inputs." })),
     };
     const taskParameters = Type.Object({
+      ...(options.workflowProfiles?.length ? { workflow: Type.Optional(Type.Object({
+        skillId: Type.String({ minLength: 1, maxLength: 128 }),
+        profiles: Type.Array(Type.String({ minLength: 1, maxLength: 64 }), { minItems: 1, maxItems: 8, uniqueItems: true }),
+      }, { description: `Declare requested workflow stages with the first dispatch; immutable for this request. Available profiles: ${JSON.stringify(options.workflowProfiles)}. Omit for ordinary tasks. Include the same declaration on each task in an initial parallel batch.` })) } : {}),
       ...(options.analysisPreflightEnabled ? analysisParameters : {}),
       brief: Type.Optional(briefParameters),
       description: Type.String({ description: "Short UI label, not task instructions.", maxLength: 80, minLength: 1 }),
@@ -2827,6 +2832,14 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
         const missing = missingRequiredArguments(params as Record<string, unknown>, TASK_REQUIRED_ARGUMENTS);
         if (missing.length) return invalidToolArguments(taskArgumentMessage(missing));
         const analysis: Pick<SubagentInput, "analysisPhase" | "planTaskId" | "planReviewTaskId"> = {};
+        let workflow: SubagentInput["workflow"];
+        if (params.workflow !== undefined) {
+          const value = params.workflow;
+          if (!options.workflowProfiles?.length || !value || typeof value !== "object" || !("skillId" in value) || !("profiles" in value)
+            || typeof value.skillId !== "string" || !Array.isArray(value.profiles) || !value.profiles.length || value.profiles.length > 8
+            || value.profiles.some(id => typeof id !== "string")) return invalidToolArguments("Invalid workflow stage declaration.");
+          workflow = { skillId: value.skillId, profiles: value.profiles };
+        }
         if (!options.analysisPreflightEnabled && (params.analysisPhase !== undefined || params.planTaskId !== undefined || params.planReviewTaskId !== undefined)) {
           return invalidToolArguments("Analysis preflight arguments require an explicitly selected preflight workflow.");
         }
@@ -2840,6 +2853,7 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
           analysis[name] = id.trim();
         }
         const subagent = await options.runSubagent!({
+          ...(workflow ? { workflow } : {}),
           ...analysis,
           ...(params.brief ? { brief: params.brief } : {}),
           description: params.description,

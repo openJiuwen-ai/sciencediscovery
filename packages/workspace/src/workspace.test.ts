@@ -2200,6 +2200,7 @@ test("subagent tools preserve structured governance inputs", async () => {
   let subagentTimeoutSeconds: number | undefined;
   const tools = createWorkspaceTools(process.cwd(), {
     analysisPreflightEnabled: true,
+    workflowProfiles: [{ skillId: "research-workflow", profiles: [{ id: "data", description: "Analysis only" }] }],
     runSubagent: async (input): Promise<Subagent> => {
       subagentDescription = input.description;
       subagentSpecialistId = input.specialistId;
@@ -2260,6 +2261,7 @@ test("subagent tools preserve structured governance inputs", async () => {
     "subagent_type",
     "timeout_seconds",
     "tools",
+    "workflow",
   ]);
   const source = { subagentId: "analysis", paths: ["results.csv"] };
   const acceptsSource = (fields: Record<string, string>) => Check(task.parameters, {
@@ -2311,6 +2313,7 @@ test("subagent tools preserve structured governance inputs", async () => {
   assert.equal(Check(task.parameters, { description: "Repair", prompt: "Reuse package",
     inputSources: [{ subagentId: "analysis", paths: ["scripts/", "data/", "grouping_plan.json"] }] }), true);
   const result = await task.execute("task-call", {
+    workflow: { skillId: "research-workflow", profiles: ["data"] },
     analysisPhase: "implement", planReviewTaskId: "accepted-review", planTaskId: "grouping-plan",
     brief: {
       collaborationRules: ["Work independently", "Return one final JSON object"],
@@ -2339,6 +2342,7 @@ test("subagent tools preserve structured governance inputs", async () => {
   assert.equal(subagentMaxTurns, 900);
   assert.equal(subagentTimeoutSeconds, 12_000);
   assert.equal((result.details as { subagent: Subagent }).subagent.input.analysisPhase, "implement");
+  assert.deepEqual((result.details as { subagent: Subagent }).subagent.input.workflow, { skillId: "research-workflow", profiles: ["data"] });
   assert.equal((result.details as { subagent: Subagent }).subagent.input.planReviewTaskId, "accepted-review");
   assert.deepEqual((result.details as { subagent: Subagent }).subagent.input.inputPaths, ["data/results.csv"]);
   assert.deepEqual((result.details as { subagent: Subagent }).subagent.input.tools, []);
@@ -2400,7 +2404,7 @@ test("a task call that leaves out a required argument is answered before any sub
   const task = tools.find((candidate) => candidate.name === "task");
   assert.ok(task);
   assert.deepEqual(task.requiredArguments, ["description", "prompt"], "the task tool declares what it cannot run without");
-  assert.doesNotMatch(JSON.stringify(task.parameters), /analysisPhase|planReviewTaskId/, "ordinary tasks retain their existing compact schema");
+  assert.doesNotMatch(JSON.stringify(task.parameters), /analysisPhase|planReviewTaskId|"workflow"/, "ordinary tasks retain their existing compact schema");
 
   // The first call of a specialist delegation may arrive without its instructions.
   const withoutPrompt = await task.execute("task-call", { description: "Check the uploaded CSV" } as never);

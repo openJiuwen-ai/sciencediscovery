@@ -39,6 +39,8 @@ export interface UpdateSubagentBriefRequest {
 }
 
 export interface SubagentInput {
+  /** Select declared workflow stages with the first dispatch; immutable for this request. */
+  workflow?: { skillId: string; profiles: string[] };
   /** Optional host-enforced analysis workflow phase. */
   analysisPhase?: "plan" | "review-plan" | "implement";
   planTaskId?: string;

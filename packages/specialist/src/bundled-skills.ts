@@ -51,7 +51,7 @@ export const BUILT_IN_VERSIONS: Record<(typeof BUNDLED_SKILL_IDS)[number], strin
   "literature-searcher": "1.0.0",
   "report-writer": "1.0.0",
   "result-evaluator": "1.0.0",
-  "science-research-team": "1.1.0",
+  "science-research-team": "1.2.0",
   "skill-creator": "1.3.0",
   "structure-pocket-inspection": "1.0.0",
 };

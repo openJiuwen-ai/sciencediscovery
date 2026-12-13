@@ -147,10 +147,27 @@ An explicitly selected execution contract can opt into an independent grouping-p
 }
 ```
 
-Both distinct roles must appear in `required_specialist_ids`. Only opted-in workflows disclose the following task arguments:
+Both distinct roles must appear in `required_specialist_ids`. Task arguments are disclosed when the contract is active or an available profile declares preflight; execution still requires activating that contract:
 
 1. Engineer: `analysisPhase: "plan"`, with `inputSources` from finished evidence tasks. Read-only tools and a host-owned JSON schema limit this phase to a compact proposal with field derivations, representative source rows, comparable groups, singleton policy and intended statistics. It cannot write files or execute scripts. Evidence must have immutable task-delivery receipts and fit 50 file paths; the proposal is limited to 12 KB, with at most three planning attempts per workflow request.
 2. Evaluator: `analysisPhase: "review-plan", planTaskId: "..."`. The host supplies the proposal, its scientific task context and the exact evidence snapshots seen by the planner. ACCEPT requires PASS on measure, exposure, population, horizon, units, statistical usefulness and dependence. Uncertainty requires revision or an explicit evidence-gap strategy; it must not be resolved by fabricating equivalence.
 3. Engineer: `analysisPhase: "implement", planReviewTaskId: "..."`. Approval binds the plan, scientific task context and evidence versions. The host pins evidence delivery to the review. The engineer saves and uses the approved object as `grouping_plan.json`; completion rejects a changed plan file.
 
 Planning and plan review do not satisfy completed implementation/evaluation roles. The normal evaluator must receive outputs from a completed implementation, including its plan file. It still checks the code, results and reproducibility: matching a plan file does not prove that arbitrary code implements it correctly. Changes to the approved proposal or evidence require another plan review. These read-only phases require native Specialists; Hyperbot uses its model gateway to enforce the tool ceiling.
+
+## 13. Request-scoped workflow stages
+
+Packages may declare `metadata.execution_profiles` with `version: 1`, `profiles` and optional `after`. Each profile has a `description` and an `execution_contract` as above. Outer prerequisites apply only when both roles are active. Merged dependencies are deduplicated and cycle-checked; the runtime does not hard-code a benchmark, workflow name or Specialist IDs.
+
+The built-in `science-research-team` declares production profiles:
+
+| Profile | Required contributions | Grouping preflight |
+| --- | --- | --- |
+| `knowledge` | Literature retrieval, evidence extraction | No |
+| `data` | Engineering, independent result evaluation | No |
+| `comparative-data` | Evidence inspection, engineering, independent evaluation | Yes |
+| `report` | Report writing | No |
+
+The lead declares the requested stages in its first task dispatch, for example `workflow: {skillId: "science-research-team", profiles: ["knowledge", "comparative-data", "report"]}` for a comparative literature-and-analysis report. This is an example, not a default. Ordinary computations, transformations and plots should not become team workflows. Within a team, use `data` for ordinary computation and `comparative-data` when comparability of study estimates needs scientific review. Supplied-data comparisons start with evidence inspection without requiring literature retrieval. Initial parallel dispatches carry the same declaration; no separate planning model call is added.
+
+Catalog availability and Session whitelists do not activate any stage. A profile workflow attached through `/` or imported from a Skill Library for this request requires a stage declaration before dispatch. The lead can also declare a workflow directly when following the user's request. The host validates Specialist availability and persists `SessionRun.workflowSelection` before accepting it. Identical declarations are idempotent; stages cannot be removed or replaced within the request. Host continuation lineages inherit the stages and package hash; a new user request starts a new selection. Dedicated extensions may add static contracts such as post-report delivery signoff without duplicating the scientific workflow.

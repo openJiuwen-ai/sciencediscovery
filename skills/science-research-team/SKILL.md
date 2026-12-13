@@ -1,6 +1,42 @@
 ---
 name: science-research-team
 description: Coordinate retrieval, evidence, analysis, independent evaluation and reporting. Use only for explicitly requested research teams, systematic research workflows or iterative analysis with independent evaluation; not Q&A, literature scans, evidence briefs, single analyses or report formatting.
+metadata:
+  execution_profiles:
+    version: 1
+    profiles:
+      knowledge:
+        description: Literature retrieval and structured evidence extraction; omit when supplied data suffices.
+        execution_contract:
+          version: 1
+          required_specialist_ids: [builtin-literature-searcher, builtin-evidence-extractor]
+          after:
+            builtin-evidence-extractor: [builtin-literature-searcher]
+      data:
+        description: Code-based analysis with independent result evaluation; no preliminary scientific grouping review.
+        execution_contract:
+          version: 1
+          required_specialist_ids: [builtin-code-engineer, builtin-result-evaluator]
+          after:
+            builtin-result-evaluator: [builtin-code-engineer]
+      comparative-data:
+        description: Compare or summarize study estimates across exposure, population, metric, units or time horizon; independently review comparable grouping before coding. Choose instead of data.
+        execution_contract:
+          version: 1
+          required_specialist_ids: [builtin-evidence-extractor, builtin-code-engineer, builtin-result-evaluator]
+          after:
+            builtin-result-evaluator: [builtin-code-engineer]
+          analysis_preflight:
+            engineer_id: builtin-code-engineer
+            reviewer_id: builtin-result-evaluator
+      report:
+        description: Produce requested final reports from the active upstream stages; omit when no report is requested.
+        execution_contract:
+          version: 1
+          required_specialist_ids: [builtin-report-writer]
+    after:
+      builtin-code-engineer: [builtin-evidence-extractor]
+      builtin-report-writer: [builtin-evidence-extractor, builtin-result-evaluator]
 ---
 
 # Science Research Team Skill
@@ -18,6 +54,8 @@ A research-and-analysis orchestrator: takes a research question, runs the right 
 - A coordinated literature/evidence and data-analysis workflow.
 
 Select only the requested domains. A knowledge-only or data-only workflow is valid when explicitly requested.
+
+When the task tool advertises workflow profiles, declare only the stages the user requested in the first dispatch: `workflow: {skillId: "science-research-team", profiles: ["knowledge", "comparative-data", "report"]}` is an example for a comparative literature-and-analysis report, not a default. Use `data` for ordinary computation, transformations or plots; use `comparative-data` only when scientific comparability of study estimates requires prior review. Do not activate the team for a standalone lightweight task. Include the same declaration on each task in an initial parallel batch. The host fixes the stages for this request, enforces only active dependencies, and preserves them across continuations. Do not expand scope to fill inactive stages. For comparative-data using supplied data, first delegate evidence inspection/extraction to the evidence specialist; when no literature search is requested, deliver its files without adding a search stage.
 
 **Do NOT use this skill for:**
 

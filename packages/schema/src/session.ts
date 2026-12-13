@@ -553,6 +553,8 @@ export interface SessionRunEndedOn {
 }
 
 export interface SessionRun {
+  /** Host-validated, request-scoped workflow stages, retained across continuations. */
+  workflowSelection?: { skillId: string; skillHash: string; profiles: string[] };
   /** Trusted notification context, never accepted from SendMessageRequest. */
   notificationDelivery?: {
     sessionId: string; agentId: string; epoch: number; agentEpoch: number;

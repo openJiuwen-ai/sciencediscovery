@@ -1089,6 +1089,7 @@ function toolOutputStoreFor(options: NativeAgentOptions): ToolOutputStore {
 export function buildTools(options: NativeAgentOptions): AgentTool[] {
   return createWorkspaceTools(options.workspaceRoot, {
     analysisPreflightEnabled: options.analysisPreflightEnabled,
+    workflowProfiles: options.workflowProfiles,
     projectArtifactReadTool: options.projectArtifactReadTool,
     // An oversized child result is stored where `read_tool_output` can serve it,
     // so the handoff can publish a ref instead of only a cut body (#1107).

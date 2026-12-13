@@ -223,6 +223,7 @@ import { createConfigurationAgentTools } from "../configuration/agent-tools.js";
 import { runMainRequestExecution, runSubagentTask } from "../agent-run/orchestrators.js";
 import { assertWorkflowDispatch, selectedWorkflowContract, workflowCompletionFeedback, workflowRunIds } from "../agent-run/workflow-contract.js";
 import { analysisPreflightContext, assertImplementedPlan, assertPlanningInputs, prepareAnalysisPreflight } from "../agent-run/analysis-preflight.js";
+import { availableWorkflowProfiles, createWorkflowActivation, type WorkflowProfiles } from "../agent-run/workflow-profiles.js";
 import { createAgentPermissionRuntime } from "@sciencediscovery/governance";
 import type { EvolveRunProposal } from "@sciencediscovery/schema";
 import { startProposedRun, summariseRun } from "../evolution/proposal.js";
@@ -1165,6 +1166,16 @@ async function executeAgentRun(
   }
   let activeSkills: RuntimeSkillSnapshot[];
   let selectedContract: ReturnType<typeof selectedWorkflowContract>;
+  let workflowProfiles: WorkflowProfiles[];
+  let requiresWorkflowSelection = false;
+  const validateWorkflow = (contract: NonNullable<typeof selectedContract>) => {
+    for (const id of contract.required) {
+      const role = store.getSpecialist(id);
+      if (!role || role.enabled === false) throw new Error(`Workflow requires unavailable or disabled Specialist: ${id}`);
+      if (contract.analysisPreflight && [contract.analysisPreflight.engineerId, contract.analysisPreflight.reviewerId].includes(id)
+        && role.runtime && role.runtime.kind !== "native") throw new Error("Analysis preflight planning and review require native Specialists");
+    }
+  };
   const librarySkillIds = new Set<string>();
   try {
     // `/` attachments must stay inside the Session's effective skill set: in
@@ -1201,24 +1212,29 @@ async function executeAgentRun(
     const contractSkillIds = new Set(settingsSnapshot.skillSelectionMode === "selected" ? activeSkills.map(skill => skill.id)
       : [...composerReferences.filter(reference => reference.kind === "skill").map(reference => reference.id), ...librarySkillIds]);
     selectedContract = selectedWorkflowContract(activeSkills, contractSkillIds);
-    for (const id of selectedContract?.required ?? []) {
-      const role = store.getSpecialist(id);
-      if (!role || role.enabled === false) throw new Error(`Workflow requires unavailable or disabled Specialist: ${id}`);
-      if (selectedContract?.analysisPreflight && [selectedContract.analysisPreflight.engineerId, selectedContract.analysisPreflight.reviewerId].includes(id)
-        && role.runtime && role.runtime.kind !== "native") throw new Error("Analysis preflight planning and review require native Specialists");
-    }
+    workflowProfiles = availableWorkflowProfiles(activeSkills, contractSkillIds);
+    // Session whitelists describe availability, not the intent of every future user turn.
+    const requestedWorkflowIds = new Set([...composerReferences.filter(reference => reference.kind === "skill").map(reference => reference.id), ...librarySkillIds]);
+    requiresWorkflowSelection = workflowProfiles.some(workflow => requestedWorkflowIds.has(workflow.skillId));
+    if (selectedContract) validateWorkflow(selectedContract);
   } catch (error) {
     throw new ApiStatusError(400, error instanceof Error ? error.message : "The selected skills are not available");
   }
-  const workflowContract = selectedContract;
   const skillPackagesRoot = activeSkills.length
     ? store.skillPackagesPath(sessionId, skillPackageSetHash(activeSkills))
     : undefined;
-  const workflowRuns = workflowContract ? await store.listSessionRuns(sessionId) : [];
-  const workflowScope = workflowContract ? workflowRunIds(workflowRuns, runId) : new Set([runId]);
-  if (workflowContract && continuation) {
+  const hasWorkflowCapabilities = Boolean(selectedContract || workflowProfiles.length);
+  const workflowRuns = hasWorkflowCapabilities ? await store.listSessionRuns(sessionId) : [];
+  const workflowScope = hasWorkflowCapabilities ? workflowRunIds(workflowRuns, runId) : new Set([runId]);
+  if (hasWorkflowCapabilities && continuation) {
     for (const id of workflowRunIds(workflowRuns, continuation.parentTurnId)) workflowScope.add(id);
   }
+  const retainedWorkflow = [...workflowScope].map(id => workflowRuns.find(run => run.id === id)?.workflowSelection).find(selection => selection !== undefined);
+  const workflowActivation = createWorkflowActivation({ available: workflowProfiles, base: selectedContract,
+    retained: retainedWorkflow, required: requiresWorkflowSelection, validate: validateWorkflow,
+    persist: async selection => { await store.updateSessionRun(sessionId, runId, { workflowSelection: selection }); },
+  });
+  let workflowContract = workflowActivation.contract;
   if (skillPackagesRoot) {
     await prepareSkillSandbox(skillPackagesRoot, store.workspacePath(sessionId), activeSkills);
   }
@@ -1244,8 +1260,10 @@ async function executeAgentRun(
   const workflowInstructions = [
     CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS,
     ideaTreeLeadInstructions(settingsSnapshot.ideaTreeSettings),
+    ...(workflowProfiles.length ? ["For a requested team workflow, select only its needed profiles with the first task.workflow dispatch; repeat the declaration in an initial parallel batch. Follow the package descriptions. Availability does not activate a workflow, and ordinary standalone tasks do not need a team. Stages persist across continuations.",
+      ...(workflowActivation.selection ? [`Retained workflow stages: ${JSON.stringify(workflowActivation.selection)}`] : [])] : []),
     ...(workflowContract ? [`Host-enforced workflow experts: ${JSON.stringify(workflowContract.required)}. Prerequisites: ${JSON.stringify(Object.fromEntries(workflowContract.after))}. Delegate these roles in prerequisite order; coordinator substitution does not satisfy completion. Reuse verified outputs and retained task files rather than rebuilding work.`] : []),
-    ...(workflowContract?.analysisPreflight ? [`Analysis preflight is mandatory. First task(specialistId=${workflowContract.analysisPreflight.engineerId}, analysisPhase="plan", inputSources=<finished evidence tasks>) returns a read-only grouping proposal. Next task(specialistId=${workflowContract.analysisPreflight.reviewerId}, analysisPhase="review-plan", planTaskId=<plan task>) independently reviews its scientific comparability. Only after ACCEPT with all checks PASS, dispatch task(specialistId=${workflowContract.analysisPreflight.engineerId}, analysisPhase="implement", planReviewTaskId=<review task>). Evidence delivery is pinned automatically. Keep the normal post-implementation result evaluation. Planning/review stages do not satisfy completed analysis roles; at most three planning attempts are allowed.`] : []),
+    ...(workflowContract?.analysisPreflight ? ["The active contract requires analysis_preflight: first task(engineer specialistId, analysisPhase=\"plan\", inputSources=<finished evidence tasks>) returns a read-only grouping proposal. Next task(reviewer specialistId, analysisPhase=\"review-plan\", planTaskId=<plan task>) independently reviews scientific comparability. Only after ACCEPT with all checks PASS dispatch task(engineer specialistId, analysisPhase=\"implement\", planReviewTaskId=<review task>). The configured engineer/reviewer IDs are those of the selected profile. Evidence delivery is pinned automatically. Keep normal post-implementation result evaluation. Planning/review do not satisfy completed analysis roles; at most three planning attempts are allowed. Do not add this preflight to ordinary tasks or profiles that do not require it."] : []),
   ].filter(Boolean).join("\n\n");
   const systemPrompt = buildWorkspaceSystemPrompt(
     runtimeSkills,
@@ -1738,7 +1756,8 @@ async function executeAgentRun(
       });
     },
     enabledConnectorIds: settingsSnapshot.enabledConnectorIds,
-    analysisPreflightEnabled: Boolean(workflowContract?.analysisPreflight),
+    analysisPreflightEnabled: Boolean(workflowContract?.analysisPreflight || workflowProfiles.some(workflow => workflow.profiles.some(profile => profile.contract.analysisPreflight))),
+    workflowProfiles: workflowProfiles.map(workflow => ({ skillId: workflow.skillId, profiles: workflow.profiles.map(({ id, description }) => ({ id, description })) })),
     // A disclosure an earlier run of this Session already paid for stays paid.
     toolDisclosure: disclosureLedger(sessionId),
     ...(bridgeExternalApprovals ? { requestApproval } : {}),
@@ -1992,6 +2011,11 @@ async function executeAgentRun(
     runSubagent: async (input: SubagentInput, signal?: AbortSignal): Promise<Subagent> => {
       store.assertSessionWritable(sessionId);
       assertSubagentDispatchContract(input);
+      await workflowActivation.activate(input.workflow);
+      workflowContract = workflowActivation.contract;
+      // The run owns activation; individual retained tasks need no mutable workflow declaration.
+      const { workflow: _workflow, ...taskInput } = input;
+      input = taskInput;
       if (ideaTreeRuntime) {
         const activeIdeaTreeExecution = await ideaTreeRuntime.activeExecution();
         if (activeIdeaTreeExecution && activeIdeaTreeExecution.ownerRunId !== runId) {
@@ -3012,8 +3036,10 @@ async function executeAgentRun(
   };
 
   mainExecution = runMainRequestExecution({
-    ...(workflowContract ? {
-      completionCheck: () => workflowCompletionFeedback(workflowContract, store.listSubagentStates(sessionId, workflowScope), workflowScope),
+    ...(hasWorkflowCapabilities ? {
+      completionCheck: () => workflowActivation.needsSelection
+        ? "Workflow completion is not accepted. Declare only the user-requested stages with task.workflow and complete their required experts; do not enable unrelated stages."
+        : workflowContract ? workflowCompletionFeedback(workflowContract, store.listSubagentStates(sessionId, workflowScope), workflowScope) : undefined,
       onCompletionRejected: async () => {
         assertRunActive();
         assistantText = "";
