@@ -35,7 +35,7 @@ import pytest
 
 pytestmark = pytest.mark.science_tags(category='ut', os='linux', arch=('amd64', 'arm64'))
 
-from sciencediscovery_evolve.completion import completion_for
+from sciencediscovery_evolve.completion import completion_for, dispatched
 
 
 class _RecordingModel(BaseHTTPRequestHandler):
@@ -366,8 +366,10 @@ def test_a_call_abandoned_by_a_stop_reports_cancellation_not_a_failure(monkeypat
     )
     timer.start()
     try:
-        assert complete("hello", on_failure=failures.append,
-                        on_cancelled=cancellations.append) == ""
+        reply = complete("hello", on_failure=failures.append,
+                         on_cancelled=cancellations.append)
+        assert reply == ""
+        assert dispatched(reply) is True, "the request was in flight, so it may have been billed"
     finally:
         release.set()
         timer.cancel()
@@ -385,9 +387,13 @@ def test_a_call_never_sent_because_the_run_was_stopped_is_cancelled(monkeypatch)
     cancellations: List[str] = []
     monkeypatch.setattr("urllib.request.urlopen", lambda *args, **kwargs: calls.append(1))
     complete = completion_for("http://synthetic.test", "token", should_stop=gate)
-    assert complete("hello", on_cancelled=cancellations.append) == ""
+    reply = complete("hello", on_cancelled=cancellations.append)
+    assert reply == ""
     assert calls == [], "a stopped run does not start another paid call"
     assert cancellations == ["token budget reached (600000)"]
+    # Nothing was sent, so nothing can have been billed. The engines read this
+    # to keep a fully reported total from being relabelled "unknown".
+    assert dispatched(reply) is False
 
 
 def test_a_genuine_empty_reply_is_not_reported_as_a_cancellation(monkeypatch):

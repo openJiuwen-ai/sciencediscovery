@@ -83,6 +83,32 @@ class CompletionUsage:
     capped: bool
 
 
+class _CompletionText(str):
+    """The reply, plus whether this call ever sent a request.
+
+    Accounting needs the difference: a call cancelled before dispatch cannot
+    have been billed, so it must not turn a run whose every dispatched call
+    reported its usage into "usage unknown". A plain ``str`` — every other
+    return path, and any test double — means the request was sent.
+    """
+
+    __slots__ = ("dispatched",)
+
+    def __new__(cls, text: str, *, dispatched: bool) -> "_CompletionText":
+        value = super().__new__(cls, text)
+        value.dispatched = dispatched
+        return value
+
+
+def dispatched(reply: object) -> bool:
+    """Whether the call behind this reply sent a request.
+
+    ``False`` only for the pre-flight cancellation: the run was already
+    stopping, so nothing was paid for and nothing about the spend is unknown.
+    """
+    return bool(getattr(reply, "dispatched", True))
+
+
 def completion_for(
     endpoint: str,
     token: str,
@@ -174,7 +200,10 @@ def completion_for(
         # and abandon it half a second later, once per remaining expansion.
         if should_stop is not None and should_stop():
             _report_cancelled(on_cancelled, stop_reason_of(should_stop))
-            return ""
+            # Nothing was sent, so nothing can have been billed. The flag keeps
+            # the engines from marking an otherwise fully reported total as
+            # unknown when a stop lands in this window.
+            return _CompletionText("", dispatched=False)
         # Owned by the caller's thread rather than reported from `_call`: the
         # call runs on a daemon thread so it can be abandoned when the run
         # stops, and a thread-local set over there is invisible here.

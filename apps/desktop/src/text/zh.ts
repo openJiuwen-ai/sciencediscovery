@@ -3171,6 +3171,8 @@ export const ZH = {
       generations: "层数",
       algorithm: "算法",
       tokens: "Token",
+      /* 服务端没有拿到这次调用花了多少。这里的值是“未知”；写 0 等于宣称没花钱。 */
+      tokensUnknown: "未上报",
       chartTitle: "实时算法优化结果",
       treeTitle: "优化树",
       nodeList: "节点列表",

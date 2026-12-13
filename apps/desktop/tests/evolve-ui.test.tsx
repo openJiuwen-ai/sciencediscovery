@@ -848,6 +848,56 @@ test("the budget reads the node count, the tokens and the clock, and no cost", (
   assert.doesNotMatch(html, /费用|未配置价格表/);
 });
 
+test("an unknown token total is unreported, not a definite zero", () => {
+  const html = renderToStaticMarkup(
+    <EvolveDetail
+      client={client}
+      onError={() => {}}
+      onRunChanged={() => {}}
+      run={run({ status: "failed", tokens: 0, usageUnknown: true })}
+    />,
+  );
+
+  // Neither the overview nor the budget line may claim the run spent nothing.
+  assert.match(html, /未上报/);
+  assert.doesNotMatch(html, /0 \/ 1,000,000/);
+  // The token row is indeterminate rather than an empty bar at 0%.
+  assert.match(html, /evolve-budget-track is-unknown/);
+  assert.equal((html.match(/aria-valuenow=/g) ?? []).length, 2, "only the clock and node rows have a value");
+
+  // And the English copy says the same thing.
+  const previous = getLanguage();
+  try {
+    setLanguage("en");
+    const english = renderToStaticMarkup(
+      <EvolveDetail
+        client={client}
+        onError={() => {}}
+        onRunChanged={() => {}}
+        run={run({ status: "failed", tokens: 0, usageUnknown: true })}
+      />,
+    );
+    assert.match(english, /Not reported/);
+    assert.doesNotMatch(english, /0 \/ 1,000,000/);
+  } finally {
+    setLanguage(previous);
+  }
+});
+
+test("a run that really reported zero still renders an exact zero", () => {
+  const html = renderToStaticMarkup(
+    <EvolveDetail
+      client={client}
+      onError={() => {}}
+      onRunChanged={() => {}}
+      run={run({ status: "succeeded", tokens: 0 })}
+    />,
+  );
+  assert.match(html, /0 \/ 1,000,000/);
+  assert.doesNotMatch(html, /未上报/);
+  assert.equal((html.match(/aria-valuenow=/g) ?? []).length, 3);
+});
+
 test("a run past its clock budget marks the row rather than clipping the bar", () => {
   // The test run started in 2026, so a live one has already outlived the
   // hour-long clock in its budget.

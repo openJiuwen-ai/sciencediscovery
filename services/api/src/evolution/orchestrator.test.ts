@@ -791,6 +791,92 @@ test("a wall-clock gate trips a search that has gone quiet", async () => {
   }]);
 });
 
+test("a run whose calls never reported usage is recorded as unknown, not as zero", async () => {
+  // What a PUCT run whose every expansion failed at the provider looks like:
+  // six calls, no `usage` object, a reported total of 0. The record must keep
+  // that total as a lower bound so the panel cannot render it as "spent 0".
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      EXPANDED,
+      { cents: 0, tokens: 0, type: "cost", usageUnknown: true },
+      FINISHED("failed", 1),
+    ],
+  });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-usage-unknown");
+
+  const run = await orchestrator.start({ goal: goal(), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "failed", "the failed run");
+
+  const settled = await store.readRun(run.id);
+  assert.equal(settled?.tokens, 0);
+  assert.equal(settled?.usageUnknown, true, "a lower bound is not an exact spend");
+  const raw = await readFile(resolve(store.runDirectory(run.id), "run.json"), "utf8");
+  assert.match(raw, /"usageUnknown": true/, "the marker is on disk, not only in memory");
+});
+
+test("a run that really reported zero keeps a definite zero", async () => {
+  // The control case: no call failed and every reply said it spent nothing.
+  // Adding "unknown" here would be as wrong as the original zero.
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { cents: 0, tokens: 0, type: "cost" },
+      FINISHED("succeeded", null),
+    ],
+  });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-usage-zero");
+
+  const run = await orchestrator.start({ goal: goal(), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "succeeded", "the run");
+
+  const settled = await store.readRun(run.id);
+  assert.equal(settled?.tokens, 0);
+  assert.equal(settled?.usageUnknown, undefined, "a reported zero is known, not unknown");
+});
+
+test("an unknown total still trips the token gate when its lower bound reaches the cap", async () => {
+  // A lower bound over the cap is a real overspend, so the gate keeps binding.
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { cents: 1, tokens: 5_000, type: "cost", usageUnknown: true },
+    ],
+    holdUntilStop: true,
+  });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-usage-budget");
+
+  const run = await orchestrator.start({ goal: goal(6, { maxTokens: 4_000 }), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "budget_exhausted", "the token gate");
+
+  const settled = await store.readRun(run.id);
+  assert.match(settled?.error ?? "", /token budget reached/);
+  assert.equal(settled?.usageUnknown, true, "the gate trips, and the total stays honestly incomplete");
+});
+
+test("an unknown zero never claims the budget was untouched or used up", async () => {
+  // Nothing was reported, so the token gate must not invent a comparison: the
+  // run ends on its own result, and its record says the spend is unknown.
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { cents: 0, tokens: 0, type: "cost", usageUnknown: true },
+      FINISHED("failed", null),
+    ],
+  });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-usage-zero-unknown");
+
+  const run = await orchestrator.start({ goal: goal(6, { maxTokens: 4_000 }), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "failed", "the run");
+
+  assert.equal(sidecar.stopped(), false, "an unknown zero is not a budget stop");
+  assert.equal((await store.readRun(run.id))?.usageUnknown, true);
+});
+
 test("a run inside its budget is untouched", async () => {
   const sidecar = await startFakeSidecar({
     events: [

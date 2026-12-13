@@ -46,6 +46,7 @@ from sciencediscovery_evolve.cancellation import (
     StopGate,
     mark_cancelled,
 )
+from sciencediscovery_evolve.completion import completion_for
 from sciencediscovery_evolve.outcome import SCORE_KEY
 from sciencediscovery_evolve.engine import RunSpec
 from sciencediscovery_evolve.openevolve_engine import (
@@ -200,6 +201,7 @@ def test_capped_empty_reply_is_not_retried_by_openevolve():
     assert usage.of(1).total == 16010
     assert "16000 output tokens" in next(e for e in collector.events if e["type"] == "expanded")["error"]
     assert [e["tokens"] for e in collector.events if e["type"] == "cost"] == [16010]
+    assert all("usageUnknown" not in e for e in collector.events if e["type"] == "cost")
     assert engine._model_call(spec, usage, reporter, lambda: False)("mutate again", 2) == ("", "")
     assert calls == [1, 1]
     assert [e["tokens"] for e in collector.events if e["type"] == "cost"] == [16010, 32020]
@@ -665,6 +667,74 @@ def test_a_call_that_never_starts_is_cancelled_too():
     assert engine._model_call(spec, usage, reporter, gate)("mutate", 1) == ("", "")
     assert collector.types() == []
     assert 1 in reporter._cancelled
+
+
+def test_a_failed_call_without_usage_marks_the_run_unknown():
+    # An HTTP 422 returns through `on_failure` with no `usage` object. The
+    # terminal cost event must say the total is a lower bound, not that the run
+    # spent exactly nothing.
+    def factory(*_args: Any) -> Callable[..., str]:
+        def complete(_prompt: str, _sink: Any, on_failure: Any, _on_cancelled: Any = None) -> str:
+            on_failure("HTTP 422: the provider rejected every expansion")
+            return ""
+
+        return complete
+
+    spec = _spec()
+    usage = _Usage()
+    collector = _Collector()
+    reporter = _Reporter(spec, None, MagicMock(), MagicMock(), usage, collector)
+    engine = OpenEvolveEngine(completion_factory=factory)
+
+    assert engine._model_call(spec, usage, reporter, lambda: False)("mutate", 1) == ("", "")
+    assert usage.unknown is True, "a call with no usage is not a call that cost nothing"
+
+    reporter.finish("failed")
+    costs = [e for e in collector.events if e["type"] == "cost"]
+    assert costs, "the terminal total is published even when nothing was measured"
+    assert costs[-1]["tokens"] == 0
+    assert costs[-1]["usageUnknown"] is True
+
+
+def test_a_successful_reply_with_no_usage_is_unknown_in_openevolve():
+    def factory(*_args: Any) -> Callable[..., str]:
+        def complete(_prompt: str, _sink: Any, _on_failure: Any, _on_cancelled: Any = None) -> str:
+            return "def mutate(o, b, r, bounds):\n  return o, b"
+
+        return complete
+
+    spec = _spec()
+    usage = _Usage()
+    collector = _Collector()
+    reporter = _Reporter(spec, None, MagicMock(), MagicMock(), usage, collector)
+    engine = OpenEvolveEngine(completion_factory=factory)
+
+    engine._model_call(spec, usage, reporter, lambda: False)("mutate", 1)
+    assert usage.unknown is True
+    reporter.finish("failed")
+    assert [e for e in collector.events if e["type"] == "cost"][-1]["usageUnknown"] is True
+
+
+def test_a_preflight_stop_keeps_a_fully_reported_total_known():
+    # No request left the process: a stop that lands before dispatch must not
+    # turn a known 0 (or a known total) into "usage unknown" (review F2).
+    def factory(_spec: RunSpec, _usage: Any, _stop: Any) -> Callable[..., str]:
+        return completion_for("http://127.0.0.1:1/x", "token", should_stop=lambda: True)
+
+    spec = _spec()
+    usage = _Usage()
+    collector = _Collector()
+    reporter = _Reporter(spec, None, MagicMock(), MagicMock(), usage, collector)
+    engine = OpenEvolveEngine(completion_factory=factory)
+
+    assert engine._model_call(spec, usage, reporter, lambda: False)("mutate", 1) == ("", "")
+    assert usage.unknown is False
+    assert reporter._cancelled[1], "the attempt is still classified as cancelled"
+
+    reporter.finish("failed")
+    costs = [e for e in collector.events if e["type"] == "cost"]
+    assert costs[-1]["tokens"] == 0
+    assert all("usageUnknown" not in e for e in costs)
 
 
 def test_a_cancelled_node_is_unevaluated_rather_than_a_failed_candidate():

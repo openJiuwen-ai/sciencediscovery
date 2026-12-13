@@ -33,7 +33,7 @@ import pytest
 pytestmark = pytest.mark.science_tags(category='ut', os='linux', arch=('amd64', 'arm64'))
 
 from sciencediscovery_evolve.cancellation import StopGate
-from sciencediscovery_evolve.completion import CompletionUsage
+from sciencediscovery_evolve.completion import CompletionUsage, completion_for
 from sciencediscovery_evolve.engine import RunSpec
 from sciencediscovery_evolve import puct_engine
 from sciencediscovery_evolve.puct_engine import _prior_exponent
@@ -121,6 +121,7 @@ class Harness:
         fail_then_stop_at: Optional[int] = None,
         test_shard_failure: str = "",
         raise_on_test_shards_at: Optional[int] = None,
+        omit_usage: bool = False,
     ) -> None:
         self.replies = replies if replies is not None else [CANDIDATE] * 12
         self.scores = scores or [0.4, 0.6, 0.7, 0.8, 0.9]
@@ -163,6 +164,10 @@ class Harness:
         #: Set to make the injected model report that the call never returned,
         #: as opposed to returning an empty string.
         self.call_failure = ""
+        #: What the shipping client does when the provider answers with an
+        #: error body (HTTP 422) or omits `usage`: the call returns, and no
+        #: usage object is ever produced.
+        self.omit_usage = omit_usage
         #: Whether this domain scores an empty candidate as an ordinary zero,
         #: the way three of the four real ones do.
         self.scores_empty_as_zero = False
@@ -203,7 +208,7 @@ class Harness:
                 return ""
             reply = self.replies[min(self._reply, len(self.replies) - 1)]
             self._reply += 1
-            if sink is not None:
+            if sink is not None and not self.omit_usage:
                 sink(CompletionUsage(total=1_000, completion=self.completion_tokens,
                                      capped=self.capped))
             if self.call_failure and on_failure is not None:
@@ -922,6 +927,59 @@ def test_cost_reports_absolute_tokens_and_leaves_price_to_the_control_plane() ->
     # No price table exists anywhere in this system; a fabricated cents figure
     # would be shown to the user as fact.
     assert all(event["cents"] == 0 for event in harness.of("cost"))
+    # Every call reported its usage, so nothing here claims a lower bound.
+    assert all("usageUnknown" not in event for event in harness.of("cost"))
+
+
+def test_a_failed_call_without_usage_marks_the_run_unknown_instead_of_zero() -> None:
+    # What the shipping client does on HTTP 422: the call returns empty, the
+    # failure is reported through its own sink, and no `usage` object exists.
+    # The reported total is 0 here, but that is a lower bound, not a fact.
+    harness = Harness(replies=[""], omit_usage=True)
+    harness.call_failure = "HTTP 422: the provider rejected every expansion"
+
+    harness.run(spec(expansions=2))
+
+    costs = harness.of("cost")
+    assert costs, "the run still publishes its spend, even when that spend is unmeasured"
+    assert costs[-1]["tokens"] == 0
+    assert costs[-1]["usageUnknown"] is True, "zero reported tokens is not zero spend"
+    assert all(event["usageUnknown"] is True for event in costs)
+
+
+def test_a_preflight_stop_does_not_mark_a_fully_reported_run_unknown() -> None:
+    # The stop lands between the engine's check and the completion client's, so
+    # no request is sent and nothing can have been billed. Treating that as
+    # "usage never arrived" relabelled a run whose every dispatched call
+    # reported its tokens as unknown (review F2).
+    class PreflightStopHarness(Harness):
+        def completion_factory(self, run_spec: RunSpec, on_usage: Any, should_stop: Any):
+            return completion_for(run_spec.llm_url, run_spec.llm_token,
+                                  should_stop=lambda: True)
+
+    harness = PreflightStopHarness()
+
+    harness.run(spec(expansions=2))
+
+    costs = harness.of("cost")
+    assert costs, "the run still publishes its spend"
+    assert costs[-1]["tokens"] == 0
+    assert all("usageUnknown" not in event for event in costs), \
+        "nothing was dispatched, so the total is a known zero"
+    assert harness.of("expanded"), "the abandoned attempts are still recorded"
+
+
+def test_a_successful_reply_with_no_usage_is_unknown_not_zero() -> None:
+    # A 200 whose body carries no `usage` is the other way a call can be paid
+    # for without its cost being known. The search itself still runs.
+    harness = Harness(omit_usage=True)
+
+    harness.run(spec(expansions=2))
+
+    costs = harness.of("cost")
+    assert costs[-1]["tokens"] == 0
+    assert costs[-1]["usageUnknown"] is True
+    assert harness.of("expanded"), "a missing usage object does not fail the search"
 
 
 # --- What the framework buys ---------------------------------------------------

@@ -836,7 +836,10 @@ async function measureOf(
  * those is the only number quotable outside the run.
  */
 export function summariseRun(
-  run: { candidates?: number; id: string; status: EvolveRunStatus; tokens?: number },
+  run: {
+    candidates?: number; id: string; status: EvolveRunStatus; tokens?: number;
+    usageUnknown?: true;
+  },
   events: Array<{ event: Record<string, unknown> }>,
 ): EvolveRunSummary {
   let baselineScore: number | null = null;
@@ -915,5 +918,10 @@ export function summariseRun(
     status: run.status,
     stoppedEarly,
     tokens: run.tokens ?? 0,
+    // Copied, not inferred from the events: the run record is the one place
+    // that knows a call went unreported, and dropping it here is what let the
+    // agent read an unmeasured 0 as an exact spend (#1680 review). Absent
+    // stays absent, so an old record remains "known".
+    ...(run.usageUnknown === true ? { usageUnknown: true as const } : {}),
   };
 }
