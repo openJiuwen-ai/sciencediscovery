@@ -44,7 +44,7 @@ export function GeneralSettings({ onShowGuide }: { onShowGuide: () => void }) {
 
   return (
     <>
-      <Group heading={text.heading}>
+      <Group className="is-row-panel" heading={text.heading}>
         <Row title={text.field}>
           <ListSelect
             caption={false}
@@ -61,14 +61,44 @@ export function GeneralSettings({ onShowGuide }: { onShowGuide: () => void }) {
       {/* The guide is shown once and then only on request. The request lives
           beside the language because both are preferences of this browser,
           and because this is the page a user opens when they cannot find
-          something on the interface. */}
-      <Group heading={TEXT.settings.general.guide.heading}>
+          something on the interface.
+          #2401: the action is drawn as the row's icon control, like every
+          other row action in the settings surface. The word it used to carry
+          is still the button's accessible name and its tooltip, so nothing is
+          lost to assistive technology or to a pointer reader. */}
+      <Group className="is-row-panel" heading={TEXT.settings.general.guide.heading}>
         <Row title={TEXT.settings.general.guide.field}>
-          <button className="secondary-button" onClick={onShowGuide} type="button">
-            {TEXT.settings.general.guide.action}
+          <button
+            aria-label={TEXT.settings.general.guide.action}
+            className="settings-icon-button"
+            onClick={onShowGuide}
+            title={TEXT.settings.general.guide.action}
+            type="button"
+          >
+            <ReplayGlyph />
           </button>
         </Row>
       </Group>
     </>
+  );
+}
+
+/** Replay: the arrow that comes back on itself, drawn at the row's icon size. */
+function ReplayGlyph() {
+  return (
+    <svg
+      aria-hidden="true"
+      fill="none"
+      height="16"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth="1.6"
+      viewBox="0 0 24 24"
+      width="16"
+    >
+      <path d="M4 12a8 8 0 1 0 2.6-5.9" />
+      <path d="M4 4v5h5" />
+    </svg>
   );
 }

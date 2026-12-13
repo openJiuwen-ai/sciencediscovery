@@ -554,6 +554,27 @@ describe("the language picker", () => {
     assert.ok(!markup.includes("list-select-caption"), "the field is named twice");
   });
 
+  it("#2401 draws the guide action as the row's icon control, keeping its name", () => {
+    // A word beside the icon would be the only text button on a page whose
+    // other control is a dropdown; the action is an icon like every other row
+    // action, and the word it lost is still the accessible name and tooltip.
+    const action = TEXT.settings.general.guide.action;
+    assert.ok(markup.includes("settings-icon-button"), "the guide action is not an icon control");
+    assert.ok(!markup.includes("secondary-button"), "the guide action is still a text button");
+    assert.ok(markup.includes(`aria-label="${action}"`), "the icon control has no accessible name");
+    assert.ok(markup.includes(`title="${action}"`), "the icon control has no tooltip");
+    // The language dropdown's trigger is an `<svg>` too, so a bare "<svg"
+    // anywhere in the markup says nothing about this button. Pin the glyph to
+    // the icon control's own subtree, otherwise an empty icon button passes.
+    assert.match(markup, /<button[^>]*settings-icon-button[^>]*>\s*<svg/u,
+      "the icon control draws no glyph");
+    // #2401: the two lines that make this page one panel per group are the
+    // `is-row-panel` opt-ins. Removing them falls back to a card per row and no
+    // other test notices, so the claim this PR rests on is pinned here.
+    assert.equal((markup.match(/settings-section is-row-panel/gu) ?? []).length, 2,
+      "the page's two groups no longer opt into the shared row panel");
+  });
+
   it("[U5c] draws no sandbox status row when the shell never answered", () => {
     // [mac-direct] The block moved to the 沙箱网络 group (设置 › 连接) —
     // GeneralSettings no longer carries it, so this static render of 通用
