@@ -2341,13 +2341,13 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
           description: "Defaults to conda. pip is available only for Python environments.",
         })),
         packages: Type.Array(Type.String({ maxLength: 512, minLength: 1 }), {
-          description: "Conda specs (for example numpy=2.0), pip PyPI specs (for example mindspore==2.7.0), or with manager=pip a current-workspace relative .whl path.",
+          description: "Conda specs (for example numpy=2.0), unpinned or minimum-bounded pip PyPI specs (for example scanpy or anndata>=0.11; omit exact == pins unless specifically required so pip matches the base Python/NumPy/SciPy), or with manager=pip a current-workspace relative .whl path.",
           maxItems: 128,
           minItems: 1,
         }),
       });
       const installEnvironment: AgentTool<typeof installParameters> = {
-        description: "Install packages on the selected Runner: conda specs or, in Python environments, pip PyPI specs/current-workspace relative .whl files. Remote wheels must first be explicitly pushed to that Runner's workspace. For pip, indexUrl overrides the global pip source. Wheels are retained by SHA-256 for revision audit. Success creates an immutable revision; base environments are read-only.",
+        description: "Install packages on the selected Runner: conda specs or, in Python environments, pip PyPI specs/current-workspace relative .whl files. Leave versions unpinned unless specifically required so the solver resolves versions compatible with the base environment (Python 3.12, NumPy 2, SciPy 1.14+), and check returned packages for resolved versions. Remote wheels must first be explicitly pushed to that Runner's workspace. For pip, indexUrl overrides the global pip source. Wheels are retained by SHA-256 for revision audit. Success creates an immutable revision; base environments are read-only.",
         execute: async (_toolCallId, params, signal) => {
           const revision = await options.environmentManagement!.install(params.environmentId, {
             ...(params.channels ? { channels: params.channels } : {}),

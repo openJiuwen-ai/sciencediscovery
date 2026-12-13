@@ -1783,14 +1783,17 @@ test("managed environments expose governed create, delete, install, and uninstal
     "uninstall:task-test:numpy",
     "delete:task-test",
   ]);
-  const installSchema = tools.find((candidate) => candidate.name === ENVIRONMENT_TOOL_NAMES.install)!.parameters as unknown as {
+  const installTool = tools.find((candidate) => candidate.name === ENVIRONMENT_TOOL_NAMES.install)!;
+  assert.match(installTool.description, /Leave versions unpinned unless specifically required/);
+  const installSchema = installTool.parameters as unknown as {
     properties: {
       indexUrl: { maxLength?: number };
       manager: { anyOf: Array<{ const: string }> };
-      packages: { maxItems?: number; minItems?: number };
+      packages: { description?: string; maxItems?: number; minItems?: number };
     };
     required?: string[];
   };
+  assert.match(installSchema.properties.packages.description ?? "", /omit exact == pins unless specifically required/i);
   assert.equal(installSchema.properties.packages.minItems, 1);
   assert.equal(installSchema.properties.indexUrl.maxLength, 2_048);
   assert.deepEqual(installSchema.properties.manager.anyOf.map((option) => option.const), ["conda", "pip"]);
