@@ -557,3 +557,43 @@ test("without a memory graph nothing is recorded and nothing fails", async (cont
   const broker = new WebBroker(root, singleEngine(), gateway([], {}));
   await broker.recordExternalResult({ kind: "search", toolName: "free_search", rows: [{ url: "https://a.example" }] }, context);
 });
+
+test("an external CAPTCHA result cannot upgrade a search hit to full content", async t => {
+  const root = resolve(process.cwd(), ".tmp/r", `web-challenge-${Date.now()}-${process.pid}`);
+  await mkdir(root, { recursive: true }); t.after(() => rm(root, { force: true, recursive: true }));
+  const { sink, emissions } = recordingSink();
+  const broker = new WebBroker(root, singleEngine(), gateway([], {}), { memoryGraphSink: sink });
+  const challenge = "URL: https://example.org/paper\nStatus: 200\nTitle: Just a moment...\nContent:\nThis page maybe requiring CAPTCHA, please make sure you are authorized to access this page.";
+  await broker.recordExternalResult({ kind: "search", toolName: "free_search", rows: [{ url: "https://example.org/paper" }] }, context);
+  await broker.recordExternalResult({ kind: "fetch", toolName: "fetch_webpage", url: "https://example.org/paper", content: challenge }, context);
+  assert.equal(emissions.length, 1, "no successful fetch/body hash is mirrored for the challenge");
+  const provider = gateway([], { jina: { content: challenge, durationMs: 1, isError: false } });
+  const native = new WebBroker(root, store({ fetchProvider: "jina" }), provider, { memoryGraphSink: sink });
+  await assert.rejects(native.fetch("https://example.org/paper", context, permission([])), error => {
+    assert.ok(error instanceof WebInvocationError);
+    assert.equal(error.invocation.error?.upstreamCode, "WEB_CONTENT_BLOCKED"); return true;
+  });
+  assert.equal(emissions.length, 1);
+});
+
+
+test("old cached challenges fail before being mirrored, and rejected re-fetches preserve valid source history", async t => {
+  const root = resolve(process.cwd(), ".tmp/r", `web-cached-challenge-${Date.now()}-${process.pid}`);
+  await mkdir(root, { recursive: true }); t.after(() => rm(root, { force: true, recursive: true }));
+  const { WebCache, webCacheKey } = await import("@sciencediscovery/data-source");
+  const { CasStore } = await import("@sciencediscovery/cas");
+  const cache = new WebCache(root); t.after(() => cache.close());
+  const challenge = "URL: https://example.org/paper\nStatus: 200\nTitle: Just a moment...\nContent:\nThis page maybe requiring CAPTCHA, please make sure you are authorized to access this page.";
+  const ref = await new CasStore(root).put(challenge);
+  cache.put(webCacheKey("fetch", "jina", "https://example.org/paper"), challenge, ref, 3600);
+  const { sink, emissions } = recordingSink(); const calls: string[] = [];
+  const broker = new WebBroker(root, store({ fetchProvider: "jina" }), gateway(calls, {}), { memoryGraphSink: sink });
+  await assert.rejects(broker.fetch("https://example.org/paper", context, permission([])), error => {
+    assert.ok(error instanceof WebInvocationError);
+    assert.equal(error.invocation.cacheHit, true); return true;
+  });
+  assert.equal(calls.length, 0); assert.equal(emissions.length, 0);
+  await broker.recordExternalResult({ kind: "fetch", toolName: "fetch_webpage", url: "https://example.org/paper", content: "A valid paper abstract." }, context);
+  await broker.recordExternalResult({ kind: "fetch", toolName: "fetch_webpage", url: "https://example.org/paper", content: challenge }, context);
+  assert.equal(emissions.length, 1, "a later challenge cannot overwrite a valid source body");
+});

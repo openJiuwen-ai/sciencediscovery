@@ -39,13 +39,17 @@ on:
         options: [pr, merge, release]
         default: pr
       backend:
+        description: "Agent test backend. Distribution packages default to Hyperbot."
         type: choice
-        options: [jiuwenswarm, legacy]
-        default: jiuwenswarm
+        options: [hyperbot, jiuwenswarm, legacy]
+        default: hyperbot
+      e2e-model:
+        description: "Optional generator model for this Real E2E run"
+        type: string
       max-parallel:
-        description: "Real E2E workers for this manual run (allowed: 1, 2, 4)"
+        description: "Real E2E workers for this manual run (allowed: 1, 2, 4, 8)"
         type: choice
-        options: ['1', '2', '4']
+        options: ['1', '2', '4', '8']
         default: '2'
   workflow_call:
     inputs:
@@ -81,12 +85,19 @@ on:
           signed chain through package-platform instead.
         type: boolean
         default: false
-      backend:
-        description: "Independent E2E backend; legacy selects the native loop"
+      package-backend:
+        description: "Agent backend for distribution packages: jiuwenswarm or hyperbot"
         type: string
         default: ""
+      backend:
+        description: "E2E backend: jiuwenswarm, legacy (native), or hyperbot (requires prepared deployment)"
+        type: string
+        default: ""
+      e2e-model:
+        description: "Optional generator model for this Real E2E run"
+        type: string
       max-parallel:
-        description: "Maximum concurrent isolated real workers (allowed: 1, 2, 4)"
+        description: "Maximum concurrent isolated real workers (allowed: 1, 2, 4, 8)"
         type: number
         default: 2
 
@@ -94,7 +105,7 @@ on:
 # same branch. The release profile has its own group per event so manual L5
 # runs stay separate from other CI profiles and tag-triggered release gates.
 concurrency:
-  group: ci-${{ inputs.profile == 'release' && format('release-{0}-', github.event_name) || '' }}${{ github.workflow }}-${{ github.ref }}${{ inputs.profile == 'package' && format('-package-{0}', inputs['package-platform'] || 'linux-windows') || '' }}
+  group: ci-${{ inputs.profile == 'release' && format('release-{0}-', github.event_name) || '' }}${{ github.workflow }}-${{ github.ref }}${{ inputs.profile == 'package' && format('-package-{0}-{1}', inputs['package-platform'] || 'linux-windows', inputs['package-backend']) || '' }}
   cancel-in-progress: ${{ inputs.profile != 'release' }}
 
 permissions:
@@ -124,6 +135,7 @@ jobs:
       test_layers: ${{ steps.policy.outputs.test_layers }}
       binary: ${{ steps.policy.outputs.binary }}
       distribution: ${{ steps.policy.outputs.distribution }}
+      docker: ${{ steps.policy.outputs.docker }}
       windows_desktop: ${{ steps.policy.outputs.windows_desktop }}
       macos_desktop: ${{ steps.policy.outputs.macos_desktop }}
       package_platform: ${{ steps.policy.outputs.package_platform }}
@@ -148,7 +160,7 @@ jobs:
           CI_REQUESTED_PROFILE: ${{ inputs.profile || 'pr' }}
           CI_REQUESTED_PACKAGE_PLATFORM: ${{ inputs['package-platform'] }}
           CI_REQUESTED_MACOS_SIGN: ${{ inputs['macos-signed'] }}
-          CI_REQUESTED_BACKEND: ${{ inputs.backend || vars.CI_E2E_BACKEND || 'jiuwenswarm' }}
+          CI_REQUESTED_BACKEND: ${{ inputs.backend || vars.CI_E2E_BACKEND || 'hyperbot' }}
           CI_SELF_HOSTED_MERGE_QUEUE: ${{ vars.CI_SELF_HOSTED_MERGE_QUEUE }}
           # Dispatch/call always have a profile input, even if explicitly empty.
           # A called workflow retains its caller's event_name (for example push).
@@ -201,6 +213,13 @@ jobs:
           path: .ci-results
           include-hidden-files: true
           if-no-files-found: warn
+      - name: Upload vendored Hyperbot component SBOM
+        if: ${{ needs.policy.outputs.docs_only != 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: hyperbot-vendor-sbom
+          path: vendor/hyperbot/hyperbot.cdx.json
+          if-no-files-found: error
 
   e2e-plan:
     name: Freeze mocked E2E matrix
@@ -260,6 +279,7 @@ jobs:
     with:
       profile: ${{ needs.policy.outputs.profile }}
       backend: ${{ needs.policy.outputs.backend }}
+      e2e-model: ${{ inputs.e2e-model || '' }}
       max-parallel: ${{ fromJSON(format('{0}', inputs.max-parallel || 2)) }}
 
   real-scheduled:
@@ -273,6 +293,7 @@ jobs:
     with:
       profile: ${{ needs.policy.outputs.profile }}
       backend: ${{ needs.policy.outputs.backend }}
+      e2e-model: ${{ inputs.e2e-model || '' }}
       max-parallel: ${{ fromJSON(format('{0}', inputs.max-parallel || 2)) }}
 
   st-real:
@@ -655,6 +676,8 @@ jobs:
       CI_WEB_UI_ST_SPECS: ${{ needs.policy.outputs.web_ui_st_specs }}
       CI_E2E_BACKEND: ${{ needs.policy.outputs.backend }}
       CI_E2E_LOCAL_CONCURRENCY: ${{ matrix.local_concurrency }}
+      SCIENCE_E2E_HYPERBOT_HOME: ${{ github.workspace }}/.ci-runtime-e2e/hyperbot-home
+      SCIENCE_E2E_HYPERBOT_PYTHON: ${{ github.workspace }}/.ci-runtime-e2e/hyperbot-home/.venv/bin/python
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
@@ -664,12 +687,15 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.19.0
+          # Hyperbot's headless build requires Node 24.
+          node-version: ${{ needs.policy.outputs.backend == 'hyperbot' && '24.22.3' || '22.19.0' }}
           cache: ${{ !matrix.self_hosted && 'pnpm' || '' }}
 
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: ${{ !matrix.self_hosted }}
+          python-version: "3.12"
+
 
       # Mocked journeys start the product stack, whose Runner executes
       # bubblewrap, and Chromium's own sandbox needs the same capability.
@@ -697,9 +723,10 @@ jobs:
       # Agent turns run on JiuwenSwarm (Python 3.12, about 1.5 GB with its
       # virtualenv), which run-e2e.sh installs when missing. Keyed on the script
       # and compatibility patches, so a new pin or patch set installs afresh; uv's managed
-      # Python is kept too, since the virtualenv points into it.
+      # Python is kept too, since the virtualenv points into it. Skipped on the
+      # Hyperbot path — that backend does not start JiuwenSwarm.
       - name: Cache the JiuwenSwarm install
-        if: ${{ !matrix.self_hosted }}
+        if: ${{ !matrix.self_hosted && needs.policy.outputs.backend != 'hyperbot' }}
         uses: actions/cache@v4
         with:
           path: |
@@ -708,10 +735,27 @@ jobs:
           key: jiuwenswarm-${{ runner.os }}-${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
 
       - name: Use local JiuwenSwarm cache
-        if: ${{ matrix.self_hosted }}
+        if: ${{ matrix.self_hosted && needs.policy.outputs.backend != 'hyperbot' }}
         env:
           CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
         run: bash .ci/use-local-swarm-cache.sh
+
+      - name: Resolve the official Hyperbot pin
+        if: ${{ needs.policy.outputs.backend == 'hyperbot' }}
+        id: hyperbot-pin
+        run: echo "revision=$(node .ci/hyperbot-revision.mjs)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out pinned Hyperbot backend
+        if: ${{ needs.policy.outputs.backend == 'hyperbot' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ThinkFlowLab/hyperbot
+          ref: ${{ steps.hyperbot-pin.outputs.revision }}
+          path: hyperbot
+
+      - name: Build Hyperbot Worker and server
+        if: ${{ needs.policy.outputs.backend == 'hyperbot' }}
+        run: bash .ci/provision-hyperbot-e2e.sh
 
       # The `category:e2e` slice. The layer still drives run-e2e.sh, which owns
       # the whole lifecycle: it generates an ephemeral token, starts and stops
@@ -727,6 +771,14 @@ jobs:
           CI_RUNTIME_DIR: ${{ runner.temp }}/ci-e2e
           E2E_COMMIT_SHA: ${{ github.sha }}
         run: pnpm ci:e2e -- --profile ${{ needs.policy.outputs.profile }} --shard ${{ matrix.shard }}
+
+      - name: Hyperbot direct execution and recovery
+        if: ${{ needs.policy.outputs.backend == 'hyperbot' && matrix.shard == 'governed' }}
+        run: |
+          set -o pipefail
+          mkdir -p .ci-results
+          node test/api/direct-execution-journey.mjs --hyperbot --hyperbot-recovery --local-only 2>&1 \
+            | tee .ci-results/hyperbot-direct-execution.log
 
       # Playwright exits 0 on skips and produces no results.json at all when
       # the stack never came up, so neither its exit code nor its report can be
@@ -1035,12 +1087,30 @@ jobs:
       - name: Build the native Linux binary
         env:
           RELEASE_VERSION: ${{ inputs.release-version }}
+          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'hyperbot' }}
         run: |
-          arguments=(--arch "${{ matrix.arch }}" --output dist/binary-release)
+          arguments=(--backend "$SD_PACKAGE_BACKEND" --arch "${{ matrix.arch }}" --output dist/binary-release)
           if [[ -n "${RELEASE_VERSION}" ]]; then
             arguments+=(--version "${RELEASE_VERSION}")
           fi
+          if [[ "$SD_PACKAGE_BACKEND" == hyperbot ]]; then
+            arguments+=(--keep-payload)
+          fi
           bash scripts/package-binary-release.sh "${arguments[@]}"
+          if [[ "$SD_PACKAGE_BACKEND" == hyperbot ]]; then
+            payload="dist/binary-release/.payload-${{ matrix.arch }}"
+            cp "$payload/hyperbot/dependencies.json" "$RUNNER_TEMP/hyperbot-dependencies.json"
+            rm -rf -- "$payload"
+          fi
+
+      - name: Upload the Linux Hyperbot runtime inventory
+        if: ${{ (inputs['package-backend'] || 'hyperbot') == 'hyperbot' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: hyperbot-runtime-inventory-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/hyperbot-dependencies.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Report the artifacts
         if: always()
@@ -1058,7 +1128,7 @@ jobs:
         if: ${{ always() && (needs.policy.outputs.profile != 'package' || success()) }}
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ needs.policy.outputs.profile == 'package' && format('package-linux-{0}-{1}', matrix.arch, github.sha) || format('binary-release-{0}', matrix.arch) }}
+          name: ${{ needs.policy.outputs.profile == 'package' && format('package-linux-{0}-{1}-{2}', inputs['package-backend'], matrix.arch, github.sha) || format('binary-release-{0}', matrix.arch) }}
           path: dist/binary-release
           if-no-files-found: ${{ needs.policy.outputs.profile == 'package' && 'error' || 'warn' }}
           retention-days: 7
@@ -1353,7 +1423,7 @@ jobs:
   # comes out actually serves.
   docker:
     needs: [policy, l1]
-    if: ${{ needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.policy.outputs.distribution == 'true' }}
+    if: ${{ needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.policy.outputs.docker == 'true' }}
     name: Docker image
     # Always GitHub-hosted, also for trusted pull requests: the job needs the
     # Docker daemon, sudo sysctl and a fixed host port, and handing PR code a
@@ -1449,6 +1519,7 @@ jobs:
           # and report the bubblewrap sandbox.
           health_json="${RUNNER_TEMP}/health.json"
           jq -e '.status == "ok"' "$health_json" >/dev/null || fail "API status is not ok"
+          jq -e '.agentExecutor == "jiuwenswarm"' "$health_json" >/dev/null || fail "Docker did not start its default JiuwenSwarm backend"
           jq -e '.runner.status == "ok"' "$health_json" >/dev/null || fail "runner status is not ok"
           jq -e '.runner.sandbox == "bubblewrap"' "$health_json" >/dev/null || fail "runner does not report the bubblewrap sandbox"
 
@@ -1678,7 +1749,9 @@ jobs:
           UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}\.sciencediscovery-data\envs\sd-services
         run: uv run --frozen --no-sync pytest services/evolve/tests/test_evaluator_support.py -q
 
+      # Only the explicit JiuwenSwarm installer needs its runtime staged.
       - name: Install the pinned JiuwenSwarm runtime
+        if: ${{ inputs['package-backend'] == 'jiuwenswarm' }}
         run: node scripts/jiuwenswarm.mjs setup
 
       - name: Fetch the pinned Windows micromamba
@@ -1705,6 +1778,7 @@ jobs:
         # Linux-built SEA assets, and uses the same entry point as local builds.
         env:
           SD_LOG: ${{ runner.temp }}/windows-package.log
+          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'hyperbot' }}
         shell: bash
         run: bash scripts/package-sd-windows.sh dist --force
 
@@ -1727,6 +1801,15 @@ jobs:
           Write-Host "Bundled Python build: $expectedBuild"
           Write-Host "Installer: $($installers[0].Name) ($($installers[0].Length) bytes)"
 
+      - name: Upload the Windows Hyperbot runtime inventory
+        if: ${{ (inputs['package-backend'] || 'hyperbot') == 'hyperbot' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: hyperbot-runtime-inventory-windows-x64
+          path: application/build/resources/backend/hyperbot/dependencies.json
+          if-no-files-found: error
+          retention-days: 7
+
       # D4/D5/D7 (six-metric guard, Windows side): installer size + payload
       # composition, silent-install duration, and post-uninstall residue.
       # All gates emit D3-unified JSON rows; SD_PERF_MACHINE tags every row.
@@ -1742,14 +1825,20 @@ jobs:
           node application/scripts/perf-1-installer-size.mjs $installer $manifest --json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Install duration gate (D5) — NSIS silent install, timed
+      - name: Install duration gate (D5) and verify the installed Hyperbot
         env:
+          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'hyperbot' }}
           SD_PERF_MACHINE: windows-latest-x64
           SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
         run: |
           $installer = (Get-ChildItem -Path 'application/release/ScienceDiscovery-*-win-x64-setup.exe' -File)[0].FullName
-          powershell -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-2-install-duration-win.ps1 -Installer $installer
+          $installDir = Join-Path $env:TEMP ("sd-install-gate." + [guid]::NewGuid().ToString("N").Substring(0, 8))
+          powershell -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-2-install-duration-win.ps1 -Installer $installer -InstallDir $installDir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:SD_PACKAGE_BACKEND -eq 'hyperbot') {
+            node application/scripts/verify-packaged-hyperbot.mjs (Join-Path $installDir 'resources')
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       # D6/D7 (six-metric guard, Windows side): ③ cold start, ④ warm start
       # and ⑤ first chat — the three session metrics the macOS job has always
@@ -1778,11 +1867,12 @@ jobs:
           SD_PERF_JSON_DIR: ${{ github.workspace }}/perf-metrics
           # the judged log delta is evidence — keep it next to the metrics
           SD_SMOKE_LOG_OUT: ${{ github.workspace }}/perf-metrics/smoke-shell.log
+        shell: pwsh
         run: |
           # -ExePath is deliberately omitted: the smoke finds the D5 step's
           # newest %TEMP%\sd-install-gate.* tree by itself, which is the
           # install this job just measured.
-          powershell -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-smoke-win.ps1 -GateArgs '--hang-only'
+          pwsh -NoProfile -ExecutionPolicy Bypass -File application/scripts/perf-smoke-win.ps1 -GateArgs '--hang-only'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # Publication sits BEFORE the residue sweep on purpose: build, verify,
@@ -1796,7 +1886,7 @@ jobs:
       - name: Upload the Windows installer
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ needs.policy.outputs.profile == 'package' && format('package-windows-x64-{0}', github.sha) || 'windows-desktop-installer' }}
+          name: ${{ needs.policy.outputs.profile == 'package' && format('package-windows-{0}-x64-{1}', inputs['package-backend'], github.sha) || 'windows-desktop-installer' }}
           path: application/release/ScienceDiscovery-*-win-x64-setup.exe
           if-no-files-found: error
           retention-days: 7
@@ -1916,7 +2006,7 @@ jobs:
           $prevRunId = $null
           $prevRunJson = gh run list -R $env:GITHUB_REPOSITORY -b $branch --status completed --limit 15 --json databaseId 2>$null
           if ($prevRunJson) {
-            $runs = @($prevRunJson | ConvertFrom-Json | Where-Object { $_.databaseId -ne [long]$env:GITHUB_RUN_ID })
+            $runs = @($prevRunJson | ConvertFrom-Json | Where-Object { $_.databaseId -ne [int64]$env:GITHUB_RUN_ID })
             foreach ($r in $runs) {
               $artCount = gh api "repos/$($env:GITHUB_REPOSITORY)/actions/runs/$($r.databaseId)/artifacts?per_page=100" --jq 'any(.artifacts[]; .name | startswith("perf-metrics-windows"))' 2>$null
               if ("$artCount" -match 'true') { $prevRunId = $r.databaseId; break }
@@ -2101,6 +2191,8 @@ jobs:
         # staple + spctl on DMG and .app), plus its step-0 material preflight,
         # so a blank identity/notary secret dies in the first minute, not
         # after the provisioning spend (F2).
+        env:
+          SD_PACKAGE_BACKEND: ${{ inputs['package-backend'] || 'hyperbot' }}
         # build-mac.sh step 6 (perf smoke, two rounds: first + warm session)
         # and step 7 (size + install gates) run inside, gated by
         # SD_PERF_SMOKE=1 above; a hang anywhere fails this step.
@@ -2110,6 +2202,15 @@ jobs:
           else
             bash application/scripts/build-mac-from-scratch.sh
           fi
+
+      - name: Upload the macOS Hyperbot runtime inventory
+        if: ${{ (inputs['package-backend'] || 'hyperbot') == 'hyperbot' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: hyperbot-runtime-inventory-macos-arm64
+          path: application/build/resources/backend/hyperbot/dependencies.json
+          if-no-files-found: error
+          retention-days: 7
 
       # D7 (S6): uninstall-residue sweep — the smoke persisted its throwaway
       # .app/dataDir paths into perf-metrics/perf-6-residue-scan-targets-mac.json
@@ -2230,7 +2331,7 @@ jobs:
       - name: Upload the macOS installer
         uses: actions/upload-artifact@v4
         with:
-          name: package-macos-arm64-${{ github.sha }}
+          name: ${{ needs.policy.outputs.profile == 'package' && format('package-macos-{0}-arm64-{1}', inputs['package-backend'] || 'hyperbot', github.sha) || format('package-macos-arm64-{0}', github.sha) }}
           path: |
             application/release/ScienceDiscovery-*-mac-arm64.dmg
             application/release/ScienceDiscovery-*-mac-arm64.zip

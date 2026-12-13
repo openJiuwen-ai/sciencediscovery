@@ -9,6 +9,7 @@ import { resolve } from "node:path";
 import type { SkillHubRelease } from "@sciencediscovery/schema";
 import { sha256 } from "@sciencediscovery/cas";
 import { strToU8, zipSync } from "fflate";
+import { markdownResourceTargets, validateSkillSourceMetadata } from "./skill-markdown.js";
 import { packageFromUpload, SkillCatalog, SkillCatalogError, validateSkillPackage } from "./skills.js";
 
 function packageWithDescription(frontmatter: string): Map<string, Buffer> {
@@ -548,4 +549,66 @@ test("a retry of a release that is already installed is accepted whatever revisi
   } finally {
     await dispose();
   }
+});
+
+
+test("new skill packages reject missing resources, malformed UTF-8, long descriptions and unclosed fences", () => {
+  const files = packageWithDescription("description: Valid package.");
+  for (const body of ["[rubric](references/missing.md)", "```python\nprint(1)", "~~~python\nprint(1)", "```python\nprint(1)\n    ```", '<img src="missing.png">']) {
+    files.set("guide.md", Buffer.from(body));
+    assert.throws(() => validateSkillPackage(files), /missing resource|unclosed code fence/);
+  }
+  files.set("guide.md", Buffer.from([0xff]));
+  assert.throws(() => validateSkillPackage(files), /invalid UTF-8/);
+  assert.throws(() => validateSkillPackage(packageWithDescription(`description: ${"x".repeat(1025)}`)), /at most 1024/);
+});
+
+test("Markdown validation understands longer fences, nested resources, reference links and placeholders", () => {
+  const files = packageWithDescription("description: Valid package.");
+  files.set("guide.md", Buffer.from("````markdown\n```python\nx\n```\n````\n\n[ref][r] [template](<record.url>)\n\n[r]: references/rubric.md#score\n"));
+  files.set("references/rubric.md", Buffer.from("[guide](../guide.md)\n\n> ~~~text\n> nested\n> ~~~\n"));
+  assert.doesNotThrow(() => validateSkillPackage(files));
+  files.delete("references/rubric.md");
+  assert.throws(() => validateSkillPackage(files), /missing resource references\/rubric.md/);
+});
+
+
+test("package supporting JSON and YAML resources must parse; stored legacy revisions remain loadable", () => {
+  const files = packageWithDescription("description: Valid package.");
+  files.set("references/config.json", Buffer.from('{"x":'));
+  assert.throws(() => validateSkillPackage(files), /invalid JSON resource/);
+  assert.doesNotThrow(() => validateSkillPackage(files, { allowLegacyMarkdown: true }));
+  files.set("references/config.json", Buffer.from('{"x":1}'));
+  files.set("agents/config.yaml", Buffer.from('a: [unclosed'));
+  assert.throws(() => validateSkillPackage(files), /invalid YAML resource/);
+  files.set("agents/config.yaml", Buffer.from('a: [valid]'));
+  assert.doesNotThrow(() => validateSkillPackage(files));
+});
+
+
+test("L1 source metadata validation rejects invalid names and descriptions without a built catalog", () => {
+  for (const frontmatter of ["", 'description: ""', `description: ${"x".repeat(1025)}`]) {
+    const bytes = packageWithDescription(frontmatter).get("SKILL.md");
+    assert.ok(bytes);
+    assert.throws(() => validateSkillSourceMetadata(bytes, "description-check"), /description/);
+  }
+  const bytes = packageWithDescription("description: Valid.").get("SKILL.md");
+  assert.ok(bytes);
+  assert.doesNotThrow(() => validateSkillSourceMetadata(bytes, "description-check"));
+  assert.throws(() => validateSkillSourceMetadata(bytes, "renamed"), /name must match/);
+});
+
+
+test("Markdown resource targets list package paths in document order and nothing else", () => {
+  const source = [
+    "---", "name: probe", "description: Probe.", "---", "",
+    "[guide](references/guide.md#top) [site](https://example.org/a) [anchor](#x) [template](<record.url>)",
+    "[ref][r] ![plot](assets/plot.png) <a href=\"scripts/run.sh\">run</a>", "",
+    "[r]: ./references/other.md", "",
+  ].join("\n");
+  assert.deepEqual(markdownResourceTargets(source), [
+    "references/guide.md", "references/other.md", "assets/plot.png", "scripts/run.sh",
+  ]);
+  assert.deepEqual(markdownResourceTargets("[sibling](analysis.md)\n", "references/workflow.md"), ["references/analysis.md"]);
+  assert.deepEqual(markdownResourceTargets("[site](https://example.org)\n"), []);
 });

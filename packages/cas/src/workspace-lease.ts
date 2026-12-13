@@ -5,13 +5,14 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, join, toNamespacedPath } from "node:path";
+import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 // [windows-desktop] Shortened lock basename (win32) keeps the SQLite journal
 // path under Windows MAX_PATH (260).
 import { lockFileName } from "./platform/index.js";
 import { isExternalWorkspaceRoot } from "./external-workspaces.js";
-import { RefStore, snapshotWorkspace, type AgentStateRef, type VersionStore } from "./versioning.js";
+import { RefStore, snapshotWorkspace, type AgentStateRef, type SnapshotWorkspaceMetrics, type VersionStore } from "./versioning.js";
 import { withWorkspaceAdmission } from "./workspace-lifecycle.js";
 
 const owned = new AsyncLocalStorage<Map<string, { active: boolean }>>();
@@ -102,15 +103,42 @@ export async function ensureWorkspaceBaseline(versions: VersionStore, root: stri
   finally { refs.close(); }
 }
 
-/** Read a committed tree without waiting behind a long-running writer. Idle
- * workspaces can ingest user edits under admission; busy ones never get hashed. */
-export async function committedWorkspaceSnapshot(versions: VersionStore, root: string): Promise<AgentStateRef> {
+export interface CommittedSnapshotMetrics {
+  reusedHead: boolean;
+  external: boolean;
+  busyFallback: boolean;
+  lockWaitMs: number;
+  snapshotMs: number;
+  refCommitMs: number;
+  totalMs: number;
+  snapshot?: SnapshotWorkspaceMetrics;
+}
+
+export interface CommittedSnapshotOptions {
+  onMetrics?: (metrics: CommittedSnapshotMetrics) => void;
+}
+
+/** Read a committed tree without waiting behind a long-running writer, and run
+ *  `operation` while the workspace lease is still held (for example, so a
+ *  state barrier can verify in-memory providers without re-hashing files). */
+export async function withCommittedWorkspaceSnapshot<T>(
+  versions: VersionStore,
+  root: string,
+  operation: (workspace: AgentStateRef) => Promise<T>,
+  options: CommittedSnapshotOptions = {},
+): Promise<T> {
+  const startedAt = performance.now();
   const canonical = await realpath(root);
   if (await isExternalWorkspaceRoot(versions.dataDir, canonical).catch(() => false)) {
     // No committed whole-tree snapshot exists (and must not be created) for an
     // external folder. Consumers receive an empty, immutable tree reference so
     // they keep a valid AgentStateRef without scanning the user's files.
-    return await versions.putRecord("WorkspaceTree", { entries: [] });
+    const empty = await versions.putRecord("WorkspaceTree", { entries: [] });
+    options.onMetrics?.({
+      reusedHead: false, external: true, busyFallback: false,
+      lockWaitMs: 0, snapshotMs: 0, refCommitMs: 0, totalMs: performance.now() - startedAt,
+    });
+    return await operation(empty);
   }
   const previous = async () => {
     const refs = await RefStore.open(versions);
@@ -123,23 +151,58 @@ export async function committedWorkspaceSnapshot(versions: VersionStore, root: s
       return record.value.workspace;
     } finally { refs.close(); }
   };
+  const runBusy = async () => {
+    const workspace = await previous();
+    options.onMetrics?.({
+      reusedHead: true, external: false, busyFallback: true,
+      lockWaitMs: performance.now() - startedAt, snapshotMs: 0, refCommitMs: 0, totalMs: performance.now() - startedAt,
+    });
+    return await operation(workspace);
+  };
   // A nested observer must not snapshot its caller's unfinished mutation.
-  if (owned.getStore()?.get(canonical)?.active) return previous();
+  if (owned.getStore()?.get(canonical)?.active) return runBusy();
   return withWorkspaceAdmission(versions, canonical, () => withWorkspaceLease(canonical, async () => {
-    const workspace = await snapshotWorkspace(versions, canonical);
+    const lockWaitMs = performance.now() - startedAt;
+    let snapshotMetrics: SnapshotWorkspaceMetrics | undefined;
+    const snapStarted = performance.now();
+    const workspace = await snapshotWorkspace(versions, canonical, { onMetrics: (m) => { snapshotMetrics = m; } });
+    const snapshotMs = performance.now() - snapStarted;
+    let reusedHead = false;
+    let refCommitMs = 0;
     const refs = await RefStore.open(versions);
     try {
       const name = workspaceHeadName(canonical);
       const head = refs.head(name);
       if (head) {
         const record = await versions.readRecord<{ workspace: AgentStateRef }>(head);
-        if (record.value.workspace?.digest === workspace.digest) return workspace;
+        if (record.value.workspace?.digest === workspace.digest) {
+          reusedHead = true;
+        }
       }
-      const version = await versions.putRecord("WorkspaceMutation", { kind: "checkpoint", workspace, status: "completed" });
-      await refs.commit(versions, name, head, version);
+      if (!reusedHead) {
+        const commitStarted = performance.now();
+        const version = await versions.putRecord("WorkspaceMutation", { kind: "checkpoint", workspace, status: "completed" });
+        await refs.commit(versions, name, head, version);
+        refCommitMs = performance.now() - commitStarted;
+      }
     } finally { refs.close(); }
-    return workspace;
-  }, undefined, previous, versions.dataDir), undefined, previous);
+    options.onMetrics?.({
+      reusedHead, external: false, busyFallback: false,
+      lockWaitMs, snapshotMs, refCommitMs, totalMs: performance.now() - startedAt,
+      ...(snapshotMetrics ? { snapshot: snapshotMetrics } : {}),
+    });
+    return await operation(workspace);
+  }, undefined, runBusy, versions.dataDir), undefined, runBusy);
+}
+
+/** Read a committed tree without waiting behind a long-running writer. Idle
+ * workspaces can ingest user edits under admission; busy ones never get hashed. */
+export function committedWorkspaceSnapshot(
+  versions: VersionStore,
+  root: string,
+  options: CommittedSnapshotOptions = {},
+): Promise<AgentStateRef> {
+  return withCommittedWorkspaceSnapshot(versions, root, async (workspace) => workspace, options);
 }
 
 /** Record a tree that is already fenced off from every writer, without taking

@@ -129,7 +129,7 @@ export function ScopedSettingsEditor({
   skills: SkillDescriptor[];
   skillScope?: SkillScope;
   /** The agent backend: with JiuwenSwarm, skills are not chosen per Project or Session. */
-  skillsBackend?: "jiuwenswarm" | "native";
+  skillsBackend?: "jiuwenswarm" | "native" | "hyperbot";
   submitLabel?: string;
   showActions?: boolean;
 }) {

@@ -35,3 +35,19 @@ test("artifactMediaType has a conservative binary fallback", () => {
   assert.equal(artifactMediaType("model.pdb"), "chemical/x-pdb");
   assert.equal(artifactMediaType("result.unknown"), "application/octet-stream");
 });
+
+test("candidate validation runs on the staged content before the catalog port", async () => {
+  const content = { hash: "b".repeat(64), size: 42 };
+  let catalogCalls = 0;
+  const manager = new ArtifactManager({ putWorkspaceFile: async () => content }, {
+    createVersion: async () => { catalogCalls++; throw new Error("must not persist"); },
+  });
+  await assert.rejects(manager.registerWorkspaceArtifact({ path: "report.md", sessionId: "s", workspaceRoot: "/w",
+    beforeCreateVersion: candidate => {
+      assert.deepEqual(candidate.content, content);
+      assert.equal(candidate.kind, "markdown");
+      throw new Error("citation precondition failed");
+    },
+  }), /citation precondition failed/);
+  assert.equal(catalogCalls, 0);
+});

@@ -196,7 +196,8 @@ mkdir -p "$DATA_DIR" "$APP_DIR"
 # throwaway .app/dataDir, and the residue check then reports residue the
 # SMOKE created, not a shipping defect. Collect the app's descendant tree
 # BEFORE the first TERM (children vanish from the table once reaped, so
-# walk first, then signal), TERM them all, and KILL whoever is left. The
+# walk first, then signal). Let Electron quit and stop its stack before
+# sweeping survivors, so its recovery handler cannot start a second stack. The
 # survivors of a REAL quit-flow gap still surface: whatever the sweep
 # above cannot kill (an unknown launcher) stays for the residue check —
 # the F22-shape finding the gate exists to report.
@@ -219,20 +220,28 @@ tree_descendants() { # $1 = root pid -> prints the descendant pids, BFS
     done
   done
 }
-kill_app_tree() { # $1 = the app's main pid; TERM the tree, then KILL the stubborn
-  local root="$1" pid
+kill_app_tree() { # $1 = the app's main pid
+  local root="$1" pid deadline
   local tree
+  local -a survivors=()
   tree="$(tree_descendants "$root")"
   kill -TERM "$root" 2>/dev/null || true
-  if [ -n "$tree" ]; then
-    # shellcheck disable=SC2086 — pids are a newline list, word-split on purpose
-    kill -TERM $tree 2>/dev/null || true
+  # The desktop's stack stop allows up to 15 seconds, including forced cleanup.
+  deadline=$((SECONDS + 18))
+  while kill -0 "$root" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do
+    sleep 0.2
+  done
+  if kill -0 "$root" 2>/dev/null; then
+    kill -KILL "$root" 2>/dev/null || true
+    wait "$root" 2>/dev/null || true
   fi
-  sleep 3
-  kill -KILL "$root" 2>/dev/null || true
-  if [ -n "$tree" ]; then
-    # shellcheck disable=SC2086
-    kill -KILL $tree 2>/dev/null || true
+  for pid in $tree; do
+    if kill -0 "$pid" 2>/dev/null; then survivors+=("$pid"); fi
+  done
+  if [ "${#survivors[@]}" -gt 0 ]; then
+    kill -TERM "${survivors[@]}" 2>/dev/null || true
+    sleep 3
+    kill -KILL "${survivors[@]}" 2>/dev/null || true
   fi
 }
 

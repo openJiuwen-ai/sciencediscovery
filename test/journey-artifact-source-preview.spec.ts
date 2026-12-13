@@ -159,10 +159,13 @@ test.describe("Read artifact and workspace source", { tag: ["@isolation:session"
           await expect(modal.getByRole("button", { name: "Download current version" })).toBeVisible();
           expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
           const line = modal.locator(".source-line").nth(1);
-          const gutter = await line.locator(".source-line-number").boundingBox();
-          const content = await line.locator(".source-line-text").boundingBox();
-          // Chromium can round adjacent grid boxes at fractional CSS pixels.
-          expect(Math.abs(gutter!.y - content!.y)).toBeLessThan(1);
+          const offset = await line.evaluate((row) => {
+            const gutter = row.querySelector(".source-line-number")!;
+            const content = row.querySelector(".source-line-text")!;
+            // Read both boxes in the same frame while the preview can move.
+            return Math.abs(gutter.getBoundingClientRect().top - content.getBoundingClientRect().top);
+          });
+          expect(offset).toBeLessThan(1);
         }
         await page.setViewportSize({ width: 1440, height: 900 });
       });

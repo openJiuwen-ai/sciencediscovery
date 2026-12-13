@@ -83,6 +83,14 @@ test("packagedEnv injects the packaged-mode contract (win32)", () => {
   assert.equal(env.SCIENCE_AGENT_EVOLVE_UNISOLATED, "1");
 });
 
+test("the packaged Hyperbot backend is forwarded to the stack", async (t) => {
+  const resources = await mkdtemp(join(tmpdir(), "sd-shell-hyperbot-"));
+  t.after(() => rm(resources, { recursive: true, force: true }));
+  await writeFile(join(resources, "version.json"), JSON.stringify({ agentBackend: "hyperbot" }), "utf8");
+  const env = packagedEnv(packagedPaths(resources), join(resources, "data"));
+  assert.equal(env.SCIENCE_AGENT_EXECUTOR, "hyperbot");
+});
+
 test("packagedEnv: darwin uses POSIX venv paths and NEVER opts into unisolated", () => {
   const p = packagedPaths("/res", "darwin");
   const env = packagedEnv(p, "/data", "darwin");
@@ -1308,7 +1316,7 @@ test("W39 gate: parks on a live probe marker until the stamp lands", async (t) =
   // On win32 the stamp rides the install tree (W39-L3); spell both the
   // same way frozenVerifyStampPath does.
   const { frozenVerifyStampPath } = await import("../src/bootstrap.ts");
-  const stampPath = frozenVerifyStampPath(dataDir, { resourcesPath: resources, platform: process.platform === "win32" ? "win32" : "darwin" });
+  const stampPath = frozenVerifyStampPath(dataDir, { resourcesPath: resources, platform: "win32" });
   const inflightPath = `${stampPath}.inflight`;
   await mkdir(dirname(stampPath), { recursive: true });
   await writeFile(inflightPath, "{}", "utf8");
@@ -1318,7 +1326,7 @@ test("W39 gate: parks on a live probe marker until the stamp lands", async (t) =
   }, 600);
   const lines: string[] = [];
   try {
-    await bootstrapPackaged(packagedPaths(resources), dataDir, (l) => lines.push(l));
+    await bootstrapPackaged(packagedPaths(resources, "win32"), dataDir, (l) => lines.push(l), "win32");
   } finally {
     clearTimeout(timer);
   }
@@ -1334,12 +1342,12 @@ test("W39 gate: fail-open after 10s on a stuck marker (probe died mid-pass)", as
   await writeManifest(resources, { py: 4, pyc: 4 });
   const dataDir = join(root, "data");
   const { frozenVerifyStampPath } = await import("../src/bootstrap.ts");
-  const stampPath = frozenVerifyStampPath(dataDir, { resourcesPath: resources, platform: process.platform === "win32" ? "win32" : "darwin" });
+  const stampPath = frozenVerifyStampPath(dataDir, { resourcesPath: resources, platform: "win32" });
   await mkdir(dirname(stampPath), { recursive: true });
   await writeFile(`${stampPath}.inflight`, "{}", "utf8");
   const lines: string[] = [];
   const t0 = Date.now();
-  await bootstrapPackaged(packagedPaths(resources), dataDir, (l) => lines.push(l));
+  await bootstrapPackaged(packagedPaths(resources, "win32"), dataDir, (l) => lines.push(l), "win32");
   // The gate must have timed out (fail-open) and the bootstrap completed.
   assert.ok(Date.now() - t0 >= 10_000, "a stuck marker must park the full 10s budget");
   assert.ok(lines.some((l) => l.includes("verifying anyway (fail-open)")),

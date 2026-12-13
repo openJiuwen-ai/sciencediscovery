@@ -15,14 +15,16 @@
 import assert from "node:assert/strict";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { ModelRequestError, type ModelTurn, type ModelUsage, type ModelWireDiagnostics, type streamModelTurn } from "@sciencediscovery/model";
 
 import { configureApiLogging } from "../logging.js";
-import { isSwarmCompaction, MODEL_RESPONSE_ID_HEADER, startModelGateway, toModelRequest, withoutWithheldNotice, type ModelGatewayLifecycle } from "./jiuwenswarm-model-gateway.js";
+import { isSwarmCompaction, MODEL_RESPONSE_ID_HEADER, prepareModelGateway, startModelGateway, toModelRequest, withoutWithheldNotice, type ModelGatewayLifecycle } from "./jiuwenswarm-model-gateway.js";
+import { registerVisionImage } from "@sciencediscovery/workspace";
+import { createServer } from "node:http";
 
 const POLICY = { maxRetries: 0, maxTokens: 1000, requestTimeoutMs: 1000 };
 
@@ -32,9 +34,11 @@ test("task admission counts plain replies and rejects excess calls before upstre
   let progress = 0;
   const usages: Array<ModelUsage | undefined> = [];
   const { calls, streamer } = fakeStreamer(answer(), [["text", "working"]]);
+  const inputs: unknown[] = [];
   const g = await startModelGateway(ENDPOINT, POLICY, controller.signal, streamer, undefined, {
     progress() { progress++; }, beforeTurn() { if (++turns > 1) controller.abort(); },
     onUsage(usage) { usages.push(usage); },
+    onRequest(input) { inputs.push(input); },
   });
   const compaction = { messages: [{ role: "user", content: "## NON-NEGOTIABLE OUTPUT RULES\nDo NOT call any tools.\nYou are an Execution State Compression Assistant.\n<coverage_check>\n<state_snapshot>" }],
     tools: [{ type: "function", function: { name: "task" } }] };
@@ -55,6 +59,7 @@ test("task admission counts plain replies and rejects excess calls before upstre
     assert.equal(turns, 1, "a task with no tools is still a model turn");
     assert.equal((await post(g, { stream: true, messages: [] })).status, 502);
     assert.equal(calls.length, 3, "the over-budget request must never reach the model");
+    assert.equal(inputs.length, 1, "only admitted task inputs are observed");
     assert.equal(usages.length, 1, "only the admitted task call is accounted, not compaction, housekeeping or refused calls");
   } finally { await g.close(); }
 });
@@ -598,6 +603,70 @@ test("text parts of a message are joined and several system messages become one 
   assert.deepEqual(request.history, [{ role: "user", content: "hello" }, { role: "tool", tool_call_id: "c1", name: "echo", content: "out" }]);
 });
 
+for (const [name, page] of [
+  ["security verification", "Status: 200\nTitle: Just a moment...\nWarning: Target URL returned error 403: Forbidden\n## Performing security verification\nThis page is displayed while the website verifies you are not a bot."],
+  ["CAPTCHA warning", "URL: https://example.test/article\nStatus: 200\nContent:\nTitle: Just a moment...\nWarning: This page maybe requiring CAPTCHA.\n## Are you a robot?"],
+  ["browser check", "URL: https://example.test/article\nStatus: 200\nTitle: Checking your browser - reCAPTCHA\nContent:\nChecking your browser before accessing example.test ..."],
+  ["JavaScript and cookie challenge", "<html><title>Just a moment...</title><p>Enable JavaScript and cookies to continue</p></html>"],
+]) test(`native fetch challenge becomes actionable model feedback: ${name}`, () => {
+  const body = { messages: [
+    { role: "assistant", tool_calls: [{ id: "fetch", function: { name: "fetch_webpage", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "fetch", content: page },
+  ] };
+  const original = structuredClone(body);
+  const result = toModelRequest(body).history.at(-1);
+  assert.equal(result?.role, "tool");
+  const error = JSON.parse(String(result?.content)).error;
+  assert.equal(error.code, "WEB_FETCH_ACCESS_CHALLENGE");
+  assert.equal(error.retryable, false);
+  assert.match(error.guidance, /Do not cite.*another accessible source/);
+  assert.doesNotMatch(String(result?.content), /Are you a robot/);
+  assert.deepEqual(body, original, "raw source history remains unchanged");
+});
+
+test("quality feedback preserves real abstracts, CAPTCHA research, unrelated tools and user text", () => {
+  for (const [name, content] of [
+    ["fetch_webpage", "URL: https://example.test\nStatus: 200\nTitle: CAPTCHA research\nContent:\nWe studied pages saying verify you are human."],
+    ["fetch_webpage", "Abstract: Light drives photosynthesis."],
+    ["fetch_webpage", "[ERROR]: temporary network timeout"],
+    ["read_file", "Title: Just a moment...\nWarning: This page maybe requiring CAPTCHA."],
+  ]) {
+    const messages = [
+      { role: "assistant", tool_calls: [{ id: "call", function: { name, arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "call", content },
+      { role: "tool", tool_call_id: "orphan", content },
+      { role: "user", content },
+    ];
+    assert.deepEqual(toModelRequest({ messages }).history, messages);
+  }
+});
+
+for (const stream of [false, true]) test(`fetch challenge is withheld from the provider without closing fetch (stream=${stream})`, async () => {
+  const histories: Array<Parameters<typeof streamModelTurn>[2]> = [];
+  const streamer: typeof streamModelTurn = async (_endpoint, _system, history, tools) => {
+    histories.push(history);
+    assert.equal(tools[0]?.name, "fetch_webpage");
+    return answer();
+  };
+  const g = await gateway(streamer);
+  const page = "Status: 200\nTitle: Just a moment...\nWarning: This page maybe requiring CAPTCHA.";
+  try {
+    const response = await post(g, { stream, messages: [
+      { role: "assistant", tool_calls: [{ id: "blocked", type: "function", function: { name: "fetch_webpage", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "blocked", content: page },
+      { role: "assistant", tool_calls: [{ id: "ok", type: "function", function: { name: "fetch_webpage", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "ok", content: "Abstract: Successful source." },
+    ], tools: [{ type: "function", function: { name: "fetch_webpage", parameters: { type: "object" } } }] });
+    assert.equal(response.status, 200);
+    await response.text();
+    assert.equal(histories.length, 1);
+    const history = histories[0];
+    assert.ok(history);
+    assert.equal(JSON.parse(String(history[1]?.content)).error.code, "WEB_FETCH_ACCESS_CHALLENGE");
+    assert.equal(history[3]?.content, "Abstract: Successful source.");
+  } finally { await g.close(); }
+});
+
 test("what a provider needs sent back is restored: JiuwenSwarm's rebuilt assistant message is replaced by the model client's own", async () => {
   const nativeMessage = {
     role: "assistant", content: "", anthropic_content: [{ type: "thinking", thinking: "plan", signature: "sig-1" }, { type: "tool_use", id: "call-1", name: "echo", input: {} }],
@@ -669,6 +738,50 @@ test("truncated responses withhold ALL tools in streaming and unary modes, prese
       assert.equal(g.lastTurn()?.truncated, true);
       assert.ok(payloads.at(-1).usage);
     } finally { await g.close(); }
+  }
+});
+
+
+test("recoverTruncatedTurns retries a truncated tool-argument turn inside the gateway", async () => {
+  let calls = 0;
+  const g = await gatewayWithLifecycle(async (_endpoint, _system, history, _tools, _policy, _signal, callbacks) => {
+    calls += 1;
+    const recovering = history.some((message) => typeof message.content === "string"
+      && message.content.includes("Output limit recovery"));
+    if (!recovering) {
+      callbacks?.onToolCallDelta?.({ index: 0, id: "call_cut", name: "computer_shell", arguments: '{"command":"xxx' });
+      return answer({
+        truncated: true,
+        toolCalls: [{ id: "call_cut", name: "computer_shell", args: {}, argsParseError: "Unexpected end of JSON" }],
+        assistantMessage: { role: "assistant", content: "", tool_calls: [
+          { id: "call_cut", type: "function", function: { name: "computer_shell", arguments: '{"command":"xxx' } },
+        ] },
+      });
+    }
+    callbacks?.onToolCallDelta?.({ index: 0, id: "call_ok", name: "computer_shell", arguments: '{"command":"echo ok"}' });
+    return answer({
+      truncated: false,
+      toolCalls: [{ id: "call_ok", name: "computer_shell", args: { command: "echo ok" } }],
+      assistantMessage: { role: "assistant", content: "", tool_calls: [
+        { id: "call_ok", type: "function", function: { name: "computer_shell", arguments: '{"command":"echo ok"}' } },
+      ] },
+    });
+  }, { progress() {}, recoverTruncatedTurns: true, recoversWithheldCalls: false });
+  try {
+    const response = await post(g, {
+      stream: true,
+      messages: [{ role: "user", content: "run" }],
+      tools: [{ type: "function", function: { name: "computer_shell", parameters: { type: "object" } } }],
+    });
+    assert.equal(response.status, 200);
+    const wire = await response.text();
+    assert.equal(calls, 2);
+    assert.match(wire, /echo ok/);
+    assert.doesNotMatch(wire, /output_limit:tool_calls_withheld/);
+    assert.equal(g.lastTurn()?.truncated, false);
+    assert.equal(g.lastTurn()?.toolCalls, 1);
+  } finally {
+    await g.close();
   }
 });
 
@@ -1678,5 +1791,60 @@ test("sd-perf pairs on a failed first model request: dispatch/first-byte close, 
     if (previousInvalidFile === undefined) delete process.env.SCIENCE_AGENT_INVALID_TOOL_ARGUMENTS_FILE;
     else process.env.SCIENCE_AGENT_INVALID_TOOL_ARGUMENTS_FILE = previousInvalidFile;
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Hyperbot gateway attaches a registered image after the tool-result block", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gateway-vision-"));
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+  await writeFile(join(root, "photo.png"), png);
+  const marker = await registerVisionImage(join(root, "photo.png"));
+  assert.ok(marker);
+  const seen: unknown[][] = [];
+  const streamer = (async (_endpoint: unknown, _system: unknown, history: unknown[]) => {
+    seen.push(history);
+    return {
+      assistantMessage: { role: "assistant", content: "ok" },
+      toolCalls: [],
+      streamDiagnostics: { protocol: "openai-chat-completions", unparseableSsePayloads: 0 },
+    };
+  }) as typeof streamModelTurn;
+  const controller = new AbortController();
+  const token = "tokentokentokentokentoken";
+  const gateway = prepareModelGateway(ENDPOINT, POLICY, controller.signal, streamer, undefined, undefined, token, undefined, true);
+  const server = createServer((request, response) => { void gateway.handle(request, response); });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/chat/completions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "deepseek-flash",
+        messages: [
+          { role: "user", content: "这是啥" },
+          { role: "assistant", content: "", tool_calls: [
+            { id: "c1", type: "function", function: { name: "read_file", arguments: "{}" } },
+            { id: "c2", type: "function", function: { name: "list_files", arguments: "{}" } },
+          ] },
+          { role: "tool", tool_call_id: "c1", content: `The image photo.png is attached.\n${marker}` },
+          { role: "tool", tool_call_id: "c2", content: "photo.png" },
+        ],
+      }),
+    });
+    assert.equal(response.status, 200);
+    await response.text();
+    const history = seen[0] as Array<{ role: string; content: unknown }>;
+    assert.deepEqual(history.map((message) => message.role), ["user", "assistant", "tool", "tool", "user"]);
+    const imageMessage = history[4]!;
+    assert.ok(Array.isArray(imageMessage.content));
+    const parts = imageMessage.content as Array<{ type: string; image_url?: { url?: string } }>;
+    assert.equal(parts.some((part) => part.type === "image_url" && part.image_url?.url?.startsWith("data:image/png;base64,")), true);
+    const toolText = history[2]!.content;
+    assert.equal(typeof toolText === "string" && toolText.includes("sd-vision-image"), false);
+  } finally {
+    server.close();
+    controller.abort();
+    await rm(root, { recursive: true, force: true });
   }
 });

@@ -44,9 +44,18 @@ export interface BuildIdentity {
  *  only when the request carries a valid bearer token. A 200 never means "you
  *  are authenticated". */
 export interface HealthReport {
+  /** The loop the stack runs, when this caller may read the detail. */
+  agentExecutor?: string;
   /** Present only for an authenticated caller whose stack was started by the
    *  desktop shell with `SD_BUILD_*` set. A browser-only stack omits it. */
   build?: BuildIdentity;
+  /** Whether the Hyperbot connection is usable. Present only on the Hyperbot
+   *  backend; its absence means another backend is running. */
+  hyperbotConfigured?: boolean;
+  /** Stable identifiers of the connection fields still absent. */
+  hyperbotMissing?: string[];
+  /** A malformed connection file, so the guide can show what to fix. */
+  hyperbotError?: string;
   liveness?: string;
   memoryGraph?: string;
   // Present only for authenticated callers. The runner's own health body

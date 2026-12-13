@@ -1,8 +1,7 @@
 diff --git a/templates/nsis/include/extractAppPackage.nsh b/templates/nsis/include/extractAppPackage.nsh
-index f5470bf52e923dc47266cea4684c76ef78ced451..f1d0da40eb65e343eed34b1a9ead6fe8afa2f673 100644
 --- a/templates/nsis/include/extractAppPackage.nsh
 +++ b/templates/nsis/include/extractAppPackage.nsh
-@@ -6,6 +6,33 @@
+@@ -6,12 +6,49 @@
    Var /GLOBAL packageArch
    
    !insertmacro identify_package
@@ -33,10 +32,26 @@ index f5470bf52e923dc47266cea4684c76ef78ced451..f1d0da40eb65e343eed34b1a9ead6fe8
 +    ${endif}
 +  !endif
 +
++  !ifmacrodef sdRecordInstallTick
++    StrCpy $sdArchiveExtractFallback "0"
++    !insertmacro sdRecordInstallTick $sdArchiveWriteStart
++  !endif
    !insertmacro compute_files_for_current_arch
  
    !ifdef COMPRESS
-@@ -90,6 +117,22 @@
+     SetCompress "${COMPRESS}"
+   !endif
+
++  !ifmacrodef sdRecordInstallTick
++    !insertmacro sdRecordInstallTick $sdArchiveExtractStart
++  !endif
+   !insertmacro decompress
++  !ifmacrodef sdRecordInstallTick
++    !insertmacro sdRecordInstallTick $sdArchiveExtractEnd
++  !endif
+   !insertmacro custom_files_post_decompression
+ !macroend
+@@ -90,6 +127,25 @@
  !macroend
  
  !macro extractUsing7za FILE
@@ -56,6 +71,9 @@ index f5470bf52e923dc47266cea4684c76ef78ced451..f1d0da40eb65e343eed34b1a9ead6fe8
 +  IfFileExists "$OUTDIR\${APP_EXECUTABLE_FILENAME}" DoneExtract7za 0
 +
 +  # --- stock flow (unchanged fallback) ---
++  !ifmacrodef sdRecordInstallTick
++    StrCpy $sdArchiveExtractFallback "1"
++  !endif
    Push $OUTDIR
    CreateDirectory "$PLUGINSDIR\7z-out"
    ClearErrors

@@ -378,7 +378,10 @@ export class ToolOutputStore implements ToolOutputSink {
   }
 
   private async resolveStored(ref: string): Promise<StoredOutput> {
-    if (!REF_PATTERN.test(ref)) throw new Error(`Unknown tool output ref: ${ref}`);
+    if (!REF_PATTERN.test(ref)) {
+      throw new Error(`Unknown tool output ref: ${ref}. Host refs look like tool-output-<16 hex>;`
+        + " native executor results use read_tool_result with result_id and offset.");
+    }
     const stored = this.memory.get(ref) ?? await this.load(ref);
     if (!stored) throw new Error(`Tool output ref is no longer available: ${ref}`);
     return stored;
@@ -473,7 +476,9 @@ const readToolOutputParameters = Type.Object({
     minLength: 1,
   })),
   ref: Type.String({
-    description: "The ref printed in a bounded tool result, for example tool-output-0a1b2c3d4e5f6071.",
+    description: "The ref printed in a bounded ScienceDiscovery tool result, matching tool-output-<16 hex>."
+      + " Native executor result IDs (for example a Hyperbot tool-<uuid> stream or its bare result_id)"
+      + " are not host refs; read those with read_tool_result.",
     minLength: 1,
   }),
 });
@@ -489,7 +494,7 @@ export function createToolOutputTools(
 ): AgentTool[] {
   const tracker = options.tracker ?? new ToolOutputReadTracker();
   const readToolOutput: AgentTool<typeof readToolOutputParameters> = {
-    description: "Recover a specific missing fact from a stored tool result. Prefer query for bounded literal search. Use offset/limit for line ranges, or charOffset/charLimit when one line is too wide. These modes are mutually exclusive. Do not sequentially read the whole result; extract the needed conclusion and continue the task.",
+    description: "Recover a specific missing fact from a stored ScienceDiscovery tool result. Prefer query for bounded literal search. Use offset/limit for line ranges, or charOffset/charLimit when one line is too wide. These modes are mutually exclusive. Do not sequentially read the whole result; extract the needed conclusion and continue the task. Only host refs printed by ScienceDiscovery (tool-output-<16 hex>) are accepted; a native executor's result IDs (for example Hyperbot's fetch_webpage/web_search results) are read with that executor's read_tool_result instead.",
     execute: async (_toolCallId, params) => {
       const lineMode = params.offset !== undefined || params.limit !== undefined;
       const characterMode = params.charOffset !== undefined || params.charLimit !== undefined;

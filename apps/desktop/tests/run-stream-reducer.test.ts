@@ -436,6 +436,28 @@ test("a persisted model.usage record is not an event this build cannot draw", ()
   assert.equal(state.unknownEvents, 0);
 });
 
+
+test("a model.input measurement is folded into the run, not counted as unknown", () => {
+  const metrics = {
+    requestId: "req-1",
+    toolsSchemaBytes: 14881,
+    systemPromptBytes: 19720,
+    deferredToolCount: 40,
+    selectedSkillCount: 17,
+    visibleToolCount: 15,
+  };
+  const state = fold([
+    { type: "model.input", agentId: "main", metrics } as RunStreamEvent,
+    { type: "model.input", agentId: "main", metrics: { ...metrics, requestId: "req-2", visibleToolCount: 21 } } as RunStreamEvent,
+    { type: "skill.fallback", agentId: "main", fallback: { skillId: "x", stage: "available", reason: "import-failed" } } as RunStreamEvent,
+    { type: "mcp.readiness", summary: "ok" } as RunStreamEvent,
+  ]);
+  assert.equal(state.unknownEvents, 0);
+  assert.equal(state.modelInputs.length, 2);
+  assert.equal(state.modelInputs[0]!.metrics.toolsSchemaBytes, 14881);
+  assert.equal(state.modelInputs[1]!.metrics.visibleToolCount, 21);
+});
+
 test("a tool output frame is neither unknown nor a cursor step", () => {
   // It is a copy of what the substream already holds, so it carries no `id:`
   // line and must not be treated as a gap in the numbering — nor as something

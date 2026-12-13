@@ -126,7 +126,7 @@ test("CFG-T31 Native overlay requires the exact durable checkpoint and an atomic
   f.database.exec("COMMIT");
   const saved = nativeRunOverlay(f.store, "session", "run", "request")!;
   assert.equal(saved.runId, "run"); assert.equal(saved.revision, 2); assert.equal(saved.previewDigest, "digest");
-  assert.equal(saved.checkpoint.historyRef, "history"); assert.equal(saved.connectorId, "pubmed");
+  assert.equal(saved.checkpoint?.historyRef, "history"); assert.equal(saved.connectorId, "pubmed");
   assert.equal(nativeRunOverlay(f.store, "session", "other-run", "request"), undefined);
   const count = f.database.prepare("SELECT count(*) AS n FROM configuration_native_overlays_v3").get() as { n: number };
   assert.equal(count.n, 1);

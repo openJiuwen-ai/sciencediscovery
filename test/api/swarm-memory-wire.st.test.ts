@@ -9,12 +9,12 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import type { ScientificArtifact, ScientificArtifactVersion, SessionRun } from "../../packages/schema/src/index.js";
+import type { MemoryGraphHit, ScientificArtifact, ScientificArtifactVersion, SessionRun } from "../../packages/schema/src/index.js";
 import { runnerProcess, runnerToken } from "../helpers/runner-process.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { nativeArtifactFixture, waitFor } from "../../services/api/src/native-artifact.fixture.js";
+import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
-import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
 const { test, before } = createTest(import.meta.url, {
   tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external", "fixture:sdk"],
@@ -75,8 +75,10 @@ async function memoryFixture(t: TestContext) {
 async function setup(t: TestContext, generateReport = false) {
   const memory = await memoryFixture(t);
   const runner = generateReport ? await runnerProcess(t) : undefined;
-  const f = await nativeArtifactFixture(t, { memoryGraph: { url: memory.url, internalToken: token, available: true },
+  const f = await swarmArtifactFixture(t, { memoryGraph: { url: memory.url, internalToken: token, available: true },
     ...(runner ? { dataDir: runner.root, runnerUrl: runner.origin, runnerToken } : {}) });
+  // The Runner owns the shared data directory. Stop the API before it removes it.
+  runner?.beforeStop.push(f.api.stop);
   const settings = await f.api.json("/api/memory/settings", { enabled: true, backend: "local" });
   assert.equal(settings.status, 200, await settings.clone().text());
   if (runner) {
@@ -115,7 +117,7 @@ async function setup(t: TestContext, generateReport = false) {
     return { id, results: results.map((value, index) =>
       JSON.parse(calls[index]!.name === "run_shell" ? value.split("\n")[0]! : value) as Record<string, unknown>) };
   };
-  return { ...f, source, invoke, snapshot };
+  return { ...f, source, invoke, snapshot, memoryUrl: memory.url };
 }
 
 const claim = (content: string, aliases: Record<string, string>) => ({ name: "declare_claim", args: {
@@ -324,19 +326,15 @@ test("evidence with no source reaches the model as an explicit refusal and the c
 
 test("the actual Agent graph search ranks a later record matching two terms above an earlier single-term file", async t => {
   const f = await setup(t);
-  await f.source("rubidium-reading.csv", "row,reading\n1,8\n");
-  await f.source("rubidium-neon-reading.csv", "row,reading\n1,9\n");
+  const singleTerm = await f.source("rubidium-reading.csv", "row,reading\n1,8\n");
+  const twoTerms = await f.source("rubidium-neon-reading.csv", "row,reading\n1,9\n");
   const result = await f.invoke("Rank the indexed readings using the proposed two material terms.",
     [{ name: "query_graph", args: { query: "rubidium neon" } }]);
-  const hits = result.results[0]?.hits as Array<{ label?: string }>;
+  const hits = result.results[0]?.hits as MemoryGraphHit[];
   assert.ok(Array.isArray(hits));
   // Each upload is mirrored as a SourceFile and as its Artifact version, so the
   // graph returns both; count the input files this case is about.
-  const names = hits.filter(hit => hit.label === "SourceFile").map(hit => JSON.stringify(hit))
-    .filter(hit => /rubidium(?:-neon)?-reading\.csv/u.test(hit));
-  assert.equal(names.length, 2);
-  assert.match(names[0]!, /rubidium-neon-reading\.csv/u);
-  assert.match(names[1]!, /rubidium-reading\.csv/u);
+  assert.deepEqual(hits.filter(hit => hit.label === "SourceFile").map(hit => hit.id), [twoTerms, singleTerm]);
 });
 
 type MemoryFixture = Awaited<ReturnType<typeof setup>>;
@@ -494,14 +492,33 @@ test("an unrecorded paper link returns the paper-specific Swarm evidence refusal
 
 test("a missing WebPage reference keeps the Swarm evidence diagnostic distinct from a page whose body was not fetched", async t => {
   const f = await setup(t);
+  const url = "https://example.invalid/calibration-notes";
+  const request = evidence("Unconfirmed equipment description", undefined, { source_webpage_link: url });
   const { results: [refusal] } = await f.invoke("Check whether this web reference belongs to the current study.", [
-    evidence("Unconfirmed equipment description", undefined, { source_webpage_link: "https://example.invalid/calibration-notes" }),
+    request,
   ]);
   assert.equal(refusal?.status, "error", JSON.stringify(refusal));
   assert.equal(refusal?.code, "source_webpage_not_found");
   assert.match(String(refusal?.message), /calibration-notes/u);
   const graph = await f.snapshot();
   assert.ok(!graph.nodes.some(node => node.labels.includes("WebPage") || node.labels.includes("Evidence")));
+
+  const observed = await fetch(`${f.memoryUrl}/observe/tool-call`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ task_id: "calibration-search", session_id: f.sessionId, turn_id: "search-turn",
+      tool_name: "web_search", tool_type: "web_search",
+      products: [{ product_type: "web_page", url, snippet: "Calibration notes overview" }] }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  assert.equal(observed.status, 200, await observed.clone().text());
+  const { results: [unfetched] } = await f.invoke("Check whether the stored search result has a usable body.", [request]);
+  assert.equal(unfetched?.status, "error", JSON.stringify(unfetched));
+  assert.equal(unfetched?.code, "source_webpage_content_unavailable");
+  const after = await f.snapshot();
+  assert.ok(after.nodes.some(node => node.labels.includes("WebPage") && node.properties.url === url));
+  assert.ok(after.nodes.every(node => !node.labels.includes("Evidence")));
+  assert.ok(after.edges.every(edge => edge.type !== "extracts"));
 });
 
 test("a mixed Swarm claim rejects a missing Evidence alias atomically and accepts both support kinds after the cited extraction exists", async t => {
@@ -528,7 +545,7 @@ test("a mixed Swarm claim rejects a missing Evidence alias atomically and accept
   assert.deepEqual(graph.nodes.filter(node => support.includes(node.id)).map(node => node.properties.evidence_id ?? node.properties.file_id).sort(), [id, csv].sort());
 });
 
-test("citing a report that is not in the Project returns the catalog-miss diagnosis without publishing a claim", async t => {
+test("a report absent from the Project returns the Swarm artifact-specific diagnosis without publishing a claim", async t => {
   const f = await setup(t);
   const content = "The unpublished report supports this value.";
   const { results: [refusal] } = await f.invoke("Check whether the unpublished report revision is available.", [
@@ -538,5 +555,7 @@ test("citing a report that is not in the Project returns the catalog-miss diagno
   assert.equal(refusal?.code, "artifact_version_not_found");
   assert.match(String(refusal?.message), /artifact owned-unpublished-report is not in this Project/u);
   assert.match(String(refusal?.instruction), /list_artifacts/u);
-  assert.ok(!(await f.snapshot()).nodes.some(node => node.labels.includes("Claim")));
+  const graph = await f.snapshot();
+  assert.ok(graph.nodes.every(node => !node.labels.includes("Claim")));
+  assert.ok(graph.edges.every(edge => edge.type !== "supports"));
 });

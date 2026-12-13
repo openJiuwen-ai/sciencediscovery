@@ -130,6 +130,141 @@ test("a stream reset before finish_reason still fails", async () => {
   });
 });
 
+test("a chat stream that emits [DONE] without closing the socket completes immediately", async () => {
+  const heldOpen = new Set<ServerResponse>();
+  await withServer(async (request, response) => {
+    await readBody(request);
+    heldOpen.add(response);
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    writeEvent(response, { choices: [{ delta: { content: "READY" } }] });
+    writeEvent(response, { choices: [{ delta: {}, finish_reason: "stop" }] });
+    writeEvent(response, { choices: [], usage: { prompt_tokens: 11, completion_tokens: 3, total_tokens: 14 } });
+    response.write("data: [DONE]\n\n");
+    // Intentionally keep the HTTP response open until server teardown.
+  }, async (baseUrl) => {
+    const startedAt = Date.now();
+    const turn = await streamModelTurn(
+      { baseUrl, model: "stub" },
+      "system",
+      [{ role: "user", content: "hi" }],
+      [],
+      { ...policy, postCompletionIdleTimeoutMs: 5_000 },
+      new AbortController().signal,
+    );
+    assert.ok(Date.now() - startedAt < 2_000, "should not wait for post-completion timeout after [DONE]");
+    assert.equal(turn.assistantMessage.content, "READY");
+    assert.equal(turn.usage?.inputTokens, 11);
+    assert.equal(turn.usage?.outputTokens, 3);
+    assert.equal(turn.wireDiagnostics?.recoveredAfterCompletion, undefined);
+  }, heldOpen);
+});
+
+test("a chat stream that stalls after finish_reason recovers after postCompletionIdleTimeoutMs and keeps usage", async () => {
+  const heldOpen = new Set<ServerResponse>();
+  await withServer(async (request, response) => {
+    await readBody(request);
+    heldOpen.add(response);
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    writeEvent(response, { choices: [{ delta: { content: "READY" } }] });
+    writeEvent(response, { choices: [{ delta: {}, finish_reason: "stop" }] });
+    // Trailing usage arrives within the grace window, then the stream hangs without [DONE] or EOF.
+    setTimeout(() => {
+      if (!response.destroyed && !response.writableEnded) {
+        writeEvent(response, { choices: [], usage: { prompt_tokens: 19, completion_tokens: 2, total_tokens: 21 } });
+      }
+    }, 25);
+  }, async (baseUrl) => {
+    const turn = await streamModelTurn(
+      { baseUrl, model: "stub" },
+      "system",
+      [{ role: "user", content: "hi" }],
+      [],
+      { ...policy, postCompletionIdleTimeoutMs: 80 },
+      new AbortController().signal,
+    );
+    assert.equal(turn.assistantMessage.content, "READY");
+    assert.equal(turn.usage?.inputTokens, 19);
+    assert.equal(turn.usage?.outputTokens, 2);
+    assert.equal(turn.wireDiagnostics?.recoveredAfterCompletion, true);
+    assert.equal(turn.wireDiagnostics?.error, undefined);
+  }, heldOpen);
+});
+
+test("a Responses stream that stalls after response.completed recovers after postCompletionIdleTimeoutMs", async () => {
+  const heldOpen = new Set<ServerResponse>();
+  await withServer(async (request, response) => {
+    await readBody(request);
+    heldOpen.add(response);
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    writeEvent(response, { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "READY" });
+    writeEvent(response, { type: "response.completed", response: { usage: { input_tokens: 7, output_tokens: 1 } } });
+  }, async (baseUrl) => {
+    const turn = await streamModelTurn(
+      { apiProtocol: "openai-responses", baseUrl, model: "stub" },
+      "system",
+      [{ role: "user", content: "hi" }],
+      [],
+      { ...policy, postCompletionIdleTimeoutMs: 60 },
+      new AbortController().signal,
+    );
+    assert.equal(turn.assistantMessage.content, "READY");
+    assert.equal(turn.usage?.inputTokens, 7);
+    assert.equal(turn.wireDiagnostics?.recoveredAfterCompletion, true);
+  }, heldOpen);
+});
+
+test("an Anthropic stream that stalls after message_delta recovers after postCompletionIdleTimeoutMs", async () => {
+  const heldOpen = new Set<ServerResponse>();
+  await withServer(async (request, response) => {
+    await readBody(request);
+    heldOpen.add(response);
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    writeEvent(response, { type: "message_start", message: { usage: { input_tokens: 5 } } });
+    writeEvent(response, { type: "content_block_start", index: 0, content_block: { type: "text" } });
+    writeEvent(response, { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "READY" } });
+    writeEvent(response, { type: "content_block_stop", index: 0 });
+    writeEvent(response, { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } });
+  }, async (baseUrl) => {
+    const turn = await streamModelTurn(
+      { apiProtocol: "anthropic-messages", apiVariant: "anthropic-adaptive", baseUrl, model: "stub" },
+      "system",
+      [{ role: "user", content: "hi" }],
+      [],
+      { ...policy, postCompletionIdleTimeoutMs: 60 },
+      new AbortController().signal,
+    );
+    assert.equal(turn.assistantMessage.content, "READY");
+    assert.equal(turn.usage?.inputTokens, 5);
+    assert.equal(turn.usage?.outputTokens, 2);
+    assert.equal(turn.wireDiagnostics?.recoveredAfterCompletion, true);
+  }, heldOpen);
+});
+
+test("caller abort during post-completion grace still fails as aborted", async () => {
+  const heldOpen = new Set<ServerResponse>();
+  await withServer(async (request, response) => {
+    await readBody(request);
+    heldOpen.add(response);
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    writeEvent(response, { choices: [{ delta: { content: "READY" } }] });
+    writeEvent(response, { choices: [{ delta: {}, finish_reason: "stop" }] });
+  }, async (baseUrl) => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 30);
+    await assert.rejects(
+      streamModelTurn(
+        { baseUrl, model: "stub" },
+        "system",
+        [{ role: "user", content: "hi" }],
+        [],
+        { ...policy, postCompletionIdleTimeoutMs: 5_000 },
+        controller.signal,
+      ),
+      (error: unknown) => classifyModelWireError(error) === "aborted",
+    );
+  }, heldOpen);
+});
+
 async function readBody(request: IncomingMessage): Promise<void> {
   for await (const chunk of request) void chunk;
 }
@@ -148,6 +283,7 @@ async function reset(response: ServerResponse): Promise<void> {
 async function withServer(
   handler: (request: IncomingMessage, response: ServerResponse) => Promise<void>,
   run: (baseUrl: string) => Promise<void>,
+  heldOpen?: Set<ServerResponse>,
 ): Promise<void> {
   const server: Server = createServer((request, response) => { void handler(request, response); });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -155,6 +291,8 @@ async function withServer(
   try {
     await run(`http://127.0.0.1:${port}`);
   } finally {
+    for (const response of heldOpen ?? []) response.destroy();
+    server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   }
 }

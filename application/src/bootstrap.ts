@@ -24,6 +24,8 @@ import { promisify } from "node:util";
 import { copyVenvRuntimeDlls, replaceVenvTrampolines, replaceVenvSymlinks, pythonNamesFor } from "../scripts/lib/venv-launchers.mjs";
 // @ts-expect-error — plain .mjs helper shared with scripts/assemble-backend.mjs (no .d.mts in scope)
 import { payloadCompileEnv, unpackedBytecodeVerdict } from "../scripts/lib/pyc-budget.mjs";
+// @ts-expect-error — plain .mjs helper shared with scripts/start-stack.mjs (no .d.mts in scope)
+import { loadHyperbotConnectionEnv } from "../../scripts/lib/hyperbot-connection.mjs";
 import { CURRENT_SHELL_PLATFORM, pythonMinorFromPyvenvCfg, venvLayoutFor, type ShellPlatform, type VenvLayout } from "./shell-platform.ts";
 
 const execFileAsync = promisify(execFile);
@@ -159,6 +161,7 @@ export function packagedEnv(paths: PackagedPaths, dataDir: string, platform: She
     // deployment modes put the dot-dirs under the same subdirectory.
     JIUWENSWARM_HOME: join(dataDir, "jiuwenswarm-home"),
     JIUWENSWARM_SRC: paths.jwSrc,
+    ...(readBuildManifest(paths.resourcesPath)?.agentBackend === "hyperbot" ? { SCIENCE_AGENT_EXECUTOR: "hyperbot" } : {}),
     // [PR #1806 review] The frozen exe name is platform-sensitive: PyInstaller
     // onedirs carry an .exe on win32 and a bare Mach-O name on darwin (the
     // mac freeze asserts the extensionless shape — build-mac.sh 3d), so the
@@ -222,6 +225,19 @@ export function packagedEnv(paths: PackagedPaths, dataDir: string, platform: She
   if (build?.appVersion) env.SD_BUILD_APP_VERSION = build.appVersion;
   if (build?.repoCommit) env.SD_BUILD_COMMIT = build.repoCommit;
   if (build?.builtAt) env.SD_BUILD_AT = build.builtAt;
+  // Hyperbot connection settings saved from the product. Only variables absent
+  // from the operator's environment are filled, so an explicit environment
+  // still wins, and a malformed file is left for the API to report as a
+  // readable configuration error instead of failing the shell (#2173).
+  const hyperbotConnection = loadHyperbotConnectionEnv({
+    dataDir,
+    repositoryRoot: paths.backend,
+    env: process.env,
+  });
+  if (hyperbotConnection.error) {
+    console.warn(`[bootstrap] ignoring the Hyperbot connection file: ${hyperbotConnection.error}`);
+  }
+  Object.assign(env, hyperbotConnection.env);
   return env;
 }
 
@@ -440,6 +456,7 @@ export interface BuildIdentity {
   repoCommit?: string;
   builtAt?: string;
   platform?: string;
+  agentBackend?: "jiuwenswarm" | "hyperbot";
 }
 
 function manifestText(value: unknown): string | undefined {
@@ -468,6 +485,7 @@ export function readBuildManifest(resourcesPath: string): BuildIdentity | null {
       ...(manifestCommit(v.repoCommit) !== undefined ? { repoCommit: manifestCommit(v.repoCommit) } : {}),
       ...(manifestText(v.builtAt) !== undefined ? { builtAt: manifestText(v.builtAt) } : {}),
       ...(manifestText(v.platform) !== undefined ? { platform: manifestText(v.platform) } : {}),
+      ...(v.agentBackend === "hyperbot" || v.agentBackend === "jiuwenswarm" ? { agentBackend: v.agentBackend } : {}),
     };
     return Object.keys(identity).length > 0 ? identity : null;
   } catch {

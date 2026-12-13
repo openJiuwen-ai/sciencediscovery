@@ -36,6 +36,32 @@ When `task` is available, `<subagent_system>` tells the main Agent to decompose 
 
 The main first-user input and each child's delegated prompt/Brief/handoff are injected as `<run_contract>`, not ordinary messages. They therefore are not summarized away and keep goal, scope, constraints, and deliverables fixed across long contexts.
 
+### 3.1 Model-facing task parameters
+
+`description` is a short UI label; `prompt` is required, self-contained execution
+instructions. Optional `brief` defines acceptance criteria and takes precedence
+when the two conflict. Put required output files in `brief.outputRequirements` as
+bare relative paths with directories (for example `output/report.md`); the reviewer
+checks their existence and non-empty content. `brief.version` is server-owned and
+is omitted from the model schema; legacy client values remain accepted and ignored
+by storage normalization.
+
+The specialist catalog appears once, in `task.specialistId`, with stable IDs,
+descriptions, skills and connectors. The system prompt does not repeat the roster.
+Explicit `specialistId` selects specialist instructions, capabilities and runtime;
+omission inherits the session specialist. `subagent_type` remains a compatible
+preset/skill label: `general` and `general-purpose` select the general preset;
+other labels also use that preset and may match an available skill within scope.
+An unknown label does not create or prove application of a specialist or skill.
+
+`tools` omitted uses the preset; `null` adds no caller allowlist; `[]` allows no
+tools. Session permissions, specialist scope and nesting restrictions still apply.
+`max_turns` bounds model turns; `timeout_seconds` bounds wall-clock time including
+model and tool waits. One call waits for a terminal result; independent calls can
+run concurrently. Deliver parent files through `inputPaths`. For long outputs,
+request declared artifacts and an ID/version handoff; child workspace paths are
+not parent-local paths.
+
 ## 4. Result contract
 
 `task` returns status/stop reason, token usage, model name, the child's delivered final text (`finalText`) and its SHA256, validation, and validated/raw structured results. With `outputJsonSchema`, the server validates the last non-empty assistant output as one JSON object. Failure marks the child failed rather than treating invalid content as normal structured output.

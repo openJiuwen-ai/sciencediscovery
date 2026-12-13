@@ -97,9 +97,7 @@ export async function discoverConfiguration(store: SessionStore, sessionId: stri
   const framework = configurationFramework(store);
   const settings = store.getSessionSettings(sessionId);
   const native = framework.options.nativeExecutor;
-  // Web settings take effect according to the implementation that answers Web search and fetch, which can be the
-  // product's own even when JiuwenSwarm runs the agent loop.
-  const webBackend = framework.options.webBackend ?? (native ? "native" : "jiuwenswarm");
+  const webBackend = framework.webBackend;
   const query = normalizedQuery(input.query, action === "search" && !input.diagnosticCode);
   const diagnosis = input.diagnosticCode ? configurationDiagnostic(string(input.diagnosticCode, "diagnosticCode", 100)) : undefined;
   const capabilities = framework.service.registry.describe();
@@ -110,7 +108,7 @@ export async function discoverConfiguration(store: SessionStore, sessionId: stri
     return connectorCache = configurationConnectorDirectory({ registrations: framework.options.connectors?.(sessionId) ?? [],
       runtimeEnabledConnectorIds: run ? nativeRuntimeConnectorIds(store, sessionId, runId) : undefined,
       sessionEnabledConnectorIds: settings.effective.enabledConnectorIds, runtimePlugins: run?.settingsSnapshot.plugins,
-      sessionPlugins: settings.effective.plugins, nativeExecutor: native || framework.options.jiuwenLiveWait === true, runBound: true });
+      sessionPlugins: settings.effective.plugins, nativeExecutor: native || framework.options.liveToolWait === true, runBound: true });
   };
   let modelCache: Row[] | undefined;
   let skillCache: ReturnType<SessionStore["configurationSkillResources"]> | undefined;
@@ -145,7 +143,7 @@ export async function discoverConfiguration(store: SessionStore, sessionId: stri
   const availability = async (id: ConfigurationCapabilityId): Promise<Row> => {
     const cached = availabilityCache.get(id);
     if (cached) return cached;
-    const unsupportedReason = ["skill.select", "thinking.configure", "review.configure"].includes(id) && !native && !framework.options.jiuwenLiveWait ? "CONFIGURATION_BACKEND_UNSUPPORTED"
+    const unsupportedReason = ["skill.select", "thinking.configure", "review.configure"].includes(id) && !native && !framework.options.liveToolWait ? "CONFIGURATION_BACKEND_UNSUPPORTED"
       : id === "connector.enable" && !(await connectors()).some(row => row.canPropose) ? "NO_READY_CONFIGURABLE_CONNECTOR"
       : id === "skill.select" && !skills().selectionAvailable ? "SHARED_SKILL_CATALOG"
       : id === "thinking.configure" && !thinkingChoices(store.getModel(settings.effective.modelId)).modes.length ? "MODEL_THINKING_UNSUPPORTED" : undefined;
@@ -155,7 +153,7 @@ export async function discoverConfiguration(store: SessionStore, sessionId: stri
   };
   const brief = async (id: ConfigurationCapabilityId): Promise<Row> => {
     const item = capabilities.find(item => item.id === id)!;
-    return { capabilityId: id, label: text(item.label), activation: (id === "web.credential" || id === "web.configure") && webBackend !== "native" ? "requires_restart" : item.activation, ...await availability(id) };
+    return { capabilityId: id, label: text(item.label), activation: (id === "web.credential" || id === "web.configure") && webBackend === "jiuwenswarm" ? "requires_restart" : item.activation, ...await availability(id) };
   };
   if (action === "search") {
     const rows: Row[] = [];

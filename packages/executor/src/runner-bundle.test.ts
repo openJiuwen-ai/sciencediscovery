@@ -15,7 +15,9 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 
 import { packRunnerBundle, RUNNER_BUNDLE_ENTRY } from "./runner-bundle.js";
@@ -70,4 +72,21 @@ test("packing twice produces the same archive so an unchanged host is left alone
   const [first, second] = await Promise.all([packRunnerBundle(), packRunnerBundle()]);
   assert.equal(first.id, second.id);
   assert.deepEqual(first.archive, second.archive);
+});
+
+test("the Runner bundle rejects an unlisted third-party dependency at build time", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "runner-bundle-test-"));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const runner = join(root, "node_modules", "@sciencediscovery", "runner");
+  await mkdir(runner, { recursive: true });
+  await writeFile(join(runner, "index.cjs"), "");
+  await writeFile(join(runner, "package.json"), JSON.stringify({
+    name: "@sciencediscovery/runner",
+    main: "index.cjs",
+    dependencies: { "unlisted-package": "1.0.0" },
+  }));
+  await assert.rejects(
+    packRunnerBundle(join(root, "entry.cjs")),
+    /Runner bundle does not package dependency unlisted-package required by @sciencediscovery\/runner/,
+  );
 });

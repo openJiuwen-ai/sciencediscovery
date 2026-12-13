@@ -92,3 +92,8 @@ test("JiuwenSwarm's paid search sources, its fetched page, and failures", () => 
   assert.equal(jiuwenSwarmWebResult("free_search", {}, "No search results for: x"), undefined);
   assert.equal(jiuwenSwarmWebResult("bash", {}, "out"), undefined);
 });
+
+test("SDK HTTP-200 browser challenges are not recorded as fetched source pages", () => {
+  const text = "URL: https://example.org\nStatus: 200\nTitle: Checking your browser - reCAPTCHA\nContent:\nChecking your browser before accessing example.org";
+  assert.equal(jiuwenSwarmWebResult("fetch_webpage", { url: "https://example.org" }, text), undefined);
+});

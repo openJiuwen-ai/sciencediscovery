@@ -3,10 +3,11 @@
 
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { resolve } from "node:path";
+import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
-import { ensureWorkspaceBaseline, poisonWorkspace, RefStore, snapshotWorkspace, VersionStore, withWorkspaceLease, withWorkspaceAdmission, type AgentStateRef } from "@sciencediscovery/cas";
+import { ensureWorkspaceBaseline, poisonWorkspace, RefStore, snapshotWorkspace, VersionStore, withWorkspaceLease, withWorkspaceAdmission, type AgentStateRef, type SnapshotWorkspaceMetrics } from "@sciencediscovery/cas";
 import { assertRecoveryContext, executionOutcome, recoveryRelativePath, unknownRecovery } from "@sciencediscovery/schema";
 import { collectExecutionRecovery, validateExecutionRecovery } from "./execution-recovery.js";
 import { createShimWarningStreamFilter, stripShimCacheWarnings } from "./shell-diagnostics.js";
@@ -352,7 +353,10 @@ export class ExecutionManager {
       }
       try {
         if (changed) {
-          const workspace = request.explicitHandoff || externalWorkspace ? undefined : await snapshotWorkspace(this.versions, request.workspaceRoot);
+          const publishStarted = performance.now();
+          let snapshotMetrics: SnapshotWorkspaceMetrics | undefined;
+          const workspace = request.explicitHandoff || externalWorkspace ? undefined
+            : await snapshotWorkspace(this.versions, request.workspaceRoot, { onMetrics: (m) => { snapshotMetrics = m; } });
           const readLog = (stream: string) => this.db.prepare("SELECT text FROM logs WHERE execution = ? AND stream = ? ORDER BY cursor")
             .all(execution.id, stream).map((row) => String(row.text)).join("");
           const stdout = await this.versions.put("agent-state", readLog("stdout") || execution.result?.stdout || "");
@@ -386,6 +390,22 @@ export class ExecutionManager {
             this.db.prepare("INSERT INTO execution_publications VALUES (?, ?)").run(execution.id, JSON.stringify(journal));
             await refs.commit(this.versions, name, journal.expected, version);
             Object.assign(execution, this.finishPublication(journal));
+            const publishMs = Math.round(performance.now() - publishStarted);
+            if (process.env.SCIENCE_AGENT_TRACE_GATEWAY_PROGRESS === "1" || publishMs >= 1_000) {
+              console.info(`[runner-snapshot-timing] ${JSON.stringify({
+                executionId: execution.id,
+                publishMs,
+                ...(snapshotMetrics ? {
+                  snapshotMs: Math.round(snapshotMetrics.totalMs),
+                  hashMs: Math.round(snapshotMetrics.hashMs),
+                  files: snapshotMetrics.files,
+                  bytesHashed: snapshotMetrics.bytesHashed,
+                  bytesCopied: snapshotMetrics.bytesCopied,
+                  cacheHits: snapshotMetrics.cacheHits,
+                  workerHashedFiles: snapshotMetrics.workerHashedFiles,
+                } : {}),
+              })}`);
+            }
             return;
           } finally { refs.close(); }
         }

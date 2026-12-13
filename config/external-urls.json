@@ -122,6 +122,7 @@
       "https://r.jinaai.cn",
       "https://r.jina.ai"
     ],
+    "jina_search_endpoint": "https://s.jina.ai/",
     "tavily_extract_endpoint": "https://api.tavily.com/extract",
     "tavily_search_endpoint": "https://api.tavily.com/search",
     "deepseek_search_endpoint": "https://api.deepseek.com/v1/tools/search",

@@ -114,7 +114,6 @@ function expectDialogOnScreen(geometry: Awaited<ReturnType<typeof previewGeometr
 test("J8 打开超长字段 JSON 产物时预览完整可读且契约不变", { tag: "@mocked" }, async ({ journey, page }) => {
   test.setTimeout(210_000);
   const marker = `J8-SEQUENCES-${Date.now()}`;
-  const bigPayload = "lorem ipsum dolor sit amet ".repeat(4_500);
   const python = [
     "import json",
     "from pathlib import Path",
@@ -123,7 +122,7 @@ test("J8 打开超长字段 JSON 产物时预览完整可读且契约不变", { 
     "Path('results/sequences.json').write_text(json.dumps(sequences, indent=2), encoding='utf-8')",
     "rows = [{'design': f'design-{i}', 'organism': 'Escherichia coli general', 'score': round(0.5 + i * 0.1, 2)} for i in range(6)]",
     "Path('results/table.json').write_text(json.dumps(rows, indent=2), encoding='utf-8')",
-    `big = {'description': 'over-budget preview probe', 'payload': ${JSON.stringify(bigPayload)}}`,
+    "big = {'description': 'over-budget preview probe', 'payload': 'lorem ipsum dolor sit amet ' * 4500}",
     "Path('results/big.json').write_text(json.dumps(big, indent=2), encoding='utf-8')",
     `print('${marker}')`,
   ].join("\n");

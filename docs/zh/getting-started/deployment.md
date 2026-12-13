@@ -76,8 +76,8 @@ sudo dnf install -y bubblewrap       # Fedora / RHEL / openEuler
 从 [Releases 页面](https://github.com/openJiuwen-ai/sciencediscovery/releases)下载与你的架构匹配的文件：
 
 ```text
-ScienceDiscovery-<version>-linux-x86_64
-ScienceDiscovery-<version>-linux-aarch64
+ScienceDiscovery-<version>-hyperbot-linux-x86_64
+ScienceDiscovery-<version>-hyperbot-linux-aarch64
 ```
 
 请把文件放在本地磁盘的用户主目录下，不要放在网络盘或压缩包内。

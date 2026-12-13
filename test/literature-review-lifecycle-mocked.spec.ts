@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { expect, type Page } from "@playwright/test";
 import { test } from "./helpers/e2e.ts";
+import { requireExclusiveTaskStack, requireTaskDelegation } from "./helpers/task-delegation.ts";
 import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 import { cleanupJourney, createProjectAndSession, openProjectSession, sendUserMessage,
   waitForRunTerminal, type JourneyFixture } from "./helpers/journeys.ts";
@@ -35,7 +36,7 @@ const lastUserText = (messages: Array<{ role?: string; content?: unknown }>) =>
  * CostSideEffects: Temporary local project and session, removed after the test.
  */
 test("LR-16 upstream 503 cancellation leaves the same session and shared MCP usable", { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"] }, async ({ page, journey }, info) => {
-  expect(process.env.E2E_SWARM_TASK !== "1", "BLOCKED: requires Swarm task stack").toBe(false);
+  requireTaskDelegation("BLOCKED: requires task-delegation stack");
   test.setTimeout(180_000);
   journey.scenario({ goal: "Recover from upstream failure without restarting services", preconditions: ["Swarm task stack", "local model"] });
   const stub = await researchModel({ main: [
@@ -47,7 +48,8 @@ test("LR-16 upstream 503 cancellation leaves the same session and shared MCP usa
   let fixture: JourneyFixture | undefined;
   let runId: string | undefined;
   try {
-    fixture = await createProjectAndSession(page, { approvalMode: "always_allow", model: {
+    fixture = await createProjectAndSession(page, { approvalMode: "always_allow",
+      projectName: "LR recovery fixture", sessionTitle: "Recover from an upstream failure", model: {
       name: "LR recovery", baseUrl: stub.baseUrl, model: stub.model, apiToken: stub.apiToken,
     } });
     await openProjectSession(page, fixture);
@@ -106,9 +108,8 @@ for (const { id, reverseDispatch } of cases.flatMap(id =>
  * Credentials: E2E_API_TOKEN; fixture model token only.
  * CostSideEffects: Temporary project and model; global concurrency quota restored in finally. No paid requests.
  */
-test(`${id} ${reverseDispatch ? "reversed dispatch: " : ""}${names[id]}`, { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"] }, async ({ page, journey }, info) => {
-  expect(process.env.E2E_SWARM_TASK !== "1" || process.env.E2E_SWARM_EXCLUSIVE !== "1",
-    "BLOCKED: needs an exclusive Swarm test stack; this case temporarily changes global quota settings").toBe(false);
+test(`${id} ${reverseDispatch ? "reversed dispatch: " : ""}${names[id]}`, { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"], annotation: { type: "capability", description: "swarm-task" } }, async ({ page, journey }, info) => {
+  requireExclusiveTaskStack("BLOCKED: needs an exclusive task-delegation stack; this case temporarily changes global quota settings");
   test.setTimeout(180_000);
   journey.scenario({ goal: names[id], preconditions: ["exclusive Swarm stack", "local scripted model", "no external sources"] });
   const scripts: Record<string, ResearchScriptStep[]> = {};

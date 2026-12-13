@@ -809,7 +809,7 @@ def test_webpage_content_hash_endpoint_resolves_both_id_forms(
 ) -> None:
     """GET /web-pages/content-hash resolves a WebPage's CAS hash for both id
     forms the subgraph emits — ``url:<url>`` (web_search) and the bare
-    identifier (llm-wiki) — and returns null for absent / hash-less nodes.
+    identifier (llm-wiki) — and distinguishes absent from hash-less nodes.
     This is the O(1) replacement for pulling the whole /subgraph to read one
     node's hash."""
     headers = {"authorization": "Bearer test-token"}
@@ -829,16 +829,25 @@ def test_webpage_content_hash_endpoint_resolves_both_id_forms(
         "products": [{"product_type": "web_page", "url": "https://wiki.local/b",
                       "identifier": "wiki/b", "content_hash": "b" * 64}],
     }, headers=headers)
+    local_client.post("/observe/tool-call", json={
+        "task_id": "subtask:mcp:wh-3", "session_id": sid, "turn_id": "t3",
+        "tool_name": "web_search", "tool_type": "web_search",
+        "products": [{"product_type": "web_page", "url": "https://example.com/snippet",
+                      "snippet": "Indexed excerpt"}],
+    }, headers=headers)
 
-    def lookup(web_page_id: str) -> str | None:
+    def lookup(web_page_id: str) -> tuple[str | None, bool]:
         r = local_client.get("/web-pages/content-hash",
                             params={"session_id": sid, "web_page_id": web_page_id},
                             headers=headers)
         assert r.status_code == 200, r.text
-        return r.json()["content_hash"]
+        body = r.json()
+        assert body["reason"] is None
+        return body["content_hash"], body["found"]
 
-    assert lookup("url:https://example.com/a") == "a" * 64
-    assert lookup("wiki/b") == "b" * 64
-    assert lookup("url:https://example.com/ghost") is None
-    assert lookup("wiki/ghost") is None
+    assert lookup("url:https://example.com/a") == ("a" * 64, True)
+    assert lookup("wiki/b") == ("b" * 64, True)
+    assert lookup("url:https://example.com/snippet") == (None, True)
+    assert lookup("url:https://example.com/ghost") == (None, False)
+    assert lookup("wiki/ghost") == (None, False)
     _wipe_session(sid)

@@ -59,10 +59,13 @@ export default class TaggedReporter {
       ...(fault?{providerFault:fault}:{}),
       durationMs:result.duration,
       actualTarget:{os:hostPlatform(process.platform),arch:hostArch(process.arch)},
-      actualBackend:backendName(process.env.CI_E2E_BACKEND ?? 'jiuwenswarm'),
+      actualBackend:e.backend === 'hyperbot' ? process.env.SCIENCE_TAG_OBSERVED_BACKEND : backendName(process.env.CI_E2E_BACKEND ?? 'jiuwenswarm'),
       errors});
   }
-  onError(error) { this.errors.push(error.message); }
+  onError(error) {
+    this.errors.push(error.message);
+    if (process.env.SCIENCE_TAG_PW_CATALOG) console.error(error.message);
+  }
   onEnd() {
     if(process.env.SCIENCE_TAG_PW_CATALOG) return;
     writeFileSync(process.env.SCIENCE_TAG_PW_REPORT,JSON.stringify({results:this.results,errors:this.errors},null,2));

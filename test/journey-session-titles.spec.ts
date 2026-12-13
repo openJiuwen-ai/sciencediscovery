@@ -141,10 +141,10 @@ test.describe("journey-session-titles.spec", { tag: ["@isolation:session", "@cat
 
 /**
  * E2E-META
- * Purpose: Keep a conversation identifiable as its main topic changes without losing a manual title.
+ * Purpose: Generate a background title and permit renaming only on explicit user request, preserving manual edits.
  * Steps:
  * 1. Create an Untitled session and ask a first question.
- * 2. Change topic.
+ * 2. Change topic and reject the legacy implicit rename.
  * 3. Manually rename and continue.
  * 4. Request a rename.
  * Environment: Isolated local API, Runner and JiuwenSwarm stack.
@@ -164,10 +164,10 @@ test("session titles follow topics and respect manual edits", { tag: ["@isolatio
   const firstQuestion = "Help analyze Iris data.";
   const stub = await scriptedModel([
     [{ text: "I can help analyze Iris data." }],
-    [{ tool: "rename_session", arguments: { title: "Enzyme kinetics", expected_title: firstQuestion, reason: "topic_change" } }, { text: "Let us discuss enzyme kinetics." }],
+    [{ tool: "rename_session", arguments: { title: "Enzyme kinetics", expected_title: "Iris analysis", reason: "topic_change" } }, { text: "Let us discuss enzyme kinetics." }],
     [{ tool: "rename_session", arguments: { title: "Unwanted replacement", expected_title: "My lab notebook", reason: "initial_topic" } }, { text: "Continuing the same discussion." }],
     [{ tool: "rename_session", arguments: { title: "Kinetics report", expected_title: "My lab notebook", reason: "user_request" } }, { text: "Renamed as requested." }],
-  ]);
+  ], undefined, { namingTitles: ["Iris analysis"] });
   let fixture: JourneyFixture | undefined;
   journey.scenario({ goal: "See useful session titles while retaining control over manual names.", preconditions: ["Isolated product stack", "Local scripted model only"] });
   try {
@@ -176,12 +176,12 @@ test("session titles follow topics and respect manual edits", { tag: ["@isolatio
       await openProjectSession(page, fixture);
       const run = await sendUserMessage(page, fixture.session.id, firstQuestion);
       expect((await waitForRunTerminal(page, fixture.session.id, run.id)).status).toBe("completed");
-      await expect(page.getByRole("heading", { name: firstQuestion, exact: true })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Iris analysis", exact: true })).toBeVisible();
     });
-    await journey.step("Change the primary topic", "The agent tool updates the visible session title.", async () => {
+    await journey.step("Change the primary topic", "A legacy topic-change call leaves the automatic title intact.", async () => {
       const run = await sendUserMessage(page, fixture!.session.id, "Switch topics to enzyme kinetics.");
       expect((await waitForRunTerminal(page, fixture!.session.id, run.id)).status).toBe("completed");
-      await expect(page.getByRole("heading", { name: "Enzyme kinetics", exact: true })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Iris analysis", exact: true })).toBeVisible();
     });
     await journey.step("Keep a manual title", "An initial-topic rename cannot overwrite a user-chosen title.", async () => {
       const response = await page.request.patch(`${apiBaseUrl()}/api/sessions/${fixture!.session.id}`, { headers: authorizationHeader(), data: { title: "My lab notebook" } });

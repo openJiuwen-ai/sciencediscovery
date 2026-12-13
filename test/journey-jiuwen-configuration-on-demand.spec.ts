@@ -11,15 +11,16 @@ import { sendUserMessage, waitForRunTerminal } from "./helpers/journeys.ts";
 test.describe("Jiuwen application configuration wait", { tag: ["@isolation:global", "@category:e2e", "@os:linux", "@arch:amd64", "@model:mock", "@sandbox:bubblewrap"] }, () => {
 /**
  * E2E-META
- * Purpose: User choices in configuration cards resume the original Jiuwen task; refusal and Stop never call an unapproved connector.
+ * Purpose: User choices in configuration cards resume the original task on the selected backend; refusal and Stop leave the connector unused.
  * Steps:
  *   1. Start owned loopback model/MCP fixtures and submit a task through the conversation.
  *   2. Confirm the card, repeat the click, separately allow tool execution, and observe one connector call in the original task.
  *   3. Refuse another card and observe the original task finish without the connector.
  *   4. Stop a third waiting task and verify its card cannot resume it after refresh.
- * Environment: Isolated committed JiuwenSwarm product with ordinary upstream core; E2E_SWARM_TASK=1.
+ *   5. On Hyperbot, enable the connector for one task and verify session settings are unchanged.
+ * Environment: Isolated committed JiuwenSwarm (E2E_SWARM_TASK=1) or Hyperbot (CI_E2E_BACKEND=hyperbot) product.
  * Type: mocked
- * LLM: owned loopback OpenAI-compatible scripted model; actual JiuwenSwarm agent loop.
+ * LLM: owned loopback OpenAI-compatible scripted model; actual JiuwenSwarm or Hyperbot Agent Core Worker.
  * WebSearch: none
  * PaperSources: none
  * MCP: owned loopback lookup fixture only.
@@ -29,9 +30,11 @@ test.describe("Jiuwen application configuration wait", { tag: ["@isolation:globa
  */
 test("configuration cards continue or stop the same Jiuwen task", { tag: "@mocked" }, async ({ page, journey }) => {
   test.setTimeout(300_000);
-  expect(process.env.E2E_SWARM_TASK, "Actual Jiuwen backend is required").toBe("1");
+  const hyperbot = process.env.CI_E2E_BACKEND === "hyperbot";
+  if (!hyperbot) expect(process.env.E2E_SWARM_TASK, "Actual Jiuwen backend is required").toBe("1");
   const root = fileURLToPath(new URL("..", import.meta.url));
-  const child = spawn(process.execPath, ["test/api/jiuwen-configuration-on-demand.mjs", "--browser"], { cwd: root, env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, ["test/api/jiuwen-configuration-on-demand.mjs", "--browser", ...(hyperbot ? ["--hyperbot"] : [])],
+    { cwd: root, env: process.env, stdio: ["ignore", "pipe", "pipe"] });
   let output = "", errors = "";
   child.stdout.on("data", chunk => { output += String(chunk); });
   child.stderr.on("data", chunk => { errors += String(chunk); });
@@ -49,7 +52,9 @@ test("configuration cards continue or stop the same Jiuwen task", { tag: "@mocke
       if (child.exitCode !== null) throw new Error(`Fixture exited: ${errors}\n${output}`);
       return false;
     }, { timeout: 30_000 }).toBe(true);
-    journey.scenario({ goal: "Continue the original task after a user decision without core interrupt patches.", preconditions: ["Actual JiuwenSwarm backend", "Ordinary upstream openjiuwen core", "Loopback model and MCP"] });
+    journey.scenario({ goal: "Continue the original task after a user decision.", preconditions: [
+      hyperbot ? "Hyperbot Agent Core Worker" : "JiuwenSwarm with upstream openjiuwen core", "Loopback model and MCP",
+    ] });
     for (const owned of fixture!.fixtures) {
       await journey.step(`${owned.mode}: decide in the configuration card`, "The card remains actionable; the original run ends once with the expected resource usage.", async () => {
         await page.goto(owned.url);
@@ -57,14 +62,19 @@ test("configuration cards continue or stop the same Jiuwen task", { tag: "@mocke
         const card = page.locator(".configuration-request").last();
         await expect(card).toBeVisible({ timeout: 60_000 });
         const before = await (await page.request.get(fixture!.statsUrl)).json();
-        if (owned.mode === "ALLOW") {
-          const choice = card.locator('input[type="radio"][value="persist"]');
+        if (owned.mode === "ALLOW" || owned.mode === "RUN_ONLY") {
+          const runOnly = owned.mode === "RUN_ONLY";
+          const settingsUrl = `/api/sessions/${owned.sessionId}/settings`;
+          const settingsBefore = runOnly ? await api(settingsUrl) : undefined;
+          const option = runOnly ? "run-only" : hyperbot ? "save" : "persist";
+          const choice = card.locator(`input[type="radio"][value="${option}"]`);
+          if (runOnly) await expect(choice).toBeVisible();
           if (await choice.count()) await choice.check();
           const confirm = card.locator("button.primary-button");
           await expect(confirm).toBeEnabled();
           await confirm.dblclick();
           const permissionCard = page.locator("article.permission-card.pending").first();
-          // Activation is followed by two real Jiuwen tool/model turns before authorization.
+          // Activating the connector and authorizing its execution are separate decisions.
           await expect(permissionCard).toBeVisible({ timeout: 60_000 });
           const beforePermission = await (await page.request.get(fixture!.statsUrl)).json();
           expect(beforePermission.toolCalls).toBe(before.toolCalls);
@@ -75,6 +85,7 @@ test("configuration cards continue or stop the same Jiuwen task", { tag: "@mocke
           await expect(page.getByText(`${fixture!.marker}:RESEARCH_COMPLETE`, { exact: true })).toBeVisible();
           const after = await (await page.request.get(fixture!.statsUrl)).json();
           expect(after.toolCalls).toBe(before.toolCalls + 1);
+          if (runOnly) expect(await api(settingsUrl)).toEqual(settingsBefore);
         } else if (owned.mode === "DECLINE") {
           await card.locator(".configuration-close").click();
           expect((await waitForRunTerminal(page, owned.sessionId, run.id)).status).toBe("completed");

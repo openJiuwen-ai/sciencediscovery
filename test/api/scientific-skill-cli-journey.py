@@ -376,7 +376,7 @@ def engineer_child_failure(p):
     require("duckdb", "openpyxl")
     script = put(p / "failure.py", "import sys\nprint('owned child failure',file=sys.stderr)\nraise SystemExit(7)\n")
     output = p / "failure.json"
-    run(ENGINEER, "--action", "run", "--language", "python", "--code-file", script, "--output-file", output, cwd=p)
+    run(ENGINEER, "--action", "run", "--language", "python", "--code-file", script, "--output-file", output, cwd=p, code=7)
     got = json.loads(output.read_text())
     assert got["exit_code"] == 7 and "owned child failure" in got["stdout_stderr"]
 
@@ -385,8 +385,8 @@ def engineer_missing_r(p):
     require("duckdb", "openpyxl")
     empty_path = p / "empty-bin"; empty_path.mkdir(); output = p / "no-result.csv"
     r = run(ENGINEER, "--action", "run", "--language", "r", "--code", "result <- 1", "--output-file", output,
-            cwd=p, env={"PATH": str(empty_path)})
-    assert "R is not installed or not found" in r.stdout and not output.exists()
+            cwd=p, env={"PATH": str(empty_path)}, code=1)
+    assert "R is not installed or not found" in r.stderr and not output.exists()
 
 
 CASES = {"R2-PY-001": pocket_ligand, "R2-PY-002": pocket_center, "R2-PY-003": pocket_cutoff,

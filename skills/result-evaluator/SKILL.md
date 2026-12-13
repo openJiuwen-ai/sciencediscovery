@@ -1,6 +1,6 @@
 ---
 name: result-evaluator
-description: Evaluate analysis results for quality and reliability. Scores Accuracy, Completeness, Robustness, and Relevance (0-10), checks source reliability and methodology, audits statistical rigor, and decides ACCEPT_AND_PROCEED or REVISE_AND_RETRY. NOT for performing analysis or modifying results.
+description: Audit supplied analysis results, source reliability and statistical methods; score quality and recommend accept or revise. Use for result evaluation, not performing analysis or modifying results.
 ---
 
 # Result Evaluator Skill
@@ -56,6 +56,10 @@ Identify the evaluation context:
 - **Analysis plan context**: Domain, background information
 
 Prerequisites: results must be available and parseable; methodology documentation and data traceability should be provided (evaluation quality degrades without them); criteria must be specified or inferable.
+
+When `handoff.json` records source snapshots, identify the engineer task ID, snapshot ID and exact reviewed paths in the evaluation output. Include the generated summary alongside the data, result tables, code and execution log in the check: counts, denominators, statistic labels and ratio directions must agree. Acceptance applies only to these inspected versions. A missing, stale or inconsistent summary requires correction; a shared snapshot is provenance, not proof of scientific correctness. Return the existing verdict and revision guidance with this version binding; do not modify the supplied analysis files.
+For grouped analyses, inspect `grouping_plan.json` and `grouping_check.json` when supplied. Check that their input/plan hashes still match the delivered files, the code uses the declared aggregation keys, and comparability fields cover the scientific question. A mechanical `ok: true` does not establish study independence, correct unit normalization, or adequate covariate selection. Missing/failed/stale preflight evidence or omitted critical conditions require correction before accepting the grouped result.
+For the strict workflow, require `validation_scope: declared_dimensions` with the five critical dimensions, and review every `not_applicable` justification. Gene scope and ratio units alone cannot validate exposure, population or horizon comparability. Verify the pipeline performs this check before aggregation and covers each grouping family. Keep the audit proportional to the requested analysis; do not require new plots or studies that are unrelated to correctness.
 
 ### Step 2: Execute 4-Phase Evaluation Protocol
 

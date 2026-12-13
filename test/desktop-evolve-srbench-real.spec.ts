@@ -182,7 +182,7 @@ test.afterAll(async () => {
  *                  Project, Session and model are removed in finally.
  */
 test("desktop /evolve-design reaches three PUCT expansions on an LLM-SRBench problem", {
-  tag: ["@real", "@category:e2e", "@os:linux", "@arch:amd64", "@model:real", "@tier:l4", "@sandbox:bubblewrap"],
+  tag: ["@real", "@category:e2e", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:real", "@tier:l4", "@sandbox:bubblewrap"],
 }, async ({ page, journey }, info) => {
   // One design conversation plus three expansions, not a whole search: an hour
   // is generous for both, and the smoke case is over as soon as the third

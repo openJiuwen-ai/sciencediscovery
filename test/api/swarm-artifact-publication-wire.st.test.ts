@@ -4,10 +4,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { ScientificArtifact, ScientificArtifactVersion, SessionRun } from "../../packages/schema/src/index.js";
-import { nativeArtifactFixture, waitFor } from "../../services/api/src/native-artifact.fixture.js";
+import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
 const { test, before } = createTest(import.meta.url, {
   tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external", "fixture:sdk"],
@@ -31,8 +31,8 @@ async function read<T>(response: Response, status = 200): Promise<T> {
   return await response.json() as T;
 }
 
-async function setup(t: Parameters<typeof nativeArtifactFixture>[0]) {
-  const f = await nativeArtifactFixture(t);
+async function setup(t: Parameters<typeof swarmArtifactFixture>[0]) {
+  const f = await swarmArtifactFixture(t);
   let declarationCount = 0;
   const at = (session: string) => `/api/sessions/${session}`;
   const upload = async (path: string, text: string, session = f.sessionId) => {

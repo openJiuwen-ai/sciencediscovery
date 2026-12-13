@@ -45,8 +45,10 @@ test("SessionStore seeds all built-in specialists on first load", async () => {
     for (const id of BUILTIN_SPECIALIST_IDS) {
       assert.ok(builtins.some((s) => s.id === id), `missing built-in ${id}`);
     }
-    // Seeded without an `enabled` key => defaults to enabled.
-    assert.equal(builtins.every((s) => s.enabled === undefined), true);
+    // Default research roles are available; legacy Idea Tree roles are opt-in.
+    assert.deepEqual(builtins.filter((s) => s.enabled === false).map((s) => s.id).sort(), [
+      "builtin-assessment-screener", "builtin-creative-material-design", "builtin-insight-aggregator",
+    ]);
     for (const b of builtins) {
       assert.ok(b.description, `${b.id} must have a description`);
       assert.ok(b.instructions, `${b.id} must have instructions`);
@@ -123,7 +125,7 @@ test("built-in specialist enabled toggle persists and survives reload", async ()
     const dispatch = store.listSpecialists().filter((s) => s.enabled !== false);
     assert.equal(dispatch.some((s) => s.id === id), false);
     // Other built-ins remain.
-    assert.equal(dispatch.length, BUILTIN_SPECIALIST_IDS.length - 1);
+    assert.equal(dispatch.length, BUILTIN_SPECIALISTS.filter((s) => s.enabled !== false && s.id !== id).length);
 
     // Re-open: the toggle survives, pinned fields stay authoritative.
     const reopened = new SessionStore(tempRoot);
@@ -244,4 +246,24 @@ test("prompt examples persist separately from instructions and built-ins stay re
     await store.updateSpecialist(role.id, { promptExamples: [] });
     assert.deepEqual(store.getSpecialist(role.id)?.promptExamples, []);
   }, "prompt-examples");
+});
+
+test("legacy Idea Tree roles default off and preserve explicit enablement after reload", async () => {
+  const tempRoot = resolve(process.cwd(), ".tmp/r", `legacy-role-${process.pid}-${Date.now()}`);
+  await mkdir(tempRoot, { recursive: true });
+  const store = new SessionStore(tempRoot);
+  try {
+    await store.load();
+    const id = "builtin-assessment-screener";
+    assert.equal(store.getSpecialist(id)?.enabled, false);
+    await store.updateSpecialist(id, { enabled: true });
+    const reopened = new SessionStore(tempRoot);
+    try {
+      await reopened.load();
+      assert.equal(reopened.getSpecialist(id)?.enabled, true);
+    } finally { reopened.close(); }
+  } finally {
+    store.close();
+    await rm(tempRoot, { force: true, recursive: true });
+  }
 });

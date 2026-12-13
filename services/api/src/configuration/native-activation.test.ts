@@ -164,7 +164,7 @@ test("CFG-T27 crash after queue commit reconciles original run without invoking 
 
 test("Native resume without an adapter fails closed when live waiting is enabled", async () => {
   const f = fixture();
-  f.framework.options.jiuwenLiveWait = true;
+  f.framework.options.liveToolWait = true;
   try {
     await f.framework.settle("session-1", "request-1");
     const record = f.repository.get("request-1");
@@ -179,7 +179,7 @@ test("Native resume without an adapter fails closed when live waiting is enabled
 
 test("Native resume reconciles an already queued run without requiring an adapter", async () => {
   const f = fixture();
-  f.framework.options.jiuwenLiveWait = true;
+  f.framework.options.liveToolWait = true;
   try {
     await f.framework.settle("session-1", "request-1");
     assert.equal(f.repository.get("request-1")?.view.activation.state, "active");

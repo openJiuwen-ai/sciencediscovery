@@ -18,6 +18,15 @@ test("epoch 0 is the stack default contract", () => {
   assert.equal(healthUrlForPorts(p), "http://127.0.0.1:4410/api/health");
 });
 
+test("direct executors use the public API port across epochs", async () => {
+  assert.equal(healthUrlForPorts(portsForEpoch(3), false), "http://127.0.0.1:4313/api/health");
+  const fetchImpl = (async (url: string | URL) => ({
+    ok: String(url) === "http://127.0.0.1:4313/api/health",
+  })) as typeof fetch;
+  assert.equal(await probeHealthyEpoch(fetchImpl, 5, 100, false), 3);
+  assert.equal(await firstFreeEpoch((port) => port !== 4410, 5, false), 0);
+});
+
 test("epoch N shifts all three ports together", () => {
   const p = portsForEpoch(3);
   assert.equal(p.publicPort, 4313);

@@ -401,6 +401,9 @@ export class PaperService {
           this.frozenCommand ? [...this.frozenCommand.args, pdfPath, analysisPath] : [this.workerPath, pdfPath, analysisPath],
           {
           encoding: "utf8",
+          // Force UTF-8 std streams: on Windows the worker otherwise prints in
+          // the OEM code page, which is not the encoding this reader assumes.
+          env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
           maxBuffer: 10 * 1024 * 1024,
           signal: options.signal,
           timeout: 120_000,

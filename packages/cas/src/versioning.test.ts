@@ -12,7 +12,7 @@ const built = (name: string) => new URL(`dist/${name}`, new URL("..", new URL(".
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, open, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, open, readFile, rm, symlink, utimes, writeFile, type FileHandle } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { CasStore, sha256 } from "./index.js";
@@ -294,6 +294,57 @@ test("process death inside the SQLite transaction retains the old complete head"
 }));
 
 
+test("snapshot file reads overlap under one global limit and retain deterministic trees", async (t) => fixture(async (store, root) => {
+  const workspace = resolve(root, "workspace");
+  await mkdir(workspace);
+  for (let directory = 0; directory < 4; directory++) {
+    await mkdir(resolve(workspace, String(directory)));
+    for (let file = 0; file < 4; file++) await writeFile(resolve(workspace, String(directory), String(file)), `${directory}:${file}`);
+  }
+  const put = store.putWorkspaceFile.bind(store);
+  let active = 0, peak = 0, reads = 0;
+  t.mock.method(store, "putWorkspaceFile", async (path: Buffer, file: FileHandle) => {
+    active++; reads++; peak = Math.max(active, peak);
+    try { await new Promise(resolve => setImmediate(resolve)); return await put(path, file); }
+    finally { active--; }
+  });
+  const first = await snapshotWorkspace(store, workspace);
+  assert.ok(peak > 1, "independent files must overlap");
+  assert.ok(peak <= 4, "nested directories share the descriptor/buffer limit");
+  const second = await snapshotWorkspace(store, workspace);
+  assert.deepEqual(second, first);
+  assert.equal(reads, 32, "both snapshots still verify every file's bytes");
+  const tree = (await store.readRecord<WorkspaceTree>(first)).value;
+  assert.deepEqual(tree.entries.map(entry => Buffer.from(entry.name, "base64url").toString()), ["0", "1", "2", "3"]);
+}));
+
+test("a failed snapshot joins started readers before releasing its caller", async (t) => fixture(async (store, root) => {
+  const workspace = resolve(root, "workspace"); await mkdir(workspace);
+  for (const file of ["bad", "held", "other", "last"]) await writeFile(resolve(workspace, file), file);
+  let held!: () => void; const holding = new Promise<void>(resolve => { held = resolve; });
+  let fail!: () => void; const failed = new Promise<void>(resolve => { fail = resolve; });
+  let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+  let active = 0;
+  t.mock.method(store, "putWorkspaceFile", async (path: Buffer) => {
+    active++;
+    try {
+      if (path.toString().endsWith("/bad")) { await holding; fail(); throw new Error("fixture read failure"); }
+      held(); await gate;
+      throw new Error("joined reader");
+    } finally { active--; }
+  });
+  const pending = snapshotWorkspace(store, workspace);
+  let settled = false;
+  void pending.then(() => { settled = true; }, () => { settled = true; });
+  try {
+    await failed; await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, false, "a failure must not release the workspace lease with live readers");
+    assert.ok(active > 0);
+  } finally { release(); }
+  await assert.rejects(pending, /fixture read failure/);
+  assert.equal(active, 0);
+}));
+
 test("unchanged workspace snapshots reuse verified bytes but mutations and CAS tampering invalidate reuse", async (t) => fixture(async (store, root) => {
   const workspace = resolve(root, "reuse");
   await mkdir(workspace);
@@ -314,6 +365,49 @@ test("unchanged workspace snapshots reuse verified bytes but mutations and CAS t
   if (entry.type !== "file") throw new Error("file expected");
   await writeFile(store.objectPath(entry.content), "tampered!!!");
   await assert.rejects(snapshotWorkspace(store, workspace), /integrity/);
+}));
+
+test("large workspace snapshots hash every block and the partial tail on cache hits", async (t) => fixture(async (store, root) => {
+  const path = resolve(root, "large-input");
+  const bytes = Buffer.alloc(2 * 1024 * 1024 + 17, 0x61);
+  await writeFile(path, bytes);
+  const copies = t.mock.method(store, "publishWorkspaceObject");
+  const file = await open(path, "r+");
+  try {
+    const first = await store.putWorkspaceFile(Buffer.from(path), file);
+    assert.equal(first.digest, `sha256:${sha256(bytes)}`);
+    assert.deepEqual(await store.putWorkspaceFile(Buffer.from(path), file), first);
+    assert.equal(copies.mock.callCount(), 1, "unchanged inputs are hashed but not copied again");
+  } finally { await file.close(); }
+  for (const offset of [0, 1024 * 1024 - 1, 1024 * 1024, 2 * 1024 * 1024, bytes.length - 1]) {
+    const changedFile = await open(path, "r+");
+    try {
+      bytes[offset] = 0x62;
+      await changedFile.write(bytes.subarray(offset, offset + 1), 0, 1, offset);
+      const changed = await store.putWorkspaceFile(Buffer.from(path), changedFile);
+      assert.equal(changed.size, bytes.length);
+      assert.equal(changed.digest, `sha256:${sha256(bytes)}`, `missed byte at ${offset}`);
+      assert.deepEqual(await store.readData(changed), bytes);
+    } finally { await changedFile.close(); }
+  }
+}));
+
+test("large workspace publication rejects a same-size rewrite between hashing and copying", async (t) => fixture(async (store, root) => {
+  const path = resolve(root, "changing-input");
+  const bytes = Buffer.alloc(2 * 1024 * 1024 + 17, 0x61);
+  await writeFile(path, bytes);
+  const publish = store.publishWorkspaceObject.bind(store);
+  t.mock.method(store, "publishWorkspaceObject", async (file: FileHandle, ref: DataRef) => {
+    await file.write(Buffer.from("b"), 0, 1, 1024 * 1024);
+    await publish(file, ref);
+  });
+  const file = await open(path, "r+");
+  try {
+    await assert.rejects(store.putWorkspaceFile(Buffer.from(path), file), /Workspace changed during snapshot/);
+    const expected: DataRef = { pool: "data", digest: `sha256:${sha256(bytes)}`, size: bytes.length,
+      mediaType: "application/octet-stream" };
+    assert.equal(existsSync(store.objectPath(expected)), false, "changed bytes must not be published under the original digest");
+  } finally { await file.close(); }
 }));
 
 test("a same-size in-place rewrite never reuses stale workspace bytes", async () => fixture(async (store, root) => {
@@ -409,4 +503,58 @@ test("a stored size is reported without reading the object, and an absent or tru
   assert.equal(await store.storedSize(ref), undefined);
   await rm(store.objectPath(ref), { force: true });
   assert.equal(await store.storedSize(ref), undefined);
+}));
+
+test("putJsonRecord matches JSON wire semantics and collects dependencies in one pass", async () => fixture(async (store) => {
+  const leaf = await store.put("data", "payload");
+  const raw = {
+    createdAt: new Date("2026-12-13T00:00:00.000Z"),
+    dropped: undefined,
+    fn: () => "ignored",
+    badNumber: Number.NaN,
+    list: [1, undefined, Number.POSITIVE_INFINITY, leaf],
+    nested: { ref: leaf, omitted: undefined },
+  };
+  const expected = await store.putRecord("JsonParity", JSON.parse(JSON.stringify(raw)));
+  const fast = await store.putJsonRecord("JsonParity", raw);
+  assert.deepEqual(fast, expected);
+  const loaded = await store.readRecord(fast, "JsonParity");
+  assert.equal(loaded.dependencies.length, 1);
+  assert.deepEqual(loaded.dependencies[0], leaf);
+}));
+
+test("worker-hashed multi-megabyte workspace snapshots verify every byte and report metrics", async () => fixture(async (store, root) => {
+  const workspace = resolve(root, "large-worker");
+  await mkdir(workspace);
+  const payload = Buffer.alloc(9 * 1024 * 1024 + 37, 0x4b);
+  payload[0] = 0x11;
+  payload[4 * 1024 * 1024] = 0x22;
+  payload[payload.length - 1] = 0x33;
+  const filePath = resolve(workspace, "dataset.h5ad");
+  await writeFile(filePath, payload);
+  let firstMetrics: import("./versioning.js").SnapshotWorkspaceMetrics | undefined;
+  const first = await snapshotWorkspace(store, workspace, { onMetrics: (m) => { firstMetrics = m; } });
+  assert.equal(firstMetrics?.files, 1);
+  assert.equal(firstMetrics?.workerHashedFiles, 1);
+  assert.equal(firstMetrics?.bytesHashed, payload.length);
+  assert.equal(firstMetrics?.bytesCopied, payload.length);
+  let secondMetrics: import("./versioning.js").SnapshotWorkspaceMetrics | undefined;
+  const second = await snapshotWorkspace(store, workspace, { onMetrics: (m) => { secondMetrics = m; } });
+  assert.deepEqual(second, first);
+  assert.equal(secondMetrics?.workerHashedFiles, 1);
+  assert.equal(secondMetrics?.reverifiedObjects, 1);
+  assert.equal(secondMetrics?.bytesCopied, 0);
+  let thirdMetrics: import("./versioning.js").SnapshotWorkspaceMetrics | undefined;
+  const third = await snapshotWorkspace(store, workspace, { onMetrics: (m) => { thirdMetrics = m; } });
+  assert.deepEqual(third, first);
+  assert.equal(thirdMetrics?.workerHashedFiles, 1);
+  assert.equal(thirdMetrics?.cacheHits, 1);
+  assert.equal(thirdMetrics?.reverifiedObjects, 0);
+  assert.equal(thirdMetrics?.bytesCopied, 0);
+  const fd = await open(filePath, "r+");
+  try {
+    await fd.write(Buffer.from([0x99]), 0, 1, 5 * 1024 * 1024);
+  } finally { await fd.close(); }
+  const mutated = await snapshotWorkspace(store, workspace);
+  assert.notEqual(mutated.digest, first.digest);
 }));

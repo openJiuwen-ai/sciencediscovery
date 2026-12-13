@@ -22,6 +22,12 @@ on:
         type: choice
         options: [linux-windows, macos, macos-signed, all]
         default: linux-windows
+      package-backend:
+        description: Agent backend for the generated packages
+        type: choice
+        options: [hyperbot, jiuwenswarm]
+        default: hyperbot
+
       gitcode-repo:
         description: "GitCode owner/repo to publish to; leave empty to skip publishing"
         required: false
@@ -64,6 +70,7 @@ jobs:
     with:
       profile: package
       package-platform: ${{ inputs['package-platform'] }}
+      package-backend: ${{ inputs['package-backend'] }}
       # Stamps the version into the Linux artefacts (name, VERSION manifest,
       # payload manifest) so the publishing job can verify what it ships
       # instead of labelling it from an input. Empty keeps the previous
@@ -90,3 +97,4 @@ jobs:
       gitcode-tag: ${{ inputs['gitcode-tag'] }}
       gitcode-version: ${{ inputs['gitcode-version'] }}
       gitcode-target: ${{ inputs['gitcode-target'] }}
+      package-backend: ${{ inputs['package-backend'] }}

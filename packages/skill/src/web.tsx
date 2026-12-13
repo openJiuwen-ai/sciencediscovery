@@ -31,7 +31,7 @@ export function SkillSettingsSection({details,draft,setDraft,skillLibraries,skil
 details:RuntimeSettingsDetails;draft:RuntimeSettingsOverrides;setDraft:(update:(value:RuntimeSettingsOverrides)=>RuntimeSettingsOverrides)=>void;
 skillLibraries:SkillLibrary[];skills:SkillDescriptor[];skillScope:"global"|"project"|"session";disabled:boolean;
 /** With `jiuwenswarm` there is no skill selection here: JiuwenSwarm has one set of skills for every session. */
-skillsBackend?:"jiuwenswarm"|"native";
+skillsBackend?:"jiuwenswarm"|"native"|"hyperbot";
 t:(key:SkillMessageKey,variables?:Record<string,string|number>)=>string;renderSource:(field:RuntimeSettingsField)=>ReactNode;
 }) {
  const saving=false;

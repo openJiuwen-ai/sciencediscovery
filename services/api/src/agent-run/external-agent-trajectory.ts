@@ -14,11 +14,14 @@
 
 import { recordingStage, trackRecordingWork } from "./recording-wait.js";
 import { createHash } from "node:crypto";
+import { performance } from "node:perf_hooks";
+import type { AgentStateRef, CommittedSnapshotMetrics } from "@sciencediscovery/cas";
 
-import { canonicalState, captureStateView, type StateProvider, type StateView } from "@sciencediscovery/context";
+import { canonicalState, captureStateView, type StateCaptureMetrics, type StateProvider, type StateView } from "@sciencediscovery/context";
 import type { ModelTurn } from "@sciencediscovery/model";
 import type { AgentEventEvidence } from "@sciencediscovery/schema";
 
+import { runLog } from "../logging.js";
 import type { NativeAgentOptions } from "../native-agent/index.js";
 import { AgentVersionRecorder, jsonValue } from "../native-agent/versioning.js";
 import type { ModelCallIdentity } from "./jiuwenswarm-model-gateway.js";
@@ -43,8 +46,8 @@ export interface ModelCallInput {
  * as the one section it is tells the reader the truth; leaving the trace out made the viewer label
  * the block "origin unavailable", which is a stronger claim than the backend's actual limitation.
  */
-function assemblyTrace(input: ModelCallInput): Record<string, unknown> {
-  const section = { id: "jiuwenswarm-system", slot: "system", contributorId: "jiuwenswarm", content: input.systemPrompt };
+function assemblyTrace(input: ModelCallInput, executor: string): Record<string, unknown> {
+  const section = { id: `${executor}-system`, slot: "system", contributorId: executor, content: input.systemPrompt };
   return {
     admitted: { sections: [section] },
     renderedContext: { sectionIds: [section.id] },
@@ -66,7 +69,7 @@ export function stateProvider(id: string, read: () => unknown | Promise<unknown>
 }
 
 /**
- * The run's trajectory, recorded as the built-in loop records it, for the JiuwenSwarm executor.
+ * Record the model and tool boundaries an external executor exposes to ScienceDiscovery.
  *
  * JiuwenSwarm owns the loop, but every model call passes through the run's model gateway and every tool result
  * through this process, so the same `AgentVersionRecorder` records each turn: the exact model input before the
@@ -74,7 +77,7 @@ export function stateProvider(id: string, read: () => unknown | Promise<unknown>
  * run) shows the turn is over. Events are tagged with the recorder's evidence, which is how the trajectory view
  * ties them to the model input they belong to.
  */
-export class JiuwenSwarmTrajectory {
+export class ExternalAgentTrajectory {
   private readonly recorder?: AgentVersionRecorder<never, ModelCallInput, unknown>;
   /**
    * `modelRequest` increments before it records, so this starts one below the first turn number.
@@ -105,17 +108,22 @@ export class JiuwenSwarmTrajectory {
   private readonly sessionId: string;
   private readonly dataDir: string;
   private stateCapture?: { providers: readonly StateProvider[]; scope: string; signal: AbortSignal };
+  private lastSnapshotMetrics?: CommittedSnapshotMetrics;
+  private lastStateCaptureMetrics?: StateCaptureMetrics;
+  private lastModelCompletedAt?: number;
+  private lastToolObservedAt?: number;
+  private lastModelCompletedMs?: number;
 
-  constructor(options: NativeAgentOptions, readRuntime: () => unknown = () => ({ executor: "jiuwenswarm" })) {
+  constructor(options: NativeAgentOptions, private readonly executor: "jiuwenswarm" | "hyperbot" = "jiuwenswarm") {
     this.dataDir = options.config.dataDir;
     this.sessionId = options.sessionId;
-    this.readRuntime = readRuntime;
+    this.readRuntime = () => ({ executor });
     // The same fallback the recorder's own assembler uses, so a view reports what a viewless
     // capture would have read.
     this.readAuthorities = options.versioning?.readAuthorities ?? (async () => ({}));
     this.trajectoryId = options.versioning?.trajectoryId ?? "";
     if (options.versioning) {
-      this.recorder = new AgentVersionRecorder(options.config.dataDir, options.workspaceRoot, options.versioning, readRuntime);
+      this.recorder = new AgentVersionRecorder(options.config.dataDir, options.workspaceRoot, options.versioning, this.readRuntime);
     }
   }
 
@@ -140,7 +148,7 @@ export class JiuwenSwarmTrajectory {
     this.stateCapture = {
       providers: [
         ...input.providers,
-        this.recorder.workspaceStateProvider(),
+        this.recorder.workspaceStateProvider((metrics) => { this.lastSnapshotMetrics = metrics; }),
         stateProvider("runtime", () => this.readRuntime()),
         stateProvider("authorities", () => this.readAuthorities(), "reference-only"),
       ],
@@ -156,10 +164,18 @@ export class JiuwenSwarmTrajectory {
   private async captureState(turn: number): Promise<StateView | undefined> {
     const capture = this.stateCapture;
     if (!capture) return undefined;
+    this.lastSnapshotMetrics = undefined;
+    this.lastStateCaptureMetrics = undefined;
     try {
-      return await captureStateView({ id: `${this.trajectoryId}:${turn}`, providers: capture.providers, scope: capture.scope, signal: capture.signal });
+      return await captureStateView({
+        id: `${this.trajectoryId}:${turn}`,
+        providers: capture.providers,
+        scope: capture.scope,
+        signal: capture.signal,
+        onMetrics: (metrics) => { this.lastStateCaptureMetrics = metrics; },
+      });
     } catch (error) {
-      console.warn(`[jiuwenswarm-trajectory] state capture for turn ${turn} failed: ${error instanceof Error ? error.message : String(error)}`);
+      console.warn(`[${this.executor}-trajectory] state capture for turn ${turn} failed: ${error instanceof Error ? error.message : String(error)}`);
       return undefined;
     }
   }
@@ -187,8 +203,22 @@ export class JiuwenSwarmTrajectory {
   /** A model call is about to be made: the turn before it is over, and this one begins with its exact input. */
   modelRequest(input: ModelCallInput): Promise<void> {
     if (!this.recorder) return Promise.resolve();
+    const enteredAt = performance.now();
+    const prevBoundaryAt = Math.max(this.lastModelCompletedAt ?? 0, this.lastToolObservedAt ?? 0);
+    const interTurnGapMs = prevBoundaryAt > 0 ? Math.round(enteredAt - prevBoundaryAt) : undefined;
     return this.run("model_request", async () => {
-      await this.stage("commit_pending", () => this.commitPending());
+      const queueWaitMs = Math.round(performance.now() - enteredAt);
+      // This is one tool/model boundary: the previous turn's after-state and
+      // the next turn's before-state may share its freshly verified tree.
+      // Keep the in-memory barrier's double reads while holding the workspace
+      // lease once; never cache by file metadata or reuse across boundaries.
+      const tCapture = performance.now();
+      const view = await this.stage("capture_state", () => this.captureState(this.turn + 1));
+      const captureStateMs = Math.round(performance.now() - tCapture);
+      const tCommit = performance.now();
+      await this.stage("commit_pending", () => this.commitPending(view?.read<AgentStateRef>("workspace")));
+      const commitPendingMs = Math.round(performance.now() - tCommit);
+      const prevCommitTiming = this.recorder!.consumeTurnTiming();
       this.turn += 1;
       // The call's own number, taken while this queued step owns the counter. Held against the
       // identity the gateway minted, so a call that finishes after a later one was dispatched still
@@ -197,17 +227,41 @@ export class JiuwenSwarmTrajectory {
       if (input.call) this.callTurns.set(input.call, turn);
       this.callResponseId = undefined;
       const history = input.history as never[];
-      await this.stage("before_turn", () => this.recorder!.beforeTurn({ turn, history }));
-      // Same order as the built-in loop: the turn opens, then its context assembler captures the
-      // input state and hands the view to the recorder, which is what puts a checkpoint in the
-      // snapshot `beforeTurn` just took without one.
-      const view = await this.stage("capture_state", () => this.captureState(turn));
-      if (view) await this.stage("capture_input_state", () => this.recorder!.captureInputState(view, turn, history));
+      // Capture the input checkpoint before writing the turn's before-state to avoid an extra
+      // workspace scan. A failed view capture still falls back to the ordinary before-state.
+      const tBefore = performance.now();
+      await this.stage("before_turn", () => this.recorder!.beforeTurn({ turn, history },
+        () => Promise.resolve(view)));
+      const beforeTurnMs = Math.round(performance.now() - tBefore);
       // The trace is a separate entry point, not part of the assembly argument: `afterAssembly`
       // reads only `modelInput` and folds in whatever `trace()` last recorded. The built-in loop
       // calls them in this order too (its assembler's onTrace runs before the turn is assembled).
-      this.recorder!.trace(assemblyTrace(input));
+      this.recorder!.trace(assemblyTrace(input, this.executor));
+      const tAssembly = performance.now();
       await this.stage("after_assembly", () => this.recorder!.afterAssembly({ turn, assembly: { history, modelInput: input } }));
+      const afterAssemblyMs = Math.round(performance.now() - tAssembly);
+      const assemblyTiming = this.recorder!.consumeTurnTiming();
+      const totalPrepareMs = Math.round(performance.now() - enteredAt);
+      const timingSummary = {
+        executor: this.executor, sessionId: this.sessionId, trajectoryId: this.trajectoryId, turn,
+        ...(interTurnGapMs !== undefined ? { interTurnGapMs } : {}),
+        ...(this.lastModelCompletedMs !== undefined ? { prevModelCompletedMs: this.lastModelCompletedMs } : {}),
+        queueWaitMs, captureStateMs, commitPendingMs, beforeTurnMs, afterAssemblyMs, totalPrepareMs,
+        ...(this.lastStateCaptureMetrics ? {
+          stateCapture: {
+            attempts: this.lastStateCaptureMetrics.attempts,
+            providerMs: Object.fromEntries(Object.entries(this.lastStateCaptureMetrics.providerMs).map(([k, v]) => [k, Math.round(v)])),
+          },
+        } : {}),
+        ...(this.lastSnapshotMetrics ? { workspaceSnapshot: summarizeSnapshotMetrics(this.lastSnapshotMetrics) } : {}),
+        ...(Object.keys(prevCommitTiming).length ? { prevCommit: prevCommitTiming } : {}),
+        assembly: assemblyTiming,
+      };
+      this.lastModelCompletedMs = undefined;
+      runLog.info("trajectory.turn_timing", timingSummary);
+      if (process.env.SCIENCE_AGENT_TRACE_GATEWAY_PROGRESS === "1" || totalPrepareMs >= 2_000) {
+        console.info(`[trajectory-timing] ${JSON.stringify(timingSummary)}`);
+      }
     });
   }
 
@@ -231,7 +285,10 @@ export class JiuwenSwarmTrajectory {
     }
     const identity = { turn: boundTurn, ...(responseId ? { responseId } : {}) };
     return this.run("model_completed", async () => {
+      const t0 = performance.now();
       await this.stage("model_completed", () => this.recorder!.modelCompleted(turn, identity));
+      this.lastModelCompletedMs = Math.round(performance.now() - t0);
+      this.lastModelCompletedAt = performance.now();
       this.pending = { history: [...history, turn.assistantMessage], modelTurn: turn, turn: boundTurn };
     });
   }
@@ -241,6 +298,7 @@ export class JiuwenSwarmTrajectory {
     if (!this.recorder) return;
     this.results.set(input.call.id, { content: input.content, isError: input.isError, ...(input.details !== undefined ? { details: input.details } : {}) });
     await this.recorder.recordObservation({ ...input, call: input.call as never, sequence: this.sequence++ });
+    this.lastToolObservedAt = performance.now();
   }
 
   /** The evidence an event carries: which run, turn, response and model input it belongs to. */
@@ -273,7 +331,7 @@ export class JiuwenSwarmTrajectory {
         // flight the announcement may belong to that one, and a false alarm sends
         // an operator after an id swap that did not happen.
         if (this.recordedResponseIds.size === 0 && ids.length > 0 && !ids.includes(announced)) {
-          console.warn(`[jiuwenswarm-trajectory] adapter announced ${announced} for a call recorded as ${ids.join(", ")}`);
+          console.warn(`[${this.executor}-trajectory] adapter announced ${announced} for a call recorded as ${ids.join(", ")}`);
         }
       }
       this.callResponseId = announced;
@@ -294,7 +352,7 @@ export class JiuwenSwarmTrajectory {
     });
   }
 
-  private async commitPending(): Promise<void> {
+  private async commitPending(capturedWorkspace?: AgentStateRef): Promise<void> {
     const pending = this.pending;
     if (!pending) return;
     this.pending = undefined;
@@ -307,6 +365,28 @@ export class JiuwenSwarmTrajectory {
     });
     await this.recorder!.afterTurn({
       turn: pending.turn, history: pending.history as never[], modelTurn: pending.modelTurn as never, results: results as never,
-    });
+    }, capturedWorkspace);
   }
+}
+
+function summarizeSnapshotMetrics(metrics: CommittedSnapshotMetrics) {
+  return {
+    reusedHead: metrics.reusedHead,
+    external: metrics.external,
+    busyFallback: metrics.busyFallback,
+    lockWaitMs: Math.round(metrics.lockWaitMs),
+    snapshotMs: Math.round(metrics.snapshotMs),
+    refCommitMs: Math.round(metrics.refCommitMs),
+    totalMs: Math.round(metrics.totalMs),
+    ...(metrics.snapshot ? {
+      files: metrics.snapshot.files,
+      bytesHashed: metrics.snapshot.bytesHashed,
+      bytesCopied: metrics.snapshot.bytesCopied,
+      cacheHits: metrics.snapshot.cacheHits,
+      reverifiedObjects: metrics.snapshot.reverifiedObjects,
+      workerHashedFiles: metrics.snapshot.workerHashedFiles,
+      hashMs: Math.round(metrics.snapshot.hashMs),
+      treePutMs: Math.round(metrics.snapshot.treePutMs),
+    } : {}),
+  };
 }

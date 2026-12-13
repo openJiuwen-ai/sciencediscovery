@@ -94,6 +94,12 @@ export function classifyRunFailure(error: unknown): RunFailureCode {
   if (error instanceof Error && "code" in error && error.code === "model-credential-missing") {
     return "model-credential-missing";
   }
+  // Hyperbot is selected but has no usable connection settings. The factory sets
+  // the code so the card can point at Settings › Hyperbot connection instead of
+  // falling into the "unexpected run error" catch-all (#2173).
+  if (error instanceof Error && "code" in error && error.code === "hyperbot-unconfigured") {
+    return "hyperbot-unconfigured";
+  }
   // Read from the message as written: a code is an identifier, and one of them
   // (`SESSION_MODEL_UNAVAILABLE`) is upper snake, so lowercasing before this would make
   // it unrecognisable. Everything below reads the lowered copy it always has.

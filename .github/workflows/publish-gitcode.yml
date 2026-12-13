@@ -65,6 +65,10 @@ on:
         description: "Branch/commit in the GitCode repo the tag points at"
         type: string
         default: "main"
+      package-backend:
+        description: "Backend in the Linux artifact name: hyperbot or jiuwenswarm"
+        type: string
+        default: hyperbot
       require-unified-version:
         description: >-
           Whether every artifact must record the same version. A Package build
@@ -111,6 +115,7 @@ jobs:
       GC_TAG: ${{ inputs['gitcode-tag'] }}
       GC_VERSION: ${{ inputs['gitcode-version'] }}
       GC_TARGET: ${{ inputs['gitcode-target'] }}
+      GC_BACKEND: ${{ inputs['package-backend'] }}
       GC_UNIFIED_VERSION: ${{ inputs['require-unified-version'] }}
       GC_LABEL: ${{ inputs['build-label'] }}
       GC_MACOS_UNSIGNED: ${{ inputs['macos-dmg-unsigned'] }}
@@ -139,13 +144,26 @@ jobs:
           # The version used for names comes from the artefacts that passed the
           # gate, never from an input: Linux records it in VERSION, the desktop
           # installers carry it in their file names. All of them must agree.
+          case "$GC_BACKEND" in
+            hyperbot) linux_backend_suffix="-hyperbot" ;;
+            jiuwenswarm) linux_backend_suffix="" ;;
+            *) echo "::error::unexpected Linux package backend: $GC_BACKEND"; exit 1 ;;
+          esac
           : > versions.txt
           while IFS= read -r vf; do
             sed -n 's/^sciencediscovery=//p' "$vf" >> versions.txt
           done < <(find artifacts -name VERSION -type f)
           while IFS= read -r f; do
             b=$(basename "$f")
-            v=$(printf '%s\n' "$b" | sed -E 's/^ScienceDiscovery-(.+)-(linux-(x86_64|aarch64)|win-x64-setup\.exe|mac-arm64\.dmg)$/\1/')
+            v=$(printf '%s\n' "$b" | sed -E "s/^ScienceDiscovery-(.+)(${linux_backend_suffix}-linux-(x86_64|aarch64)|-win-x64-setup\.exe|-mac-arm64\.dmg)$/\1/")
+            case "$b" in
+              ScienceDiscovery-*-linux-x86_64|ScienceDiscovery-*-linux-aarch64)
+                if [ "$v" = "$b" ] || { [ "$GC_BACKEND" = jiuwenswarm ] && [[ "$v" = *-hyperbot ]]; }; then
+                  echo "::error::unexpected Linux package for backend ${GC_BACKEND}: ${b}"
+                  exit 1
+                fi
+                ;;
+            esac
             [ "$v" = "$b" ] || printf '%s\n' "$v" >> versions.txt
           done < <(find artifacts -type f)
           sort -u versions.txt | grep -v '^$' > versions.uniq || true
@@ -226,6 +244,10 @@ jobs:
               *) continue ;;
             esac
             cp "$f" "upload/ScienceDiscovery-${BUILD_LABEL}-${suffix}"
+            # Checksum the published filename so separately replaced packages
+            # keep a matching checksum sidecar.
+            asset="ScienceDiscovery-${BUILD_LABEL}-${suffix}"
+            ( cd upload && sha256sum -- "$asset" > "$asset.sha256" )
           done < <(find artifacts -type f)
           if [ -z "$(ls -A upload)" ]; then
             echo "::error::no package artefact matched the expected names"

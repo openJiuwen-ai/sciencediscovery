@@ -1,6 +1,6 @@
 ---
 name: idea-tree-team
-description: "Use when the composer message starts with /idea-tree or /idea-tree-team, or the user explicitly asks for autonomous Idea Tree research: prepare supplied inputs for the research and explain its saved results."
+description: Prepare inputs for autonomous Idea Tree research and explain saved results. Use when the message starts with /idea-tree or /idea-tree-team, or the user explicitly requests Idea Tree research.
 ---
 
 # Idea Tree Research

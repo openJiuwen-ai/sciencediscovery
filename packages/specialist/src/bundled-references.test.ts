@@ -12,7 +12,11 @@ async function findSkillRoots(root: URL): Promise<URL[]> {
     // `.e2e-data` is a run directory, not repository content: an inspection
     // leaves a partial checkout there that holds SKILL.md without the
     // resources those links name.
-    if ([".git", ".sciencediscovery-data", ".e2e-data", ".tmp", "node_modules"].includes(entry.name)) continue;
+    // `.sciencediscovery-data-persistent` is this checkout's durable data root;
+    // `.sciencediscovery-data` is its compatibility symlink. Both are local
+    // state, not repository content, and a managed JiuwenSwarm install inside
+    // them holds Skills whose resource files live outside this checkout.
+    if ([".git", ".sciencediscovery-data", ".sciencediscovery-data-persistent", ".e2e-data", ".tmp", "node_modules"].includes(entry.name)) continue;
     if (entry.isDirectory()) {
       roots.push(...await findSkillRoots(new URL(`${entry.name}/`, root)));
     } else if (entry.name === "SKILL.md") {

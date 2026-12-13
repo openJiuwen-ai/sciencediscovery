@@ -22,6 +22,7 @@ const FAILURE_MESSAGE_KEYS: Record<RunFailureCode, MessageKey> = {
   SESSION_MODEL_UNAVAILABLE: "composer.modelUnavailable",
   "invalid-tool-call": "runFailure.invalid-tool-call",
   "model-credential-missing": "runFailure.model-credential-missing",
+  "hyperbot-unconfigured": "runFailure.hyperbot-unconfigured",
   "rate-limited": "runFailure.rate-limited",
   "semantic-error": "runFailure.semantic-error",
   "server-error": "runFailure.server-error",

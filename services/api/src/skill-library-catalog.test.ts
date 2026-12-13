@@ -20,7 +20,7 @@ import { dirname, resolve } from "node:path";
 
 import { fileURLToPath } from "node:url";
 
-import { BUNDLED_SKILL_IDS, SkillCatalog } from "@sciencediscovery/specialist";
+import { BUNDLED_SKILL_IDS, SkillCatalog, validateSkillPackage } from "@sciencediscovery/specialist";
 import { BUILT_IN_SKILL_LIBRARY_ID } from "@sciencediscovery/schema";
 import { ideaTreeRepositoryForSession } from "./idea-tree/python-client.js";
 import { createIdeaTreeAuthorityRegistry } from "@sciencediscovery/idea-tree";
@@ -45,6 +45,46 @@ function skillPackage(name: string, description = "A test skill for library comm
     }],
   };
 }
+
+test("reviewed Skill publication reuses a stored receipt after restart and an unrelated commit", async (context) => {
+  const dataDir = await temporaryDataDir();
+  context.after(() => rm(dataDir, { force: true, recursive: true }));
+  const catalog = new SkillLibraryCatalog(dataDir);
+  await catalog.load();
+  const libraryId = "reviewed-library";
+  const draftId = "existing-reviewed-draft";
+  const pkg = skillPackage("reviewed-skill");
+  await catalog.create({ id: libraryId });
+  const { version: published } = await catalog.commitVersion(libraryId, {
+    author: { kind: "user", name: "Reviewed Skill draft" },
+    evaluation: { review: { draftId, source: "agent" } },
+    operations: [{ package: pkg, type: "upsert" }],
+  });
+  const { version: unrelated } = await catalog.commitVersion(libraryId, {
+    author: { kind: "user" },
+    baseVersionId: published!.id,
+    operations: [{ package: skillPackage("unrelated-skill"), type: "upsert" }],
+  });
+  const reopened = new SkillLibraryCatalog(dataDir);
+  await reopened.load();
+
+  const files = new Map(pkg.files.map(({ path, content }) => [path, Buffer.from(content)]));
+  const { detail } = validateSkillPackage(files);
+  const prepared = { detail, files, provenance: { source: "agent" as const } };
+  const receipt = await reopened.publishReviewedDraft(libraryId, draftId, prepared);
+  assert.equal(receipt.versionId, published!.id);
+  assert.equal(receipt.contentHash, published!.contentHash);
+  assert.equal(reopened.get(libraryId)?.headVersionId, unrelated!.id);
+  assert.equal((await reopened.listVersions(libraryId)).length, 2);
+
+  const [first, retry] = await Promise.all([
+    reopened.publishReviewedDraft(libraryId, "another-draft", prepared),
+    reopened.publishReviewedDraft(libraryId, "another-draft", prepared),
+  ]);
+  assert.notEqual(first.versionId, published!.id);
+  assert.deepEqual(retry, first);
+  assert.equal((await reopened.listVersions(libraryId)).length, 3);
+});
 
 test("skill libraries commit batches atomically, diff versions, and rollback by creating a new version", async () => {
   const dataDir = await temporaryDataDir();

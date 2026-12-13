@@ -581,12 +581,11 @@ def read_web_page_content_hash(
 ) -> dict[str, Any]:
     """O(1) lookup of one WebPage's content_hash, for the API server's
     /api/sessions/<sid>/web-pages/<id>/content reverse proxy. Replaces pulling
-    the whole /subgraph just to read one node's hash. Returns
-    ``{"content_hash": null, "reason": "memory_graph_unreachable"}`` when the
-    graph is down vs ``{"content_hash": null}`` for not-found / no-body, so the
-    API server can return 502 for an outage and 404 for a genuine absence."""
-    content_hash, reason = get_web_page_content_hash(session_id, web_page_id)
-    return {"content_hash": content_hash, "reason": reason}
+    the whole /subgraph just to read one node's hash. ``found`` distinguishes
+    a missing page from a stored search result without a body. ``reason``
+    identifies a graph outage."""
+    content_hash, found, reason = get_web_page_content_hash(session_id, web_page_id)
+    return {"content_hash": content_hash, "found": found, "reason": reason}
 
 
 # --- Read: query/* (cross-session search + chain) ----------------------------

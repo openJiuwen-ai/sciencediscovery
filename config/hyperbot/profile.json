@@ -1,0 +1,12 @@
+{
+  "base": "personal",
+  "extensions": ["./extension.mjs"],
+  "disableFeatures": [
+    "bot-handoff",
+    "run-steering",
+    "schedules",
+    "webhooks",
+    "app-connections",
+    "desktop-cua"
+  ]
+}

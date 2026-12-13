@@ -53,6 +53,7 @@ test("a nearly spent case budget still gives every poll a full second, and exhau
 test("a transient read failure is retried and does not end the chain", async () => {
   let time = 0;
   let reads = 0;
+  const afterRead: number[] = [];
   const result = await waitForRunChainSettled<Run>("root", {
     now: () => time,
     sleep: async () => { time += 250; },
@@ -63,7 +64,9 @@ test("a transient read failure is retried and does not end the chain", async () 
       if (reads === 1) throw new Error("apiRequestContext.fetch: Timeout 5000ms exceeded.");
       return { runs: [root("completed")], activity: { executions: [], timers: [] } };
     },
+    afterRead: async () => { afterRead.push(reads); },
   });
   assert.equal(result.run.id, "root");
   assert.equal(reads, 2, "the first read failed and the second one settled the chain");
+  assert.deepEqual(afterRead, [2], "the journey action runs after the successful observation only");
 });

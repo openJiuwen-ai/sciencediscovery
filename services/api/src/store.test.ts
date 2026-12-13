@@ -48,6 +48,30 @@ import { generateSshKeyPair } from "@sciencediscovery/executor";
 import { encryptModelApiToken } from "./store/secrets.js";
 import { normalizeMemoryGraphSettings } from "./store/settings.js";
 
+test("Runner recovery policy is opt-in, validated and persisted independently of runtime settings", async t => {
+  const root = resolve(process.cwd(), ".tmp/r", `recovery-${randomUUID()}`);
+  const store = new SessionStore(root); await store.load();
+  t.after(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
+  const project = await store.createProject("Recovery policy");
+  const session = await store.createSession(project.id, "Default", {}, {}, { allowUnconfiguredModel: true });
+  assert.equal(session.runnerRecovery, undefined);
+  const asked = await store.createSession(project.id, "Interactive", {}, { runnerRecovery: "ask" }, { allowUnconfiguredModel: true });
+  assert.equal(asked.runnerRecovery, "ask");
+  const before = structuredClone(session.settingsOverrides);
+  await store.updateSession(session.id, { runnerRecovery: "ask" });
+  assert.deepEqual(session.settingsOverrides, before);
+  const invalid = JSON.parse('{"runnerRecovery":"automatic"}');
+  await assert.rejects(store.updateSession(session.id, invalid), /Invalid Runner recovery policy/);
+  await assert.rejects(store.createSession(project.id, "Invalid", {}, invalid, { allowUnconfiguredModel: true }), /Invalid Runner recovery policy/);
+  assert.equal(store.getSession(session.id)?.runnerRecovery, "ask", "rejection preserves the saved policy");
+  const reopened = new SessionStore(root); await reopened.load();
+  t.after(() => reopened.close());
+  assert.equal(reopened.getSession(session.id)?.runnerRecovery, "ask");
+  assert.equal(reopened.getSession(asked.id)?.runnerRecovery, "ask");
+  await reopened.updateSession(session.id, { runnerRecovery: "fail" });
+  assert.equal(reopened.getSession(session.id)?.runnerRecovery, "fail");
+});
+
 test("CFG connector proposals require a user decision and preserve inherited connectors", async (context) => {
   const root = resolve(process.cwd(), ".tmp", `connector-configuration-${randomUUID()}`);
   context.after(() => rm(root, { recursive: true, force: true }));

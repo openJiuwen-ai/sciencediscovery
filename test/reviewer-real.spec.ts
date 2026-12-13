@@ -185,7 +185,7 @@ test("a real run completes while its automatic Quick review lands afterwards", {
       async () => {
         const run = await sendMessage(page, fixture!.session.id, QUICK_PROMPT);
         const terminal = await waitForRunTerminal(page, fixture!.session.id, run.id, 420_000);
-        expect(terminal.status, "the main run should complete rather than be interrupted by its review").toBe("completed");
+        expect(terminal.status, terminal.error ?? "the main run should complete rather than be interrupted by its review").toBe("completed");
         // The artifact is what the audit reviews; a run that answered without
         // declaring one cannot schedule it, and that is a product-level failure.
         await markdownArtifact(page, fixture!.session.id);
@@ -306,7 +306,7 @@ test("a real Deep review reaches a terminal state with non-blank source verifica
       async () => {
         const run = await sendMessage(page, fixture!.session.id, DEEP_PROMPT);
         const terminal = await waitForRunTerminal(page, fixture!.session.id, run.id, 420_000);
-        expect(terminal.status, "the run that produces the reviewed report should complete").toBe("completed");
+        expect(terminal.status, terminal.error ?? "the run that produces the reviewed report should complete").toBe("completed");
         reportName = (await markdownArtifact(page, fixture!.session.id)).logicalName;
       },
     );

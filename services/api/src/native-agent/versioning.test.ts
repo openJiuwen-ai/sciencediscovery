@@ -423,3 +423,47 @@ test("a leftover id from another turn is never attributed to this record (#1133)
     assert.equal(record?.evidence.responseId, undefined);
   } finally { recorder.close(); }
 });
+
+test("NativeAgent scans the workspace once per boundary and shares adjacent turn snapshots", async (t) => {
+  await mkdir(resolve(".tmp"), { recursive: true });
+  const root = await mkdtemp(resolve(".tmp/native-boundary-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const workspace = resolve(root, "workspace"); await mkdir(workspace);
+  const dataDir = resolve(root, "data");
+  await writeFile(resolve(workspace, "input.txt"), "seed");
+  const scans = t.mock.method(VersionStore.prototype, "putWorkspaceFile");
+  let turn = 0;
+  const tool: NonNullable<WorkspaceAgentOptions["mcpTools"]>[number] = {
+    name: "mutate_file", description: "Mutate", displayName: "Mutate", inputSchema: { type: "object" },
+    sourceId: "test", toolId: "mutate", routing: { keywords: ["mutate"], mode: "prefer", priority: 1 },
+    async execute() {
+      await writeFile(resolve(workspace, "input.txt"), "mutated");
+      return "ok";
+    },
+  };
+  const streamer: ModelTurnStreamer = async () => {
+    turn += 1;
+    if (turn === 1) {
+      return {
+        assistantMessage: { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "mutate_file", arguments: "{}" } }] },
+        toolCalls: [{ id: "c1", name: "mutate_file", args: {} }],
+      };
+    }
+    return { assistantMessage: { role: "assistant", content: "finished" }, toolCalls: [] };
+  };
+  const reset = setModelTurnStreamerForTest(streamer);
+  try {
+    const profile = createMainAgentProfile({ connectorIds: [], gatewayThreadId: "native-boundary", runTimeoutMs: 0, workspaceRoot: workspace });
+    await createAgentRun(profile, {
+      createAgent: createNativeAgent,
+      workspace: {
+        config: { baseUrl: "http://model.test", dataDir, model: "stub" },
+        enabledConnectorIds: [], mcpTools: [tool], workspaceRoot: workspace,
+        executePython: async () => { throw new Error("not called"); },
+        executeShell: async () => { throw new Error("not called"); },
+      },
+    }, { agentRunId: "traj-native-boundary", requestExecutionId: "req-native-boundary", history: [], prompt: "mutate", purpose: "initial" }).execute();
+    // Turn 0 before (1 scan) + Turn 0 after tool (1 scan) -> Turn 1 before reuses Turn 0 after (0 scans) -> Turn 1 final no-tool turn reuses Turn 1 before (0 scans) = 2 scans total (down from 8).
+    assert.equal(scans.mock.callCount(), 2);
+  } finally { reset(); }
+});

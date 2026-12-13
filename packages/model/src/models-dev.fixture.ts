@@ -57,6 +57,15 @@ export const MODELS_DEV_FIXTURE: ModelsDevPayload = {
     doc: "https://api-docs.deepseek.com/quick_start/pricing",
     id: "deepseek",
     models: {
+      "deepseek-v4-flash": {
+        cost: { cache_read: 0.0028, input: 0.14, output: 0.28 },
+        id: "deepseek-v4-flash",
+        limit: { context: 1_000_000, output: 384_000 },
+        modalities: { input: ["text"], output: ["text"] },
+        name: "DeepSeek V4 Flash",
+        reasoning: true,
+        reasoning_options: [{ type: "toggle" }, { type: "effort", values: ["low", "high", "max"] }],
+      },
       "deepseek-v4-pro": {
         cost: { cache_read: 0.014, input: 0.55, output: 2.2 },
         id: "deepseek-v4-pro",

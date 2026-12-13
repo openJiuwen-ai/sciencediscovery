@@ -65,6 +65,39 @@ test("the complete payload gate still rejects exact build roots even in approved
   }
 });
 
+test("payload gate excludes hyperbot from HOME and .worktrees while still scanning build roots", () => {
+  const root = mkdtempSync(join(tmpdir(), "hyperbot-scan-test-"));
+  const repository = fileURLToPath(new URL("../../", import.meta.url));
+  const source = readFileSync(join(repository, "scripts/binary-release/build-payload.sh"), "utf8");
+  const start = source.indexOf("assert_no_build_paths() {");
+  const fn = source.slice(start, source.indexOf("\n}\n", start) + 3)
+    .replace('"${HOME:-}"', '"/home/runner"').replace('"${USERPROFILE:-}"', '""');
+  const run = (shared) => spawnSync("bash", ["-c",
+    `set -euo pipefail\nrepository_root=$1\nshared_dir=$2\noutput=$3\n${fn}\nassert_no_build_paths "$3"`,
+    "test", repository, shared, root], { encoding: "utf8" });
+  try {
+    const sbom = join(root, "hyperbot/worker/site-packages/demo-1.0.dist-info/sboms/demo.cyclonedx.json");
+    mkdirSync(dirname(sbom), { recursive: true });
+    writeFileSync(sbom, JSON.stringify({
+      ref: "path+file:///home/runner/work/demo/demo#1.0.0",
+    }));
+    const worktree = join(root, "hyperbot/worker/site-packages/openjiuwen/worktree.py");
+    mkdirSync(dirname(worktree), { recursive: true });
+    writeFileSync(worktree, "base = os.path.join(root, \".worktrees\")\n");
+    // Generic needles inside hyperbot must not fail the gate.
+    assert.equal(run(join(root, "stage")).status, 0, run(join(root, "stage")).stderr);
+    // Exact build roots remain unconditional, including under hyperbot/.
+    const leaked = join(root, "hyperbot/server/package.json");
+    mkdirSync(dirname(leaked), { recursive: true });
+    writeFileSync(leaked,
+      JSON.stringify({ dependencies: { x: `file://${repository}/dist/.hyperbot-cache/pkg` } }));
+    assert.notEqual(run(join(root, "stage")).status, 0,
+      "repository_root under hyperbot must still fail");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 /** #1006's acceptance case: a payload whose only `/home/runner` hits are the two
  *  approved SBOM references must pass *both* checks — the payload scan above and
  *  the assembled-artifact scan here. Drives the real function out of
@@ -118,6 +151,12 @@ test("the assembled-artifact gate passes approved SBOM references and still fail
     // here and is caught only by the payload scan above.
     assert.equal(scan('{"private":"/home/runner/private/key"}').status, 0,
       "HOME is deliberately not scanned on the assembled artifact");
+    // Product runtimes embed a `.worktrees` feature name; the binary gate must
+    // not treat that as this build agent's workspace marker.
+    assert.equal(scan('base = os.path.join(root, ".worktrees")').status, 0,
+      ".worktrees product bytes must not fail the assembled gate");
+    assert.notEqual(scan('checkout lives under .missioncrew/agent').status, 0,
+      "MissionCrew workspace markers must still fail");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

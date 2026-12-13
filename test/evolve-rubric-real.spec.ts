@@ -62,7 +62,9 @@ const RUBRIC = [
 
 /** The design is allowed to finish a no-confirm turn with a sentence rather
  *  than the tool call; one bounded continuation is enough. */
-const CONTINUATION = "请按上面的三条标准作为冻结 rubric，使用 llm_judge 评分模式（由评分模型按 0-10 打分），完成余下检查点并启动搜索。不得改用 custom_script、dataset_metric、test_gate 或 npu_job。";
+const SEARCH_SETTINGS = "搜索用 4 次扩展和 2 个 worker，预算工具和启动工具均沿用当前会话的模型思考模式和强度。";
+
+const CONTINUATION = "请按上面的三条标准作为冻结 rubric，使用 llm_judge 评分模式（由评分模型按 0-10 打分），完成余下检查点并启动搜索。不得改用 custom_script、dataset_metric、test_gate 或 npu_job。" + SEARCH_SETTINGS;
 
 let desktop: ChildProcess | undefined;
 
@@ -147,7 +149,7 @@ test.describe("Rubric scoring on a real model", {
       await journey.step("Send the judged design", "The setup dialog keeps the task and the no-confirm pace.", async () => {
         const area = page.locator("#composer-textarea");
         await expect(area).toBeVisible({ timeout: 30_000 });
-        await area.fill(`/evolve-design --no-confirm ${TASK}\n\n评分标准（冻结的 rubric）：\n${RUBRIC}`);
+        await area.fill(`/evolve-design --no-confirm ${TASK}\n\n评分标准（冻结的 rubric）：\n${RUBRIC}\n\n${SEARCH_SETTINGS}`);
         await area.press("Enter");
 
         const dialog = page.locator(".evolve-create");
@@ -245,7 +247,19 @@ test.describe("Rubric scoring on a real model", {
 
         const finished = (await api<any[]>(page, searchList())).find((run) => run.id === latest.id)!;
         metrics.search = finished;
-        expect(["succeeded", "budget_exhausted"], "the search must finish normally").toContain(finished.status);
+        const terminalEvent = events.map(record => record.event).findLast(event => event?.type === "search_finished");
+        // Keep the failure actionable in the job log even if Playwright's full
+        // trace is too large to download. The log contains no model output.
+        const diagnostic = {
+          failureCode: finished.failure?.code,
+          stopReason: terminalEvent?.stopReason,
+          attempts: terminalEvent?.attempts,
+          evaluated: terminalEvent?.evaluated,
+          tokens: finished.tokens,
+          thinking: finished.goal?.thinking,
+          maxTokensPerCall: finished.goal?.budget?.maxTokensPerCall,
+        };
+        expect(["succeeded", "budget_exhausted"], `the search must finish normally: ${JSON.stringify(diagnostic)}`).toContain(finished.status);
         const evaluated = events
           .map((record) => record.event)
           .filter((event) => event?.type === "evaluated"

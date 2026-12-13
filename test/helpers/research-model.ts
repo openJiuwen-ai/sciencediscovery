@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { discoveryCall, scenarioMessages } from "./tool-discovery.mjs";
+import { isCompactionRequest, restoreFixtureHistory, summarizeFixtureHistory } from "./model-compaction.ts";
 
 type Message = { role?: string; content?: unknown; tool_calls?: Array<{ id?: string }> };
 export type ResearchStep = {
@@ -19,8 +21,9 @@ export type ResearchRequest = { messages: Message[]; results: string[]; route: s
 export type ResearchScriptStep = ResearchStep | ((request: ResearchRequest) => ResearchStep);
 
 /** Each child is identified by LR_CHILD_<name> in its actual delegated prompt.
- * Progress is derived from tool-call IDs in actual model history, not a shared
- * mutable child counter. Provider retries replay the same response.
+ * Progress is derived from tool-call IDs in actual model history and fixture
+ * checkpoints, not a shared mutable child counter. Provider retries replay the
+ * same response.
  */
 export async function researchModel(scripts: Record<string, ResearchScriptStep[]>, options: {
   summary?: (messages: Message[]) => string;
@@ -49,32 +52,31 @@ export async function researchModel(scripts: Record<string, ResearchScriptStep[]
       const body = JSON.parse(Buffer.concat(chunks).toString()) as {
         messages?: Message[]; tools?: Array<{ function?: { name?: string } }>;
       };
-      const messages = body.messages ?? [];
+      const messages: Message[] = scenarioMessages(body.messages ?? []);
       const offered = (body.tools ?? []).map(t => t.function?.name ?? "");
       const system = messages.filter(m => m.role === "system").map(m => String(m.content)).join("\n");
       const isChild = system.includes("Applied subagent preset general-purpose");
       const user = messages.filter(m => m.role === "user").map(m => String(m.content)).join("\n");
       // Swarm's forked compressor intentionally keeps the main tool schemas
       // for prefix reuse. Identify its final instruction, not tools.length.
-      const last = messages.at(-1);
-      const isSummary = last?.role === "user" && typeof last.content === "string"
-        && last.content.includes("Do NOT call any tools.")
-        && last.content.includes("<coverage_check>") && last.content.includes("<state_snapshot>");
+      const isSummary = isCompactionRequest(messages);
       const route = isSummary ? "summary" : !offered.length ? "title" : isChild ? /LR_CHILD_([a-z]+)/.exec(user)?.[1] : "main";
       if (!route) throw new Error("Child request has no delegated identity marker");
       const prefix = `lr_${route}_`;
-      const prior = messages.filter(m => m.role === "assistant").flatMap(m => m.tool_calls ?? [])
+      const history = restoreFixtureHistory(messages);
+      const prior = history.filter(m => m.role === "assistant").flatMap(m => m.tool_calls ?? [])
         .map(t => t.id ?? "").filter(id => id.startsWith(prefix)).map(id => Number(id.slice(prefix.length).split("_")[0]));
       let index = prior.length ? Math.max(...prior) + 1 : 0;
-      const results = messages.filter(m => m.role === "tool").map(m => typeof m.content === "string" ? m.content : JSON.stringify(m.content));
+      const results = history.filter(m => m.role === "tool").map(m => typeof m.content === "string" ? m.content : JSON.stringify(m.content));
       if (route !== "title" && route !== "summary" && options.stepIndex) index = options.stepIndex({ messages, results, route, index });
-      if (route === "summary" && !options.summary) throw new Error("Unexpected compression request without a summary fixture");
-      const selected = route === "summary" ? { text: options.summary!(messages) }
+      const selected = route === "summary" ? { text: (options.summary ?? summarizeFixtureHistory)(messages) }
         : route === "title" ? { text: options.summary?.(messages) ?? "Local research fixture" } : scripts[route]?.[index];
-      const step = typeof selected === "function" ? selected({ messages, results, route, index }) : selected;
+      let step = typeof selected === "function" ? selected({ messages, results, route, index }) : selected;
       if (!step) throw new Error(`Unexpected model step ${route}:${index}`);
+      const discovery = discoveryCall(body, (step.tools ?? []).map(tool => tool.name));
+      if (discovery) step = { tools: [{ name: "tool_search", arguments: JSON.parse(discovery.function.arguments) }] };
       for (const tool of step.tools ?? []) if (!offered.includes(tool.name)) throw new Error(`Tool not offered: ${route}:${tool.name}`);
-      const call = { route, step: index, startedAt: Date.now(), tools: offered, results, messages,
+      const call = { route, step: discovery ? -1 : index, startedAt: Date.now(), tools: offered, results, messages: body.messages ?? [],
       } as typeof calls[number];
       calls.push(call);
       if (step.httpStatus) {
@@ -92,7 +94,7 @@ export async function researchModel(scripts: Record<string, ResearchScriptStep[]
       if (step.gate) await Promise.race([gate(step.gate).promise, closed]);
       if (cancelled) { call.aborted = true; return; }
       if (step.tools) response.write(chunk({ tool_calls: step.tools.map((tool, i) => ({
-        index: i, id: `${prefix}${index}_${i}`, type: "function",
+        index: i, id: discovery?.id ?? `${prefix}${index}_${i}`, type: "function",
         function: { name: tool.name, arguments: tool.rawArguments ?? JSON.stringify(tool.arguments) },
       })) }));
       if (step.text) response.write(chunk({ content: step.text }));

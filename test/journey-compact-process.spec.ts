@@ -15,6 +15,7 @@
 
 import { expect } from "@playwright/test";
 import { test } from "./helpers/e2e.ts";
+import { isHyperbotBackend } from "./helpers/task-delegation.ts";
 import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 import { cleanupJourney, createProjectAndSession, openProjectSession, scriptedModel, sendUserMessage, waitForRunTerminal } from "./helpers/journeys.ts";
 
@@ -418,11 +419,12 @@ test("Skill 入口按自己的任务与草稿状态去框", { tag: "@mocked" }, 
     [{ text: "普通分析已完成。" }],
     [{ delayMs: 6500, text: "这次分析没有足够可复用知识，不创建提案。" }],
     [
-      // create_skill refuses until skill-creator has been loaded. The journeys run on JiuwenSwarm's own tools
-      // (.ci/run-e2e.sh), so the skills are installed in JiuwenSwarm and loaded with its skill_tool:
-      // ScienceDiscovery's skill-creator under this name (JiuwenSwarm has a skill-creator of its own), which
-      // the agent replays through read_skill for this very guard.
-      { tool: "skill_tool", arguments: { skill_name: "sciencediscovery-skill-creator" } },
+      // create_skill refuses until skill-creator has been loaded. JiuwenSwarm
+      // installs the Skill and loads it through skill_tool; Hyperbot stages
+      // Skills for its native read_skill, so the same guard sees that call.
+      isHyperbotBackend()
+        ? { tool: "read_skill", arguments: { name: "skill-creator" } }
+        : { tool: "skill_tool", arguments: { skill_name: "sciencediscovery-skill-creator" } },
       { tool: "create_skill", arguments: { name: skillName, description: "Validate a small local table.",
         instructions: "# Table validation\n\nRead the input table and report its row count without changing its values." } },
       { text: "草稿已生成，等待用户审核。" },

@@ -1,0 +1,28 @@
+diff --git a/apps/server/package.json b/apps/server/package.json
+index e96f698..43b50e4 100644
+--- a/apps/server/package.json
++++ b/apps/server/package.json
+@@ -14,7 +14,8 @@
+     "@hyperbot/persistence": "workspace:*",
+     "@hyperbot/platform": "workspace:*",
+     "@hyperbot/runtime": "workspace:*",
+-    "@hyperbot/web-search": "workspace:*"
++    "@hyperbot/web-search": "workspace:*",
++    "@hyperbot/skills": "workspace:*"
+   },
+   "optionalDependencies": {
+     "@hyperbot/computer": "workspace:*"
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+index 2d32db8..62bb0f1 100644
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -51,6 +51,9 @@ importers:
+       '@hyperbot/runtime':
+         specifier: workspace:*
+         version: link:../../packages/runtime
++      '@hyperbot/skills':
++        specifier: workspace:*
++        version: link:../../packages/skills
+       '@hyperbot/web-search':
+         specifier: workspace:*
+         version: link:../../packages/web-search

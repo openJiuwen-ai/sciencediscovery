@@ -143,6 +143,12 @@ function queueBackend(options: { runs?: unknown[]; streams?: Array<(server: { re
     token: "",
     request: (path: string, init?: { method?: string; body?: string }) => {
       seen.push(`${init?.method ?? "GET"} ${path}`);
+      if (path.endsWith("/workspace/upload?conflict=rename") && init?.method === "POST") {
+        return Promise.resolve({
+          errors: [],
+          uploaded: [{ originalName: "notes.txt", path: "notes-1.txt", status: "uploaded" }],
+        });
+      }
       if (path.endsWith("/runs") && (init?.method ?? "GET") === "GET") {
         return Promise.resolve([...runs]);
       }
@@ -412,6 +418,9 @@ test("the client's own channel marks the wire and its echo; a typed send does ne
   const harness = mount(backend.client);
   const close = await harness.open();
 
+  await act(async () => {
+    assert.equal(await harness.workspace.actions.uploadFiles([new File(["draft"], "notes.txt")]), true);
+  });
   void harness.workspace.actions.send("继续步骤 1/4。", "auto_continue");
   await act(async () => {
     await tick();
@@ -433,8 +442,11 @@ test("the client's own channel marks the wire and its echo; a typed send does ne
   });
   assert.deepEqual(harness.workspace.state.pendingMessage, { content: "typed question" },
     "a typed send keeps the ordinary echo");
-  assert.deepEqual(JSON.parse(backend.bodies.at(-1)!), { content: "typed question" },
-    "a typed send declares no origin");
+  assert.deepEqual(JSON.parse(backend.bodies.at(-1)!), {
+    content: "typed question",
+    references: [{ id: "notes-1.txt", kind: "workspace_file", label: "notes.txt" }],
+  }, "only the typed send takes the uploaded file, using the path assigned by the server");
+  assert.equal(harness.workspace.state.attachments.length, 0);
   closeWires();
   await act(async () => {
     await tick();

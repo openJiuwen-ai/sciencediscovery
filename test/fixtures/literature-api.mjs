@@ -3,8 +3,10 @@
 // Explicit test-only bootstrap. No production route or configuration is changed.
 import { createApiServer, closeApiServer, loadServerConfig } from '../../services/api/dist/server.js';
 import { literatureSource } from './literature-source.mjs';
-if (process.env.E2E_SWARM_EXCLUSIVE !== '1' || !process.env.SCIENCE_DISCOVERY_DATA_DIR || process.env.SCIENCE_AGENT_EXECUTOR !== 'jiuwenswarm') {
-  throw new Error('Use a dedicated data directory and E2E_SWARM_EXCLUSIVE=1');
+const executor = process.env.SCIENCE_AGENT_EXECUTOR;
+const exclusive = process.env.E2E_SWARM_EXCLUSIVE === '1' || process.env.E2E_LITERATURE_FIXTURE === '1';
+if (!exclusive || !process.env.SCIENCE_DISCOVERY_DATA_DIR || !['jiuwenswarm', 'hyperbot'].includes(executor)) {
+  throw new Error('Use a dedicated data directory with E2E_SWARM_EXCLUSIVE=1 or E2E_LITERATURE_FIXTURE=1 on jiuwenswarm/hyperbot');
 }
 const fixture = literatureSource();
 const config = loadServerConfig();

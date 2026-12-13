@@ -12,9 +12,13 @@ import type { TestContext } from "node:test";
 
 import { RefStore, VersionStore } from "@sciencediscovery/cas";
 import { RunnerClient } from "@sciencediscovery/executor";
+import { createWorkspaceTools } from "@sciencediscovery/workspace";
 import type { AgentShellExecution, ManagedExecution, ShellExecutionRequest, ShellExecutionResult } from "@sciencediscovery/schema";
 import { AgentNotifications } from "./agent-notifications.js";
+import { NotificationDispatcher } from "./notification-dispatch.js";
+import { collectForegroundExecutionDelivery } from "./runs/subagent-foreground-executions.js";
 import { ShellExecutions } from "./shell-executions.js";
+import type { SessionStore } from "./store.js";
 import { ResearchPackageIds, remapRunEvent } from "./research-package-history.js";
 import { verifyResearchCopy } from "./research-snapshot-integrity.js";
 
@@ -75,6 +79,35 @@ test("historical shell executions are never reconciled after restoration", async
   assert.equal("historical" in record, false);
 });
 
+test("workspace execution_status wait budgets reach the real waiting service", async (context) => {
+  const f = await fixture(context);
+  const execution: AgentShellExecution = { ...owner, ...identity, id: "completed", state: "completed",
+    queuedAt: "2026-10-20T10:00:00.000Z", finishedAt: "2026-10-20T10:01:00.000Z",
+    accepted: true, provenance: "committed", result: f.result };
+  await f.service.restoreHistorical(execution);
+  const unused = async (): Promise<never> => { throw new Error("No process should be started or cancelled"); };
+  const tools = createWorkspaceTools(f.versions.dataDir, {
+    enabledConnectorIds: [], executePython: unused,
+    shellExecutions: {
+      start: unused,
+      wait: (id, ms, signal) => f.service.wait(id, owner, ms, signal),
+      list: () => f.service.list(owner),
+      get: (id) => f.service.get(id, owner),
+      logs: unused, cancel: unused,
+    },
+  });
+  const status = tools.find((tool) => tool.name === "execution_status");
+  assert.ok(status);
+  for (const parameters of [{ execution_id: execution.id }, { execution_id: execution.id, wait_ms: 300_000 }]) {
+    const result = await status.execute("status", parameters, AbortSignal.timeout(1000));
+    assert.notEqual(result.isError, true);
+    assert.match(JSON.stringify(result.content), /completed/);
+  }
+  for (const ms of [-1, 0.5, NaN, Infinity, 300_001]) {
+    await assert.rejects(f.service.wait(execution.id, owner, ms), /wait_ms must be between 0 and 300000/);
+  }
+});
+
 test("accepted background work outlives waiting and publishes a notice only after provenance", async (context) => {
   const f = await fixture(context);
   const finish = deferred<void>(); const observed = deferred<void>(); const publish = deferred<void>();
@@ -91,8 +124,12 @@ test("accepted background work outlives waiting and publishes a notice only afte
   });
   assert.equal(job.accepted, true); assert.equal(submitted, 1);
   assert.equal((await f.service.wait(job.id, owner, 2)).state, "running");
-  const stoppedWait = new AbortController(); stoppedWait.abort();
-  assert.equal((await f.service.wait(job.id, owner, 1000, stoppedWait.signal)).state, "running");
+  for (const ms of [60_000, 120_000, 300_000]) {
+    const stoppedWait = new AbortController();
+    const waiting = f.service.wait(job.id, owner, ms, stoppedWait.signal);
+    stoppedWait.abort();
+    assert.equal((await waiting).state, "running", "aborting a long wait leaves the execution running");
+  }
   assert.equal(cancelled, 0);
   assert.equal((await f.service.logs(job.id, owner, () => runner)).chunks[0]!.text, "progress");
   assert.equal(logs, 1);
@@ -101,8 +138,11 @@ test("accepted background work outlives waiting and publishes a notice only afte
   finish.resolve(); await observed.promise;
   assert.equal((await f.service.get(job.id, owner)).state, "running");
   assert.deepEqual(f.notices.unread(owner), []);
+  const completionDeadline = AbortSignal.timeout(1000);
+  const longWait = f.service.wait(job.id, owner, 300_000, completionDeadline);
   publish.resolve();
-  const result = await f.service.wait(job.id, owner, 1000);
+  const result = await longWait;
+  assert.equal(completionDeadline.aborted, false, "completion releases the long wait before its deadline");
   assert.equal(result.state, "completed"); assert.equal(result.provenance, "committed");
   assert.equal(result.result?.stdout, "done");
   assert.deepEqual(result.result?.workspaceVersion, {
@@ -112,6 +152,70 @@ test("accepted background work outlives waiting and publishes a notice only afte
   assert.equal(f.notices.unread(owner).length, 1);
   assert.ok(f.service.snapshot(owner.sessionId)[0]!.resultRef);
   assert.equal("result" in f.service.snapshot(owner.sessionId)[0]!, false, "result/log bytes live in State Pool, not catalog JSON");
+});
+
+test("a child confirms timed-out foreground waits before completion and only background work wakes it", async (context) => {
+  const f = await fixture(context);
+  const childOwner = { ...owner, agentId: "subagent:child" };
+  const startExecution = async (background: boolean) => {
+    const finish = deferred<void>();
+    let id = "";
+    const runner = {
+      startShellExecution: async (input: ShellExecutionRequest) => {
+        id = input.executionId;
+        return { ...childOwner, id, state: "running", queuedAt: "now" };
+      },
+      getShellExecution: async () => {
+        await finish.promise;
+        return { ...childOwner, id, state: "completed", queuedAt: "now", result: f.result, version: f.ref };
+      },
+    } as unknown as RunnerClient;
+    const job = await f.service.start(childOwner, { ...identity, background }, () => runner,
+      (executionId, dispatch) => dispatch(request(executionId)));
+    return { job, finish };
+  };
+  const early = await startExecution(false);
+  const late = await startExecution(false);
+  const background = await startExecution(true);
+  const child = { id: "child", contextRef: {}, status: "running" };
+  const parent = { status: "running" };
+  const store = {
+    notifications: f.notices, shellExecutions: f.service,
+    getSession: () => ({}), listSubagents: () => [child], listSessionRuns: async () => [parent],
+  } as unknown as SessionStore;
+  const wakeSources: string[][] = [];
+  const dispatcher = new NotificationDispatcher(store, async (batch) => {
+    wakeSources.push(batch.notifications.map((notice) => notice.sourceId));
+    assert.equal(f.notices.acknowledge(batch), true);
+    return { status: "queued" } as Awaited<ReturnType<SessionStore["createSessionRun"]>>;
+  }, () => {});
+  try {
+    assert.equal((await f.service.wait(early.job.id, childOwner, 1)).state, "running");
+    early.finish.resolve();
+    await f.service.wait(early.job.id, childOwner, 1000);
+    assert.deepEqual(f.notices.unread(childOwner).map((notice) => notice.sourceId), [early.job.id]);
+
+    const pending = collectForegroundExecutionDelivery(store, childOwner, AbortSignal.timeout(3000));
+    late.finish.resolve();
+    const { delivery } = await pending;
+    assert.ok(delivery);
+    assert.deepEqual(delivery.notifications.map((notice) => notice.sourceId), [early.job.id, late.job.id]);
+    assert.equal(f.service.find(background.job.id, childOwner).state, "running");
+    assert.equal(f.notices.acknowledge(delivery), true);
+    child.status = "completed";
+    parent.status = "completed";
+    await dispatcher.tick();
+    assert.deepEqual(wakeSources, []);
+
+    background.finish.resolve();
+    assert.equal((await f.service.wait(background.job.id, childOwner, 1000)).state, "completed");
+    await dispatcher.tick();
+    await dispatcher.tick();
+    assert.deepEqual(wakeSources, [[background.job.id]]);
+  } finally {
+    for (const execution of [early, late, background]) execution.finish.resolve();
+    await Promise.all([early, late, background].map(({ job }) => f.service.wait(job.id, childOwner, 1000)));
+  }
 });
 
 test("four consecutive Runner status transport failures do not turn accepted work unknown or replay it", async (context) => {
@@ -412,6 +516,39 @@ test("explicit cancellation retains committed result and stopped Agent inbox wit
   assert.equal(f.notices.prepareDelivery(owner), undefined);
   assert.equal(f.notices.unread(owner).length, 1);
   assert.equal(f.notices.timers(owner)[0]!.state, "cancelled");
+});
+
+test("child timeout during Runner acceptance cancels only the accepted child command and waits for its receipt", async context => {
+  const f = await fixture(context);
+  const child = { ...owner, agentId: "subagent:test" };
+  const controller = new AbortController();
+  const entering = deferred<void>(), accept = deferred<void>(), stop = deferred<void>();
+  let id = "";
+  const runner = {
+    startShellExecution: async (request: ShellExecutionRequest) => {
+      id = request.executionId;
+      entering.resolve();
+      await accept.promise;
+      return { ...child, id, state: "running", queuedAt: "now" };
+    },
+    cancelShellExecution: async (target: string, scope: typeof owner) => {
+      assert.equal(target, id);
+      assert.deepEqual(scope, child);
+      stop.resolve();
+    },
+    getShellExecution: async () => {
+      await stop.promise;
+      return { ...child, id, state: "cancelled", queuedAt: "now", result: f.result, version: f.ref };
+    },
+  } as unknown as RunnerClient;
+  const started = f.service.start(child, { ...identity, ownerSignal: controller.signal }, () => runner,
+    async (executionId, dispatch) => dispatch(request(executionId)));
+  await entering.promise;
+  controller.abort();
+  accept.resolve();
+  const job = await started;
+  assert.equal((await f.service.wait(job.id, child, 1000)).state, "cancelled");
+  assert.deepEqual(f.service.list(owner), []);
 });
 
 test("cancelling an unconfirmed execution settles it instead of blocking the workspace forever", async (context) => {

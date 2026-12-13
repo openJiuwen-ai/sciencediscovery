@@ -107,17 +107,25 @@ function unprefixedWorkspacePath(path: string | undefined, prefix: string | unde
  *  It also bounds how long a stopped run keeps its card on screen. */
 export const REPAIR_DECISION_GRACE_MS = 10_000;
 
-/** Frozen descriptors share the same ready-source filter as executable tools. */
-export function describeMcpWorkspaceTools(options: Pick<McpWorkspaceToolOptions, "registry" | "catalog" | "enabledSourceIds">) {
+/** Frozen descriptors share the same ready-source filter as executable tools.
+ *  `includeUnavailable` keeps a manifest's declared tools even when their source is
+ *  not ready, so a discovery-capable executor can offer them as placeholders. */
+export function describeMcpWorkspaceTools(
+  options: Pick<McpWorkspaceToolOptions, "registry" | "catalog" | "enabledSourceIds"> & { includeUnavailable?: boolean },
+) {
   const enabled = new Set(options.enabledSourceIds);
-  return options.registry.list().filter(adapter => enabled.has(adapter.manifest.id)).flatMap(adapter =>
-    Object.values(adapter.manifest.tools).filter(tool => options.catalog.getStatus(adapter.manifest.id).availableTools.includes(tool.id)).map(tool => ({
-      description: [tool.description, tool.promptFragment, adapter.manifest.prompt.summary, adapter.manifest.prompt.citationPolicy, ...adapter.manifest.prompt.caveats].filter(Boolean).join(" "),
-      displayName: `${adapter.manifest.displayName}: ${tool.displayName}`,
-      inputSchema: structuredClone(tool.inputSchema), routing: structuredClone(tool.routing), parallelSafe: tool.idempotent && (tool.kind === "lookup" || tool.kind === "search"),
-      name: `mcp__${adapter.manifest.id.replace(/[^A-Za-z0-9_-]/g, "_")}__${tool.id.replace(/[^A-Za-z0-9_-]/g, "_")}`,
-      sourceId: adapter.manifest.id, toolId: tool.id,
-    })));
+  return options.registry.list().filter(adapter => enabled.has(adapter.manifest.id)).flatMap(adapter => {
+    const available = options.catalog.getStatus(adapter.manifest.id).availableTools;
+    return Object.values(adapter.manifest.tools)
+      .filter(tool => options.includeUnavailable === true || available.includes(tool.id))
+      .map(tool => ({
+        description: [tool.description, tool.promptFragment, adapter.manifest.prompt.summary, adapter.manifest.prompt.citationPolicy, ...adapter.manifest.prompt.caveats].filter(Boolean).join(" "),
+        displayName: `${adapter.manifest.displayName}: ${tool.displayName}`,
+        inputSchema: structuredClone(tool.inputSchema), routing: structuredClone(tool.routing), parallelSafe: tool.idempotent && (tool.kind === "lookup" || tool.kind === "search"),
+        name: `mcp__${adapter.manifest.id.replace(/[^A-Za-z0-9_-]/g, "_")}__${tool.id.replace(/[^A-Za-z0-9_-]/g, "_")}`,
+        sourceId: adapter.manifest.id, toolId: tool.id,
+      }));
+  });
 }
 
 export function createMcpWorkspaceTools(options: McpWorkspaceToolOptions): McpWorkspaceTools & { activateConfigurationSource(sourceId: string): ReturnType<typeof describeMcpWorkspaceTools> } {
@@ -192,6 +200,12 @@ export function createMcpWorkspaceTools(options: McpWorkspaceToolOptions): McpWo
     },
     ...(unhealthy().length || options.configurationActivation ? { mcpReadiness: {
       summary: JSON.stringify(diagnostics()),
+      // A source the user enabled but never authorized still declares its tools in
+      // its manifest. Offer those to a discovery-capable executor so the model can
+      // find the connector and ask for access instead of silently working around it.
+      omitted: () => describeMcpWorkspaceTools({ ...options, enabledSourceIds: [...enabledSourceIds], includeUnavailable: true })
+        .filter(tool => !options.catalog.getStatus(tool.sourceId).availableTools.includes(tool.toolId))
+        .map(({ description, inputSchema, name, sourceId, toolId }) => ({ description, name, parameters: inputSchema, sourceId, toolId })),
       decide: async (action, reason, sourceIds, signal, toolCallId) => {
         signal?.throwIfAborted();
         if (action === "check") await options.catalog.refresh(signal);

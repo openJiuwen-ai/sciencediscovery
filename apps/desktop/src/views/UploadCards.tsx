@@ -14,6 +14,8 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { documentPayload } from "../app/document-payload.js";
+import type { WorkspaceMedia } from "../app/workspace-media.js";
 import { TEXT } from "../text.js";
 import { splitFileName, type UploadKind, type UploadedFile } from "./uploads.js";
 
@@ -92,8 +94,72 @@ function FileGlyph({ kind, size }: { kind: UploadKind; size: number }) {
   );
 }
 
+type ThumbState =
+  | { kind: "loading" }
+  | { kind: "loaded"; src: string }
+  | { kind: "failed" };
+
+/**
+ * The picture itself, in place of the image family's purple page icon.
+ *
+ * The card used to paint only that icon, so a jpg the reader sent looked like
+ * a generic attachment and could not be recognised in the transcript. Bytes
+ * come through the Session's authenticated media reader — the same path prose
+ * images use — because an `<img src="/api/...">` request would not carry the
+ * bearer header. A read that fails keeps the page icon so the card still names
+ * the file.
+ */
+function UploadImageThumb({
+  media,
+  name,
+  path,
+}: {
+  media: WorkspaceMedia;
+  name: string;
+  path: string;
+}) {
+  const [state, setState] = useState<ThumbState>({ kind: "loading" });
+  useEffect(() => {
+    let active = true;
+    setState({ kind: "loading" });
+    media.read(path).then(
+      (document) => {
+        if (!active) return;
+        const payload = documentPayload(document.bytes, path, document.mediaType);
+        setState(payload.dataUrl === undefined ? { kind: "failed" } : { kind: "loaded", src: payload.dataUrl });
+      },
+      (reason) => {
+        if (!active) return;
+        // Too large or unreadable: keep the glyph rather than a broken frame.
+        void reason;
+        setState({ kind: "failed" });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [media, path]);
+  if (state.kind !== "loaded") {
+    return <FileGlyph kind="image" size={32} />;
+  }
+  return (
+    <img
+      alt={name}
+      className="upload-card-thumb"
+      decoding="async"
+      loading="lazy"
+      onError={() => setState({ kind: "failed" })}
+      src={state.src}
+    />
+  );
+}
+
 interface Props {
   files: readonly UploadedFile[];
+  /** The Session workspace: image cards read their preview through it and
+   *  open the file in the right panel. Without it the row keeps the page
+   *  icons it always drew. */
+  media?: WorkspaceMedia;
 }
 
 /**
@@ -103,8 +169,12 @@ interface Props {
  * question itself down the transcript. The rest are still reachable: the count
  * card opens the list, and the full name (which a card can only ellipsize) is
  * there in one line.
+ *
+ * An image card shows the picture itself when the workspace can be read, and
+ * opens that file in the panel — the same behaviour an answer's figure has —
+ * so a jpg is not reduced to a purple page icon in the transcript.
  */
-export function UploadCards({ files }: Props) {
+export function UploadCards({ files, media }: Props) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
 
@@ -137,13 +207,34 @@ export function UploadCards({ files }: Props) {
     <div className={`upload-cards ${sizing}`} ref={root}>
       {shown.map((file) => {
         const { extension, stem } = splitFileName(file.name);
-        return (
-          <div className="upload-card" key={file.path} title={file.name}>
-            <FileGlyph kind={file.kind} size={32} />
+        const showImage = file.kind === "image" && media !== undefined;
+        const body = (
+          <>
+            {showImage
+              ? <UploadImageThumb media={media} name={file.name} path={file.path} />
+              : <FileGlyph kind={file.kind} size={32} />}
             <div className="upload-card-text">
               <strong>{stem}</strong>
               {extension === "" ? null : <small>{extension}</small>}
             </div>
+          </>
+        );
+        if (showImage) {
+          return (
+            <button
+              className="upload-card is-image"
+              key={file.path}
+              onClick={() => media.open(file.path)}
+              title={`${file.name} — ${TEXT.markdown.imageOpen}`}
+              type="button"
+            >
+              {body}
+            </button>
+          );
+        }
+        return (
+          <div className="upload-card" key={file.path} title={file.name}>
+            {body}
           </div>
         );
       })}

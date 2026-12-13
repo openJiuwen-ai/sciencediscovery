@@ -87,12 +87,9 @@ serve options:
   --sandbox-provider <p>   auto, bubblewrap, or seatbelt (default: auto)
   --skip-sandbox-check     Start when the platform sandbox probe fails
   --no-scientific-envs     Do not provision the managed scientific environments
-  --no-jiuwenswarm         Run agent turns on the native loop instead of the
-                           embedded JiuwenSwarm (the release binary always
-                           embeds it and runs on it by default; see
-                           docs/en/getting-started/deployment.md)
-  --jiuwenswarm            Accepted for compatibility; this is already the
-                           default
+  --no-jiuwenswarm         Run agent turns on the ScienceDiscovery native loop
+  --jiuwenswarm            Use the embedded JiuwenSwarm runtime
+  --hyperbot               Use Hyperbot (bundled runtime when the package embeds it)
 
 run options:
   input (positional)       Problem text, or a JSON object for full input
@@ -176,16 +173,15 @@ export function defaultSettings(
     runnerPort: parsePort("SCIENCE_AGENT_RUNNER_PORT", env.SCIENCE_AGENT_RUNNER_PORT?.trim() || "4311"),
     scientificEnvironments: truthy(env.SCIENTIFIC_ENVS),
     skipSandboxCheck: false,
-    // The release binary always embeds JiuwenSwarm and the adapter (see
-    // build-payload.sh), so it runs on JiuwenSwarm by default; set
-    // SCIENCE_AGENT_EXECUTOR=native or pass --no-jiuwenswarm for the native
-    // loop instead. Other entry points into this same env var (the API and
-    // adapter run outside this launcher, e.g. in source/Docker mode) keep
-    // their own default of native — this default belongs to the launcher
-    // alone, which is the one thing that decides whether to set
-    // SCIENCE_AGENT_EXECUTOR=jiuwenswarm for the API it starts.
-    jiuwenswarm: env.SCIENCE_AGENT_EXECUTOR?.trim() !== "native",
+    executor: parseExecutor(env.SCIENCE_AGENT_EXECUTOR),
   };
+}
+
+function parseExecutor(value: string | undefined): ServeSettings["executor"] {
+  const name = value?.trim();
+  if (!name) return undefined;
+  if (name === "jiuwenswarm" || name === "native" || name === "hyperbot") return name;
+  throw new Error("SCIENCE_AGENT_EXECUTOR must be jiuwenswarm, native, or hyperbot");
 }
 
 const OPTIONS_WITH_VALUE = new Set([
@@ -264,8 +260,9 @@ export function parseInvocation(
       case "--port": invocation.settings.port = parsePort(argument, next()); break;
       case "--runner-port": invocation.settings.runnerPort = parsePort(argument, next()); break;
       case "--skip-sandbox-check": invocation.settings.skipSandboxCheck = true; break;
-      case "--jiuwenswarm": invocation.settings.jiuwenswarm = true; break;
-      case "--no-jiuwenswarm": invocation.settings.jiuwenswarm = false; break;
+      case "--jiuwenswarm": invocation.settings.executor = "jiuwenswarm"; break;
+      case "--no-jiuwenswarm": invocation.settings.executor = "native"; break;
+      case "--hyperbot": invocation.settings.executor = "hyperbot"; break;
       case "--to": invocation.extractTo = resolve(cwd, next()); break;
       case "-h": case "--help": invocation.command = "help"; break;
       // run 选项

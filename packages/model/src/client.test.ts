@@ -1300,6 +1300,29 @@ test("OpenAI usage aliases with zero placeholders do not erase reported token co
 });
 
 
+
+test("HTTP/2 stream resets classify as network for model-stream retry", () => {
+  // Release CI #6894 research-33/34: deepseek-flash SSE died with
+  // NGHTTP2_INTERNAL_ERROR after httpStatus 200; classifyModelWireError used to
+  // leave that as "unknown", so the gateway skipped its network replay path.
+  const message = "Stream closed with error code NGHTTP2_INTERNAL_ERROR";
+  assert.equal(classifyModelWireError(new Error(message)), "network");
+  assert.equal(
+    classifyModelWireError(Object.assign(new Error(message), { code: "ERR_HTTP2_STREAM_ERROR" })),
+    "network",
+  );
+  assert.equal(
+    classifyModelWireError(Object.assign(new Error("http2 reset"), { code: "NGHTTP2_REFUSED_STREAM" })),
+    "network",
+  );
+  const wrapped = new TypeError("terminated");
+  (wrapped as Error & { cause?: unknown }).cause = Object.assign(new Error(message), { code: "ERR_HTTP2_STREAM_ERROR" });
+  assert.equal(classifyModelWireError(wrapped), "network");
+  // Existing socket classes stay network; unrelated product errors stay unknown.
+  assert.equal(classifyModelWireError(Object.assign(new Error("socket hang up"), { code: "ECONNRESET" })), "network");
+  assert.equal(classifyModelWireError(new Error("assistant refused the tool")), "unknown");
+});
+
 test("Retry-After accepts delay-seconds and HTTP dates without interpreting other numeric inputs as dates", () => {
   const now = Date.UTC(2026, 10, 25, 7, 35, 20, 500);
   assert.equal(parseRetryAfter("2", now), 2_000);

@@ -45,6 +45,9 @@
 /* Offline is the one state worth a colour: a user who sees a plain white card
    reads it as "still loading", which is the opposite of the message. */
 .boot-card.is-offline { border-color: var(--danger-border); }
+/* The Hyperbot connection form has four required fields; the offline card's
+   width would stack them one key per line with the control clipped. */
+.boot-card.is-wide { max-width: 520px; }
 .boot-card.is-offline .boot-mark { background: var(--danger-soft); color: var(--danger); }
 
 .boot-mark {

@@ -21,6 +21,8 @@ the card — and its failure is the silent one.
 
 from __future__ import annotations
 
+import threading
+import time
 from typing import Any, List
 
 import pytest
@@ -32,16 +34,24 @@ from test_puct_engine import JUDGED_CARD, judged_spec  # noqa: F401 - shared fix
 
 
 def judge_returning(marks: List[float], monkeypatch: pytest.MonkeyPatch) -> None:
-    """Point the probe's judge at a canned sequence of marks."""
+    """Point the probe's judge at a canned sequence of marks.
+
+    The marks are dealt in call order, and the probe takes the gradings of one
+    evaluation together, so the dealing is serialised. Which grading inside an
+    evaluation gets which mark is then left to scheduling, which no test here
+    depends on: within an evaluation they deal one mark, or a spread.
+    """
     from sciencediscovery_evolve import probe as probe_module
 
     calls = {"n": 0}
+    dealt = threading.Lock()
 
     def completion(spec: Any, on_usage: Any, should_stop: Any):
         def complete(prompt: str, sink: Any = None, on_failure: Any = None,
                      on_cancelled: Any = None) -> str:
-            mark = marks[min(calls["n"], len(marks) - 1)]
-            calls["n"] += 1
+            with dealt:
+                mark = marks[min(calls["n"], len(marks) - 1)]
+                calls["n"] += 1
             return str(mark)
         return complete
 
@@ -80,6 +90,52 @@ def test_a_scorer_that_notices_the_damage_passes(monkeypatch: pytest.MonkeyPatch
     judge_returning([6] * 4 + [1] * 4, monkeypatch)
     result = run_probe(judged_spec())
 
+    assert result["flat"] is False
+    assert result["baseline"] > result["worsened"]
+
+
+def test_the_judged_probe_takes_each_evaluation_s_gradings_together(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The probe holds the call that asked for it until it is done.
+
+    A judged one is a model call per gate shard, for the starting point and
+    again for its damaged copy. One after another that is minutes of a turn
+    that can do nothing else — long enough, on a slow judge, to outlast the
+    request waiting for the answer. Taken together, an evaluation is one
+    grading long.
+    """
+    import sciencediscovery_evolve.puct_engine as engine_module
+    from sciencediscovery_evolve import probe as probe_module
+
+    marks = ["6"] * 4 + ["1"] * 4
+    calls = {"n": 0}
+    counted = threading.Lock()
+    in_flight = {"now": 0, "most": 0}
+
+    def completion(spec: Any, on_usage: Any, should_stop: Any):
+        def complete(prompt: str, sink: Any = None, on_failure: Any = None,
+                     on_cancelled: Any = None) -> str:
+            with counted:
+                mark = marks[min(calls["n"], len(marks) - 1)]
+                calls["n"] += 1
+                in_flight["now"] += 1
+                in_flight["most"] = max(in_flight["most"], in_flight["now"])
+            # Long enough for the other gradings of the same evaluation to be
+            # sent before this one is answered.
+            time.sleep(0.05)
+            with counted:
+                in_flight["now"] -= 1
+            return mark
+        return complete
+
+    monkeypatch.setattr(engine_module, "_default_completion", completion)
+    monkeypatch.setattr(probe_module, "_default_completion", completion, raising=False)
+
+    result = run_probe(judged_spec())
+
+    assert in_flight["most"] > 1
+    # And it is the same answer the marks give one at a time.
     assert result["flat"] is False
     assert result["baseline"] > result["worsened"]
 
@@ -125,12 +181,14 @@ def test_a_damaged_copy_that_will_not_score_is_not_counted_as_a_pass(
     # scorecard through on a transient.
     marks = ["6", "6", "6", "6", "no number", "no number", "no number", "no number"]
     calls = {"n": 0}
+    dealt = threading.Lock()
 
     def completion(spec: Any, on_usage: Any, should_stop: Any):
         def complete(prompt: str, sink: Any = None, on_failure: Any = None,
                      on_cancelled: Any = None) -> str:
-            reply = marks[min(calls["n"], len(marks) - 1)]
-            calls["n"] += 1
+            with dealt:
+                reply = marks[min(calls["n"], len(marks) - 1)]
+                calls["n"] += 1
             return reply
         return complete
 

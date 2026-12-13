@@ -177,6 +177,7 @@ export const KIND_TO_LABEL: Record<ComposerReference["kind"], MemoryGraphNodeLab
   dbrecord: "DbRecord",
   session: undefined,
   skill: undefined,
+  workspace_file: undefined,
 };
 
 /** Let graph:// chip URLs through unchanged (the custom `a` renderer turns
