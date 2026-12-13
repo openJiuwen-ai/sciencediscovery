@@ -2518,7 +2518,32 @@ a.secondary-button {
   background: var(--surface-subtle);
 }
 
-.settings-list .settings-card + .settings-card {
+/* One panel for the whole host list: only this list loses its 8px gaps, and
+   only its outer corners are rounded. The `:has` scope keeps every other
+   `.settings-list` untouched. */
+.settings-list:has(> .remote-host-card) {
+  gap: 0;
+}
+
+.settings-list:has(> .remote-host-card) > .remote-host-card:first-child {
+  border-radius: 6px 6px 0 0;
+}
+
+.settings-list:has(> .remote-host-card) > .remote-host-card:last-child {
+  border-radius: 0 0 6px 6px;
+}
+
+.settings-list:has(> .remote-host-card) > .remote-host-card:only-child {
+  border-radius: 6px;
+}
+
+.settings-list:has(> .remote-host-card) > .remote-host-card:not(:first-child):not(:last-child) {
+  border-radius: 0;
+}
+
+/* The hairline sits between cards only: the first card keeps no top border, so
+   the panel's top edge is not drawn twice. */
+.settings-list:has(> .remote-host-card) > .remote-host-card + .remote-host-card {
   border-top: 1px solid #ededed;
 }
 
