@@ -731,6 +731,54 @@ async def test_a_cancelled_run_that_outlasts_the_drain_ceiling_keeps_its_session
     assert not runner.routes._routes
 
 
+@pytest.mark.parametrize("when", ["bounded", "late"])
+async def test_a_run_the_gateway_reports_as_ended_frees_its_session(harness, when):
+    """`chat.resume` answering "no run to take up" is an observed end, not an unknown one.
+
+    The adapter must free the session and drop the run's model route, toolset and connection on it,
+    instead of reserving the session for the rest of the process (review on #2486). `bounded` takes
+    that answer inside the drain ceiling, `late` from the reader that outlives it.
+    """
+    from sciencediscovery_adapter.agent_runs import AgentRunRequest
+    from sciencediscovery_adapter.gateway import RunEndedError
+
+    app, runner, _ = harness
+    runner.cancel_drain_timeout_s = 0.05
+    start, terminal = recorded("jw_chat_plain.raw")[2], recorded("jw_chat_plain.raw")[-1]
+    reads = []
+
+    class EndedElsewhere(FakeRun):
+        def __aiter__(self):
+            reads.append(1)
+
+            async def frames():
+                yield start
+                if not await _interrupted_within(self):
+                    yield terminal       # not cancelled: a plain run (what a raced follow-up would be)
+                    return
+                if when == "late" and len(reads) == 2:
+                    await asyncio.Event().wait()  # still unwinding past the adapter's ceiling
+                raise RunEndedError("the run ended while the connection to the gateway was down")
+            return frames()
+
+    runner.chat_run = EndedElsewhere
+    async with app.router.lifespan_context(app):  # the run's toolset bridge needs the app's HTTP client
+        first = runner.stream(AgentRunRequest(sessionId="s1", prompt="go", tools=[{"name": "run_shell"}],
+                                             bridge={"url": "http://legacy.test/bridge"},
+                                             model={"model": "fixture", "baseUrl": "http://llm/v1"}))
+        assert json.loads(await anext(first))["event"]["type"] == "agent.phase"
+        route = FakeRun.instances[0].params["run_model"]["api_key"]
+        assert runner.routes.get(route) is not None and runner.registry._sets
+        await asyncio.wait_for(first.aclose(), 2)
+        assert await _wait_session_free(runner), "an observed end must free the session"
+        assert FakeRun.instances[0].closed is True, "the cancelled run's connection is closed"
+        assert runner.routes.get(route) is None and not runner.registry._sets, "its resources are released"
+        # The session is usable again: the next run on it succeeds.
+        runner.chat_run = FakeRun
+        lines = [json.loads(line) async for line in runner.stream(AgentRunRequest(sessionId="s1", prompt="again"))]
+        assert lines[-1]["done"]["status"] == "completed"
+
+
 async def test_a_cancelled_run_whose_end_is_never_observed_keeps_its_session_refused(harness):
     """No terminal frame and no connection: the run's end cannot be observed, so the session stays
     refused rather than letting the next run bind a new `run_model` into a possibly-active one."""

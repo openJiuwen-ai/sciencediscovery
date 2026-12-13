@@ -358,14 +358,16 @@ class _LiveRun:
             logger.warning("run-binding teardown failed run=%s swarm_session=%s",
                            self.request.runId, self.jw_session, exc_info=True)
             reason = "its cancel could not be completed"
-        if self.run is None or self.mapper.finished:
+        # `None` means the run is over: a terminal frame, or JiuwenSwarm reporting that no run is
+        # active any more (`gateway.RunEndedError`). Only an unknown end keeps the session reserved.
+        if self.run is None or reason is None:
             await self._close_and_release()
             return
         # JiuwenSwarm may still be executing the cancelled run. Keep the session, and this run's
         # model route, toolset and server slot, reserved: the next run on this session is refused
         # with a diagnostic instead of binding into a possibly-active session, and the late reader
         # below frees both once JiuwenSwarm really ends the run.
-        self.runner.hold_session(self.slot, reason or "its teardown did not finish")
+        self.runner.hold_session(self.slot, reason)
         self._late_drain = asyncio.create_task(self._drain_to_the_end())
         self._late_drain.add_done_callback(lambda task: task.cancelled() or task.exception())
 
@@ -395,6 +397,11 @@ class _LiveRun:
                            "the session stays reserved until JiuwenSwarm ends that run",
                            timeout, self.request.runId, self.jw_session)
             return f"its teardown took longer than {timeout:g}s"
+        except gateway.RunEndedError:
+            # `chat.resume` said there is no run to take up: JiuwenSwarm ended it while the
+            # connection was down. That is an observed end, so the session may be freed.
+            trace_boundary("run.drain.ended", **self.trace_context)
+            return None
         except Exception as error:
             # The connection is gone: no end of run left to read on this one.
             trace_boundary("run.drain.error", **self.trace_context, error_type=type(error).__name__)
@@ -407,18 +414,25 @@ class _LiveRun:
         """Read a cancelled run that outlasted the drain ceiling until JiuwenSwarm ends it.
 
         It owns the session slot and the run's per-run resources meanwhile. When the run ends, both
-        are released and the session is usable again. If the connection is gone with no terminal
-        frame, the run's end cannot be observed: the session stays refused and is logged as
-        unknown, because binding a new `run_model` there could still hit 0006's guard.
+        are released and the session is usable again. A gateway that answers `chat.resume` with "no
+        run to take up" is reporting an end (`gateway.RunEndedError`) and frees them too. Only when
+        the connection is gone and the gateway said nothing about the run does the end stay
+        unknown: the session remains refused, because binding a new `run_model` there could still
+        hit 0006's guard.
         """
+        ended = False
         try:
             async for frame in self.run.__aiter__():
                 self.mapper.feed(frame)
         except asyncio.CancelledError:
             raise
+        except gateway.RunEndedError:
+            # The gateway says no run is active any more: an observed end, not an unknown one.
+            ended = True
+            trace_boundary("run.drain.ended", **self.trace_context)
         except Exception as error:
             trace_boundary("run.drain.error", **self.trace_context, error_type=type(error).__name__)
-        if self.mapper.finished:
+        if ended or self.mapper.finished:
             await self._close_and_release()
             return
         self.runner.hold_session(self.slot, "its end could not be observed")
