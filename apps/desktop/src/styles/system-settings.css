@@ -720,3 +720,43 @@
   .config-panel.is-nav-collapsed { grid-template-rows: minmax(0, 1fr); }
   .config-panel.is-nav-collapsed .settings-group-detail { padding-inline: 24px; }
 }
+
+/* #2401: one group is one light panel, not one card per row. The class is the
+   opt-in and the whole contract: **every row of a `.is-row-panel` section shares
+   one light panel; a section without the class keeps today's per-row cards.**
+   It is not a default style — do not "just" apply it globally again. A page
+   adopts it in its own PR with its own evidence. The rows are the
+   section's direct children, so the surface is drawn by the rows themselves:
+   consecutive rows share it and are separated by a hairline, and only the
+   group's outer corners are rounded. Scoped with `>` so rows inside a
+   `.settings-card` keep their in-card lines, and the proxy page's
+   `.proxy-card` rows are untouched. */
+.settings-group-detail .settings-section.is-row-panel {
+  margin: 0 0 16px;
+}
+
+.settings-group-detail .settings-section.is-row-panel > .settings-row {
+  margin: 0;
+  padding: 16px;
+  border: 0;
+  border-radius: 0;
+  background: var(--surface-subtle);
+}
+
+/* Rows are not the section's only `div` children (a heading row is one too),
+   so the edges are found by adjacency rather than `:first-of-type`. */
+.settings-group-detail .settings-section.is-row-panel > .settings-row:not(.settings-row + .settings-row) {
+  border-radius: 6px 6px 0 0;
+}
+
+.settings-group-detail .settings-section.is-row-panel > .settings-row:not(:has(+ .settings-row)) {
+  border-radius: 0 0 6px 6px;
+}
+
+.settings-group-detail .settings-section.is-row-panel > .settings-row:not(.settings-row + .settings-row):not(:has(+ .settings-row)) {
+  border-radius: 6px;
+}
+
+.settings-group-detail .settings-section.is-row-panel > .settings-row + .settings-row {
+  border-top: 1px solid #ededed;
+}

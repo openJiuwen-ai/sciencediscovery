@@ -137,7 +137,7 @@ export function AboutSettingsView({
 
   if (loading) {
     return (
-      <Group heading={t.heading}>
+      <Group className="is-row-panel" heading={t.heading}>
         <p className="settings-hint">{t.loading}</p>
       </Group>
     );
@@ -149,6 +149,7 @@ export function AboutSettingsView({
         ? <p className="settings-hint is-warn">{t.noShell}</p>
         : <p className="settings-hint">{source === "health" ? t.healthSource : t.shellSource}</p>}
       <Group
+        className="is-row-panel"
         actions={(
           <button
             className="secondary-button"

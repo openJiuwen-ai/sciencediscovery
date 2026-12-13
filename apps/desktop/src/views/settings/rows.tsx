@@ -20,11 +20,14 @@ import { TEXT } from "../../text.js";
 /** A titled block inside one settings page. Every page is a stack of these.
  *  The heading is the whole introduction: a sentence under it described the
  *  section to someone already looking at it, and every page opened with one. */
-export function Group({ children, heading, actions }: {
+export function Group({ children, heading, actions, className }: {
   children: ReactNode; heading?: string; actions?: ReactNode;
+  /** Extra classes for the section; `is-row-panel` opts it into the shared
+   *  one-panel-per-group style (issue #2401). */
+  className?: string;
 }) {
   return (
-    <section className="settings-section">
+    <section className={`settings-section${className ? ` ${className}` : ""}`}>
       {actions ? <div className="settings-list-heading">
         {heading ? <h3>{heading}</h3> : null}
         <div className="row-inline-control">{actions}</div>
