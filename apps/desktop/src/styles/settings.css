@@ -2507,3 +2507,24 @@ a.secondary-button {
   color: var(--text-heading);
 }
 
+/* #2401: the remote hosts page keeps its cards and adopts the shared surface —
+   the same panel colour, 6px corners, 16px inset and 1px separators the
+   settings batch uses. This is the page-scoped hook only; the form grid, the
+   connection log and the field order are unchanged. */
+.remote-host-card {
+  padding: 16px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+}
+
+.settings-list .settings-card + .settings-card {
+  border-top: 1px solid #ededed;
+}
+
+.settings-card.is-form {
+  padding: 16px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+}
