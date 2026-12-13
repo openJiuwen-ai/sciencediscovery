@@ -409,12 +409,6 @@ class HyperbotAgent implements NativeAgentHandle {
       const terminal = ["complete", "failed", "denied", "unknown"].includes(status);
       if (status !== "executing" && !terminal || projectedTools.get(callId) === "terminal") return;
       const call = typeof modelToolCallId === "string" ? nativeCalls.get(modelToolCallId) : undefined;
-      // Hyperbot loads Skills natively, so this call never reaches the SD
-      // registry. Record it so create_skill's "read skill-creator first" guard
-      // sees the same load on this backend.
-      if (name === "read_skill" && typeof call?.args.name === "string" && call.args.name) {
-        tools?.markNativeSkillLoaded(call.args.name);
-      }
       if (!projectedTools.has(callId)) {
         this.emit({ type: "tool_execution_start", toolCallId: callId, toolName: name, args: call?.args ?? {} });
         projectedTools.set(callId, "running");
@@ -498,6 +492,19 @@ class HyperbotAgent implements NativeAgentHandle {
         unregisterGateway = registerHyperbotModelGateway(externalId, this.config.gatewayToken, endpoint, modelPolicy,
           signal, { progress: () => this.deadlines.progress(), agentCoreCompaction: true, recoversWithheldCalls: false,
             recoverTruncatedTurns: true,
+            exposeTools: (visible, systemPrompt, history) => {
+              // Consume the current replies before choosing this request's tool
+              // set, so a final page immediately reopens normal execution.
+              for (const message of history) {
+                if (message.role !== "tool" || typeof message.tool_call_id !== "string" || typeof message.content !== "string") continue;
+                const call = nativeCalls.get(message.tool_call_id);
+                if (call) tools?.nativeSkillReads.observe(message.tool_call_id, call.name, call.args, message.content, call.completion?.status);
+              }
+              const continuation = tools?.nativeSkillReads.continuation();
+              if (!continuation) return { tools: visible, systemPrompt };
+              return { tools: visible.filter(tool => tools?.nativeSkillReads.allows(tool.name)),
+                systemPrompt: `${systemPrompt}\n\n${continuation}` };
+            },
             beforeTurn: () => {
               taskModelTurns += 1;
               modelGatewayFailure = undefined;
@@ -543,12 +550,6 @@ class HyperbotAgent implements NativeAgentHandle {
                   const result = hyperbotFetchResult(call.name, call.args, call.output);
                   if (record && result) void record(message.tool_call_id, result).catch(() => undefined);
                 }
-                // The Worker reports a native read_skill result in the next model
-                // request. Record the load here even when the SSE stream carried
-                // no state event for it.
-                if (call.name === "read_skill" && typeof call.args.name === "string" && call.args.name) {
-                  tools?.markNativeSkillLoaded(call.args.name);
-                }
                 if (call.completion) {
                   finishNativeTool(call.completion, call.output);
                   nativeCalls.delete(message.tool_call_id);
@@ -569,6 +570,7 @@ class HyperbotAgent implements NativeAgentHandle {
               if (!turn.truncated) {
                 for (const tool of turn.toolCalls) {
                   if (!hostedTools.has(tool.name)) nativeCalls.set(tool.id, { args: tool.args, name: tool.name });
+                  tools?.nativeSkillReads.start(tool.id, tool.name, tool.args);
                 }
               }
               // A length finish is a valid provider response. Hyperbot may fail the

@@ -327,7 +327,7 @@ export interface ModelGatewayLifecycle {
   historyPrefix?: readonly HistoryMessage[];
   agentCoreCompaction?: boolean;
   /** Applied before recording and dispatch; executor registration remains unchanged. */
-  exposeTools?(tools: WireToolSpec[], systemPrompt: string): { tools: WireToolSpec[]; systemPrompt: string; deferredToolNames?: readonly string[] };
+  exposeTools?(tools: WireToolSpec[], systemPrompt: string, history: readonly HistoryMessage[]): { tools: WireToolSpec[]; systemPrompt: string; deferredToolNames?: readonly string[] };
   /** Original provider usage, before Swarm can replace unreported fields with zero. Task calls only. */
   onUsage?(usage: ModelUsage | undefined): void;
   /** Synchronous admission, before sending a task model request upstream. */
@@ -486,7 +486,7 @@ export function prepareModelGateway(
     }
     const { history: requestHistory } = translated;
     const visionHistory = allowImages ? await attachRegisteredVisionImages(requestHistory) : requestHistory;
-    const exposed = lifecycle?.exposeTools?.(translated.tools, translated.systemPrompt);
+    const exposed = lifecycle?.exposeTools?.(translated.tools, translated.systemPrompt, requestHistory);
     const { systemPrompt, tools } = exposed ?? translated;
     const history = lifecycle?.historyPrefix?.length ? [...lifecycle.historyPrefix, ...visionHistory] : visionHistory;
     const housekeeping = request.headers["x-sciencediscovery-model-purpose"] === "housekeeping";
