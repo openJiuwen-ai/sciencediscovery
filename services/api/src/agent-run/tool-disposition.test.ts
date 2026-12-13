@@ -4,7 +4,7 @@ import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 
-import { ToolDispositionLedger, classifyToolDisposition } from "./tool-disposition.js";
+import { ToolDispositionLedger, classifyNativeDisposition, classifyToolDisposition } from "./tool-disposition.js";
 
 /** The controlled A10-01 run: 2 discoveries, 3 validation rejections, 1 human
  *  denial, 4 dispatches. */
@@ -76,4 +76,33 @@ test("a command's non-zero exit is a dispatched result, not a rejection (#2468 A
   const record = classifyToolDisposition({ callId: "x1", tool: "run_shell", isError: true,
     details: { executionId: "execution-x", exitCode: 17, error: { code: "TOOL_EXECUTION_FAILED", message: "exit 17" } } });
   assert.equal(record.disposition, "dispatched");
+});
+
+test("a dispatched permission-flavoured failure stays dispatched; a capability refusal is pre-dispatch (#2468 F2)", () => {
+  const mcp = classifyToolDisposition({ callId: "m1", tool: "mcp__srv__get_file", isError: true,
+    details: { error: { code: "MCP_TOOL_ERROR", message: "403 Forbidden" } } });
+  assert.equal(mcp.disposition, "dispatched", "an MCP 403 was invoked: it is a dispatch failure");
+
+  const eacces = classifyToolDisposition({ callId: "f1", tool: "read_file", isError: true,
+    details: { error: { code: "TOOL_EXECUTION_FAILED", message: "EACCES: permission denied" } } });
+  assert.equal(eacces.disposition, "dispatched");
+
+  const unavailable = classifyToolDisposition({ callId: "t1", tool: "task", isError: true,
+    details: { error: { code: "TOOL_UNAVAILABLE", message: "not available under the current run capability policy", retryable: true } } });
+  assert.equal(unavailable.disposition, "validation_rejected", "nothing ran: the policy refused it before dispatch");
+
+  const legacyDenial = classifyToolDisposition({ callId: "d2", tool: "run_shell", isError: true,
+    details: { error: { code: "TOOL_EXECUTION_FAILED", message: "Permission denied by user" } } });
+  assert.equal(legacyDenial.disposition, "permission_rejected");
+});
+
+test("Worker-native calls get their own dispositions, including the denial and tool_search (#2468 F1)", () => {
+  const discoveries = [
+    classifyNativeDisposition({ callId: "n1", tool: "tool_search", status: "complete" }),
+    classifyNativeDisposition({ callId: "n2", tool: "tool_search", status: "complete" }),
+  ];
+  assert.deepEqual(discoveries.map((entry) => entry.disposition), ["discovered", "discovered"]);
+  assert.equal(classifyNativeDisposition({ callId: "n3", tool: "run_shell", status: "denied" }).disposition, "permission_rejected");
+  assert.equal(classifyNativeDisposition({ callId: "n4", tool: "read_skill", status: "failed" }).disposition, "dispatched");
+  assert.equal(classifyNativeDisposition({ callId: "n5", tool: "read_skill", status: "unknown" }).disposition, "outcome_unknown");
 });
