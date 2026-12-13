@@ -405,7 +405,7 @@ for (const wait of [0, 30_000, 90_000, -1, 30_001, 60_000, "90000"]) {
           return execution;
         },
         wait: async () => execution, get: async () => execution, list: () => [execution],
-        logs: async () => ({ chunks: [], nextCursor: 0 }), cancel: async () => execution,
+        logs: async () => ({ chunks: [], nextCursor: 0, truncated: false, retentionTruncated: false }), cancel: async () => execution,
       },
     });
     const tool = tools.find((candidate) => candidate.name === "run_shell");
