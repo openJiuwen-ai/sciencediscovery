@@ -7,9 +7,9 @@
  * the same kind of list. */
 
 .session-management {
-  background: var(--surface);
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.18));
-  border-radius: 10px;
+  background: var(--surface-subtle);
+  border: 0;
+  border-radius: 6px;
   display: flex;
   flex-direction: column;
   list-style: none;
@@ -20,10 +20,10 @@
 
 .session-management-row {
   align-items: center;
-  border-bottom: 1px solid var(--border-soft, rgba(127, 127, 127, 0.14));
+  border-bottom: 1px solid #ededed;
   display: flex;
   gap: 12px;
-  padding: 10px 14px;
+  padding: 16px;
 }
 .session-management-row:last-child { border-bottom: 0; }
 
@@ -94,3 +94,14 @@
 .session-management-button:focus-visible { outline: 2px solid var(--accent, #2563eb); outline-offset: 1px; }
 /* The one action here that cannot be undone reads as the ⋯ menu's delete. */
 .session-management-button.is-destructive { color: var(--danger-ink, #b91c1c); }
+/* #2401: the destructive action is an icon at the row's end; its word stays in
+   the accessible name and the title. */
+.session-management-button.is-icon {
+  align-items: center;
+  border: 0;
+  display: inline-flex;
+  height: 28px;
+  justify-content: center;
+  padding: 0;
+  width: 24px;
+}
