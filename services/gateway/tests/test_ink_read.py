@@ -197,3 +197,17 @@ class InkProfilesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_the_installed_library_has_what_the_reader_uses():
+    """stevin-ink is a dependency of this package: the gateway's environment has it, with the names
+    and keywords ink_read uses. Everything else here runs against fake_library."""
+    import inspect
+
+    ink = ink_read.load_library()
+    assert ink is not None, ink_read.NOT_INSTALLED
+    assert ink.MATHEMATICS is not None
+    inspect.signature(ink.Model).bind(url="http://127.0.0.1:1/v1", key="k", model="m")
+    inspect.signature(ink.read).bind(object(), profile=ink.MATHEMATICS, strokes=[])
+    inspect.signature(ink.read).bind(object(), profile=ink.MATHEMATICS, image=PNG)
+    inspect.signature(ink.items).bind(object(), object(), profile=ink.MATHEMATICS)
