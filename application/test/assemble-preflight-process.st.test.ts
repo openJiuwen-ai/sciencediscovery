@@ -35,9 +35,14 @@ async function stage(t: TestContext) {
   const scripts = join(shell, "scripts");
   await mkdir(scripts, { recursive: true });
   const script = join(scripts, "assemble-backend.mjs");
+  // bundle-hyperbot.mjs reaches the shared platform helper with
+  // ../../../scripts/lib/stack-platform.mjs, i.e. the repository's two-level
+  // layout (application/scripts/lib -> scripts/lib). Stage that level too.
+  await mkdir(join(root, "scripts", "lib"), { recursive: true });
   await Promise.all([
     copyFile(repositoryPath("application/scripts/assemble-backend.mjs"), script),
     cp(repositoryPath("application/scripts/lib"), join(scripts, "lib"), { recursive: true }),
+    copyFile(repositoryPath("scripts/lib/stack-platform.mjs"), join(root, "scripts", "lib", "stack-platform.mjs")),
   ]);
   const repo = join(root, "staged input");
   const data = join(root, "staged data");
@@ -48,6 +53,14 @@ async function stage(t: TestContext) {
     "scripts/start-stack.mjs", "scripts/jiuwenswarm.mjs", "scripts/lib/stack-platform.mjs",
     "services/api/dist/server.js", "services/runner/dist/server.js", "services/paper/paper_worker.py", "extensions_config.json",
   ]) await put(join(repo, relative), "Input for the packaging preflight.");
+  // [#2209] assemble-backend.mjs resolves the sidecar/package list from the
+  // repository's shared manifest before any preflight runs, so the staged
+  // input tree must carry it at its real repo-relative path.
+  await mkdir(join(repo, "application", "scripts", "freeze"), { recursive: true });
+  await copyFile(
+    repositoryPath("application/scripts/freeze/services-packages.json"),
+    join(repo, "application", "scripts", "freeze", "services-packages.json"),
+  );
   for (const relative of ["apps/web/dist", "skills"]) await mkdir(join(repo, relative), { recursive: true });
   await Promise.all([
     put(join(data, "scientific-envs", "bin", "micromamba"), ""),
@@ -56,8 +69,13 @@ async function stage(t: TestContext) {
     put(join(data, venvRelative, "pyvenv.cfg"), "home = /builder/python\nversion_info = 3.12.10\n"),
   ]);
   const run = (args = hostLayout) => {
+    // This fixture stages a Swarm checkout (jiuwenswarm/src/.venv plus its
+    // patched uv.lock). Since Hyperbot became the default backend the swarm
+    // venv ABI gate and the jw lock preflight only run when that backend is
+    // selected explicitly, so select it here.
     const result = spawnSync(process.execPath, [script, "--repo", repo, "--data", data, "--out", out, ...args], {
       cwd: root, encoding: "utf8", timeout: 20_000, windowsHide: true,
+      env: { ...process.env, SD_PACKAGE_BACKEND: "jiuwenswarm" },
     });
     assert.ifError(result.error);
     assert.equal(result.signal, null);

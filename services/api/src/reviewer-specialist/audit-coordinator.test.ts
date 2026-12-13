@@ -713,8 +713,10 @@ test("automatic review records a visible skipped checkpoint when globally disabl
     artifactVersionId: report.version.id, contentHash: report.version.content.hash, mediaType: report.version.mediaType, sessionId: session.id,
   });
   assert.ok(task);
-  await waitFor(async () => (await store.getSessionDetail(session.id))?.messages
-    .some((message) => message.id === task.checkpointMessageId && message.reviewerCheckpoint?.status === "skipped") ?? false);
+  // skipTask publishes the checkpoint before the terminal task row, so the
+  // message card is the wrong barrier: wait on the durable task state, as the
+  // sibling cases in this file do.
+  await waitFor(async () => (await store.listReviewerAuditTasks(session.id))[0]?.status === "skipped");
   const checkpoint = (await store.getSessionDetail(session.id))!.messages.find((message) => message.id === task.checkpointMessageId)!;
   assert.equal(checkpoint.reviewerCheckpoint!.error, undefined);
   assert.match(checkpoint.content, /Automatic review skipped: Reviewer Specialist is off/);
