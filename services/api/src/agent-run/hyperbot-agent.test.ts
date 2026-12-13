@@ -22,7 +22,7 @@ import { join } from "node:path";
 
 import { RefStore, VersionStore } from "@sciencediscovery/cas";
 import { createMainAgentProfile, createSubagentProfile, DEFAULT_SUBAGENT_MAX_TURNS, type AgentEvent } from "@sciencediscovery/orchestration";
-import { setModelCatalogSnapshot } from "@sciencediscovery/schema";
+import { MAX_SHELL_FOREGROUND_WAIT_MS, setModelCatalogSnapshot } from "@sciencediscovery/schema";
 import { workspaceRulesForTool } from "@sciencediscovery/workspace";
 
 import { createAnalysisDispatcher, WorkflowDispatchBlocked } from "./analysis-dispatch.js";
@@ -45,7 +45,8 @@ test("Hyperbot fixed mode refuses a tool ceiling it cannot enforce before submit
   context.after(() => rm(dataDir, { recursive: true, force: true }));
   const unused = async () => { throw new Error("unexpected tool execution"); };
   const handle = createHyperbotAgentFactory({ url: new URL("http://127.0.0.1:1"), token, mode: "fixed", model: "fixture", modelRoute: "fixture" })({
-    config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir }, sessionId: "fixed-tool-policy", workspaceRoot: dataDir,
+    config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir }, sessionId: "fixed-tool-policy",
+    workspaceRoot: dataDir, enabledConnectorIds: [],
     versioning: { agentId: "main", trajectoryId: "fixed-tool-policy", requestExecutionId: "fixed-tool-policy" },
     enabledConnectorIds: [], toolPolicy: { allowed: ["mcp__signoff__check"] }, executePython: unused, executeShell: unused,
   });
@@ -1865,7 +1866,7 @@ test("the run records 10 dispositions for a 10-call mix, and each bridge answer 
     // 3 pre-dispatch validation rejections (the bound is 120000 on this base).
     for (const index of [1, 2, 3]) {
       await tools.execute({ callId: `invalid-${index}`, modelToolCallId: `invalid-${index}`,
-        name: "run_shell", parameters: { command: "printf x >> marker.txt", wait_ms: 120_001 } });
+        name: "run_shell", parameters: { command: "printf x >> marker.txt", wait_ms: MAX_SHELL_FOREGROUND_WAIT_MS + 1 } });
     }
     // 4 dispatched calls.
     for (const index of [1, 2, 3, 4]) {
@@ -1887,6 +1888,16 @@ test("the run records 10 dispositions for a 10-call mix, and each bridge answer 
     const rejected = tools.dispositions().filter((entry) => entry.disposition === "validation_rejected");
     assert.equal(rejected.some((entry) => /execution/.test(JSON.stringify(entry))), false,
       "a rejected call never carries an execution identity");
+
+    // A9-04 through the bridge: the refused `>> marker.txt` is remembered, so a
+    // later read of that path keeps the fact beside the true ENOENT (#2468 F4).
+    const read = await tools.execute({ callId: "read-marker", modelToolCallId: "read-marker",
+      name: "read_file", parameters: { path: "marker.txt" } });
+    assert.match(String(read.content), /rejected before dispatch/u);
+    assert.match(String(read.content), /ENOENT|no such file|does not exist/iu);
+    const otherRead = await tools.execute({ callId: "read-other", modelToolCallId: "read-other",
+      name: "read_file", parameters: { path: "unrelated.txt" } });
+    assert.doesNotMatch(String(otherRead.content), /rejected before dispatch/u, "an unrelated path gets no hint");
   } finally {
     await tools.dispose();
   }
