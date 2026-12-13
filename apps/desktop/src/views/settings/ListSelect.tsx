@@ -190,13 +190,16 @@ export function ListSelect({
         </span>
       ) : null}
       <button
+        aria-controls={open ? `${id}-menu` : undefined}
         aria-expanded={open}
         aria-haspopup="listbox"
         aria-label={caption ? undefined : label}
         aria-labelledby={caption ? `${id}-caption ${id}-value` : undefined}
         className={`list-select-trigger${open ? " is-open" : ""}`}
+        data-value={value}
         disabled={disabled}
         onClick={() => (open ? setOpen(false) : openMenu())}
+        role="combobox"
         onKeyDown={(event) => {
           if (event.key === "ArrowDown" && !open) {
             event.preventDefault();
@@ -237,6 +240,7 @@ export function ListSelect({
               <div
                 aria-activedescendant={`${id}-option-${active}`}
                 aria-label={label}
+                id={`${id}-menu`}
                 className="list-select-menu"
                 onKeyDown={onMenuKey}
                 ref={menu}

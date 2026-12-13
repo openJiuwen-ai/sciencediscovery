@@ -16,6 +16,17 @@
  */
 
 import { test, expect } from "./system-fixture.js";
+import type { Locator, Page } from "@playwright/test";
+
+/** The proxy page draws its own select: a combobox button plus a portalled
+ *  `listbox`. A native-only `selectOption` fails here, so open the trigger and
+ *  click the option by its label (issue #2425). */
+async function chooseOption(page: Page, trigger: Locator, name: string | RegExp): Promise<void> {
+  await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await page.getByRole("listbox").getByRole("option", { name }).click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+}
 
 test.describe("Round2 Desktop real API proxy settings", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"] }, () => {
   test("R2-APPC-045 failed MCP proxy policy write rolls back and retry leaves Web and registry policies intact", { annotation: { type: "case", description: "R2-APPC-045" } }, async ({ product, page, openSettings }) => {
@@ -33,11 +44,11 @@ test.describe("Round2 Desktop real API proxy settings", { tag: ["@category:st", 
     try {
       const dialog = await openSettings("Network proxies");
       const policy = dialog.getByRole("combobox", { name: `MCP services · ${mcpLabels.join(", ")}`, exact: true });
-      await policy.selectOption(`proxy:${server.id}`);
+      await chooseOption(page, policy, /Independent module route/u);
       await expect(dialog.getByRole("alert")).toBeVisible();
-      await expect(policy).toHaveValue("none");
+      await expect(policy).toHaveAttribute("data-value", "none");
       expect((await product.api("/api/mcp/proxy-policies")).policies).toEqual(initialPolicies);
-      await policy.selectOption(`proxy:${server.id}`);
+      await chooseOption(page, policy, /Independent module route/u);
       await expect.poll(async () => (await product.api("/api/mcp/proxy-policies")).policies).toEqual({ ...initialPolicies, [id]: `proxy:${server.id}` });
       expect((await product.api("/api/web/settings")).proxyPolicy).toBe(web.proxyPolicy);
       const registry = await product.api("/api/proxy/settings");
@@ -45,7 +56,7 @@ test.describe("Round2 Desktop real API proxy settings", { tag: ["@category:st", 
       expect(registry.servers).toHaveLength(before.servers.length + 1);
       await dialog.getByRole("button", { name: "Timeouts", exact: true }).click();
       await dialog.getByRole("button", { name: "Network proxies", exact: true }).click();
-      await expect(policy).toHaveValue(`proxy:${server.id}`);
+      await expect(policy).toHaveAttribute("data-value", `proxy:${server.id}`);
       expect(writes).toBe(2);
     } finally {
       if (!page.isClosed()) await page.unroute("**/api/mcp/proxy-policies");
@@ -110,14 +121,16 @@ test.describe("Round2 Desktop real API proxy settings", { tag: ["@category:st", 
       await expect(remove).toBeVisible();
       // The production contract rejects referenced resources. Resolve that
       // reference through the actual selector before retrying deletion.
-      await dialog.getByRole("combobox", { name: "Default policy", exact: true }).selectOption("none");
+      const defaultPolicy = dialog.getByRole("combobox", { name: "Default policy", exact: true });
+      await chooseOption(page, defaultPolicy, "Do not use a proxy");
+      await expect(defaultPolicy).toHaveAttribute("data-value", "none");
       await expect.poll(async () => (await product.api("/api/proxy/settings")).defaultPolicy).toBe("none");
       await remove.click(); await page.locator(".confirm-dialog").getByRole("button", { name: "Delete", exact: true }).click();
       await expect(remove).toHaveCount(0);
       const saved = await product.api("/api/proxy/settings");
       expect(saved.servers.some((x: any) => x.id === server.id)).toBe(false);
       expect(saved.defaultPolicy).not.toBe(`proxy:${server.id}`);
-      await expect(dialog.getByRole("combobox", { name: "Default policy", exact: true })).toHaveValue(saved.defaultPolicy);
+      await expect(defaultPolicy).toHaveAttribute("data-value", saved.defaultPolicy);
       expect(deletes).toBe(2);
     } finally { if (!page.isClosed()) { await page.unroute(`**/api/proxy/servers/${server.id}`); } await product.api("/api/proxy/settings", { defaultPolicy: before.defaultPolicy, noProxy: before.noProxy }, "PUT"); }
   });
