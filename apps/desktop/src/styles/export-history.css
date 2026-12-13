@@ -12,9 +12,9 @@
 .export-history-filters select { flex: 0 0 auto; }
 
 .export-history {
-  background: var(--surface);
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.18));
-  border-radius: 10px;
+  background: var(--surface-subtle);
+  border: 0;
+  border-radius: 6px;
   display: flex;
   flex-direction: column;
   list-style: none;
@@ -25,11 +25,11 @@
 
 .export-history-row {
   align-items: center;
-  border-bottom: 1px solid var(--border-soft, rgba(127, 127, 127, 0.14));
+  border-bottom: 1px solid #ededed;
   display: flex;
   gap: 12px;
   justify-content: space-between;
-  padding: 10px 14px;
+  padding: 16px;
 }
 .export-history-main {
   display: flex;
