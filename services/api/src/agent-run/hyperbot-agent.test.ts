@@ -38,6 +38,18 @@ import type { TrajectoryStep } from "@sciencediscovery/cas";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 const token = "science-hyperbot-fixture-token";
 
+test("Hyperbot fixed mode refuses a tool ceiling it cannot enforce before submitting work", async context => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-fixed-tool-policy-"));
+  context.after(() => rm(dataDir, { recursive: true, force: true }));
+  const unused = async () => { throw new Error("unexpected tool execution"); };
+  const handle = createHyperbotAgentFactory({ url: new URL("http://127.0.0.1:1"), token, mode: "fixed", model: "fixture", modelRoute: "fixture" })({
+    config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir }, sessionId: "fixed-tool-policy", workspaceRoot: dataDir,
+    versioning: { agentId: "main", trajectoryId: "fixed-tool-policy", requestExecutionId: "fixed-tool-policy" },
+    toolPolicy: { allowed: ["mcp__signoff__check"] }, executePython: unused, executeShell: unused,
+  });
+  await assert.rejects(handle.execute("Check the report"), /tool allowlists require its model gateway/);
+});
+
 test("native Skill completion requires every page and does not accept failed or resource reads", () => {
   const loaded: string[] = [];
   const reads = new NativeSkillReads(name => loaded.push(name));

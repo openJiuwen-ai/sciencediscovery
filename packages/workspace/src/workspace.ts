@@ -742,6 +742,7 @@ export interface WorkspaceToolOptions {
     version: string;
   }>;
   specialists?: Array<{
+    allowedTools?: readonly string[];
     builtIn?: boolean;
     connectorIds: readonly ConnectorId[];
     description: string;
@@ -988,7 +989,9 @@ function summarizeSpecialistsForTaskTool(
     .map((specialist) => {
       const skills = specialist.enabledSkillIds.length ? specialist.enabledSkillIds.join(", ") : "none";
       const connectors = specialist.connectorIds.length ? specialist.connectorIds.join(", ") : "none";
-      return `id: ${specialist.id}; description: ${specialist.description}; skills: ${skills}; connectors: ${connectors}`;
+      const ceiling = specialist.allowedTools === undefined ? ""
+        : `; tool ceiling: ${specialist.allowedTools.join(", ") || "none"} (cannot be widened; supply complete inputs)`;
+      return `id: ${specialist.id}; description: ${specialist.description}; skills: ${skills}; connectors: ${connectors}${ceiling}`;
     })
     .join("; ");
 }

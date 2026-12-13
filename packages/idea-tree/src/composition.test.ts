@@ -134,4 +134,7 @@ test("the Specialist config hash identifies the capability mode it resolved", ()
   assert.equal(specialistConfigHash({ ...role, capabilityAccess: "all" }), legacyHash);
   // The mode decides replace-vs-inherit, so it must change the payload.
   assert.notEqual(specialistConfigHash({ ...role, capabilityAccess: "specific" }), legacyHash);
+  assert.notEqual(specialistConfigHash({ ...role, allowedTools: [] }), legacyHash);
+  assert.equal(specialistConfigHash({ ...role, allowedTools: ["read_file", "run_shell"] }),
+    specialistConfigHash({ ...role, allowedTools: ["run_shell", "read_file"] }));
 });

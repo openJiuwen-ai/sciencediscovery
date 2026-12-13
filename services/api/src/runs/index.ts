@@ -39,6 +39,7 @@ import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import type { AgentTool } from "@sciencediscovery/tools";
 import { isEvidenceSessionReadOnly, isProvisionalSessionTitle, PermissionWaitExpiredError, specialistCapabilityAccess } from "@sciencediscovery/schema";
+import { specialistToolAllowlist } from "../specialist-runtime/config.js";
 import { pluginEnabled } from "@sciencediscovery/plugin-sdk";
 import { filterEnabledMcpSources } from "@sciencediscovery/mcp-sources";
 import { versioningAuthorities } from "../agent-run/versioning-authorities.js";
@@ -1979,8 +1980,12 @@ async function executeAgentRun(
       const subagentConfig = resolveSubagentConfig(input);
       if (continuation) subagentConfig.maxTurns = continuation.maxTurns;
       const specialist = resolveSubagentSpecialist(store, session.specialistId, input);
+      subagentConfig.tools = specialistToolAllowlist(specialist, subagentConfig.tools) ?? null;
       const codexRuntime = input.specialistId?.trim() && specialist?.runtime && specialist.runtime.kind !== "native" ? specialist.runtime : undefined;
       const effectiveCodexRuntime = continuation?.runtimeOptions ?? codexRuntime;
+      if (specialist?.allowedTools !== undefined && effectiveCodexRuntime) {
+        throw new Error("Specialist allowedTools requires native runtime");
+      }
       if (effectiveCodexRuntime?.timeoutSeconds) subagentConfig.timeoutSeconds = effectiveCodexRuntime.timeoutSeconds;
       const subagentInput: SubagentInput = specialist && input.specialistId?.trim() !== specialist.id
         ? { ...input, specialistId: specialist.id }
@@ -2817,6 +2822,7 @@ async function executeAgentRun(
     specialists: store.listSpecialists()
       .filter((specialist) => specialist.enabled !== false)
       .map((specialist) => ({
+        ...(specialist.allowedTools !== undefined ? { allowedTools: specialist.allowedTools } : {}),
         builtIn: specialist.builtIn,
         connectorIds: specialist.connectorIds,
         description: specialist.description,
@@ -2879,6 +2885,9 @@ async function executeAgentRun(
     ...(sessionSpecialist ? { specialistId: sessionSpecialist.id } : {}),
     workspaceRoot: store.workspacePath(sessionId),
   });
+  if (sessionSpecialist?.allowedTools !== undefined) {
+    mainProfile.toolPolicy.allowedToolNames = [...sessionSpecialist.allowedTools];
+  }
   const observeMainEvent: NonNullable<import("../agent-run/create-agent-run.js").AgentRunBindings["observer"]> = (event) => {
     const publish = (value: RunStreamEvent) => emit({ ...value, ...(event.evidence ? { evidence: event.evidence } : {}) });
     const observation = capabilityObservationEvent(event, "main");

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import { randomUUID } from "node:crypto";
-import { stripVisionImageMarkers, visionImageDataUrl, visionImageMarkers } from "@sciencediscovery/workspace";
+import { filterTools, stripVisionImageMarkers, visionImageDataUrl, visionImageMarkers, type ToolFilterPolicy } from "@sciencediscovery/workspace";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { recordingStage, waitForRecording } from "./recording-wait.js";
@@ -318,6 +318,8 @@ export const MODEL_RESPONSE_ID_HEADER = "x-sciencediscovery-response-id";
 
 /** Run control is independent of optional, best-effort trajectory logging. */
 export interface ModelGatewayLifecycle {
+  /** Execution ceiling, applied to native SDK tools as well as host tools. */
+  toolPolicy?: ToolFilterPolicy;
   progress(): void;
   onTextDelta?(delta: string): void;
   onThinkingDelta?(delta: string): void;
@@ -486,8 +488,12 @@ export function prepareModelGateway(
     }
     const { history: requestHistory } = translated;
     const visionHistory = allowImages ? await attachRegisteredVisionImages(requestHistory) : requestHistory;
+    const permitted = (name: string) => !lifecycle?.toolPolicy?.disallowed?.includes(name)
+      && (lifecycle?.toolPolicy?.allowed == null || lifecycle.toolPolicy.allowed.includes(name));
+    translated.tools = filterTools(translated.tools, lifecycle?.toolPolicy);
     const exposed = lifecycle?.exposeTools?.(translated.tools, translated.systemPrompt, requestHistory);
-    const { systemPrompt, tools } = exposed ?? translated;
+    const systemPrompt = exposed?.systemPrompt ?? translated.systemPrompt;
+    const tools = filterTools(exposed?.tools ?? translated.tools, lifecycle?.toolPolicy);
     const history = lifecycle?.historyPrefix?.length ? [...lifecycle.historyPrefix, ...visionHistory] : visionHistory;
     const housekeeping = request.headers["x-sciencediscovery-model-purpose"] === "housekeeping";
     const auxiliary = housekeeping || isSwarmCompaction(body) ||
@@ -617,6 +623,10 @@ export function prepareModelGateway(
     const withheldNotice = (turn: ModelTurn, invalid: readonly WithheldCall[]) =>
       `${textOf(turn.assistantMessage.content) ? "\n\n" : ""}${invalidNotice(invalid)}`;
     const publishToolBatch = (turn: ModelTurn, invalid: readonly WithheldCall[]) => {
+      if (!auxiliary && !turn.truncated && !invalid.length) {
+        const rejected = turn.toolCalls.filter(call => !permitted(call.name));
+        if (rejected.length) throw new Error(`Tools are outside the execution policy: ${rejected.map(call => call.name).join(", ")}`);
+      }
       if (!auxiliary && !turn.truncated && !invalid.length && turn.toolCalls.length) lifecycle?.onToolBatch?.(turn.toolCalls);
     };
     const streamStarted = Date.now();

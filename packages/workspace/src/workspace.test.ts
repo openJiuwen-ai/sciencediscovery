@@ -2226,6 +2226,7 @@ test("subagent tools preserve structured governance inputs", async () => {
     specialists: [{
       connectorIds: ["pubmed"],
       description: "Reviews biomedical evidence and citation quality.",
+      allowedTools: ["mcp__pubmed__search"],
       enabledSkillIds: ["evidence-extractor"],
       id: "specialist-evidence",
       name: "Evidence reviewer",
@@ -2284,6 +2285,7 @@ test("subagent tools preserve structured governance inputs", async () => {
   assert.match(JSON.stringify(taskProperties.specialistId), /specialist-evidence/);
   assert.match(JSON.stringify(taskProperties.specialistId), /specialist-code/);
   assert.match(JSON.stringify(taskProperties.specialistId), /Reviews biomedical evidence and citation quality/);
+  assert.match(JSON.stringify(taskProperties.specialistId), /tool ceiling: mcp__pubmed__search.*cannot be widened/);
   assert.equal(JSON.stringify(task.parameters).split("Reviews biomedical evidence and citation quality.").length - 1, 1);
   assert.doesNotMatch(task.description, /Available specialists|specialist-code|specialist-evidence/);
   assert.match(task.description, /wait for its terminal result/);

@@ -373,6 +373,9 @@ class HyperbotAgent implements NativeAgentHandle {
       throw new Error("A Hyperbot fixed route requires an OpenAI Chat Completions model");
     }
     const identities = this.options.versioning;
+    if (this.config.mode === "fixed" && this.options.toolPolicy?.allowed != null) {
+      throw new Error("Hyperbot tool allowlists require its model gateway; the fixed route cannot enforce native tool restrictions");
+    }
     if (!identities) throw new Error("Hyperbot requires a ScienceDiscovery request and trajectory ID");
     if (this.enforcedMaxModelTurns !== undefined && (!Number.isSafeInteger(this.enforcedMaxModelTurns) || this.enforcedMaxModelTurns < 0)) throw new Error("Invalid Hyperbot model budget");
     const nativeWebTools = this.config.toolCatalog && (this.options.webFetch || this.options.webSearch)
@@ -491,6 +494,7 @@ class HyperbotAgent implements NativeAgentHandle {
         // tool-arg turns are retried inside the gateway via recoverTruncatedTurns.
         unregisterGateway = registerHyperbotModelGateway(externalId, this.config.gatewayToken, endpoint, modelPolicy,
           signal, { progress: () => this.deadlines.progress(), agentCoreCompaction: true, recoversWithheldCalls: false,
+            toolPolicy: this.options.toolPolicy,
             recoverTruncatedTurns: true,
             exposeTools: (visible, systemPrompt, history) => {
               // Consume the current replies before choosing this request's tool

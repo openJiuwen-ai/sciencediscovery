@@ -57,6 +57,16 @@ Where the editor supports per-role skill selection, select `code-engineer`. With
 
 Save the role. Custom and built-in roles offer enable/disable controls, including bulk actions. Disabling hides the role from new choices and keeps its configuration. Existing session bindings remain visible and marked Disabled; choose None in session settings to stop applying that role in subsequent turns. Built-in roles remain read-only otherwise; create a custom role to change a preset responsibility rather than editing a built-in entry. Automatic review remains a per-session setting.
 
+For a native role that must use only a checker, the Specialist API accepts
+`allowedTools: ["mcp__<source-id>__<tool-id>"]`. This ceiling is independent of
+connector/skill access. A delegated task can narrow it but cannot add tools.
+Updates preserve it when omitted; `null` removes it; `[]` allows no tools.
+There is currently no form control for this field. Supply the full checker input
+in the task: a checker-only role cannot read a file path instead of supplied text.
+Hyperbot requires its model gateway to enforce the ceiling and rejects
+allowlisted work on its fixed route. External Codex, Claude Code and ACP
+runtimes cannot be combined with this field.
+
 ## 3. Verify it in a session
 
 Create a Session, upload a small CSV you are authorized to use, select the role in the Session's Specialist selector, and ask: “Check this file's data quality and deliver the checking script and results.”

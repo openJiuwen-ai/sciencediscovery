@@ -17,7 +17,7 @@ import { INHERITABLE_CONFIGURATION_FIELDS } from "./configuration/inherit-fields
 import { canonical as canonicalConfiguration, ConfigurationError } from "./configuration/validation.js";
 import { filterEnabledMcpSources } from "@sciencediscovery/mcp-sources";
 import type { ConfigurationLiveActivation, ConfigurationSnapshot } from "./configuration/types.js";
-import { normalizeSpecialistRuntime } from "./specialist-runtime/config.js";
+import { normalizeSpecialistAllowedTools, normalizeSpecialistRuntime } from "./specialist-runtime/config.js";
 import type { ConfigurationScope, ConfigurationValues as ScopedConfigurationValues } from "@sciencediscovery/schema";
 import { DEFAULT_MODEL_API_VARIANT, DEFAULT_MODEL_DISCOVERY, effectiveRunnerIds, isEvidenceSessionReadOnly, normalizePermissionDescription, specialistCapabilityAccess } from "@sciencediscovery/schema";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -1429,6 +1429,7 @@ export class SessionStore {
       ...savedSpecialists.filter((specialist) => !specialist.builtIn).map(specialist => ({
         ...specialist,
         capabilityAccess: specialistCapabilityAccess(specialist),
+        allowedTools: normalizeSpecialistAllowedTools(specialist.allowedTools),
         runtime: normalizeSpecialistRuntime(specialist.runtime),
       })),
       ...BUILTIN_SPECIALISTS.map((builtin) => {
@@ -5504,9 +5505,14 @@ export class SessionStore {
       || examples.some((value) => typeof value !== "string" || value.trim() === "" || value.trim().length > 1000)) {
       throw new Error("Specialist prompt examples must contain at most 10 nonempty strings of 1-1000 characters");
     }
-    return { capabilityAccess, connectorIds, description, enabledSkillIds, instructions, name,
+    const allowedTools = normalizeSpecialistAllowedTools(input.allowedTools);
+    const runtime = normalizeSpecialistRuntime(input.runtime);
+    if (allowedTools !== undefined && runtime && runtime.kind !== "native") {
+      throw new Error("Specialist allowedTools requires native runtime");
+    }
+    return { allowedTools, capabilityAccess, connectorIds, description, enabledSkillIds, instructions, name,
       ...(input.promptExamples === undefined ? {} : { promptExamples: examples.map((value) => value.trim()) }),
-      runtime: normalizeSpecialistRuntime(input.runtime) };
+      runtime };
   }
 
   async createSpecialist(input: CreateSpecialistRequest): Promise<Specialist> {
@@ -5525,7 +5531,7 @@ export class SessionStore {
     const specialist = this.catalog.specialists.find((candidate) => candidate.id === specialistId);
     if (!specialist) throw new Error("Specialist not found");
     const touchedCoreField = "name" in input || "description" in input || "instructions" in input
-      || "connectorIds" in input || "enabledSkillIds" in input || "capabilityAccess" in input || "runtime" in input || "promptExamples" in input;
+      || "connectorIds" in input || "enabledSkillIds" in input || "capabilityAccess" in input || "runtime" in input || "promptExamples" in input || "allowedTools" in input;
     if (specialist.builtIn) {
       // Built-in specialists are read-only except for the on/off `enabled` toggle.
       if (touchedCoreField) {

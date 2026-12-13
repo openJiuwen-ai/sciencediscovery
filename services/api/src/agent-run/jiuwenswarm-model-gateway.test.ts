@@ -146,6 +146,41 @@ const post = (g: { url: string; token: string }, body: unknown, token = g.token)
 const events = async (response: Response) => (await response.text()).split("\n\n").filter((part) => part.startsWith("data: ") && !part.includes("[DONE]"))
   .map((part) => JSON.parse(part.slice(6)));
 
+test("execution tool ceilings filter SDK-native tools and preserve the permitted checker route", async () => {
+  const checker = "mcp__signoff__deliverable_check";
+  const { calls, streamer } = fakeStreamer(answer({ toolCalls: [{ id: "check", name: checker, args: { report_text: "Full report" } }] }));
+  const batches: string[][] = [];
+  const g = await gatewayWithLifecycle(streamer, { progress() {}, toolPolicy: { allowed: [checker] },
+    onToolBatch(batch) { batches.push(batch.map(call => call.name)); } });
+  try {
+    const response = await post(g, { messages: [{ role: "user", content: "Run delivery signoff" }], tools:
+      [checker, "run_shell", "read_file", "fetch_webpage", "tool_search"].map(name => ({ type: "function", function: { name, parameters: { type: "object" } } })) });
+    assert.equal(response.status, 200);
+    assert.deepEqual(calls[0]?.tools.map(tool => (tool as { name: string }).name), [checker]);
+    assert.deepEqual(batches, [[checker]]);
+    assert.match(await response.text(), /mcp__signoff__deliverable_check/);
+  } finally { await g.close(); }
+});
+
+test("a model cannot bypass an execution ceiling by returning an unoffered native tool call", async () => {
+  for (const stream of [false, true]) {
+    for (const toolPolicy of [{ allowed: ["mcp__signoff__deliverable_check"] }, { allowed: null, disallowed: ["run_shell"] }, { allowed: [] }]) {
+      const { streamer } = fakeStreamer(answer({ toolCalls: [{ id: "forbidden", name: "run_shell", args: { command: "recompute all results" } }] }));
+      let published = false;
+      const g = await gatewayWithLifecycle(streamer, { progress() {}, toolPolicy,
+        onToolBatch() { published = true; } });
+      try {
+        const response = await post(g, { stream, messages: [{ role: "user", content: "Audit only" }],
+          tools: [{ type: "function", function: { name: "run_shell", parameters: { type: "object" } } }] });
+        const wire = await response.text();
+        assert.match(wire, /outside the execution policy/);
+        assert.doesNotMatch(wire, /"tool_calls"/, "the Worker must never receive an executable forbidden call");
+        assert.equal(published, false);
+      } finally { await g.close(); }
+    }
+  }
+});
+
 test("a run follows a model token rotated between its requests", async () => {
   // The credits model authenticates with a short-lived account token the
   // desktop rotates while a run is still going. The gateway must read the
