@@ -123,6 +123,7 @@ describe("failure titles and timeout guidance", () => {
       "stream-unreadable": "模型响应无法读取",
       "invalid-tool-call": "工具调用无效",
       "model-credential-missing": "模型还没有配置 API Key",
+      "hyperbot-unconfigured": "Hyperbot 还未配置",
       "semantic-error": "运行异常",
     };
     const covered = [...Object.keys(titles), "SESSION_MODEL_UNAVAILABLE"].sort();

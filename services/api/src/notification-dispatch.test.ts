@@ -103,6 +103,8 @@ test("an execution record carries the command verdict beside the lifecycle state
   ]);
   // The model reads the same verdict in the notice text rather than "completed" alone.
   assert.match(notice.prompt, /completed; the command exited non-zero/);
+  assert.match(notice.prompt, /do not reopen its research, re-audit citations, edit or republish/);
+  assert.match(notice.prompt, /Preserve work explicitly left pending on an execution/);
 });
 
 test("child dispatch preserves owner and requires a saved idle context", async (t) => {

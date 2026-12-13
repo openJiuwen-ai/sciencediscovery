@@ -33,7 +33,7 @@ function results(profile, event = 'workflow_dispatch') {
     if (name !== (policy.profile === 'merge' ? 'real-merge' : policy.profile === 'pr' ? null : 'real-scheduled')) needs[name].result = 'skipped';
   }
   if (!policy.binary) needs.binary.result = 'skipped';
-  if (!policy.distribution) needs.docker.result = 'skipped';
+  if (!policy.docker) needs.docker.result = 'skipped';
   if (!policy.windows_desktop) needs['windows-desktop'].result = 'skipped';
   if (!policy.macos_desktop) needs['macos-desktop'].result = 'skipped';
   if (!['daily', 'release'].includes(policy.profile)) {
@@ -61,6 +61,48 @@ function runnable(name, needs, options = {}) {
   if (deps.some(result => !['success', 'failure', 'skipped', 'cancelled'].includes(result))) return false;
   return eligible(condition(jobs[name]), needs, { ...options, success: deps.every(result => result === 'success') });
 }
+
+test('test backend honors the repository override without selecting the package or Docker backend', () => {
+  const expression = jobs.policy.match(/CI_REQUESTED_BACKEND: \$\{\{ (.*?) \}\}/)?.[1];
+  assert.ok(expression, 'the policy must receive a test backend');
+  for (const [input, variable, expected] of [['', '', 'hyperbot'], ['', 'jiuwenswarm', 'jiuwenswarm'], ['legacy', 'jiuwenswarm', 'legacy']]) {
+    assert.equal(runInNewContext(expression, { inputs: { backend: input }, vars: { CI_E2E_BACKEND: variable } }), expected);
+  }
+  for (const name of ['binary', 'windows-desktop', 'macos-desktop']) {
+    const packageBackend = jobs[name].match(/SD_PACKAGE_BACKEND: \$\{\{ (.*?) \}\}/)?.[1];
+    assert.ok(packageBackend, name);
+    for (const [input, expected] of [['', 'hyperbot'], ['jiuwenswarm', 'jiuwenswarm']]) {
+      assert.equal(runInNewContext(packageBackend, { inputs: { 'package-backend': input }, needs: { policy: { outputs: { backend: 'legacy' } } } }), expected, name);
+    }
+  }
+  for (const profile of ['pr', 'daily', 'release']) {
+    assert.equal(runnable('docker', results(profile)), true, profile);
+  }
+  assert.match(jobs.docker, /\.agentExecutor == "jiuwenswarm"/);
+  assert.equal(runnable('docker', results('merge')), false);
+});
+
+test('macOS installer artifact matches the Nightly summary and identifies explicit Package builds', () => {
+  const uploadStep = jobs['macos-desktop'].split('- name: Upload the macOS installer')[1]?.split('\n      - ')[0];
+  const artifact = uploadStep?.match(/name: \$\{\{ (.*?) \}\}/)?.[1];
+  assert.ok(artifact, 'the macOS installer upload must name its artifact');
+  const sha = 'abcd1234';
+  const format = (template, ...values) => template.replace(/\{(\d+)\}/g, (_, index) => values[Number(index)]);
+  const nightlyArtifact = readWorkflow('nightly').match(/The macOS DMG is in \\`(.*?)\\`/)?.[1];
+  assert.ok(nightlyArtifact, 'the Nightly summary must identify the installer');
+  for (const [profile, backend, expected] of [
+    ['daily', undefined, nightlyArtifact.replace('${GITHUB_SHA}', sha)],
+    ['release', undefined, `package-macos-arm64-${sha}`],
+    ['package', undefined, `package-macos-hyperbot-arm64-${sha}`],
+    ['package', 'hyperbot', `package-macos-hyperbot-arm64-${sha}`],
+    ['package', 'jiuwenswarm', `package-macos-jiuwenswarm-arm64-${sha}`],
+  ]) {
+    const name = runInNewContext(artifact, {
+      format, github: { sha }, inputs: { 'package-backend': backend }, needs: { policy: { outputs: { profile } } },
+    });
+    assert.equal(name, expected, `${profile}/${backend ?? 'default'}`);
+  }
+});
 
 for (const profile of ['daily', 'release']) {
   test(`${profile}: real suite starts while L1/L2 are still running, even after failures`, () => {
@@ -123,23 +165,28 @@ test('Desktop real smoke runs and reconciles only for L3 after the frozen plan',
   assert.match(jobs['desktop-real'], /run: node \.ci\/desktop-report\.mjs \.ci-desktop-real real/);
 });
 
-test('both entry points reuse the same suite, profile, backend and inherited secrets', () => {
+test('both entry points reuse the same suite and forward its configuration', () => {
   for (const name of ['real-merge', 'real-scheduled']) {
     assert.match(jobs[name], /uses: \.\/\.github\/workflows\/real-e2e.yml/);
     assert.match(jobs[name], /secrets: inherit/);
     assert.match(jobs[name], /profile: \$\{\{ needs.policy.outputs.profile \}\}/);
     assert.match(jobs[name], /backend: \$\{\{ needs.policy.outputs.backend \}\}/);
+    assert.match(jobs[name], /e2e-model: \$\{\{ inputs.e2e-model \|\| '' \}\}/);
     assert.match(jobs[name], /max-parallel: \$\{\{ fromJSON\(format\('\{0\}', inputs.max-parallel \|\| 2\)\) \}\}/);
   }
   assert.match(realWorkflow, /on:\n  workflow_call:/);
   assert.doesNotMatch(realWorkflow, /^  (push|schedule|workflow_dispatch|pull_request):/m);
+  assert.match(readWorkflow('release'), /e2e-model: \$\{\{ inputs.e2e-model \|\| '' \}\}/);
+  for (const name of ['real-plan', 'real-e2e', 'desktop-real']) {
+    assert.match(jobs[name], /E2E_LLM_MODEL: \$\{\{ inputs.e2e-model \|\| vars.E2E_LLM_MODEL \}\}/);
+  }
 });
 
-test('real concurrency defaults to two and manual CI and Release offer only 1, 2 or 4', () => {
+test('real concurrency defaults to two and manual CI and Release offer 1, 2, 4, or 8', () => {
   const release = readWorkflow('release');
   for (const text of [workflow, release]) {
     const dispatch = text.split('  workflow_dispatch:\n')[1].split(/\n(?:  workflow_call:|permissions:)/)[0];
-    assert.match(dispatch, /max-parallel:\n[^]*?type: choice\n\s+options: \['1', '2', '4'\]\n\s+default: '2'/);
+    assert.match(dispatch, /max-parallel:\n[^]*?type: choice\n\s+options: \['1', '2', '4', '8'\]\n\s+default: '2'/);
   }
   for (const text of [workflow.split('  workflow_call:\n')[1].split('\njobs:\n')[0], realWorkflow]) {
     assert.match(text, /max-parallel:\n\s+description: .*\n\s+type: number\n\s+default: 2\n/);
@@ -175,18 +222,18 @@ test('real plan rejects unsupported concurrency before any setup or worker runs'
   const script = validation.split('        run: |\n')[1].replace(/^          /gm, '');
   const dir = mkdtempSync(join(tmpdir(), 'real-concurrency-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const [i, value] of ['1', '2', '4', '0', '-1', '3', '5', '100', '1.5', '', '1 2', '2\n4'].entries()) {
+  for (const [i, value] of ['1', '2', '4', '8', '0', '-1', '3', '5', '9', '100', '1.5', '', '1 2', '2\n4'].entries()) {
     const output = join(dir, `output-${i}`);
     const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
       env: { ...process.env, CI_REAL_MAX_PARALLEL: value, GITHUB_OUTPUT: output }, encoding: 'utf8',
     });
     assert.ifError(result.error);
-    if (['1', '2', '4'].includes(value)) {
+    if (['1', '2', '4', '8'].includes(value)) {
       assert.equal(result.status, 0, result.stderr);
       assert.equal(readFileSync(output, 'utf8'), `max-parallel=${value}\n`);
     } else {
       assert.equal(result.status, 1, JSON.stringify(value));
-      assert.match(result.stdout, /::error::max-parallel must be 1, 2 or 4/);
+      assert.match(result.stdout, /::error::max-parallel must be 1, 2, 4, or 8/);
     }
   }
   assert.match(jobs['real-plan'], /max-parallel: \$\{\{ steps.concurrency.outputs.max-parallel \}\}/);

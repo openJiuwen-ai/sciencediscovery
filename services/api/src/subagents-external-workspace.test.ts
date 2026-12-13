@@ -15,13 +15,16 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
+import { ProvenanceRecorder } from "@sciencediscovery/provenance";
 
 import { SessionStore } from "./store.js";
-import { prepareSubagentHandoff } from "./subagents/index.js";
+import { createSubagentFilesTool, prepareSubagentHandoff } from "./subagents/index.js";
+import { normalizePersistedSubagent, normalizeSubagentInputSources } from "./store/subagents.js";
+import { prepareHyperbotTools } from "./agent-run/hyperbot-tools.js";
 
 async function fixture(context: TestContext): Promise<{ store: SessionStore; outside: string }> {
   const dataDir = await mkdtemp(join(tmpdir(), "subagent-external-"));
@@ -46,4 +49,294 @@ test("a subagent handoff from an external workspace is refused instead of starti
     prepareSubagentHandoff(store, session.id, "child"),
     /Subagent handoff is not available.*local folder.*not versioned/i,
   );
+});
+
+async function retainedSource(context: TestContext) {
+  const { store } = await fixture(context);
+  const project = await store.createProject("Retained analysis");
+  const session = await store.createSession(project.id, "Research", {}, {}, { allowUnconfiguredModel: true });
+  await mkdir(store.workspacePath(session.id), { recursive: true });
+  const source = await store.createSubagent(session.id, "run", { description: "Analyze", prompt: "Produce analysis files." });
+  const handoff = await prepareSubagentHandoff(store, session.id, source.id, source.input);
+  await store.updateSubagent({ ...source, handoff, status: "failed", error: "Turn budget exhausted", finishedAt: new Date().toISOString() });
+  const sourceRoot = store.agentWorkspacePath(session.id, source.id);
+  await writeFile(join(sourceRoot, "analysis.py"), "print('already executed')\n");
+  await writeFile(join(sourceRoot, "data.csv"), "value\n44\n");
+  await writeFile(join(sourceRoot, "summary.md"), "Verified data has 44 columns.\n");
+  return { store, project, session, source, sourceRoot };
+}
+
+test("a successor recovers undeclared files from a finished task without implicitly copying stale parent inputs", async (context) => {
+  const { store, session, source } = await retainedSource(context);
+  await writeFile(join(store.workspacePath(session.id), "summary.md"), "OLD: 45 columns\n");
+  const input = { description: "Repair and publish", prompt: "Read analysis.py, data.csv and summary.md; verify and publish existing results.",
+    inputSources: [{ subagentId: source.id, paths: ["analysis.py", "data.csv", "summary.md"] }] };
+  const successor = await store.createSubagent(session.id, "next-run", input);
+  assert.deepEqual(normalizePersistedSubagent(successor).input.inputSources, input.inputSources);
+  const handoff = await prepareSubagentHandoff(store, session.id, successor.id, input);
+  assert.equal(handoff.skippedInputPaths, undefined);
+  const root = store.agentWorkspacePath(session.id, successor.id);
+  assert.equal(await readFile(join(root, "analysis.py"), "utf8"), "print('already executed')\n");
+  assert.equal(await readFile(join(root, "summary.md"), "utf8"), "Verified data has 44 columns.\n");
+  assert.equal(await readFile(join(root, "inputs/summary.md"), "utf8"), "Verified data has 44 columns.\n");
+  const manifest = JSON.parse(await readFile(join(root, "handoff.json"), "utf8"));
+  assert.deepEqual(manifest.parentInputPaths, []);
+  assert.equal(manifest.sourceSnapshots.length, 1);
+  const snapshotId = manifest.sourceSnapshots[0].snapshotId;
+  assert.match(snapshotId, /^sha256:[a-f0-9]{64}$/);
+  for (const path of input.inputSources[0].paths) {
+    const revision = store.getWorkspaceFileProvenance(session.id, `subagents/${successor.id}/${path}`)?.currentRevision;
+    assert.equal(revision?.originMeta?.sourceSnapshotId, snapshotId);
+    assert.equal(revision?.originMeta?.sourceSubagentId, source.id);
+  }
+  const run = await store.createSessionRun({ sessionId: session.id, prompt: "Publish recovered code",
+    settingsSnapshot: store.resolveRuntimeSettings(session.id).effective });
+  const recorder = new ProvenanceRecorder(store.dataDir, store);
+  const declared = await recorder.declareWorkspaceArtifact({ sessionId: session.id, turnId: run.id,
+    workspaceRoot: root, sourcePath: `subagents/${successor.id}/analysis.py`, path: "analysis.py", name: "analysis.py",
+    parentSubagentId: successor.id });
+  assert.equal((await recorder.cas.read(declared.version.content.hash)).toString(), "print('already executed')\n");
+  assert.equal(store.getSubagent(session.id, source.id)?.status, "failed", "copying files does not certify the failed task");
+});
+
+test("report inputs combine explicit parent knowledge with one pinned analysis revision", async (context) => {
+  const { store, session, source, sourceRoot } = await retainedSource(context);
+  await writeFile(join(store.workspacePath(session.id), "knowledge.md"), "Knowledge domain\n");
+  const wait = store.transfers.wait.bind(store.transfers);
+  let sourceChanged = false;
+  context.mock.method(store.transfers, "wait", async (id, owner) => {
+    const transfer = await wait(id, owner);
+    if (!sourceChanged && transfer.sourceWorkspaceId === store.workspaceIdentity(session.id, `subagent:${source.id}`).id) {
+      sourceChanged = true;
+      // Change the source between copying the data and summary. Both must still
+      // come from the one captured tree, rather than mixing two revisions.
+      await writeFile(join(sourceRoot, "data.csv"), "later revision\n");
+      await writeFile(join(sourceRoot, "summary.md"), "later summary\n");
+    }
+    return transfer;
+  });
+  const handoff = await prepareSubagentHandoff(store, session.id, "report", {
+    description: "Write report", prompt: "Use the accepted analysis package and knowledge.md.",
+    inputPaths: ["knowledge.md"], inputSources: [{ subagentId: source.id, paths: ["data.csv", "summary.md"] }],
+  });
+  assert.equal(sourceChanged, true);
+  const root = store.agentWorkspacePath(session.id, "report");
+  assert.equal(await readFile(join(root, "knowledge.md"), "utf8"), "Knowledge domain\n");
+  assert.equal(await readFile(join(root, "data.csv"), "utf8"), "value\n44\n");
+  assert.equal(await readFile(join(root, "summary.md"), "utf8"), "Verified data has 44 columns.\n");
+  assert.deepEqual(handoff.inputPaths, ["inputs/knowledge.md", "inputs/data.csv", "inputs/summary.md"]);
+});
+
+test("a quantitative report cannot start with summaries alone when its original result table is required", async context => {
+  const { store, session, source } = await retainedSource(context);
+  await writeFile(join(store.workspacePath(session.id), "knowledge_summary.md"), "Prose summary\n");
+  const brief = { goal: "Write a report from verified results", constraints: ["Do not invent numbers"],
+    collaborationRules: ["Report missing inputs"], outputRequirements: ["report.md"],
+    inputRequirements: ["knowledge_summary.md", "summary.md", "data.csv"] };
+  const input = { description: "Report", prompt: "Use the summary and original table", brief,
+    inputPaths: ["knowledge_summary.md"], inputSources: [{ subagentId: source.id, paths: ["summary.md"] }] };
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "missing-table-report", input), /Required subagent input.*data.csv/);
+  const report = await store.createSubagent(session.id, "report", {
+    ...input, inputSources: [{ subagentId: source.id, paths: ["summary.md", "data.csv"] }],
+  });
+  assert.deepEqual(normalizePersistedSubagent(report)?.input.brief?.inputRequirements, brief.inputRequirements);
+  const handoff = await prepareSubagentHandoff(store, session.id, report.id, report.input);
+  assert.equal(await readFile(join(store.agentWorkspacePath(session.id, report.id), "data.csv"), "utf8"), "value\n44\n");
+  assert.ok(handoff.inputPaths.includes("inputs/data.csv"));
+});
+
+test("a required parent file cannot be silently skipped after a delivery failure", async context => {
+  const { store, session } = await retainedSource(context);
+  await writeFile(join(store.workspacePath(session.id), "required.csv"), "value\n44\n");
+  const wait = store.transfers.wait.bind(store.transfers);
+  context.mock.method(store.transfers, "wait", async (id, owner) => {
+    await wait(id, owner);
+    throw new Error("Fixture delivery receipt failed");
+  });
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "failed-required-input", {
+    description: "Report", prompt: "Use the required original table", inputPaths: ["required.csv"],
+    brief: { goal: "Report", constraints: ["Use the source"], collaborationRules: ["Return gaps"],
+      outputRequirements: ["report.md"], inputRequirements: ["required.csv"] },
+  }), /Required subagent input could not be delivered: required.csv/);
+});
+
+test("explicit source handoffs reject missing, conflicting, foreign and unsettled inputs", async (context) => {
+  const { store, project, session, source } = await retainedSource(context);
+  const input = { description: "Recover", prompt: "Recover files", inputSources: [{ subagentId: source.id, paths: ["missing.py"] }] };
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "missing", input), /Required input source file is absent/);
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "reserved", {
+    ...input, inputSources: [{ subagentId: source.id, paths: ["handoff.json"] }],
+  }), /reserved/);
+  await writeFile(join(store.workspacePath(session.id), "summary.md"), "old summary");
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "conflict", {
+    ...input, inputPaths: ["summary.md"], inputSources: [{ subagentId: source.id, paths: ["summary.md"] }],
+  }), /overlap/);
+  const other = await store.createSession(project.id, "Other", {}, {}, { allowUnconfiguredModel: true });
+  await mkdir(store.workspacePath(other.id), { recursive: true });
+  await assert.rejects(prepareSubagentHandoff(store, other.id, "foreign", input), /existing independent subagent in this Session/);
+  const settled = store.getSubagent(session.id, source.id);
+  assert.ok(settled);
+  await store.updateSubagent({ ...settled, status: "running" });
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "running", input), /running or unconfirmed work/);
+  await store.updateSubagent(settled);
+  context.mock.method(store.shellExecutions, "list", () => [{ id: "unknown-command", sessionId: session.id, agentId: `subagent:${source.id}`,
+    runnerId: "local", workspaceId: settled.handoff?.workspaceId ?? "unknown", turnId: "run", state: "unknown",
+    queuedAt: new Date().toISOString(), accepted: true, provenance: "unconfirmed" }]);
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "unconfirmed", input), /running or unconfirmed work/);
+});
+
+test("subagent input sources reject malformed requests and preserve legacy inputs", () => {
+  assert.equal(normalizeSubagentInputSources(undefined), undefined);
+  for (const invalid of ["bad", [{}], [{ subagentId: "source", paths: [] }],
+    [{ subagentId: "source", paths: ["a"], snapshotFromTaskId: " " }],
+    [{ subagentId: "source", paths: ["a"], snapshotFromTaskId: 123 }],
+    [{ subagentId: "source", paths: ["a"], checkpointId: " " }],
+    [{ subagentId: "source", paths: ["a"], checkpointId: 123 }],
+    [{ subagentId: "source", paths: ["a"], checkpointId: "saved", snapshotFromTaskId: "evaluator" }],
+    [{ subagentId: "source", paths: ["a"] }, { subagentId: "source", paths: ["b"] }],
+    [{ subagentId: "a", paths: Array.from({ length: 50 }, (_, i) => `a${i}`) }, { subagentId: "b", paths: ["b"] }]]) {
+    assert.throws(() => normalizeSubagentInputSources(invalid));
+  }
+});
+
+test("report handoffs reuse the evaluator's delivered source version after the engineer workspace changes", async context => {
+  const { store, session, source, sourceRoot } = await retainedSource(context);
+  const evaluation = await store.createSubagent(session.id, "evaluate", { description: "Evaluate", prompt: "Review the package",
+    inputSources: [{ subagentId: source.id, paths: ["analysis.py", "data.csv", "summary.md"] }] });
+  const handoff = await prepareSubagentHandoff(store, session.id, evaluation.id, evaluation.input);
+  const closed = await store.updateSubagent({ ...evaluation, handoff, status: "completed" });
+  const persisted = normalizePersistedSubagent(JSON.parse(JSON.stringify(closed)));
+  assert.deepEqual(persisted?.handoff?.sourceSnapshots, handoff.sourceSnapshots);
+  assert.ok(persisted);
+  await store.updateSubagent(persisted);
+  await writeFile(join(sourceRoot, "data.csv"), "changed after evaluation\n");
+  await writeFile(join(sourceRoot, "summary.md"), "new, unevaluated summary\n");
+  const report = await prepareSubagentHandoff(store, session.id, "pinned-report", {
+    description: "Write report", prompt: "Use exactly the evaluated package",
+    inputSources: [{ subagentId: source.id, snapshotFromTaskId: evaluation.id, paths: ["data.csv", "summary.md"] }],
+  });
+  const root = store.agentWorkspacePath(session.id, "pinned-report");
+  assert.equal(await readFile(join(root, "data.csv"), "utf8"), "value\n44\n");
+  assert.equal(await readFile(join(root, "summary.md"), "utf8"), "Verified data has 44 columns.\n");
+  assert.equal(report.sourceSnapshots?.[0]?.snapshot.digest, handoff.sourceSnapshots?.[0]?.snapshot.digest);
+  const manifest = JSON.parse(await readFile(join(root, "handoff.json"), "utf8"));
+  assert.equal(manifest.sourceSnapshots[0].snapshotFromTaskId, evaluation.id);
+  assert.equal(manifest.sourceSnapshots[0].snapshotId, handoff.sourceSnapshots?.[0]?.snapshot.digest);
+});
+
+test("snapshot reuse cannot widen a prior delivery or borrow a receipt from another Session", async context => {
+  const { store, project, session, source } = await retainedSource(context);
+  const evaluation = await store.createSubagent(session.id, "evaluate", { description: "Evaluate", prompt: "Inspect data",
+    inputSources: [{ subagentId: source.id, paths: ["data.csv"] }] });
+  const handoff = await prepareSubagentHandoff(store, session.id, evaluation.id, evaluation.input);
+  const input = { description: "Report", prompt: "Use the evaluated files",
+    inputSources: [{ subagentId: source.id, snapshotFromTaskId: evaluation.id, paths: ["summary.md"] }] };
+  await store.updateSubagent({ ...evaluation, handoff, status: "running" });
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "active-review", input), /finished task/);
+  await store.updateSubagent({ ...evaluation, handoff, status: "completed" });
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "wider", input), /not delivered/);
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "missing-receipt", {
+    ...input, inputSources: [{ subagentId: source.id, snapshotFromTaskId: source.id, paths: ["data.csv"] }],
+  }), /not delivered/);
+  const other = await store.createSession(project.id, "Other", {}, {}, { allowUnconfiguredModel: true });
+  const foreign = await store.createSubagent(other.id, "evaluate", { description: "Other", prompt: "Other" });
+  await store.updateSubagent({ ...foreign, handoff, status: "completed" });
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "foreign-receipt", {
+    ...input, inputSources: [{ subagentId: source.id, snapshotFromTaskId: foreign.id, paths: ["data.csv"] }],
+  }), /finished task/);
+});
+
+test("a retained task checkpoint survives overwritten success files and is discoverable without a final child message", async context => {
+  const { store, session, source, sourceRoot } = await retainedSource(context);
+  const settled = store.getSubagent(session.id, source.id);
+  assert.ok(settled);
+  await store.updateSubagent({ ...settled, status: "running" });
+  await writeFile(join(sourceRoot, "run.log"), "execution succeeded\n");
+  const childTool = createSubagentFilesTool(store, session.id, source.id);
+  const saved = await childTool.execute("save", { operation: "checkpoint", paths: ["analysis.py", "data.csv", "summary.md", "run.log"] });
+  const checkpoint = toolJson(saved);
+  assert.equal(checkpoint.verified, false);
+  await writeFile(join(sourceRoot, "analysis.py"), "broken script\n");
+  await writeFile(join(sourceRoot, "run.log"), "later execution failed\n");
+  await store.updateSubagent(settled);
+  const inspect = await createSubagentFilesTool(store, session.id).execute("inspect", { operation: "inspect", subagent_id: source.id });
+  const found = toolJson(inspect);
+  assert.ok(found.files.some((file: { path: string }) => file.path === "analysis.py"));
+  assert.equal(found.checkpoints[0].checkpoint_id, checkpoint.checkpoint_id);
+  assert.equal(found.checkpoints[0].verified, false);
+  const handoff = await prepareSubagentHandoff(store, session.id, "recover-checkpoint", {
+    description: "Recover", prompt: "Verify and publish the saved success package",
+    inputSources: [{ subagentId: source.id, checkpointId: found.checkpoints[0].checkpoint_id, paths: checkpoint.paths }],
+  });
+  const root = store.agentWorkspacePath(session.id, "recover-checkpoint");
+  assert.equal(await readFile(join(root, "analysis.py"), "utf8"), "print('already executed')\n");
+  assert.equal(await readFile(join(root, "run.log"), "utf8"), "execution succeeded\n");
+  assert.equal(handoff.sourceSnapshots?.[0]?.snapshot.digest, checkpoint.snapshot_id);
+  assert.equal(handoff.sourceSnapshots?.[0]?.checkpointId, checkpoint.checkpoint_id);
+  assert.equal(await readFile(join(sourceRoot, "analysis.py"), "utf8"), "broken script\n", "recovery leaves the source unchanged");
+});
+
+test("task file checkpoints enforce owner, file selection and settled execution boundaries", async context => {
+  const { store, project, session, source, sourceRoot } = await retainedSource(context);
+  const leader = createSubagentFilesTool(store, session.id);
+  await assert.rejects(leader.execute("save", { operation: "checkpoint", subagent_id: source.id, paths: ["data.csv"] }), /Only a child/);
+  const settled = store.getSubagent(session.id, source.id);
+  assert.ok(settled);
+  await store.updateSubagent({ ...settled, status: "running" });
+  const tool = createSubagentFilesTool(store, session.id, source.id);
+  await assert.rejects(tool.execute("sibling", { operation: "checkpoint", subagent_id: "sibling", paths: ["data.csv"] }), /outside.*scope/);
+  await assert.rejects(tool.execute("reserved", { operation: "checkpoint", paths: ["handoff.json"] }), /absent or reserved/);
+  await assert.rejects(tool.execute("missing", { operation: "checkpoint", paths: ["absent.csv"] }), /absent or reserved/);
+  await assert.rejects(leader.execute("active", { operation: "inspect", subagent_id: source.id }), /after.*finishes/);
+  const saved = await tool.execute("save", { operation: "checkpoint", paths: ["data.csv"] });
+  const checkpoint = toolJson(saved);
+  await store.updateSubagent(settled);
+  const input = { description: "Recover", prompt: "Recover", inputSources: [{ subagentId: source.id, checkpointId: checkpoint.checkpoint_id, paths: ["analysis.py"] }] };
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "wider-checkpoint", input), /outside this checkpoint/);
+  await assert.rejects(prepareSubagentHandoff(store, session.id, "missing-checkpoint", {
+    ...input, inputSources: [{ subagentId: source.id, checkpointId: "absent", paths: ["data.csv"] }],
+  }), /checkpoint not found/);
+  const other = await store.createSession(project.id, "Other", {}, {}, { allowUnconfiguredModel: true });
+  await assert.rejects(createSubagentFilesTool(store, other.id).execute("foreign", { operation: "inspect", subagent_id: source.id }), /not found/);
+  const mocked = context.mock.method(store.shellExecutions, "list", () => [{ id: "pending", sessionId: session.id,
+    agentId: `subagent:${source.id}`, runnerId: "local", workspaceId: settled.handoff?.workspaceId ?? "unknown", turnId: "run",
+    state: "unknown", queuedAt: new Date().toISOString(), accepted: true, provenance: "unconfirmed" }]);
+  await assert.rejects(leader.execute("pending", { operation: "inspect", subagent_id: source.id }), /running or unconfirmed/);
+  await store.updateSubagent({ ...settled, status: "running" });
+  await assert.rejects(tool.execute("pending-save", { operation: "checkpoint", paths: ["data.csv"] }), /running or unconfirmed/);
+  mocked.mock.restore();
+  // Files are paged without requiring the failed child to have reported paths.
+  await store.updateSubagent(settled);
+  await Promise.all(Array.from({ length: 55 }, (_, index) => writeFile(join(sourceRoot, `result-${index}.txt`), "result")));
+  const first = toolJson(await leader.execute("page", { operation: "inspect", subagent_id: source.id }));
+  assert.equal(first.files.length, 50);
+  assert.equal(first.next_offset, 50);
+  const second = toolJson(await leader.execute("page", { operation: "inspect", subagent_id: source.id, offset: first.next_offset }));
+  assert.equal(new Set([...first.files, ...second.files].map((file: { path: string }) => file.path)).size, first.total_files);
+});
+
+function toolJson(result: { content: Array<{ type: string; text?: string }> }) {
+  const text = result.content.find(item => item.type === "text")?.text;
+  assert.ok(typeof text === "string");
+  return JSON.parse(text);
+}
+
+test("Hyperbot's host catalog discovers and executes the scoped task file recovery tool", async context => {
+  const { store, session, source } = await retainedSource(context);
+  const unused = async () => { throw new Error("execution unused"); };
+  const tools = await prepareHyperbotTools({
+    config: { baseUrl: "https://model.example/v1", model: "fixture", dataDir: store.dataDir },
+    enabledConnectorIds: [], sessionId: session.id, workspaceRoot: store.workspacePath(session.id),
+    executeShell: unused, executePython: unused, extraTools: [createSubagentFilesTool(store, session.id)],
+  }, new AbortController().signal, () => {}, undefined, undefined, name => name === "subagent_files");
+  try {
+    assert.equal(tools.catalog.find(tool => tool.name === "subagent_files")?.discover, true);
+    const result = await tools.execute({ callId: "inspect", modelToolCallId: "inspect", name: "subagent_files",
+      parameters: { operation: "inspect", subagent_id: source.id } });
+    assert.equal(result.ok, true);
+    assert.match(result.content, /analysis\.py/);
+    const denied = await tools.execute({ callId: "save", modelToolCallId: "save", name: "subagent_files",
+      parameters: { operation: "checkpoint", subagent_id: source.id, paths: ["data.csv"] } });
+    assert.equal(denied.ok, false, "the leader's bridge cannot create a child's checkpoint");
+  } finally { await tools.dispose(); }
 });

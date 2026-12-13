@@ -102,6 +102,13 @@ test("both packaging paths still download the snapshot and assert it is present"
   // points the API at it.
   assert.match(dockerfile, /COPY --from=model-catalog \/opt\/sciencediscovery\/resources \/opt\/sciencediscovery\/resources/);
   assert.match(dockerfile, /SCIENCE_AGENT_MODEL_CATALOG_PATH=\/opt\/sciencediscovery\/resources\/model-catalog\/models-dev\.json/);
+
+  // Desktop Electron packaging used to omit the catalog, which left Hyperbot
+  // on the 131072-class fallback window. Keep the assemble path honest too.
+  const assembleBackend = await readFile(join(repositoryRoot, "application/scripts/assemble-backend.mjs"), "utf8");
+  assert.match(assembleBackend, /scripts\/fetch-model-catalog\.mjs|fetch-model-catalog\.mjs/);
+  assert.match(assembleBackend, /resources.*model-catalog.*models-dev\.json/);
+  assert.match(assembleBackend, /The model catalog snapshot is missing from the payload/);
 });
 
 test("the downloaded document is never committed", async () => {

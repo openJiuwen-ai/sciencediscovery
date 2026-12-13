@@ -198,10 +198,13 @@ done
 # running, so the pre-fix trailing restore still executes and the harness stops
 # reproducing the bug.
 #
-# The signal goes to the shell's own PID by name rather than to a process group:
-# a group kill is not portable (Node's SIGINT emulation terminates
-# unconditionally on Windows, so the trap under test would never run).
-kill -INT "$HARNESS_SHELL_PID"
+# The signal goes to the launcher's process group, as a terminal's Ctrl-C
+# does. Signaling only the shell PID is not enough on a non-interactive bash:
+# while it waits for this foreground child it defers the signal, reaps a child
+# that died of SIGINT, and then carries on, so an untrapped shell would still
+# reach the pre-fix trailing restore. The harness starts the shell detached so
+# its PID is also its process-group ID.
+kill -INT -"$HARNESS_SHELL_PID"
 kill -INT $$
 exit 0
 `, { mode: 0o755 });
@@ -224,7 +227,7 @@ function runInterruptHarness(root, body) {
     "echo SURVIVED",
   ].join("\n");
   try {
-    const out = execFileSync("bash", ["-ec", script], { cwd: root, env, encoding: "utf8" });
+    const out = execFileSync("bash", ["-ec", script], { cwd: root, env, encoding: "utf8", detached: true });
     return { code: 0, out };
   } catch (error) {
     return { code: error.status ?? null, signal: error.signal ?? null, out: error.stdout ?? "" };

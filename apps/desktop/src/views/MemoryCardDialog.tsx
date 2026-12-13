@@ -297,7 +297,7 @@ export function MemoryCardContent({
               record's timestamp were the citation's bookkeeping, not the
               evidence: the reader already sees the content. */}
           <div className="memory-dialog-eyebrow">
-            <span className={`memory-kind-chip is-${kind}`}>{TEXT.memory.chipLabels[kind]}</span>
+            <span className={`memory-kind-chip is-${kind}`}>{TEXT.memory.chipLabels[kind === "workspace_file" ? "sourcefile" : kind]}</span>
           </div>
           <h2 className="evidence-title" title={title}>{title}</h2>
           <button aria-label={TEXT.dialog.close} className="modal-close" onClick={onClose} type="button">

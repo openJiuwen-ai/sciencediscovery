@@ -136,7 +136,8 @@ test.describe("OpenEvolve on a real model", {
       const tutorial = doc.match(/```text\n([\s\S]*?)\n```/)?.[1];
       if (!tutorial?.startsWith("/evolve-design ")) throw new Error("Tutorial task prompt is missing");
       const task = tutorial.slice("/evolve-design ".length).trim()
-        + "\n按文档推荐规模运行：16 次扩展、4 个 worker；OpenEvolve 要保留它评估过的不同候选。";
+        + "\n按文档推荐规模运行：16 次扩展、4 个 worker；OpenEvolve 要保留它评估过的不同候选。"
+        + "\n搜索沿用当前会话的模型思考模式和强度，调用预算和启动工具时都不要覆盖这两个设置。";
       metrics.document = "docs/zh/domains/evolve-a-solution.md";
       metrics.task = task;
       const searchPolicy = `后台搜索必须继承当前会话的思考配置：thinking=${thinking.thinkingMode}，thinkingEffort=${thinking.thinkingEffort}；不要自行关闭思考或调整强度。`;

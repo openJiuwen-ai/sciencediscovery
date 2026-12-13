@@ -11,6 +11,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@hyperbot/contracts": "file:../../vendor/hyperbot/hyperbot-contracts-0.0.2.tgz",
+    "@hyperbot/sdk": "file:../../vendor/hyperbot/hyperbot-sdk-0.0.2.tgz",
     "@sciencediscovery/network": "workspace:*",
     "@sciencediscovery/trajectory": "workspace:*",
     "@sciencediscovery/plugin-sdk": "workspace:*",

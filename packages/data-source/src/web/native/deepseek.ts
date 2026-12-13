@@ -42,7 +42,7 @@ async function callDeepSeek(operation: "search" | "fetch", body: object, options
             : code === "fetch-failed" ? "could not retrieve usable Markdown from this page"
               : "request failed";
     // Do not echo provider bodies: an upstream may include credentials or request data.
-    throw new ProviderRequestError(`DeepSeek ${operation}: ${reason} (HTTP ${response.statusCode})`, code);
+    throw new ProviderRequestError(`DeepSeek ${operation}: ${reason} (HTTP ${response.statusCode})`, code, response.statusCode);
   }
   let payload: unknown;
   try {

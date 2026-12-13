@@ -38,7 +38,7 @@ import type { ConfigurationApplyReceipt, ConfigurationLiveActivation, Configurat
 import type { ConfigurationActivationEvidence } from "./runtime-bridge.js";
 import { randomUUID } from "node:crypto";
 import { canonical, ConfigurationError, integer, object, string } from "./validation.js";
-import { applyNativeRunOverlay, nativeConnectorChoiceOptions, validateNativeChoice, nativeExecutionDependencies, nativeExecutionDependenciesCurrent } from "./native-choices.js";
+import { applyNativeRunOverlay, nativeConnectorChoiceOptions, validateNativeChoice, nativeExecutionDependencies, nativeExecutionDependenciesCurrent, type RunOverlayBinding } from "./native-choices.js";
 import { configurationNeedKey } from "./need-key.js";
 import { CONFIGURATION_PENDING_STATES, configurationDecisionReady } from "./interaction-wait.js";
 import { ModelDestinationAuthorizer } from "./model-destination.js";
@@ -58,6 +58,7 @@ export interface ConfigurationFrameworkOptions {
   connectors?(sessionId: string): readonly ConfigurationConnectorRegistration[];
   connector(sessionId: string, connectorId: string): { name: string; ready: boolean } | undefined;
   nativeExecutor: boolean;
+  executor?: "native" | "jiuwenswarm" | "hyperbot";
   /**
    * Which implementation answers Web search and fetch. Unset follows the executor: `native` when ScienceDiscovery
    * runs the agent loop, `jiuwenswarm` otherwise. A JiuwenSwarm run whose Web tools are ScienceDiscovery's own
@@ -65,7 +66,7 @@ export interface ConfigurationFrameworkOptions {
    */
   webBackend?: WebBackend;
   /** App-owned, live tool wait; not a durable core interrupt capability. */
-  jiuwenLiveWait?: boolean;
+  liveToolWait?: boolean;
   activate?(record: ConfigurationRecord, receipt: ConfigurationApplyReceipt): Promise<ConfigurationActivationEvidence>;
   resume?(sessionId: string, requestId: string): Promise<SessionRun | undefined>;
 }
@@ -85,6 +86,14 @@ export class ConversationalConfigurationFramework {
   readonly service: ConfigurationRequestService;
   readonly credentials: ConfigurationCredentialBridge;
   readonly destinations: ModelDestinationAuthorizer;
+  get executor() { return this.options.executor ?? (this.options.nativeExecutor ? "native" : "jiuwenswarm"); }
+  get webBackend(): WebBackend {
+    return this.options.webBackend ?? (this.executor === "jiuwenswarm" ? "jiuwenswarm" : "native");
+  }
+  private get connectorChoiceBinding(): RunOverlayBinding | undefined {
+    if (this.options.nativeExecutor) return "checkpoint";
+    if (this.executor === "hyperbot" && this.options.liveToolWait) return "live_tool_wait";
+  }
   private waitOwner(record: ConfigurationRecord): ConfigurationWaitOwner {
     return { sessionId: record.view.sessionId, requestId: record.view.id,
       runId: record.view.runId ?? "", stopGeneration: record.stopGeneration };
@@ -97,7 +106,7 @@ export class ConversationalConfigurationFramework {
     return this.store.executionBlocks.configurationWait(this.waitOwner(record))?.runId;
   }
 
-  /** Keep the original Jiuwen tool call open; no replay, permission grant, or new run.
+  /** Keep the original Agent tool call open until the user decides.
    * Registration/abort/expiry belong to the existing execution wait registry.
    * The configuration scheduler reconciles Stop/expiry and settles terminal cards.
    */
@@ -106,7 +115,7 @@ export class ConversationalConfigurationFramework {
     signal?.throwIfAborted();
     const record = this.service.getRecord(sessionId, requestId);
     const owner = this.waitOwner(record);
-    if (!this.options.jiuwenLiveWait || !record.view.runId || this.store.executionBlocks.configurationWait(owner))
+    if (!this.options.liveToolWait || !record.view.runId || this.store.executionBlocks.configurationWait(owner))
       throw new ConfigurationError("CONFIGURATION_WAIT_UNAVAILABLE", "The original configuration tool is not available", 409);
     let closed = false;
     try {
@@ -141,10 +150,6 @@ export class ConversationalConfigurationFramework {
   private readonly phaseQueues = new Map<string, Promise<unknown>>();
   private readonly decisionQueues = new Map<string, Promise<unknown>>();
   private readonly proposalQueues = new Map<string, Promise<unknown>>();
-  /** Which implementation answers Web search and fetch; see {@link ConfigurationFrameworkOptions.webBackend}. */
-  private get webBackend(): WebBackend {
-    return this.options.webBackend ?? (this.options.nativeExecutor ? "native" : "jiuwenswarm");
-  }
   constructor(readonly store: SessionStore, public options: ConfigurationFrameworkOptions) {
     const database = store.getConfigurationDatabase();
     this.repository = new ConfigurationRepository(database);
@@ -152,7 +157,7 @@ export class ConversationalConfigurationFramework {
     this.destinations = new ModelDestinationAuthorizer(database);
     const registry = new ConfigurationRegistry();
     for (const adapter of [...createConfigurationDomainAdapters({ store, credentials: this.credentials, destinations: this.destinations,
-      connector: (sessionId, id) => this.options.connector(sessionId, id) }), ...createSystemConfigurationAdapters(store), createRunnerConfigurationAdapter(store), createInheritanceAdapter(store), createReviewerEnableAdapter(store), createJsonViewerAdapter(store), createProxyResourceAdapter(store), createProviderProxyAdapter(store), createMcpProxyAdapter(store), createMemoryEnableAdapter(store), createProviderConnectionAdapter(store, this.destinations), createProviderCredentialAdapter(store, this.credentials, this.destinations), createProviderKeyRemovalAdapter(store), createModelApiIdentityAdapter(store, this.destinations), createWebCredentialAdapter(store, this.credentials, () => this.webBackend === "native"), createWebConfigurationAdapter(store, () => this.webBackend), ...createP1ConfigurationAdapters(store, () => this.options.nativeExecutor || this.options.jiuwenLiveWait === true)]) {
+      connector: (sessionId, id) => this.options.connector(sessionId, id) }), ...createSystemConfigurationAdapters(store), createRunnerConfigurationAdapter(store), createInheritanceAdapter(store), createReviewerEnableAdapter(store), createJsonViewerAdapter(store), createProxyResourceAdapter(store), createProviderProxyAdapter(store), createMcpProxyAdapter(store), createMemoryEnableAdapter(store), createProviderConnectionAdapter(store, this.destinations), createProviderCredentialAdapter(store, this.credentials, this.destinations), createProviderKeyRemovalAdapter(store), createModelApiIdentityAdapter(store, this.destinations), createWebCredentialAdapter(store, this.credentials, () => this.webBackend === "native"), createWebConfigurationAdapter(store, () => this.webBackend), ...createP1ConfigurationAdapters(store, () => this.options.nativeExecutor || this.options.liveToolWait === true)]) {
       if (adapter.id === "connector.enable") {
         const apply = adapter.apply;
         if (!apply) throw new Error("Connector configuration adapters require a synchronous domain apply");
@@ -173,7 +178,7 @@ export class ConversationalConfigurationFramework {
         afterCommit: () => this.flushNotices(),
         projectEndpointAuthorization: record => this.destinations.view(record),
         snapshot: (sessionId, capabilityId, target) => this.snapshot(sessionId, capabilityId, target),
-        choiceOptions: input => input.capabilityId === "connector.enable" && input.runId && this.options.nativeExecutor
+        choiceOptions: input => input.capabilityId === "connector.enable" && input.runId && this.connectorChoiceBinding
           ? nativeConnectorChoiceOptions({ store, sessionId: input.sessionId, runId: input.runId,
             ready: this.options.connector(input.sessionId, String(input.input.connectorId))?.ready === true }) : [
               { id: "persist", kind: "persisted_apply", label: "Apply configuration", description: "Save the reviewed configuration using its declared scope and activation mode.", available: true },
@@ -188,9 +193,10 @@ export class ConversationalConfigurationFramework {
         applyRunOverlay: context => {
           const record = this.repository.get(context.requestId, context.sessionId);
           if (!record) throw new ConfigurationError("CONFIGURATION_REQUEST_NOT_FOUND", "Configuration request not found", 404);
-          if (!this.options.nativeExecutor || !this.options.connector(context.sessionId, String(context.input.connectorId))?.ready)
-            throw new ConfigurationError("CONFIGURATION_OVERLAY_UNAVAILABLE", "This connector is not ready for task-only Native use", 409);
-          return applyNativeRunOverlay(store, record, context);
+          const binding = this.connectorChoiceBinding;
+          if (!binding || !this.options.connector(context.sessionId, String(context.input.connectorId))?.ready)
+            throw new ConfigurationError("CONFIGURATION_OVERLAY_UNAVAILABLE", "This connector is not ready for task-only use", 409);
+          return applyNativeRunOverlay(store, record, context, binding);
         },
         resolvePreviewCredential: input => {
           try {
@@ -292,7 +298,7 @@ export class ConversationalConfigurationFramework {
   private async proposeSerial(sessionId: string, input: ConfigurationProposalInput, key?: string): Promise<ConfigurationRequestView> {
     const session = this.store.assertSessionWritable(sessionId);
     if (["skill.select", "thinking.configure", "review.configure"].includes(input.capabilityId)
-      && !this.options.nativeExecutor && !this.options.jiuwenLiveWait)
+      && !this.options.nativeExecutor && !this.options.liveToolWait)
       throw new ConfigurationError("CONFIGURATION_BACKEND_UNSUPPORTED", "No configuration interaction adapter is installed", 409);
     await this.reconcileLifecycle(sessionId);
     if (Object.keys(input.values).some(name => name.startsWith("restore"))) throw new ConfigurationError("INVALID_CONFIGURATION_INPUT", "Restoration fields are reserved for receipt-based reversal", 400);
@@ -318,7 +324,7 @@ export class ConversationalConfigurationFramework {
       }
       if (bound?.configurationWait && bound.configurationCheckpoint && this.repository.get(bound.configurationCheckpoint.requestId, sessionId)?.view.state === "expired")
         throw new ConfigurationError("CONFIGURATION_REPLAN_UNAVAILABLE", "The original task remains paused after its proposal expired. Stop it before retrying; rebinding this checkpoint is not available yet.", 409);
-      if (!this.options.nativeExecutor && !this.options.jiuwenLiveWait) {
+      if (!this.options.nativeExecutor && !this.options.liveToolWait) {
         throw new ConfigurationError("CONFIGURATION_ACTIVATION_UNAVAILABLE", "This executor cannot change this setting and resume the same task. Use the conversation configuration entry for a future run.", 409);
       }
       // One committed decision boundary per run, regardless of capability type.
@@ -648,7 +654,7 @@ export class ConversationalConfigurationFramework {
 
   private async resume(record: ConfigurationRecord): Promise<void> {
     const { sessionId, id } = record.view;
-    if (!record.view.runId || !this.options.resume && !this.options.jiuwenLiveWait) return;
+    if (!record.view.runId || !this.options.resume && !this.options.liveToolWait) return;
     record = this.service.getRecord(sessionId, id);
     if (!configurationDecisionReady(record)) return;
     const job = await this.claimPhase(record, "resume");

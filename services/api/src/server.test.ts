@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { access, chmod, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer, type ServerResponse } from "node:http";
 import { connect, createServer as createTcpServer, type AddressInfo } from "node:net";
@@ -124,6 +124,7 @@ import {
   createDeltaCoalescingSink,
   loadServerConfig,
   prepareSubagentHandoff,
+  MAX_SUBAGENT_HANDOFF_FILE_BYTES,
   publishRunEvent,
   recoverSessionRuns,
   waitForPermissionDecision,
@@ -256,6 +257,7 @@ function rootSseGolden(stream: string): string[] {
       && event.type !== "run.status"
       // Evidence-only records are not chat milestones; checked independently below.
       && event.type !== "agent.record"
+      && event.type !== "model.input"
     )
     .map((event) => event.type);
 }
@@ -1844,16 +1846,29 @@ async function startSkillCreatorModel(context: TestContext): Promise<{
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
-      messages?: Array<{ role?: string }>;
+      messages?: Array<{ role?: string; tool_call_id?: string }>;
       tools?: Array<{ function?: { name?: string } }>;
     };
     toolNames.push(body.tools?.map((tool) => tool.function?.name ?? "") ?? []);
     const toolResultCount = body.messages?.filter((message) => message.role === "tool").length ?? 0;
+    const discover = toolResultCount === 0 && body.tools?.some(tool => tool.function?.name === "tool_search")
+      && !body.tools?.some(tool => tool.function?.name === "read_skill");
+    const discoveryOffset = discover || body.messages?.some(message => message.tool_call_id === "call-discover-skill-creator") ? 1 : 0;
     const completionId = `chatcmpl-skill-creator-${toolResultCount}`;
     // Exercise ScienceDiscovery's public read_skill contract on both executors.
     // SDK-local import aliases depend on which built-in skills its distribution
     // contains; they are not the identity of this platform-owned skill.
-    const delta = toolResultCount === 0
+    const delta = discover
+      ? {
+          role: "assistant",
+          tool_calls: [{
+            function: { arguments: JSON.stringify({ query: "select:read_skill,create_skill" }), name: "tool_search" },
+            id: "call-discover-skill-creator",
+            index: 0,
+            type: "function",
+          }],
+        }
+      : toolResultCount === discoveryOffset
       ? {
           role: "assistant",
           tool_calls: [{
@@ -1863,7 +1878,7 @@ async function startSkillCreatorModel(context: TestContext): Promise<{
             type: "function",
           }],
         }
-      : toolResultCount === 1
+      : toolResultCount === discoveryOffset + 1
         ? {
             role: "assistant",
             tool_calls: [{
@@ -1891,7 +1906,7 @@ async function startSkillCreatorModel(context: TestContext): Promise<{
       object: "chat.completion.chunk",
     };
     const finish = {
-      choices: [{ delta: {}, finish_reason: toolResultCount >= 2 ? "stop" : "tool_calls", index: 0 }],
+      choices: [{ delta: {}, finish_reason: toolResultCount >= discoveryOffset + 2 ? "stop" : "tool_calls", index: 0 }],
       created: 1,
       id: completionId,
       model: "skill-creator-test-model",
@@ -1938,7 +1953,7 @@ async function startSubagentModel(
   concurrencyBarrierTimedOut: () => boolean;
   releaseSubagent: () => void;
   requests: Array<{
-    messages?: Array<{ content?: string; role?: string }>;
+    messages?: Array<{ content?: string; role?: string; tool_call_id?: string }>;
     tools?: Array<{ function?: { name?: string } }>;
   }>;
   setSpecialistId: (id: string) => void;
@@ -1969,7 +1984,7 @@ async function startSubagentModel(
   });
   let subagentCompletion = 0;
   const requests: Array<{
-    messages?: Array<{ content?: string; role?: string }>;
+    messages?: Array<{ content?: string; role?: string; tool_call_id?: string }>;
     tools?: Array<{ function?: { name?: string } }>;
   }> = [];
   const modelServer = createHttpServer(async (request, response) => {
@@ -1979,7 +1994,17 @@ async function startSubagentModel(
     requests.push(body);
     const systemPrompt = body.messages?.find((message) => message.role === "system")?.content ?? "";
     const isSubagent = systemPrompt.includes("Applied subagent preset general-purpose");
-    const hasToolResult = body.messages?.some((message) => message.role === "tool") ?? false;
+    const hasToolResult = body.messages?.some((message) => message.role === "tool" && message.tool_call_id !== "call-discover-task") ?? false;
+    if (!isSubagent && !hasToolResult && !body.tools?.some((tool) => tool.function?.name === "task")
+      && body.tools?.some((tool) => tool.function?.name === "tool_search")) {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(`data: ${JSON.stringify({ choices: [{ delta: { role: "assistant", tool_calls: [{
+        id: "call-discover-task", index: 0, type: "function",
+        function: { name: "tool_search", arguments: JSON.stringify({ query: "select:task" }) },
+      }] }, finish_reason: "tool_calls", index: 0 }] })}\n\n`);
+      response.end("data: [DONE]\n\n");
+      return;
+    }
     const completionId = isSubagent
       ? `chatcmpl-subagent-${++subagentCompletion}`
       : hasToolResult ? "chatcmpl-parent-result" : "chatcmpl-parent-task";
@@ -2145,6 +2170,7 @@ async function startSubagentModel(
 }
 
 async function startTextModel(context: TestContext, delayed = false, fixture?: {
+  observeMessages?: (messages: Array<{ content?: string | Array<{ text?: string }>; role?: string }>) => void;
   responseText: string;
   requests: Array<{ authorization?: string; model?: string }>;
 }): Promise<{
@@ -2157,10 +2183,12 @@ async function startTextModel(context: TestContext, delayed = false, fixture?: {
   let release: () => void = () => undefined;
   const gate = delayed ? new Promise<void>((resolveGate) => { release = resolveGate; }) : Promise.resolve();
   const modelServer = createHttpServer(async (request, response) => {
-    let body = "";
-    for await (const chunk of request) body += String(chunk);
+    const body: Buffer[] = [];
+    for await (const chunk of request) body.push(Buffer.from(chunk));
     if (fixture) {
-      fixture.requests.push({ authorization: request.headers.authorization, model: JSON.parse(body).model });
+      const { messages, model } = JSON.parse(Buffer.concat(body).toString("utf8"));
+      fixture.requests.push({ authorization: request.headers.authorization, model });
+      fixture.observeMessages?.(messages ?? []);
     }
     signalRequested();
     await gate;
@@ -3975,6 +4003,71 @@ test("workbench search and Composer references use authenticated authoritative i
   });
   assert.equal(invalid.status, 400);
   assert.match(await invalid.text(), /Referenced Project artifact is unavailable/);
+});
+
+test("an uploaded attachment reaches the first model request at its stored path", { tags: ["swarm:required"] }, async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `turn-attachment-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const modelInputs: string[] = [];
+  const modelServer = await startTextModel(context, false, {
+    observeMessages: (messages) => modelInputs.push(messages.filter((message) => message.role === "user")
+      .map(({ content }) => Array.isArray(content) ? content.map((part) => part.text ?? "").join("") : content ?? "")
+      .join("\n")),
+    requests: [],
+    responseText: "The attachment is available.",
+  });
+  const { origin } = await startTestApi(context, tempRoot);
+  const model = await createTestModel(origin, { baseUrl: modelServer.baseUrl });
+  const headers = { ...authorization, "content-type": "application/json" };
+  const project = await jsonRequest<Project>(`${origin}/api/projects`, {
+    body: JSON.stringify({ name: "Attachment check" }), headers, method: "POST",
+  });
+  const createSession = (title: string) => jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    body: JSON.stringify({ modelId: model.id, title }), headers, method: "POST",
+  });
+  const { body: session } = await createSession("With attachment");
+  const { body: sibling } = await createSession("Without attachment");
+  const sessionUrl = `${origin}/api/sessions/${session.id}`;
+  const upload = (content: string) => {
+    const body = new FormData();
+    body.append("files", new Blob([content], { type: "text/plain" }), "notes.txt");
+    return jsonRequest<WorkspaceUploadResult>(`${sessionUrl}/workspace/upload?conflict=rename`, {
+      body, headers: authorization, method: "POST",
+    });
+  };
+  assert.equal((await upload("Older file")).response.status, 201);
+  const { body: uploaded, response: uploadResponse } = await upload("Content of this attachment");
+  assert.equal(uploadResponse.status, 201);
+  const attachment = uploaded.uploaded[0]!;
+  assert.equal(attachment.status, "renamed");
+  assert.equal(attachment.path, "notes-1.txt");
+  const text = "这个呢？";
+  const send = (target: string) => fetch(`${origin}/api/sessions/${target}/messages`, {
+    body: JSON.stringify({
+      content: text,
+      references: [{ id: attachment.path, kind: "workspace_file", label: attachment.originalName }],
+    }), headers, method: "POST",
+  });
+  const rejected = await send(sibling.id);
+  assert.equal(rejected.status, 400);
+  assert.match(await rejected.text(), /Attached file is unavailable in this Session/);
+  const response = await send(session.id);
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /The attachment is available/);
+  const firstUserInput = modelInputs[0] ?? "";
+  assert.ok(firstUserInput.includes(text), "the first task request carries the user's question");
+  // JiuwenSwarm can wrap the user turn in a serialized envelope. Ignore the
+  // escaping around this fixture's filename while checking the same path.
+  const attachmentPrompt = firstUserInput.replace(/\\+"/g, '"');
+  assert.ok(attachmentPrompt.includes(`Uploaded workspace file: ${JSON.stringify(attachment.path)}`),
+    "the first task request carries the authoritative attachment path");
+  assert.match(firstUserInput, /pass this exact path to read_file/);
+  assert.ok(!firstUserInput.includes("Content of this attachment"));
+  const { body: detail } = await jsonRequest<SessionDetail>(sessionUrl, { headers: authorization });
+  const message = detail.messages.find((entry) => entry.role === "user");
+  assert.equal(message?.content, text);
+  assert.equal(message?.references?.[0]?.path, attachment.path);
 });
 
 test("GJ-02 reconnects a dropped Run event stream from the last durable event", { id: "gj02-run-sse-resume", tags: ["swarm:required"] }, async (context) => {
@@ -5843,10 +5936,8 @@ test("API runs one observable subagent through task and keeps nested task denied
   assert.ok(subagentToolNames.includes("read_file"), JSON.stringify(subagentToolNames));
   assert.ok(subagentToolNames.includes("tool_search"), JSON.stringify(subagentToolNames));
   if (!onJiuwenSwarm) {
-    // JiuwenSwarm fixes a run's tool list when it starts (nothing can be revealed later), so every deferred
-    // tool, connector MCP tools included, is promoted up front for every run, sub-agents too (see
-    // jiuwenswarm-agent.ts's offerDeferredTools); there is no progressive tool_search disclosure to keep them
-    // behind, unlike the built-in loop, which does not offer a sub-agent its own connector tools by default.
+    // The built-in loop does not offer a sub-agent its own connector tools by default.
+    // JiuwenSwarm additionally routes model inputs through the run's discovery registry.
     assert.equal(subagentToolNames.some((name) => name.startsWith("mcp__")), false);
     assert.equal(subagentToolNames.includes("invoke_connector"), false);
   }
@@ -6067,7 +6158,7 @@ test("subagent handoff skips oversized parent files instead of failing the run s
   const workspaceRoot = store.workspacePath(session.id);
   await mkdir(workspaceRoot, { recursive: true });
   await writeFile(resolve(workspaceRoot, "small.csv"), "value\n1\n");
-  await writeFile(resolve(workspaceRoot, "large.csv"), Buffer.alloc(10_000_001, "x"));
+  await writeFile(resolve(workspaceRoot, "large.csv"), Buffer.alloc(MAX_SUBAGENT_HANDOFF_FILE_BYTES + 1, "x"));
 
   const handoff = await prepareSubagentHandoff(store, session.id, "subagent-limit-test", {
     description: "Inspect declared inputs",
@@ -6187,12 +6278,11 @@ test("subagent handoff keeps both aliases on one committed source despite parent
   const session = await store.createSession(project.id, "Session", {}, {}, { allowUnconfiguredModel: true });
   const parent = store.workspacePath(session.id);
   await writeFile(resolve(parent, "input.txt"), "committed input");
-  const wait = store.transfers.wait.bind(store.transfers);
-  let waited = 0;
-  context.mock.method(store.transfers, "wait", async (...args: Parameters<typeof wait>) => {
-    const result = await wait(...args);
-    if (++waited === 1) await writeFile(resolve(parent, "input.txt"), "a later parent write");
-    return result;
+  const start = store.transfers.start.bind(store.transfers);
+  context.mock.method(store.transfers, "start", (...args: Parameters<typeof start>) => {
+    const transfer = start(...args);
+    writeFileSync(resolve(parent, "input.txt"), "a later parent write");
+    return transfer;
   });
   await prepareSubagentHandoff(store, session.id, "stable-child", { description: "Read input.txt", prompt: "Inspect the delivered input", inputPaths: ["input.txt"] });
   const child = store.agentWorkspacePath(session.id, "stable-child");
@@ -6200,11 +6290,44 @@ test("subagent handoff keeps both aliases on one committed source despite parent
   assert.equal(await readFile(resolve(child, "input.txt"), "utf8"), "committed input");
   assert.equal(await readFile(resolve(parent, "input.txt"), "utf8"), "a later parent write");
   const jobs = store.transfers.list({ sessionId: session.id, agentId: "main" });
-  assert.equal(jobs.length, 2);
-  assert.equal(jobs[0]?.sourceSnapshotId, jobs[1]?.sourceSnapshotId);
+  assert.equal(jobs.length, 1);
+  assert.deepEqual(jobs[0]?.progress.map(({ targetPath, state }) => [targetPath, state]),
+    [["inputs/input.txt", "completed"], ["input.txt", "completed"]]);
   const revision = store.getWorkspaceFileProvenance(session.id, "subagents/stable-child/input.txt")!.currentRevision;
   assert.equal(revision.contentHash, jobs[0]?.progress[0]?.sha256);
   assert.equal(revision.originMeta?.sourceSnapshotId, jobs[0]?.sourceSnapshotId);
+  await writeFile(resolve(child, "input.txt"), "child write");
+  assert.equal(await readFile(resolve(child, "inputs/input.txt"), "utf8"), "committed input");
+});
+
+test("subagent handoff keeps a committed audit copy after a mirror conflict", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `api-handoff-conflict-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const project = await store.createProject("Handoff conflict");
+  const session = await store.createSession(project.id, "Session", {}, {}, { allowUnconfiguredModel: true });
+  const parent = store.workspacePath(session.id);
+  await mkdir(resolve(parent, "inputs"));
+  await writeFile(resolve(parent, "data.txt"), "first input");
+  await writeFile(resolve(parent, "inputs/data.txt"), "second input");
+  await writeFile(resolve(parent, "later.txt"), "later input");
+
+  const id = "conflict-child";
+  const handoff = await prepareSubagentHandoff(store, session.id, id, {
+    description: "Use inputs", prompt: "Inspect the files", inputPaths: ["data.txt", "inputs/data.txt", "later.txt"],
+  });
+  assert.deepEqual(handoff.inputPaths, ["inputs/data.txt", "inputs/later.txt"]);
+  assert.match(handoff.skippedInputPaths?.[0]?.reason ?? "", /Workspace file already exists/);
+  const root = store.agentWorkspacePath(session.id, id);
+  assert.equal(await readFile(resolve(root, "inputs/data.txt"), "utf8"), "first input");
+  assert.equal(await readFile(resolve(root, "inputs/inputs/data.txt"), "utf8"), "second input");
+  const auditCopy = store.getWorkspaceFileProvenance(session.id, `subagents/${id}/inputs/inputs/data.txt`);
+  const transfer = store.transfers.list({ sessionId: session.id, agentId: "main" }).find(({ state }) => state === "partial");
+  assert.ok(transfer);
+  assert.equal(auditCopy?.currentRevision.originMeta?.transferId, transfer.id);
+  assert.deepEqual(transfer.progress.map(({ state }) => state), ["completed", "failed"]);
 });
 
 test("subagent handoff does not implicitly copy the only parent file", async (context) => {

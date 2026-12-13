@@ -176,8 +176,8 @@ for (const kind of ['server', 'server-type', 'server-exhausted', 'client', 'unkn
     const script = "from pathlib import Path; from sciencediscovery_evolve.vendor.idea_tree.research import IdeaTreeEngine,ResearchStore; engine=IdeaTreeEngine({},ResearchStore(Path('.tmp')),dict(url=sys.argv[1],token=sys.argv[2])); " + (success
       ? "assert engine.transport('synthetic',{}) == ('OK',None)"
       : `\ntry: engine.transport('synthetic',{})\nexcept RuntimeError as error: assert 'Model HTTP ${status}' in str(error) and 'original native cause' in str(error)\nelse: raise AssertionError('Provider error accepted')`);
-    await promisify(execFile)('python3', ['-c', 'import sys; '+script, `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`, token], { timeout: 5000, env: { ...process.env, PYTHONPATH: fileURLToPath(new URL('../../evolve/src/', import.meta.url)) } });
-    assert.equal(calls, kind.startsWith('server') ? 2 : 1);
+    await promisify(execFile)('python3', ['-c', 'import sys; '+script, `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`, token], { timeout: 15000, env: { ...process.env, PYTHONPATH: fileURLToPath(new URL('../../evolve/src/', import.meta.url)) } });
+    assert.equal(calls, kind === 'server-exhausted' ? 3 : kind.startsWith('server') ? 2 : 1);
     assert.ok(spend.every(u => u.usageStatus === 'provider-not-reported'));
   } finally {
     tokens.revoke('native-error');

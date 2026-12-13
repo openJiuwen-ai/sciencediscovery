@@ -6,10 +6,11 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 import {
   assertResearchPackageExportCapacity, assertResearchPackageResponseExportCapacity, assertResearchPackageRestoreCapacity, assertResearchPackageUploadCapacity,
   measureResearchPackageCapacity, researchPackageBudgetRefusal, researchPackageExportRequirement, researchPackageResponseExportRequirement, researchPackageRestoreRequirement,
+  macAvailableMemoryBytes,
   researchPackageUnpackBudget, researchPackageUploadRequirement, restoreSizeOf,
   RESEARCH_PACKAGE_DISK_CODE, RESEARCH_PACKAGE_MEMORY_CODE,
 } from "./research-package-preflight.js";
-const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 
 const MIB = 1024 * 1024;
 const CAPACITY = (freeDiskBytes: number, freeMemoryBytes = 8 * 1024 * MIB) => ({ freeDiskBytes, freeMemoryBytes });
@@ -156,6 +157,19 @@ test("the measurement reports the volume and the available memory", async () => 
   const capacity = await measureResearchPackageCapacity(tmpdir());
   assert.ok(capacity.freeDiskBytes > 0);
   assert.ok(capacity.freeMemoryBytes > 0);
+});
+
+test("macOS available memory includes reclaimable inactive and speculative pages", () => {
+  const vmStat = [
+    "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+    "Pages free:                               4,151.",
+    "Pages active:                           367,646.",
+    "Pages inactive:                         363,559.",
+    "Pages speculative:                        2,838.",
+    "Pages purgeable:                          1,000.",
+  ].join("\n");
+  assert.equal(macAvailableMemoryBytes(vmStat), (4_151 + 363_559 + 2_838 + 1_000) * 16_384);
+  assert.equal(macAvailableMemoryBytes("not vm_stat output"), undefined);
 });
 
 test("the unpack budget counts the copies a route writes, so inspect and restore differ", () => {

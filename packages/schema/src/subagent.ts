@@ -20,6 +20,8 @@ export interface SubagentBrief {
   collaborationRules: string[];
   constraints: string[];
   goal: string;
+  /** Required child-local input files; delivery is checked before execution. */
+  inputRequirements?: string[];
   outputJsonSchema?: JsonSchema;
   outputRequirements: string[];
   version?: number;
@@ -40,6 +42,15 @@ export interface SubagentInput {
   brief?: SubagentBrief;
   description: string;
   inputPaths?: string[];
+  /** Explicit files from finished tasks in this Session, copied from one committed snapshot per source. */
+  inputSources?: Array<{
+    subagentId: string;
+    paths: string[];
+    /** Reuse only files that this finished task received from the named source. */
+    snapshotFromTaskId?: string;
+    /** A retained file checkpoint created by the source task before later edits. */
+    checkpointId?: string;
+  }>;
   maxTurns?: number;
   prompt: string;
   specialistId?: string;
@@ -49,6 +60,15 @@ export interface SubagentInput {
 }
 
 export interface SubagentHandoff {
+  /** Host-recorded input versions; a receipt of delivery, not scientific approval. */
+  sourceSnapshots?: Array<{
+    subagentId: string;
+    workspaceId: string;
+    snapshot: { pool: "agent-state"; digest: `sha256:${string}`; size: number; mediaType: string };
+    paths: string[];
+    snapshotFromTaskId?: string;
+    checkpointId?: string;
+  }>;
   /** Stable independent Workspace identity; absent on legacy parent-directory handoffs. */
   workspaceId?: string;
   inputPaths: string[];

@@ -14,6 +14,18 @@ export async function ownedHttp(handler: RequestListener) {
   } };
 }
 
+export function ownedModelToolNames(request: Record<string, unknown>): string[] {
+  return ((request.tools ?? []) as Array<{ function: { name: string } }>).map(tool => tool.function.name);
+}
+
+/** A scripted model must request a deferred tool before calling it. */
+export function discoverOwnedModelTool(request: Record<string, unknown>, planned: { name: string }, attempts: WeakSet<object>) {
+  const visible = ownedModelToolNames(request);
+  if (visible.includes(planned.name) || !visible.includes("tool_search") || attempts.has(planned)) return;
+  attempts.add(planned);
+  return { name: "tool_search", arguments: { query: `select:${planned.name}` } };
+}
+
 export function round2Config(root: string, overrides: Partial<ServerConfig> = {}): ServerConfig {
   return {
     sampleSession: false, authToken: "owned-control-token", dataDir: root, host: "127.0.0.1", port: 0,

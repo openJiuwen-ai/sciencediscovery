@@ -98,7 +98,7 @@ test("Session title refinement uses an OpenAI-compatible model and records provi
 
   assert.equal(requestBody?.model, model.model);
   assert.equal(requestBody?.thinking, undefined);
-  assert.equal(requestBody?.max_tokens, 16_384);
+  assert.equal(requestBody?.max_tokens, 65_536);
   const messages = requestBody?.messages as Array<{ content: string; role: string }>;
   assert.equal(messages[0]?.role, "system");
   assert.match(messages[0]?.content ?? "", /24 Unicode characters/);
@@ -266,7 +266,7 @@ test("Session title refinement retries without thinking for a strict compatible 
   assert.deepEqual(requestBodies[0]?.thinking, { type: "disabled" });
   assert.equal(requestBodies[0]?.max_tokens, 64);
   assert.equal(requestBodies[1]?.thinking, undefined);
-  assert.equal(requestBodies[1]?.max_tokens, 16_384);
+  assert.equal(requestBodies[1]?.max_tokens, 65_536);
   assert.equal(refined.title, "Gateway fallback");
 });
 
@@ -334,7 +334,7 @@ test("Session title refinement retries with the bounded default budget when a ga
   assert.equal(requestBodies.length, 2);
   assert.equal(requestBodies[0]?.max_tokens, 64);
   assert.deepEqual(requestBodies[0]?.thinking, { type: "disabled" });
-  assert.equal(requestBodies[1]?.max_tokens, 16_384);
+  assert.equal(requestBodies[1]?.max_tokens, 65_536);
   assert.equal(requestBodies[1]?.thinking, undefined);
   assert.equal(refined.title, visibleAnswer);
   assert.ok(Array.from(refined.title).length > 24);

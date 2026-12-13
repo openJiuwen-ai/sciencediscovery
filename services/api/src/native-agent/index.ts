@@ -28,7 +28,10 @@
  * `packages/tools`; history compaction comes from `packages/context`.
  */
 
+import { measureModelInput } from "../agent-run/capability-observations.js";
 import { createHash, randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
+import type { AgentStateRef } from "@sciencediscovery/cas";
 
 import {
   ContextContributorRegistry,
@@ -70,6 +73,7 @@ import {
   isPreambleWithoutAnswer,
   resolveMaxParallelToolCalls,
   type RunEvent,
+  type RuntimeToolCall,
 } from "@sciencediscovery/runtime-core";
 import {
   createToolOutputTools,
@@ -114,7 +118,17 @@ export function configuredMaxParallelToolCalls(
   }
 }
 
+export interface ToolResultNotice {
+  content: string;
+  acknowledge(): void;
+  release(): void;
+}
+
 export interface NativeAgentOptions extends WorkspaceAgentOptions {
+  /** Owner-scoped completion notices piggyback on a model-visible tool result.
+   * Acknowledgement occurs only when the complete notice survives bounding. */
+  prepareToolResultNotice?: () => ToolResultNotice | undefined;
+  projectArtifactReadTool?: import("@sciencediscovery/workspace").WorkspaceToolOptions["projectArtifactReadTool"];
   versioning?: AgentVersioningOptions;
   /** Stable identity for logging/tracing; use the session id. */
   sessionId: string;
@@ -284,9 +298,26 @@ export function createToolRegistry(
   options: NativeAgentOptions,
   plugins: Awaited<ReturnType<typeof startPluginScope>>,
   durable: DurableContextStore,
-  hooks: { onProgress?: (call: import("@sciencediscovery/runtime-core").RuntimeToolCall, chunk: string) => void; recordResult?: (input: Parameters<NonNullable<ConstructorParameters<typeof ToolRegistry<WireMessage>>[1]["recordResult"]>>[0]) => Promise<void> } = {},
+  hooks: { deferTool?: (name: string) => boolean; onProgress?: (call: import("@sciencediscovery/runtime-core").RuntimeToolCall, chunk: string) => void; recordResult?: (input: Parameters<NonNullable<ConstructorParameters<typeof ToolRegistry<WireMessage>>[1]["recordResult"]>>[0]) => Promise<void> } = {},
 ): ToolRegistry<WireMessage> {
   const executionTools = buildTools(options);
+  const notices = new Map<string, ToolResultNotice>();
+  const withNotice = (tool: AgentTool): AgentTool => !options.prepareToolResultNotice ? tool : {
+    ...tool,
+    execute: async (...args) => {
+      const result = await tool.execute(...args);
+      args[2]?.throwIfAborted();
+      let notice: ToolResultNotice | undefined;
+      try { notice = options.prepareToolResultNotice?.(); }
+      catch { console.warn("[agent-notifications] could not prepare inline notices"); return result; }
+      if (!notice) return result;
+      notices.set(args[0], notice);
+      // Prefix so SDK first-page packing also exposes the notice. The host's
+      // output guard still applies; a truncated notice is never acknowledged.
+      return { ...result, bounded: false,
+        content: [{ type: "text", text: notice.content }, ...result.content] };
+    },
+  };
   const errorGuidance = executionTools.some((tool) => tool.name === "configuration")
     ? "Repeated tool failures: reassess the original task and the actual errors before retrying. If a setting change could help, consider configuration(search) using a query based on your own analysis; other repairs remain valid. This reminder does not diagnose the cause or authorize any setting change."
     : undefined;
@@ -297,12 +328,21 @@ export function createToolRegistry(
     root: toolOutputStoreRoot(options.config.dataDir, options.sessionId),
   });
   const toolOutputSettings = resolveToolOutputSettings();
-  return new ToolRegistry([
-    ...executionTools, ...plugins.contributions.flatMap((item) => item.tools),
+  class NoticeToolRegistry extends ToolRegistry<WireMessage> {
+    override async execute(call: RuntimeToolCall, signal: AbortSignal) {
+      try { return await super.execute(call, signal); }
+      finally {
+        const notice = notices.get(call.id);
+        if (notice) { notices.delete(call.id); notice.release(); }
+      }
+    }
+  }
+  return new NoticeToolRegistry([
+    ...[...executionTools, ...plugins.contributions.flatMap((item) => item.tools)].map(withNotice),
     ...createToolOutputTools(toolOutputStore, {
       tracker: new ToolOutputReadTracker(toolOutputSettings.readPolicy),
     }),
-  ], {
+  ].map((tool) => hooks.deferTool?.(tool.name) ? { ...tool, deferred: true } : tool), {
     batchPolicies: plugins.contributions.flatMap((item) => item.batchPolicies),
     createResultMessage: (call, content, output) => ({
       role: "tool", tool_call_id: call.id, name: call.name, content,
@@ -312,6 +352,11 @@ export function createToolRegistry(
       durable.observe(call, { content, isError }, sequence);
       for (const contribution of plugins.contributions) {
         await contribution.commitResult?.({ call, content, isError, sequence });
+      }
+      const notice = notices.get(call.id);
+      if (notice && Buffer.from(content, "utf8").subarray(0, 12_000).toString("utf8").includes(notice.content)) {
+        try { notice.acknowledge(); }
+        catch { console.warn("[agent-notifications] could not acknowledge inline notices"); }
       }
     },
     recordResult: hooks.recordResult,
@@ -335,8 +380,12 @@ export function composeSystemPrompt(
   toolNames: ReadonlySet<string>,
   promptSkills: RuntimeSkill[],
   toolPromptSections: readonly string[] = [],
+  visibleToolNames?: ReadonlySet<string>,
 ): { parts: WorkspacePromptPart[]; systemPrompt: string } {
   const governance = {
+    projectArtifactReadTool: options.projectArtifactReadTool,
+    ...(visibleToolNames ? { visibleToolNames } : {}),
+    ...(options.disclosedToolNames ? { disclosedToolNames: options.disclosedToolNames } : {}),
     localRunnerAllowed: options.localRunnerAllowed,
     ...(options.approvalMode ? { approvalMode: options.approvalMode } : {}),
     ...(options.memoryGraphEnabled ? { memoryGraphEnabled: options.memoryGraphEnabled } : {}),
@@ -559,7 +608,7 @@ class NativeAgent implements NativeAgentHandle {
     try {
       if (this.options.versioning) {
         this.versionRecorder = new AgentVersionRecorder(this.options.config.dataDir, this.options.workspaceRoot,
-          this.options.versioning, () => this.runtimeState());
+          { ...this.options.versioning, deferBeforeState: true }, () => this.runtimeState());
         await this.versionRecorder.initialize({
           plugins: this.plugins?.manifests ?? [],
           pluginSettings: this.options.pluginSettings ?? {},
@@ -694,6 +743,33 @@ class NativeAgent implements NativeAgentHandle {
       // (`agent-run/jiuwenswarm-agent.ts`), and the two backends must agree on
       // what "completed" means.
       let truncatedTerminalTurn = false;
+      const initialWorkspace = this.versionRecorder?.consumeLastAfterWorkspace();
+      let sharedBoundaryWorkspace: { turn: number; ref: AgentStateRef } | undefined = initialWorkspace
+        ? { turn: -1, ref: initialWorkspace }
+        : undefined;
+      const versionLifecycle = this.versionRecorder ? {
+        beforeTurn: (input: Parameters<AgentVersionRecorder<WireMessage, ModelInput<WireMessage>, ModelUsage>["beforeTurn"]>[0]) =>
+          this.versionRecorder!.beforeTurn(input),
+        afterAssembly: (input: Parameters<AgentVersionRecorder<WireMessage, ModelInput<WireMessage>, ModelUsage>["afterAssembly"]>[0]) =>
+          this.versionRecorder!.afterAssembly(input),
+        afterTurn: async (input: Parameters<AgentVersionRecorder<WireMessage, ModelInput<WireMessage>, ModelUsage>["afterTurn"]>[0]) => {
+          // If no tools ran in this turn (final response), `inputState` already
+          // holds the verified workspace snapshot for this turn boundary.
+          const reuseBefore = input.results.length === 0 && this.inputStateTurn === input.turn
+            ? this.inputState?.read<AgentStateRef>("workspace")
+            : undefined;
+          await this.versionRecorder!.afterTurn(input, reuseBefore);
+          const afterRef = this.versionRecorder!.consumeLastAfterWorkspace();
+          sharedBoundaryWorkspace = afterRef ? { turn: input.turn, ref: afterRef } : undefined;
+          runLog.info("trajectory.turn_timing", {
+            executor: "native",
+            sessionId: this.options.sessionId,
+            trajectoryId: this.options.versioning!.trajectoryId,
+            turn: input.turn,
+            ...this.versionRecorder!.consumeTurnTiming(),
+          });
+        },
+      } : undefined;
       const loop = composeRuntime<WireMessage, ModelInput<WireMessage>, ModelUsage>({
         // Sum the per-turn figures into the run's total (#1109). Without this the
         // loop returns the last turn's usage and one ledger row describes one
@@ -712,6 +788,17 @@ class NativeAgent implements NativeAgentHandle {
                   return { id, schemaVersion: 1, revision: createHash("sha256").update(canonicalState(value)).digest("hex"), value, fidelity };
                 },
               });
+              const boundaryRef = sharedBoundaryWorkspace?.turn === input.turn - 1 ? sharedBoundaryWorkspace.ref : undefined;
+              sharedBoundaryWorkspace = undefined;
+              const workspaceProvider: StateProvider[] = this.versionRecorder
+                ? [boundaryRef
+                  ? {
+                    id: "workspace",
+                    capture: async () => ({ id: "workspace", schemaVersion: 1, revision: boundaryRef.digest, value: boundaryRef, fidelity: "captured" }),
+                  }
+                  : this.versionRecorder.workspaceStateProvider()]
+                : [];
+              const tCapture = performance.now();
               this.inputState = await captureStateView({
                 id: `${this.contextId}:${input.turn}`,
                 scope: this.options.sessionId,
@@ -721,12 +808,20 @@ class NativeAgent implements NativeAgentHandle {
                   provider("tools", () => ({ snapshot: this.toolRegistry.snapshot(), promptSections: this.toolRegistry.promptSections(), specs: this.toolRegistry.visibleSpecs() })),
                   provider("runtime", () => this.runtimeState()),
                   provider("authorities", async () => await this.options.versioning?.readAuthorities?.() ?? null, "reference-only"),
-                  ...(this.versionRecorder ? [this.versionRecorder.workspaceStateProvider()] : []),
+                  ...workspaceProvider,
                   ...(this.plugins?.contributions.flatMap((item) => item.stateProviders) ?? []),
                   ...(this.options.stateProviders ?? []),
                 ],
               });
               this.inputStateTurn = input.turn;
+              if (this.versionRecorder) {
+                runLog.info("trajectory.state_capture", {
+                  executor: "native", sessionId: this.options.sessionId,
+                  trajectoryId: this.options.versioning!.trajectoryId, turn: input.turn,
+                  reusedBoundaryWorkspace: Boolean(boundaryRef),
+                  captureStateMs: Math.round(performance.now() - tCapture),
+                });
+              }
             }
             await this.versionRecorder?.captureInputState(this.inputState, input.turn, [...input.history]);
             return contextAssembler.assemble({ ...input, history: projectConfigurationHistory(input.history) });
@@ -735,6 +830,8 @@ class NativeAgent implements NativeAgentHandle {
         modelClient: {
           isInputTooLargeError: error => modelClient.isInputTooLargeError(error),
           invoke: async (input, signal, observer) => {
+            this.emit({ type: "model_input", metrics: measureModelInput(input.systemPrompt, input.tools,
+              this.toolRegistry.deferredNames(), this.options.skills?.length ?? 0) });
             const result = await modelClient.invoke(input, signal, observer);
             await this.versionRecorder?.modelCompleted(result);
             return result;
@@ -746,7 +843,7 @@ class NativeAgent implements NativeAgentHandle {
           if (event.type === "model_usage") reportedModelUsage = true;
           if (event.type === "completed" && event.truncated) truncatedTerminalTurn = true;
         },
-        turnLifecycle: this.versionRecorder,
+        turnLifecycle: versionLifecycle,
         outputRecovery: {
           maxRecoveries: MAX_OUTPUT_RECOVERIES,
           eligible: (turn) => turn.truncated === true && turn.toolCalls.length === 0,
@@ -991,6 +1088,7 @@ function toolOutputStoreFor(options: NativeAgentOptions): ToolOutputStore {
 
 export function buildTools(options: NativeAgentOptions): AgentTool[] {
   return createWorkspaceTools(options.workspaceRoot, {
+    projectArtifactReadTool: options.projectArtifactReadTool,
     // An oversized child result is stored where `read_tool_output` can serve it,
     // so the handoff can publish a ref instead of only a cut body (#1107).
     saveSubagentResult: async (text) => {
@@ -1014,6 +1112,7 @@ export function buildTools(options: NativeAgentOptions): AgentTool[] {
     ...(options.paperExtractPdf ? { paperExtractPdf: options.paperExtractPdf } : {}),
     ...(options.readOnlyWorkspaceRoot ? { readOnlyWorkspaceRoot: options.readOnlyWorkspaceRoot } : {}),
     ...(options.skillPackagesRoot ? { skillPackagesRoot: options.skillPackagesRoot } : {}),
+    ...(options.loadedSkillIds ? { loadedSkillIds: options.loadedSkillIds } : {}),
     ...(options.webFetch ? { webFetch: options.webFetch } : {}),
     ...(options.webSearch ? { webSearch: options.webSearch } : {}),
     ...(options.queryGraph ? { queryGraph: options.queryGraph } : {}),

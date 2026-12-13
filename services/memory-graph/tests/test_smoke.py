@@ -2154,6 +2154,68 @@ def test_trace_and_view_goal_fit_the_budget_on_a_long_next_spine(
     assert exists.json()["viewGoal"] is True
 
 
+def test_trace_start_lookup_uses_the_property_index_on_a_large_graph(
+    local_client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The start lookup must not scan every node in the database.
+
+    A deployment with thousands of nodes used to spend its whole work budget in
+    ``MATCH (n) WHERE n.a = $id OR n.b = $id ...`` before the first hop. Each
+    identifier is now an inline property match, which the local graph resolves
+    through its equality index.
+    """
+    from sciencediscovery_memory_graph import _cypher
+    from sciencediscovery_memory_graph.backend import handle
+
+    with handle().session() as s:
+        s.run("UNWIND range(0, 1999) AS i "
+              "CREATE (:Evidence {seq: i, evidence_id: 'noise-' + toString(i), session_id: 'noise'})")
+        s.run("CREATE (:Artifact {artifact_id: 'art-indexed', session_id: 'indexed'})")
+        s.run("CREATE (:ResearchGoal {goal_id: 'goal-indexed', session_id: 'indexed'})")
+    monkeypatch.setattr(_cypher, "_MAX_QUERY_WORK", 20_000)
+
+    response = local_client.post(
+        "/trace/provenance",
+        json={"node_id": "art-indexed", "session_id": "indexed"},
+        headers=_HEADERS,
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["start_node"]["label"] == "Artifact"
+    assert body["start_node"]["id"].startswith("art-indexed")
+    assert body["truncated"] is False, body
+
+
+def test_trace_degrades_to_truncated_instead_of_503_when_the_budget_is_exhausted(
+    local_client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A large session must return a truncated trace, not an HTTP 503.
+
+    The dashboard traces an Artifact right after it is declared; on a session
+    with thousands of nodes the hop walk can exceed the local interpreter's
+    work budget. The start node still exists, so the useful answer is the part
+    of the chain already verified, marked ``truncated``.
+    """
+    from sciencediscovery_memory_graph import _cypher
+    from sciencediscovery_memory_graph.backend import handle
+
+    with handle().session() as s:
+        s.run("CREATE (:Artifact {artifact_id: 'art-budget', session_id: 'trace-budget'})")
+        s.run("CREATE (:ResearchGoal {goal_id: 'goal-budget', session_id: 'trace-budget'})")
+    monkeypatch.setattr(_cypher, "_MAX_QUERY_WORK", 1)
+
+    response = local_client.post(
+        "/trace/provenance",
+        json={"node_id": "art-budget", "session_id": "trace-budget"},
+        headers=_HEADERS,
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["truncated"] is True
+    assert body["broken"] is False
+    assert "query budget" in body["reason"]
+
+
 def test_observe_execution_mirrors_provenance_fields(local_client: TestClient) -> None:
     """The five provenance fields' addressing info lands on the right nodes:
     Code mirrors stdout_hash/stderr_hash/env_hash/turn_id; ToolCall mirrors

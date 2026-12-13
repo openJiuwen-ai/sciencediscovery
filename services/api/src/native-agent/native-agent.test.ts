@@ -655,7 +655,8 @@ test("dynamic capability assembly follows deferred tool promotion on the next tu
     await agent.execute("find literature");
     assert.equal(calls[0]!.tools.some((tool) => tool.name === "mcp__biomed__search"), false);
     assert.equal(calls[1]!.tools.some((tool) => tool.name === "mcp__biomed__search"), true);
-    assert.match(calls[1]!.systemPrompt, /mcp__biomed__search/u);
+    assert.match(calls[0]!.systemPrompt, /<available-deferred-tools>[\s\S]*mcp__biomed__search/u);
+    assert.doesNotMatch(calls[1]!.systemPrompt, /mcp__biomed__search/u);
   } finally {
     restore();
   }
@@ -1410,4 +1411,21 @@ test("native Agent exposes network consent and returns its blocked decision with
   ]).streamer);
   try { await createNativeAgent(options).execute("Ask for network consent before retrieval."); assert.equal(requests, 1); }
   finally { restore(); }
+});
+
+
+test("native model input observations describe the actual client input", async () => {
+  const { calls, streamer } = scriptStreamer([() => textTurn("Done.")]);
+  const restore = setModelTurnStreamerForTest(streamer);
+  try {
+    const agent = createNativeAgent(workspace());
+    const events: AgentEvent[] = [];
+    agent.subscribe(event => events.push(event));
+    await agent.execute("Reply briefly.");
+    const metrics = events.flatMap(event => event.type === "model_input" ? [event.metrics] : []);
+    assert.equal(metrics.length, calls.length);
+    assert.equal(metrics[0]?.toolsSchemaBytes, Buffer.byteLength(JSON.stringify(calls[0]?.tools), "utf8"));
+    assert.equal(metrics[0]?.systemPromptBytes, Buffer.byteLength(calls[0]?.systemPrompt ?? "", "utf8"));
+    assert.equal(metrics[0]?.selectedSkillCount, 0);
+  } finally { restore(); }
 });

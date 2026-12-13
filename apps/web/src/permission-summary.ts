@@ -68,9 +68,9 @@ function where(remoteHostAlias: string | undefined, subagentId: string | undefin
  */
 function renderers(zh: boolean): PermissionDescriptionRenderers {
   return {
-    shell: ({ remoteHostAlias, subagentId }) => zh
+    shell: ({ command, remoteHostAlias, subagentId }) => `${zh
       ? `${where(remoteHostAlias, subagentId, true)}运行 Shell 脚本`
-      : `Run a shell script ${where(remoteHostAlias, subagentId, false)}`,
+      : `Run a shell script ${where(remoteHostAlias, subagentId, false)}`}${command ? `\n${zh ? "命令" : "Command"}:\n${command}` : ""}`,
     python: ({ remoteHostAlias, subagentId }) => zh
       ? `${where(remoteHostAlias, subagentId, true)}运行 Python 代码`
       : `Run Python code ${where(remoteHostAlias, subagentId, false)}`,

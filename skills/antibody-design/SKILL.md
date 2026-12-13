@@ -1,6 +1,6 @@
 ---
 name: antibody-design
-description: Prepare, launch, monitor, and summarize the real RFdiffusion to ProteinMPNN to Protenix antibody pipeline on a local or remote ScienceDiscovery Runner with sandboxed Ascend NPUs.
+description: Prepare, launch, monitor and summarize the RFdiffusion/ProteinMPNN/Protenix antibody pipeline. Use for requested antibody design on an authorized local or remote Runner with sandboxed Ascend NPUs.
 ---
 
 # Sandboxed Ascend antibody Protenix pipeline

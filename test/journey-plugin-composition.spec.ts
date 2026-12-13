@@ -37,12 +37,15 @@ test("项目组合、会话覆盖与审批后的候选应用", {tag:"@mocked"},a
   test.setTimeout(180_000);
   journey.scenario({goal:"研究员只在界面管理可选扩展；后端仍支持项目独立插件组合、会话覆盖和审批应用，保存界面不会重置隐藏配置。",
     preconditions:["真实隔离 API/Runner 已启动","本地模型 stub，不调用外部服务；实验只执行模型回复及 Plan 更新"]});
-  // The journeys run on JiuwenSwarm's own tools (.ci/run-e2e.sh): the Plan plugin's tool is its todo list, not update_plan.
-  const planTool="todo_create";
+  // JiuwenSwarm supplies its own todo tools; Hyperbot receives ScienceDiscovery's
+  // Plan plugin tool through the adapter's execution catalog.
+  const planTool = process.env.CI_E2E_BACKEND === "hyperbot" ? "update_plan" : "todo_create";
+  const planCall = planTool === "update_plan"
+    ? { tool: planTool, arguments: { explanation: "Verify restored planning", plan: [{ step: "Verify restored planning", status: "pending" }] } }
+    : { tool: planTool, arguments: { call_goal: "Verify restored planning", tasks: [{ id: "verify", content: "Verify restored planning", activeForm: "Verifying restored planning", description: "Check the Plan tools are back." }] } };
   const stub=await scriptedModel([
     [{text:"Reduced composition completed."}],
-    [{tool:"todo_create",arguments:{call_goal:"Verify restored planning",tasks:[{id:"verify",content:"Verify restored planning",activeForm:"Verifying restored planning",description:"Check the Plan tools are back."}]}},
-      {tool:"todo_modify",arguments:{action:"update",todos:[{id:"verify",status:"completed"}]}},{text:"Planning restored."}],
+    [planCall,{text:"Planning restored."}],
     [{text:"Baseline experiment completed."}],
     [{text:"Candidate experiment completed."}],
   ]);

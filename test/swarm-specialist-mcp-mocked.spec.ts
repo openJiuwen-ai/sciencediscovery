@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { expect } from "@playwright/test";
 import type { TrajectoryDetail, TrajectoryIndex } from "../packages/trajectory/src/index.js";
 import { test } from "./helpers/e2e.ts";
+import { requireTaskDelegation } from "./helpers/task-delegation.ts";
 import { apiBaseUrl, authorizationHeader } from "./e2e-auth.js";
 import { cleanupJourney, createProjectAndSession, openProjectSession,
   sendUserMessage, waitForMcpTool, waitForRunTerminal } from "./helpers/journeys.ts";
@@ -31,8 +32,8 @@ import { researchModel } from "./helpers/research-model.ts";
  * Credentials: E2E_API_TOKEN; local model fixture token only.
  * CostSideEffects: Temporary MCP server, Specialist, model and project; cleaned up in finally.
  */
-test("Custom Specialist receives dedicated MCP and returns results through Swarm", { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"] }, async ({ page, journey }, testInfo) => {
-  expect(process.env.E2E_SWARM_TASK !== "1", "BLOCKED: requires Swarm with platform task delegation").toBe(false);
+test("Custom Specialist receives dedicated MCP and returns results through Swarm", { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"], annotation: { type: "capability", description: "swarm-task" } }, async ({ page, journey }, testInfo) => {
+  requireTaskDelegation("BLOCKED: requires backend task delegation");
   test.setTimeout(240_000);
   const headers = authorizationHeader();
   const marker = `specialist-mcp-${Date.now()}`;
@@ -175,7 +176,10 @@ test("Custom Specialist receives dedicated MCP and returns results through Swarm
       expect(observedSources).toEqual([evidence(lane)]);
       toolSources.push(observedSources[0]!);
       for (const call of stub.calls.filter(({ route }) => route === lane)) {
-        expect(call.tools).toContain(toolName);
+        if (call.step === -1) {
+          expect(call.tools).toContain("tool_search");
+          expect(call.messages.find(({ role }) => role === "system")?.content).toContain(toolName);
+        } else expect(call.tools).toContain(toolName);
         expect(call.messages.find(({ role }) => role === "system")?.content).toContain(instructions);
       }
     }

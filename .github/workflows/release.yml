@@ -42,14 +42,17 @@ on:
   workflow_dispatch:
     inputs:
       backend:
-        description: "Real E2E backend"
+        description: "Agent test backend for manual validation. Release packages use Hyperbot."
         type: choice
-        options: [jiuwenswarm, legacy]
-        default: jiuwenswarm
+        options: [hyperbot, jiuwenswarm, legacy]
+        default: hyperbot
+      e2e-model:
+        description: "Optional generator model for this Real E2E run"
+        type: string
       max-parallel:
-        description: "Real E2E workers (allowed: 1, 2, 4)"
+        description: "Real E2E workers (allowed: 1, 2, 4, 8)"
         type: choice
-        options: ['1', '2', '4']
+        options: ['1', '2', '4', '8']
         default: '2'
 
 permissions:
@@ -122,7 +125,8 @@ jobs:
       profile: release
       skip-coverage: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
       release-version: ${{ needs.version.outputs.version }}
-      backend: ${{ inputs.backend || '' }}
+      backend: ${{ inputs.backend || 'hyperbot' }}
+      e2e-model: ${{ inputs.e2e-model || '' }}
       max-parallel: ${{ fromJSON(inputs.max-parallel || '2') }}
 
   st-external:
@@ -194,7 +198,7 @@ jobs:
           # built something other than what this tag claims to release.
           for binary in release/ScienceDiscovery-*-linux-*; do
             case "$(basename "$binary")" in
-              "ScienceDiscovery-${VERSION}-linux-"*) ;;
+              "ScienceDiscovery-${VERSION}-hyperbot-linux-"*) ;;
               *) echo "::error::$(basename "$binary") is not version ${VERSION}"; exit 1 ;;
             esac
           done

@@ -338,10 +338,16 @@ test("run-chain polling retries a Playwright request timeout", { tag: "@mocked" 
   journey.scenario({ goal: "Settle the Run chain after one transient API read timeout" });
   const reads: string[] = [];
   const page = { request: { fetch: async (url: string, options: { timeout?: number; method?: string }) => {
+    // The waiter also approves pending permissions; that read is not a
+    // run-chain poll and carries no timeout.
+    if (url.includes("/api/permission-requests")) return { ok: () => true, json: async () => [] as unknown[] };
     const endpoint = url.endsWith("/runs") ? "runs" : "activity";
     reads.push(endpoint);
     expect(options.method).toBe("GET");
-    expect(options.timeout).toBe(5_000);
+    // Run-chain reads use the remaining deadline, capped at 30 s, so a slow
+    // loopback read recovers instead of aborting on a fixed budget.
+    expect(options.timeout).toBeGreaterThan(0);
+    expect(options.timeout).toBeLessThanOrEqual(10_000);
     if (reads.length === 1) throw new Error("apiRequestContext.fetch: Timeout 5000ms exceeded.");
     return { ok: () => true, json: async () => endpoint === "runs"
       ? [{ id: "root", queueOrder: 1, status: "completed" }]

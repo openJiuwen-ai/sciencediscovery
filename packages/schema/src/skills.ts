@@ -673,7 +673,7 @@ export interface JiuwenSwarmSkill {
 
 /** `GET /api/jiuwenswarm/skills`: which backend runs agents, and with JiuwenSwarm, its skills. */
 export interface JiuwenSwarmSkillsResponse {
-  backend: "jiuwenswarm" | "native";
+  backend: "jiuwenswarm" | "native" | "hyperbot";
   skills: JiuwenSwarmSkill[];
 }
 

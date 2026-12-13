@@ -15,7 +15,8 @@
 import { createTest } from "../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +36,34 @@ import { coverageSourceMapStep, resultsLabel } from "../test/support/tagged/shar
 // Repository-local, like the other script tests, so a fixture never lands
 // outside the checkout CI cleans up.
 const testRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", ".tmp", "ci-script-tests");
+
+test("the Hyperbot SBOM covers both vendored API dependencies at the bundled server revision", async () => {
+  const root = defaultRepositoryRoot;
+  const dir = join(root, "vendor", "hyperbot");
+  const bom = JSON.parse(await readFile(join(dir, "hyperbot.cdx.json"), "utf8"));
+  const api = JSON.parse(await readFile(join(root, "services", "api", "package.json"), "utf8"));
+  const lock = await readFile(join(root, "pnpm-lock.yaml"), "utf8");
+  const revision = execFileSync(process.execPath, [join(root, ".ci", "hyperbot-revision.mjs")], { encoding: "utf8" }).trim();
+  assert.equal(bom.bomFormat, "CycloneDX");
+  assert.equal(bom.specVersion, "1.5");
+  const names = bom.components.map(component => `${component.group}/${component.name}`).sort();
+  assert.deepEqual(names, ["@hyperbot/contracts", "@hyperbot/sdk"]);
+  for (const component of bom.components) {
+    const name = `${component.group}/${component.name}`;
+    const filename = `hyperbot-${component.name}-${component.version}.tgz`;
+    const archive = join(dir, filename);
+    const bytes = await readFile(archive);
+    assert.equal(api.dependencies[name], `file:../../vendor/hyperbot/${filename}`);
+    const manifest = JSON.parse(execFileSync("tar", ["-xOzf", archive, "package/package.json"], { encoding: "utf8" }));
+    assert.equal(manifest.name, name);
+    assert.equal(manifest.version, component.version);
+    assert.equal(component.hashes.find(hash => hash.alg === "SHA-256")?.content, createHash("sha256").update(bytes).digest("hex"));
+    const integrity = createHash("sha512").update(bytes).digest("base64");
+    assert.ok(lock.includes(`integrity: sha512-${integrity}, tarball: file:vendor/hyperbot/${filename}`));
+    assert.ok(component.externalReferences.some(ref =>
+      ref.type === "vcs" && ref.url === `https://github.com/ThinkFlowLab/hyperbot/tree/${revision}/packages/${component.name}`));
+  }
+});
 
 test("coverage source-map preparation selects TypeScript workspaces, not source-loaded JavaScript", async t => {
   await mkdir(testRoot, { recursive: true });
@@ -60,30 +89,63 @@ test("coverage source-map preparation does not run an unfiltered command without
   assert.equal(coverageSourceMapStep(root), undefined);
 });
 
-for (const runtimeKind of ["relative", "absolute"]) {
-  test(`E2E exports one absolute data directory for ${runtimeKind} runtime paths`, async (t) => {
+const tsinghuaCondaChannel = "https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge";
+const ustcCondaChannel = "https://mirrors.ustc.edu.cn/anaconda/cloud/conda-forge";
+for (const { name, group, githubActions, channels, unreachable, expectedChannels, absoluteRuntime } of [
+  { name: "mocked with a relative runtime path", group: "mocked", githubActions: "true", expectedChannels: "" },
+  { name: "mocked with an absolute runtime path", group: "mocked", githubActions: "true", expectedChannels: "", absoluteRuntime: true },
+  { name: "real in GitHub Actions", group: "real", githubActions: "true", expectedChannels: tsinghuaCondaChannel },
+  { name: "real in GitHub Actions when TUNA refuses the probe", group: "real", githubActions: "true",
+    unreachable: tsinghuaCondaChannel, expectedChannels: ustcCondaChannel },
+  { name: "real in GitHub Actions when TUNA and USTC refuse the probe", group: "real", githubActions: "true",
+    unreachable: `${tsinghuaCondaChannel} ${ustcCondaChannel}`, expectedChannels: "conda-forge" },
+  { name: "real in GitHub Actions with an explicit Conda source", group: "real", githubActions: "true", channels: "conda-forge", expectedChannels: "conda-forge" },
+  { name: "real outside GitHub Actions", group: "real", githubActions: "", expectedChannels: "" },
+]) {
+  test(`E2E passes the isolated data directory and Conda source to the stack for ${name}`, async (t) => {
     await mkdir(testRoot, { recursive: true });
     const root = await mkdtemp(join(testRoot, "e2e runtime "));
     t.after(() => rm(root, { force: true, recursive: true }));
-    for (const directory of [".ci", ".e2e/node_modules", "scripts", "test", "bin"]) {
+    for (const directory of [".ci", ".e2e/node_modules/.bin", "config", "scripts", "test", "bin"]) {
       await mkdir(join(root, directory), { recursive: true });
     }
     await writeFile(join(root, ".ci/run-e2e.sh"), await readFile(join(defaultRepositoryRoot, ".ci/run-e2e.sh")));
-    await writeFile(join(root, ".e2e/package.json"), "{}");
+    await writeFile(join(root, "config/external-urls.json"), await readFile(join(defaultRepositoryRoot, "config/external-urls.json")));
+    await writeFile(join(root, ".ci/api-diagnostics.mjs"), "");
+    await writeFile(join(root, ".ci/configure-real-e2e.mjs"), "");
+    for (const name of ["e2e.package.json", "e2e.package-lock.json", "playwright.config.ts", "sync-e2e.mjs"]) {
+      await writeFile(join(root, "test", name), await readFile(join(defaultRepositoryRoot, "test", name)));
+    }
+    const sync = spawnSync(process.execPath, ["test/sync-e2e.mjs", "--write"], { cwd: root, encoding: "utf8" });
+    assert.equal(sync.status, 0, sync.stderr);
     await writeFile(join(root, "test/check-e2e-meta.mjs"), "// No browser or metadata collection in this fixture.\n");
     const executable = (file, body) => writeFile(join(root, file), `#!/usr/bin/env bash\nset -eu\n${body}\n`, { mode: 0o755 });
     // Exercise the real entry script, replacing only services and external tools.
-    // The stack writes a marker before npm changes cwd, just as the shell fixture does.
+    // The stack writes a marker before the launcher changes to the Playwright workspace.
     await executable("scripts/start-stack.sh", `
 mkdir -p "$SCIENCE_DISCOVERY_DATA_DIR"
 printf started > "$SCIENCE_DISCOVERY_DATA_DIR/started.txt"
 printf '%s' "$SCIENCE_DISCOVERY_DATA_DIR" > "$PROBE_STACK"
+printf '%s' "\${SCIENCE_AGENT_SCIENTIFIC_CHANNELS:-}" > "$PROBE_CONDA_CHANNELS"
 exec sleep 30`);
-    await executable("bin/curl", 'test -f "$PROBE_STACK"');
+    // The launcher probes each Conda source with a ranged repodata request
+    // before starting the stack, then polls health. PROBE_CONDA_UNREACHABLE
+    // names a source that must fail the probe; any other reads as reachable.
+    await executable("bin/curl", `
+for argument in "$@"; do
+  case "$argument" in
+    */repodata.json.zst)
+      for refused in \${PROBE_CONDA_UNREACHABLE:-}; do
+        case "$argument" in *"$refused"*) exit 22 ;; esac
+      done
+      exit 0 ;;
+  esac
+done
+test -f "$PROBE_STACK"`);
     await executable("bin/ss", "exit 0");
-    await executable("bin/npm", `
-test "$1" = --prefix
-cd "$2"
+    await executable(".e2e/node_modules/.bin/playwright", `
+test "$1" = test
+test "$2" = --project=${group}
 node -e 'const fs = require("node:fs"), path = require("node:path");
 fs.writeFileSync(process.env.PROBE_BROWSER, JSON.stringify({
   startup: process.env.E2E_STARTUP_COMMAND,
@@ -91,15 +153,20 @@ fs.writeFileSync(process.env.PROBE_BROWSER, JSON.stringify({
   reports: process.env.E2E_JOURNEY_REPORTS, output: process.env.E2E_OUTPUT_DIR,
   marker: fs.existsSync(path.resolve(process.env.SCIENCE_DISCOVERY_DATA_DIR, "started.txt"))
 }));'`);
-    const runtime = runtimeKind === "relative" ? ".tmp/runtime with spaces" : join(root, ".tmp/absolute runtime");
-    const result = spawnSync("bash", [join(root, ".ci/run-e2e.sh"), "mocked"], {
+    const runtime = absoluteRuntime ? join(root, ".tmp/absolute runtime") : ".tmp/runtime with spaces";
+    const layer = group === "real" ? "e2e-real-legacy" : "e2e-legacy";
+    const result = spawnSync("bash", [join(root, ".ci/run-e2e.sh"), group], {
       cwd: root,
       env: {
         ...process.env, PATH: `${join(root, "bin")}:${process.env.PATH}`,
         CI_E2E_BACKEND: "legacy", CI_E2E_FIXTURE: "standard", CI_E2E_PREPARED: "1", CI_E2E_PREPARE_ONLY: "0",
         E2E_STARTUP_COMMAND: "", CI_E2E_BROWSERS_DIR: "", CI_E2E_STACK_TIMEOUT_SECONDS: "5",
+        GITHUB_ACTIONS: githubActions, SCIENCE_AGENT_SCIENTIFIC_CHANNELS: channels ?? "",
+        PROBE_CONDA_UNREACHABLE: unreachable ?? "",
+        CI_ALLOW_REAL: "1", E2E_LLM_BASE_URL: "http://127.0.0.1", E2E_LLM_MODEL: "test-model", E2E_LLM_TOKEN: "test-token",
         CI_RUNTIME_DIR: runtime, CI_RESULTS_DIR: ".tmp/results with spaces",
         PROBE_STACK: join(root, "stack-data.txt"), PROBE_BROWSER: join(root, "browser-data.json"),
+        PROBE_CONDA_CHANNELS: join(root, "conda-channels.txt"),
       },
       encoding: "utf8", timeout: 15_000,
     });
@@ -110,10 +177,11 @@ fs.writeFileSync(process.env.PROBE_BROWSER, JSON.stringify({
     assert.ok(isAbsolute(browser.data), "Playwright must not receive a relative data directory");
     assert.equal(browser.data, resolve(root, runtime, "data"));
     assert.equal(await readFile(join(root, "stack-data.txt"), "utf8"), browser.data);
+    assert.equal(await readFile(join(root, "conda-channels.txt"), "utf8"), expectedChannels);
     assert.equal(browser.marker, true, "Playwright must see the marker written by the stack");
-    assert.equal(browser.reports, join(root, ".tmp/results with spaces/e2e-legacy/journey-reports"));
+    assert.equal(browser.reports, join(root, ".tmp/results with spaces", layer, "journey-reports"));
     // Written as each test ends, not copied at exit: a cancelled job is killed before its exit trap finishes.
-    assert.equal(browser.output, join(root, ".tmp/results with spaces/e2e-legacy/test-results"));
+    assert.equal(browser.output, join(root, ".tmp/results with spaces", layer, "test-results"));
   });
 }
 
@@ -538,6 +606,83 @@ test("the Linux binary job uploads the binary as a single file next to the zippe
   assert.equal(singleFile.missing, zipped.missing);
   assert.equal(singleFile.retention, zipped.retention);
   assert.equal(singleFile.overwrite, false);
+});
+
+test("Hyperbot E2E provision creates the Worker venv without requiring .venv first", async (t) => {
+  const scriptPath = join(defaultRepositoryRoot, ".ci", "provision-hyperbot-e2e.sh");
+  const script = await readFile(scriptPath, "utf8");
+  assert.doesNotMatch(
+    script,
+    /venv_dir="\$\(cd "\$\(dirname "\$python"\)\/\.\." && pwd\)"/,
+    "cd into dirname($python)/.. fails before uv venv creates .venv",
+  );
+  assert.match(script, /^\s*venv_dir="\$home\/\.venv"\s*$/m);
+  assert.match(script, /^\s*uv venv --python 3\.12 "\$venv_dir"\s*$/m);
+
+  await mkdir(testRoot, { recursive: true });
+  const root = await mkdtemp(join(testRoot, "hyperbot-provision-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = join(root, "hyperbot-home");
+  const checkout = join(root, "hyperbot");
+  await mkdir(join(checkout, "apps", "server"), { recursive: true });
+  await mkdir(join(checkout, "packages", "agent-core", "worker"), { recursive: true });
+  await writeFile(join(checkout, "package.json"), "{}\n");
+  await writeFile(join(checkout, "packages", "agent-core", "worker", "requirements.txt"), "\n");
+
+  const bin = join(root, "bin");
+  await mkdir(bin, { recursive: true });
+  const log = join(root, "commands.log");
+  const shellLog = log.replaceAll("'", "'\\''");
+  await writeFile(join(bin, "npx"), `#!/usr/bin/env bash\nprintf 'npx %s\\n' "$*" >>'${shellLog}'\nexit 0\n`, { mode: 0o755 });
+  await writeFile(join(bin, "uv"), `#!/usr/bin/env bash\nprintf 'uv %s\\n' "$*" >>'${shellLog}'\nexit 0\n`, { mode: 0o755 });
+
+  const python = join(home, ".venv", "bin", "python");
+  const result = spawnSync("bash", [scriptPath], {
+    cwd: defaultRepositoryRoot,
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH || ""}`,
+      HYPERBOT_CHECKOUT: checkout,
+      SCIENCE_E2E_HYPERBOT_HOME: home,
+      SCIENCE_E2E_HYPERBOT_PYTHON: python,
+    },
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const commands = await readFile(log, "utf8");
+  assert.ok(commands.includes(`uv venv --python 3.12 ${home}/.venv`), commands);
+  assert.match(commands, /uv pip install --python /);
+});
+
+test("GitCode stages a verifiable checksum beside each renamed package", async t => {
+  const workflow = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "publish-gitcode.yml"), "utf8");
+  const job = workflowJobs(workflow)["publish-gitcode"];
+  const stage = job.match(/case "\$GC_BACKEND" in\n[\s\S]+?\n\s*ls -lh upload/)?.[0];
+  assert.ok(stage, "GitCode version check and staging script must be present");
+  await mkdir(testRoot, { recursive: true });
+  const root = await mkdtemp(join(testRoot, "gitcode-checksum-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const artifacts = join(root, "artifacts");
+  await mkdir(artifacts);
+  await writeFile(join(artifacts, "ScienceDiscovery-1.0.0-hyperbot-linux-x86_64"), "linux bytes");
+  await writeFile(join(artifacts, "ScienceDiscovery-1.0.0-mac-arm64.dmg"), "macOS bytes");
+  execFileSync("bash", ["-euc", stage], {
+    cwd: root,
+    env: {
+      ...process.env,
+      GC_BACKEND: "hyperbot",
+      GC_LABEL: "20261210",
+      GC_MACOS_UNSIGNED: "false",
+      GC_REPO: "test/releases",
+      GC_TAG: "daily",
+      GC_UNIFIED_VERSION: "true",
+      GC_VERSION: "1.0.0",
+    },
+  });
+  const upload = join(root, "upload");
+  const names = ["ScienceDiscovery-20261210-linux-x86_64", "ScienceDiscovery-20261210-mac-arm64.dmg"];
+  assert.deepEqual((await readdir(upload)).sort(), names.flatMap(name => [name, `${name}.sha256`]));
+  execFileSync("sha256sum", ["--check", ...names.map(name => `${name}.sha256`)], { cwd: upload });
 });
 
 test("the GitCode upload keeps the storage response body out of its status file", async () => {

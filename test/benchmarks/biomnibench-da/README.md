@@ -186,10 +186,9 @@ For every task, `loadAnalysisPrompt` reads that task's verified
 `instruction.md` as UTF-8 and preserves its contents verbatim. Missing or empty
 instructions fail before submission. JiuwenSwarm exposes its installed Skill
 catalog to every Session, so this journey does not require a per-Session
-`selected` mode. Each Run request attaches `science-research-team` using the
-same structured reference schema accepted by the Composer and validated by the
-API. The persisted Run must contain the resolved reference, and its effective
-settings snapshot must include the Skill ID.
+`selected` mode. Real BiomniBench runs do not attach the `science-research-team`
+Skill: the Run request carries no composer Skill reference, and the persisted
+Run must not list that reference.
 
 This fidelity boundary applies to the **official baseline**. Any local clarified
 rubric/checklist must be a separate file with its own version and pin; it must
@@ -199,21 +198,13 @@ Registered pins live in [local-rubrics.json](local-rubrics.json); DA-13-3 uses
 `local-rubric-v1` for criteria 4 and 5. Criteria 1–3 and 6 remain verbatim;
 criterion 6 needs more samples before any rewrite. See the measurement note.
 
-Each task appends this parameter block before the platform delivery appendix:
-
-```text
-<skill_invocation_parameters skill_id="science-research-team">
-knowledge_domain: disabled
-web_search: disabled
-</skill_invocation_parameters>
-```
+The submitted prompt no longer appends a `science-research-team`
+`<skill_invocation_parameters>` block before the platform delivery appendix.
 
 A final platform appendix maps `/app/data` to workspace `data/` and requests
 declared `trace.md` and `answer.txt` artifacts. The full submitted input is saved
-as `prompt.txt` for each run. These prompt-only Skill parameters guide
-orchestration but do not enforce a network boundary and do not fail the
-benchmark merely because a knowledge-domain branch is observed. They do not
-change the upstream files or supply an answer.
+as `prompt.txt` for each run. The platform appendix does not change the
+upstream files or supply an answer.
 Prompt construction is included in the evaluator fingerprint, so this change
 requires fresh baseline measurements. The product's
 scientific runtime is used; the upstream Dockerfile is retained and verified

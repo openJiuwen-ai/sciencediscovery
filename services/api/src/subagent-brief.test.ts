@@ -17,6 +17,7 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 
 
+import { assertSubagentRequiredInputs, formatSubagentExecutionPrompt, validateSubagentStructuredResult } from "./subagents/index.js";
 import { normalizeSubagentBrief, validateSubagentOutputValue } from "./subagent-brief.js";
 
 test("Brief v1 normalization enforces field limits and server-owned version", () => {
@@ -44,6 +45,21 @@ test("Brief v1 normalization enforces field limits and server-owned version", ()
   }), /at most 2000 characters/);
 });
 
+test("required input paths survive normalization and reject malformed paths", () => {
+  const base = { collaborationRules: ["Return gaps"], constraints: ["Use provided files"], goal: "Report",
+    outputRequirements: ["report.md"] };
+  const brief = normalizeSubagentBrief({ ...base, inputRequirements: ["./tables/source rows.csv", "/workspace/results.json", "results.json"] });
+  assert.deepEqual(brief?.inputRequirements, ["tables/source rows.csv", "results.json"]);
+  for (const paths of [[], [1], ["../secret"], ["/secret"], ["a/../b"], ["x\u0000y"], ["C:\\data.csv"], ["a//b"], Array(51).fill("a")]) {
+    assert.throws(() => normalizeSubagentBrief({ ...base, inputRequirements: paths }));
+  }
+  assert.ok(brief);
+  const input = { description: "Report", prompt: "Read the tables", brief };
+  assert.doesNotThrow(() => assertSubagentRequiredInputs(input, ["inputs/tables/source rows.csv", "inputs/results.json"]));
+  assert.throws(() => assertSubagentRequiredInputs(input, ["inputs/results.json"]), /source rows.csv/,
+    "a resumed task cannot silently add a file that was never delivered");
+});
+
 test("Brief outputJsonSchema uses JSON Schema 2020-12 validation instead of a hand-rolled subset", () => {
   const schema = {
     additionalProperties: false,
@@ -67,4 +83,39 @@ test("Brief outputJsonSchema uses JSON Schema 2020-12 validation instead of a ha
     },
     outputRequirements: ["x"],
   }), /invalid/);
+});
+
+test("delegated prompt preserves execution details and gives the brief acceptance precedence", () => {
+  const brief = {
+    goal: "Analyze the delivered CSV",
+    constraints: ["Use only delivered inputs"],
+    outputRequirements: ["output/summary.json"],
+    collaborationRules: ["Work independently"],
+    outputJsonSchema: {
+      type: "object", properties: { rows: { type: "integer" } }, required: ["rows"],
+    },
+    version: 2,
+  };
+  const prompt = formatSubagentExecutionPrompt({
+    description: "CSV analysis", prompt: "Read data/table.csv and count its rows.", brief,
+    inputSources: [{ subagentId: "previous", paths: ["data/table.csv"] }],
+  }, { inputPaths: ["data/table.csv"], manifestPath: "handoff.json", privateWorkspacePath: "subagents/child", workspaceId: "child" });
+  assert.match(prompt, /brief defines acceptance criteria and takes precedence over conflicting task instructions/);
+  assert.match(prompt, /Brief version: 2/);
+  assert.match(prompt, /Read data\/table.csv and count its rows/);
+  assert.match(prompt, /Output requirements:\n1. output\/summary.json/);
+  assert.match(prompt, /Input snapshots visible inside your workspace:\ndata\/table.csv/);
+  assert.match(prompt, /parent Workspace is not mounted or readable/);
+  assert.match(prompt, /not automatically verified/);
+  assert.match(prompt, /single JSON object that satisfies this JSON Schema/);
+  assert.equal(validateSubagentStructuredResult(brief, '{"rows":3}').resultValidation?.status, "passed");
+  const invalid = validateSubagentStructuredResult(brief, '{"rows":"three"}');
+  assert.equal(invalid.resultValidation?.status, "failed");
+  assert.equal(invalid.structuredResult, undefined);
+  assert.equal(invalid.rawStructuredResult, '{"rows":"three"}');
+  const minimal = formatSubagentExecutionPrompt({ description: "Inspect", prompt: "Report findings." }, {
+    inputPaths: [], manifestPath: "handoff.json", privateWorkspacePath: "subagents/child",
+  });
+  assert.match(minimal, /Report findings/);
+  assert.doesNotMatch(minimal, /Brief version|takes precedence/);
 });

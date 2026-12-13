@@ -63,6 +63,15 @@ async function fixture(context: TestContext, enabled: boolean) {
       const body = await readBody(request); captured.push(body);
       response.writeHead(200, { "content-type": "application/x-ndjson" });
       if (enabled) {
+        const discoveryArgs = { query: "select:mcp_recovered_call" };
+        response.write(JSON.stringify({ event: { type: "tool.started", trace: { id: "recovery-discovery", name: "tool_search", args: discoveryArgs, status: "running" } } }) + "\n");
+        const discovery = await fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },
+          body: JSON.stringify({ name: "tool_search", arguments: discoveryArgs }), signal: AbortSignal.timeout(15_000) });
+        assert.equal(discovery.status, 200);
+        const discovered = await discovery.json() as { isError: boolean; text: string };
+        assert.equal(discovered.isError, false);
+        assert.match(discovered.text, /mcp_recovered_call/);
+        assert.equal(invocations, 0, "Discovering recovery must not invoke an MCP tool");
         const args = { sourceId: "pubmed", toolId: "search", input: {} };
         response.write(JSON.stringify({ event: { type: "tool.started", trace: { id: "recovery-probe", name: "mcp_recovered_call", args, status: "running" } } }) + "\n");
         const reply = await fetch(body.bridge.url, { method: "POST", headers: { authorization: `Bearer ${body.bridge.token}` },

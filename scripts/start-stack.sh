@@ -18,17 +18,17 @@
 # its prebuilt image and bind-mounted runtime paths. Both modes reuse the same
 # process ordering, health waits, and shutdown handling.
 #
-# Agent turns run on JiuwenSwarm by default in every deployment mode. In local
-# mode, install it once with `scripts/jiuwenswarm.sh setup` before starting.
+# Local mode defaults to Hyperbot. The existing Docker image defaults to
+# its bundled JiuwenSwarm runtime.
 set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: ./scripts/start-stack.sh --mode local [--no-jiuwenswarm] [--no-build] [--no-node-build]
+Usage: ./scripts/start-stack.sh --mode local [--jiuwenswarm | --no-jiuwenswarm | --hyperbot] [--no-build] [--no-node-build]
        ./scripts/start-stack.sh --mode docker [--no-jiuwenswarm] [--no-build]
 
   --mode local    read .env, optionally install/build, and use data/envs
-                  (JiuwenSwarm by default; --no-jiuwenswarm opts out)
+                  (Hyperbot by default)
   --mode docker   use the prebuilt image environments and container checks
                   (JiuwenSwarm by default, since the image always bakes it
                   in; --no-jiuwenswarm opts out)
@@ -36,7 +36,7 @@ Usage: ./scripts/start-stack.sh --mode local [--no-jiuwenswarm] [--no-build] [--
   --no-node-build skip only the Node install/build; still provision the Python
                   service environments, whose editable installs record absolute
                   paths and cannot be prepared elsewhere
-  --jiuwenswarm   run agent turns on JiuwenSwarm (already the default):
+  --jiuwenswarm   run agent turns on JiuwenSwarm:
                   puts the adapter in front of the API
                   (SCIENCE_AGENT_ADAPTER=1), selects the executor
                   (SCIENCE_AGENT_EXECUTOR=jiuwenswarm) and starts the
@@ -48,6 +48,7 @@ Usage: ./scripts/start-stack.sh --mode local [--no-jiuwenswarm] [--no-build] [--
   --no-jiuwenswarm
                   run agent turns on the native loop instead in either mode.
                   Also settable as SCIENCE_AGENT_EXECUTOR=native.
+  --hyperbot      use an external Hyperbot headless service (local default).
 
 Environment:
   SCIENCE_DISCOVERY_HEALTH_TIMEOUT_SECONDS
@@ -104,6 +105,10 @@ while [[ "$#" -gt 0 ]]; do
       backend_option=native
       shift
       ;;
+    --hyperbot)
+      backend_option=hyperbot
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -121,6 +126,10 @@ if [[ "$mode" != "local" && "$mode" != "docker" ]]; then
   usage >&2
   exit 2
 fi
+if [[ "$mode" == "docker" && "$backend_option" == "hyperbot" ]]; then
+  echo "--hyperbot requires --mode local." >&2
+  exit 2
+fi
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repository_root="$(cd -- "$script_dir/.." && pwd)"
@@ -129,7 +138,11 @@ cd "$repository_root"
 
 configure_backend() {
   configure_swarm_environment
-  local selected="${backend_option:-${SCIENCE_AGENT_EXECUTOR:-jiuwenswarm}}"
+  local default_backend=hyperbot
+  if [[ "$mode" == "docker" ]]; then
+    default_backend=jiuwenswarm
+  fi
+  local selected="${backend_option:-${SCIENCE_AGENT_EXECUTOR:-$default_backend}}"
   case "$selected" in
     jiuwenswarm)
       use_jiuwenswarm=1
@@ -139,7 +152,12 @@ configure_backend() {
       use_jiuwenswarm=0
       unset SCIENCE_AGENT_ADAPTER SCIENCE_AGENT_EXECUTOR
       ;;
-    *) echo "SCIENCE_AGENT_EXECUTOR must be jiuwenswarm or native, got $selected." >&2; exit 2 ;;
+    hyperbot)
+      use_jiuwenswarm=0
+      unset SCIENCE_AGENT_ADAPTER
+      export SCIENCE_AGENT_EXECUTOR=hyperbot
+      ;;
+    *) echo "SCIENCE_AGENT_EXECUTOR must be jiuwenswarm, native, or hyperbot, got $selected." >&2; exit 2 ;;
   esac
 }
 
@@ -357,7 +375,7 @@ uv_sync_project() { # <project-dir> <env-dir> <locked: 0|1>
 }
 
 prepare_local() {
-  if [[ -f .env ]]; then
+  if [[ -f .env && "${SCIENCE_DISCOVERY_IGNORE_DOTENV:-}" != 1 ]]; then
     set -a
     # shellcheck disable=SC1091
     source .env
@@ -534,7 +552,7 @@ prepare_local() {
   # ScienceDiscovery managed scientific environment revision.
   local passthrough value
   for passthrough in SCIENCE_AGENT_PROVISIONER_PATH \
-                     SCIENCE_AGENT_PACKAGE_CACHE_DIR SCIENCE_AGENT_SCIENTIFIC_CHANNELS \
+                     SCIENCE_AGENT_PACKAGE_CACHE_DIR SCIENCE_AGENT_PYPI_INDEX SCIENCE_AGENT_SCIENTIFIC_CHANNELS \
                      SCIENCE_AGENT_KERNEL_IDLE_MS SCIENCE_AGENT_EXEC_TIMEOUT_MS \
                      SCIENCE_AGENT_NPU_BROKER SCIENCE_AGENT_NPU_WORKLOAD_CONFIG \
                      SCIENCE_AGENT_NPU_PYTHON \

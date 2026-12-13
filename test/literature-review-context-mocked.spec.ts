@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { expect } from "@playwright/test";
 import { test } from "./helpers/e2e.ts";
+import { requireTaskDelegation } from "./helpers/task-delegation.ts";
 import { cleanupJourney, createProjectAndSession, openProjectSession, sendUserMessage, waitForRunTerminal, type JourneyFixture } from "./helpers/journeys.ts";
 import { researchModel, type ResearchScriptStep } from "./helpers/research-model.ts";
 
@@ -23,8 +24,12 @@ for (const id of ["LR-08", "LR-12"]) {
  * CostSideEffects: Temporary project/model removed in finally; LR-08 can take several minutes, run serially.
  */
 test(`${id} ${id === "LR-08" ? "actual Swarm compression retains recoverable evidence" : "single-line output supports bounded search, character ranges and duplicate-read advice"}`,
-  { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"] }, async ({ page, journey }, info) => {
-  expect(process.env.E2E_SWARM_TASK !== "1", "BLOCKED: requires Swarm with platform tools").toBe(false);
+  { tag: ["@mocked","@category:e2e","@os:linux","@arch:amd64","@model:mock","@sandbox:bubblewrap","@fixture:research"],
+    // LR-08 exercises JiuwenSwarm context-engine compaction. Its Swarm-only
+    // fixture is a required capability, so the Hyperbot plan omits it instead
+    // of scheduling a case that can only be skipped.
+    ...(id === "LR-08" ? { annotation: { type: "capability", description: "swarm-task" } } : {}) }, async ({ page, journey }, info) => {
+  requireTaskDelegation("BLOCKED: requires backend task delegation with platform tools");
   expect(id === "LR-08" && process.env.E2E_SWARM_COMPACTION !== "1", "BLOCKED: requires isolated Swarm context-engine configuration; do not alter a live research instance").toBe(false);
   test.setTimeout(id === "LR-08" ? 600_000 : 180_000);
   journey.scenario({ goal: id, preconditions: ["real Swarm", "real output store", "local fixture model"] });

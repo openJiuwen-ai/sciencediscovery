@@ -62,12 +62,15 @@ export function normalizePersistedSubagent(value: unknown): Subagent | undefined
   } catch {
     brief = undefined;
   }
+  let inputSources: SubagentInput["inputSources"];
+  try { inputSources = normalizeSubagentInputSources(rawInput?.inputSources); } catch { inputSources = undefined; }
   const input: SubagentInput = {
     ...(brief ? { brief } : {}),
     description,
     ...(Array.isArray(rawInput?.inputPaths)
       ? { inputPaths: rawInput.inputPaths.filter((item): item is string => typeof item === "string") }
       : {}),
+    ...(inputSources?.length ? { inputSources } : {}),
     prompt,
     ...(specialistId ? { specialistId } : {}),
     subagentType: typeof rawInput?.subagentType === "string" ? rawInput.subagentType : "general-purpose",
@@ -101,6 +104,9 @@ export function normalizePersistedSubagent(value: unknown): Subagent | undefined
         manifestPath: rawHandoff.manifestPath,
         privateWorkspacePath: rawHandoff.privateWorkspacePath,
         ...(typeof rawHandoff.workspaceId === "string" ? { workspaceId: rawHandoff.workspaceId } : {}),
+        ...(Array.isArray(rawHandoff.sourceSnapshots) ? {
+          sourceSnapshots: rawHandoff.sourceSnapshots.flatMap(normalizeSourceSnapshot),
+        } : {}),
         ...(Array.isArray(rawHandoff.skippedInputPaths) ? {
           skippedInputPaths: rawHandoff.skippedInputPaths.flatMap((item) => {
             if (!isRecord(item) || typeof item.path !== "string" || typeof item.reason !== "string") return [];
@@ -195,4 +201,53 @@ export function normalizeSubagentInputPaths(value: unknown): string[] | undefine
   }))];
   if (paths.length > 50) throw new Error("Subagent handoff supports at most 50 input paths");
   return paths.length ? paths : undefined;
+}
+
+export function normalizeSubagentInputSources(value: unknown): SubagentInput["inputSources"] {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.length > 8) throw new Error("Subagent input sources must contain at most 8 tasks");
+  let count = 0;
+  const ids = new Set<string>();
+  return value.map((source) => {
+    if (!isRecord(source) || typeof source.subagentId !== "string" || !source.subagentId.trim()
+      || source.subagentId.length > 128) throw new Error("Subagent input source requires a task ID");
+    const subagentId = source.subagentId.trim();
+    if (ids.has(subagentId)) throw new Error("Duplicate subagent input source");
+    ids.add(subagentId);
+    const paths = normalizeSubagentInputPaths(source.paths);
+    if (!paths?.length) throw new Error("Subagent input source requires explicit file paths");
+    count += paths.length;
+    if (count > 50) throw new Error("Subagent input sources support at most 50 files");
+    const snapshotFromTaskId = source.snapshotFromTaskId;
+    if (snapshotFromTaskId !== undefined && (typeof snapshotFromTaskId !== "string"
+      || !snapshotFromTaskId.trim() || snapshotFromTaskId.length > 128)) {
+      throw new Error("Snapshot source requires a finished task ID");
+    }
+    const checkpointId = source.checkpointId;
+    if (checkpointId !== undefined && (typeof checkpointId !== "string" || !checkpointId.trim() || checkpointId.length > 128)) {
+      throw new Error("Checkpoint source requires a checkpoint ID");
+    }
+    if (checkpointId !== undefined && snapshotFromTaskId !== undefined) throw new Error("Choose either a checkpoint or a snapshot task");
+    return { subagentId, paths, ...(typeof snapshotFromTaskId === "string" ? { snapshotFromTaskId: snapshotFromTaskId.trim() } : {}),
+      ...(typeof checkpointId === "string" ? { checkpointId: checkpointId.trim() } : {}) };
+  });
+}
+
+/** Persisted receipts are host metadata; malformed legacy entries cannot grant access. */
+function normalizeSourceSnapshot(value: unknown): NonNullable<NonNullable<Subagent["handoff"]>["sourceSnapshots"]> {
+  if (!isRecord(value) || typeof value.subagentId !== "string" || !value.subagentId
+    || typeof value.workspaceId !== "string" || !value.workspaceId || !isRecord(value.snapshot)
+    || value.snapshot.pool !== "agent-state" || !isSnapshotDigest(value.snapshot.digest)
+    || typeof value.snapshot.size !== "number" || !Number.isSafeInteger(value.snapshot.size) || value.snapshot.size < 0
+    || typeof value.snapshot.mediaType !== "string" || !Array.isArray(value.paths)
+    || !value.paths.length || !value.paths.every((path): path is string => typeof path === "string" && !!path)) return [];
+  return [{ subagentId: value.subagentId, workspaceId: value.workspaceId, paths: value.paths,
+    snapshot: { pool: "agent-state", digest: value.snapshot.digest,
+      size: value.snapshot.size, mediaType: value.snapshot.mediaType },
+    ...(typeof value.checkpointId === "string" ? { checkpointId: value.checkpointId } : {}),
+    ...(typeof value.snapshotFromTaskId === "string" ? { snapshotFromTaskId: value.snapshotFromTaskId } : {}) }];
+}
+
+function isSnapshotDigest(value: unknown): value is `sha256:${string}` {
+  return typeof value === "string" && /^sha256:[a-f0-9]{64}$/.test(value);
 }

@@ -28,7 +28,7 @@ test.describe("Jiuwen reviewer feedback attribution", { tag: ["@isolation:global
    * Credentials: E2E_API_TOKEN and synthetic local model token only.
    * CostSideEffects: Creates/deletes one owned Project/Session/model and four synthetic artifacts; restores global Reviewer setting; no paid calls.
    */
-  test("actual Jiuwen distinguishes MAIN consumption from skipped review", { tag: "@mocked" }, async ({ page, journey }, info) => {
+  test("actual Jiuwen distinguishes MAIN consumption from skipped review", { tag: "@mocked", annotation: { type: "capability", description: "swarm-task" } }, async ({ page, journey }, info) => {
     test.setTimeout(230_000);
     expect(process.env.E2E_SWARM_TASK, "Actual Jiuwen backend is required").toBe("1");
     journey.scenario({ goal: "Prove that MAIN consumes existing feedback, whereas skipping an audit creates no review and changes no feedback.", preconditions: ["Actual isolated Jiuwen stack", "Owned local deterministic model", "No shell execution"] });
@@ -73,7 +73,7 @@ test.describe("Jiuwen reviewer feedback attribution", { tag: ["@isolation:global
         const content = await page.request.get(`${apiBaseUrl()}${prefix}/artifact-versions/${versions[0]!.id}/content`, { headers: authorizationHeader(), timeout: 10_000 });
         expect(content.ok()).toBeTruthy();
         expect(await content.text()).toBe(REPORT);
-        expect(stub.calls.filter(call => call.turn === index && call.tool).map(call => call.tool)).toEqual(["materialize_artifact", "declare_artifact"]);
+        expect(stub.calls.filter(call => call.turn === index && call.step >= 0 && call.tool).map(call => call.tool)).toEqual(["materialize_artifact", "declare_artifact"]);
         return { run, version: versions[0]! };
       };
       await journey.step("Publish an owned fixture and complete a normal automatic Quick audit", "The uploaded seed is not automatically reviewed; exactly the Jiuwen-declared copy has one real Quick review and ready feedback.", async () => {

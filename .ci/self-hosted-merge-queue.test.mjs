@@ -204,8 +204,9 @@ test('ci.yml wires merge-queue self-hosted routing, cache toggles and idempotent
   assert.match(jobs.e2e, /enable-cache: \$\{\{ !matrix\.self_hosted \}\}/);
   assert.match(jobs.e2e, /if ! bwrap --unshare-user --ro-bind \/ \/ --dev \/dev true 2>\/dev\/null; then/);
   assert.match(jobs.e2e, /name: Cache the pinned Chromium\n\s+if: \$\{\{ !matrix\.self_hosted \}\}/);
-  assert.match(jobs.e2e, /name: Cache the JiuwenSwarm install\n\s+if: \$\{\{ !matrix\.self_hosted \}\}/);
-  assert.match(jobs.e2e, /name: Use local JiuwenSwarm cache\n\s+if: \$\{\{ matrix\.self_hosted \}\}[\s\S]*?run: bash \.ci\/use-local-swarm-cache\.sh/);
+  assert.match(jobs.e2e, /name: Cache the JiuwenSwarm install\n\s+if: \$\{\{ !matrix\.self_hosted && needs\.policy\.outputs\.backend != 'hyperbot' \}\}/);
+  assert.match(jobs.e2e, /name: Use local JiuwenSwarm cache\n\s+if: \$\{\{ matrix\.self_hosted && needs\.policy\.outputs\.backend != 'hyperbot' \}\}[\s\S]*?run: bash \.ci\/use-local-swarm-cache\.sh/);
+  assert.match(jobs.e2e, /name: Build Hyperbot Worker and server\n\s+if: \$\{\{ needs\.policy\.outputs\.backend == 'hyperbot' \}\}\n\s+run: bash \.ci\/provision-hyperbot-e2e\.sh/);
 
   for (const jobName of ['l1', 'e2e-plan', 'coverage', 'merge-gate']) {
     assert.match(
@@ -270,7 +271,8 @@ test('merge-queue L3 workers use the heavy self-hosted pool only with both toggl
   const workerRunsOn = realJobs['real-e2e'].match(/^    runs-on: \$\{\{ (.+) \}\}$/m)[1];
   assert.equal(evaluate(workerRunsOn, { ...both, shard: 'research-1' }), 'ubuntu-latest');
   assert.match(realJobs['real-e2e'], /enable-cache: \$\{\{ env\.CI_SELF_HOSTED != 'true' \}\}/);
-  assert.match(realJobs['real-e2e'], /name: Use local JiuwenSwarm cache\n\s+if: \$\{\{ env\.CI_SELF_HOSTED == 'true' \}\}[\s\S]*?run: bash \.ci\/use-local-swarm-cache\.sh/);
+  assert.match(realJobs['real-e2e'], /name: Use local JiuwenSwarm cache\n\s+if: \$\{\{ env\.CI_SELF_HOSTED == 'true' && inputs\.backend != 'hyperbot' \}\}[\s\S]*?run: bash \.ci\/use-local-swarm-cache\.sh/);
+  assert.match(realJobs['real-e2e'], /name: Build Hyperbot Worker and server\n\s+if: \$\{\{ inputs\.backend == 'hyperbot' \}\}\n\s+run: bash \.ci\/provision-hyperbot-e2e\.sh/);
   assert.match(realJobs['real-e2e'], /run: rm -rf \.ci-runtime \.ci-results \.tmp$/m);
   assert.match(realJobs['desktop-real'], /playwright install chromium\n\s+else\n\s+\.e2e\/node_modules\/\.bin\/playwright install --with-deps chromium/);
   // Planning and accounting stay credential-free on the light slots.

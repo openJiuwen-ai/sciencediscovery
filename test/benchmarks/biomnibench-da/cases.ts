@@ -20,12 +20,10 @@ export const researchTeamReference = {
   label: "science-research-team",
 } as const;
 
-export const researchTeamParameters = [
-  '<skill_invocation_parameters skill_id="science-research-team">',
-  "knowledge_domain: disabled",
-  "web_search: disabled",
-  "</skill_invocation_parameters>",
-].join("\n");
+/** Real BiomniBench runs deliberately do not load the science-research-team
+ * Skill: neither a `<skill_invocation_parameters>` block in the prompt nor a
+ * composer Skill reference on the Run request. `researchTeamReference` is kept
+ * only as the Skill id that `teamWorkflowEvidence` looks for in read traces. */
 
 export function selectedCases(value = process.env.E2E_BIOMNI_CASE_IDS) {
   if (value === undefined) return [...cases];
@@ -40,7 +38,7 @@ export function analysisPrompt(id: string, instruction: string, input = "data/")
   const incrementalDelivery = id === "da-11-1"
     ? "\nWrite trace.md and answer.txt incrementally as the analysis progresses. Append one small section per write command, aiming for less than 2000 characters of document text per call. Preserve the full scientific analysis and required outputs across sections. If a write call is withheld or interrupted, inspect the existing file before appending only the missing content; do not replay successful writes."
     : "";
-  return [instruction, researchTeamParameters,
+  return [instruction,
     `<platform_delivery>\nThe original task above defines the scientific scope and required outputs. The provided data directory is in this session workspace: ${input}. Preserve its nested paths. Resolve paths using the actual workspace; /app/data in the original instruction maps to workspace data/ and /app outputs map to workspace-relative outputs. Save and declare the required trace.md and answer.txt artifacts with those exact logical names.${incrementalDelivery}\n</platform_delivery>`,
   ].join("\n\n");
 }

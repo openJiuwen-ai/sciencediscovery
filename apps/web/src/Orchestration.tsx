@@ -144,7 +144,7 @@ export function SpecialistManager({
   onError: (reason: string | Error) => void;
   skills: SkillDescriptor[];
   /** With `jiuwenswarm` a specialist's skills are not chosen: JiuwenSwarm has one set for every session. */
-  skillsBackend?: "jiuwenswarm" | "native";
+  skillsBackend?: "jiuwenswarm" | "native" | "hyperbot";
 }) {
   const { t } = useLocale();
   // The App already holds the catalog it loaded at startup, so the list paints

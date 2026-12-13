@@ -14,10 +14,9 @@ import { CasStore } from "../../packages/cas/src/index.js";
 import { builtinMcpSourcePlugins } from "../../packages/mcp-sources/src/plugin.js";
 import type { ArtifactCandidate, McpInvocation, McpToolResult } from "../../packages/schema/src/index.js";
 import { ownedHttp } from "../../services/api/src/http.fixture.js";
-import { nativeArtifactFixture } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
 const { test, before } = createTest(import.meta.url, {
   tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external", "fixture:sdk"],
@@ -83,7 +82,7 @@ async function setup(t: TestContext, reply: Provider) {
       NO_PROXY: "127.0.0.1,localhost" },
   } } }));
   process.env.SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH = extensions;
-  const f = await nativeArtifactFixture(t, {}, undefined, {
+  const f = await swarmArtifactFixture(t, {}, undefined, {
     mcpTransport: undefined,
     disabledConnectorPlugins: builtinMcpSourcePlugins.map(plugin => plugin.manifest.id)
       .filter(id => !sources.some(source => id === `connector.${source}`)),

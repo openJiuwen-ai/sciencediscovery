@@ -115,6 +115,9 @@ export function isEvidenceSessionReadOnly(session: Pick<Session, "researchSnapsh
   return Boolean(snapshot && (snapshot.role === "imported_snapshot" || snapshot.state !== "ready"));
 }
 
+/** Pre-dispatch Runner failure handling; absent preserves immediate failure results. */
+export type RunnerRecoveryPolicy = "ask" | "fail";
+
 /**
  * The one unfinished run a Session row shows in the sidebar.
  *
@@ -171,6 +174,7 @@ export interface Session {
    */
   remoteRunnerHostIds?: string[];
   runnerIds?: string[];
+  runnerRecovery?: RunnerRecoveryPolicy;
   /** Enables automatic Reviewer Specialist tasks for this Session only. */
   reviewerAutomaticReviewEnabled: boolean;
   /** Quick is the default; Deep adds semantic verification for this Session. */
@@ -185,8 +189,8 @@ export interface Session {
 
 /**
  * Reference kind for composer/Markdown-chip links. `artifact` / `session` /
- * `skill` are the user-message composer references (an `@artifact` read into
- * context, an `@session` cross-session reference, an `@skill` activation).
+ * `skill` are explicit composer mentions. `workspace_file` is a file attached
+ * to a user turn from its Session workspace.
  * `evidence` / `artifact` / `sourcefile` / `dbrecord` are the memory-graph chip
  * kinds that let a final report's prose cite graph nodes — `declare_claim`'s
  * chip_map produces these (a Paper is never cited directly: the report cites an
@@ -195,7 +199,9 @@ export interface Session {
  * is cited as a DbRecord). The alias → node-id map is persisted on the report
  * Artifact version's `references` so the chips survive reloads.
  */
-export type ComposerReferenceKind = "artifact" | "session" | "skill" | "evidence" | "sourcefile" | "dbrecord";
+export type ComposerReferenceKind = "artifact" | "session" | "skill" | "workspace_file" | "evidence" | "sourcefile" | "dbrecord";
+
+export const MAX_MESSAGE_ATTACHMENTS = 20;
 
 export interface ComposerReference {
   createdInSessionTitle?: string;
@@ -625,7 +631,35 @@ export interface AgentEventEvidence {
   stateRef?: { pool: "agent-state"; digest: `sha256:${string}`; size: number; mediaType: string };
 }
 
+/** Counts at the model-client boundary; UTF-8 bytes are not provider tokens. */
+export interface ModelInputMetrics {
+  requestId: string;
+  responseId?: string;
+  toolsSchemaBytes: number;
+  systemPromptBytes: number;
+  deferredToolCount: number;
+  /**
+   * Deferred tools this run already handed to the model inside a rejection.
+   * They can execute without ever appearing in `tools`, so a reader that only
+   * compares `visibleToolCount` with the calls it saw would under-account for
+   * what the model actually knew. Add this to `visibleToolCount` to recover the
+   * set the model could act on.
+   */
+  disclosedToolCount: number;
+  selectedSkillCount: number;
+  visibleToolCount: number;
+}
+
+export interface SkillFallbackObservation {
+  skillId: string;
+  stage: "available" | "used";
+  reason: "import-failed" | "missing-import-result" | "compatibility-reader";
+  toolName?: "read_skill" | "read_skill_resource";
+}
+
 export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
+  | { type: "model.input"; agentId: string; metrics: ModelInputMetrics }
+  | { type: "skill.fallback"; agentId: string; fallback: SkillFallbackObservation }
   | { type: "mcp.readiness"; summary: string; agentId?: string }
   /** Evidence with no chat equivalent. Bodies remain in immutable CAS objects. */
   | { type: "agent.record"; name: "context.captured" | "state.committed" | "model.completed" | "context_recovery" | "preamble_continuation";
@@ -697,6 +731,16 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
   | { trace: ToolTrace; type: "tool.started" }
   | { trace: ToolTrace; type: "tool.completed" }
   | { chunk: string; toolCallId: string; type: "tool.output"; progress?: boolean }
+  /**
+   * A deferred tool's schema was handed to the model as part of a rejection,
+   * without the tool ever appearing in the request's `tools` array.
+   *
+   * Recorded separately from `tool.completed` because it is a disclosure, not
+   * an execution: the audit question is "what did the model know when it made
+   * this call", and folding it into the failed call's payload makes that
+   * unanswerable once the transcript is replayed.
+   */
+  | { agentId: string; schemaBytes: number; toolCallId: string; toolName: string; type: "tool.schema_disclosed" }
   | { changedPaths: string[]; files: WorkspaceFile[]; type: "workspace.changed" }
   | { artifact: ScientificArtifact; type: "artifact.upserted"; version?: ScientificArtifactVersion }
   | { plan: PlanSnapshot; type: "plan.updated" }
@@ -759,6 +803,7 @@ export const RUN_FAILURE_CODES = [
   "SESSION_MODEL_UNAVAILABLE",
   "invalid-tool-call",
   "model-credential-missing",
+  "hyperbot-unconfigured",
   "rate-limited",
   "semantic-error",
   "server-error",
@@ -797,6 +842,7 @@ export interface CreateSessionRequest {
   reviewMode?: "auto" | "manual";
   remoteRunnerHostIds?: string[];
   runnerIds?: string[];
+  runnerRecovery?: RunnerRecoveryPolicy;
   settingsOverrides?: RuntimeSettingsOverrides;
   specialistId?: string;
   title?: string;
@@ -818,6 +864,7 @@ export interface UpdateSessionRequest {
   /** Set to null to drop the override and inherit the Project's allowed machines. */
   remoteRunnerHostIds?: string[] | null;
   runnerIds?: string[] | null;
+  runnerRecovery?: RunnerRecoveryPolicy;
   reviewModelId?: string;
   reviewThinkingEffort?: ModelThinkingEffort;
   semanticReviewEnabled?: boolean;

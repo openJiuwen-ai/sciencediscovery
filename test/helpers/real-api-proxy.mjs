@@ -41,6 +41,8 @@ export async function realApiProxy({ baseUrl, token, ledger }) {
     const controller = new AbortController(); controllers.add(controller);
     const timer = setTimeout(() => controller.abort(), 120_000);
     response.on('close', () => { if (!response.writableEnded) controller.abort(); });
+    let usage, usageRecorded = false;
+    const commitUsage = () => { if (!usageRecorded) { usageRecorded = true; recordUsage(ledger, usage); } };
     try {
       let text = '';
       for await (const chunk of request) { text += chunk; if (Buffer.byteLength(text) > 1_000_000) throw new Error('REAL_API_PAYLOAD_TOO_LARGE'); }
@@ -51,7 +53,7 @@ export async function realApiProxy({ baseUrl, token, ledger }) {
       const result = await fetch(upstream, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
         body: JSON.stringify(body), signal: controller.signal, redirect: 'error' });
       response.writeHead(result.status, { 'content-type': result.headers.get('content-type') ?? 'application/json' });
-      const decoder=new TextDecoder();let pending='',usage;
+      const decoder=new TextDecoder();let pending='';
       const parse = line => {
         try {
           const value = JSON.parse(line.replace(/^data:\s*/, ''));
@@ -63,21 +65,30 @@ export async function realApiProxy({ baseUrl, token, ledger }) {
           }
         } catch { /* SSE markers/partial records. */ }
       };
+      const isSse = result.headers.get('content-type')?.includes('text/event-stream');
+      let streamDone = false;
       for await (const chunk of result.body ?? []) {
         captured.responseChunks++;response.write(chunk);
         pending+=decoder.decode(chunk,{stream:true});
-        if (result.headers.get('content-type')?.includes('text/event-stream')) {
-          const lines=pending.split('\n');pending=lines.pop();for(const line of lines)parse(line);
+        if (isSse) {
+          const lines=pending.split('\n');pending=lines.pop();
+          for(const line of lines) {
+            if (line.trim() === 'data: [DONE]') streamDone = true;
+            parse(line);
+          }
+          if (streamDone) break;
         }
         if(pending.length>1_000_000) throw new Error('Provider response exceeds transport buffer');
       }
-      parse(pending+decoder.decode());
-      recordUsage(ledger,usage);
+      if (streamDone) await result.body?.cancel?.().catch(() => {});
+      else parse(pending+decoder.decode());
+      commitUsage();
       response.end();
     } catch {
+      commitUsage();
       // Neither a provider response nor its URL/token belongs in diagnostics.
       if (!response.headersSent) response.writeHead(502, { 'content-type': 'application/json' });
-      response.end(JSON.stringify({ error: { message: 'Real API transport failed; inspect provider availability' } }));
+      if (!response.writableEnded) response.end(JSON.stringify({ error: { message: 'Real API transport failed; inspect provider availability' } }));
     } finally { clearTimeout(timer); controllers.delete(controller); }
   });
   await new Promise((resolve,reject) => { server.once('error',reject); server.listen(0,'127.0.0.1',resolve); });

@@ -71,7 +71,9 @@ for (const managed of [true, false]) for (const token of [undefined, "token"]) t
     createdFiles: ["partial.txt"], modifiedFiles: [], stdout: "partial", stderr: "", kernelMode: "ephemeral" } as ShellExecutionResult;
   let submissions = 0;
   const verify = (input: unknown) => {
-    assert.deepEqual(input, { environmentId: undefined, cwd: undefined, ...(token ? { networkAuthorizationId: token } : {}) }); submissions++;
+    assert.deepEqual(input, { environmentId: undefined, cwd: undefined,
+      ...(managed ? { background: false } : {}), ...(token ? { networkAuthorizationId: token } : {}) });
+    submissions++;
   };
   const tools = createWorkspaceTools(process.cwd(), { enabledConnectorIds: [], executePython: async () => { throw Error("must not execute"); },
     executeShell: async (_code, _mode, _signal, _id, _machine, input) => { verify(input); return terminal; },

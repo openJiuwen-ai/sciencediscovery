@@ -1,0 +1,179 @@
+// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import React from "react";
+import assert from "node:assert/strict";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+const { afterEach, test } = createTest(import.meta.url, {
+  tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"],
+});
+import type { HyperbotConnectionPatch, HyperbotConnectionStatus } from "../src/api/hyperbot.js";
+import { getHyperbotConnection, updateHyperbotConnection } from "../src/api/hyperbot.js";
+import { ApiClient } from "../src/api/client.js";
+import { setLanguage, TEXT } from "../src/text.js";
+import { HyperbotSetupScreen } from "../src/views/HyperbotSetupScreen.js";
+import { HyperbotSettings } from "../src/views/settings/HyperbotSettings.js";
+import { StubClient, json } from "./api-stub.js";
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from "./support/dom-renderer.js";
+
+Object.defineProperty(globalThis, "document", {
+  configurable: true,
+  writable: true,
+  value: { addEventListener() {}, documentElement: { lang: "" }, removeEventListener() {} },
+});
+Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
+
+afterEach(() => setLanguage("en"));
+
+type Call = { body?: unknown; method: string; path: string };
+class Client extends ApiClient {
+  calls: Call[] = [];
+  constructor(readonly handle: (call: Call) => unknown | Promise<unknown>) { super(""); }
+  override async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const call: Call = {
+      path,
+      method: init.method ?? "GET",
+      ...(init.body ? { body: JSON.parse(String(init.body)) as unknown } : {}),
+    };
+    this.calls.push(call);
+    return await this.handle(call) as T;
+  }
+}
+
+const unconfigured: HyperbotConnectionStatus = {
+  enabled: true,
+  configured: false,
+  missing: ["url", "token", "modelRoute", "model"],
+  source: null,
+  hasToken: false,
+  hasGatewayToken: false,
+};
+
+function markup(view: ReactTestRenderer): string {
+  return JSON.stringify(view.toJSON());
+}
+
+function handler(node: ReactTestInstance, event: string, ...args: unknown[]) {
+  const fn = node.props[event];
+  assert.equal(typeof fn, "function");
+  return (fn as (...values: unknown[]) => unknown)(...args);
+}
+
+async function mount(element: React.ReactElement): Promise<ReactTestRenderer> {
+  let view: ReactTestRenderer | undefined;
+  await act(async () => { view = create(element); });
+  await act(async () => { for (let tick = 0; tick < 8; tick += 1) await Promise.resolve(); });
+  assert.ok(view);
+  return view;
+}
+
+test("the settings page lists the missing fields and saves the connection", async () => {
+  setLanguage("zh-CN");
+  let status: HyperbotConnectionStatus = { ...unconfigured };
+  const client = new Client(call => {
+    if (call.method === "PUT") {
+      status = { ...status, configured: true, missing: [], source: "file", hasToken: true, url: "https://hyperbot.example.test" };
+      return status;
+    }
+    return status;
+  });
+  const view = await mount(<HyperbotSettings client={client} />);
+  const text = TEXT.settings.system.hyperbot;
+  try {
+    assert.ok(markup(view).includes(text.statusMissing));
+    assert.ok(markup(view).includes("SCIENCE_AGENT_HYPERBOT_URL"), "the missing fields are named");
+    assert.ok(markup(view).includes(text.tokenAbsent));
+
+    await act(async () => {
+      handler(view.root.findByProps({ "aria-label": text.url }), "onChange", { target: { value: "https://hyperbot.example.test" } });
+      handler(view.root.findByProps({ "aria-label": text.token }), "onChange", { target: { value: "science-hyperbot-fixture-token" } });
+      handler(view.root.findByProps({ "aria-label": text.modelRoute }), "onChange", { target: { value: "science-text" } });
+      handler(view.root.findByProps({ "aria-label": text.model }), "onChange", { target: { value: "fixture-model" } });
+    });
+    const save = view.root.findAllByType("button").find(node => node.children.includes(text.save));
+    assert.ok(save);
+    await act(async () => { handler(save, "onClick"); });
+    await act(async () => { for (let tick = 0; tick < 8; tick += 1) await Promise.resolve(); });
+
+    const put = client.calls.find(call => call.method === "PUT");
+    assert.ok(put);
+    assert.equal(put.path, "/api/hyperbot/connection");
+    assert.deepEqual(put.body, {
+      url: "https://hyperbot.example.test",
+      token: "science-hyperbot-fixture-token",
+      modelRoute: "science-text",
+      model: "fixture-model",
+      gatewayToken: null,
+      botId: null,
+      toolCatalog: null,
+      unlimitedModelTurns: false,
+    });
+    assert.ok(markup(view).includes(text.statusConnected));
+    // The saved secret is never echoed back into the form.
+    assert.ok(!markup(view).includes("science-hyperbot-fixture-token"));
+    assert.ok(markup(view).includes(text.tokenStored));
+  } finally {
+    await act(async () => view.unmount());
+  }
+});
+
+test("the settings page says the connection is not used on another backend", async () => {
+  setLanguage("en");
+  const view = await mount(<HyperbotSettings client={new Client(() => ({ ...unconfigured, enabled: false }))} />);
+  try {
+    assert.ok(markup(view).includes(TEXT.settings.system.hyperbot.unsupported));
+  } finally {
+    await act(async () => view.unmount());
+  }
+});
+
+test("the first-run guide is actionable and lists exactly what is missing", () => {
+  setLanguage("zh-CN");
+  const html = renderToStaticMarkup(
+    <HyperbotSetupScreen
+      client={new StubClient().asClient()}
+      onConfigured={() => undefined}
+      onOpenSettings={() => undefined}
+      onSkip={() => undefined}
+      status={{ missing: ["url", "token", "modelRoute", "model"] }}
+    />,
+  );
+  assert.ok(html.includes(TEXT.boot.hyperbotTitle));
+  assert.ok(html.includes(TEXT.boot.hyperbotBody));
+  assert.ok(html.includes("SCIENCE_AGENT_HYPERBOT_URL"));
+  assert.ok(html.includes("SCIENCE_AGENT_HYPERBOT_TOKEN"));
+  assert.ok(html.includes("SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE"));
+  assert.ok(html.includes("GATEWAY_TOKEN"));
+  assert.ok(html.includes(TEXT.boot.hyperbotSave));
+  assert.ok(html.includes(TEXT.boot.hyperbotLater), "the reader can continue without a connection");
+  assert.ok(html.includes(TEXT.boot.hyperbotOpenSettings));
+  // The guide explains the failure it replaced instead of only offering Retry.
+  assert.ok(!html.includes(TEXT.boot.retry));
+});
+
+test("the connection client uses the documented routes and a token-only field set", async () => {
+  const client = new StubClient();
+  client.reply({ ...unconfigured });
+  assert.deepEqual(await getHyperbotConnection(client.asClient()), unconfigured);
+  assert.equal(client.calls[0]?.path, "/api/hyperbot/connection");
+
+  const patch: HyperbotConnectionPatch = { url: "https://hyperbot.example.test", token: "science-hyperbot-fixture-token" };
+  client.reply({ ...unconfigured, url: patch.url, hasToken: true, missing: ["modelRoute", "model"] });
+  const saved = await updateHyperbotConnection(client.asClient(), patch);
+  assert.equal(client.calls[1]?.path, "/api/hyperbot/connection");
+  assert.equal(client.calls[1]?.init.method, "PUT");
+  assert.deepEqual(json(client.calls[1]!), patch);
+  assert.deepEqual(saved.missing, ["modelRoute", "model"]);
+});

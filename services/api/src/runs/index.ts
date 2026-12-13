@@ -13,6 +13,8 @@ import { settingsConfirmationInstruction } from "../configuration/settings-confi
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { capabilityObservationEvent } from "../agent-run/capability-observations.js";
+
 import { setTimeout as runtimeDelay } from "node:timers/promises";
 import { ApiStatusError } from "../http/api-status-error.js";
 export { ApiStatusError };
@@ -20,7 +22,10 @@ import { routeSpecialistPermissions } from "../specialist-runtime/permissions.js
 import { createNativeAgent } from "../native-agent/index.js";
 import { mainRuntimeConfigTool } from "../specialist-runtime/main-config.js";
 import { codexAgentFactory } from "../specialist-runtime/agent.js";
-import { createSessionTitleTool, sessionTitleInstructions } from "./session-title-tool.js";
+import { createSessionTitleTool } from "./session-title-tool.js";
+import { assertReportCitationContract, unverifiedReportCitations } from "./report-citations.js";
+import { ReportReferenceBuffer } from "./report-references.js";
+import { WebPageEvidenceGate } from "./webpage-evidence.js";
 import { createRunEventPublisher } from "./run-event-publisher.js";
 import { materializeArtifact } from "../artifacts/materialize.js";
 import { CONFIGURATION_PENDING_STATES, configurationDecisionReady, getConfigurationInteraction, listConfigurationInteractions } from "../configuration/interaction-wait.js";
@@ -28,7 +33,7 @@ import { persistNativeConfigurationWait } from "../configuration/runtime-bridge.
 import { nativeToolFingerprint, verifyNativeConfigurationToolAssembly } from "../configuration/native-activation.js";
 import { nativeApprovedRunConnectorIds, nativeConfigurationChoiceRecord, nativeRunOverlay, recordNativeChoiceCheckpoint, recordNativeRunChoiceContext } from "../configuration/native-choices.js";
 import { configurationFramework } from "../configuration/framework.js";
-import { activateJiuwenConnector } from "../configuration/jiuwen-activation.js";
+import { activateLiveConnector } from "../configuration/live-connector-activation.js";
 import { CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS } from "../configuration/connector-directory.js";
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
@@ -206,10 +211,13 @@ import {
 } from "@sciencediscovery/specialist";
 import { MAX_PAPER_PDF_BYTES, PaperService } from "../papers.js";
 import { closedModelContext } from "./model-context.js";
+import { collectForegroundExecutionDelivery } from "./subagent-foreground-executions.js";
 import { RemoteComputeClient } from "@sciencediscovery/executor";
 import { effectiveModelTurns } from "@sciencediscovery/runtime-core";
 import { classifySubagentFailure } from "@sciencediscovery/specialist";
 import { jiuwenSwarmConfigFromEnv } from "../agent-run/jiuwenswarm-agent.js";
+import { hyperbotConfigFromEnv, hyperbotWebSearchAvailable } from "../agent-run/hyperbot-agent.js";
+import { resolveHyperbotConnection } from "../agent-run/hyperbot-connection.js";
 import { createConfigurationAgentTools } from "../configuration/agent-tools.js";
 import { runMainRequestExecution, runSubagentTask } from "../agent-run/orchestrators.js";
 import { createAgentPermissionRuntime } from "@sciencediscovery/governance";
@@ -248,6 +256,8 @@ import {
   formatSubagentExecutionPrompt,
   isSubagentPrivateWorkspacePath,
   prepareSubagentHandoff,
+  createSubagentFilesTool,
+  assertSubagentRequiredInputs,
   validateSubagentStructuredResult,
 } from "../subagents/index.js";
 import {
@@ -385,7 +395,7 @@ export function buildSubagentToolStep(event: ToolExecutionEndRunEvent, runningSt
   };
 }
 import { generateRefinedSessionTitle } from "../session-naming.js";
-import { notificationPrompt, runtimeNotice } from "../notification-dispatch.js";
+import { executionNoticesForToolResults, notificationPrompt, runtimeNotice } from "../notification-dispatch.js";
 import { reopenSubagentForContinuation, settleSubagentContinuation, SUBAGENT_RESTART_PLACEHOLDER_ERROR } from "../subagent-continuation.js";
 import type { NotificationBatch } from "../agent-notifications.js";
 
@@ -402,6 +412,31 @@ const SUBAGENT_PROGRESS_FLUSH_MS = 250;
  *  the snapshots in between are transient and never reach the run stream. */
 const SUBAGENT_STREAM_EMIT_MS = 250;
 const activeSessions = new Map<string, RuntimeSessionRun>();
+/**
+ * Session → agent → deferred tools whose schema a rejection already disclosed.
+ *
+ * Memory-only on purpose: an entry is a saved round trip, not a permission, so
+ * losing one after a restart costs a repeated rejection and nothing else. It
+ * lives outside the AgentRun because the run that pays for a disclosure and the
+ * run that benefits from it are different ones.
+ */
+const schemaDisclosures = new Map<string, Map<string, Set<string>>>();
+function disclosureLedger(sessionId: string) {
+  return {
+    disclosed: (agentId: string) => schemaDisclosures.get(sessionId)?.get(agentId) ?? new Set<string>(),
+    record: (agentId: string, toolName: string) => {
+      let byAgent = schemaDisclosures.get(sessionId);
+      if (!byAgent) schemaDisclosures.set(sessionId, byAgent = new Map());
+      let names = byAgent.get(agentId);
+      if (!names) byAgent.set(agentId, names = new Set());
+      names.add(toolName);
+    },
+  };
+}
+/** Drop a Session's disclosure memory; a deleted Session must not keep it. */
+export function forgetSessionDisclosures(sessionId: string): void {
+  schemaDisclosures.delete(sessionId);
+}
 const scheduledSessions = new Map<string, symbol>();
 // Live diagnostics survive reconnects while their durable write is unavailable.
 // They never claim that a terminal state has already reached disk.
@@ -644,44 +679,6 @@ export async function emitWorkspaceChanges(options: {
  * A bare UUID with no suffix returns ``version: undefined``.
  */
 
-export interface RunChipBuffer {
-  pushChipReference: (turnId: string, reference: ComposerReference) => void;
-  pushClaimId: (turnId: string, claimId: string) => void;
-  drain: (turnId?: string) => { references: ComposerReference[]; claimIds: string[] };
-}
-
-/** The per-run accumulator of chips and claim ids that a report version drains. */
-export function createRunChipBuffer(): RunChipBuffer {
-  const chipMapBuffer: Array<{ turnId: string; reference: ComposerReference }> = [];
-  const claimIds: Array<{ turnId: string; claimId: string }> = [];
-  const referenceKey = (reference: ComposerReference): string =>
-    `${reference.id}#${reference.version ?? ""}#${reference.label}`;
-  const pushChipReference = (turnId: string, reference: ComposerReference): void => {
-    const key = `${turnId}#${referenceKey(reference)}`;
-    if (chipMapBuffer.some((entry) => `${entry.turnId}#${referenceKey(entry.reference)}` === key)) return;
-    chipMapBuffer.push({ turnId, reference });
-  };
-  const pushClaimId = (turnId: string, claimId: string): void => {
-    const key = `${turnId}#${claimId}`;
-    if (claimIds.some((entry) => `${entry.turnId}#${entry.claimId}` === key)) return;
-    claimIds.push({ turnId, claimId });
-  };
-  const drain = (turnId?: string): { references: ComposerReference[]; claimIds: string[] } => {
-    const drainAll = turnId === undefined;
-    const matching = (entry: { turnId: string }): boolean => drainAll || entry.turnId === turnId;
-    const references = chipMapBuffer.filter(matching).map((entry) => entry.reference);
-    const drainedClaimIds = claimIds.filter(matching).map((entry) => entry.claimId);
-    const keepRefs = chipMapBuffer.filter((entry) => !matching(entry));
-    const keepClaims = claimIds.filter((entry) => !matching(entry));
-    chipMapBuffer.length = 0;
-    chipMapBuffer.push(...keepRefs);
-    claimIds.length = 0;
-    claimIds.push(...keepClaims);
-    return { references, claimIds: drainedClaimIds };
-  };
-  return { drain, pushChipReference, pushClaimId };
-}
-
 export function splitArtifactVersionSuffix(raw: string): { id: string; version: number | undefined } {
   const match = /^(.*)#v(\d+)$/i.exec(raw);
   if (match) {
@@ -752,7 +749,7 @@ export function resolveArtifactCitations(
           message: latest
             ? `artifact ${artifactId} has no version ${suffixVersion ?? version} in this Project`
             : `artifact ${artifactId} has no versions in this Project`,
-          instruction: "list_artifacts and read_artifact address the Project catalog; re-call declare_claim with a version it contains.",
+          instruction: "Use list_artifacts to find the version in the Project catalog, then re-call declare_claim with that version.",
         },
       };
     }
@@ -986,6 +983,8 @@ async function executeAgentRun(
   if (!session) {
     throw new ApiStatusError(404, "Session not found");
   }
+  // Pin the recovery policy for the entire run, including children created later.
+  const runnerRecovery = session.runnerRecovery;
   const persistedRun = await store.getSessionRun(sessionId, runId);
   if (persistedRun) settingsSnapshot = { ...settingsSnapshot, enabledConnectorIds: nativeApprovedRunConnectorIds(store, persistedRun) };
   const configurationResume = persistedRun?.configurationResume;
@@ -1122,11 +1121,6 @@ async function executeAgentRun(
         sessionId,
       }, ideaTreeExecutor)
     : [];
-  const workflowInstructions = [
-    CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS,
-    ideaTreeLeadInstructions(settingsSnapshot.ideaTreeSettings),
-    sessionTitleInstructions(session.title),
-  ].filter(Boolean).join("\n\n");
   let leaseHeartbeatQueue = Promise.resolve();
   let leaseHeartbeatTimer: ReturnType<typeof setInterval> | undefined;
   const sessionSpecialist = store.getSpecialist(session.specialistId);
@@ -1227,6 +1221,10 @@ async function executeAgentRun(
     scientificEnvironments = store.listEnvironments();
   }
   const maxConcurrentSubagents = (checkpointExecutionSettings?.quotas ?? store.getQuotaSettings()).maxConcurrentSubagents ?? DEFAULT_MAX_CONCURRENT_SUBAGENTS;
+  const workflowInstructions = [
+    CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS,
+    ideaTreeLeadInstructions(settingsSnapshot.ideaTreeSettings),
+  ].filter(Boolean).join("\n\n");
   const systemPrompt = buildWorkspaceSystemPrompt(
     runtimeSkills,
     Boolean(scientificEnvironments),
@@ -1396,9 +1394,8 @@ async function executeAgentRun(
   // entries whose turnId matches the declaring context, so a subagent's claims
   // are not absorbed by a report the leader declares (and vice versa). Deduped
   // by (id, version, label) so a claim cited N times does not push N copies.
-  const chipBuffer = createRunChipBuffer();
-  const pushChipReference = chipBuffer.pushChipReference;
-  const pushClaimId = chipBuffer.pushClaimId;
+  const reportReferences = new ReportReferenceBuffer();
+  const webpageEvidence = new WebPageEvidenceGate(store.dataDir);
   /** A chip_map entry as the report version stores it. The owning Session
    *  travels with it so the citation card reads a node created in another
    *  Session where it actually lives. */
@@ -1409,10 +1406,6 @@ async function executeAgentRun(
     ...(entry.sessionId === undefined ? {} : { sessionId: entry.sessionId }),
     ...(entry.version === undefined ? {} : { version: entry.version }),
   });
-  // Per-run drain closure: returns + clears only the entries tagged with this
-  // turnId, leaving other execution contexts buffered for a later report in
-  // that context. Without a turnId, drain everything to preserve prior behavior.
-  const drainReferences = chipBuffer.drain;
   let assistantText = "";
   let turnTruncated = false;
   let workspaceSnapshot = new Map<string, string>();
@@ -1494,6 +1487,10 @@ async function executeAgentRun(
   };
   let mainExecution: ReturnType<typeof runMainRequestExecution> | undefined;
   const externalWaitByExecution = new Map<string, () => () => void>();
+  // Hyperbot also needs the same bridge: native write tools (propose_bot_memory)
+  // pause in waiting_user and SD must show a permission card, then resolve the
+  // Hyperbot action with a human owner token.
+  const bridgeExternalApprovals = approvalsByJiuwenSwarm || process.env.SCIENCE_AGENT_EXECUTOR?.trim() === "hyperbot";
   // A call JiuwenSwarm's permission engine stopped, put to the user as one of ours.
   const requestApproval: NonNullable<WorkspaceAgentOptions["requestApproval"]> = async ({ description, resource, summary, toolCallId }, signal) => {
     // With the run as its execution: an approval given before the run (a preflight) must not answer this question.
@@ -1597,6 +1594,7 @@ async function executeAgentRun(
     turnId: string,
     sourcePathPrefix?: string,
     parentSubagentId?: string,
+    citationChainEnabled = memoryGraphSink.enabled,
   ): Pick<WorkspaceAgentOptions, "declareArtifact" | "getFileProvenance" | "listArtifacts" | "readArtifact" | "materializeArtifact"> => ({
     materializeArtifact: (input, signal) => materializeArtifact(store, { ...input, signal, sessionId, workspaceRoot, sourcePathPrefix, subagentId: parentSubagentId }),
     declareArtifact: async (input) => {
@@ -1615,48 +1613,31 @@ async function executeAgentRun(
       // normalised tail so a `./`-prefixed path inside a subagent also matches.
       const normalizedInputPath = normalizeWorkspaceRelativePath(workspaceRoot, input.path);
       const sourcePath = sourcePathPrefix ? `${sourcePathPrefix}/${normalizedInputPath}` : normalizedInputPath;
+      const citationsEnabled = citationChainEnabled && memoryGraphSink.enabled && Boolean(memoryGraphClient);
+      let unverifiedCitations: string[] | undefined;
       const result = await provenanceRecorder.declareWorkspaceArtifact({
         ...artifactDeclarationBindingOptions(input, turnId),
         ...(input.description ? { description: input.description } : {}),
         name: input.name?.trim() || defaultName,
         path: input.path,
         parentSubagentId,
-        referencesProvider: drainReferences,
+        referenceSnapshot: turnId => reportReferences.snapshot(turnId),
+        validateReport: async ({ kind, body, references }) => {
+          assertReportCitationContract(kind, body, references, citationsEnabled);
+          if (!citationsEnabled || !memoryGraphClient) return;
+          // Best effort: an unreachable graph leaves the report publishable and
+          // only costs this delivery-time warning.
+          unverifiedCitations = await unverifiedReportCitations({
+            body, references, sessionId, graph: memoryGraphClient,
+          }).catch(() => undefined);
+        },
         sessionId,
         sourcePath,
         turnId,
         workspaceRoot,
       });
       await emit({ artifact: result.artifact, type: "artifact.upserted", version: result.version });
-      // Reconcile [alias] tokens written in the report body against the chip
-      // references drained onto this version. A token in the body with no
-      // matching reference means a declare_claim ran without the alias in its
-      // cites_evidence_aliases/cites_artifact_aliases — that chip will render
-      // as plain text. Log it so the failure is diagnosable from the run log,
-      // and (for report kinds) inject an instruction telling the LLM to
-      // re-declare the missing aliases + re-declare the output.
-      const kind = result.artifact.kind;
-      const isReportKind = kind === "markdown" || kind === "latex" || kind === "report";
-      if (isReportKind) {
-        const refLabels = new Set((result.version.references ?? []).map((reference) => reference.label));
-        let bodyLabels: Set<string> | null = null;
-        try {
-          const bodyPath = join(workspaceRoot, input.path);
-          const body = await readFile(bodyPath, "utf8");
-          bodyLabels = new Set(Array.from(body.matchAll(/\[(evidence|artifact|sourcefile|dbrecord)\d+\]/g)).map((match) => match[0].slice(1, -1)));
-        } catch {
-          // Body unreadable (path moved/deleted/non-text) — skip reconciliation;
-          // never block the declare on a read failure.
-        }
-        if (bodyLabels) {
-          const orphan = Array.from(bodyLabels).filter((label) => !refLabels.has(label));
-          if (orphan.length) {
-            result.instruction =
-              `The report body contains ${orphan.map((label) => `[${label}]`).join(", ")} tokens that have no matching entry in any declare_claim's cites_evidence_aliases/cites_artifact_aliases/cites_source_file_aliases/cites_dbrecord_aliases, so they will render as plain text instead of clickable chips. To fix: for each missing artifact alias, call list_artifacts to resolve its artifact_id (or reuse the id an earlier declare_artifact returned), then call declare_claim again passing cites_artifact_aliases={"artifactN": "<artifact_id>"} for each; for a missing evidence alias, pass cites_evidence_aliases={"evidenceN": "<evidence_id>"}; for a missing sourcefile alias, the file_id is the SourceFile node's file_id (obtain via query_graph or list_files), pass cites_source_file_aliases={"sourcefileN": "<file_id>"} — only for non-PDF data files (a PDF must go via declare_evidence → cites_evidence_aliases). For a missing dbrecord alias (a db-search record this session retrieved), pass cites_dbrecord_aliases={"dbrecordN": "<source>:<identifier>"} — source is the db source id from the search results (e.g. "uniprot"), identifier is the record’s primary id (e.g. "P38398"); use query_graph to look up source/identifier when unsure (a bare identifier is only accepted when unambiguous within the session, otherwise the sidecar 422s with db_record_not_found). Then call declare_artifact(output) again so the new chip references drain onto a fresh version. Never write a [alias] token in the body without a matching key in the same declare_claim's alias params.`;
-          }
-        }
-      }
-      return result;
+      return { ...result, ...(unverifiedCitations?.length ? { unverifiedCitations } : {}) };
     },
     getFileProvenance: async (path) => {
       const normalizedPath = normalizeWorkspaceRelativePath(workspaceRoot, path);
@@ -1696,7 +1677,7 @@ async function executeAgentRun(
     : undefined;
   const activatedConfigurationTools = new Map<string, Parameters<typeof nativeToolFingerprint>[0][number]>();
   const mainMcpTools = createMcpWorkspaceTools({
-      configurationActivation: approvalsByJiuwenSwarm && pluginEnabled(settingsSnapshot.plugins, "mcp"),
+      configurationActivation: configurationFramework(store).options.liveToolWait === true && pluginEnabled(settingsSnapshot.plugins, "mcp"),
       artifactManager,
       broker: mcpBroker,
       catalog: mcpCatalog,
@@ -1735,13 +1716,16 @@ async function executeAgentRun(
       });
     },
     enabledConnectorIds: settingsSnapshot.enabledConnectorIds,
-    ...(approvalsByJiuwenSwarm ? { requestApproval } : {}),
+    // A disclosure an earlier run of this Session already paid for stays paid.
+    toolDisclosure: disclosureLedger(sessionId),
+    ...(bridgeExternalApprovals ? { requestApproval } : {}),
     ...(approvalsByJiuwenSwarm && reviewFeedbackContext ? { turnReviewFeedback: reviewFeedbackContext } : {}),
     memoryGraphEnabled: memoryGraphSink.enabled,
     seedModelContext: Boolean(session.researchSnapshot && promptHistory.length),
     ...createArtifactBindings(store.workspacePath(sessionId), runId),
     ...(scientificEnvironments ? { environments: scientificEnvironments } : {}),
     ...createWorkspaceExecutionBindings({
+      runnerRecovery,
       rootRunId: runId,
       beginExternalWait: () => {
         if (!mainExecution) throw new Error("No main AgentRun is active");
@@ -1827,7 +1811,7 @@ async function executeAgentRun(
       // aren't in the graph, and OR keeps the loose recall — term-AND would
       // zero out results on the first absent word. Explicit pass makes the
       // intent visible; behavior is unchanged from the default.
-      return memoryGraphClient.queryMatch(query, sessionId, "any_term");
+      return webpageEvidence.annotate(await memoryGraphClient.queryMatch(query, sessionId, "any_term"));
     },
     declareEvidence: async (input) => {
       if (!memoryGraphClient || !memoryGraphSink.enabled) {
@@ -1836,8 +1820,8 @@ async function executeAgentRun(
       // The Evidence is registered as a chip only when a subsequent
       // declare_claim cites it via an alias (the claim's chip_map carries the
       // alias → evidence_id mapping); declare_evidence itself has no alias to
-      // register, so it does not push to chipMapBuffer here.
-      return memoryGraphClient.declareEvidence(input, sessionId);
+      // register, so it does not push to reportReferences here.
+      return webpageEvidence.declare(input, sessionId, memoryGraphClient);
     },
     declareClaim: async (input) => {
       if (!memoryGraphClient || !memoryGraphSink.enabled) {
@@ -1865,9 +1849,9 @@ async function executeAgentRun(
         // Tagged with this run's id so the report this leader declares drains
         // only the leader's claims, not a subagent's.
         for (const [alias, entry] of Object.entries(result.chipMap)) {
-          pushChipReference(runId, chipReference(alias, entry));
+          reportReferences.addReference(runId, chipReference(alias, entry));
         }
-        pushClaimId(runId, result.claimId);
+        reportReferences.addClaim(runId, result.claimId);
       }
       return result;
     },
@@ -1991,6 +1975,7 @@ async function executeAgentRun(
         }
       }
       const subagentConfig = resolveSubagentConfig(input);
+      if (continuation) subagentConfig.maxTurns = continuation.maxTurns;
       const specialist = resolveSubagentSpecialist(store, session.specialistId, input);
       const codexRuntime = input.specialistId?.trim() && specialist?.runtime && specialist.runtime.kind !== "native" ? specialist.runtime : undefined;
       const effectiveCodexRuntime = continuation?.runtimeOptions ?? codexRuntime;
@@ -2033,6 +2018,9 @@ async function executeAgentRun(
         setDeadline(subagentConfig.timeoutSeconds);
         const wallClockTimeoutSignal = timeoutController.signal;
         const childSignal = AbortSignal.any([parentSignal, childController.signal, wallClockTimeoutSignal]);
+        const owner = { sessionId, agentId: `subagent:${subagent.id}` };
+        const previousExecutionIds = continuation
+          ? new Set(store.shellExecutions.list(owner).map((record) => record.id)) : undefined;
         await ideaTreeRuntime?.recordSubagent(subagent.id);
         await emit({ subagent, type: "subagent.updated" });
         // Mirror the subagent's start into one scope SubTask node. objective /
@@ -2057,6 +2045,8 @@ async function executeAgentRun(
         let handoff: NonNullable<Subagent["handoff"]> | undefined;
         const releaseParentWait = continuation ? undefined : mainExecution?.beginExternalWait();
         let assistantOutput = "";
+        let foregroundDelivery: NotificationBatch | undefined;
+        let confirmationStartedAt: string | undefined;
         let activeMessageStep: { id: string; kind: Extract<SubagentStep["kind"], "assistant" | "thinking"> } | undefined;
         /** Turns the child actually reported a figure for, which is what its
          *  ledger row sums — `turnCount` also counts a turn that started and
@@ -2184,6 +2174,7 @@ async function executeAgentRun(
         };
         try {
           handoff = continuation?.handoff ?? await prepareSubagentHandoff(store, sessionId, subagent.id, subagent.input);
+          assertSubagentRequiredInputs(subagent.input, handoff.inputPaths);
           childSignal.throwIfAborted();
           const handoffStep: SubagentStep = {
             content: `Workspace: ${handoff.workspaceId}\nHandoff manifest: handoff.json`,
@@ -2263,10 +2254,12 @@ async function executeAgentRun(
             resolveModelToken: () => store.getModelApiToken(selectedModel.id),
             ...(store.isManagedCreditsModel(selectedModel.id) ? {} : { modelTokenRenewalWaitMs: 0 }),
             enabledConnectorIds: subagentConnectorIds,
-            ...(approvalsByJiuwenSwarm ? { requestApproval } : {}),
+            ...(bridgeExternalApprovals ? { requestApproval } : {}),
             ...(scientificEnvironments ? { environments: scientificEnvironments } : {}),
-            ...createArtifactBindings(subagentWorkspaceRoot, childExecution.identity.executionId, handoff.privateWorkspacePath, subagent.id),
+            ...createArtifactBindings(subagentWorkspaceRoot, childExecution.identity.executionId, handoff.privateWorkspacePath, subagent.id,
+              memoryGraphSink.enabled && specialist?.enabledSkillIds?.includes("report-writer") === true),
             ...createWorkspaceExecutionBindings({
+              runnerRecovery,
               rootRunId: runId,
               beginExternalWait: () => {
                 if (!subagentRunHandle) throw new Error("No subagent AgentRun is active");
@@ -2274,6 +2267,7 @@ async function executeAgentRun(
               },
               agentId: `subagent:${subagent.id}`,
               executionId: childExecution.identity.executionId,
+              ownerSignal: childSignal,
               executionTimeoutMs: timeoutSettings.runnerExecTimeoutMs,
               kernelIdleTimeoutMs: timeoutSettings.kernelIdleTimeoutMs,
               maxOutputBytes: quotaSettings.runnerMaxOutputBytes,
@@ -2336,7 +2330,7 @@ async function executeAgentRun(
             // so the report-writer subagent can build Evidence/Claim nodes,
             // emit [alias] chips, and have them drained onto the report
             // Artifact version it writes. declare_claim pushes into the
-            // shared run-scoped chipMapBuffer/claimIds (same closure as the
+            // shared run-scoped reportReferences (same closure as the
             // leader's declareClaim), which provenanceRecorder drains when
             // declare_artifact writes a markdown/latex/report version.
             // trace_provenance/review_checkpoint are reviewer-specialist tools
@@ -2354,13 +2348,13 @@ async function executeAgentRun(
                   // entities that aren't in the graph, and OR keeps the loose
                   // recall — term-AND would zero out results on the first
                   // absent word.
-                  return memoryGraphClient.queryMatch(query, sessionId, "any_term");
+                  return webpageEvidence.annotate(await memoryGraphClient.queryMatch(query, sessionId, "any_term"));
                 },
                 declareEvidence: async (input) => {
                   if (!memoryGraphClient || !memoryGraphSink.enabled) {
                     return { status: "error", code: "memory_graph_disabled", message: "memory graph not available" };
                   }
-                  return memoryGraphClient.declareEvidence(input, sessionId);
+                  return webpageEvidence.declare(input, sessionId, memoryGraphClient);
                 },
                 declareClaim: async (input) => {
                   if (!memoryGraphClient || !memoryGraphSink.enabled) {
@@ -2379,9 +2373,9 @@ async function executeAgentRun(
                   );
                   if (result.status === "ok") {
                     for (const [alias, entry] of Object.entries(result.chipMap)) {
-                      pushChipReference(childExecution.identity.executionId, chipReference(alias, entry));
+                      reportReferences.addReference(childExecution.identity.executionId, chipReference(alias, entry));
                     }
-                    pushClaimId(childExecution.identity.executionId, result.claimId);
+                    reportReferences.addClaim(childExecution.identity.executionId, result.claimId);
                   }
                   return result;
                 },
@@ -2417,6 +2411,7 @@ async function executeAgentRun(
               return await skillLibraryCatalog.publishProposals(input.proposalIds);
             },
             localRunnerAllowed: store.effectiveRunnerIds(sessionId).includes("local"),
+            extraTools: [createSubagentFilesTool(store, sessionId, subagent.id)],
             remoteRunners: workspaceRunners(subagentWorkspaceRoot, childExecution.identity.executionId, childExecution.permission, subagent.id, handoff.privateWorkspacePath),
             runSubagent: async () => {
               throw new Error("Nested subagents are disabled");
@@ -2427,10 +2422,15 @@ async function executeAgentRun(
               name: subagentConfig.name,
             },
             skills: subagentSkills,
+            inheritGlobalSdkSkills: settingsSnapshot.skillSelectionMode === "all" && pluginEnabled(settingsSnapshot.plugins, "skill")
+              && (!sessionSpecialist || specialistCapabilityAccess(sessionSpecialist) !== "specific")
+              && (!specialist || specialistCapabilityAccess(specialist) !== "specific"),
             ...(specialist ? { specialist: { description: specialist.description, instructions: specialist.instructions, name: specialist.name } } : {}),
             workspaceRoot: subagentWorkspaceRoot,
           };
           const observeSubagentEvent = (event: Parameters<NonNullable<import("../agent-run/create-agent-run.js").AgentRunBindings["observer"]>>[0]) => {
+            const observation = capabilityObservationEvent(event, `subagent:${subagent.id}`);
+            if (observation) void emit(observation);
             if (event.type === "turn_start") {
               activeMessageStep = undefined;
               const nextTurn = subagent.turnCount + 1;
@@ -2481,7 +2481,15 @@ async function executeAgentRun(
           }
           if (event.type === "model_usage" && event.usageReported) subagentReportedTurns += 1;
           if (event.type === "usage") {
-            subagent.usage = event.usage;
+            const usage = capturedModelUsage({ usage: event.usage, usageReported: true });
+            if (confirmationStartedAt && subagent.usage) {
+              const total = addCapturedModelUsage(capturedModelUsage({ usage: subagent.usage, usageReported: true }), usage);
+              subagent.usage = {
+                cacheReadTokens: total.cacheReadTokens, cacheWriteTokens: total.cacheWriteTokens,
+                reasoningTokens: total.reasoningTokens, inputTokens: total.inputTokens ?? 0,
+                outputTokens: total.outputTokens ?? 0, totalTokens: total.totalTokens ?? 0,
+              };
+            } else subagent.usage = event.usage;
             finalizeMessageStep();
             void emit({ subagentId: subagent.id, type: "subagent.usage", usage: event.usage });
             scheduleProgressFlush();
@@ -2496,15 +2504,15 @@ async function executeAgentRun(
             // own row instead of a second one under the same id (#1109 review).
             void appendDelegatedModelUsage(store, {
               finishedAt: new Date().toISOString(),
-              invocationId: `subagent:${subagent.id}:${runId}`,
+              invocationId: `subagent:${subagent.id}:${runId}${confirmationStartedAt ? ":foreground-confirmation" : ""}`,
               model: subagent.model?.model ?? selectedModel.model,
               modelProfileId: subagent.model?.id ?? selectedModel.id,
               modelProfileName: subagent.model?.name ?? selectedModel.name,
               parentRunId: runId,
               sessionId,
-              startedAt: subagent.createdAt,
+              startedAt: confirmationStartedAt ?? subagent.createdAt,
               turnsRecorded: Math.max(1, subagentReportedTurns),
-              usage: capturedModelUsage({ usage: event.usage, usageReported: true }),
+              usage,
             }).catch((error: unknown) => {
               runLog.warn("subagent_usage_persist_failed", { errorMessage: shortErrorMessage(error), subagentId: subagent.id });
             });
@@ -2514,7 +2522,7 @@ async function executeAgentRun(
         const versions = new VersionStore(store.dataDir);
         const history = continuation?.contextRef
           ? closedModelContext((await versions.readRecord<{ history: AgentHistoryMessage[] }>(continuation.contextRef, "SubagentContext")).value.history) : [];
-        subagentRunHandle = runSubagentTask({
+        const subagentRunOptions: Parameters<typeof runSubagentTask>[0] = {
           bindings: {
             pluginSettings: settingsSnapshot.plugins,
             ...(codexRuntime ? {
@@ -2592,6 +2600,7 @@ async function executeAgentRun(
             abortSignal: childExecution.abortSignal,
             observer: observeSubagentEvent,
             recordEvent: async (event) => { finalizeMessageStep(); activeMessageStep = undefined; await emit(event); },
+            prepareToolResultNotice: executionNoticesForToolResults(store, owner),
             planStore: createRunPlanStore(`subagent:${subagent.id}`, () => subagent.turnCount),
             readVersioningAuthorities: versioningAuthorities(store, {
               sessionId, executionId: childExecution.identity.executionId, subagentId: subagent.id,
@@ -2604,15 +2613,73 @@ async function executeAgentRun(
           prompt: continuation ? modelContent : subagentExecutionPrompt,
           requestExecutionId: childExecution.identity.executionId,
           runContract: subagentExecutionPrompt,
-        });
+        };
+        subagentRunHandle = runSubagentTask(subagentRunOptions);
         subagentBoundHandle = subagentRunHandle;
         externalWaitByExecution.set(
           childExecution.identity.executionId,
           () => subagentRunHandle!.beginExternalWait(),
         );
         if (notificationDelivery && !store.notifications.deliveryAllowed(notificationDelivery)) throw new Error("Agent stopped before notification delivery");
-        const result = await subagentRunHandle.execute();
+        let result = await subagentRunHandle.execute();
         stampEnforcedBound(subagent, subagentBoundHandle);
+        const foreground = await collectForegroundExecutionDelivery(store, owner, childSignal, previousExecutionIds);
+        foregroundDelivery = foreground.delivery;
+        if (foregroundDelivery) {
+          const maxModelTurns = (subagent.effectiveMaxTurns ?? subagentProfile.budget.maxModelTurns)
+            - (subagent.turnCount - startingTurn);
+          if (maxModelTurns <= 0) {
+            maxTurnsExceeded = true;
+            throw new Error("Subagent turn budget exhausted before confirming foreground execution results");
+          }
+          const remainingMs = Math.max(1, subagentConfig.timeoutSeconds * 1000 - (Date.now() - deadlineStarted));
+          const allowedToolNames = ["execution_status", "execution_logs"].filter((name) =>
+            !subagentProfile.toolPolicy.deniedToolNames.includes(name)
+            && (!subagentProfile.toolPolicy.allowedToolNames || subagentProfile.toolPolicy.allowedToolNames.includes(name)));
+          const executionIds = new Set(foregroundDelivery.notifications.map((notice) => notice.sourceId));
+          const shell = subagentWorkspace.shellExecutions;
+          if (!shell) throw new Error("Subagent cannot read foreground execution results");
+          const inspect = (id: string) => {
+            if (!executionIds.has(id)) throw new Error("This execution is outside the foreground confirmation scope");
+            return id;
+          };
+          publishStep({
+            content: "Confirming foreground execution results",
+            createdAt: new Date().toISOString(), id: randomUUID(), kind: "system", status: "completed",
+          });
+          const confirmationStartStep = steps.length;
+          confirmationStartedAt = new Date().toISOString();
+          subagentReportedTurns = 0;
+          subagentRunHandle = runSubagentTask({
+            ...subagentRunOptions,
+            bindings: {
+              ...subagentRunOptions.bindings,
+              workspace: {
+                ...subagentWorkspace,
+                shellExecutions: {
+                  ...shell,
+                  list: () => foreground.executions.filter((record) => executionIds.has(record.id)),
+                  get: (id) => shell.get(inspect(id)),
+                  logs: (id, cursor) => shell.logs(inspect(id), cursor),
+                  wait: (id, ms, signal) => shell.wait(inspect(id), ms, signal),
+                },
+              },
+            },
+            history: closedModelContext(result.finalMessages),
+            profile: {
+              ...subagentProfile,
+              budget: { maxModelTurns, runTimeoutMs: Math.min(remainingMs, subagentProfile.budget.runTimeoutMs) },
+              toolPolicy: { ...subagentProfile.toolPolicy, allowedToolNames },
+            },
+            prompt: `${runtimeNotice(foregroundDelivery, foreground.executions).prompt}\n`
+              + "Confirm these foreground execution results and update your final answer for the parent agent. "
+              + "Preserve the delegated task's output requirements. Do not start new work or rerun commands.",
+          });
+          result = await subagentRunHandle.execute();
+          if (result.suspended || !subagentFinalText({ steps: steps.slice(confirmationStartStep) })) {
+            throw new Error("Subagent ended before confirming foreground execution results");
+          }
+        }
         const contextRef = await versions.putRecord("SubagentContext", { history: closedModelContext(result.finalMessages) });
         const contextRefs = await RefStore.open(versions);
         try {
@@ -2665,6 +2732,8 @@ async function executeAgentRun(
             maxTurnsExceeded: maxTurnsExceeded || ceilingStop,
             parentAborted: parentSignal.aborted || childController.signal.aborted,
           });
+          // The model runtime can hit its own turn or time budget before the wall timer.
+          if (failure.status === "timed_out" && !childSignal.aborted) childController.abort(failureError);
           subagent = {
             ...subagent,
             ...(codexRuntime ? { runtimeDiagnostics: { ...subagent.runtimeDiagnostics, fallbackCount: subagent.runtimeDiagnostics?.fallbackCount ?? 0,
@@ -2700,12 +2769,14 @@ async function executeAgentRun(
             steps,
           };
         }
+        const confirmedForeground = subagent.status === "completed" ? foregroundDelivery : undefined;
         if (continuation) {
           // The wake run reports on its own turn; the record keeps the task's history.
           continuationTurnStatus = subagent.status;
           subagent = settleSubagentContinuation(continuation, subagent);
         }
         subagent = await store.updateSubagent(subagent);
+        if (confirmedForeground) store.notifications.acknowledge(confirmedForeground);
         await emit({ subagent, type: "subagent.updated" });
         // Mirror the subagent's terminal state into its scope SubTask node.
         // ON MATCH fills only the gaps (status / summary / finishedAt); the
@@ -2739,6 +2810,8 @@ async function executeAgentRun(
     history: promptHistory,
     ...(skillPackagesRoot ? { skillPackagesRoot } : {}),
     skills: runtimeSkills,
+    inheritGlobalSdkSkills: settingsSnapshot.skillSelectionMode === "all" && pluginEnabled(settingsSnapshot.plugins, "skill")
+      && (!sessionSpecialist || specialistCapabilityAccess(sessionSpecialist) !== "specific"),
     specialists: store.listSpecialists()
       .filter((specialist) => specialist.enabled !== false)
       .map((specialist) => ({
@@ -2754,6 +2827,7 @@ async function executeAgentRun(
   // Register lazy configuration callbacks only after every captured tool dependency
   // is initialized. MCP construction above may synchronously emit readiness.
   const leadExtraTools = [
+    createSubagentFilesTool(store, sessionId),
     ...ideaTreeTools,
     ...authorityTools,
     ...createConfigurationAgentTools({ store, sessionId, runId,
@@ -2766,7 +2840,7 @@ async function executeAgentRun(
         if (current && ["running", "blocked"].includes(current.status))
           await emit({ type: "run.status", status: current.status, run: current, reason: "Waiting for configuration decision" });
       },
-      activateConnector: async (record, receipt) => activateJiuwenConnector({ store, sessionId, runId, record, receipt,
+      activateConnector: async (record, receipt) => activateLiveConnector({ store, sessionId, runId, record, receipt,
         plugins: settingsSnapshot.plugins, initialTools: agentOptions.mcpTools ?? [], activatedTools: activatedConfigurationTools,
         activateSource: connectorId => mainMcpTools.activateConfigurationSource(connectorId) }),
     }),
@@ -2778,14 +2852,22 @@ async function executeAgentRun(
   if (configurationResume) verifyNativeConfigurationToolAssembly({ store, sessionId, runId,
     requestId: configurationResume.requestId, enabledConnectorIds: settingsSnapshot.enabledConnectorIds,
     tools: agentOptions.mcpTools ?? [], webSearchAvailable: typeof agentOptions.webSearch === "function" });
-  const choiceWebSettings = store.getWebSettings();
-  const choiceWebReady = Object.values(choiceWebSettings.freeSearchEngines).some(Boolean)
-    || choiceWebSettings.paidSearchProviders.some(provider => choiceWebSettings.providers.some(item => item.provider === provider && item.hasApiKey));
+  // Read the connection the same way configuredAgentExecutor does, so a
+  // connection saved from the settings page reaches this run too (#2173).
+  const hyperbotConnection = resolveHyperbotConnection({ dataDir: serverConfig.dataDir, env: process.env });
+  const hyperbotConfig = hyperbotConnection.error ? undefined : hyperbotConfigFromEnv(hyperbotConnection.env);
+  const choiceWebReady = hyperbotConfig
+    ? await hyperbotWebSearchAvailable(hyperbotConfig)
+    : typeof agentOptions.webSearch === "function" && (() => {
+      const settings = store.getWebSettings();
+      return Object.values(settings.freeSearchEngines).some(Boolean)
+        || settings.paidSearchProviders.some(provider => settings.providers.some(item => item.provider === provider && item.hasApiKey));
+    })();
   recordNativeRunChoiceContext({ store, sessionId, runId, enabledConnectorIds: [...new Set([
     ...(agentOptions.mcpTools ?? []).map(tool => tool.sourceId).filter((id): id is string => typeof id === "string"),
-    ...(typeof agentOptions.webSearch === "function" && choiceWebReady ? ["web"] : []),
+    ...(choiceWebReady ? ["web"] : []),
   ])],
-    webSearchAvailable: typeof agentOptions.webSearch === "function" && choiceWebReady,
+    webSearchAvailable: choiceWebReady,
     toolCatalogFingerprint: nativeToolFingerprint(agentOptions.mcpTools ?? []), plugins: settingsSnapshot.plugins });
   const mainProfile = createMainAgentProfile({
     connectorIds: settingsSnapshot.enabledConnectorIds,
@@ -2797,6 +2879,8 @@ async function executeAgentRun(
   });
   const observeMainEvent: NonNullable<import("../agent-run/create-agent-run.js").AgentRunBindings["observer"]> = (event) => {
     const publish = (value: RunStreamEvent) => emit({ ...value, ...(event.evidence ? { evidence: event.evidence } : {}) });
+    const observation = capabilityObservationEvent(event, "main");
+    if (observation) void publish(observation);
     const active = activeSessions.get(sessionId);
     if (active) active.lastActivityAt = new Date().toISOString();
     if (event.type === "model_usage") {
@@ -2887,6 +2971,7 @@ async function executeAgentRun(
       pluginSettings: settingsSnapshot.plugins,
       abortSignal: requestExecution.abortSignal,
       observer: observeMainEvent,
+      prepareToolResultNotice: executionNoticesForToolResults(store, { sessionId, agentId: "main" }),
       recordEvent: async (event) => { await emit(event); },
       planStore: createRunPlanStore("main"),
       readVersioningAuthorities: versioningAuthorities(store, {
@@ -2999,7 +3084,7 @@ async function executeAgentRun(
       assistantText = turnTruncated
         ? "the model spent this turn's whole token allowance on thinking, was cut off by "
           + "max_tokens, and produced no answer. Raise SCIENCE_AGENT_LLM_MAX_TOKENS "
-          + "(16384 by default) and try again."
+          + "(65536 by default) and try again."
         : "The run completed without a text response.";
     }
     promptManifest = await createPromptManifest({
@@ -3751,6 +3836,7 @@ export function computeSettingsSnapshot(store: SessionStore, sessionId: string):
     enabledConnectorIds: capabilities.connectorIds,
     enabledSkillIds: capabilities.skillIds,
   };
+
   // A specific Specialist's skill set is its own list. Pinned libraries are a
   // separate Session-level way to recall skills, so they cannot remain in the
   // snapshot or an empty specific selection would still receive their skills.

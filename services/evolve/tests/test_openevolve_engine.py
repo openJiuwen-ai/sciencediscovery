@@ -195,12 +195,12 @@ def test_capped_empty_reply_is_not_retried_by_openevolve():
     collector = _Collector()
     reporter = _Reporter(spec, None, MagicMock(), MagicMock(), usage, collector)
     engine = OpenEvolveEngine(completion_factory=factory)
-    assert engine._model_call(spec, usage, reporter, lambda: False)("mutate", 1) == ("", "")
+    assert engine._model_call(spec, reporter, lambda: False)("mutate", 1) == ("", "")
     assert calls == [1]
     assert usage.of(1).total == 16010
     assert "16000 output tokens" in next(e for e in collector.events if e["type"] == "expanded")["error"]
     assert [e["tokens"] for e in collector.events if e["type"] == "cost"] == [16010]
-    assert engine._model_call(spec, usage, reporter, lambda: False)("mutate again", 2) == ("", "")
+    assert engine._model_call(spec, reporter, lambda: False)("mutate again", 2) == ("", "")
     assert calls == [1, 1]
     assert [e["tokens"] for e in collector.events if e["type"] == "cost"] == [16010, 32020]
 
@@ -641,7 +641,7 @@ def test_an_abandoned_call_is_cancelled_rather_than_an_empty_reply():
     reporter = _Reporter(spec, None, MagicMock(), MagicMock(), usage, collector, gate)
     engine = OpenEvolveEngine(completion_factory=factory)
 
-    assert engine._model_call(spec, usage, reporter, gate)("mutate", 1) == ("", "")
+    assert engine._model_call(spec, reporter, gate)("mutate", 1) == ("", "")
     # The call was dropped, so nothing may be published that blames the model.
     assert collector.types() == []
     assert reporter._empty == {}
@@ -662,7 +662,7 @@ def test_a_call_that_never_starts_is_cancelled_too():
     reporter = _Reporter(spec, None, MagicMock(), MagicMock(), usage, collector, gate)
     engine = OpenEvolveEngine(completion_factory=factory)
 
-    assert engine._model_call(spec, usage, reporter, gate)("mutate", 1) == ("", "")
+    assert engine._model_call(spec, reporter, gate)("mutate", 1) == ("", "")
     assert collector.types() == []
     assert 1 in reporter._cancelled
 

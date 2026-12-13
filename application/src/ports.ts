@@ -31,8 +31,9 @@ export function portsForEpoch(epoch: number): StackPorts {
   };
 }
 
-export function healthUrlForPorts(p: StackPorts): string {
-  return `http://127.0.0.1:${p.legacyPort}/api/health`;
+export function healthUrlForPorts(p: StackPorts, useAdapter = true): string {
+  const apiPort = useAdapter ? p.legacyPort : p.publicPort;
+  return `http://127.0.0.1:${apiPort}/api/health`;
 }
 
 export function uiUrlForPorts(p: StackPorts): string {
@@ -92,10 +93,11 @@ export async function probeHealthyEpoch(
   fetchImpl: typeof fetch,
   maxEpoch = MAX_PORT_EPOCH,
   timeoutMs = 800,
+  useAdapter = true,
 ): Promise<number | null> {
   for (let epoch = 0; epoch <= maxEpoch; epoch++) {
     try {
-      const res = await fetchImpl(healthUrlForPorts(portsForEpoch(epoch)), {
+      const res = await fetchImpl(healthUrlForPorts(portsForEpoch(epoch), useAdapter), {
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (res.ok) return epoch;
@@ -110,13 +112,14 @@ export async function probeHealthyEpoch(
 export async function firstFreeEpoch(
   isPortFree: (port: number) => boolean | Promise<boolean>,
   maxEpoch = MAX_PORT_EPOCH,
+  useAdapter = true,
 ): Promise<number | null> {
   for (let epoch = 0; epoch <= maxEpoch; epoch += 1) {
     const p = portsForEpoch(epoch);
     const free = await Promise.all([
       isPortFree(p.publicPort),
       isPortFree(p.runnerPort),
-      isPortFree(p.legacyPort),
+      ...(useAdapter ? [isPortFree(p.legacyPort)] : []),
       isPortFree(p.memoryGraphPort),
       isPortFree(p.evolvePort),
     ]);

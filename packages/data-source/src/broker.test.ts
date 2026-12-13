@@ -237,3 +237,12 @@ test("a record-scoped 404 keeps NOT_FOUND", () => {
   });
   assert.equal(failure.code, "NOT_FOUND");
 });
+
+
+test("MCP browser challenges keep source metadata but never attach a full-content hash", async () => {
+  const page = await mcpRecordToProduct(RECORD, "web_page",
+    "Title: Checking your browser - reCAPTCHA\nChecking your browser before accessing example.org", stubCas());
+  assert.equal(page.productType, "web_page");
+  assert.equal(page.contentHash, undefined);
+  assert.equal(page.url, RECORD.url);
+});

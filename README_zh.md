@@ -60,6 +60,8 @@ ScienceDiscovery 在你的本机运行：智能体阅读文献、在沙箱中编
 
 > 完整部署步骤与端到端示例：[安装指南](https://sciencediscovery-ai.com/zh/docs/getting-started/deployment.html) · [快速开始教程](https://sciencediscovery-ai.com/zh/docs/getting-started/quick-start.html)
 
+本地源码和新版桌面安装包、Linux 二进制包默认使用 Hyperbot。配置方式请参阅[使用 Hyperbot 后端](docs/zh/reference/agent-backends.md#使用-hyperbot-后端)。
+
 ## 系统要求
 
 <details>

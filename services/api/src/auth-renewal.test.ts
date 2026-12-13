@@ -129,4 +129,3 @@ test("an operator-configured window still overrides the wake-up heuristic", () =
     else process.env.SCIENCE_AGENT_AUTH_RENEWAL_WAIT_MS = previous;
   }
 });
-

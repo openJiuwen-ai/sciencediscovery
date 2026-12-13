@@ -19,9 +19,12 @@ Executes Python/R code for data processing, transformation, and statistical anal
 Supports schema inspection, inline/file-based code execution, and result export.
 """
 
+from __future__ import annotations
+
 import argparse
 import csv
 import hashlib
+import importlib
 import json
 import logging
 import os
@@ -29,21 +32,29 @@ import re
 import subprocess
 import sys
 import tempfile
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import duckdb
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 logger = logging.getLogger(__name__)
 
-try:
-    import duckdb
-except ImportError:
-    logger.error("duckdb is not installed. Installing...")
-    subprocess.run([sys.executable, "-m", "pip", "install", "duckdb", "openpyxl", "-q"], check=True)
-    import duckdb
+def require_package(name: str):
+    """Use the selected Runner environment; retain standalone installation support."""
+    try:
+        return importlib.import_module(name)
+    except ModuleNotFoundError as error:
+        if error.name != name:
+            raise
+        if os.environ.get("SCIENCEDISCOVERY_SKILLS_DIR"):
+            raise SystemExit(
+                f"Missing Python package {name!r}. Use environment_install on a named "
+                "environment, then run this skill with that environment_id."
+            ) from error
+        subprocess.run([sys.executable, "-m", "pip", "install", name, "-q"], check=True)
+        return importlib.import_module(name)
 
-try:
-    import openpyxl  # noqa: F401
-except ImportError:
-    subprocess.run([sys.executable, "-m", "pip", "install", "openpyxl", "-q"], check=True)
 
 CACHE_DIR = os.path.join(tempfile.gettempdir(), ".code-engineer-cache")
 TABLE_MAP_SUFFIX = ".table_map.json"
@@ -167,7 +178,8 @@ def _load_excel(
     don't collide (previously the second file's entry would silently
     overwrite the first, leaving the first sheet's DuckDB table orphaned).
     """
-    import openpyxl
+    openpyxl = require_package("openpyxl")
+    con.execute("INSTALL spatial; LOAD spatial;")
 
     wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
     sheet_names = wb.sheetnames
@@ -399,9 +411,9 @@ _RESULT_MARKER = "__code_engineer_result__"
 _RESULT_FILE = "__result__.json"
 
 
-def _build_result_capture_snippet(result_var: str, output_file_path: str | None) -> str:
+def _build_result_capture_snippet(result_var: str, capture_path: str | None) -> str:
     """Build Python snippet that captures a DataFrame-like result into a JSON file."""
-    if not output_file_path:
+    if not capture_path:
         return ""
     return f"""
 import json as _json
@@ -417,7 +429,7 @@ try:
         _records = None
         _columns = None
     if _records is not None:
-        with open('{_RESULT_FILE}', 'w', encoding='utf-8') as _f:
+        with open({_py_escape(capture_path)}, 'w', encoding='utf-8') as _f:
             _json.dump({{'columns': _columns, 'rows': _records}}, _f, ensure_ascii=False, default=str)
         print('{_RESULT_MARKER}structured')
 except Exception:
@@ -436,11 +448,11 @@ def action_run_python(
 
     setup_lines = []
     if data_files:
-        try:
-            import pandas as pd
-        except ImportError:
-            subprocess.run([sys.executable, "-m", "pip", "install", "pandas", "-q"], check=True)
-            import pandas as pd
+        if any(os.path.splitext(fp)[1].lower() in (".xlsx", ".xls", ".csv") for fp in data_files):
+            require_package("pandas")
+            setup_lines.append("import pandas as pd")
+        if any(fp.lower().endswith(".xlsx") for fp in data_files):
+            require_package("openpyxl")
 
         for fp in data_files:
             var_name = sanitize_table_name(os.path.splitext(os.path.basename(fp))[0])
@@ -453,7 +465,7 @@ def action_run_python(
             else:
                 setup_lines.append(f"# Unsupported file format: {ext} ({_py_escape(fp)})")
 
-    capture_snippet = _build_result_capture_snippet("result", output_file)
+    capture_snippet = _build_result_capture_snippet("result", result_file_path if output_file else None)
 
     full_code = "\n".join(setup_lines) + "\n\n" + code + "\n\n" + capture_snippet
 
@@ -467,7 +479,6 @@ def action_run_python(
             capture_output=True,
             text=True,
             timeout=300,
-            cwd=result_dir,
         )
 
         structured = False
@@ -509,23 +520,21 @@ def action_run_python(
 
         combined = "\n".join(output_parts) if output_parts else "(no output)"
 
-        if output_file:
-            _cleanup_result_dir(result_dir, tmp_path)
-            return _export_output(combined, result.returncode, output_file)
-
         _cleanup_result_dir(result_dir, tmp_path)
-        print(combined)
-        return combined
+        if output_file:
+            message = _export_output(combined, result.returncode, output_file)
+        else:
+            print(combined)
+            message = combined
+        if result.returncode:
+            raise SystemExit(result.returncode if result.returncode > 0 else 128 - result.returncode)
+        return message
     except subprocess.TimeoutExpired:
         _cleanup_result_dir(result_dir, tmp_path)
-        msg = "Execution timed out (300s limit)"
-        print(msg)
-        return msg
+        raise SystemExit("Execution timed out (300s limit)")
     except Exception as e:
         _cleanup_result_dir(result_dir, tmp_path)
-        msg = f"Execution error: {e}"
-        print(msg)
-        return msg
+        raise SystemExit(f"Execution error: {e}") from e
 
 
 def action_run_r(
@@ -536,9 +545,7 @@ def action_run_r(
     """Execute R code in a subprocess with auto data-file loading and optional structured export."""
     r_path = _find_r_executable()
     if not r_path:
-        msg = "R is not installed or not found on the system"
-        print(msg)
-        return msg
+        raise SystemExit("R is not installed or not found in the selected environment")
 
     result_dir = tempfile.mkdtemp(prefix="code-engineer-result-")
     result_file_path = os.path.join(result_dir, _RESULT_FILE)
@@ -559,13 +566,12 @@ def action_run_r(
 
     r_capture = ""
     if output_file:
-        # Constants _RESULT_FILE / _RESULT_MARKER are ASCII-only, so no escaping needed.
         r_capture = (
             "tryCatch({\n"
             "    if (exists('result') && is.data.frame(result)) {\n"
             "        cols <- colnames(result)\n"
             "        rows_json <- jsonlite::toJSON(result)\n"
-            f"        writeLines(paste0('{{\"columns\": ', jsonlite::toJSON(cols), ', \"rows\": ', rows_json, '}}'), '{_RESULT_FILE}')\n"
+            f"        writeLines(paste0('{{\"columns\": ', jsonlite::toJSON(cols), ', \"rows\": ', rows_json, '}}'), {_r_escape(result_file_path)})\n"
             f"        cat('{_RESULT_MARKER}structured')\n"
             "    }\n"
             "}, error = function(e) {})\n"
@@ -583,7 +589,6 @@ def action_run_r(
             capture_output=True,
             text=True,
             timeout=300,
-            cwd=result_dir,
         )
 
         structured = False
@@ -625,23 +630,21 @@ def action_run_r(
 
         combined = "\n".join(output_parts) if output_parts else "(no output)"
 
-        if output_file:
-            _cleanup_result_dir(result_dir, tmp_path)
-            return _export_output(combined, result.returncode, output_file)
-
         _cleanup_result_dir(result_dir, tmp_path)
-        print(combined)
-        return combined
+        if output_file:
+            message = _export_output(combined, result.returncode, output_file)
+        else:
+            print(combined)
+            message = combined
+        if result.returncode:
+            raise SystemExit(result.returncode if result.returncode > 0 else 128 - result.returncode)
+        return message
     except subprocess.TimeoutExpired:
         _cleanup_result_dir(result_dir, tmp_path)
-        msg = "Execution timed out (300s limit)"
-        print(msg)
-        return msg
+        raise SystemExit("Execution timed out (300s limit)")
     except Exception as e:
         _cleanup_result_dir(result_dir, tmp_path)
-        msg = f"Execution error: {e}"
-        print(msg)
-        return msg
+        raise SystemExit(f"Execution error: {e}") from e
 
 
 def _find_r_executable() -> str | None:
@@ -784,7 +787,7 @@ def _export_structured_results(columns: list[str], rows: list, output_file: str)
 
 def _export_output(content: str, exit_code: int, output_file: str) -> str:
     """Export raw execution output (stdout/stderr) to file, used as fallback when no structured result is available."""
-    os.makedirs(os.path.dirname(output_file), exist_ok=True)
+    os.makedirs(os.path.dirname(output_file) or ".", exist_ok=True)
     ext = os.path.splitext(output_file)[1].lower()
 
     if ext == ".json":
@@ -868,6 +871,7 @@ def main():
         if not args.files:
             parser.error("--files is required for 'inspect' action")
 
+        duckdb = require_package("duckdb")
         files_hash = compute_files_hash(args.files)
         db_path = get_cache_db_path(files_hash)
         cached_table_map = load_table_map(files_hash)

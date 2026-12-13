@@ -27,6 +27,7 @@ test("external URL configuration preserves current defaults", () => {
     "https://arxiv.org/abs/2101.00001v1",
   );
   assert.deepEqual(externalUrlList("web.jina_endpoints"), ["https://r.jinaai.cn", "https://r.jina.ai"]);
+  assert.equal(externalUrl("web.jina_search_endpoint"), "https://s.jina.ai/");
 });
 
 test("the shared config and both preprint/ChEMBL consumers agree on their constants", async () => {
