@@ -331,6 +331,10 @@ export async function prepareHyperbotTools(
        *  denial), which never reaches this bridge (#2468 F1). */
       recordNativeCall: (entry: { callId: string; tool: string; status: string }) =>
         dispositions.record(classifyNativeDisposition(entry)),
+      /** A Worker-side Deny of a creation call carries its arguments here, so a
+       *  later ENOENT of that path can still cite the refusal (#2468 F4). */
+      recordNativeRejection: (entry: { name: string; parameters: Record<string, unknown> }) =>
+        rejectedCreations.noteRejection(entry),
       skillCount: options.skills?.length ?? 0,
       async execute(call: { callId: string; modelToolCallId: string; name: string; parameters: Record<string, unknown> }) {
         signal.throwIfAborted();

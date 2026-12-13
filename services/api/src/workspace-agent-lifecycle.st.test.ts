@@ -63,7 +63,8 @@ async function sibling(f: Fixture) {
 }
 
 function materialize(artifact: ScientificArtifact, version: ScientificArtifactVersion, path: string) {
-  return call("materialize_artifact", { artifact_id: artifact.id, version: version.version, path });
+  // Deferred on this base: the planned call has to discover the tool first.
+  return { ...call("materialize_artifact", { artifact_id: artifact.id, version: version.version, path }), discover: true };
 }
 
 function file(f: Fixture, path: string) {

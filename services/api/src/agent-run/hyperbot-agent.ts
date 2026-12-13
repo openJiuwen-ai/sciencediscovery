@@ -562,7 +562,17 @@ class HyperbotAgent implements NativeAgentHandle {
     };
     const publishNativeTool = (event: JsonObject) => {
       const { name, callId, modelToolCallId, status } = event;
-      if (typeof name !== "string" || typeof callId !== "string" || typeof status !== "string" || hostedTools.has(name)) return;
+      if (typeof name !== "string" || typeof callId !== "string" || typeof status !== "string") return;
+      // A Deny of a *catalog* tool is decided by the Worker before the bridge,
+      // so this is the only place its disposition can be recorded (#2468 F1).
+      if (status === "denied") {
+        tools?.recordNativeCall({ callId, status, tool: name });
+        const denied = typeof modelToolCallId === "string" ? nativeCalls.get(modelToolCallId) : undefined;
+        if (denied && typeof denied.args === "object" && denied.args !== null) {
+          tools?.recordNativeRejection({ name, parameters: denied.args as Record<string, unknown> });
+        }
+      }
+      if (hostedTools.has(name)) return;
       const terminal = ["complete", "failed", "denied", "unknown"].includes(status);
       if (status !== "executing" && !terminal || projectedTools.get(callId) === "terminal") return;
       const call = typeof modelToolCallId === "string" ? nativeCalls.get(modelToolCallId) : undefined;

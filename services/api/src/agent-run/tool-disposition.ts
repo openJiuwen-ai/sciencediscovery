@@ -91,7 +91,11 @@ export function classifyToolDisposition(input: {
   if (input.isError && details?.error?.["dispatched"] === false) {
     return record(DENIAL.test(message) ? "permission_rejected" : "validation_rejected", message || code);
   }
-  if (code === "PROCESS_STATE_UNVERIFIABLE" || details?.["outcome"] === "unknown" || details?.["state"] === "unknown") {
+  // Only an execution that failed may be "outcome unknown": a successful
+  // `execution_status` view of an unknown row is a dispatched status read
+  // (#2468 F9).
+  if (input.isError && (code === "PROCESS_STATE_UNVERIFIABLE"
+    || details?.["outcome"] === "unknown" || details?.["state"] === "unknown")) {
     return record("outcome_unknown", message || code);
   }
   // A message that says the *user* refused the call is a legacy admission

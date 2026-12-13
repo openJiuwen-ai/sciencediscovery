@@ -2484,6 +2484,16 @@ test("the run records 10 dispositions for a 10-call mix, and each bridge answer 
     const rejected = tools.dispositions().filter((entry) => entry.disposition === "validation_rejected");
     assert.equal(rejected.some((entry) => /execution/.test(JSON.stringify(entry))), false,
       "a rejected call never carries an execution identity");
+
+    // A9-04 through the bridge: the refused `>> marker.txt` is remembered, so a
+    // later read of that path keeps the fact beside the true ENOENT (#2468 F4).
+    const read = await tools.execute({ callId: "read-marker", modelToolCallId: "read-marker",
+      name: "read_file", parameters: { path: "marker.txt" } });
+    assert.match(String(read.content), /rejected before dispatch/u);
+    assert.match(String(read.content), /ENOENT|no such file|does not exist/iu);
+    const otherRead = await tools.execute({ callId: "read-other", modelToolCallId: "read-other",
+      name: "read_file", parameters: { path: "unrelated.txt" } });
+    assert.doesNotMatch(String(otherRead.content), /rejected before dispatch/u, "an unrelated path gets no hint");
   } finally {
     await tools.dispose();
   }
