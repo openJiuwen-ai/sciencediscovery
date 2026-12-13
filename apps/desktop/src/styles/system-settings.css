@@ -647,20 +647,37 @@
 .model-usage-settings { container-type: inline-size; }
 .usage-settings-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 .usage-settings-toolbar .seg-pills { flex-wrap: wrap; }
-.usage-settings-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0; }
-.usage-settings-metric { min-width: 0; padding: 18px; border: 1px solid #e6e6e6; border-radius: 12px; }
+/* #2401: the three totals are one panel with three cells, not three cards. The
+   cells share the surface and are divided by the same hairline the row panels
+   use, so a report page reads as one block per group like every settings page. */
+.usage-settings-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  margin: 0;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+.usage-settings-metric { min-width: 0; padding: 16px; border: 0; border-radius: 0; }
+.usage-settings-metric + .usage-settings-metric { border-left: 1px solid #ededed; }
 .usage-settings-metric dt { color: var(--text-secondary); font-size: 12px; }
 .usage-settings-metric dd { margin: 8px 0 0; color: var(--text-strong); font-size: 25px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.usage-settings-table-scroll { max-width: 100%; overflow-x: auto; border: 1px solid #e6e6e6; border-radius: 12px; }
+.usage-settings-table-scroll { max-width: 100%; overflow-x: auto; border: 0; border-radius: 6px; background: var(--surface-subtle); }
+/* #2401: inside the panel the empty line keeps the panel's inset instead of drawing the old dashed box. */
+.usage-settings-table-scroll .settings-empty.is-flat { margin: 0; padding: 16px; border: 0; border-radius: 0; background: transparent; }
 .usage-settings-table { width: 100%; min-width: 480px; border-collapse: collapse; font-size: 13px; }
 .usage-settings-table th, .usage-settings-table td { padding: 12px 16px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.usage-settings-table thead th { background: var(--surface-subtle); color: var(--text-secondary); font-weight: 500; }
+.usage-settings-table thead th { background: transparent; color: var(--text-secondary); font-weight: 500; border-bottom: 1px solid #ededed; }
 .usage-settings-table tbody tr + tr { border-top: 1px solid #ededed; }
 .usage-settings-table th:first-child { width: 40%; min-width: 160px; text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .usage-settings-table th strong { display: block; color: var(--text-strong); font-weight: 500; }
 .usage-settings-table th small { display: block; margin-top: 4px; color: var(--text-faint); font-weight: 400; }
 @container (max-width: 520px) {
   .usage-settings-metrics { grid-template-columns: minmax(0, 1fr); }
+  /* Stacked, the divider moves to the top edge: a left border on a full-width
+     cell would draw a line down the panel's left inset instead of between. */
+  .usage-settings-metric + .usage-settings-metric { border-left: 0; border-top: 1px solid #ededed; }
 }
 
 /* A settings page whose first read has no remembered answer paints its layout
