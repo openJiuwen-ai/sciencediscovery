@@ -39,20 +39,22 @@ export function applyRealCaseFilter(plan, filterIds) {
   if (!filterIds?.length) return plan;
   const byExact = new Map();
   for (const entry of plan.entries) {
-    const id = realCaseId(entry);
     const full = decodeURIComponent(entry.id);
-    if (!byExact.has(id)) byExact.set(id, entry);
-    if (!byExact.has(full)) byExact.set(full, entry);
+    const title = full.split('::').at(-1);
+    const spec = entry.source.split('/').at(-1).replace(/\.spec\.ts$/, '');
+    const aliases = [realCaseId(entry), full, title, spec];
+    if (title.startsWith('L5 Idea Tree: ')) aliases.push(title.slice('L5 Idea Tree: '.length));
+    for (const alias of new Set(aliases)) {
+      if (!byExact.has(alias)) byExact.set(alias, []);
+      byExact.get(alias).push(entry);
+    }
   }
   const seen = new Set();
   const matched = [];
   for (const id of filterIds) {
-    let entry = byExact.get(id);
-    if (!entry) {
-      const hits = plan.entries.filter(e => decodeURIComponent(e.id).includes(id));
-      if (hits.length > 1) throw new Error(`REAL_CASE_FILTER_AMBIGUOUS: ${id}`);
-      entry = hits[0];
-    }
+    const hits = byExact.get(id) ?? [];
+    if (hits.length > 1) throw new Error(`REAL_CASE_FILTER_AMBIGUOUS: ${id}: ${hits.map(e => e.id).join(', ')}`);
+    const entry = hits[0];
     if (!entry) throw new Error(`REAL_CASE_FILTER_NOT_IN_PLAN: ${id}`);
     if (seen.has(entry.key)) continue;
     seen.add(entry.key);

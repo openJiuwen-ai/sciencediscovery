@@ -486,7 +486,26 @@ test('CI_REAL_CASE_FILTER selects named research cases such as DRB-59', t => {
   const mixedPlan = createPlan([...catalog, ...extraCases], { revision: 'candidate', profile: 'l5', selector: profiles.l5.selector,
     targets: [{ os: 'linux', arch: 'amd64' }], execution: { backend: 'hyperbot', model: 'generator', judge: 'judge' } });
   const longFiltered = applyRealCaseFilter(mixedPlan, parseRealCaseFilter('long-running'));
-  assert.equal(longFiltered.entries.length, 20);
+  assert.deepEqual(longFiltered.entries.map(entry => {
+    const title = decodeURIComponent(entry.id).split('::').at(-1);
+    return biomniCase(entry) ?? title.match(/^(DRB-\d+|TC-E2E-01) /)?.[1]
+      ?? (title.startsWith('L5 Idea Tree: ') ? title.slice('L5 Idea Tree: '.length) : entry.source.split('/').at(-1).replace('.spec.ts', ''));
+  }), LONG_RUNNING_REAL_CASES);
+  assert.throws(() => applyRealCaseFilter(mixedPlan, ['DRB-7']), /REAL_CASE_FILTER_NOT_IN_PLAN/);
+  assert.throws(() => applyRealCaseFilter(mixedPlan, ['deepresearchbench-swarm']), /REAL_CASE_FILTER_AMBIGUOUS: .*DRB-/);
+  const mixed = applyRealCaseFilter(mixedPlan, ['DRB-59', 'da-11-1']);
+  const doc = documents().find(doc => doc.case_id === 'da-11-1');
+  doc.key = mixed.entries.find(entry => biomniCase(entry) === doc.case_id).key;
+  doc.identity.backend = mixed.execution.backend;
+  const partial = evaluateSuite({ ...mixed, evaluatorRevision: plan.evaluatorRevision }, [doc], { mode: 'temporary' });
+  assert.deepEqual(partial.problems, []);
+  assert.equal(partial.scope, 'filtered-1');
+  assert.equal(partial.expected, 1);
+  assert.equal(partial.measured, 1);
+  assert.equal(partial.status, 'temporary_baseline_warning');
+  assert.ok(partial.warnings.includes('FILTERED_BIOMNI_SUITE'));
+  assert.equal(partial.summary_complete, false);
+  assert.equal(partial.non_regression_certified, false);
   const filtered = applyRealCaseFilter(mixedPlan, ['DRB-59']);
   assert.deepEqual(filtered.realCaseFilter, ['DRB-59']);
   assert.equal(filtered.entries.length, 1);

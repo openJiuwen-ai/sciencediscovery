@@ -138,8 +138,9 @@ export function evaluateSuite(plan, documents, policy, baseline) {
   if (!expected.length && (realFiltered || !['release', 'l5'].includes(plan.profile))) return undefined;
   const problems = [], results = [], caseStatuses = [], ids = expected.map(biomniCase);
   // Manual re-runs may stamp biomniCaseFilter or realCaseFilter and keep only those cases; skip the full L5 set gate then.
-  const filtered = Array.isArray(plan.biomniCaseFilter) && plan.biomniCaseFilter.length > 0;
-  if (filtered) {
+  const biomniFiltered = Array.isArray(plan.biomniCaseFilter) && plan.biomniCaseFilter.length > 0;
+  const filtered = realFiltered || biomniFiltered;
+  if (biomniFiltered) {
     if (canonical([...ids].sort()) !== canonical([...plan.biomniCaseFilter].sort())) problems.push('BIOMNI_CASE_FILTER_PLAN_MISMATCH');
   } else if (!realFiltered && canonical([...ids].sort()) !== canonical(l5Tasks.map(t => t.id).sort())) {
     problems.push('BIOMNI_L5_CASE_SET_REQUIRED');

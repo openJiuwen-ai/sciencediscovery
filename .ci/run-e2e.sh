@@ -92,13 +92,13 @@ swarm_lock_fd=""
 
 # The Conda sources this launcher may choose, in the order it prefers them.
 # A domestic mirror first (the egress is usually in China), then the second
-# domestic mirror, then the official channel as the last resort. Each is a
-# whole channel URL, so the value is also accepted by the operator whitelist.
+# domestic mirror, then the official channel as the last resort. Keep the official
+# channel name for the operator whitelist and expand it only for HTTP probes.
 conda_source_candidates() {
   node -e 'const p=require("./config/external-urls.json").package_source_presets;for(const id of ["tsinghua","ustc"])for(const c of p[id].conda_channels)console.log(c);console.log("conda-forge")'
 }
 
-# First candidate whose linux-64 repodata answers, using a 1 KiB range so a
+# Require both linux-64 and noarch indexes, using a 1 KiB range so a
 # probe costs nothing next to the 60 MiB index the real create would fetch.
 # A mirror that refuses this egress (403) or is slow loses to the next one,
 # which is the point: the choice is made by reachability, not by CI platform.
@@ -111,6 +111,8 @@ reachable_conda_channel() {
       probe_base="https://conda.anaconda.org/conda-forge"
     fi
     if curl --silent --fail --location --max-time 20 --range 0-1023 \
+        --output /dev/null "${probe_base%/}/linux-64/repodata.json.zst" &&
+       curl --silent --fail --location --max-time 20 --range 0-1023 \
         --output /dev/null "${probe_base%/}/noarch/repodata.json.zst"; then
       printf '%s' "$candidate"
       return 0
