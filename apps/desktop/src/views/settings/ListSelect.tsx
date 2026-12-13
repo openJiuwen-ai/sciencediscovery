@@ -199,7 +199,6 @@ export function ListSelect({
         data-value={value}
         disabled={disabled}
         onClick={() => (open ? setOpen(false) : openMenu())}
-        role="combobox"
         onKeyDown={(event) => {
           if (event.key === "ArrowDown" && !open) {
             event.preventDefault();

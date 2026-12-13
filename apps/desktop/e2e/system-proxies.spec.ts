@@ -43,7 +43,7 @@ test.describe("Round2 Desktop real API proxy settings", { tag: ["@category:st", 
     await page.route("**/api/mcp/proxy-policies", route => route.request().method() !== "PUT" ? route.continue() : ++writes === 1 ? route.abort("failed") : route.continue());
     try {
       const dialog = await openSettings("Network proxies");
-      const policy = dialog.getByRole("combobox", { name: `MCP services · ${mcpLabels.join(", ")}`, exact: true });
+      const policy = dialog.getByRole("button", { name: `MCP services · ${mcpLabels.join(", ")}`, exact: true });
       await chooseOption(page, policy, /Independent module route/u);
       await expect(dialog.getByRole("alert")).toBeVisible();
       await expect(policy).toHaveAttribute("data-value", "none");
@@ -121,7 +121,7 @@ test.describe("Round2 Desktop real API proxy settings", { tag: ["@category:st", 
       await expect(remove).toBeVisible();
       // The production contract rejects referenced resources. Resolve that
       // reference through the actual selector before retrying deletion.
-      const defaultPolicy = dialog.getByRole("combobox", { name: "Default policy", exact: true });
+      const defaultPolicy = dialog.getByRole("button", { name: "Default policy", exact: true });
       await chooseOption(page, defaultPolicy, "Do not use a proxy");
       await expect(defaultPolicy).toHaveAttribute("data-value", "none");
       await expect.poll(async () => (await product.api("/api/proxy/settings")).defaultPolicy).toBe("none");
