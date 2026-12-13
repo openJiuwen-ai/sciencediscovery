@@ -85,6 +85,16 @@ test("Brief outputJsonSchema uses JSON Schema 2020-12 validation instead of a ha
   }), /invalid/);
 });
 
+test("server-generated JSON schemas may reuse definitions without treating shared objects as cycles", () => {
+  const definition = { type: "string" };
+  const brief = { collaborationRules: ["Return JSON"], constraints: ["Use the schema"], goal: "Validate plan", outputRequirements: ["JSON"],
+    outputJsonSchema: { type: "object", properties: { a: definition, b: definition } } };
+  assert.doesNotThrow(() => normalizeSubagentBrief(brief));
+  const cyclic: Record<string, unknown> = { type: "object" };
+  cyclic.properties = { self: cyclic };
+  assert.throws(() => normalizeSubagentBrief({ ...brief, outputJsonSchema: cyclic }), /serializable JSON/);
+});
+
 test("dispatch rejects an empty JSON placeholder before a prose report can run", () => {
   const input = { description: "Write report", prompt: "Publish report.md and return its artifact ID.", brief: {
     goal: "Write report", constraints: ["Use verified results"], outputRequirements: ["report.md"],
