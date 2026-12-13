@@ -393,7 +393,7 @@ test("run_shell missing or dual command/scriptPath returns retryable INVALID_TOO
 test("run_shell answers an out-of-range wait before dispatch and names the bound (#2468 A8)", async () => {
   const max = MAX_SHELL_FOREGROUND_WAIT_MS;
   const legalValues = [0, max, "0", String(max)] as const;
-  const illegalValues = [-1, max + 1, 180_000, "abc"] as const;
+  const illegalValues = [-1, max + 1, max * 2, "abc"] as const;
   for (const wait of [...legalValues, ...illegalValues]) {
     let started = 0;
     let markerWrites = 0;
@@ -431,14 +431,14 @@ test("run_shell answers an out-of-range wait before dispatch and names the bound
     assert.equal(details.error["field"], "wait_ms");
     assert.equal(details.error["received"], wait);
     assert.equal(details.error["constraint"], `0..${max}`);
-    assert.match(String(details.error["message"]), /0\.\.120000/u);
+    assert.match(String(details.error["message"]), new RegExp(`0\\.\\.${max}`, "u"));
     assert.match(String(details.error["message"]), /No command was dispatched and no file was written/u);
     assert.equal(started, 0, "an out-of-range wait never dispatches");
     assert.equal(markerWrites, 0, "and writes no marker");
   }
 });
 
-test("run_shell's schema still names the 0..120000 bound the execute path enforces (#2468 A8)", () => {
+test("run_shell's schema still names the bound the execute path enforces (#2468 A8)", () => {
   const tools = createWorkspaceTools(process.cwd(), {
     enabledConnectorIds: [],
     executePython: async () => { throw new Error("legacy tool must not run"); },
@@ -447,7 +447,8 @@ test("run_shell's schema still names the 0..120000 bound the execute path enforc
   const tool = tools.find((candidate) => candidate.name === "run_shell");
   assert.ok(tool);
   const wait = (tool.parameters as { properties: { wait_ms: { description?: string } } }).properties.wait_ms;
-  assert.match(wait.description ?? "", /0\.\.120000/u, "the model still sees the contract in the schema");
+  assert.match(wait.description ?? "", new RegExp(`0\\.\\.${MAX_SHELL_FOREGROUND_WAIT_MS}`, "u"),
+    "the model still sees the contract in the schema");
   assert.match(wait.description ?? "", /numeric string/u, "and that a numeric string is accepted is stated");
 });
 

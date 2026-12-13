@@ -106,3 +106,9 @@ test("Worker-native calls get their own dispositions, including the denial and t
   assert.equal(classifyNativeDisposition({ callId: "n4", tool: "read_skill", status: "failed" }).disposition, "dispatched");
   assert.equal(classifyNativeDisposition({ callId: "n5", tool: "read_skill", status: "unknown" }).disposition, "outcome_unknown");
 });
+
+test("a successful execution_status view of an unknown row is a dispatch, not an unknown outcome (#2468 F9)", () => {
+  const record = classifyToolDisposition({ callId: "s1", tool: "execution_status", isError: false,
+    details: { executionId: "execution-1", state: "unknown", provenance: "unconfirmed" } });
+  assert.equal(record.disposition, "dispatched", "the status read itself ran");
+});
