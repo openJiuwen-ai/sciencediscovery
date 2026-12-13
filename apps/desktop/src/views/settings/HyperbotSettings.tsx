@@ -27,6 +27,8 @@ interface Draft {
   catalogId: string;
   catalogVersion: string;
   gatewayToken: string;
+  clearToken: boolean;
+  clearGatewayToken: boolean;
   model: string;
   modelRoute: string;
   token: string;
@@ -41,6 +43,8 @@ function draftFrom(status: HyperbotConnectionStatus): Draft {
     modelRoute: status.modelRoute ?? "",
     model: status.model ?? "",
     gatewayToken: "",
+    clearToken: false,
+    clearGatewayToken: false,
     botId: status.botId ?? "",
     catalogId: status.toolCatalog?.id ?? "",
     catalogVersion: status.toolCatalog?.version ?? "",
@@ -49,7 +53,7 @@ function draftFrom(status: HyperbotConnectionStatus): Draft {
 }
 
 function patchFrom(draft: Draft, previous: HyperbotConnectionStatus): HyperbotConnectionPatch {
-  const value = (text: string) => text.trim() || undefined;
+  const value = (text: string) => text.trim() || null;
   const patch: HyperbotConnectionPatch = {
     url: value(draft.url),
     modelRoute: value(draft.modelRoute),
@@ -60,12 +64,11 @@ function patchFrom(draft: Draft, previous: HyperbotConnectionStatus): HyperbotCo
       : null,
     unlimitedModelTurns: draft.unlimitedModelTurns,
   };
-  // A saved secret is never read back, so a blank field means "keep it" rather
-  // than "clear it" — the only way to clear one is the explicit control below.
+  // Only an explicit removal may erase a stored secret.
   if (draft.token.trim()) patch.token = draft.token.trim();
   if (draft.gatewayToken.trim()) patch.gatewayToken = draft.gatewayToken.trim();
-  if (!previous.hasToken && draft.token.trim() === "") patch.token = null;
-  if (!previous.hasGatewayToken && draft.gatewayToken.trim() === "") patch.gatewayToken = null;
+  if (draft.clearToken || (!previous.hasToken && !draft.token.trim())) patch.token = null;
+  if (draft.clearGatewayToken || (!previous.hasGatewayToken && !draft.gatewayToken.trim())) patch.gatewayToken = null;
   return patch;
 }
 
@@ -118,7 +121,9 @@ export function HyperbotSettings({ client }: { client: ApiClient }) {
         <Row title={text.token} hint={draft.token ? text.tokenHint : status.hasToken ? `${text.tokenHint} ${text.tokenStored}` : `${text.tokenHint} ${text.tokenAbsent}`} tone="stack">
           <input aria-label={text.token} autoComplete="new-password" className="field-input" disabled={disabled}
             placeholder={status.hasToken ? text.tokenStored : text.tokenAbsent} type="password"
-            value={draft.token} onChange={event => update({ token: event.target.value })} />
+            value={draft.token} onChange={event => update({ token: event.target.value, clearToken: false })} />
+          {status.hasToken && <label><input type="checkbox" disabled={disabled} checked={draft.clearToken}
+            onChange={event => update({ token: "", clearToken: event.target.checked })} /> {text.clearToken}</label>}
         </Row>
         <Row title={text.modelRoute} hint={text.modelRouteHint} tone="stack">
           <input aria-label={text.modelRoute} className="field-input" disabled={disabled} spellCheck={false}
@@ -133,7 +138,9 @@ export function HyperbotSettings({ client }: { client: ApiClient }) {
         <Row title={text.gatewayToken} hint={text.gatewayTokenHint} tone="stack">
           <input aria-label={text.gatewayToken} autoComplete="new-password" className="field-input" disabled={disabled}
             placeholder={status.hasGatewayToken ? text.gatewayTokenStored : text.tokenAbsent} type="password"
-            value={draft.gatewayToken} onChange={event => update({ gatewayToken: event.target.value })} />
+            value={draft.gatewayToken} onChange={event => update({ gatewayToken: event.target.value, clearGatewayToken: false })} />
+          {status.hasGatewayToken && <label><input type="checkbox" disabled={disabled} checked={draft.clearGatewayToken}
+            onChange={event => update({ gatewayToken: "", clearGatewayToken: event.target.checked })} /> {text.clearGatewayToken}</label>}
         </Row>
         <Row title={text.botId} hint={text.botIdHint} tone="stack">
           <input aria-label={text.botId} className="field-input" disabled={disabled} spellCheck={false}

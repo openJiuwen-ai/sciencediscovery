@@ -177,3 +177,36 @@ test("the connection client uses the documented routes and a token-only field se
   assert.deepEqual(json(client.calls[1]!), patch);
   assert.deepEqual(saved.missing, ["modelRoute", "model"]);
 });
+
+test("clearing connection fields preserves secrets until removal is explicitly selected", async () => {
+  const status = { ...unconfigured, url: "https://hyperbot.example.test", modelRoute: "route", model: "model", hasToken: true, hasGatewayToken: true };
+  const client = new Client(() => status);
+  const view = await mount(<HyperbotSettings client={client} />);
+  const text = TEXT.settings.system.hyperbot;
+  const save = async () => {
+    const button = view.root.findAllByType("button").find(node => node.children.includes(text.save));
+    assert.ok(button);
+    await act(async () => { handler(button, "onClick"); });
+    return client.calls.findLast(call => call.method === "PUT")?.body as HyperbotConnectionPatch;
+  };
+  try {
+    await act(async () => {
+      for (const label of [text.url, text.modelRoute, text.model]) {
+        handler(view.root.findByProps({ "aria-label": label }), "onChange", { target: { value: " " } });
+      }
+    });
+    const cleared = await save();
+    assert.equal(cleared.url, null);
+    assert.equal(cleared.modelRoute, null);
+    assert.equal(cleared.model, null);
+    assert.ok(!("token" in cleared) && !("gatewayToken" in cleared));
+    const controls = view.root.findAllByType("input").filter(node => node.props.type === "checkbox");
+    assert.equal(controls.length, 2);
+    await act(async () => {
+      for (const control of controls) handler(control, "onChange", { target: { checked: true } });
+    });
+    const removed = await save();
+    assert.equal(removed.token, null);
+    assert.equal(removed.gatewayToken, null);
+  } finally { await act(async () => view.unmount()); }
+});

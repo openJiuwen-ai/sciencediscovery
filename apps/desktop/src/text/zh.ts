@@ -2625,6 +2625,8 @@ export const ZH = {
         modelHint: "该 Hyperbot 路由使用的 ScienceDiscovery 模型。使用网关令牌时可以留空。",
         gatewayToken: "网关令牌（与模型二选一）",
         gatewayTokenHint: "当 Hyperbot 服务通过 ScienceDiscovery 的模型网关回调时使用。",
+        clearToken: "保存时删除已存令牌",
+        clearGatewayToken: "保存时删除已存网关令牌",
         gatewayTokenStored: "已保存；留空则保持不变",
         botId: "Bot ID（可选）",
         botIdHint: "用于启用已授予本应用 Bot 的能力。",
