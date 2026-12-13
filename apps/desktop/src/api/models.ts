@@ -106,6 +106,8 @@ export function updateModel(
      *  row renders the answer, not what was posted. */
     thinkingEffort?: ModelThinkingEffort;
     thinkingMode?: ModelThinkingMode;
+    /** Whether the model reads images. Omitted keeps what the profile stores. */
+    vision?: boolean;
   },
 ): Promise<ModelProfile> {
   return client.request<ModelProfile>(`/api/models/${encodeURIComponent(profile.id)}`, {
@@ -118,7 +120,7 @@ export function updateModel(
       name: change.name,
       thinkingEffort: change.thinkingEffort ?? profile.thinkingEffort,
       thinkingMode: change.thinkingMode ?? profile.thinkingMode,
-      vision: profile.vision,
+      vision: change.vision ?? profile.vision,
     }),
     method: "PUT",
   });
