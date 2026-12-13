@@ -35,8 +35,8 @@ MATHEMATICS = SimpleNamespace(name="mathematics")
 
 
 class Model:
-    def __init__(self, *, url: str, key: str, model: str) -> None:
-        self.url, self.key, self.model = url, key, model
+    def __init__(self, *, url: str, key: str, model: str, timeout: float = 30.0) -> None:
+        self.url, self.key, self.model, self.timeout = url, key, model, timeout
 
 
 def _complete(model: Model, prompt: str, image: bytes) -> str:
@@ -51,7 +51,7 @@ def _complete(model: Model, prompt: str, image: bytes) -> str:
     request = urllib.request.Request(model.url + "/chat/completions", data=body, method="POST", headers={
         "authorization": "Bearer " + model.key, "content-type": "application/json"})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(request, timeout=60) as response:
+    with opener.open(request, timeout=model.timeout) as response:
         payload = json.loads(response.read())
     return payload["choices"][0]["message"]["content"]
 

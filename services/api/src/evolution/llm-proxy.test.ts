@@ -567,6 +567,23 @@ test("frozen auto and disabled searches do not send an enabled thinking override
   assert.equal(seen[1]?.reasoning_effort, undefined);
 });
 
+test("a grant that turns thinking off overrides a profile that thinks", async () => {
+  // The handwriting reader's grant (ink/service.ts): a transcription with the
+  // profile's thinking on took longer than a reading may.
+  const tokens = new RunTokenRegistry();
+  const model = { ...MODEL, apiVariant: "deepseek", thinkingMode: "enabled", thinkingEffort: "high" };
+  const { store } = fakeStore({ model });
+  const seen: any[] = [];
+  const { origin } = await mount({ store, tokens, fetchImpl: (async (_url, init) => {
+    seen.push(JSON.parse(String(init?.body)));
+    return Response.json({ choices: [{ message: { content: "$x^2$" } }] });
+  }) as typeof fetch });
+  const token = tokens.issue("ink-r1", "s1", model.id, { thinkingMode: "disabled" }, { invocationKind: "ink-reading" });
+  assert.equal((await completion(origin, "ink-r1", token)).status, 200);
+  assert.deepEqual(seen[0].thinking, { type: "disabled" });
+  assert.equal("reasoning_effort" in seen[0], false);
+});
+
 test("revoking a run token aborts its active upstream request", async () => {
   const tokens = new RunTokenRegistry();
   const { store } = fakeStore();
