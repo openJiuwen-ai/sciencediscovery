@@ -2042,6 +2042,10 @@ jobs:
       SD_PERF_SMOKE: "1"
       SD_PERF_SMOKE_ARGS: "--hang-only"
       SD_SMOKE_LOG_OUT: ${{ github.workspace }}/perf-smoke-shell.log
+      # #1673 F2: the smoke wipes its throwaway dir on exit, so the jw
+      # diagnostics its failure line names are copied here BEFORE the wipe and
+      # uploaded on failure/cancelled below.
+      SD_SMOKE_DIAG_DIR: ${{ github.workspace }}/perf-smoke-diagnostics
       # D3 machine tag: every gate's --json rows carry it so trend artifacts
       # and baselines stay machine-relative (build-machine-baseline rule).
       SD_PERF_MACHINE: macos-15-arm64
@@ -2258,6 +2262,33 @@ jobs:
         with:
           name: perf-smoke-shell-log-${{ github.sha }}
           path: perf-smoke-shell.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      # #1673 F2: on a failed or cancelled run these are the files the failure
+      # line names (the two jw logs) plus what held the ports at that moment.
+      # The smoke copies them out of its throwaway dir before the EXIT handler
+      # wipes it, so this step is the difference between an actionable
+      # artifact and none at all. Deliberately limited: `ps` runs without -E,
+      # so environment variables (where tokens live) are not in the snapshot —
+      # only a secret passed as a command-line argument would be; the files
+      # stay readable as public artifacts for the 14-day retention, and they
+      # must not grow anything that needs redaction.
+      - name: Upload the perf smoke diagnostics
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-smoke-diagnostics-${{ github.sha }}
+          # processes-ps.txt is the full process table: `ps` runs without -E,
+          # so environment variables (where tokens live) are not captured —
+          # only a secret passed as a command-line argument would appear. Do
+          # not add such a call while this artifact stays public for 14 days.
+          path: |
+            perf-smoke-diagnostics/startup-diagnostics.log
+            perf-smoke-diagnostics/jiuwenswarm-sciencediscovery.log
+            perf-smoke-diagnostics/app-stdout.log
+            perf-smoke-diagnostics/listen-lsof.txt
+            perf-smoke-diagnostics/processes-ps.txt
           if-no-files-found: warn
           retention-days: 14
 

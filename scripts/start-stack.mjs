@@ -445,6 +445,35 @@ let shuttingDown = false;
 // 同漏——win32 detached:false 但 unref 后同样脱离名册。
 let jwRunning = false;
 
+/** Start the detached jw group, arming its teardown BEFORE the await.
+ *
+ * cmdStart spawns the group detached (setsid + unref — off the children[]
+ * roster) and only then waits out its own probe deadline; a deadline timeout
+ * rejects WITHOUT stopping what it already spawned. cleanupSync()/shutdown()
+ * stop that group only while jwRunning is set, so setting the flag after the
+ * await leaves a failed first launch's group alive holding 20000/20001 — and
+ * the shell's one-shot auto-restart then spawns a second supervisor over the
+ * same instance/data dir (#1673). Arm the flag first, and on rejection stop the
+ * group synchronously before rethrowing, so a failed start is torn down before
+ * fail()/process.exit(1) in the sidecar path and before the lazy path carries
+ * on with its warning.
+ */
+async function startJwGroup(cfg, options) {
+  jwRunning = true;
+  try {
+    await jwStart(cfg, options);
+  } catch (error) {
+    // Stop before clearing the flag: the stop is synchronous and idempotent, so
+    // an exit that lands mid-stop cannot run it twice or leave it unrun.
+    try {
+      jwStopSync(cfg);
+    } finally {
+      jwRunning = false;
+    }
+    throw error;
+  }
+}
+
 /** Kill every registered child and resolve once each one has exited.
  *
  * `killTree` only asks: on POSIX it sends SIGTERM, and `uv` keeps writing the
@@ -911,8 +940,7 @@ try {
             // (frozen Python cold-start, the heaviest fresh-boot competitor)
             // parks behind the api-bind gate. The IS-UP probe loop resumes
             // after the gate exactly as before.
-            await jwStart(cfg, { waitBeforeAppSpawn: waitApiBoundGate });
-            jwRunning = true; // W20: cleanup() must stop the detached group
+            await startJwGroup(cfg, { waitBeforeAppSpawn: waitApiBoundGate });
             perf("jw-bg-start-settled");
           }
           const env = await jwEnv(cfg).catch(() => null);
@@ -958,8 +986,7 @@ try {
         if (!gatewayPort || !await jwIsUp(cfg)) {
           say("JiuwenSwarm is not running; starting it (node scripts/jiuwenswarm.mjs start)...");
           // [W39-L2] same api-bind gate as the lazy branch above.
-          await jwStart(cfg, { waitBeforeAppSpawn: waitApiBoundGate });
-          jwRunning = true; // W20: cleanup() must stop the detached group
+          await startJwGroup(cfg, { waitBeforeAppSpawn: waitApiBoundGate });
           // PAB-6: a bare await here let one flaky jwEnv() read (half-written
           // instance file right after start, transient fs error) reject the
           // whole sidecar promise with no fallback — the process env would
