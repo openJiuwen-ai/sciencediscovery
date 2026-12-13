@@ -611,7 +611,7 @@ test("技能详情 puts the package's tree beside the open file", async () => {
   const stub = new StubClient()
     .reply(rich)
     .reply({
-      content: "# B\n\nBody of B. See [d](./d.md) or [web](https://example.com).",
+      content: "# B\n\nBody of B. See [d](./d.md) or [web](https://example.com). [missing](missing.md) [escape](../../assets/r.md)",
       hash: "h2", path: "references/b.md", revision: 1, skillId: "review", size: 30,
     })
     .reply({
@@ -664,6 +664,15 @@ test("技能详情 puts the package's tree beside the open file", async () => {
       web.props.onClick({ preventDefault() { externalPrevented = true; } });
     });
     assert.equal(externalPrevented, false, "an external link was captured as a package file");
+    for (const label of ["missing", "escape"]) {
+      const link = anchors().find(node => textUnder(node) === label);
+      assert.ok(link);
+      let blocked = false;
+      await act(async () => { link.props.onClick({ preventDefault() { blocked = true; } }); });
+      assert.ok(blocked, "an unavailable package link must not open a browser tab");
+      assert.equal(stub.calls.length, 2);
+      assert.match(JSON.stringify(view.toJSON()), /Body of B/u);
+    }
 
     const dLink = anchors().find((node) => textUnder(node) === "d");
     assert.ok(dLink, "the package link is missing");

@@ -233,7 +233,9 @@ export function SkillDetailView({
           // the root is tried second rather than refusing a real file.
           const path = [resolvePackageLink(href, selected), resolvePackageLink(href, "SKILL.md")]
             .find((candidate) => candidate !== undefined && filePaths.has(candidate));
-          if (path === undefined) return false;
+          // Keep unresolved package links inert. A browser fallback would open
+          // the Desktop origin in a new tab, even for a path outside the skill.
+          if (path === undefined) return !/^(?:$|#|\/\/|[a-z][a-z0-9+.-]*:)/iu.test(href.trim());
           setTab("files");
           setSelected(path);
           return true;

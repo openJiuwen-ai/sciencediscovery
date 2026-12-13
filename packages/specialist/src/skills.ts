@@ -819,6 +819,8 @@ export function validateSkillPackage(
   options: {
     allowLegacyDescription?: boolean;
     allowLegacyMarkdown?: boolean;
+    // Manual edits can span several revisions (e.g. move a resource, then fix its link).
+    allowMissingLinks?: boolean;
     directoryName?: string;
     readOnly?: boolean;
     revision?: number;
@@ -884,7 +886,7 @@ export function validateSkillPackage(
   if (!options.allowLegacyDescription && description.length > 1024) {
     throw validationError("description must contain at most 1024 characters");
   }
-  const markdownErrors = options.allowLegacyMarkdown ? [] : validateSkillMarkdown(files);
+  const markdownErrors = options.allowLegacyMarkdown ? [] : validateSkillMarkdown(files, options.allowMissingLinks);
   if (markdownErrors.length) throw validationError(markdownErrors.join("; "));
   const metadata = normalizeMetadata(parsed.frontmatter.metadata);
   const diagnostics: SkillValidationDiagnostic[] = [];
@@ -2030,6 +2032,7 @@ export class SkillCatalog {
       }
       const loaded = validateSkillPackage(files, {
         directoryName: input.name,
+        allowMissingLinks: true,
         revision: 1,
       });
       if (this.builtIns.has(loaded.detail.id) || this.managed.has(loaded.detail.id)) {
@@ -2723,7 +2726,7 @@ export class SkillCatalog {
       const revision = current.detail.currentRevision + 1;
       const files = cloneFiles(current.files);
       files.set("SKILL.md", createSkillMarkdown(input, current.detail.frontmatter));
-      const loaded = validateSkillPackage(files, { directoryName: id, revision });
+      const loaded = validateSkillPackage(files, { allowMissingLinks: true, directoryName: id, revision });
       const committed = await this.commitManaged(loaded, revision, new Date().toISOString(), {
         ...(input.sourceSessionId ? { sessionId: input.sourceSessionId } : {}),
         source: "manual",
@@ -2754,7 +2757,7 @@ export class SkillCatalog {
       const revision = current.detail.currentRevision + 1;
       const files = cloneFiles(current.files);
       files.set(path, Buffer.from(input.content, "utf8"));
-      const loaded = validateSkillPackage(files, { directoryName: id, revision });
+      const loaded = validateSkillPackage(files, { allowMissingLinks: true, directoryName: id, revision });
       const committed = await this.commitManaged(loaded, revision, new Date().toISOString(), {
         ...(input.sourceSessionId ? { sessionId: input.sourceSessionId } : {}),
         source: "manual",
@@ -2799,7 +2802,7 @@ export class SkillCatalog {
       const revision = current.detail.currentRevision + 1;
       const files = cloneFiles(current.files);
       files.set("SKILL.md", Buffer.from(input.content, "utf8"));
-      const loaded = validateSkillPackage(files, { directoryName: id, revision });
+      const loaded = validateSkillPackage(files, { allowMissingLinks: true, directoryName: id, revision });
       const committed = await this.commitManaged(loaded, revision, new Date().toISOString(), {
         source: "manual",
       });
@@ -2836,7 +2839,7 @@ export class SkillCatalog {
       const revision = current.detail.currentRevision + 1;
       const files = cloneFiles(current.files);
       for (const target of targets) files.delete(target);
-      const loaded = validateSkillPackage(files, { directoryName: id, revision });
+      const loaded = validateSkillPackage(files, { allowMissingLinks: true, directoryName: id, revision });
       const committed = await this.commitManaged(loaded, revision, new Date().toISOString(), {
         source: "manual",
       });
@@ -2890,7 +2893,7 @@ export class SkillCatalog {
       for (const [source, target] of renamed) {
         files.set(target, Buffer.from(current.files.get(source)!));
       }
-      const loaded = validateSkillPackage(files, { directoryName: id, revision });
+      const loaded = validateSkillPackage(files, { allowMissingLinks: true, directoryName: id, revision });
       const committed = await this.commitManaged(loaded, revision, new Date().toISOString(), {
         source: "manual",
       });
