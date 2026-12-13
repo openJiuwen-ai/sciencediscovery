@@ -158,6 +158,34 @@ test("quota edits keep empty input local, preserve other fields and notify uploa
   } finally { await close(view); }
 });
 
+test("#2401 keeps each quota and its unlimited toggle in one opted-in panel row", async () => {
+  // The page's change is the three `is-row-panel` opt-ins plus keeping the
+  // unlimited toggle inside the quota's own control slot with the wrapper kept
+  // as a `<label>`. Counting classes cannot see a toggle that moved to a
+  // sibling of the slot, so this walks from the toggle to its ancestors instead
+  // — the previous attempt failed because `control.parent` was the `Switch`
+  // component, not because walking the tree is unusable.
+  const client = new Client(() => ({ ...quotas }));
+  const view = await mount(<QuotaSettings client={client} onSaved={() => {}} />);
+  try {
+    const rendered = markup(view);
+    assert.equal((rendered.match(/is-row-panel/gu) ?? []).length, 3,
+      "a quota group stopped opting into the shared row panel");
+    const byClass = (needle: string) => (node: ReactTestInstance) =>
+      typeof node.props?.className === "string" && node.props.className.includes(needle);
+    const toggles = view.root.findAll(byClass("settings-toggle-line"));
+    assert.equal(toggles.length, 4, "a quota lost its unlimited toggle wrapper");
+    for (const toggle of toggles) {
+      assert.equal(toggle.type, "label",
+        "the unlimited text is no longer a label, so clicking it stops toggling the switch");
+      assert.equal(toggle.findAll((node) => node.props?.role === "switch").length, 1,
+        "the switch left the unlimited label");
+      const slot = toggle.parent;
+      assert.ok(slot !== null && byClass("row-inline-control")(slot),
+        "the unlimited toggle left the quota row's control slot");
+    }
+  } finally { await close(view); }
+});
 test("quota GB values use two decimals without rounding stored bytes on an untouched blur", async () => {
   let current = { ...quotas };
   const client = new Client(call => { if (call.method === "PUT") current = call.body as SystemQuotaSettings; return current; });

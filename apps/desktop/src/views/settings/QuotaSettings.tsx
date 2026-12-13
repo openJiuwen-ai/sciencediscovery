@@ -43,18 +43,24 @@ export function QuotaSettings({ client, onSaved }: {
       { field: "uploadMaxRequestBytes", title: text.uploadRequest, hint: text.uploadRequestHint, fallback: 10 * GB },
     ];
     return <>
-      <Group><p className="settings-note">{text.help}</p>
+      <Group className="is-row-panel"><p className="settings-note">{text.help}</p>
         <Row title={text.subagents} hint={text.subagentsHint}>
           <SettingsNumber label={text.subagents} value={settings.maxConcurrentSubagents ?? 10} min={1} max={10}
             disabled={disabled} onCommit={value => save({ maxConcurrentSubagents: value })} />
         </Row>
       </Group>
-      {[fields.slice(0, 2), fields.slice(2)].map((group, index) => <Group key={index}>
+      {[fields.slice(0, 2), fields.slice(2)].map((group, index) => <Group className="is-row-panel" key={index}>
         {group.map(({ field, title, hint, fallback }) => <Row key={field} title={title} hint={hint}>
           <div className="row-inline-control">
             <SettingsNumber label={title} value={settings[field]} scale={GB} precision={2} min={0.01}
               disabled={disabled || settings[field] === 0} onCommit={value => save({ [field]: value })} />
             <small>{text.gb}</small>
+            {/* #2401: one quota is one visual unit, and its unlimited toggle is an
+                attribute of that quota, not a second setting — so it stays in
+                the same control slot instead of becoming a row of its own. The
+                wrapper stays a `<label>`: `<button>` is labelable, so clicking
+                the word toggles the switch, and the switch's own accessible name
+                comes from `aria-label`, not from the label element. */}
             <label className="settings-toggle-line"><span>{TEXT.settings.system.timeouts.unlimited}</span>
               <Switch label={`${title} · ${TEXT.settings.system.timeouts.unlimited}`} disabled={disabled}
                 value={settings[field] === 0} onChange={unlimited => save({ [field]: unlimited ? 0 : fallback })} />
