@@ -2591,6 +2591,8 @@ export const EN: Text = {
         modelHint: "The ScienceDiscovery model this Hyperbot route runs. Leave blank when a gateway token is set.",
         gatewayToken: "Gateway token (alternative to Model)",
         gatewayTokenHint: "Use the gateway mode when the Hyperbot service calls back through ScienceDiscovery's model gateway.",
+        clearToken: "Remove saved token on save",
+        clearGatewayToken: "Remove saved gateway token on save",
         gatewayTokenStored: "Saved; leave blank to keep it",
         botId: "Bot ID (optional)",
         botIdHint: "Enables the capabilities already granted to this application's Bot.",
