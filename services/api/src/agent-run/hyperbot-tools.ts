@@ -10,6 +10,7 @@ import { workspaceRulesForTool } from "@sciencediscovery/workspace";
 import { composeSystemPrompt, formatRunContract, createToolRegistry, startPluginScope, type NativeAgentOptions } from "../native-agent/index.js";
 import { stateProvider, type ExternalAgentTrajectory } from "./external-agent-trajectory.js";
 import { waitForRecording } from "./recording-wait.js";
+import { ToolDispositionLedger, classifyToolDisposition } from "./tool-disposition.js";
 
 /** Hyperbot rejects a description over this length. */
 const DESCRIPTION_LIMIT = 5_000;
@@ -183,6 +184,8 @@ export async function prepareHyperbotTools(
   // and the skill plugin; mark a load only after its native pages are complete.
   const loadedSkillIds = options.loadedSkillIds ?? new Set<string>();
   const plugins = await startPluginScope({ ...options, loadedSkillIds }, durable, signal);
+  /** One disposition per proposed model call for this run (#2468 A10-01). */
+  const dispositions = new ToolDispositionLedger();
   try {
     const nativePageReader = Boolean(options.webFetch && nativeWebTools?.has("fetch_webpage"));
     const nativeSearch = nativeWebTools?.has("web_search");
@@ -315,6 +318,9 @@ export async function prepareHyperbotTools(
       /** Deferred tools a rejection already handed to the model. They execute
        *  without ever entering `tools`, so the metrics count them apart. */
       disclosedNames: () => new Set(disclosed),
+      /** Every proposed call this run answered, with where it stopped. */
+      dispositions: () => dispositions.snapshot(),
+      dispositionCounts: () => dispositions.counts(),
       skillCount: options.skills?.length ?? 0,
       async execute(call: { callId: string; modelToolCallId: string; name: string; parameters: Record<string, unknown> }) {
         signal.throwIfAborted();
@@ -334,6 +340,10 @@ export async function prepareHyperbotTools(
           // The connector is discoverable but not authorized: answer with the step
           // that authorizes it instead of running anything or failing opaquely.
           const content = unconnectedConnectorNotice(unconnected, call.name);
+          // A connector the user never authorized is a permission refusal that
+          // never dispatched; the ledger keeps it apart from a tool failure.
+          dispositions.record(classifyToolDisposition({ callId: call.callId, tool: call.name, isError: true,
+            details: { error: { code: "PERMISSION_DENIED", dispatched: false, message: content, phase: "permission" } } }));
           emit({ type: "tool_execution_start", toolCallId: call.callId, toolName: call.name, args: call.parameters });
           transcript.push({ role: "assistant", content: "", tool_calls: [{
             id: call.callId, type: "function", function: { name: call.name, arguments: JSON.stringify(call.parameters) },
@@ -350,6 +360,8 @@ export async function prepareHyperbotTools(
           options.toolDisclosure?.record(agentId, call.name);
           const { content, schemaBytes } = deferredSchemaDisclosure(submitted.find((item) => item.name === call.name)
             ?? { description: "", name: call.name, parameters: {} });
+          dispositions.record(classifyToolDisposition({ callId: call.callId, tool: call.name, isError: true,
+            details: { error: { code: "DEFERRED_TOOL_NOT_PROMOTED", dispatched: false, message: content, phase: "validation" } } }));
           emit({ type: "tool_schema_disclosed", toolCallId: call.callId, toolName: call.name, schemaBytes });
           emit({ type: "tool_execution_start", toolCallId: call.callId, toolName: call.name, args: call.parameters });
           transcript.push({ role: "assistant", content: "", tool_calls: [{
@@ -364,9 +376,21 @@ export async function prepareHyperbotTools(
         }
         emit({ type: "tool_execution_start", toolCallId: call.callId, toolName: call.name, args: call.parameters });
         const result = await registry.execute({ id: call.callId, name: call.name, args: call.parameters }, signal);
+        // One disposition per proposed call, keyed by the model's call ID. It
+        // rides along with the tool's own details, so the ordinary trace gains
+        // the admission fact without a second tool record or a second usage
+        // event (#2468 A10-01).
+        const disposition = classifyToolDisposition({
+          callId: call.callId, tool: call.name, isError: result.isError, details: result.details,
+        });
+        dispositions.record(disposition);
+        const observedDetails = result.details !== null && typeof result.details === "object" && !Array.isArray(result.details)
+          ? { ...(result.details as Record<string, unknown>), disposition: disposition.disposition }
+          : (result.details === undefined ? { disposition: disposition.disposition }
+            : { disposition: disposition.disposition, result: result.details });
         if (trajectory) {
           const recorded = trajectory.observe({ call: { id: call.modelToolCallId, name: call.name, args: call.parameters },
-            content: result.content, details: result.details, isError: result.isError })
+            content: result.content, details: observedDetails, isError: result.isError })
             .catch(() => console.warn("[hyperbot-agent] could not record the tool observation"));
           await waitForRecording(recorded, signal).catch(() => undefined);
         }
@@ -374,7 +398,7 @@ export async function prepareHyperbotTools(
           id: call.callId, type: "function", function: { name: call.name, arguments: JSON.stringify(call.parameters) },
         }] }, result.message);
         emit({ type: "tool_execution_end", toolCallId: call.callId, toolName: call.name, isError: result.isError,
-          result: { content: [{ type: "text", text: result.content }], details: result.details } });
+          result: { content: [{ type: "text", text: result.content }], details: observedDetails } });
         return { ok: !result.isError, content: result.content };
       },
       dispose: () => plugins.dispose(),
