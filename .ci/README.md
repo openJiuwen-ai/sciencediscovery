@@ -1314,3 +1314,11 @@ generic image has none of these dependencies and remains blocked.
 The hermetic `test/api/run_m1_smoke.sh` is supported and is the ST entry. A
 missing historical/example command such as `test/gateway/run_m0_smoke.sh` is
 not classified as unsupported; it simply is not part of this revision.
+
+### Ubuntu sources for real E2E
+
+The bubblewrap installer isolates both APT commands to the signed Ubuntu
+sources in `/etc/apt/sources.list.d/ubuntu.sources`. On older or self-hosted
+Ubuntu runners set `SCIENCE_APT_UBUNTU_SOURCES` to the absolute path of an
+Ubuntu-only source file, such as a verified `/etc/apt/sources.list`. A missing,
+empty or unreadable file blocks setup before either command runs.

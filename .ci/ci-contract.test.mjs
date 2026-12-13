@@ -89,6 +89,29 @@ test("coverage source-map preparation does not run an unfiltered command without
   assert.equal(coverageSourceMapStep(root), undefined);
 });
 
+test("real E2E isolates Ubuntu APT sources for both commands and refuses a missing source file", async t => {
+  await mkdir(testRoot, { recursive: true });
+  const root = await mkdtemp(join(testRoot, "apt-sources-"));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const sources = join(root, "ubuntu.sources");
+  const log = join(root, "calls");
+  await writeFile(join(root, "sudo"), '#!/bin/sh\necho "$@" >> "$APT_LOG"\n', { mode: 0o755 });
+  const run = () => spawnSync("bash", [join(defaultRepositoryRoot, ".ci/install-real-e2e-bubblewrap.sh")], {
+    encoding: "utf8", env: { ...process.env, PATH: `${root}:${process.env.PATH}`, APT_LOG: log, SCIENCE_APT_UBUNTU_SOURCES: sources },
+  });
+  const missing = run();
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /BLOCKED:.*SCIENCE_APT_UBUNTU_SOURCES/);
+  await writeFile(sources, "Types: deb\n");
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  const prefix = `apt-get -o Dir::Etc::sourcelist=${sources} -o Dir::Etc::sourceparts=-`;
+  assert.deepEqual((await readFile(log, "utf8")).trim().split("\n"), [
+    `${prefix} -o APT::Get::List-Cleanup=false update`,
+    `${prefix} install --yes --no-install-recommends bubblewrap`,
+  ]);
+});
+
 const tsinghuaCondaChannel = "https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge";
 const ustcCondaChannel = "https://mirrors.ustc.edu.cn/anaconda/cloud/conda-forge";
 for (const { name, group, githubActions, channels, unreachable, expectedChannels, absoluteRuntime } of [
@@ -97,6 +120,10 @@ for (const { name, group, githubActions, channels, unreachable, expectedChannels
   { name: "real in GitHub Actions", group: "real", githubActions: "true", expectedChannels: tsinghuaCondaChannel },
   { name: "real in GitHub Actions when TUNA refuses the probe", group: "real", githubActions: "true",
     unreachable: tsinghuaCondaChannel, expectedChannels: ustcCondaChannel },
+  { name: "real when the Linux index is missing", group: "real", githubActions: "true",
+    unreachable: `${tsinghuaCondaChannel}/linux-64/`, expectedChannels: ustcCondaChannel },
+  { name: "real when the noarch index is missing", group: "real", githubActions: "true",
+    unreachable: `${tsinghuaCondaChannel}/noarch/`, expectedChannels: ustcCondaChannel },
   { name: "real in GitHub Actions when TUNA and USTC refuse the probe", group: "real", githubActions: "true",
     unreachable: `${tsinghuaCondaChannel} ${ustcCondaChannel}`, expectedChannels: "conda-forge" },
   { name: "real in GitHub Actions with an explicit Conda source", group: "real", githubActions: "true", channels: "conda-forge", expectedChannels: "conda-forge" },
@@ -135,6 +162,7 @@ exec sleep 30`);
 for argument in "$@"; do
   case "$argument" in
     */repodata.json.zst)
+      case "$argument" in https://*/repodata.json.zst) ;; *) exit 6 ;; esac
       for refused in \${PROBE_CONDA_UNREACHABLE:-}; do
         case "$argument" in *"$refused"*) exit 22 ;; esac
       done
