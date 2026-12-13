@@ -3,9 +3,8 @@
 
 import assert from "node:assert/strict";
 import type { ScientificArtifact, SessionRun, SessionRunEvent } from "../../packages/schema/src/index.js";
-import { nativeArtifactFixture } from "../../services/api/src/native-artifact.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
 const { test, before } = createTest(import.meta.url, {
   tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
@@ -15,8 +14,8 @@ before(verifySwarmRuntime);
 const sourceBytes = "Sample calibration α\n0.881\n";
 type Message = { role: string; content: string; tool_call_id?: string };
 
-async function setup(t: Parameters<typeof nativeArtifactFixture>[0]) {
-  const f = await nativeArtifactFixture(t);
+async function setup(t: Parameters<typeof swarmArtifactFixture>[0]) {
+  const f = await swarmArtifactFixture(t);
   const path = await f.upload("input-calibration.txt", sourceBytes);
   const scope = `/api/sessions/${f.sessionId}`;
   const artifacts = await f.api.request(`${scope}/artifacts`);

@@ -10,11 +10,11 @@ import type { TestContext } from "node:test";
 import type { RemoteHostTarget, SessionRun, WorkspaceFileProvenance, WorkspaceTransfer } from "../../packages/schema/src/index.js";
 import { remoteWorkspaceKey } from "../../services/api/src/remote-runner.js";
 import { ownedHttp } from "../../services/api/src/http.fixture.js";
-import { nativeArtifactFixture, waitFor } from "../../services/api/src/native-artifact.fixture.js";
+import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { runnerProcess, runnerToken } from "../helpers/runner-process.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
 const { test, before } = createTest(import.meta.url, {
   tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
@@ -26,7 +26,7 @@ type Workspace = { id: string; runnerId: string };
 type Mapping = { source_path: string; target_path: string };
 
 async function setup(t: TestContext) {
-  const f = await nativeArtifactFixture(t);
+  const f = await swarmArtifactFixture(t);
   const permit = async (session: string) => {
     const endpoint = `/api/sessions/${session}`;
     const approval = await f.api.json(endpoint, { approvalMode: "always_allow" }, "PATCH");

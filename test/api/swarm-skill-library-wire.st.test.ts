@@ -9,10 +9,11 @@ import type {
   CommitSkillLibraryVersionRequest, CommitSkillLibraryVersionResult, PromptSkillLibraryRef, SessionRun,
   SkillLibrary, SkillLibraryUpdateProposal, SkillLibraryVersion,
 } from "../../packages/schema/src/index.js";
-import { nativeArtifactFixture, waitFor } from "../../services/api/src/native-artifact.fixture.js";
+import { discoverOwnedModelTool } from "../../services/api/src/http.fixture.js";
+import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
 const { test, before } = createTest(import.meta.url, {
   tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
@@ -60,7 +61,8 @@ async function json<T>(response: Response, status: number): Promise<T> {
 async function setup(t: TestContext) {
   const planned = new Map<string, ModelInvocation>();
   const receipts = new Map<string, ModelMessage>();
-  const f = await nativeArtifactFixture(t, {}, (request, response) => {
+  const discovered = new WeakSet<object>();
+  const f = await swarmArtifactFixture(t, {}, (request, response) => {
     if (!request.stream || !Array.isArray(request.messages)) return false;
     const messages = request.messages as ModelMessage[];
     const userMessage = messages.findLast(message => message.role === "user")?.content;
@@ -70,15 +72,22 @@ async function setup(t: TestContext) {
     const receipt = messages.findLast(message => message.role === "tool" && message.tool_call_id === invocation.id);
     if (receipt) receipts.set(invocation.id, receipt);
     if (invocation.sent) return false;
+    const reply = (id: string, name: string, arguments_: Record<string, unknown>) => {
+      const call = { id, index: 0, type: "function", function: { name, arguments: JSON.stringify(arguments_) } };
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { role: "assistant", tool_calls: [call] }, finish_reason: null }] })}\n\n`
+        + `data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })}\n\ndata: [DONE]\n\n`);
+      return true;
+    };
+    // `propose_skill_library_update` and `publish_skill_library_update` stay
+    // deferred: one `tool_search select:<name>` turn promotes the planned tool,
+    // and only the promoted call marks the invocation sent.
+    const discovery = discoverOwnedModelTool(request, { name: invocation.name }, discovered);
+    if (discovery) return reply(`${invocation.id}-discovery`, discovery.name, discovery.arguments);
     const offered = request.tools as Array<{ function?: { name?: string } }> | undefined;
     if (!offered?.some(tool => tool.function?.name === invocation.name)) return false;
     invocation.sent = true;
-    const call = { id: invocation.id, index: 0, type: "function",
-      function: { name: invocation.name, arguments: JSON.stringify(invocation.args) } };
-    response.writeHead(200, { "content-type": "text/event-stream" });
-    response.end(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { role: "assistant", tool_calls: [call] }, finish_reason: null }] })}\n\n`
-      + `data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })}\n\ndata: [DONE]\n\n`);
-    return true;
+    return reply(invocation.id, invocation.name, invocation.args);
   });
   const configureSession = async (id: string) => {
     const session = `/api/sessions/${id}`;
