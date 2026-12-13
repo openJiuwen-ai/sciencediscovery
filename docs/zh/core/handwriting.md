@@ -5,7 +5,7 @@
 ## 前提
 
 - **能读取图像的模型。** 画板只提供标记为可读取图像（`vision`）的模型。添加模型时，该标记由服务商的模型列表或模型目录给出；没有此标记的模型不会出现在画板中。若没有任何已配置模型能读取图像，画板会说明这一点，并且不会识别。
-- **识别库。** 识别由 gateway Python 环境中的 `stevin_ink` 库完成，即 [Stevin 仓库](https://github.com/ThinkFlowLab/stevin/tree/main/ink)中的 `stevin-ink` 包，安装命令为 `uv pip install --python .sciencediscovery-data/envs/gateway/bin/python "stevin-ink @ git+https://github.com/ThinkFlowLab/stevin#subdirectory=ink"`。未安装时，画板显示服务端给出的说明（“Handwriting reading is not installed in this build”），并且不会识别。`SCIENCE_AGENT_INK_PYTHON_PATH` 可指定装有该库的其他解释器（见[配置](../reference/configuration.md)）。
+- **识别库。** 识别由 gateway Python 环境中的 `stevin_ink` 库完成，即 [Stevin 仓库](https://github.com/ThinkFlowLab/stevin/tree/main/ink)中的 `stevin-ink` 包，已发布在 PyPI 上（[`stevin-ink`](https://pypi.org/project/stevin-ink/)）。它是 gateway 的依赖，随 gateway 环境一起安装，无需手动安装。若仍然缺失，画板显示服务端给出的说明（“Handwriting reading is not installed in this build”），并且不会识别。`SCIENCE_AGENT_INK_PYTHON_PATH` 可指定装有该库的其他解释器（见[配置](../reference/configuration.md)）。
 
 不需要安装 Stevin，也不使用 Stevin 的任何界面：识别库在 ScienceDiscovery 内运行，使用你选择的模型。
 
