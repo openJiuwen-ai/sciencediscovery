@@ -44,8 +44,8 @@ def fake_library(answer=None, fail=None, items=None):
     ink.MATHEMATICS = object()
 
     class Model:
-        def __init__(self, *, url, key, model):
-            self.url, self.key, self.model = url, key, model
+        def __init__(self, *, url, key, model, timeout):
+            self.url, self.key, self.model, self.timeout = url, key, model, timeout
 
     async def read(model, *, profile, strokes=None, image=None):
         calls.append(("read", model, profile, strokes, image))
@@ -148,6 +148,13 @@ class InkReadTest(unittest.TestCase):
         self.assertEqual(run(self.request(), ink, environ={**GRANT, "SCIENCE_AGENT_INK_MODEL_TOKEN": ""})[0], 2)
         self.assertEqual(calls, [])
 
+    def test_each_model_call_may_take_the_whole_budget_not_the_library_s_30_seconds(self):
+        ink, calls = fake_library()
+        code, _ = run(self.request(), ink)
+        self.assertEqual(code, 0)
+        model = calls[0][1]
+        self.assertEqual(model.timeout, ink_read.TIMEOUT_SECONDS)
+
     def test_a_bad_request_is_refused_in_a_sentence(self):
         ink, calls = fake_library()
         self.assertEqual(run("{", ink), (2, {"error": "The request is not valid JSON."}))
@@ -207,7 +214,7 @@ def test_the_installed_library_has_what_the_reader_uses():
     ink = ink_read.load_library()
     assert ink is not None, ink_read.NOT_INSTALLED
     assert ink.MATHEMATICS is not None
-    inspect.signature(ink.Model).bind(url="http://127.0.0.1:1/v1", key="k", model="m")
+    inspect.signature(ink.Model).bind(url="http://127.0.0.1:1/v1", key="k", model="m", timeout=110)
     inspect.signature(ink.read).bind(object(), profile=ink.MATHEMATICS, strokes=[])
     inspect.signature(ink.read).bind(object(), profile=ink.MATHEMATICS, image=PNG)
     inspect.signature(ink.items).bind(object(), object(), profile=ink.MATHEMATICS)

@@ -201,7 +201,11 @@ export class InkService {
         ? request.source
         : { kind: "image", path: await this.workspaceImage(sessionId, request.source.path) };
       await mkdir(staging, { recursive: true });
-      const token = this.options.tokens.issue(readingId, sessionId, model.id, undefined, {
+      // A reading is a transcription: thinking adds nothing to it and, on a
+      // model whose profile thinks, takes longer than a reading may. The grant
+      // turns it off whatever the profile says; a model with no thinking
+      // control is sent nothing for it.
+      const token = this.options.tokens.issue(readingId, sessionId, model.id, { thinkingMode: "disabled" }, {
         invocationKind: "ink-reading",
         maxBodyBytes: INK_GRANT_BODY_BYTES,
       });

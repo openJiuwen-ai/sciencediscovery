@@ -79,6 +79,7 @@ test("strokes are read through a grant of their own that dies with the reading",
     assert.equal(grant?.modelId, "vision-1");
     assert.equal(grant?.invocationKind, "ink-reading");
     assert.equal(grant?.maxBodyBytes, 12 * 1024 * 1024);
+    assert.deepEqual(grant?.thinking, { thinkingMode: "disabled" }, "a reading never thinks, whatever the model's profile says");
     return { code: 0, stdout: { description: null, items: null, kind: "expression", ok: true, png_path: null, text: "$x^2$", why: null } };
   });
   const made = await fixture(run);
@@ -223,9 +224,9 @@ test("the real worker module runs over stdin and stdout with a stand-in library"
     "from types import SimpleNamespace",
     "MATHEMATICS = object()",
     "class Model:",
-    "    def __init__(self, *, url, key, model): self.url, self.key, self.model = url, key, model",
+    "    def __init__(self, *, url, key, model, timeout): self.url, self.key, self.model, self.timeout = url, key, model, timeout",
     "async def read(model, *, profile, strokes=None, image=None):",
-    "    return SimpleNamespace(ok=True, why=None, kind='expression', text=f'$n={len(strokes)}$ by {model.model}', description=None, png=b'PNG')",
+    "    return SimpleNamespace(ok=True, why=None, kind='expression', text=f'$n={len(strokes)}$ by {model.model} in {model.timeout:g} s', description=None, png=b'PNG')",
     "async def items(model, reading, *, profile):",
     "    return [SimpleNamespace(kind='claim', text=reading.text)]",
     "",
@@ -246,9 +247,9 @@ test("the real worker module runs over stdin and stdout with a stand-in library"
     assert.equal((await service.status()).available, true);
     const reading = await service.read("s1", { items: true, modelId: "vision-1", source: { kind: "strokes", strokes: [STROKE, { ...STROKE, id: "s2" }] } });
     assert.equal(reading.ok, true);
-    assert.equal(reading.text, "$n=2$ by provider-vision");
+    assert.equal(reading.text, "$n=2$ by provider-vision in 110 s", "the reader's whole budget, not the library's 30 s");
     assert.equal(reading.png, Buffer.from("PNG").toString("base64"));
-    assert.deepEqual(reading.items, [{ kind: "claim", text: "$n=2$ by provider-vision" }]);
+    assert.deepEqual(reading.items, [{ kind: "claim", text: "$n=2$ by provider-vision in 110 s" }]);
   } finally {
     if (previous === undefined) delete process.env.PYTHONPATH; else process.env.PYTHONPATH = previous;
   }
