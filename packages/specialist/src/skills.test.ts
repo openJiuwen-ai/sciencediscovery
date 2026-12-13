@@ -612,3 +612,19 @@ test("Markdown resource targets list package paths in document order and nothing
   assert.deepEqual(markdownResourceTargets("[sibling](analysis.md)\n", "references/workflow.md"), ["references/analysis.md"]);
   assert.deepEqual(markdownResourceTargets("[site](https://example.org)\n"), []);
 });
+
+test("manual skill edits can repair missing links across revisions without admitting invalid resources", async () => {
+  const { catalog, dispose } = await freshCatalog();
+  try {
+    const input = { name: "repair-links", description: "Repair a reference.", instructions: "[Reference](references/a.md) [Old](../../outside.md)" };
+    const created = await catalog.createPackage({ ...input, resources: [{ path: "references/a.md", content: "Original" }] });
+    const edited = await catalog.update(input.name, { ...input, expectedRevision: created.currentRevision, description: "Edited." });
+    const moved = await catalog.renameFile(input.name, "references/a.md", { expectedRevision: edited.currentRevision, to: "references/b.md" });
+    const fixed = await catalog.update(input.name, { ...input, expectedRevision: moved.currentRevision, instructions: "[Reference](references/b.md)" });
+    assert.equal(fixed.currentRevision, 4);
+    assert.equal(catalog.readCurrentResource(input.name, "references/b.md").content, "Original");
+    await assert.rejects(catalog.updateFile(input.name, "references/b.md", {
+      expectedRevision: fixed.currentRevision, content: "```python\nprint(1)",
+    }), /unclosed code fence/);
+  } finally { await dispose(); }
+});

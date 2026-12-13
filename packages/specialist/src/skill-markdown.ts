@@ -71,7 +71,7 @@ export function markdownResourceTargets(source: string, path = "SKILL.md"): stri
 }
 
 /** Validate package-local references without treating examples or URLs as resources. */
-export function validateSkillMarkdown(files: ReadonlyMap<string, Buffer>): string[] {
+export function validateSkillMarkdown(files: ReadonlyMap<string, Buffer>, allowMissingLinks = false): string[] {
   const errors: string[] = [];
   for (const [path, bytes] of files) {
     const extension = posix.extname(path).toLowerCase();
@@ -99,7 +99,7 @@ export function validateSkillMarkdown(files: ReadonlyMap<string, Buffer>): strin
       for (const target of tokenTargets(token)) {
         const resolved = packageTarget(target, path, placeholders);
         if (resolved.kind === "invalid") errors.push(`${path}: invalid resource URL ${String(target)}`);
-        else if (resolved.kind === "file" && !files.has(resolved.resolved)
+        else if (!allowMissingLinks && resolved.kind === "file" && !files.has(resolved.resolved)
           && ![...files.keys()].some(file => file.startsWith(`${resolved.resolved}/`))) {
           errors.push(`${path}: missing resource ${String(target)}`);
         }

@@ -109,6 +109,7 @@ export function resolvePackageLink(href: string, from: string): string | undefin
   for (const segment of decoded.replace(/^\/+/u, "").split("/")) {
     if (segment === "" || segment === ".") continue;
     if (segment === "..") {
+      if (!parts.length) return undefined;
       parts.pop();
       continue;
     }
